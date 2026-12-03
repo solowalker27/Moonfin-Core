@@ -75,7 +75,18 @@ final class MoonbaseGamesUITests: XCTestCase {
         tap(app.alerts.buttons["OK"].firstMatch)
         tap(app.buttons["games.close"])
         XCTAssertTrue(frame.waitForNonExistence(timeout: 10))
-        XCTAssertTrue(play.waitForExistence(timeout: 10))
+        let continueGame = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", "games.play", "Continue")).firstMatch
+        tap(continueGame)
+        XCTAssertTrue(frame.waitForExistence(timeout: 15), app.debugDescription)
+        tap(app.buttons["games.close"])
+        XCTAssertTrue(frame.waitForNonExistence(timeout: 10))
+
+        let fresh = app.descendants(matching: .any)["games.startFresh"].firstMatch
+        tap(fresh)
+        XCTAssertTrue(frame.waitForExistence(timeout: 15), app.debugDescription)
+        tap(app.buttons["games.close"])
+        XCTAssertTrue(frame.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(continueGame.waitForExistence(timeout: 10))
     }
 
     @MainActor

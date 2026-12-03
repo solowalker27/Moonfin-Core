@@ -35,6 +35,13 @@ struct NativeGameSaveLocation: Sendable {
     let stateFile: URL
     let batteryFile: URL
 
+    init(applicationSupportFor profileID: String, libraryID: String, gameID: String, core: String) throws {
+        let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+            appropriateFor: nil, create: true)
+        self.init(root: support.appending(path: "Moonbase Games", directoryHint: .isDirectory), profileID: profileID,
+            libraryID: libraryID, gameID: gameID, core: core)
+    }
+
     init(root: URL, profileID: String, libraryID: String, gameID: String, core: String) {
         directory = root.appending(path: Self.fileIdentifier([profileID]), directoryHint: .isDirectory)
         gameIdentifier = Self.fileIdentifier([libraryID, gameID])
@@ -52,6 +59,29 @@ struct NativeGameSaveLocation: Sendable {
     private static func fileIdentifier(_ components: [String]) -> String {
         let input = components.map { "\($0.utf8.count):\($0)" }.joined()
         return SHA256.hash(data: Data(input.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+enum NativeGameLaunchMode: String, Identifiable, Sendable {
+    case play, resume, fresh
+
+    var id: String { rawValue }
+
+    func initialState(using store: NativeGameSaveStore) async throws -> Data? {
+        switch self {
+        case .fresh:
+            return nil
+        case .resume:
+            guard let state = try await store.stateForRestoring() else { throw NativeGameError.invalidSave }
+            return state
+        case .play:
+            do {
+                return try await store.stateForRestoring()
+            } catch {
+                try Task.checkCancellation()
+                return nil
+            }
+        }
     }
 }
 
@@ -73,6 +103,17 @@ actor NativeGameSaveStore {
     }
 
     func localState() throws -> Data? { try read(location.stateFile) }
+
+    func hasRestorableState() async throws -> Bool {
+        if try localState() != nil { return true }
+        for key in [location.stateKey, location.legacyStateKey] {
+            if let state = try await remote.read(key), !state.isEmpty {
+                try validate(state)
+                return true
+            }
+        }
+        return false
+    }
 
     func storeState(_ data: Data) throws {
         try validate(data)

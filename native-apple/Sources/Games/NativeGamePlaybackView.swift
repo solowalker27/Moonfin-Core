@@ -5,6 +5,7 @@ struct NativeGamePlaybackView: View {
     let libraryID: String
     let game: MoonbaseGame
     let core: URL
+    let launchMode: NativeGameLaunchMode
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @State private var runner = NativeGameRunner()
@@ -143,14 +144,13 @@ struct NativeGamePlaybackView: View {
         do {
             let content = try await NativeGameContent.prepare(client: client, libraryID: libraryID, game: game, in: staging)
             let account = client.identity.account
-            let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                appropriateFor: nil, create: true)
-            let location = NativeGameSaveLocation(root: support.appending(path: "Moonbase Games", directoryHint: .isDirectory),
-                profileID: account.accountID, libraryID: libraryID, gameID: game.id, core: game.core ?? core.lastPathComponent)
+            let location = try NativeGameSaveLocation(applicationSupportFor: account.accountID,
+                libraryID: libraryID, gameID: game.id, core: game.core ?? core.lastPathComponent)
             let store = NativeGameSaveStore(location: location, remote: client.saveRemote)
             _ = try? await store.synchronize(.sram)
+            let initialState = try await launchMode.initialState(using: store)
             try await runner.open(core: core, rom: content.rom, directory: location.directory, gameID: location.gameIdentifier,
-                systemDirectory: content.systemDirectory)
+                systemDirectory: content.systemDirectory, initialState: initialState)
             batteryStore = store
             saveStore = store
             diskState = await runner.diskState()

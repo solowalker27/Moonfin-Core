@@ -141,12 +141,22 @@ private struct MoonbaseGameDetailView: View {
     let client: MoonbaseGamesClient
     let library: MoonbaseGameLibrary
     let summary: MoonbaseGame
-    @State private var showingGame = false
+    @State private var launch: NativeGameLaunchMode?
+    @State private var saveRevision = UUID()
+    @State private var availableSave: SaveQuery?
+
+    private struct SaveQuery: Equatable {
+        let identity: MoonbaseGamesClient.Identity
+        let gameID: String
+        let revision: UUID
+    }
 
     var body: some View {
         GameAccess {
             GameLoadView { try await client.game(in: library.id, id: summary.id) } content: { game in
                 let core = BundledGameCore.installedURL(for: game.core)
+                let saveQuery = SaveQuery(identity: client.identity, gameID: game.id, revision: saveRevision)
+                let canContinue = availableSave == saveQuery
                 List {
                     Section {
                         MoonbaseGameArtwork(client: client, libraryID: library.id, gameID: game.id, maxSize: 700)
@@ -190,14 +200,30 @@ private struct MoonbaseGameDetailView: View {
                 .toolbar {
                     ToolbarItem(placement: .primaryAction) {
                         if core != nil {
-                            Button("Play", systemImage: "play.fill") { showingGame = true }
+                            Button(canContinue ? "Continue" : "Play", systemImage: "play.fill") {
+                                launch = canContinue ? .resume : .play
+                            }
                                 .accessibilityIdentifier("games.play")
                         }
                     }
+                    ToolbarItem(placement: .primaryAction) {
+                        if core != nil, canContinue {
+                            Button("Start Fresh", systemImage: "arrow.counterclockwise") { launch = .fresh }
+                                .accessibilityIdentifier("games.startFresh")
+                        }
+                    }
                 }
-                .fullScreenCover(isPresented: $showingGame) {
+                .task(id: saveQuery) {
+                    guard let core,
+                          let location = try? NativeGameSaveLocation(applicationSupportFor: saveQuery.identity.account.accountID,
+                              libraryID: library.id, gameID: game.id, core: game.core ?? core.lastPathComponent) else { return }
+                    let store = NativeGameSaveStore(location: location, remote: client.saveRemote)
+                    let found = (try? await store.hasRestorableState()) == true
+                    if !Task.isCancelled { availableSave = found ? saveQuery : nil }
+                }
+                .fullScreenCover(item: $launch, onDismiss: { saveRevision = UUID() }) { launch in
                     if let core {
-                        NativeGamePlaybackView(client: client, libraryID: library.id, game: game, core: core)
+                        NativeGamePlaybackView(client: client, libraryID: library.id, game: game, core: core, launchMode: launch)
                     }
                 }
             }

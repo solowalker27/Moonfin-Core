@@ -70,7 +70,8 @@ actor NativeGameRunner {
         return suffix
     }
 
-    func open(core: URL, rom: URL, directory: URL, gameID: String, systemDirectory: URL? = nil, audio: Bool = true) throws {
+    func open(core: URL, rom: URL, directory: URL, gameID: String, systemDirectory: URL? = nil,
+              initialState: Data? = nil, audio: Bool = true) throws {
         guard session == nil else { throw NativeGameError.alreadyRunning }
         try Task.checkCancellation()
         let system = systemDirectory ?? directory.appending(path: "system", directoryHint: .isDirectory)
@@ -94,6 +95,8 @@ actor NativeGameRunner {
         guard loaded == LH_OK.rawValue else { throw NativeGameError.loadFailed }
         try Task.checkCancellation()
         signals.setAspect(geometry.aspect)
+        if let initialState { try restoreState(initialState, on: host) }
+        try Task.checkCancellation()
         guard lh_start(host) == 0 else { throw NativeGameError.startFailed }
         active.start(audio: audio, sampleRate: geometry.sample_rate)
         session = active
@@ -142,6 +145,10 @@ actor NativeGameRunner {
 
     func restoreState(_ bytes: Data) throws {
         guard let host = session?.host else { throw NativeGameError.stopped }
+        try restoreState(bytes, on: host)
+    }
+
+    private func restoreState(_ bytes: Data, on host: OpaquePointer) throws {
         guard (1...MoonbaseGameSaveRemote.maximumBytes).contains(bytes.count) else { throw NativeGameError.invalidSave }
         let result = bytes.withUnsafeBytes { lh_unserialize(host, $0.baseAddress, $0.count) }
         guard result == 0 else { throw NativeGameError.invalidSave }
