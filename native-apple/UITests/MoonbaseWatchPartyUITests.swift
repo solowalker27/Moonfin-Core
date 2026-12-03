@@ -141,7 +141,11 @@ final class MoonbaseWatchPartyUITests: XCTestCase {
                                "-alwaysAuthenticateSavedProfiles", "NO"]
         app.launch()
         signIn(to: url, in: app)
-        tap(app.buttons["watchParty.home"])
+        // Settings keeps Watch Parties reachable when the Home toolbar overflows.
+        tap(app.tabBars.buttons["Settings"])
+        let watchParties = app.buttons["Watch Parties"].firstMatch
+        scroll(to: watchParties, in: app)
+        tap(watchParties)
         tap(app.buttons["watchParty.room.protected"])
         let pin = app.secureTextFields["watchParty.pin"]
         tap(pin)
