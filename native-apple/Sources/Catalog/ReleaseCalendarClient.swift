@@ -35,7 +35,7 @@ struct ReleaseCalendarWindow: Equatable, Sendable {
 }
 
 struct ReleaseCalendarEntry: Identifiable, Sendable {
-    enum Release: String, CaseIterable, Identifiable, Sendable {
+    enum Release: String, CaseIterable, Codable, Identifiable, Sendable {
         case airing, cinema, digital, physical
         var id: Self { self }
 
@@ -67,6 +67,7 @@ struct ReleaseCalendarEntry: Identifiable, Sendable {
     var badge: String?
     var posterURL: URL?
     var stillURL: URL?
+    var providerHasFile = false
 
     var reminderKey: String? {
         if release == .airing {
@@ -165,13 +166,14 @@ struct ReleaseCalendarClient: Sendable {
         return try JSONDecoder().decode(ReleaseCalendarAvailability.self, from: data)
     }
 
-    func load(window: ReleaseCalendarWindow, includeUnmonitored: Bool) async throws -> [ReleaseCalendarEntry] {
-        async let sonarr = load(.sonarr, window: window, includeUnmonitored: includeUnmonitored)
-        async let radarr = load(.radarr, window: window, includeUnmonitored: includeUnmonitored)
-        let sources = await [sonarr, radarr]
+    func load(window: ReleaseCalendarWindow, includeUnmonitored: Bool, sources: Set<Source> = [.sonarr, .radarr]) async throws
+        -> [ReleaseCalendarEntry] {
+        async let sonarr = sources.contains(.sonarr) ? load(.sonarr, window: window, includeUnmonitored: includeUnmonitored) : nil
+        async let radarr = sources.contains(.radarr) ? load(.radarr, window: window, includeUnmonitored: includeUnmonitored) : nil
+        let results = await [sonarr, radarr].compactMap { $0 }
         try Task.checkCancellation()
-        let successful = sources.compactMap { try? $0.get() }
-        if successful.isEmpty { _ = try sources[0].get() }
+        let successful = results.compactMap { try? $0.get() }
+        if successful.isEmpty, let first = results.first { _ = try first.get() }
 
         var seen = Set<String>()
         return successful.flatMap { $0 }.filter { seen.insert($0.id).inserted }.sorted {
@@ -242,6 +244,7 @@ private struct SonarrEpisode: Decodable {
     let moonfinItemId: String?
     let moonfinEpisodeId: String?
     let moonfinLibraryIds: [String]?
+    let hasFile: Bool?
 
     func entry(window: ReleaseCalendarWindow) -> ReleaseCalendarEntry? {
         guard let series, let name = series.title else { return nil }
@@ -256,7 +259,8 @@ private struct SonarrEpisode: Decodable {
             season: seasonNumber, episode: episodeNumber, libraryIDs: moonfinLibraryIds ?? [], itemID: moonfinItemId,
             playableID: moonfinEpisodeId, tvdbID: series.tvdbId.flatMap { $0 > 0 ? $0 : nil },
             tmdbID: series.tmdbId, imdbID: series.imdbId, badge: badge,
-            posterURL: series.images?.releaseArtwork(.poster), stillURL: images?.releaseArtwork(.screenshot))
+            posterURL: series.images?.releaseArtwork(.poster), stillURL: images?.releaseArtwork(.screenshot),
+            providerHasFile: hasFile == true)
     }
 
     private var badge: String? {
@@ -296,7 +300,7 @@ private struct RadarrFilm: Decodable {
             return ReleaseCalendarEntry(id: "radarr:\(identity):\(release.rawValue)", title: title, date: date,
                 hasTime: false, release: release, overview: overview, libraryIDs: moonfinLibraryIds ?? [],
                 itemID: moonfinItemId, playableID: hasFile == true ? moonfinItemId : nil, tmdbID: tmdb, imdbID: imdbId,
-                posterURL: images?.releaseArtwork(.poster))
+                posterURL: images?.releaseArtwork(.poster), providerHasFile: hasFile == true)
         }
     }
 }

@@ -18,13 +18,24 @@ struct HomeView: View {
         let revision: Int
     }
 
+    private struct ReleaseLoad: Equatable {
+        let session: ServerSession
+        let window: ReleaseCalendarWindow
+        let sources: Set<ReleaseCalendarClient.Source>
+        let unmonitored: Bool
+        let hidesSpoilers: Bool
+    }
+
     let catalog: CatalogModel
     let open: (MediaItem) -> Void
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.kidsModePolicy) private var kidsModePolicy
+    @Environment(\.calendar) private var calendar
 
     @AppStorage("hiddenHomeTitles") private var hiddenTitles = Data()
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
+    @AppStorage("calendarIncludeUnmonitored") private var includesUnmonitoredReleases = false
+    @AppStorage("calendarSpoilerSafe") private var hidesReleaseSpoilers = false
     @State private var demoVisibility = HomeVisibility()
     @State private var editingLayout = false
     @State private var supplements: [HomeSupplement: [MediaItem]] = [:]
@@ -33,6 +44,8 @@ struct HomeView: View {
     @State private var customItems: [String: [MediaItem]] = [:]
     @State private var customGenre: HomeCustomRow?
     @State private var seerrHome = SeerrManagedHome()
+    @State private var releaseAvailability: (ServerSession, ReleaseCalendarAvailability)?
+    @State private var releaseResult: (ReleaseLoad, [ReleaseCalendarEntry], [String: ReleaseCalendarSeriesProgress])?
 
     private var accountID: String { catalog.server?.session.accountID ?? "demo" }
     private var visibility: HomeVisibility { catalog.isDemo ? demoVisibility : HomeVisibility(data: hiddenTitles) }
@@ -40,6 +53,39 @@ struct HomeView: View {
     private var pinnedLibraries: [MediaItem] { layout.pinned(in: catalog.libraries, accountID: accountID) }
 
     private var recommendationOptions: HomeRecommendationOptions { layout.recommendations(accountID: accountID) }
+
+    private var homeReleaseOptions: HomeReleaseCalendarOptions { layout.releaseCalendar(accountID: accountID) }
+
+    private var calendarAvailability: ReleaseCalendarAvailability? {
+        guard kidsModePolicy.allows(.calendar), let releaseAvailability, releaseAvailability.0 == catalog.server?.session,
+              releaseAvailability.1.isAvailable else { return nil }
+        return releaseAvailability.1
+    }
+
+    private var releaseSections: [HomeReleaseSection] {
+        HomeReleaseSection.allCases.filter { layout.isEnabled(row: $0.id, accountID: accountID) }
+    }
+
+    private var releaseLoad: ReleaseLoad? {
+        guard let availability = calendarAvailability, !releaseSections.isEmpty, let server = catalog.server else { return nil }
+        let sources = Set((homeReleaseOptions.merge ? HomeReleaseSection.allCases : releaseSections).map(\.source))
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = calendar.timeZone
+        let window = ReleaseCalendarWindow.countdown(containing: .now, calendar: gregorian,
+                                                     configuration: .init(daysBack: 0, daysAhead: availability.countdown.daysAhead))
+        return ReleaseLoad(session: server.session, window: window, sources: sources,
+                           unmonitored: includesUnmonitoredReleases, hidesSpoilers: hidesReleaseSpoilers)
+    }
+
+    private func calendarEntries(in section: HomeReleaseSection) -> [ReleaseCalendarEntry] {
+        guard let result = releaseResult, result.0 == releaseLoad else { return [] }
+        let options = homeReleaseOptions
+        let window = result.0.window
+        let sections = options.merge ? HomeReleaseSection.allCases : [section]
+        return sections.flatMap {
+            $0.select(from: result.1, options: options, day: window.interval.start, calendar: window.calendar)
+        }.sorted { $0.precedes($1, calendar: window.calendar) }
+    }
 
     private var customRows: [HomeCustomRow] {
         guard !kidsModePolicy.enabled, catalog.server != nil else { return [] }
@@ -82,7 +128,10 @@ struct HomeView: View {
         let seerrRows = kidsModePolicy.allows(.requests) ? seerrHome.shelves.map {
             HomeLayoutEditor.Row(id: $0.homeRowID, title: $0.title)
         } : []
-        return builtins + libraries + optional + custom + seerrRows
+        let calendarRows = calendarAvailability != nil ? HomeReleaseSection.allCases.map {
+            HomeLayoutEditor.Row(id: $0.id, title: $0.title)
+        } : []
+        return builtins + libraries + optional + custom + seerrRows + calendarRows
     }
 
     private var enabledSupplements: Set<HomeSupplement> {
@@ -150,7 +199,12 @@ struct HomeView: View {
             switch id {
             case HomeLayout.featured: catalog.featured != nil
             case HomeLayout.pinnedLibraries: !pinnedLibraries.isEmpty
-            default: shelves[id] != nil || seerrHome.shelf(for: id) != nil
+            default:
+                if let section = HomeReleaseSection(rawValue: id) {
+                    (!homeReleaseOptions.merge || section == releaseSections.first) && !calendarEntries(in: section).isEmpty
+                } else {
+                    shelves[id] != nil || seerrHome.shelf(for: id) != nil
+                }
             }
         }
     }
@@ -197,6 +251,12 @@ struct HomeView: View {
                                            seeAll: customRows.first { $0.id == row }.map(customRowAction))
                             } else if let managed = seerrHome.shelf(for: row), let navigation = seerrHome.navigation {
                                 SeerrManagedHomeShelf(shelf: managed, navigation: navigation)
+                            } else if let section = HomeReleaseSection(rawValue: row), let server = catalog.server,
+                                      let availability = calendarAvailability {
+                                HomeReleaseCalendarShelf(section: section, entries: calendarEntries(in: section),
+                                    options: homeReleaseOptions, client: ReleaseCalendarClient(server: server),
+                                    availability: availability, libraries: catalog.libraries,
+                                    progress: releaseResult?.2 ?? [:])
                             }
                         }
                         #if os(tvOS)
@@ -212,6 +272,8 @@ struct HomeView: View {
                     await catalog.loadHome(force: true)
                     await loadSupplements(enabledSupplements)
                     await seerrHome.load(server: catalog.server, allowed: kidsModePolicy.allows(.requests))
+                    await checkCalendarAvailability()
+                    await loadCalendarReleases(request: releaseLoad)
                 }
                 #endif
             }
@@ -226,7 +288,8 @@ struct HomeView: View {
         }
         #endif
         .sheet(isPresented: $editingLayout) {
-            HomeLayoutEditor(accountID: accountID, rows: availableRows, customCatalog: catalog)
+            HomeLayoutEditor(accountID: accountID, rows: availableRows, customCatalog: catalog,
+                             includesReleaseOptions: calendarAvailability != nil)
         }
         .navigationDestination(item: $customGenre) { row in
             if !kidsModePolicy.enabled, case .genre(let libraryID, let genreID, let scope) = row.source,
@@ -239,6 +302,8 @@ struct HomeView: View {
             if enabled { customGenre = nil }
         }
         .task { await catalog.loadHome() }
+        .task(id: catalog.server?.session) { await checkCalendarAvailability() }
+        .task(id: releaseLoad) { await loadCalendarReleases(request: releaseLoad) }
         .task(id: kidsModePolicy.allows(.requests)) {
             await seerrHome.load(server: catalog.server, allowed: kidsModePolicy.allows(.requests))
         }
@@ -258,6 +323,24 @@ struct HomeView: View {
             let rows = await catalog.recommendationShelves(load.options)
             if !Task.isCancelled, load == recommendationLoad { recommendations = rows }
         }
+    }
+
+    private func checkCalendarAvailability() async {
+        guard let server = catalog.server, kidsModePolicy.allows(.calendar),
+              server.session.kind == .jellyfin || server.session.kind == .emby else { return }
+        if let availability = try? await ReleaseCalendarClient(server: server).availability(), !Task.isCancelled {
+            releaseAvailability = (server.session, availability)
+        }
+    }
+
+    private func loadCalendarReleases(request: ReleaseLoad?) async {
+        guard let request, let server = catalog.server, request.session == server.session else { return }
+        let client = ReleaseCalendarClient(server: server)
+        guard let entries = try? await client.load(window: request.window, includeUnmonitored: request.unmonitored,
+                                                   sources: request.sources) else { return }
+        let progress = request.hidesSpoilers ? await client.seriesProgress(for: entries) : [:]
+        guard !Task.isCancelled, request == releaseLoad else { return }
+        releaseResult = (request, entries, progress)
     }
 
     private func customRowAction(_ row: HomeCustomRow) -> () -> Void {
@@ -410,6 +493,7 @@ struct HomeLayoutEditor: View {
     let rows: [Row]
     var includesRecommendations = true
     var customCatalog: CatalogModel? = nil
+    var includesReleaseOptions = false
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
     @Environment(\.dismiss) private var dismiss
 
@@ -471,6 +555,7 @@ struct HomeLayoutEditor: View {
                 if includesRecommendations {
                     recommendations(options)
                 }
+                if includesReleaseOptions { releaseOptions }
                 Section {
                     Button("Restore Default Home", systemImage: "arrow.counterclockwise") {
                         update { $0.reset(accountID: accountID) }
@@ -484,6 +569,35 @@ struct HomeLayoutEditor: View {
                 }
             }
         }
+    }
+
+    private var releaseOptions: some View {
+        Section("Upcoming Releases") {
+            Toggle("Merge Movie and TV Releases", isOn: releaseBinding(\.merge))
+            Toggle("Hide Downloaded Movies", isOn: releaseBinding(\.hideDownloadedMovies))
+            Toggle("Hide Downloaded Episodes", isOn: releaseBinding(\.hideDownloadedShows))
+            Toggle("Show Movie Release Dates", isOn: releaseBinding(\.showMovieDates))
+            Toggle("Show Episode Air Dates", isOn: releaseBinding(\.showEpisodeDates))
+            Toggle("Show Episode Numbers", isOn: releaseBinding(\.showEpisodeNumbers))
+            ForEach([ReleaseCalendarEntry.Release.cinema, .digital, .physical]) { release in
+                let releases = releaseBinding(\.releases)
+                Toggle(release.title, isOn: Binding(get: { releases.wrappedValue.contains(release) }, set: { enabled in
+                    var values = releases.wrappedValue
+                    if enabled { values.insert(release) } else { values.remove(release) }
+                    releases.wrappedValue = values
+                }))
+            }
+        }
+    }
+
+    private func releaseBinding<Value>(_ keyPath: WritableKeyPath<HomeReleaseCalendarOptions, Value>) -> Binding<Value> {
+        Binding(get: { layout.releaseCalendar(accountID: accountID)[keyPath: keyPath] }, set: { value in
+            update { layout in
+                var options = layout.releaseCalendar(accountID: accountID)
+                options[keyPath: keyPath] = value
+                layout.setReleaseCalendar(options, accountID: accountID)
+            }
+        })
     }
 
     @ViewBuilder private func recommendations(_ options: HomeRecommendationOptions) -> some View {

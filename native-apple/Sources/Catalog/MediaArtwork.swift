@@ -158,14 +158,22 @@ struct MediaShelf: View {
 
     private var cardWidth: CGFloat {
         #if os(tvOS)
-        return shelf.wide ? 370 : 230
+        return shelf.wide ? 370 : CatalogLayout.posterWidth(sizeClass)
         #else
-        return shelf.wide ? (sizeClass == .regular ? 300 : 218) : (sizeClass == .regular ? 180 : 126)
+        return shelf.wide ? (sizeClass == .regular ? 300 : 218) : CatalogLayout.posterWidth(sizeClass)
         #endif
     }
 }
 
 enum CatalogLayout {
+    static func posterWidth(_ sizeClass: UserInterfaceSizeClass?) -> CGFloat {
+        #if os(tvOS)
+        230
+        #else
+        sizeClass == .regular ? 180 : 126
+        #endif
+    }
+
     #if os(tvOS)
     static let inset: CGFloat = 40
     static let spacing: CGFloat = 30

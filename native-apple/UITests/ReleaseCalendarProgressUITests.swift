@@ -9,7 +9,8 @@ final class ReleaseCalendarProgressUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
-                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO",
+                               "-calendarDisplay", "agenda"]
         app.launch()
 
         func tap(_ element: XCUIElement) {
@@ -36,12 +37,20 @@ final class ReleaseCalendarProgressUITests: XCTestCase {
         let followed = app.buttons["calendar.release.sonarr:11"]
         let unrelated = app.buttons["calendar.release.sonarr:12"]
         let movie = app.buttons["calendar.release.radarr:42:digital"]
+        let options = app.buttons["calendar.options"]
         XCTAssertTrue(followed.waitForExistence(timeout: 12), app.debugDescription)
+        if !unrelated.exists {
+            options.tap()
+            app.buttons["My Shows Only"].tap()
+        }
+        if !app.staticTexts["The Hidden Twist"].exists {
+            options.tap()
+            app.buttons["Spoiler Safe"].tap()
+        }
         XCTAssertTrue(unrelated.exists, app.debugDescription)
         XCTAssertTrue(movie.exists, app.debugDescription)
         XCTAssertTrue(app.staticTexts["The Hidden Twist"].exists, app.debugDescription)
 
-        let options = app.buttons["calendar.options"]
         options.tap()
         app.buttons["My Shows Only"].tap()
         XCTAssertTrue(unrelated.waitForNonExistence(timeout: 12), app.debugDescription)

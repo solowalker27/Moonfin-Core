@@ -17,6 +17,7 @@ struct HomeLayout {
         var recommendationOptions: HomeRecommendationOptions?
         var rewatchOptions: RewatchOptions?
         var customRows: [HomeCustomRow]?
+        var releaseCalendarOptions: HomeReleaseCalendarOptions?
     }
 
     private var accounts: [String: AccountLayout]
@@ -75,6 +76,14 @@ struct HomeLayout {
         accounts[accountID, default: AccountLayout()].rewatchOptions = options
     }
 
+    func releaseCalendar(accountID: String) -> HomeReleaseCalendarOptions {
+        accounts[accountID]?.releaseCalendarOptions ?? HomeReleaseCalendarOptions()
+    }
+
+    mutating func setReleaseCalendar(_ options: HomeReleaseCalendarOptions, accountID: String) {
+        accounts[accountID, default: AccountLayout()].releaseCalendarOptions = options
+    }
+
     func isEnabled(row: String, accountID: String) -> Bool {
         if requiresOptIn(row) {
             return accounts[accountID]?.explicitlyEnabled?.contains(row) == true
@@ -96,7 +105,7 @@ struct HomeLayout {
 
     private func requiresOptIn(_ row: String) -> Bool {
         row.hasPrefix(SiloHomeRows.curatedPrefix) || row.hasPrefix(SeerrManagedShelf.homeRowPrefix) ||
-            HomeSupplement.allCases.contains { $0.id == row }
+            HomeReleaseSection(rawValue: row) != nil || HomeSupplement.allCases.contains { $0.id == row }
     }
 
     mutating func move(row: String, aheadOf other: String?, defaults: [String], accountID: String) {

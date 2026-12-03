@@ -9,7 +9,8 @@ final class ReleaseCalendarCountdownUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
-                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO",
+                               "-calendarScope", "everything", "-calendarSpoilerSafe", "NO"]
         app.launch()
 
         func tap(_ element: XCUIElement) {

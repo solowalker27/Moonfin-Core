@@ -332,7 +332,7 @@ struct ReleaseCalendarView: View {
     }
 }
 
-private struct ReleaseEntryView: View {
+struct ReleaseEntryView: View {
     let client: ReleaseCalendarClient
     let entry: ReleaseCalendarEntry
     let presentation: ReleaseCalendarPresentation
@@ -403,7 +403,7 @@ private struct ReleaseEntryView: View {
     }
 }
 
-private struct ReleaseCalendarArtworkView: View {
+struct ReleaseCalendarArtworkView: View {
     let url: URL
     let width: CGFloat
     let height: CGFloat
