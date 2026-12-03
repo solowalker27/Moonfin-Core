@@ -41,13 +41,15 @@ private struct MoonfinRootView: View {
     let demo: Bool
     let fresh: Bool
     @AppStorage("finishedWelcome") private var finishedWelcome = false
+    @AppStorage(NativeDetailStylePreferences.storageKey) private var detailStyleData = Data()
     @State private var finishedDemoWelcome = false
 
     var body: some View {
         Group {
             if demo {
                 if fresh && !finishedDemoWelcome {
-                    WelcomeView(skip: finishDemoWelcome, proceed: finishDemoWelcome)
+                    WelcomeView(detailAccountID: NativeDetailStylePreferences.demoAccountID,
+                                skip: finishDemoWelcome, proceed: finishDemoWelcome)
                 } else {
                     MoonfinLibraryShell(accounts: accounts, session: nil, demo: true)
                 }
@@ -71,6 +73,11 @@ private struct MoonfinRootView: View {
             }
         }
         .task { await accounts.restoreStartupAccount() }
+        .onChange(of: accounts.active?.accountID, initial: true) { _, id in
+            guard !demo, let id else { return }
+            var preferences = NativeDetailStylePreferences(data: detailStyleData)
+            if preferences.claimSetupChoice(for: id) { detailStyleData = preferences.data }
+        }
         .alert("Saved Accounts", isPresented: Binding(
             get: { accounts.error != nil },
             set: { if !$0 { accounts.error = nil } }

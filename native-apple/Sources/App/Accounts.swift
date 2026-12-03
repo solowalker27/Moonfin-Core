@@ -418,13 +418,16 @@ final class Accounts {
 }
 
 struct WelcomeView: View {
-    private enum Step { case welcome, appearance, homeRows }
+    private enum Step { case welcome, appearance, homeRows, detailStyle }
 
+    var detailAccountID: String? = nil
     let skip: (() -> Void)?
     let proceed: () -> Void
     @State private var step = Step.welcome
     @State private var homeRowsDraft: NativeHomeRowsStyle?
+    @State private var detailStyleDraft: NativeDetailStyle?
     @AppStorage(NativeHomeRowsStyle.storageKey) private var homeRowsStyle = NativeHomeRowsStyle.classic
+    @AppStorage(NativeDetailStylePreferences.storageKey) private var detailStyleData = Data()
 
     var body: some View {
         switch step {
@@ -434,11 +437,26 @@ struct WelcomeView: View {
             NativeSetupAppearanceView(back: { step = .welcome }, skip: skip ?? proceed, proceed: { step = .homeRows })
         case .homeRows:
             NativeSetupHomeRowsView(selection: Binding(get: { homeRowsDraft ?? homeRowsStyle }, set: { homeRowsDraft = $0 }),
-                back: { step = .appearance }, skip: skip ?? proceed, proceed: {
-                    if let homeRowsDraft { homeRowsStyle = homeRowsDraft }
-                    proceed()
-                })
+                back: { step = .appearance }, skip: skip ?? proceed, proceed: { step = .detailStyle })
+        case .detailStyle:
+            NativeSetupDetailStyleView(selection: Binding(get: { detailStyleDraft ?? savedDetailStyle }, set: { detailStyleDraft = $0 }),
+                back: { step = .homeRows }, skip: skip ?? proceed, proceed: finishChoices)
         }
+    }
+
+    private var savedDetailStyle: NativeDetailStyle {
+        guard let detailAccountID else { return .nouveau }
+        return NativeDetailStylePreferences(data: detailStyleData).style(for: detailAccountID)
+    }
+
+    private func finishChoices() {
+        if let homeRowsDraft { homeRowsStyle = homeRowsDraft }
+        if let detailStyleDraft {
+            var preferences = NativeDetailStylePreferences(data: detailStyleData)
+            preferences.set(detailStyleDraft, for: detailAccountID)
+            detailStyleData = preferences.data
+        }
+        proceed()
     }
 
     private var welcome: some View {

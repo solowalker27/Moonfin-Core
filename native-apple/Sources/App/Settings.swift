@@ -9,6 +9,7 @@ struct MoonfinSettingsView: View {
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @AppStorage("appearance") private var appearance = Appearance.system
     @AppStorage(NativeHomeRowsStyle.storageKey) private var homeRowsStyle = NativeHomeRowsStyle.classic
+    @AppStorage(NativeDetailStylePreferences.storageKey) private var detailStyleData = Data()
     @AppStorage(NativeBuiltInTheme.storageKey) private var builtInTheme = NativeBuiltInTheme.moonfin
     @AppStorage(ThemeStoreLibrary.storageKey) private var themeData = Data()
     @AppStorage("resumePlayback") private var resume = true
@@ -42,6 +43,17 @@ struct MoonfinSettingsView: View {
     private var calendarContext: MoonbaseFeatureContext? {
         guard kidsModePolicy.allows(.calendar) else { return nil }
         return accounts.featureMoonbaseContext(for: accounts.active)
+    }
+
+    private var detailStyle: Binding<NativeDetailStyle> {
+        let accountID = accounts.active?.accountID ?? NativeDetailStylePreferences.demoAccountID
+        return Binding(get: {
+            NativeDetailStylePreferences(data: detailStyleData).style(for: accountID)
+        }, set: { style in
+            var preferences = NativeDetailStylePreferences(data: detailStyleData)
+            preferences.set(style, for: accountID)
+            detailStyleData = preferences.data
+        })
     }
 
     private var opensTrailersExternally: Binding<Bool> {
@@ -226,6 +238,20 @@ struct MoonfinSettingsView: View {
                     .accessibilityValue(homeRowsStyle.title)
                 }
                 .accessibilityIdentifier("settings.homeRows")
+                NavigationLink {
+                    List {
+                        NativeDetailStyleChoices(selection: detailStyle, accessibilityPrefix: "settings.detailStyle.style")
+                    }
+                    .navigationTitle("Detail Style")
+                } label: {
+                    LabeledContent {
+                        detailStyle.wrappedValue.title
+                    } label: {
+                        Text("Detail Style")
+                    }
+                    .accessibilityValue(detailStyle.wrappedValue.title)
+                }
+                .accessibilityIdentifier("settings.detailStyle")
                 NavigationLink {
                     ThemeStoreView()
                 } label: {

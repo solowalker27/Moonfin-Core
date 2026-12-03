@@ -29,8 +29,10 @@ struct MediaDetailView: View {
     @State private var editingArtwork = false
     @State private var metadataAccountID: String?
     @State private var playbackPreparation: Task<Void, Never>?
+    @State private var showsMinimalistDetails = false
     @AppStorage("resumePlayback") private var resumePlayback = true
     @AppStorage(TrailerPlaybackPreferences.storageKey) private var trailerPreferencesData = Data()
+    @AppStorage(NativeDetailStylePreferences.storageKey) private var detailStyleData = Data()
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.locale) private var locale
     @Environment(\.kidsModePolicy) private var kidsModePolicy
@@ -45,6 +47,11 @@ struct MediaDetailView: View {
     }
 
     private var current: MediaItem { catalog.resolved(fetched ?? item) }
+
+    private var detailStyle: NativeDetailStyle {
+        let accountID = catalog.server?.session.accountID ?? NativeDetailStylePreferences.demoAccountID
+        return NativeDetailStylePreferences(data: detailStyleData).style(for: accountID).effective(for: current.type)
+    }
 
     private var trailerLookup: TrailerLookup? {
         guard checkedTrailersFor == item.id, fetched?.id == item.id,
@@ -89,13 +96,8 @@ struct MediaDetailView: View {
                     VStack(alignment: .leading, spacing: 24) {
                         header.padding(.horizontal, CatalogLayout.inset)
                         if current.hasChildren { childSection }
-                        if !kidsModePolicy.enabled {
-                            if !trailers.isEmpty && linkedTrailers.isEmpty { shelf("Trailers", items: trailers, wide: true) }
-                            if !extras.isEmpty { shelf("Extras", items: extras, wide: true) }
-                            if let people = current.people, !people.isEmpty { personShelf(people) }
-                            if !related.isEmpty { shelf("More Like This", items: related) }
-                            if !reviews.isEmpty { TitleReviewsShelf(reviews: reviews) }
-                        }
+                        if detailStyle == .minimalist { minimalistDetails }
+                        else { additionalSections }
                     }
                     .padding(.vertical, CatalogLayout.inset)
                 }
@@ -170,73 +172,170 @@ struct MediaDetailView: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 15) {
-            MediaArtwork(catalog: catalog, item: current, wide: true, prominent: true)
-                .frame(height: artHeight)
-                .clipShape(.rect(cornerRadius: 22))
-            Text(current.name)
-                .font(.largeTitle.bold())
-                .accessibilityAddTraits(.isHeader)
-            if !metadata.isEmpty {
-                Text(metadata)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            if kidsModePolicy.allows(.liveTV), let server = catalog.server, server.session.kind != .plex,
-               current.type == "Recording" || current.tags?.contains(where: {
-                   $0.caseInsensitiveCompare(MoonbaseIncompleteRecording.itemTag) == .orderedSame
-               }) == true {
-                MoonbaseRecordingDetailStatus(client: .init(session: server.session), recordingID: current.id)
-            }
-            if current.progress > 0, current.userData?.played != true {
-                ProgressView(value: current.progress)
-                    .accessibilityLabel("Playback progress")
-            }
-            actions
-            if !linkedTrailers.isEmpty {
-                TrailerChooserButton(choices: TrailerChoice.make(local: trailers, remote: []) + linkedTrailers,
-                                     play: play, prefersExternal: opensTrailersExternally)
-            }
-            if current.type == "Photo" {
-                PhotoGalleryButton(catalog: catalog, photo: current)
-                    .buttonStyle(.borderedProminent)
-            } else if current.type == "PhotoAlbum" || children.contains(where: { $0.type == "Photo" }) {
-                PhotoGalleryButton(catalog: catalog, album: current)
-                    .buttonStyle(.bordered)
-            }
-            #if os(iOS)
-            if let server = catalog.server, server.session.kind != .plex {
-                if kidsModePolicy.allows(.read), current.type == "Book" {
-                    NativeBookReaderButton(server: server, item: current)
-                } else if kidsModePolicy.allows(.systemPreview), current.type == "Photo" {
-                    DocumentPreviewButton(server: server, item: current)
-                } else if kidsModePolicy.allows(.download), current.type == "Series" {
-                    SmartDownloadControl(library: downloads, session: server.session, series: current)
+        Group {
+            switch detailStyle {
+            case .nouveau:
+                VStack(alignment: .leading, spacing: 15) {
+                    backdrop
+                    title
+                    titleMetadata
+                    playbackStatus
+                    actions
+                    additionalActions
+                    overview
                 }
-            }
-            #endif
-            if kidsModePolicy.allows(.chooseVersion), let sources = current.mediaSources, sources.count > 1 {
-                Picker("Version", selection: $mediaSourceID) {
-                    Text("Automatic").tag(String?.none)
-                    ForEach(sources) { source in
-                        Text(source.name ?? source.container?.uppercased() ?? "Video").tag(Optional(source.id))
-                    }
+            case .minimalist:
+                VStack(alignment: .leading, spacing: 15) {
+                    backdrop
+                    title
+                    playbackStatus
+                    primaryPlaybackAction
                 }
-                #if os(iOS)
-                .pickerStyle(.menu)
-                #endif
-            }
-            if !kidsModePolicy.enabled, let overview = current.overview, !overview.isEmpty {
-                Text(overview)
-                    .font(.body)
-                    .foregroundStyle(.secondary)
-                    #if os(iOS)
-                    .textSelection(.enabled)
-                    #endif
+            case .stage:
+                NativeTitleStage(posterWidth: stagePosterWidth, summaryMinimum: 270, poster: poster,
+                    primary: primaryPlaybackAction, summary: VStack(alignment: .leading, spacing: 15) {
+                        title
+                        titleMetadata
+                        playbackStatus
+                        secondaryActions
+                        additionalActions
+                        overview
+                    })
             }
         }
         #if os(tvOS)
         .focusSection()
+        #endif
+    }
+
+    private var backdrop: some View {
+        MediaArtwork(catalog: catalog, item: current, wide: true, prominent: true)
+            .frame(height: artHeight)
+            .clipShape(.rect(cornerRadius: 22))
+    }
+
+    private var poster: some View {
+        Color.clear.aspectRatio(2.0 / 3, contentMode: .fit)
+            .overlay { MediaArtwork(catalog: catalog, item: current, prominent: true) }
+            .clipShape(.rect(cornerRadius: 22))
+    }
+
+    private var title: some View {
+        Text(current.name)
+            .font(.largeTitle.bold())
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("detail.style.\(detailStyle.rawValue)")
+    }
+
+    @ViewBuilder private var titleMetadata: some View {
+        if !metadata.isEmpty {
+            Text(metadata).font(.subheadline).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var playbackStatus: some View {
+        if kidsModePolicy.allows(.liveTV), let server = catalog.server, server.session.kind != .plex,
+           current.type == "Recording" || current.tags?.contains(where: {
+               $0.caseInsensitiveCompare(MoonbaseIncompleteRecording.itemTag) == .orderedSame
+           }) == true {
+            MoonbaseRecordingDetailStatus(client: .init(session: server.session), recordingID: current.id)
+        }
+        if current.progress > 0, current.userData?.played != true {
+            ProgressView(value: current.progress)
+                .accessibilityLabel("Playback progress")
+        }
+    }
+
+    @ViewBuilder private var additionalActions: some View {
+        if !linkedTrailers.isEmpty {
+            TrailerChooserButton(choices: TrailerChoice.make(local: trailers, remote: []) + linkedTrailers,
+                                 play: play, prefersExternal: opensTrailersExternally)
+        }
+        if current.type == "Photo" {
+            PhotoGalleryButton(catalog: catalog, photo: current)
+                .buttonStyle(.borderedProminent)
+        } else if current.type == "PhotoAlbum" || children.contains(where: { $0.type == "Photo" }) {
+            PhotoGalleryButton(catalog: catalog, album: current)
+                .buttonStyle(.bordered)
+        }
+        #if os(iOS)
+        if let server = catalog.server, server.session.kind != .plex {
+            if kidsModePolicy.allows(.read), current.type == "Book" {
+                NativeBookReaderButton(server: server, item: current)
+            } else if kidsModePolicy.allows(.systemPreview), current.type == "Photo" {
+                DocumentPreviewButton(server: server, item: current)
+            } else if kidsModePolicy.allows(.download), current.type == "Series" {
+                SmartDownloadControl(library: downloads, session: server.session, series: current)
+            }
+        }
+        #endif
+        if kidsModePolicy.allows(.chooseVersion), let sources = current.mediaSources, sources.count > 1 {
+            Picker("Version", selection: $mediaSourceID) {
+                Text("Automatic").tag(String?.none)
+                ForEach(sources) { source in
+                    Text(source.name ?? source.container?.uppercased() ?? "Video").tag(Optional(source.id))
+                }
+            }
+            #if os(iOS)
+            .pickerStyle(.menu)
+            #endif
+        }
+    }
+
+    @ViewBuilder private var overview: some View {
+        if !kidsModePolicy.enabled, let overview = current.overview, !overview.isEmpty {
+            Text(overview)
+                .font(.body)
+                .foregroundStyle(.secondary)
+                #if os(iOS)
+                .textSelection(.enabled)
+                #endif
+        }
+    }
+
+    private var minimalistDetails: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Button {
+                showsMinimalistDetails.toggle()
+            } label: {
+                Label(showsMinimalistDetails ? "Hide Details" : "More Details",
+                      systemImage: showsMinimalistDetails ? "chevron.up" : "chevron.down")
+            }
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("detail.style.moreInfo")
+            if showsMinimalistDetails { minimalistDetailsContents }
+        }
+        .padding(.horizontal, CatalogLayout.inset)
+        #if os(tvOS)
+        .focusSection()
+        #endif
+    }
+
+    private var minimalistDetailsContents: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            titleMetadata
+            secondaryActions
+            additionalActions
+            overview
+            additionalSections
+        }
+    }
+
+    @ViewBuilder private var additionalSections: some View {
+        if !kidsModePolicy.enabled {
+            if !trailers.isEmpty && linkedTrailers.isEmpty { shelf("Trailers", items: trailers, wide: true) }
+            if !extras.isEmpty { shelf("Extras", items: extras, wide: true) }
+            if let people = current.people, !people.isEmpty { personShelf(people) }
+            if !related.isEmpty { shelf("More Like This", items: related) }
+            if !reviews.isEmpty { TitleReviewsShelf(reviews: reviews) }
+        }
+    }
+
+    private var stagePosterWidth: CGFloat {
+        #if os(tvOS)
+        320
+        #else
+        sizeClass == .regular ? 220 : 156
         #endif
     }
 
@@ -248,6 +347,18 @@ struct MediaDetailView: View {
     }
 
     @ViewBuilder private var actionButtons: some View {
+        primaryPlaybackAction
+        secondaryActionButtons
+    }
+
+    private var secondaryActions: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) { secondaryActionButtons }
+            VStack(alignment: .leading, spacing: 12) { secondaryActionButtons }
+        }
+    }
+
+    @ViewBuilder private var primaryPlaybackAction: some View {
         if current.isPlayable {
             Button {
                 var selected = current
@@ -272,6 +383,9 @@ struct MediaDetailView: View {
             .disabled(playbackPreparation != nil)
             .accessibilityIdentifier("detail.play-container")
         }
+    }
+
+    @ViewBuilder private var secondaryActionButtons: some View {
         if kidsModePolicy.enabled, current.isPlayable, current.progress > 0, kidsModePolicy.allows(.restart) {
             Button("Restart", systemImage: "restart", action: restart)
                 .buttonStyle(.bordered)

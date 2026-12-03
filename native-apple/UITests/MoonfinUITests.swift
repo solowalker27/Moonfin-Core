@@ -42,6 +42,7 @@ final class MoonfinUITests: XCTestCase {
         let homeNext = app.buttons["setup.homeRows.continue"]
         XCTAssertTrue(homeNext.waitForExistence(timeout: timeout))
         homeNext.tap()
+        finishDetailSetup(in: app)
         XCTAssertTrue(app.staticTexts["Continue Watching"].waitForExistence(timeout: timeout))
 
         app.terminate()
@@ -76,6 +77,7 @@ final class MoonfinUITests: XCTestCase {
             XCTAssertEqual(preview.value as? String, name)
         }
         app.buttons["setup.homeRows.continue"].tap()
+        finishDetailSetup(in: app)
         XCTAssertTrue(app.staticTexts["Continue Watching"].waitForExistence(timeout: timeout))
         let detailPanel = element("home.carousel.resume", in: app)
         for _ in 0..<5 where !detailPanel.exists { app.swipeUp() }
@@ -133,6 +135,73 @@ final class MoonfinUITests: XCTestCase {
         for _ in 0..<8 where !saved.isHittable { app.swipeUp() }
         XCTAssertTrue(saved.exists)
         XCTAssertEqual(saved.value as? String, initial)
+    }
+
+    func testSetupDetailStyleChangesTheTitlePageAndSettingsCanSwitchIt() {
+        let app = launchDemo(extraArguments: ["--fresh"])
+        for id in ["setup.continue", "setup.appearance.continue", "setup.homeRows.continue"] {
+            let next = app.buttons[id]
+            XCTAssertTrue(next.waitForExistence(timeout: timeout))
+            next.tap()
+        }
+        let preview = element("setup.detailStyle.preview", in: app)
+        XCTAssertTrue(preview.waitForExistence(timeout: timeout))
+        for (id, label) in [("minimalist", "Minimalist"), ("stage", "Stage")] {
+            let choice = app.buttons["setup.detailStyle.style.\(id)"]
+            for _ in 0..<4 where !choice.isHittable { app.swipeUp() }
+            XCTAssertTrue(choice.isHittable)
+            choice.tap()
+            XCTAssertEqual(preview.value as? String, label)
+        }
+        finishDetailSetup(in: app)
+        let featured = app.buttons["catalog.featured"]
+        XCTAssertTrue(featured.waitForExistence(timeout: timeout))
+        featured.tap()
+        let stageTitle = element("detail.style.stage", in: app)
+        XCTAssertTrue(stageTitle.waitForExistence(timeout: timeout))
+        let play = app.buttons["detail.play"]
+        XCTAssertTrue(play.exists)
+        if app.frame.width >= 700 {
+            XCTAssertLessThan(play.frame.maxX, stageTitle.frame.minX)
+        } else {
+            XCTAssertLessThan(play.frame.maxY, stageTitle.frame.minY)
+        }
+
+        destination("Settings", in: app).tap()
+        let preference = element("settings.detailStyle", in: app)
+        for _ in 0..<6 where !preference.isHittable { app.swipeUp() }
+        XCTAssertTrue(preference.isHittable)
+        XCTAssertEqual(preference.value as? String, "Stage")
+        preference.tap()
+        let minimalist = app.buttons["settings.detailStyle.style.minimalist"]
+        XCTAssertTrue(minimalist.waitForExistence(timeout: timeout))
+        minimalist.tap()
+
+        destination("Home", in: app).tap()
+        if featured.isHittable { featured.tap() }
+        XCTAssertTrue(element("detail.style.minimalist", in: app).waitForExistence(timeout: timeout))
+        XCTAssertTrue(app.buttons["detail.play"].exists)
+        XCTAssertFalse(app.buttons["detail.favorite"].isHittable)
+        let more = app.buttons["detail.style.moreInfo"]
+        for _ in 0..<4 where !more.isHittable { app.swipeUp() }
+        XCTAssertTrue(more.isHittable)
+        more.tap()
+        XCTAssertTrue(app.buttons["Hide Details"].waitForExistence(timeout: timeout))
+        let favorite = app.buttons["detail.favorite"]
+        for _ in 0..<4 where !favorite.isHittable { app.swipeUp() }
+        XCTAssertTrue(favorite.isHittable)
+
+        destination("Settings", in: app).tap()
+        let restore = app.buttons["settings.detailStyle.style.nouveau"]
+        if !restore.exists { preference.tap() }
+        XCTAssertTrue(restore.waitForExistence(timeout: timeout))
+        restore.tap()
+    }
+
+    private func finishDetailSetup(in app: XCUIApplication) {
+        let finish = app.buttons["setup.detailStyle.continue"]
+        XCTAssertTrue(finish.waitForExistence(timeout: timeout))
+        finish.tap()
     }
 
     func testFirstRunThemeStepKeepsBackAndSkipAvailableAtAccessibilityTextSize() {
