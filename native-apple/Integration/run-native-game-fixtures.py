@@ -12,8 +12,8 @@ from tempfile import TemporaryDirectory, mkdtemp
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def build_fixture_core(directory):
-    name = "fceumm_libretro"
+def build_fixture_core(directory, core="fceumm"):
+    name = f"{core}_libretro"
     framework = directory / f"{name}.framework"
     framework.mkdir()
     binary = framework / name
@@ -25,7 +25,7 @@ def build_fixture_core(directory):
     with (framework / "Info.plist").open("wb") as plist:
         plistlib.dump({
             "CFBundleExecutable": name,
-            "CFBundleIdentifier": "org.moonfin.native.stub-game-core",
+            "CFBundleIdentifier": f"org.moonfin.native.stub-game-core.{core.replace('_', '-')}",
             "CFBundlePackageType": "FMWK",
             "CFBundleShortVersionString": "1.0",
             "CFBundleVersion": "1",
@@ -43,6 +43,7 @@ def main():
     with TemporaryDirectory(prefix="moonfin-games-fixture-") as work:
         directory = Path(work)
         binary = build_fixture_core(directory)
+        build_fixture_core(directory, core="pcsx_rearmed")
         fixture = subprocess.Popen([
             "python3", str(ROOT / "native-apple/Integration/run-moonbase-games-fixture.py"),
         ], stdout=subprocess.PIPE, text=True)
@@ -63,6 +64,7 @@ def main():
                 "-only-testing:MoonfinNativeTests/NativeGameControllerPresetTests",
                 "-only-testing:MoonfinNativeTests/NativeTouchGameLayoutTests",
                 "-only-testing:MoonfinNativeTests/NativeTouchGameInputTests",
+                "-only-testing:MoonfinNativeTests/NativeGameAnalogTests",
                 "-only-testing:MoonfinNativeTests/NativeGameSaveTests",
                 "-only-testing:MoonfinNativeTests/NativeGameContentTests",
                 "-only-testing:MoonfinNativeTests/NativeGameDiskTests",
@@ -77,6 +79,7 @@ def main():
                 "-only-testing:MoonfinNativeUITests/MoonbaseGamesUITests/testControllerMappingSheet",
                 "-only-testing:MoonfinNativeUITests/MoonbaseGamesUITests/testNativeTouchPadResizesAroundTheGameOnRotation",
                 "-only-testing:MoonfinNativeUITests/MoonbaseGamesUITests/testSlidingBetweenNativeTouchButtonsReachesTheCore",
+                "-only-testing:MoonfinNativeUITests/MoonbaseGamesUITests/testPlayStationDualShockMovesBothSticksAndReleasesThem",
                 "-only-testing:MoonfinNativeUITests/MoonbaseGamesUITests/testGameCoreSettingsPersistAcrossSessions",
                 "-only-testing:MoonfinNativeUITests/MoonbaseGamesUITests/testRestartsWithCoreSettingsAndResetsThemToTheirSavedDefaults",
                 "-only-testing:MoonfinNativeUITests/MoonbaseGamesUITests/testOpensARelatedGamesFullDetailsAndReturnsToTheOriginalGame",

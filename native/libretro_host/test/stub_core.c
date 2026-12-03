@@ -33,7 +33,9 @@ static retro_input_state_t input_state_cb;
 static uint8_t framebuffer[STUB_WIDTH * STUB_HEIGHT * 4];
 static int32_t frame_counter;
 #ifdef MOONFIN_TRACE_TOUCH_INPUT
+#define STUB_DUALSHOCK_DEVICE RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 1)
 static uint16_t observed_touch_mask;
+static unsigned observed_analog_axes;
 #endif
 static int32_t speed_fast;
 static int32_t pattern_mode;
@@ -180,6 +182,9 @@ static struct retro_controller_description controller_types_0[] = {
     {controller_label_classic, STUB_CLASSIC_PAD},
     {controller_label_modern, RETRO_DEVICE_JOYPAD},
     {controller_label_lightgun, RETRO_DEVICE_LIGHTGUN},
+#ifdef MOONFIN_TRACE_TOUCH_INPUT
+    {"DualShock", STUB_DUALSHOCK_DEVICE},
+#endif
 };
 static struct retro_controller_description controller_types_1[] = {
     {controller_label_mouse, RETRO_DEVICE_MOUSE},
@@ -194,7 +199,7 @@ static struct retro_controller_description controller_types_4[] = {
     {controller_label_extra, RETRO_DEVICE_ANALOG},
 };
 static struct retro_controller_info controller_info[] = {
-    {controller_types_0, 3},
+    {controller_types_0, sizeof(controller_types_0) / sizeof(controller_types_0[0])},
     {controller_types_1, 1},
     {controller_types_2, 1},
     {controller_types_3, 1},
@@ -234,6 +239,16 @@ static struct retro_input_descriptor input_descriptors[] = {
      RETRO_DEVICE_ID_JOYPAD_R2, id_label_port2_r2},
     {0, 0, 0, 0, NULL},
 };
+
+#ifdef MOONFIN_TRACE_TOUCH_INPUT
+static const struct retro_input_descriptor dualshock_descriptors[] = {
+    {0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X, "Left Stick X"},
+    {0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y, "Left Stick Y"},
+    {0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X, "Right Stick X"},
+    {0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y, "Right Stick Y"},
+    {0, 0, 0, 0, NULL},
+};
+#endif
 
 static void stash_reset(void) {
   stashed_value = NULL;
@@ -546,6 +561,7 @@ void retro_init(void) {
   frame_counter = 0;
 #ifdef MOONFIN_TRACE_TOUCH_INPUT
   observed_touch_mask = 0;
+  observed_analog_axes = 0;
 #endif
   memset(controller_devices, 0, sizeof(controller_devices));
   // A restart reloads the core into the same process, and the host drains its
@@ -996,6 +1012,17 @@ void retro_run(void) {
     b = 0x30;
     if (observed_touch_mask & (1u << RETRO_DEVICE_ID_JOYPAD_A)) b += 0x40;
     if (observed_touch_mask & (1u << RETRO_DEVICE_ID_JOYPAD_B)) b += 0x40;
+    if (controller_devices[0] == STUB_DUALSHOCK_DEVICE) {
+      int16_t lx = input_state_cb(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
+      int16_t ly = input_state_cb(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
+      int16_t rx = input_state_cb(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X);
+      int16_t ry = input_state_cb(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y);
+      if (lx > 8000) observed_analog_axes |= 1;
+      if (ry < -8000) observed_analog_axes |= 2;
+      // Blue remembers each test movement; green shows whether any axis is live.
+      b = 0x30 + 0x40 * ((observed_analog_axes & 1) + ((observed_analog_axes >> 1) & 1));
+      g = (lx || ly || rx || ry) ? 0xe0 : 0;
+    }
 #endif
     for (int y = 0; y < STUB_HEIGHT; y++) {
       for (int x = 0; x < STUB_WIDTH; x++) {
@@ -1062,6 +1089,13 @@ size_t retro_get_memory_size(unsigned id) {
 // Unused libretro entry points.
 void retro_set_controller_port_device(unsigned port, unsigned device) {
   if (port < 4) controller_devices[port] = device;
+#ifdef MOONFIN_TRACE_TOUCH_INPUT
+  if (port == 0) {
+    const struct retro_input_descriptor *descriptors =
+        device == STUB_DUALSHOCK_DEVICE ? dualshock_descriptors : input_descriptors;
+    env_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void *)descriptors);
+  }
+#endif
 }
 bool retro_load_game_special(unsigned type, const struct retro_game_info *info,
                              size_t num) {

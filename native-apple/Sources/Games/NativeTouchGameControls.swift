@@ -5,11 +5,14 @@ struct NativeTouchGameControls<Picture: View>: View {
     let runner: NativeGameRunner
     let preset: NativeTouchGamePreset
     let controlsDisabled: Bool
+    let showsSticks: Bool
+    let analogEnabled: Bool
     @ViewBuilder let picture: () -> Picture
     @GestureState private var tracksTouch = false
     @State private var hitTargets = NativeTouchGameHitTargets(frames: [:])
     @State private var touchInput = NativeTouchGameInput<SpatialEventCollection.Event.ID>()
     @State private var touchMask: UInt16 = 0
+    @State private var sentSticks = GameAnalogSticks.zero
     @State private var pendingInput: Task<Void, Never>?
     private let touchSpace = "games.touch.surface"
 
@@ -27,14 +30,14 @@ struct NativeTouchGameControls<Picture: View>: View {
                             faceControls(sizing)
                         }
                         .frame(maxWidth: 720)
-                        systemControls(sizing)
+                        lowerControls(sizing)
                     }
                 case .besidePicture:
                     HStack(spacing: sizing.spacing) {
                         directionalControls(sizing)
                         VStack(spacing: 8) {
                             picture()
-                            systemControls(sizing)
+                            lowerControls(sizing)
                         }
                         faceControls(sizing)
                     }
@@ -44,12 +47,13 @@ struct NativeTouchGameControls<Picture: View>: View {
             .contentShape(Rectangle())
             .coordinateSpace(name: touchSpace)
             .gesture(touchGesture)
-            .onPreferenceChange(NativeTouchGameFrames.self) { frames in
-                if frames != hitTargets.frames {
+            .onPreferenceChange(NativeTouchGameFrames.self) { targets in
+                if targets != hitTargets {
                     releaseTouches()
-                    hitTargets = NativeTouchGameHitTargets(frames: frames)
+                    hitTargets = targets
                 }
             }
+            .onChange(of: analogEnabled, releaseTouches)
             .onChange(of: tracksTouch) {
                 if !tracksTouch { releaseTouches() }
             }
@@ -67,29 +71,30 @@ struct NativeTouchGameControls<Picture: View>: View {
                 guard !controlsDisabled else { return }
                 for event in events where event.kind == .touch || event.kind == .pencil {
                     switch event.phase {
-                    case .active: touchInput.move(event.id, to: event.location, targets: hitTargets)
+                    case .active: touchInput.move(event.id, to: event.location, targets: hitTargets, analogEnabled: analogEnabled)
                     case .ended, .cancelled: touchInput.end(event.id)
                     @unknown default: touchInput.end(event.id)
                     }
                 }
-                sendTouchMask(touchInput.mask)
+                sendTouchState(mask: touchInput.mask, sticks: touchInput.sticks)
             }
             .onEnded { _ in releaseTouches() }
     }
 
     private func releaseTouches() {
         touchInput.reset()
-        sendTouchMask(0)
+        sendTouchState(mask: 0, sticks: .zero)
     }
 
-    private func sendTouchMask(_ mask: UInt16) {
-        guard touchMask != mask else { return }
+    private func sendTouchState(mask: UInt16, sticks: GameAnalogSticks) {
+        guard touchMask != mask || sentSticks != sticks else { return }
         touchMask = mask
+        sentSticks = sticks
         let previous = pendingInput
         // Preserve press/release order even when both events arrive before the runner polls.
         pendingInput = Task {
             await previous?.value
-            await runner.setTouchInputs(mask)
+            await runner.setTouchInputs(mask, sticks: sticks)
         }
     }
 
@@ -127,6 +132,58 @@ struct NativeTouchGameControls<Picture: View>: View {
         .accessibilityLabel("Face Buttons")
     }
 
+    private func lowerControls(_ sizing: NativeTouchGameSizing) -> some View {
+        VStack(spacing: sizing.spacing) {
+            if showsSticks {
+                HStack(spacing: sizing.spacing) {
+                    stick(.left, size: sizing.buttonSize)
+                    Spacer(minLength: 0)
+                    stick(.right, size: sizing.buttonSize)
+                }
+                .frame(maxWidth: 232)
+            }
+            systemControls(sizing)
+        }
+    }
+
+    private func stick(_ side: GameAnalogSide, size: CGFloat) -> some View {
+        let axes = touchInput.displayedSticks[side]
+        return Circle()
+            .fill(.thinMaterial)
+            .overlay {
+                Circle()
+                    .fill(axes == .zero ? Color.secondary : Color.accentColor)
+                    .frame(width: size * 0.44, height: size * 0.44)
+                    .offset(x: size * 0.23 * CGFloat(axes.x) / 32767,
+                            y: size * 0.23 * CGFloat(axes.y) / 32767)
+            }
+            .frame(width: size, height: size)
+            .background {
+                GeometryReader { geometry in
+                    Color.clear.preference(key: NativeTouchGameFrames.self, value:
+                        NativeTouchGameHitTargets(frames: [:], stickFrames: [side: geometry.frame(in: .named(touchSpace))]))
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(side == .left ? Text("Left Stick") : Text("Right Stick"))
+            .accessibilityIdentifier(side == .left ? "games.touch.stick.left" : "games.touch.stick.right")
+            .accessibilityAction(named: Text("Move Up")) { pulseStick(side, direction: .up, x: 0, y: -32767) }
+            .accessibilityAction(named: Text("Move Down")) { pulseStick(side, direction: .down, x: 0, y: 32767) }
+            .accessibilityAction(named: Text("Move Left")) { pulseStick(side, direction: .left, x: -32767, y: 0) }
+            .accessibilityAction(named: Text("Move Right")) { pulseStick(side, direction: .right, x: 32767, y: 0) }
+            .disabled(controlsDisabled)
+    }
+
+    private func pulseStick(_ side: GameAnalogSide, direction: NativeGameButton, x: Int16, y: Int16) {
+        Task {
+            if analogEnabled {
+                await runner.pulseTouchStick(side, axes: GameAnalogAxes(x: x, y: y))
+            } else {
+                await runner.pulseTouchInput(direction)
+            }
+        }
+    }
+
     private func systemControls(_ sizing: NativeTouchGameSizing) -> some View {
         HStack(spacing: sizing.spacing) {
             ForEach(preset.systemButtons, id: \.input) { key in
@@ -160,7 +217,8 @@ struct NativeTouchGameControls<Picture: View>: View {
         .foregroundStyle(touchMask & key.input.mask == 0 ? Color.primary : Color.accentColor)
         .background {
             GeometryReader { geometry in
-                Color.clear.preference(key: NativeTouchGameFrames.self, value: [key.input: geometry.frame(in: .named(touchSpace))])
+                Color.clear.preference(key: NativeTouchGameFrames.self, value:
+                    NativeTouchGameHitTargets(frames: [key.input: geometry.frame(in: .named(touchSpace))]))
             }
         }
         .contentShape(Capsule())
@@ -173,10 +231,12 @@ struct NativeTouchGameControls<Picture: View>: View {
 }
 
 private struct NativeTouchGameFrames: PreferenceKey {
-    static let defaultValue: [NativeGameButton: CGRect] = [:]
+    static let defaultValue = NativeTouchGameHitTargets(frames: [:])
 
-    static func reduce(value: inout [NativeGameButton: CGRect], nextValue: () -> [NativeGameButton: CGRect]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
+    static func reduce(value: inout NativeTouchGameHitTargets, nextValue: () -> NativeTouchGameHitTargets) {
+        let targets = nextValue()
+        value.frames.merge(targets.frames, uniquingKeysWith: { _, latest in latest })
+        value.stickFrames.merge(targets.stickFrames, uniquingKeysWith: { _, latest in latest })
     }
 }
 #endif

@@ -33,6 +33,10 @@ DISC = {"id": "earth", "title": "Planet Earth", "system": "PlayStation", "core":
 BAD_DISC = {"id": "bad-disc", "title": "Incomplete Disc", "system": "PlayStation", "core": "psx", "fileName": "Bad.cue"}
 
 
+ANALOG_GAME = {"id": "analog-quest", "title": "Analog Quest", "system": "PlayStation", "core": "psx",
+               "fileName": "analog-quest.iso", "overview": "A generated analog input fixture."}
+
+
 class StreamingBuffer(BytesIO):
     def seek(self, *_):
         raise OSError("This archive is streamed")
@@ -76,12 +80,22 @@ class GameFixture(BaseHTTPRequestHandler):
             game = GAME if mode == "added" else OWL
             self.respond(200, [{key: value for key, value in game.items() if key != "overview"}])
         elif url.path == "/Moonfin/Games/retro/Systems" and self.authorized():
-            self.respond(200, [{"id": "nes", "name": "Nintendo Entertainment System", "core": "fceumm", "gameCount": 2}])
+            self.respond(200, [
+                {"id": "nes", "name": "Nintendo Entertainment System", "core": "fceumm", "gameCount": 2},
+                {"id": "psx", "name": "PlayStation", "core": "pcsx_rearmed", "gameCount": 1},
+            ])
         elif url.path == "/Moonfin/Games/retro/Games" and self.authorized():
-            if parse_qs(url.query) != {"system": ["nes"]}:
+            query = parse_qs(url.query)
+            if query == {"system": ["nes"]}:
+                self.respond(200, [GAME, {key: value for key, value in OWL.items() if key != "overview"}])
+            elif query == {"system": ["psx"]}:
+                self.respond(200, [ANALOG_GAME])
+            else:
                 self.respond(400, {})
-                return
-            self.respond(200, [GAME, {key: value for key, value in OWL.items() if key != "overview"}])
+        elif url.path == "/Moonfin/Games/retro/Games/analog-quest" and self.authorized():
+            self.respond(200, ANALOG_GAME)
+        elif url.path == "/Moonfin/Games/retro/Rom/analog-quest" and self.authorized():
+            self.respond_bytes(b"synthetic analog input fixture", "application/octet-stream")
         elif url.path == "/Moonfin/Games/retro/Games/fox" and self.authorized():
             self.respond(200, GAME)
         elif url.path == "/Moonfin/Games/retro/Games/owl" and self.authorized():

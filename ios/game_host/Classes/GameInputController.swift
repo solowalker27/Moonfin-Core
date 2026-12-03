@@ -2,6 +2,50 @@ import Foundation
 import GameController
 import libretro_host
 
+enum GameAnalogSide: Hashable, Sendable { case left, right }
+
+struct GameAnalogAxes: Equatable, Sendable {
+  let x: Int16
+  let y: Int16
+
+  static let zero = Self(x: 0, y: 0)
+
+  init(x: Int16, y: Int16) {
+    self.x = x
+    self.y = y
+  }
+
+  init(normalizedX: Double, normalizedY: Double) {
+    self.init(x: Self.signedAxis(normalizedX), y: Self.signedAxis(normalizedY))
+  }
+
+  private static func signedAxis(_ value: Double) -> Int16 {
+    guard value.isFinite else { return 0 }
+    return Int16((max(-1, min(1, value)) * 32767).rounded())
+  }
+}
+
+struct GameAnalogSticks: Equatable, Sendable {
+  var left: GameAnalogAxes
+  var right: GameAnalogAxes
+
+  static let zero = Self(left: .zero, right: .zero)
+
+  subscript(side: GameAnalogSide) -> GameAnalogAxes {
+    get { side == .left ? left : right }
+    set {
+      switch side {
+      case .left: left = newValue
+      case .right: right = newValue
+      }
+    }
+  }
+
+  func overlay(_ touch: Self) -> Self {
+    Self(left: touch.left == .zero ? left : touch.left, right: touch.right == .zero ? right : touch.right)
+  }
+}
+
 // Maps connected controllers to per-port RetroPad bitmasks and reports every
 // change to the host's input latch (lh_set_input) as it happens, so a press
 // shorter than one core frame still lands. Button changes on port 0 also
@@ -39,6 +83,10 @@ final class GameInputController {
   private let startPolicy: StartPolicy
   private var portMasks = [UInt16](repeating: 0, count: 4)
   private var physicalMasks = [UInt16](repeating: 0, count: 4)
+  private var physicalStickDirections = [UInt16](repeating: 0, count: 4)
+  private var physicalSticks = [GameAnalogSticks](repeating: .zero, count: 4)
+  private var touchSticks = GameAnalogSticks.zero
+  private var nativeAnalogPorts: UInt32 = 0
   private var devices = [ObjectIdentifier?](repeating: nil, count: 4)
   private var deviceProfiles = [GameControllerDevice?](repeating: nil, count: 4)
   private var bindings: [GameControllerKey: GameControllerBindings] = [:]
@@ -82,11 +130,52 @@ final class GameInputController {
     maskLock.withLock {
       self.bindings = bindings
       for port in portMasks.indices where deviceProfiles[port] != nil {
-        let systemButtons = portMasks[port] & (Pad.start | Pad.select)
-        portMasks[port] = remapLocked(physicalMasks[port], port: port) | systemButtons
-        pushLocked(port)
+        updateMappedPortLocked(port)
       }
     }
+  }
+
+  func setNativeAnalogPorts(_ ports: UInt32) {
+    maskLock.withLock {
+      guard startPolicy != .flutter, nativeAnalogPorts != ports else { return }
+      let changedPorts = nativeAnalogPorts ^ ports
+      nativeAnalogPorts = ports
+      if changedPorts & 1 != 0 { touchSticks = .zero }
+      for port in portMasks.indices where changedPorts & (1 << port) != 0 {
+        updateMappedPortLocked(port)
+      }
+    }
+  }
+
+  func clearNativeAnalogAxes() {
+    maskLock.withLock {
+      touchSticks = .zero
+      physicalSticks = [GameAnalogSticks](repeating: .zero, count: portMasks.count)
+      pushAllLocked()
+    }
+  }
+
+  func setNativePadState(mask: UInt16, sticks: GameAnalogSticks) {
+    maskLock.withLock {
+      dartMask = mask
+      touchSticks = isAnalogLocked(0) ? sticks : .zero
+      pushLocked(0)
+    }
+  }
+
+  private func updateMappedPortLocked(_ port: Int) {
+    let systemButtons = portMasks[port] & (Pad.start | Pad.select)
+    portMasks[port] = mappedPhysicalInputLocked(port) | systemButtons
+    pushLocked(port)
+  }
+
+  private func isAnalogLocked(_ port: Int) -> Bool {
+    startPolicy != .flutter && nativeAnalogPorts & (1 << port) != 0
+  }
+
+  private func mappedPhysicalInputLocked(_ port: Int) -> UInt16 {
+    let stickDirections = isAnalogLocked(port) ? 0 : physicalStickDirections[port]
+    return remapLocked(physicalMasks[port] | stickDirections, port: port)
   }
 
   func start() {
@@ -130,6 +219,10 @@ final class GameInputController {
     dartMask = 0
     portMasks = [0, 0, 0, 0]
     physicalMasks = [0, 0, 0, 0]
+    physicalStickDirections = [0, 0, 0, 0]
+    physicalSticks = [GameAnalogSticks](repeating: .zero, count: portMasks.count)
+    touchSticks = .zero
+    nativeAnalogPorts = 0
     pushAllLocked()
     host = nil
     maskLock.unlock()
@@ -165,7 +258,14 @@ final class GameInputController {
   // consistent snapshot.
   private func pushLocked(_ port: Int) {
     guard let host, port >= 0, port < portMasks.count else { return }
-    lh_set_input(host, Int32(port), maskLocked(forPort: port))
+    let mask = maskLocked(forPort: port)
+    if startPolicy == .flutter {
+      lh_set_input(host, Int32(port), mask)
+    } else {
+      let hardware = isAnalogLocked(port) ? physicalSticks[port] : .zero
+      let sticks = port == 0 ? hardware.overlay(touchSticks) : hardware
+      lh_set_pad_state(host, Int32(port), mask, sticks.left.x, sticks.left.y, sticks.right.x, sticks.right.y, 0, 0)
+    }
   }
 
   private func pushAllLocked() {
@@ -179,8 +279,7 @@ final class GameInputController {
     maskLock.unlock()
   }
 
-  // Dart's on-screen sticks. Physical sticks are folded into d-pad bits
-  // above, so Dart is the only analog source here and nothing merges.
+  // Flutter sends its virtual axes separately from its digital button state.
   func setDartPadState(
     lx: Int16, ly: Int16, rx: Int16, ry: Int16, l2: UInt16, r2: UInt16
   ) {
@@ -271,8 +370,11 @@ final class GameInputController {
         guard identifier != devices[port] else { continue }
         devices[port] = identifier
         physicalMasks[port] = 0
+        physicalStickDirections[port] = 0
+        physicalSticks[port] = .zero
         portMasks[port] = 0
         if port == 0 {
+          touchSticks = .zero
           cancelStartHoldLocked()
           televisionMenuPressed = false
         }
@@ -298,27 +400,42 @@ final class GameInputController {
     if pad.buttonB.isPressed { mask |= Pad.a }
     if pad.buttonX.isPressed { mask |= Pad.y }
     if pad.buttonY.isPressed { mask |= Pad.x }
-    if pad.dpad.up.isPressed || pad.leftThumbstick.up.isPressed { mask |= Pad.up }
-    if pad.dpad.down.isPressed || pad.leftThumbstick.down.isPressed { mask |= Pad.down }
-    if pad.dpad.left.isPressed || pad.leftThumbstick.left.isPressed { mask |= Pad.left }
-    if pad.dpad.right.isPressed || pad.leftThumbstick.right.isPressed { mask |= Pad.right }
+    if pad.dpad.up.isPressed { mask |= Pad.up }
+    if pad.dpad.down.isPressed { mask |= Pad.down }
+    if pad.dpad.left.isPressed { mask |= Pad.left }
+    if pad.dpad.right.isPressed { mask |= Pad.right }
+    var stickDirections: UInt16 = 0
+    if pad.leftThumbstick.up.isPressed { stickDirections |= Pad.up }
+    if pad.leftThumbstick.down.isPressed { stickDirections |= Pad.down }
+    if pad.leftThumbstick.left.isPressed { stickDirections |= Pad.left }
+    if pad.leftThumbstick.right.isPressed { stickDirections |= Pad.right }
     if pad.leftShoulder.isPressed { mask |= Pad.l }
     if pad.rightShoulder.isPressed { mask |= Pad.r }
     if pad.leftTrigger.isPressed { mask |= Pad.l2 }
     if pad.rightTrigger.isPressed { mask |= Pad.r2 }
     if pad.leftThumbstickButton?.isPressed == true { mask |= Pad.l3 }
     if pad.rightThumbstickButton?.isPressed == true { mask |= Pad.r3 }
+    let sticks = GameAnalogSticks(left: axes(pad.leftThumbstick), right: axes(pad.rightThumbstick))
     updatePhysicalInput(mask: mask, menu: pad.buttonMenu.isPressed,
-                        options: pad.buttonOptions?.isPressed == true, port: port, controllerID: controllerID)
+                        options: pad.buttonOptions?.isPressed == true, port: port, controllerID: controllerID,
+                        stickDirections: stickDirections, sticks: sticks)
   }
 
-  func updatePhysicalInput(mask: UInt16, menu: Bool, options: Bool, port: Int, controllerID: ObjectIdentifier? = nil) {
+  private func axes(_ stick: GCControllerDirectionPad) -> GameAnalogAxes {
+    // Apple reports positive up; Libretro reports positive down.
+    GameAnalogAxes(normalizedX: Double(stick.xAxis.value), normalizedY: -Double(stick.yAxis.value))
+  }
+
+  func updatePhysicalInput(mask: UInt16, menu: Bool, options: Bool, port: Int, controllerID: ObjectIdentifier? = nil,
+                           stickDirections: UInt16 = 0, sticks: GameAnalogSticks = .zero) {
     guard (0..<4).contains(port) else { return }
     guard let (previous, current, togglesMenu) = maskLock.withLock({ () -> (UInt16, UInt16, Bool)? in
       guard controllerID == nil || devices[port] == controllerID else { return nil }
       let previous = portMasks[port]
       physicalMasks[port] = mask
-      var current = remapLocked(mask, port: port)
+      physicalStickDirections[port] = stickDirections
+      physicalSticks[port] = sticks
+      var current = mappedPhysicalInputLocked(port)
       switch startPolicy {
       case .television:
         if options { current |= Pad.start }

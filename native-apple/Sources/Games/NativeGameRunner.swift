@@ -12,6 +12,7 @@ enum NativeGameError: LocalizedError {
     case invalidSave
     case diskControlFailed
     case restartFailed
+    case controllerModeFailed
 
     var errorDescription: String? {
         switch self {
@@ -23,6 +24,7 @@ enum NativeGameError: LocalizedError {
         case .invalidSave: "Moonfin couldn’t read a usable game save."
         case .diskControlFailed: "The emulator couldn’t change discs."
         case .restartFailed: "The emulator couldn’t restart this game."
+        case .controllerModeFailed: "The emulator doesn’t support that controller type."
         }
     }
 }
@@ -39,6 +41,7 @@ struct NativeGameFrame: Sendable {
     let height: Int
     let stride: Int
     let aspect: Double
+    let firstPortReadsAnalog: Bool
 
     var image: CGImage? {
         guard let provider = CGDataProvider(data: pixels as CFData) else { return nil }
@@ -63,6 +66,7 @@ struct NativeGameDiskState: Sendable {
 actor NativeGameRunner {
     private var session: Session?
     private var touchMask: UInt16 = 0
+    private var touchAxes = GameAnalogSticks.zero
     private var paused = false
 
     static func romExtension(for name: String?) -> String? {
@@ -126,9 +130,11 @@ actor NativeGameRunner {
         var stride: Int32 = 0
         guard lh_get_frame(session.host, &pointer, &width, &height, &stride) == 1,
               let pointer, width > 0, height > 0, stride >= width * 4 else { return nil }
+        let ports = lh_analog_stick_ports(session.host)
+        session.input.setNativeAnalogPorts(ports)
         let pixels = Data(bytes: pointer, count: Int(stride) * Int(height))
         return NativeGameFrame(pixels: pixels, width: Int(width), height: Int(height), stride: Int(stride),
-            aspect: aspect > 0 ? aspect : Double(width) / Double(height))
+            aspect: aspect > 0 ? aspect : Double(width) / Double(height), firstPortReadsAnalog: ports & 1 != 0)
     }
 
     func setInput(_ button: NativeGameButton, pressed: Bool) throws {
@@ -136,10 +142,45 @@ actor NativeGameRunner {
         setTouchInputs(pressed ? touchMask | button.mask : touchMask & ~button.mask)
     }
 
-    func setTouchInputs(_ mask: UInt16) {
-        guard let session, touchMask != mask, !paused || mask == 0 else { return }
+    func setTouchInputs(_ mask: UInt16, sticks: GameAnalogSticks = .zero) {
+        guard let session, touchMask != mask || touchAxes != sticks,
+              !paused || (mask == 0 && sticks == .zero) else { return }
         touchMask = mask
-        session.input.setDartMask(mask)
+        touchAxes = sticks
+        session.input.setNativePadState(mask: mask, sticks: sticks)
+    }
+
+    func availableTouchControllerModes(for core: String?) -> [NativeTouchControllerMode] {
+        guard let session else { return [.standard] }
+        var identifiers: [UInt32] = []
+        for index in 0..<lh_controller_type_count(session.host, 0) {
+            var controller = lh_controller_type()
+            guard lh_get_controller_type(session.host, 0, index, &controller) == 0 else { break }
+            identifiers.append(controller.id)
+        }
+        return NativeTouchControllerMode.available(core: core, controllerIDs: identifiers)
+    }
+
+    func setTouchControllerMode(_ mode: NativeTouchControllerMode) throws {
+        guard let session else { throw NativeGameError.stopped }
+        setTouchInputs(0)
+        session.input.clearNativeAnalogAxes()
+        session.input.setNativeAnalogPorts(0)
+        guard lh_set_controller_type(session.host, 0, mode.rawValue) == 0 else {
+            throw NativeGameError.controllerModeFailed
+        }
+    }
+
+    func pulseTouchStick(_ side: GameAnalogSide, axes: GameAnalogAxes) async {
+        guard let sessionID = session?.id, !paused, touchAxes[side] == .zero else { return }
+        var motion = touchAxes
+        motion[side] = axes
+        setTouchInputs(touchMask, sticks: motion)
+        try? await Task.sleep(for: .milliseconds(150))
+        guard session?.id == sessionID, touchAxes[side] == axes else { return }
+        motion = touchAxes
+        motion[side] = .zero
+        setTouchInputs(touchMask, sticks: motion)
     }
 
     func pulseTouchInput(_ button: NativeGameButton) {
@@ -290,10 +331,12 @@ actor NativeGameRunner {
     func close() {
         session = nil
         touchMask = 0
+        touchAxes = .zero
         paused = false
     }
 
     private final class Session {
+        let id = UUID()
         let host: OpaquePointer
         let signals: Signals
         #if os(tvOS)

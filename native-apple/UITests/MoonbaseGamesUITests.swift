@@ -3,6 +3,51 @@ import XCTest
 #if os(iOS)
 final class MoonbaseGamesUITests: XCTestCase {
     @MainActor
+    func testPlayStationDualShockMovesBothSticksAndReleasesThem() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_GAME_UI_FIXTURE"] == "1", let address = environment["MOONFIN_GAMES_FIXTURE_URL"] else {
+            throw XCTSkip("Run with the signed Moonbase Games and PlayStation controller fixtures.")
+        }
+        let initialOrientation = XCUIDevice.shared.orientation
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = initialOrientation }
+        let app = openGameLibrary(from: address, launchArguments: ["-moonfin.games.touchController.pcsx_rearmed", "NO"])
+        tap(app.buttons["games.system.psx"])
+        tap(app.buttons["games.game.analog-quest"])
+        tap(app.buttons["games.play"].firstMatch)
+        let picture = app.images["games.frame"]
+        let left = app.descendants(matching: .any)["games.touch.stick.left"].firstMatch
+        let right = app.descendants(matching: .any)["games.touch.stick.right"].firstMatch
+        XCTAssertTrue(picture.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertFalse(left.exists)
+
+        tap(app.buttons["games.coreSettings"])
+        tap(app.buttons["games.touchControllerMode.517"])
+        tap(app.buttons["games.closeCoreSettings"])
+        XCTAssertTrue(left.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(right.exists)
+        XCTAssertGreaterThanOrEqual(left.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(right.frame.width, 44)
+        XCTAssertLessThan(try centerGamePixel(picture)[2], 100)
+
+        let leftCenter = left.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let rightCenter = right.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        leftCenter.press(forDuration: 0.10, thenDragTo: leftCenter.withOffset(CGVector(dx: 24, dy: 0)),
+                         withVelocity: .slow, thenHoldForDuration: 0.18)
+        rightCenter.press(forDuration: 0.10, thenDragTo: rightCenter.withOffset(CGVector(dx: 0, dy: -24)),
+                          withVelocity: .slow, thenHoldForDuration: 0.18)
+        let after = try centerGamePixel(picture)
+        XCTAssertGreaterThan(after[2], 150, "The signed core observed positive left X and negative right Y independently.")
+        XCTAssertLessThan(after[1], 20, "The core’s live axes are neutral after the fingers lift.")
+
+        tap(app.buttons["games.coreSettings"])
+        tap(app.buttons["games.touchControllerMode.1"])
+        tap(app.buttons["games.closeCoreSettings"])
+        XCTAssertTrue(left.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(right.waitForNonExistence(timeout: 8))
+    }
+
+    @MainActor
     func testSlidingBetweenNativeTouchButtonsReachesTheCore() throws {
         let environment = ProcessInfo.processInfo.environment
         guard environment["MOONFIN_GAME_UI_FIXTURE"] == "1", let address = environment["MOONFIN_GAMES_FIXTURE_URL"] else {

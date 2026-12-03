@@ -6,6 +6,9 @@ struct NativeGameCoreOptionsView: View {
     let message: String?
     let apply: (String, String) async -> Void
     let restart: (Bool) async -> Void
+    var controllerModes: [NativeTouchControllerMode] = [.standard]
+    var selectedControllerMode: NativeTouchControllerMode = .standard
+    var selectControllerMode: (NativeTouchControllerMode) async -> Void = { _ in }
     @Environment(\.dismiss) private var dismiss
     @State private var path: [String] = []
     @State private var pendingRestart: Restart?
@@ -16,6 +19,25 @@ struct NativeGameCoreOptionsView: View {
     var body: some View {
         NavigationStack(path: $path) {
             List {
+                if controllerModes.count > 1 {
+                    Section("Controller Type") {
+                        ForEach(controllerModes, id: \.self) { mode in
+                            Button {
+                                Task { await selectControllerMode(mode) }
+                            } label: {
+                                HStack {
+                                    if mode == .dualShock { Text("DualShock") } else { Text("Standard") }
+                                    Spacer()
+                                    if mode == selectedControllerMode {
+                                        Image(systemName: "checkmark").accessibilityHidden(true)
+                                    }
+                                }
+                            }
+                            .accessibilityAddTraits(mode == selectedControllerMode ? .isSelected : [])
+                            .accessibilityIdentifier("games.touchControllerMode.\(mode.rawValue)")
+                        }
+                    }
+                }
                 Section {
                     ForEach(options) { option in
                         NavigationLink(value: option.id) {

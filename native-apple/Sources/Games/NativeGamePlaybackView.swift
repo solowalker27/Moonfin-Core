@@ -33,6 +33,10 @@ struct NativeGamePlaybackView: View {
     @State private var coreOptionMessage: String?
     @State private var showsRestartConfirmation = false
     @State private var showsControllerMappings = false
+    @State private var touchControllerModes: [NativeTouchControllerMode] = [.standard]
+    @State private var touchControllerMode = NativeTouchControllerMode.standard
+    @State private var firstPortReadsAnalog = false
+    @AppStorage("moonfin.games.touchController.pcsx_rearmed") private var wantsDualShock = false
 
     private var controllerPresets: GameControllerPresetStore {
         GameControllerPresetStore(accountID: client.identity.account.accountID)
@@ -64,7 +68,8 @@ struct NativeGamePlaybackView: View {
                         #if os(iOS)
                         NativeTouchGameControls(runner: runner,
                             preset: NativeTouchGamePreset(system: game.system, core: game.core),
-                            controlsDisabled: playbackSuspended) {
+                            controlsDisabled: playbackSuspended, showsSticks: touchControllerMode == .dualShock,
+                            analogEnabled: firstPortReadsAnalog) {
                             gameScreen(frame)
                         }
                         #else
@@ -129,7 +134,9 @@ struct NativeGamePlaybackView: View {
                 }
                 .sheet(isPresented: $showsCoreOptions) {
                     NativeGameCoreOptionsView(options: coreOptions, saving: coreOptionSaving,
-                        message: coreOptionMessage, apply: applyCoreOption, restart: restartCore)
+                        message: coreOptionMessage, apply: applyCoreOption, restart: restartCore,
+                        controllerModes: touchControllerModes, selectedControllerMode: touchControllerMode,
+                        selectControllerMode: selectTouchControllerMode)
                 }
                 .sheet(isPresented: $showsControllerMappings) {
                     NativeGameControllerMappingsView(runner: runner, store: controllerPresets, gameID: game.id)
@@ -183,7 +190,7 @@ struct NativeGamePlaybackView: View {
 
     @ViewBuilder
     private var coreControls: some View {
-        if !coreOptions.isEmpty {
+        if !coreOptions.isEmpty || touchControllerModes.count > 1 {
             Button("Core Settings", systemImage: "slider.horizontal.3") { showsCoreOptions = true }
                 .disabled(frame == nil || closing)
                 .accessibilityIdentifier("games.coreSettings")
@@ -245,6 +252,9 @@ struct NativeGamePlaybackView: View {
         coreOptions = []
         coreSettings = nil
         coreOptionMessage = nil
+        touchControllerModes = [.standard]
+        touchControllerMode = .standard
+        firstPortReadsAnalog = false
         let downloads = NativeGameDownloads.shared
         var downloadLease: NativeGameDownloadLease?
         var batteryStore: NativeGameSaveStore?
@@ -275,6 +285,13 @@ struct NativeGamePlaybackView: View {
             diskState = await runner.diskState()
             coreSettings = settings
             coreOptions = await runner.coreOptions()
+            #if os(iOS)
+            touchControllerModes = await runner.availableTouchControllerModes(for: game.core)
+            if wantsDualShock, touchControllerModes.contains(.dualShock),
+               (try? await runner.setTouchControllerMode(.dualShock)) != nil {
+                touchControllerMode = .dualShock
+            }
+            #endif
             await runner.setPaused(playbackSuspended)
             while !Task.isCancelled {
                 if await runner.takeControllerMenuRequest(), frame != nil, !gameplayUnavailable {
@@ -283,6 +300,9 @@ struct NativeGamePlaybackView: View {
                 if let latest = try await runner.frame(), let image = latest.image {
                     frame = image
                     aspect = latest.aspect
+                    if firstPortReadsAnalog != latest.firstPortReadsAnalog {
+                        firstPortReadsAnalog = latest.firstPortReadsAnalog
+                    }
                 }
                 try await Task.sleep(for: .milliseconds(16))
             }
@@ -294,6 +314,21 @@ struct NativeGamePlaybackView: View {
         if let batteryStore {
             // Leaving the view cancels play(), but the core has just flushed its battery save.
             Task { _ = try? await batteryStore.synchronize(.sram) }
+        }
+    }
+
+    private func selectTouchControllerMode(_ mode: NativeTouchControllerMode) async {
+        guard touchControllerModes.contains(mode), touchControllerMode != mode, !coreOptionSaving else { return }
+        coreOptionSaving = true
+        coreOptionMessage = nil
+        defer { coreOptionSaving = false }
+        do {
+            try await runner.setTouchControllerMode(mode)
+            touchControllerMode = mode
+            firstPortReadsAnalog = false
+            wantsDualShock = mode == .dualShock
+        } catch {
+            coreOptionMessage = error.localizedDescription
         }
     }
 
