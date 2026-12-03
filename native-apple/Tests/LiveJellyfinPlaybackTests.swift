@@ -176,6 +176,85 @@ final class LiveJellyfinPlaybackTests: XCTestCase {
     }
     #endif
 
+    @MainActor
+    func testLiveJellyfinChangesBitrateAndRestoresAutomaticWithOneOrderedPlaybackSequence() async throws {
+        let (server, movie) = try await fixture(named: "Moonfin EDL Fixture")
+        let trace = QualityTrace()
+        let playback = NativePlayerSession(request: request(for: movie, on: server), serverFactory: { request, url in
+            var server = PlaybackServer(request: request, baseURL: url)
+            server.transport = { request in
+                await trace.record(request)
+                return try await PlaybackHTTP.data(for: request)
+            }
+            return server
+        })
+        defer { playback.stop() }
+        await playback.start()
+        try await waitForPlayback(playback) { $0 >= 4 }
+        let initial = try XCTUnwrap(playback.resolvedPlaySessionID)
+        playback.player.pause()
+        await playback.seekFromNavigation(to: 5)
+        XCTAssertTrue(playback.player.isMuted)
+
+        try await playback.changeStreamingQuality(.mbps2)
+        try await waitForPlayback(playback) { abs($0 - 5) < 0.5 }
+        let limited = try XCTUnwrap(playback.resolvedPlaySessionID)
+        XCTAssertNotEqual(limited, initial)
+        XCTAssertEqual(playback.streamingQuality, .mbps2)
+        XCTAssertTrue(playback.player.isMuted)
+        XCTAssertEqual(playback.player.rate, 0)
+        let item = try XCTUnwrap(playback.player.currentItem)
+        let asset = try XCTUnwrap(item.asset as? AVURLAsset)
+        XCTAssertEqual(asset.url.pathExtension, "m3u8")
+
+        playback.player.play()
+        try await waitForPlayback(playback) { $0 > 5.1 }
+        let beforeAuto = playback.navigationPosition
+        try await playback.changeStreamingQuality(.automatic)
+        try await waitForPlayback(playback) { $0 >= beforeAuto - 0.25 && playback.player.rate > 0 }
+        let automatic = try XCTUnwrap(playback.resolvedPlaySessionID)
+        XCTAssertNotEqual(automatic, limited)
+        XCTAssertEqual(playback.streamingQuality, .automatic)
+        playback.player.pause()
+        await playback.seekFromNavigation(to: 1)
+        XCTAssertEqual(playback.navigationPosition, 4, accuracy: 0.25)
+        XCTAssertTrue(playback.player.isMuted)
+        playback.stop()
+
+        let expected = ["start:\(initial)", "stop:\(initial)", "start:\(limited)", "stop:\(limited)", "release:\(limited)",
+                        "start:\(automatic)", "stop:\(automatic)"]
+        let deadline = ContinuousClock.now + .seconds(10)
+        repeat {
+            let transitions = await trace.transitions
+            if transitions.last == expected.last {
+                XCTAssertEqual(transitions, expected)
+                let versions = await trace.reportedVersions
+                XCTAssertEqual(Set(versions).count, 1)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        } while ContinuousClock.now < deadline
+        XCTFail("Playback reports did not finish in provider session order.")
+    }
+
+    private actor QualityTrace {
+        private(set) var transitions: [String] = []
+        private(set) var reportedVersions: [String] = []
+
+        func record(_ request: URLRequest) {
+            guard let url = request.url else { return }
+            if request.httpMethod == "DELETE", url.path.hasSuffix("/Videos/ActiveEncodings"),
+               let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "playSessionId" })?.value {
+                transitions.append("release:\(id)")
+            }
+            guard let body = request.httpBody, let fields = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
+                  let id = fields["PlaySessionId"] as? String else { return }
+            if let version = fields["MediaSourceId"] as? String { reportedVersions.append(version) }
+            if url.path.hasSuffix("/Sessions/Playing") { transitions.append("start:\(id)") }
+            if url.path.hasSuffix("/Sessions/Playing/Stopped") { transitions.append("stop:\(id)") }
+        }
+    }
+
     private func fixture(named name: String) async throws -> (MediaServer, MediaItem) {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_LIVE_JELLYFIN_URL"] else {

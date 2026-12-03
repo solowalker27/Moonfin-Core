@@ -143,6 +143,7 @@ struct NativePlayerView: View {
                    !session.externalSubtitleTracks.isEmpty || !session.embeddedSubtitleTracks.isEmpty || !session.burnedSubtitleTracks.isEmpty {
                     NativeSubtitleMenu(session: session)
                 }
+                if session.offersStreamingQuality { streamingQualityMenu }
                 if hasPlaybackInformation {
                     Button("Playback Info", systemImage: "info.circle") { showsPlaybackInformation = true }
                         .labelStyle(.iconOnly)
@@ -313,6 +314,14 @@ struct NativePlayerView: View {
         } message: {
             Text(syncPlay?.coordinator.error ?? "")
         }
+        .alert("Streaming Quality Unavailable", isPresented: Binding(
+            get: { session.streamingQualityError != nil },
+            set: { if !$0 { session.streamingQualityError = nil } }
+        ), presenting: session.streamingQualityError) { _ in
+            Button("OK") { session.streamingQualityError = nil }
+        } message: { error in
+            Text(error)
+        }
         .alert("Subtitles Unavailable", isPresented: Binding(
             get: { session.subtitleError != nil },
             set: { if !$0 { session.subtitleError = nil } }
@@ -354,6 +363,35 @@ struct NativePlayerView: View {
     private func changeAudiobookSpeed(_ speed: Double) {
         session.setAudiobookSpeed(speed)
         audiobookDefaultSpeed = session.audiobookSpeed
+    }
+
+    private var streamingQualityMenu: some View {
+        Menu {
+            Picker("Bitrate", selection: Binding(
+                get: { session.streamingQuality },
+                set: { choice in
+                    Task {
+                        do {
+                            try await session.changeStreamingQuality(choice)
+                        } catch is CancellationError {
+                            return
+                        } catch {
+                            session.streamingQualityError = (error as? PlaybackFailure)?.message ?? "The selected bitrate could not be loaded."
+                        }
+                    }
+                }
+            )) {
+                ForEach(StreamingQuality.allCases) { quality in Text(quality.title).tag(quality) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Label("Bitrate", systemImage: "speedometer")
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.glass)
+        .disabled(session.isChangingStreamingQuality)
+        .accessibilityValue(Text(session.streamingQuality.title))
+        .accessibilityIdentifier("playback.streamingQuality")
     }
 
     @ViewBuilder private var playbackSurface: some View {

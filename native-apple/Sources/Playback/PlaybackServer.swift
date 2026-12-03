@@ -68,22 +68,36 @@ struct PlaybackServer {
     }
 
     func resolve(forceTranscoding: Bool = false, initialTime: Double? = nil,
-                 allowsMatroska: Bool = false, sourceID: String? = nil) async throws -> Stream {
+                 allowsMatroska: Bool = false, sourceID: String? = nil, quality: StreamingQuality? = nil) async throws -> Stream {
         if let plex { return try await plex.resolve(request, forceTranscoding: forceTranscoding, initialTime: initialTime) }
         let requestedSource = sourceID ?? request.mediaSourceID
+        let bitrate: Int? = if let quality { quality.bitrate } else { request.maxStreamingBitrate }
+        var profile = Self.negotiationProfile(allowsMatroska: allowsMatroska)
+        if quality != nil, let bitrate { profile["MaxStreamingBitrate"] = bitrate }
         var payload: [String: Any] = [
             "UserId": request.userID,
             "EnableDirectPlay": !forceTranscoding && !request.isLive,
             "EnableDirectStream": !forceTranscoding,
             "EnableTranscoding": true,
             "AutoOpenLiveStream": request.isLive,
-            "DeviceProfile": Self.negotiationProfile(allowsMatroska: allowsMatroska)
+            "DeviceProfile": profile
         ]
         payload["MediaSourceId"] = requestedSource
-        payload["MaxStreamingBitrate"] = request.maxStreamingBitrate
+        payload["MaxStreamingBitrate"] = bitrate
+        var playbackQuery = [URLQueryItem(name: "userId", value: request.userID)]
+        if quality != nil {
+            let ticks = Int64(exactly: ((initialTime ?? 0) * 10_000_000).rounded()) ?? 0
+            payload["StartTimeTicks"] = max(0, ticks)
+            playbackQuery.append(URLQueryItem(name: "startTimeTicks", value: String(max(0, ticks))))
+            if let requestedSource { playbackQuery.append(URLQueryItem(name: "mediaSourceId", value: requestedSource)) }
+            if let bitrate {
+                payload["AllowVideoStreamCopy"] = false
+                playbackQuery.append(URLQueryItem(name: "maxStreamingBitrate", value: String(bitrate)))
+            }
+        }
 
         let path = baseURL.appending(component: "Items").appending(component: request.itemID).appending(component: "PlaybackInfo")
-        let url = path.appending(queryItems: [URLQueryItem(name: "userId", value: request.userID)])
+        let url = path.appending(queryItems: playbackQuery)
         let data = try await send(url, method: "POST", body: payload, timeout: 180)
 
         let info = try JSONDecoder().decode(PlaybackInfo.self, from: data)
@@ -146,6 +160,28 @@ struct PlaybackServer {
                 ? source.mediaStreams?.tracks ?? [] : [],
             information: PlaybackInformation(method: urlAndMethod.1, streamURL: finalURL, source: source.information)
         )
+    }
+
+    func resolveQuality(_ choice: StreamingQuality, replacing stream: Stream, position: Double) async throws -> Stream {
+        guard request.serverKind == .jellyfin || request.serverKind == .emby,
+              let source = stream.sourceID, !source.isEmpty, let session = stream.sessionID, !session.isEmpty else {
+            throw PlaybackFailure("The current stream cannot change streaming quality.")
+        }
+        let replacement = try await resolve(forceTranscoding: choice != .automatic, initialTime: position,
+                                            sourceID: source, quality: choice)
+        guard let replacementID = replacement.sessionID, !replacementID.isEmpty, replacementID != session else {
+            throw PlaybackFailure("The server did not provide a new playback session.")
+        }
+        let query = URLComponents(url: replacement.url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let urlSource = query.first { $0.name.caseInsensitiveCompare("MediaSourceId") == .orderedSame }?.value
+        let urlSession = query.first { $0.name.caseInsensitiveCompare("PlaySessionId") == .orderedSame }?.value
+        guard urlSource?.caseInsensitiveCompare(source) == .orderedSame, urlSession == replacementID,
+              replacement.liveStreamID == nil, replacement.method == "DirectPlay"
+                || (replacement.method == "Transcode" && replacement.url.pathExtension.lowercased() == "m3u8") else {
+            await release(replacement)
+            throw PlaybackFailure("The server did not provide a stream on the original media timeline.")
+        }
+        return replacement
     }
 
     func resolvePart(_ index: Int, of stream: Stream) async throws -> Stream {

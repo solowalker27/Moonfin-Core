@@ -161,6 +161,12 @@ The gameplay fixture also serves synthetic firmware and ZIP-delivered disc track
 
 Run `python3 native-apple/Integration/run-native-track-fixture.py` and set `TEST_RUNNER_MOONFIN_NATIVE_TRACK_FIXTURE_URL` to the printed loopback address for `NativeMediaTrackTests` and `NativeMediaTrackUITests`. The fixture generates two AAC audio tracks and two embedded text captions. The tests select actual AVPlayer options and verify that changing captions preserves the current EDL cut and mute timeline.
 
+## Native streaming quality
+
+Run `python3 native-apple/Integration/run-emby-quality-fixture.py` and set `TEST_RUNNER_MOONFIN_EMBY_QUALITY_FIXTURE_URL` to its loopback address for `StreamingQualityUITests`. The fixture opens a video through the Emby sign-in flow, changes the bitrate to 2 Mbps over HLS, and returns to Automatic.
+
+The live Jellyfin runner also tests moving to HLS while paused in an EDL mute and returning to Automatic while playing. It checks that each provider session stops before its replacement starts, the transcoder is released, and the edit still applies at the original source position.
+
 ## Native localization catalog
 
 Run `python3 native-apple/Integration/update-native-localizations.py` after changing SwiftUI labels or updating Flutter translations. The script imports exact English literal matches into the native string catalog. Pass `--check` to verify the checked-in catalog.
