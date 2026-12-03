@@ -237,14 +237,14 @@ struct MoonfinLibraryShell: View {
             if demo, let url = Bundle.main.url(forResource: "Demo", withExtension: "mp4") {
                 request = URLRequest(url: url)
             } else if let session {
-                request = try MediaServer(session: session).downloadRequest(for: item.id)
+                request = try MediaServer(session: session).downloadRequest(for: item.id, mediaSourceID: item.preferredMediaSourceID)
             } else {
                 throw URLError(.fileDoesNotExist)
             }
             downloads.download(
                 itemID: item.id, title: item.name, accountID: accountID, request: request,
                 runtimeTicks: demo ? 180_000_000 : item.runtimeTicks, mediaType: item.type, seriesID: item.seriesID,
-                episodeMetadata: DownloadEpisodeMetadata(item)
+                episodeMetadata: DownloadEpisodeMetadata(item), mediaSourceID: item.preferredMediaSourceID
             )
         } catch {
             downloads.error = error.localizedDescription

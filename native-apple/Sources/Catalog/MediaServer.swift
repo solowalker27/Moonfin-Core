@@ -285,8 +285,9 @@ struct MediaServer: Sendable {
         try await transport.download(for: request)
     }
 
-    func downloadRequest(for itemID: String) throws -> URLRequest {
-        var request = try request(path: ["Items", itemID, "Download"])
+    func downloadRequest(for itemID: String, mediaSourceID: String? = nil) throws -> URLRequest {
+        let query = mediaSourceID.map { [URLQueryItem(name: "MediaSourceId", value: $0)] } ?? []
+        var request = try request(path: ["Items", itemID, "Download"], query: query)
         request.setValue("*/*", forHTTPHeaderField: "Accept")
         return request
     }

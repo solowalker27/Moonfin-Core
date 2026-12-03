@@ -2,6 +2,19 @@
 import Foundation
 import SwiftUI
 
+struct FailedDownload: Codable, Identifiable {
+    let id: String
+    let accountID: String
+    let itemID: String
+    let title: String
+    let runtimeTicks: Int64?
+    let mediaType: String
+    let seriesID: String?
+    let episodeMetadata: DownloadEpisodeMetadata?
+    let mediaSourceID: String?
+    let reason: String
+}
+
 struct DownloadedMedia: Codable, Identifiable {
     let id: String
     let title: String
@@ -61,6 +74,7 @@ final class DownloadLibrary {
     private var transferDetails: [String: Transfer] = [:]
     private var promotedDownloads: Set<String> = []
     private var subscriptions: [SmartDownloadSubscription] = []
+    private var failedDownloads: [FailedDownload] = []
     private var refreshingAccounts: Set<String> = []
     private var repeatedRefreshAccounts: Set<String> = []
     private var playingItems: [String: String] = [:]
@@ -68,6 +82,7 @@ final class DownloadLibrary {
     private var smartErrors: [String: [String: String]] = [:]
     private var index: URL { folder.appendingPathComponent("index.json") }
     private var subscriptionsIndex: URL { folder.appendingPathComponent("smart-downloads.json") }
+    private var failedIndex: URL { folder.appendingPathComponent("failed-downloads.json") }
 
     convenience init(demo: Bool) {
         let fileManager = FileManager.default
@@ -96,6 +111,9 @@ final class DownloadLibrary {
                     [SmartDownloadSubscription].self, from: Data(contentsOf: subscriptionsIndex)
                 )
             }
+            if fileManager.fileExists(atPath: failedIndex.path) {
+                failedDownloads = try JSONDecoder().decode([FailedDownload].self, from: Data(contentsOf: failedIndex))
+            }
         } catch {
             self.error = error.localizedDescription
         }
@@ -112,7 +130,7 @@ final class DownloadLibrary {
     func download(
         itemID: String, title: String, accountID: String, request: URLRequest,
         runtimeTicks: Int64?, mediaType: String, seriesID: String? = nil, automatic: Bool = false,
-        episodeMetadata: DownloadEpisodeMetadata? = nil
+        episodeMetadata: DownloadEpisodeMetadata? = nil, mediaSourceID: String? = nil
     ) {
         let id = "\(accountID)|\(itemID)"
         if let item = items.first(where: { $0.id == id }) {
@@ -176,15 +194,58 @@ final class DownloadLibrary {
                     try? FileManager.default.removeItem(at: destination)
                     throw error
                 }
+                discardFailure(id, accountID: accountID)
             } catch where Task.isCancelled {
                 return
             } catch {
                 if automatic, !promotedDownloads.contains(id), let seriesID {
                     smartErrors[accountID, default: [:]][seriesID] = error.localizedDescription
                 } else {
-                    self.error = error.localizedDescription
+                    let reason = (error as? URLError)?.code == .notConnectedToInternet
+                        ? "The server is unreachable. Reconnect and try again." : "The download couldn’t be saved."
+                    self.error = reason
+                    let failure = FailedDownload(id: id, accountID: accountID, itemID: itemID, title: title,
+                        runtimeTicks: runtimeTicks, mediaType: mediaType, seriesID: seriesID, episodeMetadata: episodeMetadata,
+                        mediaSourceID: mediaSourceID, reason: reason)
+                    saveFailures(failedDownloads.filter { $0.id != id } + [failure])
                 }
             }
+        }
+    }
+
+    func failed(for accountID: String) -> [FailedDownload] {
+        let saved = Set(items(for: accountID).map(\.id))
+        return failedDownloads.filter { $0.accountID == accountID && transfers[$0.id] == nil && !saved.contains($0.id) }
+    }
+
+    func retry(_ id: String, accountID: String, session: ServerSession?, localSource: URL? = nil) {
+        guard let failure = failed(for: accountID).first(where: { $0.id == id }) else { return }
+        do {
+            let request: URLRequest
+            if let session, session.accountID == accountID, session.kind != .plex {
+                request = try MediaServer(session: session).downloadRequest(for: failure.itemID, mediaSourceID: failure.mediaSourceID)
+            } else if session == nil, let localSource, localSource.isFileURL {
+                request = URLRequest(url: localSource)
+            } else { return }
+            download(itemID: failure.itemID, title: failure.title, accountID: accountID, request: request,
+                     runtimeTicks: failure.runtimeTicks, mediaType: failure.mediaType, seriesID: failure.seriesID,
+                     episodeMetadata: failure.episodeMetadata, mediaSourceID: failure.mediaSourceID)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func discardFailure(_ id: String, accountID: String) {
+        let remaining = failedDownloads.filter { $0.id != id || $0.accountID != accountID }
+        if remaining.count != failedDownloads.count { saveFailures(remaining) }
+    }
+
+    private func saveFailures(_ records: [FailedDownload]) {
+        do {
+            try JSONEncoder().encode(records).write(to: failedIndex, options: [.atomic])
+            failedDownloads = records
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 
@@ -207,6 +268,7 @@ final class DownloadLibrary {
         if let transfer = transferDetails[id], let seriesID = transfer.seriesID {
             skipEpisode(transfer.itemID, seriesID: seriesID, accountID: transfer.accountID)
         }
+        if let transfer = transferDetails[id] { discardFailure(id, accountID: transfer.accountID) }
         tasks[id]?.cancel()
     }
 
@@ -464,6 +526,7 @@ struct DownloadsView: View {
 
     var body: some View {
         let catalog = DownloadCatalog(items: library.items(for: accountID))
+        let failures = library.failed(for: accountID)
         let filters = catalog.filters
         let filter = filters.contains(selectedFilter) ? selectedFilter : .all
         List {
@@ -496,6 +559,31 @@ struct DownloadsView: View {
                             Button("Cancel", systemImage: "xmark.circle") { library.cancel(id) }
                                 .labelStyle(.iconOnly)
                                 .buttonStyle(.borderless)
+                        }
+                    }
+                }
+            }
+            if !failures.isEmpty {
+                Section("Failed Downloads") {
+                    ForEach(failures) { item in
+                        HStack {
+                            VStack(alignment: .leading) {
+                                Text(item.title)
+                                Text(item.reason).font(.footnote).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Retry", systemImage: "arrow.clockwise") {
+                                let demo = session == nil ? Bundle.main.url(forResource: "Demo", withExtension: "mp4") : nil
+                                library.retry(item.id, accountID: accountID, session: session, localSource: demo)
+                            }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderless)
+                            .accessibilityIdentifier("downloads.retry.\(item.itemID)")
+                        }
+                        .swipeActions {
+                            Button("Remove", systemImage: "trash", role: .destructive) {
+                                library.discardFailure(item.id, accountID: accountID)
+                            }
                         }
                     }
                 }
@@ -533,7 +621,7 @@ struct DownloadsView: View {
             }
         }
         .overlay {
-            if transfers.isEmpty && library.items(for: accountID).isEmpty && smartSubscriptions.isEmpty {
+            if transfers.isEmpty && catalog.items.isEmpty && smartSubscriptions.isEmpty && failures.isEmpty {
                 ContentUnavailableView(
                     "No Downloads", systemImage: "arrow.down.circle",
                     description: Text("Download a title to use without an internet connection.")

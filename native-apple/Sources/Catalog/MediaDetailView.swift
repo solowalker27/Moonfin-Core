@@ -172,7 +172,9 @@ struct MediaDetailView: View {
         .accessibilityIdentifier("detail.favorite")
         if let download, current.isPlayable || current.type == "Book" {
             Button {
-                download(current)
+                var selected = current
+                selected.preferredMediaSourceID = mediaSourceID
+                download(selected)
             } label: {
                 Label("Download", systemImage: "arrow.down.circle")
                     .labelStyle(.iconOnly)
