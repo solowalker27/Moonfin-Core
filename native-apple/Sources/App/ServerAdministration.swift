@@ -15,6 +15,18 @@ struct ServerAdministrationClient: Sendable {
         (try? await isAdministrator()) == true
     }
 
+    var isEmby: Bool { server.session.kind == .emby }
+
+    func administrationRequest(
+        path: [String], query: [URLQueryItem] = [], method: String = "GET", accept: String = "application/json"
+    ) async throws -> Data {
+        guard try await isAdministrator() else { throw MediaServerError.http(403) }
+        var request = try server.request(path: path, query: query, method: method)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue(accept, forHTTPHeaderField: "Accept")
+        return try await send(request)
+    }
+
     func load() async throws -> ServerAdministrationSnapshot {
         guard try await isAdministrator() else { throw MediaServerError.http(403) }
         let isEmby = server.session.kind == .emby
@@ -53,8 +65,12 @@ struct ServerAdministrationClient: Sendable {
     }
 
     private func isAdministrator() async throws -> Bool {
+        guard server.session.kind != .plex else { return false }
         let userID = server.session.kind == .emby ? server.session.userID : "Me"
-        let account = try await read(AdministrationAccount.self, path: ["Users", userID])
+        var request = try server.request(path: ["Users", userID])
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let data = try await send(request)
+        let account = try JSONDecoder().decode(AdministrationAccount.self, from: data)
         return account.policy?.isAdministrator == true && account.policy?.isDisabled != true
     }
 
@@ -240,11 +256,7 @@ struct AdministrationTask: Decodable, Identifiable, Sendable {
     private let lastResult: TaskResult?
 
     var lastStatus: String? { lastResult?.status }
-    var lastEnded: Date? { lastResult?.endTime.flatMap(Self.serverDate) }
-
-    private static func serverDate(_ value: String) -> Date? {
-        (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(value)) ?? (try? Date.ISO8601FormatStyle().parse(value))
-    }
+    var lastEnded: Date? { parseAdministrationDate(lastResult?.endTime) }
 
     enum CodingKeys: String, CodingKey {
         case id = "Id"
@@ -261,6 +273,12 @@ struct AdministrationTask: Decodable, Identifiable, Sendable {
         let endTime: String?
         enum CodingKeys: String, CodingKey { case status = "Status", endTime = "EndTimeUtc" }
     }
+}
+
+func parseAdministrationDate(_ value: String?) -> Date? {
+    guard let value else { return nil }
+    return (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(value))
+        ?? (try? Date.ISO8601FormatStyle().parse(value))
 }
 
 enum AdministrationTaskError: LocalizedError {
@@ -289,6 +307,24 @@ struct ServerAdministrationView: View {
                     }
                     if summary.system.hasPendingRestart == true {
                         Label("Restart Pending", systemImage: "arrow.clockwise")
+                    }
+                }
+                Section("Operations") {
+                    let client = ServerAdministrationClient(session: session)
+                    NavigationLink {
+                        AdministrationActivityView(client: client, session: session)
+                    } label: {
+                        Label("Activity Log", systemImage: "clock.arrow.circlepath")
+                    }
+                    NavigationLink {
+                        AdministrationLogsView(client: client)
+                    } label: {
+                        Label("Server Logs", systemImage: "doc.text")
+                    }
+                    NavigationLink {
+                        AdministrationAPIKeysView(client: client)
+                    } label: {
+                        Label("API Keys", systemImage: "key")
                     }
                 }
                 section("Active Sessions", entries: summary.sessions, empty: "No recent sessions.") { session in
