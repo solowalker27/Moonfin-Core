@@ -35,11 +35,12 @@ final class ContainerPlaybackTests: XCTestCase {
 
     // The music-album branch remembers the track but starts that track from zero.
     func testAlbumStartsTheInProgressTrackAtZeroAndPreservesDiscOrder() throws {
-        let album = MediaItem(id: "album", name: "Album", type: "MusicAlbum")
+        let album = MediaItem(id: "album", name: "Album", type: "MusicAlbum", mediaType: "Audio")
         let first = track("first", disc: 1, number: 1)
         let second = track("second", disc: 1, number: 2, position: 40_000_000)
         let third = track("third", disc: 2, number: 1)
 
+        XCTAssertFalse(album.isPlayable, "The album must resolve into a track queue before opening the player.")
         let resumed = try XCTUnwrap(ContainerPlaybackPlanner.plan(
             for: album, entries: [third, first, second], resume: true
         ))
