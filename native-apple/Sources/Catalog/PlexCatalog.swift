@@ -34,8 +34,8 @@ enum PlexCatalog {
     }
 
     static func route(for endpoint: MediaServer.Endpoint) throws -> Route {
-        func route(_ path: String, _ parameters: (String, String)...) -> Route {
-            Route(path: path, query: parameters.map { URLQueryItem(name: $0.0, value: $0.1) })
+        func route(_ path: String, _ parameters: (String, String?)...) -> Route {
+            Route(path: path, query: parameters.compactMap { name, value in value.map { URLQueryItem(name: name, value: $0) } })
         }
         func metadata(_ id: String, suffix: String = "") throws -> String {
             guard id.isPlexNumber else { throw MediaServerError.invalidURL }
@@ -104,8 +104,16 @@ enum PlexCatalog {
             return try route(metadata(id, suffix: "/children"))
         case .episodes(let seriesID, let seasonID):
             return try route(metadata(seasonID ?? seriesID, suffix: seasonID == nil ? "/allLeaves" : "/children"))
-        case .similar(let id):
-            return try paged(route(metadata(id, suffix: "/similar")), limit: 12)
+        case .similar(let id, let limit, _):
+            return try paged(route(metadata(id, suffix: "/similar")), limit: limit)
+        case .recommendationSeeds(let options):
+            let types = recommendationTypes(options.scope, episodes: options.seed == .recent)
+            return paged(route("/library/all", ("type", types), ("unwatched", "0"),
+                               ("userRating", options.seed == .favorites ? "10" : nil),
+                               ("sort", options.seed == .random ? "random" : "lastViewedAt:desc")), limit: 30)
+        case .recommendationCandidates(let scope, let genres):
+            return paged(route("/library/all", ("type", recommendationTypes(scope)), ("sort", "originallyAvailableAt:desc"),
+                               ("genre", genres.isEmpty ? nil : genres.joined(separator: ","))), limit: 100)
         case .specialFeatures(let id):
             return try route(metadata(id), ("includeExtras", "1"))
         case .localTrailers(let id):
@@ -126,6 +134,10 @@ enum PlexCatalog {
             guard key.isPlexNumber else { throw MediaServerError.invalidURL }
             return route("/library/people/\(key)/media")
         }
+    }
+
+    private static func recommendationTypes(_ scope: HomeRecommendationOptions.Scope, episodes: Bool = false) -> String {
+        scope.itemTypes(episodes: episodes).compactMap { ["Movie": "1", "Series": "2", "Episode": "4"][$0] }.joined(separator: ",")
     }
 
     static func decodePage(_ data: Data, endpoint: MediaServer.Endpoint) throws -> MediaPage {
@@ -304,6 +316,10 @@ enum PlexCatalog {
         let extras: Extras?
         let genre: [Tag]?
         let role: [Tag]?
+        let director: [Tag]?
+        let writer: [Tag]?
+        let label: [Tag]?
+        let studio: String?
 
         enum CodingKeys: String, CodingKey {
             case ratingKey, title, type, summary, reason, thumb, art, parentThumb, grandparentArt, year
@@ -311,6 +327,7 @@ enum PlexCatalog {
             case contentRating, audienceRating, rating, userRating, duration, viewOffset, viewCount, index, parentIndex
             case grandparentTitle, grandparentRatingKey, parentRatingKey, originallyAvailableAt, parentTitle, childCount, subtype, extraType
             case media = "Media", extras = "Extras", genre = "Genre", role = "Role"
+            case director = "Director", writer = "Writer", label = "Label", studio
         }
 
         var isTrailer: Bool { subtype == "trailer" || extraType == 1 }
@@ -335,18 +352,15 @@ enum PlexCatalog {
             }
             let cover = thumb ?? parentThumb
             let backdrop = art ?? grandparentArt
-            let cast = role?.compactMap { person -> MediaItem.Person? in
-                guard let id = person.id, let name = person.tag else { return nil }
-                return MediaItem.Person(id: PlexCatalog.personPrefix + String(id), name: name, role: person.role,
-                                        type: "Actor", primaryImageTag: person.thumb)
-            }
+            let credits = people(role, kind: "Actor") + people(director, kind: "Director") + people(writer, kind: "Writer")
             return MediaItem(id: id, name: title, type: itemType, overview: summary, productionYear: year,
                 officialRating: contentRating, communityRating: audienceRating ?? rating, runtimeTicks: ticks(duration),
                 indexNumber: index, parentIndexNumber: parentIndex, seriesName: itemType == "Episode" ? grandparentTitle : nil,
                 seriesID: grandparentRatingKey, seasonID: itemType == "Episode" ? parentRatingKey : nil,
                 premiereDate: originallyAvailableAt, album: itemType == "Audio" ? parentTitle : nil,
                 artists: (itemType == "Audio" ? grandparentTitle : itemType == "MusicAlbum" ? parentTitle : nil).map { [$0] },
-                genres: genre?.compactMap(\.tag), people: cast, childCount: childCount,
+                genres: genre?.compactMap(\.tag), tags: label?.compactMap(\.tag),
+                studios: studio.map { [MediaItem.Studio(name: $0)] }, people: credits.isEmpty ? nil : credits, childCount: childCount,
                 imageTags: cover.map { ["Primary": $0] }, backdropImageTags: backdrop.map { [$0] },
                 userData: MediaItem.UserData(positionTicks: ticks(viewOffset), isFavorite: userRating == 10,
                                              played: (viewCount ?? 0) > 0, rating: userRating),
@@ -354,6 +368,14 @@ enum PlexCatalog {
                     source.id.map { MediaItem.Source(id: String($0), name: source.videoResolution, container: source.container,
                                                      runtimeTicks: ticks(source.duration)) }
                 }, playlistEntryID: playlistItemID?.value, parentID: parentRatingKey)
+        }
+
+        private func people(_ tags: [Tag]?, kind: String) -> [MediaItem.Person] {
+            (tags ?? []).compactMap { person in
+                guard let id = person.id, let name = person.tag else { return nil }
+                return MediaItem.Person(id: PlexCatalog.personPrefix + String(id), name: name, role: person.role,
+                                        type: kind, primaryImageTag: person.thumb)
+            }
         }
 
         private func ticks(_ value: Int64?) -> Int64? {

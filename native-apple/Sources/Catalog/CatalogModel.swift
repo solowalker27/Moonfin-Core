@@ -18,6 +18,7 @@ final class CatalogModel {
     private(set) var homeError: String?
     private(set) var libraryError: String?
     private(set) var loadingHome = false
+    private(set) var homeRevision = 0
     private(set) var loadingLibraries = false
     private var loadedHome = false
     private var loadedLibraries = false
@@ -102,6 +103,13 @@ final class CatalogModel {
         homeError = updated.isEmpty && continuing == nil && next == nil && recentlyAdded == nil
             ? (libraryError ?? "Moonfin couldn’t load the server’s home rows.") : nil
         loadedHome = homeError == nil
+        homeRevision += 1
+    }
+
+    func recommendationShelves(_ options: HomeRecommendationOptions) async -> [HomeRecommendationShelf] {
+        if let server { return await HomeRecommendationClient(server: server).rows(options) }
+        guard let id = options.rowIDs.first else { return [] }
+        return [HomeRecommendationShelf(id: id, anchor: Self.demoMovie, items: [Self.demoFilm])]
     }
 
     func search(_ term: String) async throws -> [MediaItem] {

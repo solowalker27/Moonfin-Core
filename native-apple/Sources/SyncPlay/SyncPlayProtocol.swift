@@ -28,22 +28,55 @@ struct SyncPlayQueueItem: Decodable, Equatable, Identifiable {
 }
 
 struct SyncPlayQueue: Decodable, Equatable {
+    enum Reason: String {
+        case newPlaylist = "NewPlaylist", setCurrentItem = "SetCurrentItem"
+        case nextItem = "NextItem", previousItem = "PreviousItem"
+
+        static func selection(_ value: String?) -> Reason? { value.flatMap(Reason.init(rawValue:)) }
+    }
+
+    enum RepeatMode: String, CaseIterable {
+        case none = "RepeatNone", one = "RepeatOne", all = "RepeatAll"
+    }
+
+    enum ShuffleMode: String {
+        case sorted = "Sorted", shuffled = "Shuffle"
+    }
+
     let items: [SyncPlayQueueItem]
     let index: Int
     let startPosition: TimeInterval
     let isPlaying: Bool
+    let reason: Reason?
+    let lastUpdate: String?
+    let repeatMode: RepeatMode
+    let shuffleMode: ShuffleMode
 
     var currentItem: SyncPlayQueueItem? { items.indices.contains(index) ? items[index] : nil }
 
-    enum CodingKeys: String, CodingKey {
-        case items = "Playlist", index = "PlayingItemIndex", startTicks = "StartPositionTicks", isPlaying = "IsPlaying"
+    func replaces(_ previous: SyncPlayQueue?) -> Bool {
+        if currentItem?.id != previous?.currentItem?.id { return true }
+        guard currentItem != nil, reason != nil, self != previous else { return false }
+        return lastUpdate == nil || lastUpdate != previous?.lastUpdate
     }
 
-    init(items: [SyncPlayQueueItem], index: Int, startPosition: TimeInterval, isPlaying: Bool) {
+    enum CodingKeys: String, CodingKey {
+        case items = "Playlist", index = "PlayingItemIndex", startTicks = "StartPositionTicks", isPlaying = "IsPlaying"
+        case reason = "Reason", lastUpdate = "LastUpdate", repeatMode = "RepeatMode", shuffleMode = "ShuffleMode"
+    }
+
+    init(
+        items: [SyncPlayQueueItem], index: Int, startPosition: TimeInterval, isPlaying: Bool,
+        reason: Reason? = nil, lastUpdate: String? = nil, repeatMode: RepeatMode = .none, shuffleMode: ShuffleMode = .sorted
+    ) {
         self.items = items
         self.index = index
         self.startPosition = startPosition
         self.isPlaying = isPlaying
+        self.reason = reason
+        self.lastUpdate = lastUpdate
+        self.repeatMode = repeatMode
+        self.shuffleMode = shuffleMode
     }
 
     init(from decoder: Decoder) throws {
@@ -52,6 +85,10 @@ struct SyncPlayQueue: Decodable, Equatable {
         index = try values.decode(Int.self, forKey: .index)
         startPosition = SyncPlayTime.seconds(try values.decodeIfPresent(Int64.self, forKey: .startTicks) ?? 0)
         isPlaying = try values.decodeIfPresent(Bool.self, forKey: .isPlaying) ?? false
+        reason = try Reason.selection(values.decodeIfPresent(String.self, forKey: .reason))
+        lastUpdate = try values.decodeIfPresent(String.self, forKey: .lastUpdate)
+        repeatMode = try values.decodeIfPresent(String.self, forKey: .repeatMode).flatMap(RepeatMode.init(rawValue:)) ?? .none
+        shuffleMode = try values.decodeIfPresent(String.self, forKey: .shuffleMode).flatMap(ShuffleMode.init(rawValue:)) ?? .sorted
     }
 }
 
@@ -195,12 +232,12 @@ struct SyncPlayGroupState {
             group?.state = status
         case .participant(let id, let name, let joined) where group?.id == id:
             if joined {
-                group?.participants.append(name)
+                if group?.participants.contains(name) == false { group?.participants.append(name) }
             } else if let index = group?.participants.firstIndex(of: name) {
                 group?.participants.remove(at: index)
             }
         case .queue(let id, let update) where group?.id == id:
-            if queue?.currentItem?.id != update.currentItem?.id { completed = nil }
+            if update.replaces(queue) { completed = nil }
             queue = update
         default:
             break

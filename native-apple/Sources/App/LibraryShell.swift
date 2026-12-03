@@ -104,7 +104,7 @@ struct MoonfinLibraryShell: View {
         if let syncPlay = playback.syncPlay {
             NativePlayerView(request: playback.request, onFinish: {
                 playbackFinished(playback.request)
-                Task { await syncPlay.coordinator.finished(syncPlay.selection.id) }
+                Task { await syncPlay.coordinator.finished(syncPlay.selection) }
             }, onPosition: { ticks in
                 playbackPositionChanged(playback.request, ticks)
             }, syncPlay: syncPlay)
@@ -215,9 +215,9 @@ struct MoonfinLibraryShell: View {
         } else {
             #if os(iOS)
             MediaDetailView(catalog: catalog, item: item, play: play, open: open,
-                            download: session?.kind == .plex ? nil : download, playContainer: play)
+                            download: session?.kind == .plex ? nil : download, playContainer: play, syncPlay: syncPlay)
             #else
-            MediaDetailView(catalog: catalog, item: item, play: play, open: open, playContainer: play)
+            MediaDetailView(catalog: catalog, item: item, play: play, open: open, playContainer: play, syncPlay: syncPlay)
             #endif
         }
     }

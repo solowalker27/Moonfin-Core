@@ -13,6 +13,7 @@ struct HomeLayout {
         var hidden: Set<String> = []
         var pinned: Set<String> = []
         var explicitlyEnabled: Set<String>?
+        var recommendationOptions: HomeRecommendationOptions?
     }
 
     private var accounts: [String: AccountLayout]
@@ -36,6 +37,14 @@ struct HomeLayout {
 
     func enabledRows(defaults: [String], accountID: String) -> [String] {
         rows(defaults: defaults, accountID: accountID).filter { isEnabled(row: $0, accountID: accountID) }
+    }
+
+    func recommendations(accountID: String) -> HomeRecommendationOptions {
+        accounts[accountID]?.recommendationOptions ?? HomeRecommendationOptions()
+    }
+
+    mutating func setRecommendations(_ options: HomeRecommendationOptions, accountID: String) {
+        accounts[accountID, default: AccountLayout()].recommendationOptions = options
     }
 
     func isEnabled(row: String, accountID: String) -> Bool {

@@ -56,7 +56,7 @@ final class HomeRecommendationTests: XCTestCase {
         options.scope = .both
         let jellyfin = server(.jellyfin)
         let request = try jellyfin.request(for: .recommendationSeeds(options))
-        XCTAssertEqual(request.url?.path, "/proxy/Items")
+        XCTAssertEqual(request.url?.path, "/proxy/Users/viewer/Items")
         let parameters = try query(request)
         XCTAssertEqual(parameters["IncludeItemTypes"], "Movie,Episode")
         XCTAssertEqual(parameters["SortBy"], "DatePlayed")

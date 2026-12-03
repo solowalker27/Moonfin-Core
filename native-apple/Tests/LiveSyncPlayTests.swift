@@ -71,6 +71,60 @@ final class LiveSyncPlayTests: XCTestCase {
         XCTAssertNil(host.group)
     }
 
+    @MainActor
+    func testTwoJellyfinSessionsReceiveQueueEditsAndPlaybackModes() async throws {
+        let (hostSession, guestSession) = try await sessions()
+        let server = MediaServer(session: hostSession)
+        let title = "Moonfin Plain Fixture"
+        let results = try await server.page(.search(title))
+        let media = try XCTUnwrap(results.items.first { $0.name == title })
+        let host = SyncPlayCoordinator(session: hostSession)
+        let guest = SyncPlayCoordinator(session: guestSession)
+        defer { host.closeConnection(); guest.closeConnection() }
+
+        await host.create("Moonfin Queue Test")
+        let group = try XCTUnwrap(host.group, host.error ?? "Jellyfin did not create the group.")
+        await guest.join(group)
+        await host.startQueue([media.id, media.id], position: 0)
+        try await eventually("Both members receive the duplicate library items as separate playlist entries") {
+            host.queue?.items.count == 2 && guest.queue?.items.count == 2
+        }
+
+        let initial = try XCTUnwrap(host.queue)
+        let first = try XCTUnwrap(initial.items.first)
+        let second = try XCTUnwrap(initial.items.last)
+        XCTAssertNotEqual(first.id, second.id)
+        let selected = try XCTUnwrap(guest.selection)
+
+        await guest.perform(.enqueue([media.id], mode: .next))
+        try await eventually("The newly queued occurrence is placed directly after the current entry") {
+            guard let queue = host.queue, queue.items.count == 3 else { return false }
+            return queue.items.last?.id == second.id && guest.queue?.items == queue.items
+        }
+        let inserted = try XCTUnwrap(host.queue?.items[1])
+        await host.perform(.move(second.id, index: 1))
+        try await eventually("Both members observe the item moved by its playlist occurrence") {
+            host.queue?.items.map(\.id) == [first.id, second.id, inserted.id] && guest.queue?.items == host.queue?.items
+        }
+        XCTAssertEqual(guest.selection, selected)
+
+        await guest.perform(.remove([inserted.id], clear: false, clearPlayingItem: false))
+        try await eventually("Removing a duplicate preserves the other occurrences") {
+            host.queue?.items.map(\.id) == [first.id, second.id] && guest.queue?.items == host.queue?.items
+        }
+        await host.perform(.repeatMode(.one))
+        await guest.perform(.shuffle(.shuffled))
+        try await eventually("Both members observe the server's repeat and shuffle modes") {
+            host.queue?.repeatMode == .one && guest.queue?.repeatMode == .one
+                && host.queue?.shuffleMode == .shuffled && guest.queue?.shuffleMode == .shuffled
+        }
+
+        await host.perform(.next(first.id))
+        try await eventually("Repeat One reloads the same occurrence as a new playback") {
+            guest.selection?.item.id == first.id && guest.selection?.id != selected.id
+        }
+    }
+
     private func sessions() async throws -> (ServerSession, ServerSession) {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_LIVE_JELLYFIN_URL"] else {

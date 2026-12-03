@@ -66,6 +66,34 @@ final class CatalogParityUITests: XCTestCase {
         selectLayout("Grid", in: app)
     }
 
+    func testEnablingARecommendationRowShowsItsWatchedTitleOnHome() {
+        let app = launchDemo()
+        configureRecommendationRows("1", in: app)
+        let shelf = app.staticTexts["Since you watched The Silent Coast"].firstMatch
+        for _ in 0..<6 where !shelf.isHittable { app.swipeUp() }
+        XCTAssertTrue(shelf.waitForExistence(timeout: 10))
+        configureRecommendationRows("Off", in: app)
+        XCTAssertFalse(shelf.exists)
+    }
+
+    private func configureRecommendationRows(_ count: String, in app: XCUIApplication) {
+        let options = element("home.options", in: app)
+        XCTAssertTrue(options.waitForExistence(timeout: 10))
+        options.tap()
+        app.buttons["Edit Home"].tap()
+        let picker = element("home.recommendations.count", in: app)
+        for _ in 0..<8 where !picker.isHittable { app.swipeUp() }
+        XCTAssertTrue(picker.isHittable)
+        picker.tap()
+        let button = app.buttons[count].firstMatch
+        if button.waitForExistence(timeout: 3) {
+            button.tap()
+        } else {
+            app.staticTexts[count].firstMatch.tap()
+        }
+        app.buttons["Done"].tap()
+    }
+
     private func assertRowWidth(for identifier: String, isList: Bool, in app: XCUIApplication) {
         let row = app.buttons[identifier]
         XCTAssertTrue(row.waitForExistence(timeout: 10))

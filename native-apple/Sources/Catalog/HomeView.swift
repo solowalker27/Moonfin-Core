@@ -1,6 +1,12 @@
 import SwiftUI
 
 struct HomeView: View {
+    private struct RecommendationLoad: Hashable {
+        let options: HomeRecommendationOptions
+        let revision: Int
+        let enabled: Bool
+    }
+
     let catalog: CatalogModel
     let open: (MediaItem) -> Void
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -11,11 +17,19 @@ struct HomeView: View {
     @State private var demoVisibility = HomeVisibility()
     @State private var editingLayout = false
     @State private var supplements: [HomeSupplement: [MediaItem]] = [:]
+    @State private var recommendations: [HomeRecommendationShelf] = []
 
     private var accountID: String { catalog.server?.session.accountID ?? "demo" }
     private var visibility: HomeVisibility { catalog.isDemo ? demoVisibility : HomeVisibility(data: hiddenTitles) }
     private var layout: HomeLayout { HomeLayout(data: layoutData) }
     private var pinnedLibraries: [MediaItem] { layout.pinned(in: catalog.libraries, accountID: accountID) }
+
+    private var recommendationOptions: HomeRecommendationOptions { layout.recommendations(accountID: accountID) }
+
+    private var recommendationLoad: RecommendationLoad {
+        RecommendationLoad(options: recommendationOptions, revision: catalog.homeRevision,
+                           enabled: !kidsModePolicy.enabled && (catalog.isDemo || catalog.homeRevision > 0))
+    }
 
     private var availableRows: [HomeLayoutEditor.Row] {
         let builtins = [
@@ -58,6 +72,18 @@ struct HomeView: View {
                 shelves[section.id] = CatalogModel.Shelf(title: section.title, items: items, stableID: section.id)
             }
         }
+        if !kidsModePolicy.enabled {
+            for recommendation in recommendations where recommendationOptions.rowIDs.contains(recommendation.id) {
+                let items = recommendation.items.map(catalog.resolved).filter { item in
+                    recommendationOptions.includeWatched || item.userData?.played != true
+                }
+                if !items.isEmpty {
+                    shelves[recommendation.id] = CatalogModel.Shelf(
+                        title: "Since you watched \(recommendation.anchor.name)", items: items, stableID: recommendation.id
+                    )
+                }
+            }
+        }
         if kidsModePolicy.enabled {
             let continuing = kidsModePolicy.continuing(resume: shelves[HomeLayout.resume]?.items ?? [],
                                                        nextUp: shelves.removeValue(forKey: HomeLayout.nextUp)?.items ?? [])
@@ -75,7 +101,7 @@ struct HomeView: View {
     }
 
     private func visibleRows(shelves: [String: CatalogModel.Shelf]) -> [String] {
-        let ids = availableRows.map(\.id) + catalog.shelves.map(\.id)
+        let ids = availableRows.map(\.id) + catalog.shelves.map(\.id) + recommendationOptions.rowIDs
         let preferred = layout.enabledRows(defaults: ids, accountID: accountID)
         return kidsModePolicy.homeRows(preferred, libraries: catalog.libraries).filter { id in
             switch id {
@@ -156,6 +182,13 @@ struct HomeView: View {
         }
         .task { await catalog.loadHome() }
         .task(id: enabledSupplements) { await loadSupplements(enabledSupplements) }
+        .task(id: recommendationLoad) {
+            let load = recommendationLoad
+            recommendations = []
+            guard load.enabled, !load.options.rowIDs.isEmpty else { return }
+            let rows = await catalog.recommendationShelves(load.options)
+            if !Task.isCancelled, load == recommendationLoad { recommendations = rows }
+        }
     }
 
     private func loadSupplements(_ sections: Set<HomeSupplement>) async {
@@ -279,13 +312,17 @@ private struct HomeLayoutEditor: View {
     private var layout: HomeLayout { HomeLayout(data: layoutData) }
 
     var body: some View {
-        let defaults = rows.map(\.id)
+        let options = layout.recommendations(accountID: accountID)
+        let allRows = rows + options.rowIDs.enumerated().map { index, id in
+            Row(id: id, title: "Recommendation Row \(index + 1)")
+        }
+        let defaults = allRows.map(\.id)
         let order = layout.rows(defaults: defaults, accountID: accountID)
         NavigationStack {
             List {
                 Section("Rows") {
                     ForEach(Array(order.enumerated()), id: \.element) { index, id in
-                        if let row = rows.first(where: { $0.id == id }) {
+                        if let row = allRows.first(where: { $0.id == id }) {
                             VStack(alignment: .leading) {
                                 Toggle(row.title, isOn: Binding(
                                     get: { layout.isEnabled(row: id, accountID: accountID) },
@@ -311,6 +348,26 @@ private struct HomeLayoutEditor: View {
                         }
                     }
                 }
+                Section("Since You Watched") {
+                    Picker("Recommendation Rows", selection: recommendationBinding(\.rows)) {
+                        Text("Off").tag(0)
+                        ForEach(1...5, id: \.self) { count in Text(count.formatted()).tag(count) }
+                    }
+                    .accessibilityIdentifier("home.recommendations.count")
+                    if options.rows > 0 {
+                        Picker("Media", selection: recommendationBinding(\.scope)) {
+                            ForEach(HomeRecommendationOptions.Scope.allCases) { Text($0.title).tag($0) }
+                        }
+                        Picker("Based On", selection: recommendationBinding(\.seed)) {
+                            ForEach(HomeRecommendationOptions.Seed.allCases) { Text($0.title).tag($0) }
+                        }
+                        Picker("Recommendations From", selection: recommendationBinding(\.provider)) {
+                            ForEach(HomeRecommendationOptions.Provider.allCases) { Text($0.title).tag($0) }
+                        }
+                        Toggle("Include Watched Titles", isOn: recommendationBinding(\.includeWatched))
+                        Toggle("Limit to Anchor’s Age Rating", isOn: recommendationBinding(\.limitRating))
+                    }
+                }
                 Section {
                     Button("Restore Default Home", systemImage: "arrow.counterclockwise") {
                         update { $0.reset(accountID: accountID) }
@@ -322,6 +379,18 @@ private struct HomeLayoutEditor: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                 }
+            }
+        }
+    }
+
+    private func recommendationBinding<Value>(_ key: WritableKeyPath<HomeRecommendationOptions, Value>) -> Binding<Value> {
+        Binding {
+            layout.recommendations(accountID: accountID)[keyPath: key]
+        } set: { value in
+            update { layout in
+                var options = layout.recommendations(accountID: accountID)
+                options[keyPath: key] = value
+                layout.setRecommendations(options, accountID: accountID)
             }
         }
     }

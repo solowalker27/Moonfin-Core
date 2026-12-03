@@ -19,6 +19,14 @@ struct SyncPlayGroupsView: View {
                     }
                     .accessibilityIdentifier("syncPlay.leave")
                 }
+                Section {
+                    NavigationLink {
+                        SyncPlayQueueView(coordinator: coordinator)
+                    } label: {
+                        Label("Group Queue", systemImage: "list.bullet")
+                    }
+                    .accessibilityIdentifier("syncPlay.group.queue")
+                }
                 if current.state == .idle {
                     Section {
                         Text("Choose a movie, episode, or song from your library to start watching together.")
@@ -100,10 +108,11 @@ struct SyncPlayControls: View {
     let playback: SyncPlayPlayback
     let player: NativePlayerSession
     @State private var scrubPosition: Double?
+    @State private var showsQueue = false
 
     private var coordinator: SyncPlayCoordinator { playback.coordinator }
     private var playing: Bool { coordinator.group?.state == .playing }
-    private var itemID: String { playback.selection.id }
+    private var itemID: String { playback.selection.item.id }
 
     var body: some View {
         VStack(spacing: 12) {
@@ -114,23 +123,15 @@ struct SyncPlayControls: View {
             }
             HStack {
                 Button("Previous Item", systemImage: "backward.end.fill") { send(.previous(itemID)) }
-                    .disabled((coordinator.queue?.index ?? 0) <= 0)
+                    .disabled(coordinator.queue.map { $0.index <= 0 && $0.repeatMode == .none } ?? true)
                 Button(playing ? "Pause Group" : "Play Group", systemImage: playing ? "pause.fill" : "play.fill") {
                     send(playing ? .pause : .play)
                 }
                 .accessibilityIdentifier("syncPlay.transport.toggle")
                 Button("Next Item", systemImage: "forward.end.fill") { send(.next(itemID)) }
-                    .disabled(coordinator.queue.map { $0.index + 1 >= $0.items.count } ?? true)
-                if let queue = coordinator.queue {
-                    Menu("Group Queue", systemImage: "list.bullet") {
-                        ForEach(Array(queue.items.enumerated()), id: \.element.id) { index, item in
-                            Button("Item \(index + 1)", systemImage: item.id == itemID ? "play.fill" : "film") {
-                                send(.select(item.id))
-                            }
-                        }
-                    }
+                    .disabled(coordinator.queue.map { $0.index + 1 >= $0.items.count && $0.repeatMode == .none } ?? true)
+                Button("Group Queue", systemImage: "list.bullet") { showsQueue = true }
                     .accessibilityIdentifier("syncPlay.transport.queue")
-                }
             }
             .labelStyle(.iconOnly)
             .buttonStyle(.glass)
@@ -140,6 +141,11 @@ struct SyncPlayControls: View {
         .background(.regularMaterial, in: .rect(cornerRadius: 24))
         .padding(.horizontal, 18)
         .padding(.bottom)
+        .sheet(isPresented: $showsQueue) {
+            NavigationStack {
+                SyncPlayQueueView(coordinator: coordinator, close: { showsQueue = false })
+            }
+        }
     }
 
     @ViewBuilder

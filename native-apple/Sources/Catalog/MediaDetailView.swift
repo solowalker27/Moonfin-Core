@@ -7,6 +7,7 @@ struct MediaDetailView: View {
     let open: (MediaItem) -> Void
     var download: ((MediaItem) -> Void)? = nil
     var playContainer: ((ContainerPlaybackPlan) -> Void)? = nil
+    var syncPlay: SyncPlayCoordinator? = nil
 
     @State private var fetched: MediaItem?
     @State private var children: [MediaItem] = []
@@ -220,6 +221,14 @@ struct MediaDetailView: View {
                 }
                 if current.isPlayable && current.progress > 0 {
                     Button("Play from Beginning", systemImage: "restart", action: restart)
+                }
+                if let syncPlay, syncPlay.group != nil, current.isPlayable {
+                    Button("Play Next in Group", systemImage: "text.insert") {
+                        Task { await syncPlay.perform(.enqueue([current.id], mode: .next)) }
+                    }
+                    Button("Add to Group Queue", systemImage: "text.append") {
+                        Task { await syncPlay.perform(.enqueue([current.id], mode: .append)) }
+                    }
                 }
                 if catalog.server != nil {
                     if let kind = LibraryListKind(item: current) {

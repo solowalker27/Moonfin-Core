@@ -6,7 +6,7 @@ struct SyncPlaySelection: Equatable, Identifiable {
     let item: SyncPlayQueueItem
     let position: TimeInterval
 
-    var id: String { item.id }
+    let id = UUID().uuidString
 }
 
 @MainActor @Observable
@@ -15,6 +15,8 @@ final class SyncPlayCoordinator {
     private(set) var selection: SyncPlaySelection?
     private(set) var loading = false
     private(set) var changingMembership = false
+    private(set) var ignoreWait = false
+    private(set) var queueTitles: [String: String] = [:]
     var error: String?
 
     var group: SyncPlayGroup? { state.group }
@@ -104,18 +106,31 @@ final class SyncPlayCoordinator {
     }
 
     func perform(_ request: SyncPlayRequest) async {
-        guard group != nil else { return }
+        guard let groupID = group?.id else { return }
         do {
             _ = try await client.send(request)
+            if case .ignoreWait(let enabled) = request, group?.id == groupID { ignoreWait = enabled }
         } catch is CancellationError {
         } catch {
             self.error = error.localizedDescription
         }
     }
 
-    func finished(_ playlistItemID: String) async {
-        guard let action = state.finish(playlistItemID) else { return }
+    func finished(_ completed: SyncPlaySelection) async {
+        guard completed.id == selection?.id, let action = state.finish(completed.item.id) else { return }
         await perform(action)
+    }
+
+    func loadQueueTitles() async {
+        guard let groupID = group?.id else { return }
+        let undecorated = Set(queue?.items.map(\.itemID) ?? []).filter { queueTitles[$0] == nil }
+        let ids = Array(undecorated)
+        for offset in stride(from: 0, to: ids.count, by: 30) {
+            let batch = Array(ids[offset..<min(offset + 30, ids.count)])
+            if let titles = try? await client.queueTitles(batch), !Task.isCancelled, group?.id == groupID {
+                queueTitles.merge(titles) { _, new in new }
+            }
+        }
     }
 
     func play(_ player: NativePlayerSession, selection: SyncPlaySelection) async {
@@ -133,7 +148,7 @@ final class SyncPlayCoordinator {
         while !Task.isCancelled, self.selection?.id == selection.id, activePlayer === player {
             if player.isReadyForSyncPlay {
                 applyPendingCommand()
-                await monitorBuffering(player, playlistItemID: selection.id)
+                await monitorBuffering(player, selection: selection)
             }
             do {
                 try await Task.sleep(for: .milliseconds(200))
@@ -254,6 +269,8 @@ final class SyncPlayCoordinator {
         state = SyncPlayGroupState()
         selection = nil
         changingMembership = false
+        ignoreWait = false
+        queueTitles.removeAll()
         clearCommand()
         clockSample = nil
         clockSync?.cancel()
@@ -262,7 +279,7 @@ final class SyncPlayCoordinator {
 
     private func receive(_ event: SyncPlayEvent) {
         let previousGroup = group
-        let previousItemID = queue?.currentItem?.id
+        let previousQueue = queue
         switch event {
         case .joined(var joined):
             guard changingMembership || joined.id == group?.id else { return }
@@ -278,7 +295,9 @@ final class SyncPlayCoordinator {
             resetGroup()
         case .queue(let groupID, let queue) where groupID == group?.id:
             state.receive(event)
-            guard queue.currentItem?.id != previousItemID else { return }
+            let currentIDs = Set(queue.items.map(\.itemID))
+            queueTitles = queueTitles.filter { currentIDs.contains($0.key) }
+            guard queue.replaces(previousQueue) else { return }
             clearCommand()
             selection = queue.currentItem.map { SyncPlaySelection(item: $0, position: queue.startPosition) }
             // Selecting a new entry can take the server into Waiting without a StateUpdate.
@@ -359,8 +378,9 @@ final class SyncPlayCoordinator {
         }
     }
 
-    private func monitorBuffering(_ player: NativePlayerSession, playlistItemID: String) async {
+    private func monitorBuffering(_ player: NativePlayerSession, selection: SyncPlaySelection) async {
         guard commandToApply == nil, commandApplication == nil else { return }
+        let playlistItemID = selection.item.id
         let waiting = player.player.timeControlStatus == .waitingToPlayAtSpecifiedRate
         let when = Date().addingTimeInterval(clockSample?.offset ?? 0)
         let position = player.navigationPosition
@@ -378,7 +398,7 @@ final class SyncPlayCoordinator {
                 _ = try await client.send(.ready(playlistItemID, position: position,
                                                 playing: player.player.rate > 0, when: when))
             } catch {
-                if selection?.id == playlistItemID, group?.state == .waiting { readyPending = true }
+                if self.selection?.id == selection.id, group?.state == .waiting { readyPending = true }
             }
         }
     }

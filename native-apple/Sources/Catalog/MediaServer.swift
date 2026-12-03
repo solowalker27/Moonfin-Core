@@ -103,7 +103,9 @@ struct MediaServer: Sendable {
         case latest(parentID: String?)
         case seasons(String)
         case episodes(seriesID: String, seasonID: String?)
-        case similar(String)
+        case similar(String, limit: Int = 12, bypassPlugin: Bool = false)
+        case recommendationSeeds(HomeRecommendationOptions)
+        case recommendationCandidates(HomeRecommendationOptions.Scope, genres: [String])
         case specialFeatures(String)
         case localTrailers(String)
         case artistItems(String)
@@ -237,8 +239,19 @@ struct MediaServer: Sendable {
             return try get(["Shows", series, "Seasons"], ("UserId", session.userID), ("Fields", "ChildCount"))
         case .episodes(let series, let season):
             return try get(["Shows", series, "Episodes"], ("UserId", session.userID), ("SeasonId", season), ("Fields", cardFields))
-        case .similar(let id):
-            return try get(["Items", id, "Similar"], ("UserId", session.userID), ("Limit", "12"), ("Fields", cardFields))
+        case .similar(let id, let limit, let bypassPlugin):
+            return try get(["Items", id, "Similar"], ("UserId", session.userID), ("Limit", String(limit)),
+                           ("bypass", bypassPlugin ? "moonfin" : nil),
+                           ("Fields", limit > 12 ? "Overview,Genres,Tags,People,Studios" : cardFields))
+        case .recommendationSeeds(let options):
+            return try get(items, ("IncludeItemTypes", options.scope.itemTypes(episodes: options.seed == .recent).joined(separator: ",")),
+                           ("Recursive", "true"), ("Filters", "IsPlayed"), ("IsFavorite", options.seed == .favorites ? "true" : nil),
+                           ("SortBy", options.seed == .random ? "Random" : "DatePlayed"), ("SortOrder", "Descending"),
+                           ("Limit", "30"), ("Fields", "Overview,Genres,Tags,People,Studios,SeriesId"))
+        case .recommendationCandidates(let scope, let genres):
+            return try get(items, ("IncludeItemTypes", scope.itemTypes().joined(separator: ",")), ("Recursive", "true"),
+                           ("Genres", genres.isEmpty ? nil : genres.joined(separator: "|")), ("SortBy", "PremiereDate"),
+                           ("SortOrder", "Descending"), ("Limit", "100"), ("Fields", "Overview,Genres,Tags,People,Studios"))
         case .specialFeatures(let id):
             return try get(["Items", id, "SpecialFeatures"], ("UserId", session.userID))
         case .localTrailers(let id):

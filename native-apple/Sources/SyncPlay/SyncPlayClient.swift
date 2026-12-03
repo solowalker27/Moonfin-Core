@@ -1,10 +1,18 @@
 import Foundation
 
+enum SyncPlayQueueMode: String {
+    case append = "Queue", next = "QueueNext"
+}
+
 enum SyncPlayRequest: Equatable {
     case create(String), join(String), leave
     case setQueue([String], index: Int, position: TimeInterval)
     case play, pause, seek(TimeInterval), stop
     case next(String), previous(String), select(String)
+    case enqueue([String], mode: SyncPlayQueueMode)
+    case move(String, index: Int)
+    case remove([String], clear: Bool, clearPlayingItem: Bool)
+    case repeatMode(SyncPlayQueue.RepeatMode), shuffle(SyncPlayQueue.ShuffleMode), ignoreWait(Bool)
     case ready(String, position: TimeInterval, playing: Bool, when: Date)
     case buffering(String, position: TimeInterval, playing: Bool, when: Date)
     case ping(Int)
@@ -22,6 +30,12 @@ enum SyncPlayRequest: Equatable {
         case .next: "NextItem"
         case .previous: "PreviousItem"
         case .select: "SetPlaylistItem"
+        case .enqueue: "Queue"
+        case .move: "MovePlaylistItem"
+        case .remove: "RemoveFromPlaylist"
+        case .repeatMode: "SetRepeatMode"
+        case .shuffle: "SetShuffleMode"
+        case .ignoreWait: "SetIgnoreWait"
         case .ready: "Ready"
         case .buffering: "Buffering"
         case .ping: "Ping"
@@ -36,6 +50,13 @@ enum SyncPlayRequest: Equatable {
             ["PlayingQueue": ids, "PlayingItemPosition": index, "StartPositionTicks": SyncPlayTime.ticks(position)]
         case .seek(let position): ["PositionTicks": SyncPlayTime.ticks(position)]
         case .next(let id), .previous(let id), .select(let id): ["PlaylistItemId": id]
+        case .enqueue(let ids, let mode): ["ItemIds": ids, "Mode": mode.rawValue]
+        case .move(let id, let index): ["PlaylistItemId": id, "NewIndex": index]
+        case .remove(let ids, let clear, let clearPlayingItem):
+            ["PlaylistItemIds": ids, "ClearPlaylist": clear, "ClearPlayingItem": clearPlayingItem]
+        case .repeatMode(let mode): ["Mode": mode.rawValue]
+        case .shuffle(let mode): ["Mode": mode.rawValue]
+        case .ignoreWait(let enabled): ["IgnoreWait": enabled]
         case .ready(let id, let position, let playing, let when), .buffering(let id, let position, let playing, let when):
             ["PlaylistItemId": id, "PositionTicks": SyncPlayTime.ticks(position), "IsPlaying": playing,
              "When": Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(when)]
@@ -80,6 +101,17 @@ struct SyncPlayClient {
         guard let serverReceived = SyncPlayTime.date(reply.received),
               let serverSent = SyncPlayTime.date(reply.sent) else { throw MediaServerError.invalidResponse }
         return SyncPlayTimeSample(sent: sent, received: received, serverReceived: serverReceived, serverSent: serverSent)
+    }
+
+    func queueTitles(_ itemIDs: [String]) async throws -> [String: String] {
+        guard !itemIDs.isEmpty else { return [:] }
+        let query = [
+            URLQueryItem(name: "UserId", value: server.session.userID),
+            URLQueryItem(name: "Ids", value: itemIDs.joined(separator: ","))
+        ]
+        let data = try await server.send(server.request(path: ["Items"], query: query))
+        let listing = try JSONDecoder().decode(MediaPage.self, from: data)
+        return listing.items.reduce(into: [:]) { $0[$1.id] = $1.name }
     }
 
     func socketRequest() throws -> URLRequest {
