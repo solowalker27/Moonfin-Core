@@ -59,10 +59,43 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
     let mediaInfo: MediaInfo?
     let seasons: [Season]?
     let numberOfSeasons: Int?
+    let onUserWatchlist: Bool?
 
     enum CodingKeys: String, CodingKey {
         case tmdbID = "id", mediaType, title, seriesName = "name", overview, releaseDate
-        case firstAirDate, posterPath, mediaInfo, seasons, numberOfSeasons
+        case firstAirDate, posterPath, mediaInfo, seasons, numberOfSeasons, onUserWatchlist
+        case watchlistTMDbID = "tmdbId", watchlistMedia = "media"
+    }
+
+    init(from decoder: Decoder) throws { try self.init(from: decoder, watchlistRecord: false) }
+
+    init(from decoder: Decoder, watchlistRecord: Bool) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        if watchlistRecord, values.contains(.watchlistTMDbID) {
+            tmdbID = try values.decode(Int.self, forKey: .watchlistTMDbID)
+        } else {
+            tmdbID = try values.decode(Int.self, forKey: .tmdbID)
+        }
+        guard !watchlistRecord || tmdbID > 0 else {
+            throw DecodingError.dataCorruptedError(forKey: .tmdbID, in: values, debugDescription: "TMDb IDs must be positive.")
+        }
+        mediaType = try values.decodeIfPresent(String.self, forKey: .mediaType)
+        title = try values.decodeIfPresent(String.self, forKey: .title)
+        seriesName = try values.decodeIfPresent(String.self, forKey: .seriesName)
+        overview = try values.decodeIfPresent(String.self, forKey: .overview)
+        releaseDate = try values.decodeIfPresent(String.self, forKey: .releaseDate)
+        firstAirDate = try values.decodeIfPresent(String.self, forKey: .firstAirDate)
+        posterPath = try values.decodeIfPresent(String.self, forKey: .posterPath)
+        if let info = try values.decodeIfPresent(MediaInfo.self, forKey: .mediaInfo) {
+            mediaInfo = info
+        } else if watchlistRecord {
+            mediaInfo = try values.decodeIfPresent(MediaInfo.self, forKey: .watchlistMedia)
+        } else {
+            mediaInfo = nil
+        }
+        seasons = try values.decodeIfPresent([Season].self, forKey: .seasons)
+        numberOfSeasons = try values.decodeIfPresent(Int.self, forKey: .numberOfSeasons)
+        onUserWatchlist = watchlistRecord ? true : try values.decodeIfPresent(Bool.self, forKey: .onUserWatchlist)
     }
 
     var kind: SeerrKind? {
@@ -73,7 +106,10 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
     }
 
     var id: String { "\(kind?.rawValue ?? "other"):\(tmdbID)" }
-    var name: String { title ?? seriesName ?? "Untitled" }
+    var name: String {
+        [title, seriesName].compactMap { $0 }.first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            ?? "Untitled"
+    }
     var year: String? {
         guard let date = releaseDate ?? firstAirDate, date.count >= 4 else { return nil }
         return String(date.prefix(4))
@@ -145,6 +181,13 @@ struct SeerrClient: Sendable {
         case login(username: String, password: String, mode: LoginMode)
         case plexLogin(token: String)
         case discover(page: Int)
+        case browse(kind: SeerrKind, options: SeerrBrowseOptions, page: Int)
+        case upcoming(kind: SeerrKind, page: Int)
+        case discoveryGenres(kind: SeerrKind)
+        case discoveryLanguages
+        case watchlist(page: Int)
+        case addWatchlist(kind: SeerrKind, id: Int, title: String)
+        case removeWatchlist(kind: SeerrKind, id: Int)
         case search(String, page: Int)
         case detail(kind: SeerrKind, id: Int)
         case requests(offset: Int, requestedBy: Int?)
@@ -180,6 +223,25 @@ struct SeerrClient: Sendable {
             return try post(root + ["Login"], values: ["authType": "plex", "authToken": token])
         case .discover(let page):
             return try read(api + ["discover", "trending"], query: [URLQueryItem(name: "page", value: String(max(1, page)))])
+        case .browse(let kind, let options, let page):
+            let category = kind == .tv ? "tv" : "movies"
+            return try read(api + ["discover", category], query: options.query(kind: kind, page: page))
+        case .upcoming(let kind, let page):
+            let category = kind == .tv ? "tv" : "movies"
+            return try read(api + ["discover", category, "upcoming"], query: [URLQueryItem(name: "page", value: String(max(1, page)))])
+        case .discoveryGenres(let kind):
+            return try read(api + ["genres", kind.rawValue])
+        case .discoveryLanguages:
+            return try read(api + ["languages"])
+        case .watchlist(let page):
+            return try read(api + ["discover", "watchlist"], query: [URLQueryItem(name: "page", value: String(max(1, page)))])
+        case .addWatchlist(let kind, let id, let title):
+            guard id > 0 else { throw MediaServerError.invalidURL }
+            return try post(api + ["watchlist"], values: ["tmdbId": id, "mediaType": kind.rawValue, "title": title])
+        case .removeWatchlist(let kind, let id):
+            guard id > 0 else { throw MediaServerError.invalidURL }
+            return try server.request(path: api + ["watchlist", String(id)],
+                                      query: [URLQueryItem(name: "mediaType", value: kind.rawValue)], method: "DELETE")
         case .search(let term, let page):
             var request = try read(api + ["search"], query: [
                 URLQueryItem(name: "query", value: term), URLQueryItem(name: "page", value: String(max(1, page)))

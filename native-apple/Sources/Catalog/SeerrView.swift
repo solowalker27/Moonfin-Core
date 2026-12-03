@@ -4,18 +4,33 @@ struct SeerrView: View {
     let client: SeerrClient
     let status: SeerrAccountStatus
 
+    @Environment(\.kidsModePolicy) private var kidsModePolicy
     @State private var authenticated: Bool?
     @State private var term = ""
     @State private var submittedSearch = false
     @State private var issueUser: SeerrIssueUser?
+    @State private var watchlist = SeerrWatchlistState()
 
-    private var canAccessSeerr: Bool { authenticated ?? status.authenticated ?? false }
+    private var canAccessSeerr: Bool {
+        kidsModePolicy.allows(.requests) && (authenticated ?? status.authenticated ?? false)
+    }
 
     var body: some View {
         Group {
-            if canAccessSeerr {
-                SeerrDiscoveryView(client: client, issueUser: issueUser, term: $term, submittedSearch: $submittedSearch)
+            if !kidsModePolicy.allows(.requests) {
+                ContentUnavailableView("Discovery Unavailable", systemImage: "lock")
+            } else if canAccessSeerr {
+                SeerrDiscoveryView(client: client, issueUser: issueUser, watchlist: watchlist,
+                                   term: $term, submittedSearch: $submittedSearch)
                     .toolbar {
+                        ToolbarItem {
+                            NavigationLink {
+                                SeerrWatchlistView(client: client, issueUser: issueUser, watchlist: watchlist)
+                            } label: {
+                                Label("Watchlist", systemImage: "bookmark")
+                            }
+                            .accessibilityIdentifier("seerr.watchlist")
+                        }
                         ToolbarItem {
                             NavigationLink {
                                 SeerrRequestsView(client: client, requestedBy: status.seerrUserId)
@@ -98,85 +113,175 @@ private struct SeerrSignInView: View {
 private struct SeerrDiscoveryView: View {
     let client: SeerrClient
     let issueUser: SeerrIssueUser?
+    let watchlist: SeerrWatchlistState
     @Binding var term: String
     @Binding var submittedSearch: Bool
 
+    @State private var feed = Feed.trending
+    @State private var movies = SeerrBrowseOptions()
+    @State private var series = SeerrBrowseOptions()
+    @State private var showsFilters = false
     @State private var items: [SeerrTitle] = []
     @State private var nextPage: Int?
     @State private var error: String?
-    @State private var loading = false
+    @State private var loading = true
     @State private var moreTask: Task<Void, Never>?
+    @State private var requestID: UUID?
 
-    private var search: String { term.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private enum Feed: String, CaseIterable, Identifiable {
+        case trending, movies, series, upcomingMovies, upcomingSeries
+
+        var id: Self { self }
+        var title: String {
+            switch self {
+            case .trending: "Trending"
+            case .movies: "Movies"
+            case .series: "TV Series"
+            case .upcomingMovies: "Upcoming Movies"
+            case .upcomingSeries: "Upcoming TV Series"
+            }
+        }
+
+        var filterKind: SeerrKind? {
+            switch self {
+            case .movies: .movie
+            case .series: .tv
+            default: nil
+            }
+        }
+
+        func endpoint(options: SeerrBrowseOptions, page: Int) -> SeerrClient.Endpoint {
+            switch self {
+            case .trending: .discover(page: page)
+            case .movies: .browse(kind: .movie, options: options, page: page)
+            case .series: .browse(kind: .tv, options: options, page: page)
+            case .upcomingMovies: .upcoming(kind: .movie, page: page)
+            case .upcomingSeries: .upcoming(kind: .tv, page: page)
+            }
+        }
+    }
+
+    private struct Query: Equatable {
+        let term: String
+        let submitted: Bool
+        let feed: Feed
+        let options: SeerrBrowseOptions
+
+        func endpoint(page: Int) -> SeerrClient.Endpoint {
+            term.isEmpty ? feed.endpoint(options: options, page: page) : .search(term, page: page)
+        }
+    }
+
+    private var activeOptions: SeerrBrowseOptions {
+        switch feed.filterKind {
+        case .movie: movies
+        case .tv: series
+        case nil: SeerrBrowseOptions()
+        }
+    }
+
+    private var query: Query {
+        let search = term.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Query(term: search, submitted: submittedSearch, feed: search.isEmpty ? feed : .trending,
+                     options: search.isEmpty ? activeOptions : SeerrBrowseOptions())
+    }
 
     var body: some View {
         List {
-            Section(search.isEmpty ? "Trending" : "Search Results") {
+            if query.term.isEmpty { discoverControls }
+            Section(query.term.isEmpty ? feed.title : "Search Results") {
                 ForEach(items) { item in
                     NavigationLink {
-                        SeerrTitleView(client: client, initial: item, issueUser: issueUser)
+                        SeerrTitleView(client: client, initial: item, issueUser: issueUser, sharedWatchlist: watchlist)
                     } label: {
                         SeerrTitleRow(item: item)
                     }
+                    .accessibilityIdentifier("seerr.discovery.item.\(item.id)")
                 }
             }
-            if loading { ProgressView("Loading Titles") }
-            if let error {
+            if loading {
+                ProgressView("Loading Titles")
+            } else if let error {
                 Text(error).foregroundStyle(.secondary)
                 Button("Try Again") { reload(page: items.isEmpty ? 1 : nextPage ?? 1) }
-            } else if let nextPage, !loading {
+            } else if let nextPage {
                 Button("Load More") { reload(page: nextPage) }
-            }
-        }
-        .overlay {
-            if items.isEmpty && !loading && error == nil {
-                ContentUnavailableView(search.isEmpty ? "No Titles" : "No Search Results",
-                                       systemImage: search.isEmpty ? "film" : "magnifyingglass")
+            } else if items.isEmpty {
+                ContentUnavailableView(query.term.isEmpty ? "No Titles" : "No Search Results",
+                                       systemImage: query.term.isEmpty ? "film" : "magnifyingglass")
             }
         }
         .searchable(text: $term, prompt: "Movies and TV")
         .onSubmit(of: .search) { submittedSearch.toggle() }
-        .task(id: SearchQuery(term: search, submitted: submittedSearch)) {
+        .task(id: query) {
             moreTask?.cancel()
+            let current = query
             items = []
             nextPage = nil
             error = nil
-            if !search.isEmpty {
-                loading = true
+            loading = true
+            if !current.term.isEmpty {
                 do { try await Task.sleep(for: .milliseconds(240)) } catch { return }
             }
-            await load(page: 1, term: search)
+            await load(page: 1, current: current)
         }
+        #if os(iOS)
+        .refreshable {
+            moreTask?.cancel()
+            await load(page: 1, current: query)
+        }
+        #endif
         .onDisappear { moreTask?.cancel() }
+        .sheet(isPresented: $showsFilters) {
+            if let kind = feed.filterKind {
+                SeerrDiscoveryFiltersView(client: client, kind: kind, options: activeOptions) { options in
+                    if kind == .tv { series = options } else { movies = options }
+                }
+            }
+        }
     }
 
-    private struct SearchQuery: Equatable { let term: String; let submitted: Bool }
+    private var discoverControls: some View {
+        Section {
+            Picker("Browse", selection: $feed) {
+                ForEach(Feed.allCases) { source in Text(source.title).tag(source) }
+            }
+            .accessibilityIdentifier("seerr.discovery.feed")
+            if feed.filterKind != nil {
+                Button("Sort and Filter", systemImage: "line.3.horizontal.decrease.circle") {
+                    showsFilters = true
+                }
+                .accessibilityIdentifier("seerr.discovery.filters")
+            }
+        }
+    }
 
     private func reload(page: Int) {
         moreTask?.cancel()
-        moreTask = Task { await load(page: page, term: search) }
+        moreTask = Task { await load(page: page, current: query) }
     }
 
-    private func load(page: Int, term: String) async {
+    private func load(page: Int, current: Query) async {
+        guard current == query else { return }
+        let id = UUID()
+        requestID = id
         loading = true
         error = nil
-        defer { if !Task.isCancelled { loading = false } }
+        defer { if requestID == id, current == query { loading = false } }
         do {
-            let endpoint: SeerrClient.Endpoint = term.isEmpty ? .discover(page: page) : .search(term, page: page)
-            let result = try await client.send(endpoint, as: SeerrPage.self)
-            try Task.checkCancellation()
-            guard term == search else { return }
+            let result = try await client.send(current.endpoint(page: page), as: SeerrPage.self)
+            guard !Task.isCancelled, requestID == id, current == query else { return }
             let existing = page == 1 ? [] : items
             var seen = Set(existing.map(\.id))
             items = existing + result.media.filter { seen.insert($0.id).inserted }
             nextPage = page < (result.totalPages ?? page) ? page + 1 : nil
-        } catch where !Task.isCancelled {
+        } catch where !Task.isCancelled && requestID == id && current == query {
             self.error = error.localizedDescription
         } catch {}
     }
 }
 
-private struct SeerrTitleRow: View {
+struct SeerrTitleRow: View {
     let item: SeerrTitle
 
     var body: some View {
@@ -205,6 +310,10 @@ struct SeerrTitleView: View {
     let client: SeerrClient
     let initial: SeerrTitle
     var issueUser: SeerrIssueUser? = nil
+    var sharedWatchlist: SeerrWatchlistState? = nil
+
+    @Environment(\.kidsModePolicy) private var kidsModePolicy
+    @State private var localWatchlist = SeerrWatchlistState()
 
     @State private var loadedIssueUser: SeerrIssueUser?
     @State private var showsIssueReport = false
@@ -219,6 +328,10 @@ struct SeerrTitleView: View {
     @State private var requested = false
 
     private var title: SeerrTitle { detail ?? initial }
+    private var watchlist: SeerrWatchlistState { sharedWatchlist ?? localWatchlist }
+    private var isSaved: Bool {
+        watchlist.contains(title, fallback: detail?.onUserWatchlist ?? initial.onUserWatchlist ?? false)
+    }
     private var seasons: [SeerrTitle.Season] { (title.seasons ?? []).filter { $0.seasonNumber > 0 } }
 
     var body: some View {
@@ -230,6 +343,17 @@ struct SeerrTitleView: View {
                     NavigationLink(value: availableItem) {
                         Label("Open in Library", systemImage: "play.circle")
                     }
+                }
+            }
+
+            if kidsModePolicy.allows(.requests), title.kind != nil, detail != nil || initial.onUserWatchlist != nil {
+                Section {
+                    Button(isSaved ? "Remove from Watchlist" : "Add to Watchlist",
+                           systemImage: isSaved ? "bookmark.fill" : "bookmark") {
+                        Task { await updateWatchlist() }
+                    }
+                    .disabled(watchlist.isChanging(title))
+                    .accessibilityIdentifier("seerr.title.watchlist")
                 }
             }
 
@@ -284,7 +408,7 @@ struct SeerrTitleView: View {
         .confirmationDialog("Request \(title.name)?", isPresented: $confirming, titleVisibility: .visible) {
             Button("Send Request") { Task { await request() } }
         }
-        .alert("Media Requests", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+        .alert("Discover", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("OK", role: .cancel) { message = nil }
         } message: {
             Text(message ?? "")
@@ -306,6 +430,15 @@ struct SeerrTitleView: View {
             if let itemID = data.mediaInfo?.jellyfinMediaId, !itemID.isEmpty {
                 availableItem = try? await client.server.item(itemID)
             }
+        } catch where !Task.isCancelled {
+            message = error.localizedDescription
+        } catch {}
+    }
+
+    private func updateWatchlist() async {
+        guard kidsModePolicy.allows(.requests) else { return }
+        do {
+            try await watchlist.set(!isSaved, for: title) { endpoint in _ = try await client.send(endpoint) }
         } catch where !Task.isCancelled {
             message = error.localizedDescription
         } catch {}
