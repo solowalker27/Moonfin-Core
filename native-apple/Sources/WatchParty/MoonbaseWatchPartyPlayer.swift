@@ -47,8 +47,11 @@ final class MoonbaseWatchPartyPlayer {
             playing = player.player.timeControlStatus == .playing
             position = player.navigationPosition
             duration = player.navigationDuration
-            guard let actualSession = player.resolvedPlaySessionID, player.prompt == nil else {
+            guard let actualSession = player.resolvedPlaySessionID, !actualSession.isEmpty, player.prompt == nil else {
                 attached = false
+                if sessionID == nil, !player.isLoading, player.prompt == nil {
+                    error = "The server didn’t provide a playback session ID."
+                }
                 if !(await awaitNextTick()) { return }
                 continue
             }

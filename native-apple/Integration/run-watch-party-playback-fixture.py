@@ -3,6 +3,7 @@
 
 from datetime import datetime, timedelta, timezone
 from http.server import ThreadingHTTPServer
+import argparse
 import json
 from pathlib import Path
 import re
@@ -25,6 +26,7 @@ def timestamp(after=0):
 
 
 class PlaybackFixture(WatchPartyFixture):
+    play_session_id = PLAY_SESSION
     state = {"member": False, "playbackInfo": False, "mediaRequests": 0,
              "attached": False, "ready": False, "playingReport": False}
 
@@ -38,13 +40,12 @@ class PlaybackFixture(WatchPartyFixture):
                      "anchor_position_seconds": 0, "anchor_at": timestamp(),
                      "self_can_control_transport": False})
         if attached:
-            room["attached_session_id"] = PLAY_SESSION
+            room["attached_session_id"] = self.play_session_id
         return room
 
-    @staticmethod
-    def transport_command(command_id, state, after=0):
+    def transport_command(self, command_id, state, after=0):
         return {"type": "transport_command", "command": {
-            "command_id": command_id, "session_id": PLAY_SESSION, "selection_revision": 1,
+            "command_id": command_id, "session_id": self.play_session_id, "selection_revision": 1,
             "action": "play" if state == "playing" else "seek", "position_seconds": 0,
             "execute_at": timestamp(after), "playback_state": state,
         }}
@@ -82,7 +83,7 @@ class PlaybackFixture(WatchPartyFixture):
             self.read_body()
             with self.lock:
                 self.state["playbackInfo"] = True
-            self.reply({"PlaySessionId": PLAY_SESSION, "MediaSources": [
+            self.reply({"PlaySessionId": self.play_session_id, "MediaSources": [
                 {"Id": "fixture-source", "RunTimeTicks": 180000000, "SupportsDirectPlay": True},
             ]})
         elif path == self.prefix + "/Rooms/protected/Messages" and self.authorized():
@@ -95,14 +96,14 @@ class PlaybackFixture(WatchPartyFixture):
                                     "server_received_at": timestamp(), "server_sent_at": timestamp()})
                 elif message.get("type") == "attach_session":
                     with self.lock:
-                        valid = self.state["playbackInfo"] and message.get("session_id") == PLAY_SESSION
+                        valid = self.state["playbackInfo"] and message.get("session_id") == self.play_session_id
                         if valid:
                             self.state["attached"] = True
                     if not valid:
                         self.reply({"code": "invalid_session"}, status=422)
                         return
                     replies.append({"type": "snapshot", "room": self.room(2)})
-                elif message.get("type") == "state_report" and message.get("session_id") == PLAY_SESSION:
+                elif message.get("type") == "state_report" and message.get("session_id") == self.play_session_id:
                     with self.lock:
                         if message.get("command_id") == "wait" and message.get("is_ready") is True:
                             self.state["ready"] = True
@@ -145,7 +146,45 @@ class PlaybackFixture(WatchPartyFixture):
                 pass
 
 
+class EmbyPlaybackFixture(PlaybackFixture):
+    play_session_id = "emby-provider-fixture-session"
+    state = dict(PlaybackFixture.state, embyPrefix=False, streamUsesProviderSession=False)
+
+    def do_GET(self):
+        if self.path == "/fixture/state":
+            super().do_GET()
+            return
+        if not self.strip_emby_prefix():
+            return
+        target = urlsplit(self.path)
+        if target.path == "/Videos/feature/stream":
+            if parse_qs(target.query).get("PlaySessionId") != [self.play_session_id]:
+                self.reply({"error": "Expected the Emby PlaybackInfo session"}, status=422)
+                return
+            with self.lock:
+                self.state["streamUsesProviderSession"] = True
+        super().do_GET()
+
+    def do_POST(self):
+        if self.strip_emby_prefix():
+            super().do_POST()
+
+    def strip_emby_prefix(self):
+        if not self.path.startswith("/emby/"):
+            self.send_error(404)
+            return False
+        with self.lock:
+            self.state["embyPrefix"] = True
+        self.path = self.path[len("/emby"):]
+        return True
+
+
 if __name__ == "__main__":
-    with ThreadingHTTPServer(("127.0.0.1", 0), PlaybackFixture) as server:
-        print(f"MOONFIN_WATCH_PARTY_PLAYBACK_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--provider", choices=("jellyfin", "emby"), default="jellyfin")
+    args = parser.parse_args()
+    handler = EmbyPlaybackFixture if args.provider == "emby" else PlaybackFixture
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        key = "MOONFIN_EMBY_WATCH_PARTY_URL" if args.provider == "emby" else "MOONFIN_WATCH_PARTY_PLAYBACK_URL"
+        print(f"{key}=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

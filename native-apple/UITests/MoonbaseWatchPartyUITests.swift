@@ -46,12 +46,26 @@ final class MoonbaseWatchPartyUITests: XCTestCase {
               let url = URL(string: address), url.host == "127.0.0.1" else {
             throw XCTSkip("Run this opt-in test with the local Watch Party playback fixture.")
         }
+        try await followParty(at: url, emby: false)
+    }
+
+    @MainActor
+    func testEmbyGuestAttachesTheProviderIssuedSessionAndFollowsRoomTransport() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_EMBY_WATCH_PARTY_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run this opt-in test with the Emby Watch Party playback fixture.")
+        }
+        try await followParty(at: url, emby: true)
+    }
+
+    @MainActor
+    private func followParty(at url: URL, emby: Bool) async throws {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
                                "-alwaysAuthenticateSavedProfiles", "NO"]
         app.launch()
-        signIn(to: url, in: app)
+        signIn(to: emby ? url.appendingPathComponent("emby") : url, in: app, emby: emby)
         tap(app.buttons["watchParty.home"])
         tap(app.buttons["watchParty.room.protected"])
         let pin = app.secureTextFields["watchParty.pin"]
@@ -70,6 +84,10 @@ final class MoonbaseWatchPartyUITests: XCTestCase {
                 XCTAssertEqual(values["attached"] as? Bool, true)
                 XCTAssertEqual(values["ready"] as? Bool, true)
                 XCTAssertGreaterThan(values["mediaRequests"] as? Int ?? 0, 0)
+                if emby {
+                    XCTAssertEqual(values["embyPrefix"] as? Bool, true)
+                    XCTAssertEqual(values["streamUsesProviderSession"] as? Bool, true)
+                }
                 finished = true
                 break
             }
@@ -79,7 +97,7 @@ final class MoonbaseWatchPartyUITests: XCTestCase {
     }
 
     @MainActor
-    private func signIn(to url: URL, in app: XCUIApplication) {
+    private func signIn(to url: URL, in app: XCUIApplication, emby: Bool = false) {
         let address = app.textFields["login.address"]
         let username = app.textFields["login.username"]
         let password = app.secureTextFields["login.password"]
@@ -87,6 +105,12 @@ final class MoonbaseWatchPartyUITests: XCTestCase {
             scroll(to: field, in: app)
             tap(field)
             field.typeText(value)
+            if emby && field == address {
+                let type = app.buttons["login.type"]
+                scroll(to: type, in: app)
+                tap(type)
+                tap(app.buttons["Emby"])
+            }
         }
         let signIn = app.buttons["login.signIn"]
         scroll(to: signIn, in: app)

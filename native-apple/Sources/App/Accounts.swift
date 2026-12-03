@@ -482,6 +482,7 @@ struct SignInView: View {
                     Text("Jellyfin").tag(ServerKind.jellyfin)
                     Text("Emby").tag(ServerKind.emby)
                 }
+                .accessibilityIdentifier("login.type")
                 NavigationLink {
                     SiloConnectionView(address: address, accounts: accounts,
                                        store: accounts.allowsPersistentSiloAccounts ? siloStore : nil)

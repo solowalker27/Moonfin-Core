@@ -178,7 +178,7 @@ struct MoonbaseWatchPartyClient: Sendable {
     private let transport: Transport
 
     var accountID: String { server.session.accountID }
-    var supportsPlayback: Bool { server.session.kind == .jellyfin }
+    var supportsPlayback: Bool { server.session.kind == .jellyfin || server.session.kind == .emby }
 
     func searchPlayableTitles(_ term: String) async throws -> [MediaItem] {
         try await server.page(.search(term)).items.filter { Self.isSharedVideo($0) }

@@ -90,6 +90,8 @@ Run `python3 native-apple/Integration/run-watch-party-fixture.py` and set `TEST_
 
 For synchronized Jellyfin playback, run `python3 native-apple/Integration/run-watch-party-playback-fixture.py` and set `TEST_RUNNER_MOONFIN_WATCH_PARTY_PLAYBACK_URL` to the printed URL for the same XCTest class. The fixture sends a timed Play only after the native client attaches its resolved server play session, requests the MP4 stream, and reports ready.
 
+Pass `--provider emby` to the same runner and set `TEST_RUNNER_MOONFIN_EMBY_WATCH_PARTY_URL` to the printed address for the equivalent Emby fixture. It verifies the Emby URL prefix and use of the ID from that provider’s PlaybackInfo response.
+
 Run `python3 native-apple/Integration/run-watch-party-host-fixture.py` and set `TEST_RUNNER_MOONFIN_WATCH_PARTY_HOST_URL` to the printed URL for `MoonfinNativeUITests/MoonbaseWatchPartyHostUITests`. The fixture verifies Create, Stage, Start and provider-authorized pause from the actual native player.
 
 ## Title metadata editor fixture
