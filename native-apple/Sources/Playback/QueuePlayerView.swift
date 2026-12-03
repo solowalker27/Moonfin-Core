@@ -3,7 +3,9 @@ import SwiftUI
 struct QueuePlayerView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.kidsModePolicy) private var kidsModePolicy
     @AppStorage("stillWatchingBehavior") private var stillWatchingBehavior = StillWatchingBehavior.disabled
+    @AppStorage(ScreensaverContext.audioPreferenceKey) private var showsScreensaverDuringAudio = false
     @State private var queue: PlaybackQueue
     @State private var stillWatching = StillWatchingState()
     @State private var showsQueue = false
@@ -18,6 +20,7 @@ struct QueuePlayerView: View {
     let onPosition: (PlaybackRequest, Int64) -> Void
     let onClose: (() -> Void)?
     let remoteSignal: RemotePlaybackSignal?
+    let screensaverCatalog: CatalogModel?
 
     private let autoplayDelay = 7
 
@@ -29,7 +32,8 @@ struct QueuePlayerView: View {
         onFinish: @escaping (PlaybackRequest) -> Void,
         onPosition: @escaping (PlaybackRequest, Int64) -> Void,
         onClose: (() -> Void)? = nil,
-        remoteSignal: RemotePlaybackSignal? = nil
+        remoteSignal: RemotePlaybackSignal? = nil,
+        screensaverCatalog: CatalogModel? = nil
     ) {
         _queue = State(initialValue: PlaybackQueue(request: request))
         self.autoplay = autoplay
@@ -39,9 +43,22 @@ struct QueuePlayerView: View {
         self.onPosition = onPosition
         self.onClose = onClose
         self.remoteSignal = remoteSignal
+        self.screensaverCatalog = screensaverCatalog
     }
 
     var body: some View {
+        let context: ScreensaverContext = queue.current.isAudio ? .audio : .video
+        if let screensaverCatalog, context.isEligible(allowDuringAudio: showsScreensaverDuringAudio,
+                                                      kidsMode: kidsModePolicy.enabled) {
+            ScreensaverHost(catalog: screensaverCatalog, available: true, previewRequest: nil) {
+                playerSurface
+            }
+        } else {
+            playerSurface
+        }
+    }
+
+    @ViewBuilder private var playerSurface: some View {
         let request = queue.current
         let playbackID = queue.playbackID
         let countdown = countdownPrompt

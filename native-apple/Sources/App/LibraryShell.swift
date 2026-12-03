@@ -218,7 +218,8 @@ struct MoonfinLibraryShell: View {
                         makeRequest(for: $0, startAtBeginning: true)
                     }
                 },
-                onFinish: playbackFinished, onPosition: playbackPositionChanged, onClose: onClose, remoteSignal: remoteSignal
+                onFinish: playbackFinished, onPosition: playbackPositionChanged, onClose: onClose,
+                remoteSignal: remoteSignal, screensaverCatalog: catalog
             )
         }
     }

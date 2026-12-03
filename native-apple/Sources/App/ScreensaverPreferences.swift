@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ScreensaverPreferences: DynamicProperty {
     @AppStorage("screensaver.enabled") var enabled = ScreensaverConfiguration().enabled
+    @AppStorage(ScreensaverContext.audioPreferenceKey) var duringAudio = false
     @AppStorage("screensaver.delay") var delay = ScreensaverDelay.five
     @AppStorage("screensaver.backdrop") var backdrop = ScreensaverBackdrop.library
     @AppStorage("screensaver.component") var component = ScreensaverComponent.logo
@@ -30,6 +31,8 @@ struct ScreensaverSettingsView: View {
                 Toggle("Start Automatically", isOn: preferences.$enabled)
                     .accessibilityIdentifier("screensaver.enabled")
                 if preferences.enabled {
+                    Toggle("During Audio Playback", isOn: preferences.$duringAudio)
+                        .accessibilityIdentifier("screensaver.duringAudio")
                     Picker("Idle Delay", selection: preferences.$delay) {
                         ForEach(ScreensaverDelay.allCases) { delay in
                             Text(Duration.seconds(delay.seconds).formatted(.units(allowed: [.minutes]))).tag(delay)

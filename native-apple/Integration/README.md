@@ -84,6 +84,8 @@ Run `python3 native-apple/Integration/run-remote-control-fixture.py` and set `TE
 
 Run `python3 native-apple/Integration/run-remote-receiver-fixture.py` and set `TEST_RUNNER_MOONFIN_REMOTE_RECEIVER_FIXTURE_URL` when running `MoonfinNativeUITests/RemoteReceiverUITests`. The signed-in receiver displays a message and starts and stops AVPlayer from the authenticated server WebSocket.
 
+The audio screensaver case uses the same fixture with a fresh launch, streams synthetic audio, waits for the one-minute idle delay, and verifies that dismissing the screensaver leaves playback active.
+
 ## Moonbase Watch Party rooms fixture
 
 Run `python3 native-apple/Integration/run-watch-party-fixture.py` and set `TEST_RUNNER_MOONFIN_WATCH_PARTY_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/MoonbaseWatchPartyUITests`. The fixture checks joining a PIN-protected room, receiving a member update, and leaving with the membership token.
