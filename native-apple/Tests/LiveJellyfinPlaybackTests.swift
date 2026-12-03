@@ -1,0 +1,139 @@
+import AVFoundation
+import Foundation
+import XCTest
+@testable import MoonfinNative
+
+final class LiveJellyfinPlaybackTests: XCTestCase {
+    @MainActor
+    func testDirectPlayAppliesLiveJellyfinEDLAndSavesProgress() async throws {
+        let (server, media) = try await fixture(named: "Moonfin EDL Fixture")
+        let request = request(for: media, on: server)
+        let service = PlaybackServer(request: request, baseURL: server.session.baseURL)
+        let stream = try await service.resolve()
+        XCTAssertEqual(stream.method, "DirectPlay")
+        let sourceID = try XCTUnwrap(stream.sourceID)
+        let export = try await JellyfinEdlService(
+            serverURL: server.session.baseURL, authorization: server.session.authorization
+        ).load(itemID: media.id, mediaSourceID: sourceID)
+        let policy = try XCTUnwrap(export, "The running Jellyfin plugin should export the selected media version’s sidecar.")
+        XCTAssertEqual(policy.skipTarget(at: 2), 4)
+        XCTAssertTrue(policy.shouldMute(at: 5))
+        XCTAssertEqual(policy.skipTarget(at: 13), 14)
+
+        let playback = NativePlayerSession(request: request)
+        defer { playback.stop() }
+        await playback.start()
+        try await waitForPlayback(playback) { $0 >= 4 && $0 < 8 && playback.player.isMuted }
+
+        // Cue just ahead of the second cut, then let AVPlayer run across its boundary.
+        playback.player.pause()
+        let sought = await playback.player.seek(
+            to: CMTime(seconds: 11, preferredTimescale: 600),
+            toleranceBefore: .zero,
+            toleranceAfter: .zero
+        )
+        XCTAssertTrue(sought)
+        try await waitForPlayback(playback) { $0 >= 10.8 && $0 < 12 && !playback.player.isMuted }
+        playback.player.play()
+        try await waitForPlayback(playback) { $0 >= 14 && $0 < 16 && !playback.player.isMuted }
+
+        playback.stop()
+        let stored = try await waitForPosition(media, on: server, in: 130_000_000...160_000_000)
+        XCTAssertGreaterThan(stored, 130_000_000)
+    }
+
+    @MainActor
+    func testForcedLiveJellyfinTranscodeKeepsEDLOnTheSourceTimeline() async throws {
+        let (server, media) = try await fixture(named: "Moonfin EDL Fixture")
+        let request = request(for: media, on: server)
+        let service = PlaybackServer(request: request, baseURL: server.session.baseURL)
+        let stream = try await service.resolve(forceTranscoding: true)
+        defer {
+            Task { await service.release(stream) }
+        }
+        XCTAssertEqual(stream.method, "Transcode")
+        XCTAssertEqual(stream.url.pathExtension, "m3u8")
+
+        let playback = NativePlayerSession(request: request)
+        defer { playback.stop() }
+        await playback.start(transcode: true)
+        try await waitForPlayback(playback) { $0 >= 4 && $0 < 8 && playback.player.isMuted }
+        try await waitForPlayback(playback) { $0 >= 8.1 && !playback.player.isMuted }
+    }
+
+    @MainActor
+    func testLiveJellyfinMissingEDLStartsPlaybackNormally() async throws {
+        let (server, media) = try await fixture(named: "Moonfin Plain Fixture")
+        let request = request(for: media, on: server)
+        let service = PlaybackServer(request: request, baseURL: server.session.baseURL)
+        let stream = try await service.resolve()
+        let export = try await JellyfinEdlService(
+            serverURL: server.session.baseURL, authorization: server.session.authorization
+        ).load(itemID: media.id, mediaSourceID: stream.sourceID)
+        XCTAssertNil(export)
+
+        let playback = NativePlayerSession(request: request)
+        defer { playback.stop() }
+        await playback.start()
+        try await waitForPlayback(playback) { $0 > 0.15 && $0 < 3 && !playback.player.isMuted }
+    }
+
+    private func fixture(named name: String) async throws -> (MediaServer, MediaItem) {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_LIVE_JELLYFIN_URL"] else {
+            throw XCTSkip("Set MOONFIN_LIVE_JELLYFIN_URL to run the live Jellyfin integration tests.")
+        }
+        let url = try XCTUnwrap(URL(string: address), "Invalid live Jellyfin base URL.")
+        let username = try XCTUnwrap(environment["MOONFIN_LIVE_JELLYFIN_USER"])
+        let password = try XCTUnwrap(environment["MOONFIN_LIVE_JELLYFIN_PASSWORD"])
+        let account = try await MediaServer.signIn(
+            baseURL: url, kind: .jellyfin, username: username, password: password,
+            deviceID: "moonfin-live-tests-\(UUID())"
+        )
+        let server = MediaServer(session: account)
+        let result = try await server.page(.search(name))
+        let title = try XCTUnwrap(result.items.first { $0.name == name }, "Fixture title missing from the live catalog.")
+        return (server, try await server.item(title.id))
+    }
+
+    private func request(for media: MediaItem, on server: MediaServer) -> PlaybackRequest {
+        PlaybackRequest(
+            title: media.name, itemID: media.id, serverURL: server.session.baseURL,
+            userID: server.session.userID, authorization: server.session.authorization,
+            accessToken: server.session.token, usesJellyfinEDL: true, runtimeTicks: media.runtimeTicks,
+            deviceID: server.session.deviceID
+        )
+    }
+
+    @MainActor
+    private func waitForPlayback(
+        _ playback: NativePlayerSession, until matches: (Double) -> Bool
+    ) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(20)
+        while clock.now < deadline {
+            if let prompt = playback.prompt { throw PlaybackFailure(prompt.message) }
+            let time = playback.player.currentTime().seconds
+            if playback.player.currentItem?.status == .readyToPlay, matches(time) {
+                return
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let time = playback.player.currentTime().seconds
+        throw PlaybackFailure("Timed out waiting for playback at \(time)s (muted: \(playback.player.isMuted)).")
+    }
+
+    private func waitForPosition(
+        _ media: MediaItem, on server: MediaServer, in expected: ClosedRange<Int64>
+    ) async throws -> Int64 {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(10)
+        while clock.now < deadline {
+            if let ticks = try await server.item(media.id).userData?.positionTicks, expected.contains(ticks) {
+                return ticks
+            }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        throw PlaybackFailure("Jellyfin did not store progress on the original media timeline.")
+    }
+}
