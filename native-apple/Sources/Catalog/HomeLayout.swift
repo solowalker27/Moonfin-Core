@@ -7,6 +7,7 @@ struct HomeLayout {
     static let resume = "builtin:resume"
     static let nextUp = "builtin:next"
     static let latest = "builtin:latest"
+    static let genres = "builtin:genres"
     static let rewatch = "builtin:rewatch"
 
     private struct AccountLayout: Codable {
@@ -21,6 +22,7 @@ struct HomeLayout {
         var hiddenMoonbaseExternalRows: Set<String>?
         var releaseCalendarOptions: HomeReleaseCalendarOptions?
         var latestOptions: FederatedHomeLatest.Options?
+        var genreOptions: FederatedHomeGenres.Options?
     }
 
     private var accounts: [String: AccountLayout]
@@ -45,6 +47,14 @@ struct HomeLayout {
 
     mutating func setLatestOptions(_ options: FederatedHomeLatest.Options, accountID: String) {
         accounts[accountID, default: AccountLayout()].latestOptions = options
+    }
+
+    func genreOptions(accountID: String) -> FederatedHomeGenres.Options {
+        accounts[accountID]?.genreOptions ?? .init()
+    }
+
+    mutating func setGenreOptions(_ options: FederatedHomeGenres.Options, accountID: String) {
+        accounts[accountID, default: AccountLayout()].genreOptions = options
     }
 
     func rows(defaults: [String], accountID: String) -> [String] {
@@ -171,7 +181,7 @@ struct HomeLayout {
     }
 
     private func requiresOptIn(_ row: String) -> Bool {
-        row.hasPrefix(SiloHomeRows.curatedPrefix) || row.hasPrefix(SeerrManagedShelf.homeRowPrefix) ||
+        row == Self.genres || row.hasPrefix(SiloHomeRows.curatedPrefix) || row.hasPrefix(SeerrManagedShelf.homeRowPrefix) ||
             row.hasPrefix(ExternalChart.homeRowPrefix) || HomeReleaseSection(rawValue: row) != nil || HomeGameShelf.containsRow(row) || HomeSupplement.allCases.contains { $0.id == row }
     }
 

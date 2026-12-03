@@ -41,7 +41,7 @@ enum GenreScope: String, CaseIterable, Codable, Identifiable, Sendable {
     }
 }
 
-struct GenreCategory: Equatable, Identifiable, Sendable {
+struct GenreCategory: Hashable, Identifiable, Sendable {
     let id: String
     let name: String
     let count: Int?
@@ -77,6 +77,24 @@ struct GenreBrowser: Sendable {
         ]))
     }
 
+    func homeGenreRequest(options: FederatedHomeGenres.Options, offset: Int, limit: Int) throws -> URLRequest {
+        try server.request(path: ["Genres"], query: query([
+            ("UserId", server.session.userID), ("Recursive", "true"), ("SortBy", "SortName"),
+            ("SortOrder", options.descending ? "Descending" : "Ascending"),
+            ("IncludeItemTypes", options.videoScope.itemTypes), ("StartIndex", String(max(0, offset))),
+            ("Limit", String(limit)), ("Fields", "ItemCounts,PrimaryImageAspectRatio")
+        ]))
+    }
+
+    func homeGenrePage(options: FederatedHomeGenres.Options, offset: Int, limit: Int) async throws -> FederatedHomeGenres.Page {
+        let data = try await server.send(homeGenreRequest(options: options, offset: offset, limit: limit))
+        let page = try JSONDecoder().decode(MediaGenres.self, from: data)
+        let rawCount = page.items.count
+        let nextOffset = offset + rawCount
+        let more = rawCount > 0 && (page.total.map { nextOffset < $0 } ?? (rawCount >= limit))
+        return .init(genres: Self.mediaGenres(page.items, scope: options.videoScope), nextOffset: more ? nextOffset : nil)
+    }
+
     func itemRequest(parentID: String?, genre: GenreCategory, scope: GenreScope, offset: Int,
                      sort: LibrarySort, filter: LibraryFilter) throws -> URLRequest {
         if server.session.kind == .plex {
@@ -102,19 +120,28 @@ struct GenreBrowser: Sendable {
                 GenreCategory(id: $0.key, name: $0.title, count: nil)
             } ?? []
         } else {
-            entries = try decoder.decode(MediaGenres.self, from: data).items.compactMap { genre in
-                let count = genre.count(in: scope)
-                guard count != 0 else { return nil }
-                return GenreCategory(id: genre.id, name: genre.name, count: count)
-            }
+            entries = Self.mediaGenres(try decoder.decode(MediaGenres.self, from: data).items, scope: scope)
         }
         var seen = Set<String>()
         return entries.filter { !$0.id.isEmpty && !$0.name.isEmpty && seen.insert($0.id).inserted }
     }
 
-    func allGenres(libraries: [MediaItem]) async throws -> [GenreCategory] {
-        if server.session.kind != .plex { return try await genres(parentID: nil, scope: .moviesAndShows) }
-        let sections = libraries.filter { ["movies", "tvshows"].contains($0.collectionType ?? "") }
+    private static func mediaGenres(_ entries: [MediaGenres.Entry], scope: GenreScope) -> [GenreCategory] {
+        entries.compactMap { genre in
+            let count = genre.count(in: scope)
+            guard !genre.id.isEmpty, !genre.name.isEmpty, count != 0 else { return nil }
+            return GenreCategory(id: genre.id, name: genre.name, count: count)
+        }
+    }
+
+    func allGenres(libraries: [MediaItem], scope: GenreScope = .moviesAndShows) async throws -> [GenreCategory] {
+        if server.session.kind != .plex { return try await genres(parentID: nil, scope: scope) }
+        let collectionTypes = switch scope {
+        case .movies: ["movies"]
+        case .shows: ["tvshows"]
+        default: ["movies", "tvshows"]
+        }
+        let sections = libraries.filter { collectionTypes.contains($0.collectionType ?? "") }
         guard !sections.isEmpty else { return [] }
         let results = await withTaskGroup(of: (Int, [GenreCategory])?.self) { group in
             for (index, library) in sections.enumerated() {
@@ -167,7 +194,8 @@ struct GenreBrowser: Sendable {
 
 private struct MediaGenres: Decodable {
     let items: [Entry]
-    enum CodingKeys: String, CodingKey { case items = "Items" }
+    let total: Int?
+    enum CodingKeys: String, CodingKey { case items = "Items", total = "TotalRecordCount" }
 
     struct Entry: Decodable {
         let id: String

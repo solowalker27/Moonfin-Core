@@ -3,6 +3,47 @@ import XCTest
 #if os(iOS)
 final class FederatedSearchUITests: XCTestCase {
     @MainActor
+    func testFederatedGenresKeepSourceCopiesAndGateForeignGenreBeforeBrowsing() throws {
+        let app = try launchWithTwoOpenServers()
+        tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)
+        let merged = app.descendants(matching: .any)["catalog.merged-library.movies"].firstMatch
+        if !merged.waitForExistence(timeout: 3) {
+            tap(app.buttons["catalog.libraries.scope"])
+            tap(app.descendants(matching: .any)["Merge Movie and TV Libraries"].firstMatch)
+        }
+        tap(app.buttons.matching(identifier: "house").firstMatch)
+        tap(app.buttons["home.options"])
+        tap(app.buttons["Edit Home"])
+        let toggle = app.switches["home.row.builtin:genres"].firstMatch
+        scrollTo(toggle, in: app)
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8), app.debugDescription)
+        if toggle.value as? String == "0" {
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        }
+        XCTAssertEqual(toggle.value as? String, "1", app.debugDescription)
+        tap(app.buttons["Done"])
+
+        let alpha = app.buttons["Adventure on Alpha Fixture"]
+        let beta = app.buttons["Adventure on Beta Fixture"]
+        for _ in 0..<9 where !alpha.isHittable { app.swipeUp() }
+        XCTAssertTrue(beta.exists, app.debugDescription)
+        XCTAssertFalse(app.buttons["Empty on Alpha Fixture"].exists)
+        tap(alpha)
+        tap(app.buttons["Open on Alpha Fixture"])
+        let pin = app.secureTextFields["profilePIN.verify"]
+        tap(pin)
+        XCTAssertFalse(app.buttons["Alpha Adventure First"].exists)
+        pin.typeText("4821")
+        tap(app.buttons["Unlock"])
+        XCTAssertTrue(app.buttons["Alpha Adventure First"].waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertFalse(app.buttons["Beta Adventure First"].exists)
+        tap(app.buttons["Load More"])
+        XCTAssertTrue(app.buttons["Alpha Adventure Third"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(app.buttons.matching(identifier: "catalog.item.adventure-2").count, 1)
+        XCTAssertTrue(app.tabBars.buttons["Home"].isSelected)
+    }
+
+    @MainActor
     func testFederatedLatestContinuationAndSeeAllUseTheSourceLibraryAfterPIN() throws {
         let app = try launchWithTwoOpenServers()
         tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)

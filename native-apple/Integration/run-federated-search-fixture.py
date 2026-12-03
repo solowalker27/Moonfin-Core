@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 class FixtureHandler(BaseHTTPRequestHandler):
     people_ready = Event()
     latest_paging = False
+    home_genres = False
 
     def do_GET(self):
         if self.path == "/release-people":
@@ -48,6 +49,24 @@ class FixtureHandler(BaseHTTPRequestHandler):
             if server == "alpha":
                 views.append({"Id": "excluded", "Name": "Excluded Shelf", "Type": "CollectionFolder", "CollectionType": "movies"})
             self.page(views)
+        elif self.home_genres and path == "/Genres" and server in ("alpha", "beta"):
+            if query.get("IncludeItemTypes") != ["Movie,Series"] or query.get("UserId") != ["fixture"]:
+                self.send_error(422)
+                return
+            self.page([{"Id": "adventure", "Name": "Adventure", "MovieCount": 2, "SeriesCount": 1},
+                       {"Id": "empty", "Name": "Empty", "MovieCount": 0, "SeriesCount": 0}])
+        elif self.home_genres and path == "/Users/fixture/Items" and query.get("GenreIds") == ["adventure"]:
+            if query.get("IncludeItemTypes") != ["Movie,Series"] or query.get("Recursive") != ["true"]:
+                self.send_error(422)
+                return
+            title = server.title()
+            first = {"Id": "adventure-1", "Name": f"{title} Adventure First", "Type": "Movie"}
+            second = {"Id": "adventure-2", "Name": f"{title} Adventure Second", "Type": "Movie"}
+            third = {"Id": "adventure-3", "Name": f"{title} Adventure Third", "Type": "Series"}
+            if query.get("StartIndex") == ["2"]:
+                self.reply({"Items": [second, third], "TotalRecordCount": 3})
+            else:
+                self.reply({"Items": [first, second], "TotalRecordCount": 3})
         elif path == "/Persons":
             if query.get("SearchTerm", [""])[0].casefold() == "alice":
                 self.people_ready.wait(timeout=30)
@@ -201,8 +220,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--latest-paging", action="store_true")
+    parser.add_argument("--home-genres", action="store_true")
     args = parser.parse_args()
     FixtureHandler.latest_paging = args.latest_paging
+    FixtureHandler.home_genres = args.home_genres
     with ThreadingHTTPServer(("127.0.0.1", args.port), FixtureHandler) as server:
         print(f"MOONFIN_FEDERATED_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

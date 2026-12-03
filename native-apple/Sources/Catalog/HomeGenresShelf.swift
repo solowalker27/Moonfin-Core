@@ -1,0 +1,111 @@
+import SwiftUI
+
+struct HomeGenresShelf: View {
+    let snapshot: FederatedHomeGenres.Snapshot
+    let accounts: Accounts
+    let shared: Bool
+    let loading: Bool
+    let loadMore: () -> Void
+
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var foreign: FederatedHomeGenres.Card?
+    @State private var pinRequest: FederatedHomeGenres.Card?
+    @State private var openError: String?
+    @State private var opening: Task<Void, Never>?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Genres").font(.title2.bold())
+                Spacer()
+                if snapshot.canLoadMore {
+                    Button("Load More", action: loadMore)
+                        .disabled(loading)
+                        .accessibilityLabel("Load more genres")
+                }
+            }
+            .padding(.horizontal, CatalogLayout.inset)
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: 14) {
+                    ForEach(snapshot.cards) { card in
+                        if card.session == accounts.active {
+                            NavigationLink(value: card.genre) { tile(card) }
+                                .accessibilityLabel(label(card))
+                        } else {
+                            Button {
+                                guard accounts.federatedSearchSources.contains(card.session) else { return }
+                                foreign = card
+                            } label: { tile(card) }
+                                .accessibilityLabel(label(card))
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .padding(.vertical, 5)
+            }
+            .contentMargins(.horizontal, CatalogLayout.inset, for: .scrollContent)
+            .scrollIndicators(.hidden)
+            .accessibilityLabel("Genres")
+        }
+        .confirmationDialog("Switch Server", isPresented: Binding(
+            get: { foreign != nil }, set: { if !$0 { foreign = nil } }
+        ), titleVisibility: .visible, presenting: foreign) { card in
+            Button("Open on \(card.session.serverName)") { open(card) }
+        } message: { card in
+            Text("Browse \(card.genre.name) using the profile on \(card.session.serverName).")
+        }
+        .sheet(item: $pinRequest) { card in
+            AccountPINUnlockView(account: card.session, accounts: accounts, authorize: {
+                try await accounts.openFederatedGenre(card, pin: $0)
+            }) {
+                pinRequest = nil
+            }
+        }
+        .alert("Couldn’t Open Genre", isPresented: Binding(
+            get: { openError != nil }, set: { if !$0 { openError = nil } }
+        )) {
+            Button("OK", role: .cancel) { openError = nil }
+        } message: {
+            Text(openError ?? "")
+        }
+        .onDisappear { opening?.cancel() }
+    }
+
+    private func label(_ card: FederatedHomeGenres.Card) -> String {
+        shared ? "\(card.genre.name) on \(card.session.serverName)" : card.genre.name
+    }
+
+    private func tile(_ card: FederatedHomeGenres.Card) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Image(systemName: "square.grid.2x2")
+                .font(.title2)
+                .foregroundStyle(.tint)
+                .padding(.bottom, 4)
+                .accessibilityHidden(true)
+            Text(card.genre.name)
+                .font(.headline)
+            if shared {
+                Text(card.session.serverName)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .lineLimit(1)
+        .frame(width: CatalogLayout.posterWidth(sizeClass), alignment: .leading)
+        .padding(12)
+        .background(.quaternary, in: .rect(cornerRadius: 13))
+    }
+
+    private func open(_ card: FederatedHomeGenres.Card) {
+        guard opening == nil else { return }
+        opening = Task {
+            defer { opening = nil }
+            do {
+                if try await accounts.openFederatedGenre(card) == .required { pinRequest = card }
+            } catch where Task.isCancelled {
+            } catch {
+                openError = error.localizedDescription
+            }
+        }
+    }
+}

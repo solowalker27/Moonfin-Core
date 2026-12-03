@@ -33,6 +33,12 @@ struct HomeView: View {
         let task: Task<Void, Never>
     }
 
+    private struct GenreLoad: Equatable {
+        let sources: [ServerSession]
+        let options: FederatedHomeGenres.Options
+        let revision: Int
+    }
+
     private struct ReleaseLoad: Equatable {
         let context: MoonbaseFeatureContext
         let window: ReleaseCalendarWindow
@@ -77,6 +83,8 @@ struct HomeView: View {
     @State private var federatedLatest: (request: FederatedLatestLoad, rows: [FederatedHomeLatest.Row])?
     @State private var federatedLatestPages: [String: FederatedLatestPage] = [:]
     @State private var foreignActivitySelection: FederatedSearch.Hit?
+    @State private var genreResult: (GenreLoad, FederatedHomeGenres.Snapshot)?
+    @State private var genrePage: Task<Void, Never>?
 
     private var accountID: String { catalog.server?.session.accountID ?? "demo" }
     private var visibility: HomeVisibility { catalog.isDemo ? demoVisibility : HomeVisibility(data: hiddenTitles) }
@@ -118,6 +126,19 @@ struct HomeView: View {
               federatedLatest.request.activity.sources == current.activity.sources,
               federatedLatest.request.options == current.options else { return nil }
         return federatedLatest.rows
+    }
+
+    private var genreLoad: GenreLoad? {
+        guard !kidsModePolicy.enabled, layout.isEnabled(row: HomeLayout.genres, accountID: accountID),
+              let source = catalog.server?.session, accounts.active == source else { return nil }
+        let sources = federatedActivitySources
+        return GenreLoad(sources: sources.isEmpty ? [source] : sources, options: layout.genreOptions(accountID: accountID),
+                         revision: catalog.homeRevision)
+    }
+
+    private var genreSnapshot: FederatedHomeGenres.Snapshot? {
+        guard let genreResult, genreResult.0 == genreLoad else { return nil }
+        return genreResult.1
     }
 
     private var recommendationOptions: HomeRecommendationOptions { layout.recommendations(accountID: accountID) }
@@ -263,7 +284,8 @@ struct HomeView: View {
             catalog.libraries.map { HomeLayoutEditor.Row(id: HomeLayout.latestInLibrary($0.id), title: "Latest in \($0.name)") }
         }
         let optional = if catalog.server != nil {
-            HomeSupplement.allCases.map { HomeLayoutEditor.Row(id: $0.id, title: $0.title) }
+            HomeSupplement.allCases.map { HomeLayoutEditor.Row(id: $0.id, title: $0.title) } +
+                [HomeLayoutEditor.Row(id: HomeLayout.genres, title: "Genres")]
         } else {
             [HomeLayoutEditor.Row]()
         }
@@ -362,7 +384,9 @@ struct HomeView: View {
         let mergedNextUp = federatedNextUpHits(excluding: mergedResume)
         let activity = [HomeLayout.resume: mergedResume, HomeLayout.nextUp: mergedNextUp].filter { !$0.value.isEmpty }
         let latest = Dictionary(uniqueKeysWithValues: (sharedLatestRows ?? []).map { ($0.id, $0) })
-        let rows = visibleRows(shelves: shelves, additionalRows: Set(activity.keys).union(latest.keys))
+        let genres = genreSnapshot
+        let genreRows = genres.map { !$0.cards.isEmpty || $0.canLoadMore } == true ? [HomeLayout.genres] : []
+        let rows = visibleRows(shelves: shelves, additionalRows: Set(activity.keys).union(latest.keys).union(genreRows))
         Group {
             if catalog.loadingHome && catalog.shelves.isEmpty {
                 ProgressView("Loading Home")
@@ -413,6 +437,9 @@ struct HomeView: View {
                                 FederatedHomeLatestShelf(row: shelf, catalog: catalog, loading: federatedLatestPages[shelf.id] != nil,
                                                          open: openFederatedHomeHit, browse: { browseLatestLibrary(shelf) },
                                                          loadMore: { loadMoreLatest(shelf) })
+                            } else if row == HomeLayout.genres, let genres {
+                                HomeGenresShelf(snapshot: genres, accounts: accounts, shared: !federatedActivitySources.isEmpty,
+                                                loading: genrePage != nil, loadMore: loadMoreGenres)
                             } else if let shelf = shelves[row] {
                                 MediaShelf(catalog: catalog, shelf: shelf, open: open,
                                            hideFromContinueWatching: row == HomeLayout.resume && !kidsModePolicy.enabled ? hide : nil,
@@ -504,7 +531,12 @@ struct HomeView: View {
             await loadFederatedActivity(federatedActivityLoad(for: HomeLayout.nextUp), row: HomeLayout.nextUp)
         }
         .task(id: federatedLatestLoad) { await loadFederatedLatest(federatedLatestLoad) }
-        .onDisappear { cancelLatestPages() }
+        .task(id: genreLoad) { await loadGenres(genreLoad) }
+        .onDisappear {
+            cancelLatestPages()
+            genrePage?.cancel()
+            genrePage = nil
+        }
         .task(id: calendarContext) { await checkCalendarAvailability(calendarContext) }
         .task(id: releaseLoad) { await loadCalendarReleases(request: releaseLoad) }
         .task(id: discoverContext) { await loadSeerrHome(discoverContext) }
@@ -565,6 +597,25 @@ struct HomeView: View {
             case .collection(let id): open(MediaItem(id: id, name: row.title, type: LibraryListKind.collection.itemType))
             case .genre: customGenre = row
             }
+        }
+    }
+
+    private func loadGenres(_ request: GenreLoad?) async {
+        genrePage?.cancel()
+        genrePage = nil
+        guard let request else { genreResult = nil; return }
+        let snapshot = try? await FederatedHomeGenres().snapshot(sources: request.sources, options: request.options)
+        guard !Task.isCancelled, request == genreLoad, let snapshot else { return }
+        genreResult = (request, snapshot)
+    }
+
+    private func loadMoreGenres() {
+        guard genrePage == nil, let request = genreLoad, let snapshot = genreSnapshot else { return }
+        genrePage = Task {
+            defer { if !Task.isCancelled { genrePage = nil } }
+            let next = try? await FederatedHomeGenres().extend(snapshot, authorized: request.sources)
+            guard !Task.isCancelled, request == genreLoad, let next else { return }
+            genreResult = (request, next)
         }
     }
 
@@ -791,6 +842,16 @@ struct HomeLayoutEditor: View {
         let customIDs = Set(layout.customRows(accountID: accountID).map(\.id))
         NavigationStack {
             List {
+                if customCatalog?.server != nil {
+                    Section("Genre Shelf") {
+                        Picker("Media", selection: genreBinding(\.scope)) {
+                            Text("Movies and TV Shows").tag(GenreScope.moviesAndShows)
+                            Text("Movies").tag(GenreScope.movies)
+                            Text("TV Shows").tag(GenreScope.shows)
+                        }
+                        Toggle("Descending Order", isOn: genreBinding(\.descending))
+                    }
+                }
                 if includesLatestOptions {
                     Section("Latest Shelves") {
                         Toggle("Group Latest by Media Type", isOn: latestBinding(\.groupByType))
@@ -889,6 +950,16 @@ struct HomeLayoutEditor: View {
                 }))
             }
         }
+    }
+
+    private func genreBinding<Value>(_ keyPath: WritableKeyPath<FederatedHomeGenres.Options, Value>) -> Binding<Value> {
+        Binding(get: { layout.genreOptions(accountID: accountID)[keyPath: keyPath] }, set: { value in
+            update { layout in
+                var options = layout.genreOptions(accountID: accountID)
+                options[keyPath: keyPath] = value
+                layout.setGenreOptions(options, accountID: accountID)
+            }
+        })
     }
 
     private func latestBinding(_ keyPath: WritableKeyPath<FederatedHomeLatest.Options, Bool>) -> Binding<Bool> {

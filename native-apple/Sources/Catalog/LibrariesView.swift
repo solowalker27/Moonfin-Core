@@ -281,7 +281,7 @@ struct LibraryItemsView: View {
                 Picker("Sort By", selection: option(\.sort)) {
                     ForEach(LibrarySort.allCases) { Text($0.title).tag($0) }
                 }
-                if library != nil {
+                if library != nil || genre != nil {
                     Picker("Filter", selection: option(\.filter)) {
                         ForEach(LibraryFilter.allCases) { Text($0.title).tag($0) }
                     }

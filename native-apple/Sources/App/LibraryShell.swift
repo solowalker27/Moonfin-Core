@@ -16,6 +16,7 @@ struct MoonfinLibraryShell: View {
     @State private var catalog: CatalogModel
     @State private var selectedTab: DestinationTab
     @State private var initialFederatedItem: MediaItem?
+    @State private var initialFederatedGenre: GenreCategory?
     @Environment(\.scenePhase) private var scenePhase
     #if os(iOS)
     @Environment(DownloadLibrary.self) private var downloads
@@ -78,12 +79,15 @@ struct MoonfinLibraryShell: View {
         let hit = accounts.federatedSearchDestination
         let item = hit?.session.accountID == session?.accountID ? hit?.item : nil
         _initialFederatedItem = State(initialValue: item)
+        let foreignGenre = accounts.federatedGenreDestination
+        let genre = foreignGenre?.session.accountID == session?.accountID ? foreignGenre?.genre : nil
+        _initialFederatedGenre = State(initialValue: genre)
         let foreignTab: DestinationTab = switch accounts.federatedDestinationTab {
         case .home: .home
         case .libraries: .libraries
         default: .search
         }
-        _selectedTab = State(initialValue: item == nil ? .home : foreignTab)
+        _selectedTab = State(initialValue: item == nil && genre == nil ? .home : foreignTab)
         _syncPlay = State(initialValue: session.flatMap { $0.kind == .jellyfin ? SyncPlayCoordinator(session: $0) : nil })
     }
 
@@ -101,6 +105,7 @@ struct MoonfinLibraryShell: View {
             .environment(\.releaseCalendarPlayback, releaseCalendarPlayback)
             .onChange(of: kidsModePolicy.enabled) { _, enabled in
                 initialFederatedItem = nil
+                initialFederatedGenre = nil
                 selectedTab = .home
                 if enabled {
                     playback = nil
@@ -277,6 +282,7 @@ struct MoonfinLibraryShell: View {
         TabView(selection: $selectedTab) {
             Tab("Home", systemImage: "house", value: DestinationTab.home) {
                 CatalogNavigation(initialItem: selectedTab == .home ? initialFederatedItem : nil,
+                                  initialGenre: initialFederatedGenre, genreCatalog: catalog,
                                   detail: detail, remote: homeRemote, remoteEnabled: remoteControlActive) { open in
                     HomeView(catalog: catalog, accounts: accounts, open: open)
                         .toolbar {
@@ -309,7 +315,12 @@ struct MoonfinLibraryShell: View {
                             }
                         }
                 }
-                .task { if selectedTab == .home { initialFederatedItem = nil } }
+                .task {
+                    if selectedTab == .home {
+                        initialFederatedItem = nil
+                        initialFederatedGenre = nil
+                    }
+                }
             }
             if kidsModePolicy.allows(.libraries) {
                 Tab("Libraries", systemImage: "rectangle.stack", value: DestinationTab.libraries) {
@@ -783,20 +794,24 @@ private struct PresentedPlayback: Identifiable {
 private struct CatalogNavigation<Content: View, Detail: View>: View {
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @State private var path: NavigationPath
+    let genreCatalog: CatalogModel?
     let detail: (MediaItem, @escaping (MediaItem) -> Void) -> Detail
     let remote: RemoteCatalogFocus?
     let remoteEnabled: Bool
     let content: (@escaping (MediaItem) -> Void) -> Content
 
-    init(initialItem: MediaItem? = nil, detail: @escaping (MediaItem, @escaping (MediaItem) -> Void) -> Detail,
+    init(initialItem: MediaItem? = nil, initialGenre: GenreCategory? = nil, genreCatalog: CatalogModel? = nil,
+         detail: @escaping (MediaItem, @escaping (MediaItem) -> Void) -> Detail,
          remote: RemoteCatalogFocus? = nil, remoteEnabled: Bool = false,
          content: @escaping (@escaping (MediaItem) -> Void) -> Content) {
+        self.genreCatalog = genreCatalog
         self.detail = detail
         self.remote = remote
         self.remoteEnabled = remoteEnabled
         self.content = content
         var path = NavigationPath()
         if let initialItem { path.append(initialItem) }
+        if let initialGenre { path.append(initialGenre) }
         _path = State(initialValue: path)
     }
 
@@ -805,6 +820,12 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
             content(open)
                 .environment(\.remoteCatalogFocus, remoteEnabled && path.isEmpty ? remote : nil)
                 .navigationDestination(for: MediaItem.self, destination: destination)
+                .navigationDestination(for: GenreCategory.self) { genre in
+                    if let genreCatalog, !kidsModePolicy.enabled {
+                        LibraryItemsView(catalog: genreCatalog, library: nil, open: open,
+                                         genre: genre, genreScope: .moviesAndShows)
+                    }
+                }
         }
         .environment(\.catalogDetailDestination, { item in AnyView(destination(item)) })
         .onAppear {
