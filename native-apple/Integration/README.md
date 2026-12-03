@@ -96,6 +96,8 @@ Pass `--provider emby` to the same runner and set `TEST_RUNNER_MOONFIN_EMBY_WATC
 
 Run `python3 native-apple/Integration/run-watch-party-host-fixture.py` and set `TEST_RUNNER_MOONFIN_WATCH_PARTY_HOST_URL` to the printed URL for `MoonfinNativeUITests/MoonbaseWatchPartyHostUITests`. The fixture verifies Create, Stage, Start and provider-authorized pause from the actual native player.
 
+For voting, run `python3 native-apple/Integration/run-watch-party-voting-fixture.py` and use `TEST_RUNNER_MOONFIN_WATCH_PARTY_VOTING_URL` for the same XCTest class. The signed-in fixture covers adding a suggestion, casting a vote, receiving a live public tally, and withdrawing the private vote.
+
 ## Title metadata editor fixture
 
 Run `python3 native-apple/Integration/run-title-metadata-fixture.py` and set `TEST_RUNNER_MOONFIN_METADATA_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/TitleMetadataEditorUITests`. The signed-in fixture exercises editing a Jellyfin title through Details and confirms that the update preserves other server fields and refetches the title.

@@ -41,6 +41,10 @@ struct MoonbaseWatchPartiesView: View {
         .navigationTitle("Watch Parties")
         .task { await coordinator.refresh() }
         .task(id: titleQuery) { await findTitles(titleQuery) }
+        .onChange(of: coordinator.room?.isVoting) {
+            titleQuery = ""
+            matchingTitles = []
+        }
         #if os(iOS)
         .refreshable { await coordinator.refresh() }
         #endif
@@ -160,20 +164,34 @@ struct MoonbaseWatchPartiesView: View {
                 }
             }
         }
-        if room.isHost, room.phase != "playing", coordinator.client.supportsPlayback {
-            Section("Choose a Title") {
+        if room.phase != "playing", room.isHost {
+            Section {
+                Toggle("Vote on Movies", isOn: Binding(
+                    get: { coordinator.room?.isVoting == true },
+                    set: { enabled in Task { await coordinator.setVoting(enabled) } }
+                ))
+                .disabled(coordinator.changingSuggestions || coordinator.changingPlayback)
+                .accessibilityIdentifier("watchParty.voting")
+            }
+        }
+        if room.phase != "playing", room.isVoting {
+            suggestionList(host: room.isHost)
+        }
+        if room.isHost, room.phase != "playing", room.isVoting || coordinator.client.supportsPlayback {
+            Section(room.isVoting ? "Suggest a Movie" : "Choose a Title") {
                 TextField("Search Your Library", text: $titleQuery)
                     .accessibilityIdentifier("watchParty.titleSearch")
                 ForEach(matchingTitles.prefix(12)) { item in
                     Button(item.name, systemImage: item.artworkSymbol) {
                         Task {
-                            await coordinator.stage(item)
+                            if room.isVoting { await coordinator.suggest(item) }
+                            else { await coordinator.stage(item) }
                             titleQuery = ""
                         }
                     }
-                    .disabled(coordinator.changingPlayback)
+                    .disabled(coordinator.changingPlayback || coordinator.changingSuggestions)
                 }
-                if room.selectedContentID != nil {
+                if !room.isVoting, room.selectedContentID != nil {
                     if let title = coordinator.stagedTitle { Text(title).font(.headline) }
                     Button("Start Playback", systemImage: "play.fill") { Task { await coordinator.startPlayback() } }
                         .disabled(coordinator.changingPlayback)
@@ -211,6 +229,49 @@ struct MoonbaseWatchPartiesView: View {
         }
     }
 
+    private func suggestionList(host: Bool) -> some View {
+        Section("Movie Suggestions") {
+            if coordinator.suggestions.isEmpty {
+                Text("No movies have been suggested.").foregroundStyle(.secondary)
+            }
+            ForEach(coordinator.suggestions) { suggestion in
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(suggestion.title.isEmpty ? "Suggested Movie" : suggestion.title)
+                        .font(.headline)
+                    if let subtitle = suggestion.subtitle, !subtitle.isEmpty {
+                        Text(subtitle).foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Button(suggestion.votedByMe ? "Remove Vote" : "Vote", systemImage: suggestion.votedByMe ? "hand.thumbsup.fill" : "hand.thumbsup") {
+                            Task { await coordinator.vote(suggestion) }
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityIdentifier("watchParty.suggestion.vote.\(suggestion.id)")
+                        Text("\(suggestion.voteCount) votes")
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("watchParty.suggestion.tally.\(suggestion.id)")
+                        if host {
+                            Spacer()
+                            Menu("Suggestion Options", systemImage: "ellipsis.circle") {
+                                if coordinator.client.supportsPlayback {
+                                    Button("Choose for Playback") {
+                                        Task { await coordinator.pickSuggestion(suggestion) }
+                                    }
+                                }
+                                Button("Remove Suggestion", role: .destructive) {
+                                    Task { await coordinator.removeSuggestion(suggestion) }
+                                }
+                            }
+                            .buttonStyle(.borderless)
+                            .labelStyle(.iconOnly)
+                        }
+                    }
+                    .disabled(coordinator.changingSuggestions)
+                }
+            }
+        }
+    }
+
     private func perform(_ action: Action, pin: String? = nil, inPrompt: Bool = false) {
         codeError = nil
         Task {
@@ -238,11 +299,14 @@ struct MoonbaseWatchPartiesView: View {
     private func findTitles(_ input: String) async {
         matchingTitles = []
         let term = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !term.isEmpty, coordinator.room?.isHost == true, coordinator.client.supportsPlayback else { return }
+        guard !term.isEmpty, let room = coordinator.room, room.isHost,
+              room.isVoting || coordinator.client.supportsPlayback else { return }
         do {
             try await Task.sleep(for: .milliseconds(250))
             let titles = try await coordinator.client.searchPlayableTitles(term)
-            if !Task.isCancelled, input == titleQuery { matchingTitles = titles }
+            if !Task.isCancelled, input == titleQuery, room.isVoting == coordinator.room?.isVoting {
+                matchingTitles = room.isVoting ? titles.filter { $0.type == "Movie" } : titles
+            }
         } catch {}
     }
 }

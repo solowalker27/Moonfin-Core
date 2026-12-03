@@ -97,6 +97,38 @@ final class MoonbaseWatchPartyUITests: XCTestCase {
     }
 
     @MainActor
+    func testVotingKeepsMyVoteWhenAnotherMembersPublicTallyArrives() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_WATCH_PARTY_VOTING_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run this opt-in test with the local Watch Party voting fixture.")
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO"]
+        app.launch()
+        signIn(to: url, in: app)
+        tap(app.buttons["watchParty.home"])
+        tap(app.buttons["watchParty.room.protected"])
+        let pin = app.secureTextFields["watchParty.pin"]
+        tap(pin)
+        pin.typeText("4821")
+        tap(app.buttons["watchParty.confirm"])
+
+        let vote = app.buttons["watchParty.suggestion.vote.film"]
+        let tally = app.staticTexts["watchParty.suggestion.tally.film"]
+        tap(vote)
+        await fulfillment(of: [expectation(for: NSPredicate(format: "label == %@", "3 votes"), evaluatedWith: tally)],
+                          timeout: 10)
+        XCTAssertEqual(vote.label, "Remove Vote")
+        tap(vote)
+        await fulfillment(of: [expectation(for: NSPredicate(format: "label == %@", "2 votes"), evaluatedWith: tally)],
+                          timeout: 10)
+        XCTAssertEqual(vote.label, "Vote")
+    }
+
+    @MainActor
     private func signIn(to url: URL, in app: XCUIApplication, emby: Bool = false) {
         let address = app.textFields["login.address"]
         let username = app.textFields["login.username"]

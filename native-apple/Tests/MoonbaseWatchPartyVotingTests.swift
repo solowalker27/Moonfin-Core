@@ -49,6 +49,16 @@ final class MoonbaseWatchPartyVotingTests: XCTestCase {
         XCTAssertEqual(state.items.map(\.voteCount), [7, 5])
     }
 
+    func testOverlappingPrivateReadKeepsTheAlreadyDeliveredNewerPublicTally() throws {
+        let publicTally = Data(#"[{"id":"a","content_id":"film-a","title":"A","vote_count":4,"voted_by_me":false}]"#.utf8)
+        let olderPrivate = Data(#"[{"id":"a","content_id":"film-a","title":"A","vote_count":2,"voted_by_me":true}]"#.utf8)
+        var state = MoonbaseWatchPartySuggestionState()
+        state.mergeBroadcast(try JSONDecoder().decode([MoonbaseWatchPartySuggestion].self, from: publicTally))
+        state.mergeViewerVotes(try JSONDecoder().decode([MoonbaseWatchPartySuggestion].self, from: olderPrivate))
+        XCTAssertEqual(state.items.map(\.voteCount), [4])
+        XCTAssertEqual(state.items.map(\.votedByMe), [true])
+    }
+
     private func body(_ request: URLRequest) throws -> [String: Any] {
         try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
     }

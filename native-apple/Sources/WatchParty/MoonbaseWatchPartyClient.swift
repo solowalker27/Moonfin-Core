@@ -67,6 +67,7 @@ struct MoonbaseWatchPartyRoom: Decodable, Equatable, Sendable {
     let selectedFileID: String?
     let attachedSessionID: String?
     let selectionRevision: Int?
+    let selectionMode: String?
     let canControlTransport: Bool?
     let anchorPosition: Double?
     let anchorDate: String?
@@ -80,11 +81,13 @@ struct MoonbaseWatchPartyRoom: Decodable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case id = "room_id", code, phase, playbackState = "playback_state", selectedContentID = "selected_content_id", generation
         case selectedFileID = "selected_file_id", attachedSessionID = "attached_session_id", selectionRevision = "selection_revision"
+        case selectionMode = "selection_mode"
         case canControlTransport = "self_can_control_transport", anchorPosition = "anchor_position_seconds", anchorDate = "anchor_at"
         case role = "self_role", invitePath = "invite_path", inviteAddress = "invite_url", hasPIN = "has_pin", members
     }
 
     var isHost: Bool { role == "host" }
+    var isVoting: Bool { selectionMode == "vote" }
 
     var selection: MoonbaseWatchPartySelection? {
         guard phase == "playing", let contentID = selectedContentID, !contentID.isEmpty else { return nil }
@@ -116,9 +119,10 @@ struct MoonbaseWatchPartyEvents: Decodable, Sendable {
         let clientSentAt: String?
         let serverReceivedAt: String?
         let serverSentAt: String?
+        var suggestions: [MoonbaseWatchPartySuggestion]? = nil
 
         enum CodingKeys: String, CodingKey {
-            case type, room, command, clientSentAt = "client_sent_at"
+            case type, room, command, suggestions, clientSentAt = "client_sent_at"
             case serverReceivedAt = "server_received_at", serverSentAt = "server_sent_at"
         }
     }
@@ -265,6 +269,31 @@ struct MoonbaseWatchPartyClient: Sendable {
         let body = try JSONEncoder().encode(Request(messages: messages))
         let data = try await send(["Rooms", access.room.id, "Messages"], method: "POST", body: body, access: access)
         return try JSONDecoder().decode(Reply.self, from: data).messages ?? []
+    }
+
+    func setVoting(_ voting: Bool, access: MoonbaseWatchPartyAccess) async throws -> MoonbaseWatchPartyRoom {
+        try await updateRoom(["Rooms", access.room.id, "Voting"], access: access,
+                             body: JSONEncoder().encode(["voting": voting]))
+    }
+
+    func suggestions(_ access: MoonbaseWatchPartyAccess) async throws -> [MoonbaseWatchPartySuggestion] {
+        struct Reply: Decodable { let suggestions: [MoonbaseWatchPartySuggestion]? }
+        let data = try await send(["Rooms", access.room.id, "Suggestions"], access: access)
+        return MoonbaseWatchPartySuggestion.ordered(try JSONDecoder().decode(Reply.self, from: data).suggestions ?? [])
+    }
+
+    func suggest(_ contentID: String, access: MoonbaseWatchPartyAccess) async throws {
+        let body = try JSONEncoder().encode(["content_id": contentID])
+        _ = try await send(["Rooms", access.room.id, "Suggestions"], method: "POST", body: body, access: access)
+    }
+
+    func vote(for suggestionID: String, voted: Bool, access: MoonbaseWatchPartyAccess) async throws {
+        let body = try JSONEncoder().encode(["voted": voted])
+        _ = try await send(["Rooms", access.room.id, "Suggestions", suggestionID, "Vote"], method: "POST", body: body, access: access)
+    }
+
+    func removeSuggestion(_ suggestionID: String, access: MoonbaseWatchPartyAccess) async throws {
+        _ = try await send(["Rooms", access.room.id, "Suggestions", suggestionID], method: "DELETE", access: access)
     }
 
     func stage(_ access: MoonbaseWatchPartyAccess, contentID: String) async throws -> MoonbaseWatchPartyRoom {

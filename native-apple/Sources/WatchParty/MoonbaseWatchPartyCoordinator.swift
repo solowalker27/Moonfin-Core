@@ -16,7 +16,10 @@ final class MoonbaseWatchPartyCoordinator {
     var room: MoonbaseWatchPartyRoom? { roomState?.room }
     private(set) var stagedTitle: String?
     private(set) var changingPlayback = false
+    private(set) var changingSuggestions = false
+    private var suggestionState = MoonbaseWatchPartySuggestionState()
     private(set) var requestedPlayback: UUID?
+    var suggestions: [MoonbaseWatchPartySuggestion] { suggestionState.items }
     var playbackSelection: MoonbaseWatchPartySelection? { client.supportsPlayback ? room?.selection : nil }
     var playbackCommand: MoonbaseWatchPartyCommand? { roomState?.command }
     var clockOffset: Double { clock.offset }
@@ -25,6 +28,8 @@ final class MoonbaseWatchPartyCoordinator {
     @ObservationIgnored private var membershipAttempt = UUID()
     @ObservationIgnored private var leaving = false
     @ObservationIgnored private var clock = MoonbaseWatchPartyClock()
+    @ObservationIgnored private var suggestionRequest = UUID()
+    @ObservationIgnored private var suggestionBroadcast = 0
 
     init(client: MoonbaseWatchPartyClient) { self.client = client }
 
@@ -69,6 +74,100 @@ final class MoonbaseWatchPartyCoordinator {
         }
     }
 
+    func setVoting(_ enabled: Bool) async {
+        guard room?.isHost == true, room?.isVoting != enabled else { return }
+        let id = monitorID
+        await changeSuggestions { access in
+            let updated = try await client.setVoting(enabled, access: access)
+            if monitorID == id, !Task.isCancelled { applySnapshot(updated) }
+        }
+    }
+
+    func suggest(_ item: MediaItem) async {
+        guard room?.isHost == true, room?.isVoting == true, item.type == "Movie" else { return }
+        await changeSuggestions { try await client.suggest(item.id, access: $0) }
+    }
+
+    func vote(_ suggestion: MoonbaseWatchPartySuggestion) async {
+        guard room?.isVoting == true, let latest = suggestions.first(where: { $0.id == suggestion.id }) else { return }
+        await changeSuggestions { try await client.vote(for: latest.id, voted: !latest.votedByMe, access: $0) }
+    }
+
+    func removeSuggestion(_ suggestion: MoonbaseWatchPartySuggestion) async {
+        guard room?.isVoting == true, room?.isHost == true else { return }
+        await changeSuggestions { try await client.removeSuggestion(suggestion.id, access: $0) }
+    }
+
+    func pickSuggestion(_ suggestion: MoonbaseWatchPartySuggestion) async {
+        guard client.supportsPlayback, room?.isVoting == true, room?.isHost == true else { return }
+        await changeSuggestions { access in
+            let id = monitorID
+            let hostPick = try await client.setVoting(false, access: access)
+            guard monitorID == id, !Task.isCancelled else { return }
+            applySnapshot(hostPick)
+            do {
+                let staged = try await client.stage(access, contentID: suggestion.contentID)
+                guard monitorID == id, !Task.isCancelled else { return }
+                applySnapshot(staged)
+                stagedTitle = suggestion.title
+            } catch {
+                if monitorID == id, !Task.isCancelled,
+                   let restored = try? await client.setVoting(true, access: access), monitorID == id {
+                    applySnapshot(restored)
+                }
+                throw error
+            }
+        }
+    }
+
+    private func changeSuggestions(_ action: (MoonbaseWatchPartyAccess) async throws -> Void) async {
+        guard !changingMembership, !changingPlayback, !changingSuggestions, room?.phase != "playing",
+              let access, let id = monitorID else { return }
+        changingSuggestions = true
+        defer { if monitorID == id { changingSuggestions = false } }
+        do {
+            try await action(access)
+            guard monitorID == id, !Task.isCancelled else { return }
+            error = nil
+            await refreshSuggestions()
+        } catch {
+            if monitorID == id, !Task.isCancelled {
+                await refreshSuggestions()
+                if monitorID == id { self.error = error.localizedDescription }
+            }
+        }
+    }
+
+    func refreshSuggestions() async {
+        guard let access, let id = monitorID, room?.isVoting == true, room?.phase != "playing" else {
+            suggestionRequest = UUID()
+            suggestionState = MoonbaseWatchPartySuggestionState()
+            return
+        }
+        let request = UUID()
+        suggestionRequest = request
+        let initialBroadcast = suggestionBroadcast
+        do {
+            let response = try await client.suggestions(access)
+            guard request == suggestionRequest, monitorID == id, room?.isVoting == true,
+                  room?.phase != "playing", !Task.isCancelled else { return }
+            if suggestionBroadcast == initialBroadcast {
+                suggestionState.replaceForViewer(response)
+            } else {
+                suggestionState.mergeViewerVotes(response)
+            }
+        } catch {
+            if request == suggestionRequest, monitorID == id, !Task.isCancelled {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    private func applySnapshot(_ snapshot: MoonbaseWatchPartyRoom) {
+        roomState?.apply([.init(type: "snapshot", room: snapshot, command: nil, clientSentAt: nil,
+                                serverReceivedAt: nil, serverSentAt: nil)])
+    }
+
     func startPlayback() async {
         guard room?.selectedContentID != nil else { return }
         await changePlayback { try await client.start($0) }
@@ -83,14 +182,14 @@ final class MoonbaseWatchPartyCoordinator {
     func notePlaybackFailure(_ error: Error) { self.error = error.localizedDescription }
 
     private func changePlayback(_ action: (MoonbaseWatchPartyAccess) async throws -> MoonbaseWatchPartyRoom) async {
-        guard client.supportsPlayback, room?.isHost == true, !changingPlayback, let access, let id = monitorID else { return }
+        guard client.supportsPlayback, room?.isHost == true, !changingPlayback, !changingSuggestions,
+              let access, let id = monitorID else { return }
         changingPlayback = true
         defer { if monitorID == id { changingPlayback = false } }
         do {
             let updated = try await action(access)
             guard monitorID == id, !Task.isCancelled else { return }
-            roomState?.apply([.init(type: "snapshot", room: updated, command: nil, clientSentAt: nil,
-                                    serverReceivedAt: nil, serverSentAt: nil)])
+            applySnapshot(updated)
         } catch {
             if monitorID == id, !Task.isCancelled { self.error = error.localizedDescription }
         }
@@ -127,6 +226,7 @@ final class MoonbaseWatchPartyCoordinator {
         access = result
         roomState = MoonbaseWatchPartyRoomState(access: result)
         monitorID = UUID()
+        if result.room.isVoting { await refreshSuggestions() }
     }
 
     func leave(close: Bool = false) async {
@@ -177,7 +277,7 @@ final class MoonbaseWatchPartyCoordinator {
                 let start = ContinuousClock.now
                 let page = try await client.events(access, cursor: current.cursor, wait: wait)
                 guard !Task.isCancelled, monitorID == id else { return }
-                roomState?.apply(page)
+                applyRoomEvents(page, previous: current)
                 if let termination = roomState?.termination {
                     if !leaving { endFromServer(termination) }
                     return
@@ -207,6 +307,27 @@ final class MoonbaseWatchPartyCoordinator {
         }
     }
 
+    private func applyRoomEvents(_ page: MoonbaseWatchPartyEvents, previous: MoonbaseWatchPartyRoomState) {
+        guard page.cursor >= previous.cursor else { return }
+        roomState?.apply(page)
+        guard room?.isVoting == true, room?.phase != "playing" else {
+            if !suggestions.isEmpty {
+                suggestionRequest = UUID()
+                suggestionState = MoonbaseWatchPartySuggestionState()
+            }
+            return
+        }
+        for event in page.messages where event.type == "suggestions_update" {
+            if let suggestions = event.suggestions {
+                suggestionBroadcast += 1
+                suggestionState.mergeBroadcast(suggestions)
+            }
+        }
+        if !previous.room.isVoting || previous.room.phase == "playing" {
+            Task { await refreshSuggestions() }
+        }
+    }
+
     private func endFromServer(_ termination: MoonbaseWatchPartyRoomState.Termination) {
         clear()
         error = switch termination {
@@ -230,6 +351,10 @@ final class MoonbaseWatchPartyCoordinator {
         reconnecting = false
         changingMembership = false
         changingPlayback = false
+        changingSuggestions = false
+        suggestionRequest = UUID()
+        suggestionBroadcast = 0
+        suggestionState = MoonbaseWatchPartySuggestionState()
         requestedPlayback = nil
         stagedTitle = nil
         clock = MoonbaseWatchPartyClock()
