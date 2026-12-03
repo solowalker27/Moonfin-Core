@@ -68,7 +68,7 @@ struct PlexStreamClient {
             let prefix = Self.transcoder(isAudio: playback.isAudio)
             let query = transcodeQuery(itemID: playback.itemID, mediaIndex: media.mediaIndex, partIndex: index,
                                        isAudio: playback.isAudio, sessionID: encoderID ?? logicalSessionID,
-                                       bitrate: playback.maxStreamingBitrate, logicalSessionID: logicalSessionID)
+                                       bitrate: playback.maxStreamingBitrate)
             _ = try await send(PlexCatalog.Route(path: prefix + "/decision", query: query))
             url = try PlexCatalog.url(base: baseURL, path: prefix + "/start.m3u8", query: query, token: token)
         } else {
@@ -93,17 +93,17 @@ struct PlexStreamClient {
         guard stream.method == "Transcode", let id = stream.encoderSessionID ?? stream.sessionID else { return }
         _ = try? await send(PlexCatalog.Route(path: Self.transcoder(isAudio: isAudio) + "/stop", query: [
             URLQueryItem(name: "session", value: id),
-            URLQueryItem(name: "X-Plex-Session-Identifier", value: stream.sessionID ?? id)
+            URLQueryItem(name: "X-Plex-Session-Identifier", value: id)
         ]))
     }
 
     func transcodeQuery(itemID: String, mediaIndex: Int, partIndex: Int = 0, isAudio: Bool,
-                        sessionID: String, bitrate: Int?, logicalSessionID: String? = nil) -> [URLQueryItem] {
+                        sessionID: String, bitrate: Int?) -> [URLQueryItem] {
         var values = [
             ("path", "/library/metadata/\(itemID)"), ("mediaIndex", String(mediaIndex)), ("partIndex", String(partIndex)),
             ("protocol", "hls"), ("fastSeek", "1"), ("directPlay", "0"), ("directStream", "1"),
             ("directStreamAudio", "1"), ("subtitles", "none"), ("session", sessionID),
-            ("X-Plex-Session-Identifier", logicalSessionID ?? sessionID), ("X-Plex-Platform", "Generic"),
+            ("X-Plex-Session-Identifier", sessionID), ("X-Plex-Platform", "Generic"),
             ("X-Plex-Client-Profile-Extra", isAudio ? Self.audioProfile : Self.videoProfile)
         ]
         if let bitrate, bitrate > 0 { values.append(("maxVideoBitrate", String(max(1, bitrate / 1_000)))) }
