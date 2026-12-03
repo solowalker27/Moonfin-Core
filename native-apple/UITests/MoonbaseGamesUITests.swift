@@ -3,6 +3,50 @@ import XCTest
 #if os(iOS)
 final class MoonbaseGamesUITests: XCTestCase {
     @MainActor
+    func testNativeTouchPadResizesAroundTheGameOnRotation() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_GAME_UI_FIXTURE"] == "1", let address = environment["MOONFIN_GAMES_FIXTURE_URL"] else {
+            throw XCTSkip("Embed the simulator game core and run with the local Moonbase Games fixture.")
+        }
+        let device = XCUIDevice.shared
+        let priorOrientation = device.orientation
+        device.orientation = .portrait
+        defer { device.orientation = priorOrientation }
+        let app = openGameLibrary(from: address)
+        openGame(in: app)
+        tap(app.buttons["games.play"].firstMatch)
+
+        let picture = app.images["games.frame"]
+        let up = app.buttons["games.touch.up"]
+        let a = app.buttons["games.touch.a"]
+        XCTAssertTrue(up.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(picture.exists && a.exists, app.debugDescription)
+        XCTAssertFalse(app.buttons["games.touch.x"].exists)
+        XCTAssertFalse(app.buttons["games.touch.l"].exists)
+        XCTAssertGreaterThanOrEqual(up.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(a.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(up.frame.minY, picture.frame.maxY - 1)
+        XCTAssertGreaterThanOrEqual(a.frame.minY, picture.frame.maxY - 1)
+
+        let portraitScreenshot = XCTAttachment(screenshot: app.screenshot())
+        portraitScreenshot.name = "Touch controls in portrait"
+        portraitScreenshot.lifetime = .keepAlways
+        add(portraitScreenshot)
+
+        device.orientation = .landscapeLeft
+        let arranged = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            up.frame.maxX <= picture.frame.minX + 1 && a.frame.minX >= picture.frame.maxX - 1
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [arranged], timeout: 10), .completed, app.debugDescription)
+        XCTAssertGreaterThanOrEqual(up.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(a.frame.height, 44)
+        let landscapeScreenshot = XCTAttachment(screenshot: app.screenshot())
+        landscapeScreenshot.name = "Touch controls in landscape"
+        landscapeScreenshot.lifetime = .keepAlways
+        add(landscapeScreenshot)
+    }
+
+    @MainActor
     func testControllerMappingSheet() throws {
         let environment = ProcessInfo.processInfo.environment
         guard environment["MOONFIN_GAME_UI_FIXTURE"] == "1", let address = environment["MOONFIN_GAMES_FIXTURE_URL"] else {
@@ -297,7 +341,11 @@ final class MoonbaseGamesUITests: XCTestCase {
         type("viewer", into: app.textFields["login.username"], in: app)
         tap(app.buttons["login.signIn"], scrolling: app)
         XCTAssertTrue(app.navigationBars[homeTitle].waitForExistence(timeout: 10), app.debugDescription)
-        let settings = app.tabBars.buttons[settingsTitle]
+        let tabBarSettings = app.tabBars.buttons[settingsTitle].firstMatch
+        let topTabsSettings = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ AND label == %@", "gearshape", settingsTitle
+        )).firstMatch
+        let settings = tabBarSettings.exists ? tabBarSettings : topTabsSettings
         let settingsBar = app.navigationBars[settingsTitle]
         XCTAssertTrue(settings.waitForExistence(timeout: 10), app.debugDescription)
         settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()

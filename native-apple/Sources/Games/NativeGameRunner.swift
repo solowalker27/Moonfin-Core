@@ -28,7 +28,7 @@ enum NativeGameError: LocalizedError {
 }
 
 enum NativeGameButton: Int, Sendable {
-    case b, y, select, start, up, down, left, right, a, x, l, r
+    case b, y, select, start, up, down, left, right, a, x, l, r, l2, r2
 
     var mask: UInt16 { 1 << rawValue }
 }
@@ -133,8 +133,19 @@ actor NativeGameRunner {
 
     func setInput(_ button: NativeGameButton, pressed: Bool) throws {
         guard let session else { throw NativeGameError.stopped }
+        guard !paused || !pressed else { return }
         if pressed { touchMask |= button.mask } else { touchMask &= ~button.mask }
         session.input.setDartMask(touchMask)
+    }
+
+    func clearTouchInputs() {
+        touchMask = 0
+        session?.input.setDartMask(0)
+    }
+
+    func pulseTouchInput(_ button: NativeGameButton) {
+        guard !paused else { return }
+        pulseInput(button)
     }
 
     func setPaused(_ paused: Bool) {
@@ -142,8 +153,7 @@ actor NativeGameRunner {
         self.paused = paused
         session.input.setNativeMenuOpen(paused)
         if paused {
-            touchMask = 0
-            session.input.setDartMask(0)
+            clearTouchInputs()
             lh_pause(session.host)
         } else {
             lh_resume(session.host)

@@ -61,20 +61,15 @@ struct NativeGamePlaybackView: View {
                             Button("Try Again") { attempt += 1 }
                         }
                     } else if let frame {
-                        VStack {
-                            Image(frame, scale: 1, label: Text("Game Screen"))
-                                .resizable()
-                                .interpolation(.none)
-                                .aspectRatio(aspect, contentMode: .fit)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .background(.black)
-                                .accessibilityIdentifier("games.frame")
-                            #if os(iOS)
-                            iPhoneGameControls(runner: runner)
-                                .disabled(playbackSuspended)
-                                .padding([.horizontal, .bottom])
-                            #endif
+                        #if os(iOS)
+                        NativeTouchGameControls(runner: runner,
+                            preset: NativeTouchGamePreset(system: game.system, core: game.core),
+                            controlsDisabled: playbackSuspended) {
+                            gameScreen(frame)
                         }
+                        #else
+                        gameScreen(frame)
+                        #endif
                     } else {
                         ProgressView("Loading Game")
                     }
@@ -150,6 +145,16 @@ struct NativeGamePlaybackView: View {
                 #endif
             }
         }
+    }
+
+    private func gameScreen(_ frame: CGImage) -> some View {
+        Image(frame, scale: 1, label: Text("Game Screen"))
+            .resizable()
+            .interpolation(.none)
+            .aspectRatio(aspect, contentMode: .fit)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(.black)
+            .accessibilityIdentifier("games.frame")
     }
 
     #if os(tvOS)
@@ -415,72 +420,3 @@ struct NativeGamePlaybackView: View {
         }
     }
 }
-
-#if os(iOS)
-private struct iPhoneGameControls: View {
-    let runner: NativeGameRunner
-
-    var body: some View {
-        HStack {
-            VStack(spacing: 4) {
-                direction(.up, name: "Up")
-                HStack(spacing: 20) {
-                    direction(.left, name: "Left")
-                    direction(.right, name: "Right")
-                }
-                direction(.down, name: "Down")
-            }
-            Spacer()
-            VStack(spacing: 6) {
-                control(.start, name: "Start")
-                control(.select, name: "Select")
-            }
-            Spacer()
-            VStack(spacing: 4) {
-                HStack(spacing: 4) {
-                    control(.l, name: "L")
-                    control(.r, name: "R")
-                }
-                HStack(spacing: 4) {
-                    control(.y, name: "Y")
-                    control(.x, name: "X")
-                }
-                HStack(spacing: 4) {
-                    control(.b, name: "B")
-                    control(.a, name: "A")
-                }
-            }
-        }
-        .frame(maxWidth: 430)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Game Controls")
-    }
-
-    private func direction(_ input: NativeGameButton, name: String) -> some View {
-        control(input, name: name, symbol: "chevron.\(name.lowercased())")
-    }
-
-    private func control(_ input: NativeGameButton, name: String, symbol: String? = nil) -> some View {
-        Group {
-            if let symbol { Image(systemName: symbol) } else { Text(name) }
-        }
-        .font(.callout.weight(.semibold))
-        .frame(minWidth: 44, minHeight: 44)
-        .padding(.horizontal, 3)
-        .background(.thinMaterial, in: Capsule())
-        .contentShape(Capsule())
-        .onLongPressGesture(minimumDuration: 0, maximumDistance: 18, perform: {}) { pressed in
-            Task { try? await runner.setInput(input, pressed: pressed) }
-        }
-        .accessibilityLabel(name)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction {
-            Task {
-                try? await runner.setInput(input, pressed: true)
-                try? await Task.sleep(for: .milliseconds(100))
-                try? await runner.setInput(input, pressed: false)
-            }
-        }
-    }
-}
-#endif
