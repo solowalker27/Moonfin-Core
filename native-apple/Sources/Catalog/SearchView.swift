@@ -3,6 +3,7 @@ import SwiftUI
 struct SearchView: View {
     let catalog: CatalogModel
     let open: (MediaItem) -> Void
+    @Environment(\.kidsModePolicy) private var kidsModePolicy
     @State private var query = ""
     @State private var results: [MediaItem] = []
     @State private var error: String?
@@ -11,6 +12,7 @@ struct SearchView: View {
     private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
+        let visibleResults = kidsModePolicy.visibleItems(results)
         Group {
             if term.isEmpty {
                 ContentUnavailableView("Search Your Libraries", systemImage: "magnifyingglass", description: Text("Find movies, shows, artists, and more."))
@@ -18,13 +20,13 @@ struct SearchView: View {
                 ProgressView("Searching")
             } else if let error {
                 ContentUnavailableView("Search Unavailable", systemImage: "wifi.exclamationmark", description: Text(error))
-            } else if results.isEmpty {
+            } else if visibleResults.isEmpty {
                 ContentUnavailableView.search(text: term)
                     .accessibilityIdentifier("catalog.search.empty")
             } else {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: CatalogLayout.gridMinimum), spacing: CatalogLayout.spacing, alignment: .top)], spacing: 22) {
-                        ForEach(results) { item in
+                        ForEach(visibleResults) { item in
                             MediaTile(catalog: catalog, item: item, open: open)
                         }
                     }

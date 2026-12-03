@@ -24,6 +24,7 @@ struct NativeBookReader: View {
     private let source: Source
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.kidsModePolicy) private var kidsModePolicy
     @State private var document: Document?
     @State private var initialServerProgress: OfflineResumeBookmark?
     @State private var error: String?
@@ -58,12 +59,16 @@ struct NativeBookReader: View {
                     case .pdf(let url, _):
                         NativePDFReader(fileURL: url, bookmarkKey: bookmarkKey, api: progressAPI, remote: initialServerProgress)
                     case .preview(let url, _):
-                        VStack(spacing: 16) {
-                            Button("Open Preview", systemImage: "doc.text.magnifyingglass") { previewURL = url }
-                                .buttonStyle(.borderedProminent)
+                        if kidsModePolicy.allows(.systemPreview) {
+                            VStack(spacing: 16) {
+                                Button("Open Preview", systemImage: "doc.text.magnifyingglass") { previewURL = url }
+                                    .buttonStyle(.borderedProminent)
+                            }
+                            .quickLookPreview($previewURL)
+                            .task { previewURL = url }
+                        } else {
+                            ContentUnavailableView("Preview Unavailable in Kids Mode", systemImage: "lock")
                         }
-                        .quickLookPreview($previewURL)
-                        .task { previewURL = url }
                     }
                 } else if let error {
                     ContentUnavailableView {

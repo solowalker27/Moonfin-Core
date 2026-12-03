@@ -2,6 +2,7 @@ import SwiftUI
 
 struct LibrariesView: View {
     let catalog: CatalogModel
+    @Environment(\.kidsModePolicy) private var kidsModePolicy
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
     @State private var seerr: SeerrAccountStatus?
 
@@ -11,7 +12,9 @@ struct LibrariesView: View {
 
     var body: some View {
         Group {
-            if catalog.loadingLibraries && catalog.libraries.isEmpty {
+            if !kidsModePolicy.allows(.libraries) {
+                ContentUnavailableView("Open Libraries from My Media", systemImage: "rectangle.stack")
+            } else if catalog.loadingLibraries && catalog.libraries.isEmpty {
                 ProgressView("Loading Libraries")
             } else if let error = catalog.libraryError, catalog.libraries.isEmpty {
                 ContentUnavailableView {
@@ -56,7 +59,7 @@ struct LibrariesView: View {
                             }
                         }
                     }
-                    if let server = catalog.server, let seerr, seerr.enabled == true {
+                    if kidsModePolicy.allows(.requests), let server = catalog.server, let seerr, seerr.enabled == true {
                         Section {
                             NavigationLink {
                                 SeerrView(client: SeerrClient(server: server), status: seerr)
@@ -64,10 +67,12 @@ struct LibrariesView: View {
                                 Label("Discover and Request", systemImage: "sparkle.magnifyingglass")
                             }
                             .accessibilityIdentifier("catalog.seerr")
-                            NavigationLink {
-                                ReleaseCalendarView(client: ReleaseCalendarClient(server: server), libraries: catalog.libraries)
-                            } label: {
-                                Label("Release Calendar", systemImage: "calendar")
+                            if kidsModePolicy.allows(.calendar) {
+                                NavigationLink {
+                                    ReleaseCalendarView(client: ReleaseCalendarClient(server: server), libraries: catalog.libraries)
+                                } label: {
+                                    Label("Release Calendar", systemImage: "calendar")
+                                }
                             }
                         }
                     }
@@ -85,7 +90,7 @@ struct LibrariesView: View {
     }
 
     private func loadSeerrStatus() async {
-        guard let server = catalog.server, server.session.kind != .plex else { return }
+        guard kidsModePolicy.allows(.requests), let server = catalog.server, server.session.kind != .plex else { return }
         let status = try? await SeerrClient(server: server).send(.status, as: SeerrAccountStatus.self)
         if !Task.isCancelled { seerr = status }
     }
@@ -98,6 +103,7 @@ struct LibraryItemsView: View {
     let open: (MediaItem) -> Void
     var genre: GenreCategory? = nil
     var genreScope: GenreScope? = nil
+    @Environment(\.kidsModePolicy) private var kidsModePolicy
 
     @State private var items: [MediaItem] = []
     @State private var sort: LibrarySort = .title
@@ -118,6 +124,7 @@ struct LibraryItemsView: View {
     private var query: Query { Query(sort: sort, filter: filter ?? initialFilter) }
 
     var body: some View {
+        let visibleItems = kidsModePolicy.visibleItems(items)
         ScrollView {
             if let error, items.isEmpty {
                 ContentUnavailableView {
@@ -127,7 +134,7 @@ struct LibraryItemsView: View {
                 } actions: {
                     Button("Try Again") { loadFirstPage() }
                 }
-            } else if items.isEmpty {
+            } else if visibleItems.isEmpty {
                 if loading {
                     ProgressView("Loading \(title)").padding(.top, 60)
                 } else {
@@ -135,17 +142,17 @@ struct LibraryItemsView: View {
                 }
             } else {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: CatalogLayout.gridMinimum), spacing: CatalogLayout.spacing, alignment: .top)], spacing: 22) {
-                    ForEach(items) { item in
+                    ForEach(visibleItems) { item in
                         MediaTile(catalog: catalog, item: item, open: open)
                     }
                 }
-                if canLoadMore {
-                    Button("Load More") { loadMore() }
-                        .buttonStyle(.bordered)
-                        .disabled(loading)
-                        .padding(.top)
-                }
                 if let error { Text(error).font(.footnote).foregroundStyle(.secondary) }
+            }
+            if canLoadMore {
+                Button("Load More") { loadMore() }
+                    .buttonStyle(.bordered)
+                    .disabled(loading)
+                    .padding(.top)
             }
         }
         .contentMargins(.horizontal, CatalogLayout.inset, for: .scrollContent)
@@ -206,6 +213,7 @@ struct LibraryItemsView: View {
     }
 
     private func loadPage(offset: Int, query: Query) async {
+        guard library.map(kidsModePolicy.allows) ?? true else { return }
         loading = true
         error = nil
         defer { if !Task.isCancelled { loading = false } }

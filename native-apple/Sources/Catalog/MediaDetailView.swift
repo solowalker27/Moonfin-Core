@@ -22,27 +22,36 @@ struct MediaDetailView: View {
     @State private var playbackPreparation: Task<Void, Never>?
     @AppStorage("resumePlayback") private var resumePlayback = true
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.kidsModePolicy) private var kidsModePolicy
     #if os(iOS)
     @Environment(DownloadLibrary.self) private var downloads
     #endif
 
     private var current: MediaItem { catalog.resolved(fetched ?? item) }
     private var linkedTrailers: [TrailerChoice] {
-        TrailerChoice.make(local: [], remote: current.remoteTrailers ?? [])
+        guard kidsModePolicy.allows(.externalLinks) else { return [] }
+        return TrailerChoice.make(local: [], remote: current.remoteTrailers ?? [])
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                header
-                    .padding(.horizontal, CatalogLayout.inset)
-                if current.hasChildren { childSection }
-                if !trailers.isEmpty && linkedTrailers.isEmpty { shelf("Trailers", items: trailers, wide: true) }
-                if !extras.isEmpty { shelf("Extras", items: extras, wide: true) }
-                if let people = current.people, !people.isEmpty { personShelf(people) }
-                if !related.isEmpty { shelf("More Like This", items: related) }
+        Group {
+            if kidsModePolicy.allows(current) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 24) {
+                        header.padding(.horizontal, CatalogLayout.inset)
+                        if current.hasChildren { childSection }
+                        if !kidsModePolicy.enabled {
+                            if !trailers.isEmpty && linkedTrailers.isEmpty { shelf("Trailers", items: trailers, wide: true) }
+                            if !extras.isEmpty { shelf("Extras", items: extras, wide: true) }
+                            if let people = current.people, !people.isEmpty { personShelf(people) }
+                            if !related.isEmpty { shelf("More Like This", items: related) }
+                        }
+                    }
+                    .padding(.vertical, CatalogLayout.inset)
+                }
+            } else {
+                ContentUnavailableView("Unavailable in Kids Mode", systemImage: "lock")
             }
-            .padding(.vertical, CatalogLayout.inset)
         }
         .navigationTitle("Details")
         #if os(iOS)
@@ -50,14 +59,14 @@ struct MediaDetailView: View {
         #endif
         .task(id: item.id) { await load() }
         .sheet(item: $addingToList) { kind in
-            if let server = catalog.server {
+            if kidsModePolicy.allows(.editLibrary), let server = catalog.server {
                 AddToLibraryListView(client: LibraryListsClient(server: server), kind: kind, item: current)
             }
         }
         .sheet(isPresented: $editingList, onDismiss: {
             Task { await load() }
         }) {
-            if let server = catalog.server, let kind = LibraryListKind(item: current) {
+            if kidsModePolicy.allows(.editLibrary), let server = catalog.server, let kind = LibraryListKind(item: current) {
                 EditLibraryListView(client: LibraryListsClient(server: server), list: current, kind: kind)
             }
         }
@@ -99,16 +108,16 @@ struct MediaDetailView: View {
             }
             #if os(iOS)
             if let server = catalog.server, server.session.kind != .plex {
-                if current.type == "Book" {
+                if kidsModePolicy.allows(.read), current.type == "Book" {
                     NativeBookReaderButton(server: server, item: current)
-                } else if current.type == "Photo" {
+                } else if kidsModePolicy.allows(.systemPreview), current.type == "Photo" {
                     DocumentPreviewButton(server: server, item: current)
-                } else if current.type == "Series" {
+                } else if kidsModePolicy.allows(.download), current.type == "Series" {
                     SmartDownloadControl(library: downloads, session: server.session, series: current)
                 }
             }
             #endif
-            if let sources = current.mediaSources, sources.count > 1 {
+            if kidsModePolicy.allows(.chooseVersion), let sources = current.mediaSources, sources.count > 1 {
                 Picker("Version", selection: $mediaSourceID) {
                     Text("Automatic").tag(String?.none)
                     ForEach(sources) { source in
@@ -119,7 +128,7 @@ struct MediaDetailView: View {
                 .pickerStyle(.menu)
                 #endif
             }
-            if let overview = current.overview, !overview.isEmpty {
+            if !kidsModePolicy.enabled, let overview = current.overview, !overview.isEmpty {
                 Text(overview)
                     .font(.body)
                     .foregroundStyle(.secondary)
@@ -165,6 +174,16 @@ struct MediaDetailView: View {
             .disabled(playbackPreparation != nil)
             .accessibilityIdentifier("detail.play-container")
         }
+        if kidsModePolicy.enabled, current.isPlayable, current.progress > 0, kidsModePolicy.allows(.restart) {
+            Button("Restart", systemImage: "restart", action: restart)
+                .buttonStyle(.bordered)
+        }
+        if kidsModePolicy.enabled, kidsModePolicy.allows(.shuffle), let playContainer,
+           let kind = ContainerPlaybackPlan.Kind(current), kind != .episodic, children.count > 1 {
+            Button("Shuffle", systemImage: "shuffle") { prepareContainerPlayback(shuffle: true, onReady: playContainer) }
+                .buttonStyle(.bordered)
+                .disabled(playbackPreparation != nil)
+        }
         let favorite = current.userData?.isFavorite == true
         Button {
             mutate { try await catalog.updateFavorite(for: current) }
@@ -176,7 +195,7 @@ struct MediaDetailView: View {
         .disabled(updating)
         .accessibilityLabel(favorite ? "Remove from Favorites" : "Add to Favorites")
         .accessibilityIdentifier("detail.favorite")
-        if let download, current.isPlayable || current.type == "Book" {
+        if kidsModePolicy.allows(.download), let download, current.isPlayable || current.type == "Book" {
             Button {
                 var selected = current
                 selected.preferredMediaSourceID = mediaSourceID
@@ -189,10 +208,10 @@ struct MediaDetailView: View {
             .accessibilityLabel("Download")
             .accessibilityIdentifier("detail.download")
         }
-        if current.isPlayable || catalog.server != nil && CatalogListActions.canManage(current) {
+        if kidsModePolicy.allows(.editLibrary), current.isPlayable || catalog.server != nil && CatalogListActions.canManage(current) {
             let played = current.userData?.played == true
             Menu {
-                if current.isPlayable {
+                if kidsModePolicy.allows(.markWatched), current.isPlayable {
                     Button {
                         mutate { try await catalog.updatePlayed(for: current) }
                     } label: {
@@ -200,14 +219,7 @@ struct MediaDetailView: View {
                     }
                 }
                 if current.isPlayable && current.progress > 0 {
-                    Button {
-                        var restarting = current
-                        restarting.userData?.positionTicks = 0
-                        restarting.preferredMediaSourceID = mediaSourceID
-                        play(restarting)
-                    } label: {
-                        Label("Play from Beginning", systemImage: "restart")
-                    }
+                    Button("Play from Beginning", systemImage: "restart", action: restart)
                 }
                 if catalog.server != nil {
                     if let kind = LibraryListKind(item: current) {
@@ -223,6 +235,13 @@ struct MediaDetailView: View {
             }
             .buttonStyle(.bordered)
         }
+    }
+
+    private func restart() {
+        var restarting = current
+        restarting.userData?.positionTicks = 0
+        restarting.preferredMediaSourceID = mediaSourceID
+        play(restarting)
     }
 
     @ViewBuilder private var childSection: some View {
@@ -299,7 +318,7 @@ struct MediaDetailView: View {
         return resumePlayback && canResume ? "Resume" : "Play"
     }
 
-    private func prepareContainerPlayback(onReady: @escaping (ContainerPlaybackPlan) -> Void) {
+    private func prepareContainerPlayback(shuffle: Bool = false, onReady: @escaping (ContainerPlaybackPlan) -> Void) {
         guard playbackPreparation == nil else { return }
         let container = current
         let loadedChildren = children
@@ -307,11 +326,18 @@ struct MediaDetailView: View {
             defer { playbackPreparation = nil }
             do {
                 let plan = try await catalog.containerPlayback(
-                    for: container, resume: resumePlayback, loadedChildren: loadedChildren
+                    for: container, resume: resumePlayback && !shuffle, loadedChildren: loadedChildren
                 )
                 try Task.checkCancellation()
                 if let plan {
-                    onReady(plan)
+                    let permitted = kidsModePolicy.visibleItems([plan.first] + plan.upcoming)
+                    let queue = shuffle ? permitted.shuffled() : permitted
+                    if let first = queue.first {
+                        let resume = !shuffle && first.id == plan.first.id ? plan.resumeTicks : 0
+                        onReady(ContainerPlaybackPlan(kind: plan.kind, first: first, upcoming: Array(queue.dropFirst()), resumeTicks: resume))
+                    } else {
+                        message = "There are no playable titles here."
+                    }
                 } else {
                     message = "There are no playable titles here."
                 }
@@ -338,7 +364,7 @@ struct MediaDetailView: View {
     private var metadata: String {
         var information: [String] = []
         if !current.metadata.isEmpty { information.append(current.metadata) }
-        if let rating = current.officialRating { information.append(rating) }
+        if !kidsModePolicy.enabled, let rating = current.officialRating { information.append(rating) }
         if let duration = current.runtimeTicks, duration >= 600_000_000 {
             let minutes = duration / 600_000_000
             information.append(minutes > 59 ? "\(minutes / 60)h \(minutes % 60)m" : "\(minutes)m")
@@ -356,12 +382,13 @@ struct MediaDetailView: View {
     }
 
     private func load() async {
+        guard kidsModePolicy.allows(item) else { return }
         let showChildren = item.hasChildren
         loadingChildren = showChildren
         defer { loadingChildren = false }
-        async let matching = catalog.related(to: item)
-        async let bonus = catalog.extras(for: item)
-        async let previews = catalog.trailers(for: item)
+        async let matching = kidsModePolicy.enabled ? [] : catalog.related(to: item)
+        async let bonus = kidsModePolicy.enabled ? [] : catalog.extras(for: item)
+        async let previews = kidsModePolicy.enabled ? [] : catalog.trailers(for: item)
         do {
             var loaded = try await catalog.details(for: item)
             try Task.checkCancellation()
@@ -373,11 +400,11 @@ struct MediaDetailView: View {
         } catch {
             message = error.localizedDescription
         }
-        if current.hasChildren {
+        if kidsModePolicy.allows(current), current.hasChildren {
             do {
                 let entries = try await catalog.children(of: current)
                 try Task.checkCancellation()
-                children = entries
+                children = kidsModePolicy.visibleItems(entries)
             } catch where Task.isCancelled {
                 return
             } catch {

@@ -16,6 +16,8 @@ struct MoonfinLibraryShell: View {
     @AppStorage("applyEDL") private var applyEDL = true
     @AppStorage("maximumBitrate") private var maximumBitrate = 0
 
+    private var kidsModePolicy: KidsModePolicy { KidsModePolicy(enabled: accounts.kidsMode.isEnabled) }
+
     init(accounts: Accounts, session: ServerSession?, demo: Bool) {
         self.accounts = accounts
         self.session = session
@@ -25,6 +27,7 @@ struct MoonfinLibraryShell: View {
 
     var body: some View {
         tabs
+            .id(kidsModePolicy.enabled)
             .fullScreenCover(item: $playback, onDismiss: playbackDismissed) { playback in
                 QueuePlayerView(
                     request: playback.request,
@@ -36,16 +39,20 @@ struct MoonfinLibraryShell: View {
                         } else {
                             []
                         }
-                        return (episodes.isEmpty ? playback.plannedUpcoming : episodes).map {
+                        return kidsModePolicy.visibleItems(episodes.isEmpty ? playback.plannedUpcoming : episodes).map {
                             makeRequest(for: $0, startAtBeginning: true)
                         }
                     },
                     onFinish: playbackFinished, onPosition: playbackPositionChanged
                 )
             }
+            .environment(\.kidsModePolicy, kidsModePolicy)
+            .onChange(of: kidsModePolicy.enabled) { _, enabled in
+                if enabled { playback = nil }
+            }
             #if os(iOS)
             .task(id: scenePhase) {
-                if scenePhase == .active, let session {
+                if kidsModePolicy.allows(.downloads), scenePhase == .active, let session {
                     await downloads.refreshSmartDownloads(session: session)
                 }
             }
@@ -67,26 +74,29 @@ struct MoonfinLibraryShell: View {
                     HomeView(catalog: catalog, open: open)
                 }
             }
-            Tab("Libraries", systemImage: "rectangle.stack") {
-                CatalogNavigation(detail: detail) { _ in
-                    LibrariesView(catalog: catalog)
-                        .toolbar {
-                            if let session, session.kind != .plex {
-                                ToolbarItem {
-                                    NavigationLink {
-                                        LiveTVView(session: session) { id, title, runtime, live in
-                                            play(itemID: id, title: title, runtimeTicks: runtime, isLive: live)
+            if kidsModePolicy.allows(.libraries) {
+                Tab("Libraries", systemImage: "rectangle.stack") {
+                    CatalogNavigation(detail: detail) { _ in
+                        LibrariesView(catalog: catalog)
+                            .toolbar {
+                                if kidsModePolicy.allows(.liveTV), let session, session.kind != .plex {
+                                    ToolbarItem {
+                                        NavigationLink {
+                                            LiveTVView(session: session) { id, title, runtime, live in
+                                                guard kidsModePolicy.allows(.liveTV) else { return }
+                                                play(itemID: id, title: title, runtimeTicks: runtime, isLive: live)
+                                            }
+                                        } label: {
+                                            Label("Live TV", systemImage: "tv")
                                         }
-                                    } label: {
-                                        Label("Live TV", systemImage: "tv")
                                     }
                                 }
                             }
-                        }
+                    }
                 }
             }
             #if os(iOS)
-            if session?.kind != .plex {
+            if kidsModePolicy.allows(.downloads), session?.kind != .plex {
                 Tab("Downloads", systemImage: "arrow.down.circle") {
                     NavigationStack {
                         DownloadsView(library: downloads, accountID: accountID, session: session, play: playDownload)
@@ -136,14 +146,16 @@ struct MoonfinLibraryShell: View {
     }
 
     private func play(_ item: MediaItem) {
+        guard kidsModePolicy.allows(item), kidsModePolicy.allows(.play) else { return }
         presentPlayback(makeRequest(for: item), episode: item.type == "Episode" ? item : nil)
     }
 
     private func play(_ plan: ContainerPlaybackPlan) {
+        guard kidsModePolicy.allows(plan.first), kidsModePolicy.allows(.play) else { return }
         presentPlayback(
             makeRequest(for: plan.first, startAtBeginning: plan.resumeTicks == 0),
             episode: plan.kind == .episodic ? plan.first : nil,
-            plannedUpcoming: plan.upcoming, containerKind: plan.kind
+            plannedUpcoming: kidsModePolicy.visibleItems(plan.upcoming), containerKind: plan.kind
         )
     }
 
@@ -187,6 +199,7 @@ struct MoonfinLibraryShell: View {
         _ request: PlaybackRequest, episode: MediaItem? = nil,
         plannedUpcoming: [MediaItem] = [], containerKind: ContainerPlaybackPlan.Kind? = nil
     ) {
+        guard !request.isLive || kidsModePolicy.allows(.liveTV) else { return }
         #if os(iOS)
         downloads.setSmartDownloadPlayback(itemID: request.itemID, accountID: accountID)
         #endif
@@ -200,7 +213,7 @@ struct MoonfinLibraryShell: View {
             catalog.updateLocalProgress(itemID: request.itemID, ticks: 0, finished: true)
         }
         #if os(iOS)
-        if let session, !request.isLive {
+        if kidsModePolicy.allows(.downloads), let session, !request.isLive {
             Task { await downloads.refreshSmartDownloads(session: session, recentlyFinishedItemID: request.itemID) }
         }
         #endif
@@ -221,7 +234,7 @@ struct MoonfinLibraryShell: View {
     private func playbackDismissed() {
         #if os(iOS)
         downloads.setSmartDownloadPlayback(itemID: nil, accountID: accountID)
-        if let session {
+        if kidsModePolicy.allows(.downloads), let session {
             Task { await downloads.refreshSmartDownloads(session: session) }
         }
         #endif
@@ -232,6 +245,7 @@ struct MoonfinLibraryShell: View {
     private var accountID: String { session?.accountID ?? "demo" }
 
     private func download(_ item: MediaItem) {
+        guard kidsModePolicy.allows(.download), kidsModePolicy.allows(item) else { return }
         do {
             let request: URLRequest
             if demo, let url = Bundle.main.url(forResource: "Demo", withExtension: "mp4") {
@@ -252,6 +266,7 @@ struct MoonfinLibraryShell: View {
     }
 
     private func playDownload(_ item: DownloadedMedia) {
+        guard kidsModePolicy.allows(.downloads) else { return }
         play(
             itemID: item.itemID ?? item.id, title: item.title, resumeTicks: item.resumeTicks,
             runtimeTicks: item.runtimeTicks, localURL: downloads.file(for: item),
@@ -272,6 +287,7 @@ private struct PresentedPlayback: Identifiable {
 }
 
 private struct CatalogNavigation<Content: View, Detail: View>: View {
+    @Environment(\.kidsModePolicy) private var kidsModePolicy
     @State private var path = NavigationPath()
     let detail: (MediaItem, @escaping (MediaItem) -> Void) -> Detail
     let content: (@escaping (MediaItem) -> Void) -> Content
@@ -280,12 +296,17 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
         NavigationStack(path: $path) {
             content(open)
                 .navigationDestination(for: MediaItem.self) { item in
-                    detail(item, open)
+                    if kidsModePolicy.allows(item) {
+                        detail(item, open)
+                    } else {
+                        ContentUnavailableView("Unavailable in Kids Mode", systemImage: "lock")
+                    }
                 }
         }
     }
 
     private func open(_ item: MediaItem) {
+        guard kidsModePolicy.allows(item) else { return }
         path.append(item)
     }
 }

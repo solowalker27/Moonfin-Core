@@ -3,6 +3,7 @@ import SwiftUI
 struct MoonfinSettingsView: View {
     let accounts: Accounts
     let demo: Bool
+    @Environment(\.kidsModePolicy) private var kidsModePolicy
     @AppStorage("appearance") private var appearance = Appearance.system
     @AppStorage("resumePlayback") private var resume = true
     @AppStorage("autoplayNextEpisode") private var autoplayNextEpisode = true
@@ -14,8 +15,17 @@ struct MoonfinSettingsView: View {
     @State private var showSignOut = false
     @State private var message: String?
     @State private var administrationAccount: ServerSession?
+    @State private var showKidsModeSetup = false
 
     var body: some View {
+        if kidsModePolicy.enabled {
+            KidsModeSettingsView(accounts: accounts)
+        } else {
+            fullSettings
+        }
+    }
+
+    private var fullSettings: some View {
         Form {
             Section("Account") {
                 if let account = accounts.active {
@@ -53,13 +63,19 @@ struct MoonfinSettingsView: View {
                     }
                 }
             }
-            if let account = accounts.active, administrationAccount == account {
+            if let account = accounts.active, kidsModePolicy.allows(.administration), administrationAccount == account {
                 Section("Server") {
                     NavigationLink {
                         ServerAdministrationView(session: account)
                     } label: {
                         Label("Server Administration", systemImage: "server.rack")
                     }
+                }
+            }
+            if accounts.active != nil || demo {
+                Section("Family") {
+                    Button("Kids Mode", systemImage: "person.2.fill") { showKidsModeSetup = true }
+                        .accessibilityIdentifier("settings.kids.enable")
                 }
             }
             Section("Appearance") {
@@ -111,6 +127,10 @@ struct MoonfinSettingsView: View {
             NavigationStack {
                 SignInView(accounts: accounts, cancel: { showAccounts = false })
             }
+        }
+        .sheet(isPresented: $showKidsModeSetup) {
+            let accountID = accounts.active?.accountID ?? accounts.deviceID
+            KidsModePINSheet(accounts: accounts, accountID: accountID)
         }
         .sheet(isPresented: $showQuickConnect) {
             QuickConnectApprovalView(account: accounts.active, demo: demo) { result in

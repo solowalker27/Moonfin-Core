@@ -9,6 +9,7 @@ struct NativePDFReader: View {
     let api: BookProgressAPI?
     let remote: OfflineResumeBookmark?
 
+    @Environment(\.kidsModePolicy) private var kidsModePolicy
     @State private var loaded = false
     @State private var previewURL: URL?
     @State private var document: PDFDocument?
@@ -37,7 +38,9 @@ struct NativePDFReader: View {
             } else if loaded {
                 ContentUnavailableView("PDF Unavailable", systemImage: "doc.text.magnifyingglass")
                     .safeAreaInset(edge: .bottom) {
-                        Button("Open Preview") { previewURL = fileURL }.buttonStyle(.bordered)
+                        if kidsModePolicy.allows(.systemPreview) {
+                            Button("Open Preview") { previewURL = fileURL }.buttonStyle(.bordered)
+                        }
                     }
             } else {
                 ProgressView("Opening PDF")
@@ -69,6 +72,7 @@ private struct PDFPageReader: View {
     let outline: [PDFOutlineEntry]
 
     @Environment(\.openURL) private var openURL
+    @Environment(\.kidsModePolicy) private var kidsModePolicy
     @State private var pages: PDFPageState
     @State private var savedPlaces: [ReaderSavedPlace]
     @State private var showsContents = false
@@ -97,7 +101,9 @@ private struct PDFPageReader: View {
 
     var body: some View {
         PDFCanvas(document: document, page: pages.index, searchRequest: searchRequest, onPageChange: turn,
-                  onLink: { openURL($0) })
+                  onLink: { url in
+                      if kidsModePolicy.allows(.externalLinks) { openURL(url) }
+                  })
             .accessibilityIdentifier("bookReader.pdf")
             .safeAreaInset(edge: .bottom, spacing: 0) { navigation }
             .toolbar {

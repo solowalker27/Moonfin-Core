@@ -4,6 +4,7 @@ struct HomeView: View {
     let catalog: CatalogModel
     let open: (MediaItem) -> Void
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.kidsModePolicy) private var kidsModePolicy
 
     @AppStorage("hiddenHomeTitles") private var hiddenTitles = Data()
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
@@ -31,15 +32,24 @@ struct HomeView: View {
 
     private var visibleShelves: [String: CatalogModel.Shelf] {
         var shelves: [String: CatalogModel.Shelf] = [:]
-        for var shelf in catalog.shelves {
-            guard shelf.id == HomeLayout.resume else {
-                shelves[shelf.id] = shelf
-                continue
-            }
-            let titles = visibility.continueWatching(shelf.items, accountID: accountID)
+        for shelf in catalog.shelves {
+            let titles = kidsModePolicy.visibleItems(shelf.id == HomeLayout.resume
+                ? visibility.continueWatching(shelf.items, accountID: accountID) : shelf.items)
             if !titles.isEmpty {
-                shelf = CatalogModel.Shelf(title: shelf.title, items: titles, wide: shelf.wide, stableID: shelf.id)
-                shelves[shelf.id] = shelf
+                shelves[shelf.id] = CatalogModel.Shelf(title: shelf.title, items: titles, wide: shelf.wide, stableID: shelf.id)
+            }
+        }
+        if kidsModePolicy.enabled {
+            let continuing = kidsModePolicy.continuing(resume: shelves[HomeLayout.resume]?.items ?? [],
+                                                       nextUp: shelves.removeValue(forKey: HomeLayout.nextUp)?.items ?? [])
+            if !continuing.isEmpty {
+                shelves[HomeLayout.resume] = CatalogModel.Shelf(title: "Continue Watching", items: continuing, wide: true,
+                                                               stableID: HomeLayout.resume)
+            }
+            let libraries = kidsModePolicy.visibleItems(catalog.libraries)
+            if !libraries.isEmpty {
+                shelves[KidsModePolicy.myMediaRow] = CatalogModel.Shelf(title: "My Media", items: libraries + [LibrariesView.favorites],
+                                                                       stableID: KidsModePolicy.myMediaRow)
             }
         }
         return shelves
@@ -47,7 +57,8 @@ struct HomeView: View {
 
     private func visibleRows(shelves: [String: CatalogModel.Shelf]) -> [String] {
         let ids = availableRows.map(\.id) + catalog.shelves.map(\.id)
-        return layout.enabledRows(defaults: ids, accountID: accountID).filter { id in
+        let preferred = layout.enabledRows(defaults: ids, accountID: accountID)
+        return kidsModePolicy.homeRows(preferred, libraries: catalog.libraries).filter { id in
             switch id {
             case HomeLayout.featured: catalog.featured != nil
             case HomeLayout.pinnedLibraries: !pinnedLibraries.isEmpty
@@ -71,7 +82,8 @@ struct HomeView: View {
                 } actions: {
                     Button("Try Again") { Task { await catalog.loadHome(force: true) } }
                 }
-            } else if catalog.shelves.isEmpty && catalog.featured == nil && pinnedLibraries.isEmpty {
+            } else if rows.isEmpty && (kidsModePolicy.enabled ||
+                       catalog.shelves.isEmpty && catalog.featured == nil && pinnedLibraries.isEmpty) {
                 ContentUnavailableView("Your Library Is Empty", systemImage: "film", description: Text("Add media to your server to see it here."))
             } else if rows.isEmpty {
                 #if os(tvOS)
@@ -93,12 +105,13 @@ struct HomeView: View {
                                 pinnedShelf
                             } else if let shelf = shelves[row] {
                                 MediaShelf(catalog: catalog, shelf: shelf, open: open,
-                                           hideFromContinueWatching: row == HomeLayout.resume ? hide : nil)
+                                           hideFromContinueWatching: row == HomeLayout.resume && !kidsModePolicy.enabled ? hide : nil)
                             }
                         }
                         #if os(tvOS)
-                        homeOptions
-                            .padding(.horizontal, CatalogLayout.inset)
+                        if !kidsModePolicy.enabled {
+                            homeOptions.padding(.horizontal, CatalogLayout.inset)
+                        }
                         #endif
                     }
                     .padding(.vertical, 8)
@@ -111,8 +124,8 @@ struct HomeView: View {
         .navigationTitle("Home")
         #if os(iOS)
         .toolbar {
-            ToolbarItem {
-                homeOptions
+            if !kidsModePolicy.enabled {
+                ToolbarItem { homeOptions }
             }
         }
         #endif

@@ -18,8 +18,10 @@ enum AccountStartupBehavior: String, CaseIterable, Identifiable {
 final class Accounts {
     private let keychain: AccountKeychain
     private let defaults: UserDefaults
+    private let demo: Bool
     private let pinTransport: MoonbasePINClient.Transport
     let pins: AccountPINKeychain
+    let kidsMode: KidsMode
     private(set) var saved: [ServerSession] = []
     private(set) var active: ServerSession?
     private(set) var startupBehavior: AccountStartupBehavior
@@ -31,11 +33,16 @@ final class Accounts {
 
     init(demo: Bool, keychain: AccountKeychain = AccountKeychain(), pins: AccountPINKeychain = AccountPINKeychain(),
          defaults: UserDefaults = .standard,
-         pinTransport: @escaping MoonbasePINClient.Transport = MoonbasePINClient.defaultTransport) {
+         pinTransport: @escaping MoonbasePINClient.Transport = MoonbasePINClient.defaultTransport,
+         kidsMode: KidsMode? = nil) {
         self.keychain = keychain
         self.pins = pins
         self.defaults = defaults
+        self.demo = demo
         self.pinTransport = pinTransport
+        self.kidsMode = kidsMode ?? (demo
+            ? KidsMode(keychain: AccountPINKeychain(service: "org.moonfin.native.kids-mode.demo.\(UUID().uuidString)"), restore: false)
+            : KidsMode())
         startupBehavior = defaults.string(forKey: "startupAccountBehavior").flatMap(AccountStartupBehavior.init(rawValue:)) ?? .lastUsed
         preferredStartupAccountID = defaults.string(forKey: "preferredStartupAccount")
         if demo {
@@ -48,11 +55,12 @@ final class Accounts {
         self.deviceID = deviceID
         do {
             saved = try keychain.load()
-            let accountID: String? = switch startupBehavior {
+            let preferredAccountID: String? = switch startupBehavior {
             case .chooseEveryTime: nil
             case .lastUsed: defaults.string(forKey: "activeAccount")
             case .useThisProfile: preferredStartupAccountID
             }
+            let accountID = self.kidsMode.isEnabled ? self.kidsMode.lockedAccountID : preferredAccountID
             startupAccount = saved.first { $0.accountID == accountID }
             isRestoring = startupAccount != nil
         } catch {
@@ -71,10 +79,18 @@ final class Accounts {
     }
 
     func setStartupBehavior(_ behavior: AccountStartupBehavior) {
+        guard !kidsMode.isEnabled else { return }
         preferredStartupAccountID = behavior == .useThisProfile ? active?.accountID : nil
         defaults.set(preferredStartupAccountID, forKey: "preferredStartupAccount")
         defaults.set(behavior.rawValue, forKey: "startupAccountBehavior")
         startupBehavior = behavior
+    }
+
+    func enableKidsMode(for accountID: String, pin: String) throws {
+        guard active?.accountID == accountID || (demo && accountID == deviceID) else {
+            throw ConnectionError.accountUnavailable
+        }
+        try kidsMode.enable(for: accountID, pin: pin)
     }
 
     func restoreStartupAccount() async {
@@ -101,6 +117,7 @@ final class Accounts {
     }
 
     private func save(_ session: ServerSession) throws {
+        guard !kidsMode.isEnabled else { throw ConnectionError.kidsModeLocked }
         var updated = saved.filter { $0.accountID != session.accountID }
         updated.append(session)
         try keychain.save(updated)
@@ -108,6 +125,7 @@ final class Accounts {
     }
 
     func unlockSaved(_ session: ServerSession, pin: String? = nil) async throws -> AccountPINOutcome {
+        guard kidsMode.permitsAccount(session.accountID) else { throw ConnectionError.kidsModeLocked }
         let stored = try savedSession(matching: session)
         let gate = MoonbaseAccountPIN(client: MoonbasePINClient(account: stored, transport: pinTransport), pins: pins)
         let outcome: AccountPINOutcome
@@ -117,6 +135,7 @@ final class Accounts {
             outcome = try await gate.isRequired() ? .required : .accepted
         }
         try Task.checkCancellation()
+        guard kidsMode.permitsAccount(stored.accountID) else { throw ConnectionError.kidsModeLocked }
         // The saved token could have changed while the server answered.
         guard try savedSession(matching: session) == stored else { throw ConnectionError.accountUnavailable }
         if outcome == .accepted { activate(stored) }
@@ -137,6 +156,7 @@ final class Accounts {
 
     func remove(_ session: ServerSession) {
         do {
+            guard !kidsMode.isEnabled else { throw ConnectionError.kidsModeLocked }
             let updated = saved.filter { $0.accountID != session.accountID }
             try keychain.save(updated)
             saved = updated

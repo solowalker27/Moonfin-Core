@@ -4,6 +4,7 @@ import XCTest
 final class KidsModeUITests: XCTestCase {
     // Translates Flutter's narrow Home, Settings, and detail affordances to the native paths.
     func testKidsModeRestrictsNativeNavigationAndRequiresTheExitPIN() throws {
+        continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["--demo"]
         app.launch()
@@ -27,7 +28,10 @@ final class KidsModeUITests: XCTestCase {
         XCTAssertFalse(app.tabBars.buttons["Downloads"].exists)
         XCTAssertFalse(app.buttons["home.options"].exists)
 
-        let movie = app.buttons.containing(NSPredicate(format: "label CONTAINS 'The Silent Coast'")).firstMatch
+        let movies = app.buttons["catalog.item.movies"]
+        XCTAssertTrue(movies.waitForExistence(timeout: 8))
+        movies.tap()
+        let movie = app.buttons["catalog.item.silent-coast"]
         XCTAssertTrue(movie.waitForExistence(timeout: 8))
         movie.tap()
         XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 8))

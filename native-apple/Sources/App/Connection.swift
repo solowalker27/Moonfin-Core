@@ -30,7 +30,7 @@ enum QuickConnectCode {
 }
 
 enum ConnectionError: LocalizedError {
-    case invalidAddress, keychain(OSStatus), quickConnectUnavailable, unrecognizedResponse, accountUnavailable
+    case invalidAddress, keychain(OSStatus), quickConnectUnavailable, unrecognizedResponse, accountUnavailable, kidsModeLocked
 
     var errorDescription: String? {
         switch self {
@@ -39,6 +39,7 @@ enum ConnectionError: LocalizedError {
         case .quickConnectUnavailable: "Quick Connect is unavailable on this server."
         case .unrecognizedResponse: "Moonfin couldn’t read the server response."
         case .accountUnavailable: "This account is no longer saved on this device."
+        case .kidsModeLocked: "Enter the Kids Mode PIN before changing accounts."
         }
     }
 }

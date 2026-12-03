@@ -51,6 +51,8 @@ private struct MoonfinRootView: View {
             } else if let session = accounts.active {
                 MoonfinLibraryShell(accounts: accounts, session: session, demo: false)
                     .id(session.accountID)
+            } else if accounts.kidsMode.isEnabled {
+                KidsModeLockedProfileView(accounts: accounts)
             } else if finishedWelcome || !accounts.saved.isEmpty {
                 NavigationStack { SignInView(accounts: accounts) }
             } else {
