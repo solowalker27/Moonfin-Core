@@ -67,6 +67,7 @@ struct ReleaseCalendarEntry: Identifiable, Sendable {
     var episodeBadge: ReleaseCalendarEpisodeBadge?
     var badge: String? { episodeBadge?.title }
     var posterURL: URL?
+    var backdropURL: URL?
     var stillURL: URL?
     var providerHasFile = false
 
@@ -264,7 +265,8 @@ private struct SonarrEpisode: Decodable {
             season: seasonNumber, episode: episodeNumber, libraryIDs: moonfinLibraryIds ?? [], itemID: moonfinItemId,
             playableID: moonfinEpisodeId, tvdbID: series.tvdbId.flatMap { $0 > 0 ? $0 : nil },
             tmdbID: series.tmdbId, imdbID: series.imdbId, episodeBadge: badge,
-            posterURL: series.images?.releaseArtwork(.poster), stillURL: images?.releaseArtwork(.screenshot),
+            posterURL: series.images?.releaseArtwork(.poster), backdropURL: series.images?.releaseArtwork(.fanart),
+            stillURL: images?.releaseArtwork(.screenshot),
             providerHasFile: hasFile == true)
     }
 
@@ -305,16 +307,23 @@ private struct RadarrFilm: Decodable {
             return ReleaseCalendarEntry(id: "radarr:\(identity):\(release.rawValue)", title: title, date: date,
                 hasTime: false, release: release, overview: overview, libraryIDs: moonfinLibraryIds ?? [],
                 itemID: moonfinItemId, playableID: hasFile == true ? moonfinItemId : nil, tmdbID: tmdb, imdbID: imdbId,
-                posterURL: images?.releaseArtwork(.poster), providerHasFile: hasFile == true)
+                posterURL: images?.releaseArtwork(.poster), backdropURL: images?.releaseArtwork(.fanart),
+                providerHasFile: hasFile == true)
         }
     }
 }
 
 private struct ReleaseCalendarArt: Decodable {
     enum Kind: String {
-        case poster, screenshot
+        case poster, fanart, screenshot
 
-        var size: String { self == .poster ? "w500" : "w780" }
+        var size: String {
+            switch self {
+            case .poster: "w500"
+            case .fanart: "w1280"
+            case .screenshot: "w780"
+            }
+        }
     }
 
     let coverType: String?

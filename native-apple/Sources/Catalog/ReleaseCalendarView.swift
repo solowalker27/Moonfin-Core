@@ -5,6 +5,7 @@ struct ReleaseCalendarView: View {
     let libraries: [MediaItem]
     let availability: ReleaseCalendarAvailability
     @Environment(\.calendar) private var userCalendar
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @AppStorage(ReleaseCalendarPreferences.storageKey) private var preferenceData = Data()
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
     @State private var showsSettings = false
@@ -63,14 +64,8 @@ struct ReleaseCalendarView: View {
     }
 
     var body: some View {
-        Group {
-            if display == .countdown {
-                TimelineView(.periodic(from: .now, by: 20)) { context in
-                    releaseList(now: context.date)
-                }
-            } else {
-                releaseList(now: .now)
-            }
+        TimelineView(.periodic(from: .now, by: display == .countdown ? 20 : 60)) { context in
+            releaseList(now: context.date)
         }
         .navigationTitle("Release Calendar")
         .toolbar {
@@ -145,7 +140,7 @@ struct ReleaseCalendarView: View {
         let byDay = byDay
         return List {
             if display != .countdown {
-                monthNavigation(byDay: byDay)
+                monthNavigation(byDay: byDay, now: now)
             }
             if loading {
                 ProgressView("Loading Releases")
@@ -162,12 +157,12 @@ struct ReleaseCalendarView: View {
             } else if display == .countdown {
                 countdownSections(now: now)
             } else {
-                agendaSections(byDay: byDay)
+                agendaSections(byDay: byDay, now: now)
             }
         }
     }
 
-    private func monthNavigation(byDay: [Date: [ReleaseCalendarEntry]]) -> some View {
+    private func monthNavigation(byDay: [Date: [ReleaseCalendarEntry]], now: Date) -> some View {
         Section {
             HStack {
                 Button("Previous Month", systemImage: "chevron.left") { changeMonth(by: -1) }
@@ -182,12 +177,12 @@ struct ReleaseCalendarView: View {
             }
             .buttonStyle(.borderless)
 
-            if showingMonth { monthGrid(byDay: byDay) }
+            if showingMonth { monthGrid(byDay: byDay, now: now) }
         }
     }
 
     @ViewBuilder
-    private func agendaSections(byDay: [Date: [ReleaseCalendarEntry]]) -> some View {
+    private func agendaSections(byDay: [Date: [ReleaseCalendarEntry]], now: Date) -> some View {
         let days = showingMonth ? selectedDay.map { [$0] } ?? [] : byDay.keys.sorted()
         if days.isEmpty || days.allSatisfy({ byDay[$0]?.isEmpty ?? true }) {
             ContentUnavailableView("No Releases", systemImage: "calendar",
@@ -195,7 +190,7 @@ struct ReleaseCalendarView: View {
         } else {
             ForEach(days, id: \.self) { day in
                 Section(day.formatted(.dateTime.weekday(.wide).month().day())) {
-                    ForEach(byDay[day] ?? []) { releaseLink($0) }
+                    ForEach(byDay[day] ?? []) { releaseLink($0, now: now) }
                 }
             }
         }
@@ -211,16 +206,16 @@ struct ReleaseCalendarView: View {
                         .font(.title2.monospacedDigit().bold())
                         .accessibilityIdentifier("calendar.countdown.timer")
                 }
-                releaseLink(featured)
+                countdownLink(featured, slot: .featured, now: now)
             }
             if !countdown.thisWeek.isEmpty {
                 Section("Coming Up This Week") {
-                    ForEach(countdown.thisWeek) { releaseLink($0) }
+                    countdownShelf(countdown.thisWeek, slot: .upcoming, now: now)
                 }
             }
             if !countdown.readyToWatch.isEmpty {
                 Section("Ready to Watch") {
-                    ForEach(countdown.readyToWatch) { releaseLink($0) }
+                    countdownShelf(countdown.readyToWatch, slot: .ready, now: now)
                 }
             }
         } else {
@@ -239,14 +234,87 @@ struct ReleaseCalendarView: View {
         return formatter.string(from: now, to: target) ?? target.formatted(.relative(presentation: .named))
     }
 
-    private func releaseLink(_ entry: ReleaseCalendarEntry) -> some View {
-        let hidesSpoilers = ReleaseCalendarFilter(spoilerSafe: spoilerSafe).hidesSpoilers(entry, progress: progress)
-        let presentation = entry.presentation(hidingSpoilers: hidesSpoilers)
+    private func releaseLink(_ entry: ReleaseCalendarEntry, now: Date) -> some View {
+        let presentation = entry.presentation(hidingSpoilers: hidesSpoilers(entry))
         return NavigationLink {
-            ReleaseEntryView(client: client, entry: entry, presentation: presentation,
-                             supportsReminders: availability.supportsReminders)
+            releaseDetails(entry, presentation: presentation)
         } label: {
-            releaseRow(entry, presentation: presentation)
+            releaseRow(entry, presentation: presentation, now: now)
+        }
+        .accessibilityIdentifier("calendar.release.\(entry.id)")
+    }
+
+    private func releaseDetails(_ entry: ReleaseCalendarEntry, presentation: ReleaseCalendarPresentation) -> some View {
+        ReleaseEntryView(client: client, entry: entry, presentation: presentation,
+                         supportsReminders: availability.supportsReminders)
+    }
+
+    private func hidesSpoilers(_ entry: ReleaseCalendarEntry) -> Bool {
+        ReleaseCalendarFilter(spoilerSafe: spoilerSafe).hidesSpoilers(entry, progress: progress)
+    }
+
+    private func countdownShelf(_ entries: [ReleaseCalendarEntry], slot: ReleaseCalendarArtworkSlot, now: Date) -> some View {
+        ScrollView(.horizontal) {
+            LazyHStack(alignment: .top, spacing: CatalogLayout.spacing) {
+                ForEach(entries) { entry in
+                    countdownLink(entry, slot: slot, now: now)
+                    #if os(tvOS)
+                        .buttonStyle(.card)
+                    #else
+                        .buttonStyle(.plain)
+                    #endif
+                }
+            }
+            .scrollTargetLayout()
+        }
+        .scrollIndicators(.hidden)
+        .scrollTargetBehavior(.viewAligned)
+        #if os(tvOS)
+        .focusSection()
+        #endif
+    }
+
+    private func countdownLink(_ entry: ReleaseCalendarEntry, slot: ReleaseCalendarArtworkSlot, now: Date) -> some View {
+        let options = preferences
+        let hidesSpoilers = hidesSpoilers(entry)
+        let presentation = entry.presentation(hidingSpoilers: hidesSpoilers)
+        let artwork = entry.countdownArtwork(options.countdownArtwork, slot: slot, hidingSpoilers: hidesSpoilers)
+        let status = entry.availability(at: now, calendar: calendar)
+        let tone = options.colorMode.tone(release: entry.release, availability: status)
+        let posterWidth = CatalogLayout.posterWidth(sizeClass)
+        let width = artwork.style == .poster ? posterWidth : posterWidth * 1.75
+
+        return NavigationLink {
+            releaseDetails(entry, presentation: presentation)
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                if slot == .featured {
+                    if let url = artwork.url {
+                        Color.clear
+                            .aspectRatio(artwork.style.aspectRatio, contentMode: .fit)
+                            .overlay { ReleaseCalendarArtworkView(url: url) }
+                    }
+                } else {
+                    ReleaseCalendarArtworkView(url: artwork.url, width: width, height: width / artwork.style.aspectRatio,
+                                               symbol: entry.isEpisode ? "tv" : "film")
+                }
+                Text(entry.title)
+                    .font(slot == .featured ? .title2.bold() : .headline)
+                    .lineLimit(slot == .featured ? 2 : 1)
+                HStack(spacing: 5) {
+                    tone.marker
+                    Text(status.title)
+                    if let badge = options.badge(for: entry) { Text(badge) }
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                if let subtitle = presentation.subtitle {
+                    Text(subtitle).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            .frame(width: slot == .featured ? nil : width, alignment: .leading)
+            .contentShape(.rect)
         }
         .accessibilityIdentifier("calendar.release.\(entry.id)")
     }
@@ -262,7 +330,7 @@ struct ReleaseCalendarView: View {
         let revision: Int
     }
 
-    private func monthGrid(byDay: [Date: [ReleaseCalendarEntry]]) -> some View {
+    private func monthGrid(byDay: [Date: [ReleaseCalendarEntry]], now: Date) -> some View {
         let calendar = calendar
         let window = window
         let preferences = preferences
@@ -291,6 +359,14 @@ struct ReleaseCalendarView: View {
                     VStack(spacing: 2) {
                         Text(day.formatted())
                         if hasPremiere { Text("New").font(.caption2).foregroundStyle(.tint) }
+                        if !dayEntries.isEmpty {
+                            HStack(spacing: 3) {
+                                ForEach(dayEntries.prefix(3)) { entry in
+                                    let availability = entry.availability(at: now, calendar: calendar)
+                                    preferences.colorMode.tone(release: entry.release, availability: availability).marker
+                                }
+                            }
+                        }
                     }
                     .frame(maxWidth: .infinity, minHeight: 36)
                 }
@@ -303,8 +379,10 @@ struct ReleaseCalendarView: View {
         }
     }
 
-    private func releaseRow(_ entry: ReleaseCalendarEntry, presentation: ReleaseCalendarPresentation) -> some View {
-        HStack(spacing: 12) {
+    private func releaseRow(_ entry: ReleaseCalendarEntry, presentation: ReleaseCalendarPresentation, now: Date) -> some View {
+        let status = entry.availability(at: now, calendar: calendar)
+        let options = preferences
+        return HStack(spacing: 12) {
             if let image = presentation.imageURL {
                 ReleaseCalendarArtworkView(url: image, width: 42, height: 58)
             }
@@ -312,12 +390,11 @@ struct ReleaseCalendarView: View {
                 Text(entry.title).font(.headline)
                 if let subtitle = presentation.subtitle { Text(subtitle) }
                 HStack {
+                    options.colorMode.tone(release: entry.release, availability: status).marker
                     Text(entry.release.title)
                     if entry.hasTime { Text(entry.date, format: .dateTime.hour().minute()) }
-                    if let badge = preferences.badge(for: entry) { Text(badge) }
-                    TimelineView(.periodic(from: .now, by: 60)) { context in
-                        Text(entry.availability(at: context.date, calendar: calendar).title)
-                    }
+                    if let badge = options.badge(for: entry) { Text(badge) }
+                    Text(status.title)
                 }
                 .font(.footnote)
                 .foregroundStyle(.secondary)
@@ -442,22 +519,41 @@ struct ReleaseEntryView: View {
 }
 
 struct ReleaseCalendarArtworkView: View {
-    let url: URL
-    let width: CGFloat
-    let height: CGFloat
+    let url: URL?
+    var width: CGFloat?
+    var height: CGFloat?
+    var symbol = "film"
 
     var body: some View {
-        AsyncImage(url: url) { phase in
-            if let image = phase.image {
-                image.resizable().scaledToFill()
-            } else {
-                Image(systemName: "film")
-                    .foregroundStyle(.secondary)
+        GeometryReader { geometry in
+            AsyncImage(url: url) { phase in
+                if let image = phase.image {
+                    image.resizable().scaledToFill()
+                } else {
+                    Image(systemName: symbol)
+                        .foregroundStyle(.secondary)
+                }
             }
+            .frame(width: geometry.size.width, height: geometry.size.height)
         }
         .frame(width: width, height: height)
         .background(.quaternary)
         .clipShape(.rect(cornerRadius: 8))
         .accessibilityHidden(true)
+    }
+}
+
+private extension ReleaseCalendarTone {
+    var marker: some View {
+        let color: Color = switch self {
+        case .accent: .accentColor
+        case .movie: Color(red: 242 / 255, green: 169 / 255, blue: 59 / 255)
+        case .ready: Color(red: 91 / 255, green: 196 / 255, blue: 106 / 255)
+        case .missing: Color(red: 224 / 255, green: 161 / 255, blue: 90 / 255)
+        }
+        return Circle()
+            .fill(color)
+            .frame(width: 6, height: 6)
+            .accessibilityHidden(true)
     }
 }

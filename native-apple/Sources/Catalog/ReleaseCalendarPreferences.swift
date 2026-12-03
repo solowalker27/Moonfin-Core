@@ -42,6 +42,22 @@ struct ReleaseCalendarPreferences {
         var showsEpisodes = true
         var showsBadges = true
         var showsSpecials = false
+        var colorMode = ReleaseCalendarColorMode.type
+        var countdownArtwork = ReleaseCalendarArtworkStyle.poster
+
+        init() {}
+
+        init(from decoder: any Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            showsNavigation = try values.decodeIfPresent(Bool.self, forKey: .showsNavigation) ?? showsNavigation
+            weekStart = try values.decodeIfPresent(ReleaseCalendarWeekStart.self, forKey: .weekStart) ?? weekStart
+            showsMovies = try values.decodeIfPresent(Bool.self, forKey: .showsMovies) ?? showsMovies
+            showsEpisodes = try values.decodeIfPresent(Bool.self, forKey: .showsEpisodes) ?? showsEpisodes
+            showsBadges = try values.decodeIfPresent(Bool.self, forKey: .showsBadges) ?? showsBadges
+            showsSpecials = try values.decodeIfPresent(Bool.self, forKey: .showsSpecials) ?? showsSpecials
+            colorMode = (try? values.decode(ReleaseCalendarColorMode.self, forKey: .colorMode)) ?? colorMode
+            countdownArtwork = (try? values.decode(ReleaseCalendarArtworkStyle.self, forKey: .countdownArtwork)) ?? countdownArtwork
+        }
 
         func allowsNavigation(available: Bool, allowed: Bool) -> Bool {
             available && allowed && showsNavigation

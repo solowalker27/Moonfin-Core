@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 """Serve Calendar independently of Seerr for a signed test profile."""
 
-from datetime import date
+from base64 import b64decode
+from datetime import date, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import sys
 from urllib.parse import urlsplit
 
 MONTH = date.today()
 PREMIERE = MONTH.replace(day=15).isoformat()
 CINEMA = MONTH.replace(day=12).isoformat()
 DIGITAL = MONTH.replace(day=20).isoformat()
+APPEARANCE = "--appearance" in sys.argv
+IMAGE = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWM4fUt/HwAFYgJSU9I0lwAAAABJRU5ErkJggg==")
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -32,8 +36,33 @@ class Fixture(BaseHTTPRequestHandler):
         self.respond({"User": {"Id": "viewer", "Name": "Calendar Profile"},
                       "AccessToken": "fixture-calendar-token"})
 
+    def appearance_episodes(self):
+        artwork = f"http://127.0.0.1:{self.server.server_address[1]}/fixture-art"
+        return [
+            {
+                "id": identifier, "title": "Fixture Episode", "seasonNumber": 1, "episodeNumber": identifier - 900,
+                "airDate": (date.today() + timedelta(days=offset)).isoformat(), "moonfinEpisodeId": playable,
+                "series": {"title": title, "tvdbId": identifier,
+                           "images": [{"coverType": cover, "remoteUrl": f"{artwork}/{identifier}-{cover}.png"}
+                                      for cover in ("poster", "fanart")]},
+                "images": [{"coverType": "screenshot", "remoteUrl": f"{artwork}/{identifier}-still.png"}],
+            }
+            for identifier, title, offset, playable in (
+                (901, "Painted Premiere", 0, None),
+                (902, "Weekly Canvas", 2, None),
+                (903, "Ready Exhibit", -1, "playable-903"),
+            )
+        ]
+
     def do_GET(self):
         path = urlsplit(self.path).path
+        if APPEARANCE and path.startswith("/fixture-art/"):
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(IMAGE)))
+            self.end_headers()
+            self.wfile.write(IMAGE)
+            return
         if path == "/System/Info/Public":
             self.respond({"ServerName": "Calendar Preferences Fixture"})
             return
@@ -46,9 +75,15 @@ class Fixture(BaseHTTPRequestHandler):
         elif path == "/Moonfin/Seerr/Status":
             self.respond({"enabled": False, "authenticated": False})
         elif path == "/Moonfin/Seerr/Sonarr/Calendar":
+            if APPEARANCE:
+                self.respond(self.appearance_episodes())
+                return
             self.respond([{"id": 303, "title": "Season Opener", "seasonNumber": 2, "episodeNumber": 1,
                            "airDate": PREMIERE, "series": {"title": "Profile Series", "tvdbId": 700}}])
         elif path == "/Moonfin/Seerr/Radarr/Calendar":
+            if APPEARANCE:
+                self.respond({"message": "Radarr is unavailable"}, 503)
+                return
             self.respond([{"id": 401, "title": "Cinema Fixture", "inCinemas": CINEMA},
                           {"id": 402, "title": "Digital Fixture", "digitalRelease": DIGITAL}])
         elif path == "/Users/viewer/Items/Latest":
@@ -61,5 +96,6 @@ class Fixture(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
-        print(f"MOONFIN_CALENDAR_PREFERENCES_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
+        key = "MOONFIN_CALENDAR_APPEARANCE_URL" if APPEARANCE else "MOONFIN_CALENDAR_PREFERENCES_URL"
+        print(f"{key}=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

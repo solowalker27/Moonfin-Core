@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ReleaseCalendarSettingsView: View {
     let accountID: String
+    @AppStorage("calendarDisplay") private var display = ReleaseCalendarDisplay.agenda
     @AppStorage(ReleaseCalendarPreferences.storageKey) private var preferenceData = Data()
 
     var body: some View {
@@ -17,6 +18,18 @@ struct ReleaseCalendarSettingsView: View {
                 .accessibilityIdentifier("calendar.preferences.week")
                 Toggle("Show Episode Badges", isOn: preference(\.showsBadges))
                     .accessibilityIdentifier("calendar.preferences.badges")
+                Picker("Color By", selection: preference(\.colorMode)) {
+                    Text("Release Type").tag(ReleaseCalendarColorMode.type)
+                    Text("Status").tag(ReleaseCalendarColorMode.status)
+                }
+                .accessibilityIdentifier("calendar.preferences.color")
+                if display == .countdown {
+                    Picker("Countdown Artwork", selection: preference(\.countdownArtwork)) {
+                        Text("Poster").tag(ReleaseCalendarArtworkStyle.poster)
+                        Text("Thumbnail").tag(ReleaseCalendarArtworkStyle.thumb)
+                    }
+                    .accessibilityIdentifier("calendar.preferences.artwork")
+                }
             }
             Section("Release Types") {
                 ReleaseCalendarSourceSettings(accountID: accountID)
