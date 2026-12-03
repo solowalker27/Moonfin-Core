@@ -136,9 +136,16 @@ enum PlexCatalog {
         default:
             entries = metadata
         }
+        let decoded = entries.compactMap(\.mediaItem)
+        if case .playlist = endpoint { return MediaPage(items: decoded, total: container.totalSize) }
         var seen = Set<String>()
-        let items = entries.compactMap(\.mediaItem).filter { seen.insert($0.id).inserted }
+        let items = decoded.filter { seen.insert($0.id).inserted }
         return MediaPage(items: items, total: container.totalSize)
+    }
+
+    static func collectionSection(_ data: Data) throws -> String? {
+        let container = try JSONDecoder().decode(Response.self, from: data).container
+        return (container?.metadata?.first?.librarySectionID ?? container?.librarySectionID)?.value
     }
 
     static func decodePlayback(_ data: Data, preferredID: String?) throws -> Playable {
@@ -205,8 +212,9 @@ enum PlexCatalog {
         let directories: [Directory]?
         let hubs: [Container]?
         let totalSize: Int?
+        let librarySectionID: NumericID?
         enum CodingKeys: String, CodingKey {
-            case metadata = "Metadata", directories = "Directory", hubs = "Hub", totalSize
+            case metadata = "Metadata", directories = "Directory", hubs = "Hub", totalSize, librarySectionID
         }
     }
 
@@ -229,6 +237,8 @@ enum PlexCatalog {
 
     private struct Entry: Decodable {
         let ratingKey: String?
+        let playlistItemID: NumericID?
+        let librarySectionID: NumericID?
         let title: String?
         let type: String?
         let summary: String?
@@ -262,6 +272,7 @@ enum PlexCatalog {
 
         enum CodingKeys: String, CodingKey {
             case ratingKey, title, type, summary, reason, thumb, art, parentThumb, grandparentArt, year
+            case playlistItemID, librarySectionID
             case contentRating, audienceRating, rating, userRating, duration, viewOffset, viewCount, index, parentIndex
             case grandparentTitle, grandparentRatingKey, parentRatingKey, originallyAvailableAt, parentTitle, childCount, subtype, extraType
             case media = "Media", extras = "Extras", genre = "Genre", role = "Role"
@@ -306,12 +317,25 @@ enum PlexCatalog {
                 mediaSources: media?.compactMap { source in
                     source.id.map { MediaItem.Source(id: String($0), name: source.videoResolution, container: source.container,
                                                      runtimeTicks: ticks(source.duration)) }
-                })
+                }, playlistEntryID: playlistItemID?.value)
         }
 
         private func ticks(_ value: Int64?) -> Int64? {
             guard let value, (0...Int64.max / 10_000).contains(value) else { return nil }
             return value * 10_000
+        }
+    }
+
+    private struct NumericID: Decodable {
+        let value: String
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            if let number = try? container.decode(Int.self) {
+                value = String(number)
+            } else {
+                value = try container.decode(String.self)
+            }
         }
     }
 

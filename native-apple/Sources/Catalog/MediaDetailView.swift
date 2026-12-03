@@ -17,6 +17,8 @@ struct MediaDetailView: View {
     @State private var message: String?
     @State private var loadingChildren = false
     @State private var updating = false
+    @State private var addingToList: LibraryListKind?
+    @State private var editingList = false
     @State private var playbackPreparation: Task<Void, Never>?
     @AppStorage("resumePlayback") private var resumePlayback = true
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -44,6 +46,18 @@ struct MediaDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .task(id: item.id) { await load() }
+        .sheet(item: $addingToList) { kind in
+            if let server = catalog.server {
+                AddToLibraryListView(client: LibraryListsClient(server: server), kind: kind, item: current)
+            }
+        }
+        .sheet(isPresented: $editingList, onDismiss: {
+            Task { await load() }
+        }) {
+            if let server = catalog.server, let kind = LibraryListKind(item: current) {
+                EditLibraryListView(client: LibraryListsClient(server: server), list: current, kind: kind)
+            }
+        }
         .onDisappear { playbackPreparation?.cancel() }
         .alert("Media Details", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("OK", role: .cancel) { message = nil }
@@ -158,15 +172,17 @@ struct MediaDetailView: View {
             .accessibilityLabel("Download")
             .accessibilityIdentifier("detail.download")
         }
-        if current.isPlayable {
+        if current.isPlayable || catalog.server != nil && CatalogListActions.canManage(current) {
             let played = current.userData?.played == true
             Menu {
-                Button {
-                    mutate { try await catalog.updatePlayed(for: current) }
-                } label: {
-                    Label(played ? "Mark Unplayed" : "Mark Played", systemImage: played ? "circle" : "checkmark.circle")
+                if current.isPlayable {
+                    Button {
+                        mutate { try await catalog.updatePlayed(for: current) }
+                    } label: {
+                        Label(played ? "Mark Unplayed" : "Mark Played", systemImage: played ? "circle" : "checkmark.circle")
+                    }
                 }
-                if current.progress > 0 {
+                if current.isPlayable && current.progress > 0 {
                     Button {
                         var restarting = current
                         restarting.userData?.positionTicks = 0
@@ -174,6 +190,14 @@ struct MediaDetailView: View {
                         play(restarting)
                     } label: {
                         Label("Play from Beginning", systemImage: "restart")
+                    }
+                }
+                if catalog.server != nil {
+                    if let kind = LibraryListKind(item: current) {
+                        Button("Edit \(kind.singular)", systemImage: "square.and.pencil") { editingList = true }
+                    } else if CatalogListActions.canManage(current) {
+                        Button("Add to Playlist", systemImage: "music.note.list") { addingToList = .playlist }
+                        Button("Add to Collection", systemImage: "rectangle.stack") { addingToList = .collection }
                     }
                 }
             } label: {
@@ -219,6 +243,20 @@ struct MediaDetailView: View {
                             Spacer()
                             Image(systemName: "play.fill").accessibilityHidden(true)
                         }
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+            .padding(.horizontal, CatalogLayout.inset)
+        } else if current.type == "Playlist" {
+            LazyVStack(alignment: .leading, spacing: 10) {
+                Text(heading).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                ForEach(Array(children.enumerated()), id: \.offset) { _, child in
+                    Button {
+                        open(catalog.resolved(child))
+                    } label: {
+                        Label(child.name, systemImage: child.artworkSymbol)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .buttonStyle(.bordered)
                 }
@@ -346,5 +384,12 @@ struct MediaDetailView: View {
             do { try await operation() }
             catch { message = error.localizedDescription }
         }
+    }
+}
+
+private enum CatalogListActions {
+    static func canManage(_ item: MediaItem) -> Bool {
+        if LibraryListKind(item: item) != nil { return true }
+        return item.isPlayable || ["Series", "Season", "MusicAlbum", "MusicArtist", "Photo"].contains(item.type)
     }
 }

@@ -18,6 +18,7 @@ from urllib.request import Request, urlopen
 NATIVE = Path(__file__).resolve().parents[1]
 EDL_SUITE = "MoonfinNativeTests/LiveJellyfinPlaybackTests"
 SMART_SUITE = "MoonfinNativeTests/LiveSmartDownloadsTests"
+LISTS_SUITE = "MoonfinNativeTests/LiveLibraryListsTests"
 SMART_SERIES = "Moonfin Smart Fixture"
 EDL_TITLE = "Moonfin EDL Fixture"
 PLAIN_TITLE = "Moonfin Plain Fixture"
@@ -174,6 +175,8 @@ def test_run(device, work, result, environment):
     suites = [f"-only-testing:{EDL_SUITE}"]
     if "MOONFIN_LIVE_SMART_SERIES" in environment:
         suites.append(f"-only-testing:{SMART_SUITE}")
+    if environment.get("MOONFIN_LIVE_LIBRARY_LISTS") == "1":
+        suites.append(f"-only-testing:{LISTS_SUITE}")
     run(
         "xcodebuild", "build-for-testing", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
         "-scheme", "MoonfinNative", "-destination", destination, "-derivedDataPath", str(derived_data),
@@ -203,6 +206,7 @@ def main():
     arguments.add_argument("--plugin-source", type=Path, default=NATIVE.parents[1] / "jellyfin-edl")
     arguments.add_argument("--result-bundle", type=Path, help="Destination for the .xcresult test report")
     arguments.add_argument("--smart-downloads", action="store_true", help="Also verify Smart Downloads using synthetic episodes")
+    arguments.add_argument("--library-lists", action="store_true", help="Also verify playlist editing against the synthetic movie library")
     options = arguments.parse_args()
     source = options.plugin_source.resolve()
     if not (source / "src/Jellyfin.Plugin.Edl/Jellyfin.Plugin.Edl.csproj").is_file():
@@ -235,6 +239,8 @@ def main():
         try:
             address = run("docker", "port", container, "8096/tcp", capture=True).strip()
             credentials = Jellyfin(f"http://{address}").setup(options.smart_downloads)
+            if options.library_lists:
+                credentials["MOONFIN_LIVE_LIBRARY_LISTS"] = "1"
             test_run(options.device, root, result.absolute(), credentials)
         finally:
             run("docker", "stop", container, capture=True)

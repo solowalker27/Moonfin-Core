@@ -1,0 +1,242 @@
+import Foundation
+
+enum LibraryListKind: CaseIterable, Hashable, Identifiable {
+    case playlist, collection
+
+    var id: Self { self }
+    var title: String { self == .playlist ? "Playlists" : "Collections" }
+    var singular: String { self == .playlist ? "Playlist" : "Collection" }
+    var icon: String { self == .playlist ? "music.note.list" : "rectangle.stack" }
+    var itemType: String { self == .playlist ? "Playlist" : "BoxSet" }
+    var path: String { self == .playlist ? "Playlists" : "Collections" }
+
+    init?(item: MediaItem) {
+        switch item.type {
+        case "Playlist": self = .playlist
+        case "BoxSet": self = .collection
+        default: return nil
+        }
+    }
+}
+
+struct PlaylistEntryMove {
+    let entryID: String
+    let index: Int
+    let after: String?
+
+    init?(entries: [MediaItem], from source: Int, to target: Int) {
+        guard entries.indices.contains(source), entries.indices.contains(target), source != target,
+              let key = entries[source].playlistEntryID, !key.isEmpty else { return nil }
+        var reordered = entries
+        let selected = reordered.remove(at: source)
+        reordered.insert(selected, at: target)
+        if target > 0 {
+            guard let anchor = reordered[target - 1].playlistEntryID, !anchor.isEmpty else { return nil }
+            after = anchor
+        } else {
+            after = nil
+        }
+        entryID = key
+        index = target
+    }
+}
+
+struct LibraryListsClient {
+    enum Operation {
+        case createPlaylist(name: String, item: MediaItem)
+        case createCollection(name: String, item: MediaItem)
+        case add(kind: LibraryListKind, listID: String, itemID: String)
+        case removePlaylistEntry(playlist: String, entryID: String)
+        case removeCollectionItem(collection: String, itemID: String)
+        case movePlaylistEntry(playlist: String, entryID: String, index: Int, after: String?)
+    }
+
+    let server: MediaServer
+
+    private var isPlex: Bool { server.session.kind == .plex }
+
+    func lists(_ kind: LibraryListKind) async throws -> [MediaItem] {
+        let response: Data
+        if isPlex {
+            if kind == .playlist {
+                response = try await server.send(plexRequest("/playlists"))
+            } else {
+                let sections = try await server.page(.libraries).items
+                var collections: [MediaItem] = []
+                var firstError: Error?
+                var successfulSections = 0
+                for section in sections {
+                    do {
+                        let library = section.id.replacingOccurrences(of: "plex-section:", with: "")
+                        let path = try "/library/sections/\(plexID(library))/collections"
+                        let data = try await server.send(plexRequest(path))
+                        collections += try PlexCatalog.decodePage(data, endpoint: .detail("")).items
+                        successfulSections += 1
+                    } catch where Task.isCancelled {
+                        throw CancellationError()
+                    } catch {
+                        if firstError == nil { firstError = error }
+                    }
+                }
+                if successfulSections == 0, let firstError { throw firstError }
+                var seen = Set<String>()
+                return collections.filter { seen.insert($0.id).inserted }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            }
+            return try PlexCatalog.decodePage(response, endpoint: .detail("")).items
+        }
+        response = try await server.send(server.request(
+            path: ["Users", server.session.userID, "Items"],
+            query: query(("IncludeItemTypes", kind.itemType), ("Recursive", "true"), ("SortBy", "SortName"))
+        ))
+        return try JSONDecoder().decode(MediaPage.self, from: response).items
+    }
+
+    func entries(in list: MediaItem, kind: LibraryListKind) async throws -> [MediaItem] {
+        switch kind {
+        case .playlist:
+            return try await server.page(.playlist(list.id)).items
+        case .collection:
+            if isPlex {
+                let data = try await server.send(plexRequest(try "/library/metadata/\(plexID(list.id))/children"))
+                return try PlexCatalog.decodePage(data, endpoint: .detail("")).items
+            }
+            let data = try await server.send(server.request(
+                path: ["Users", server.session.userID, "Items"], query: query(("ParentId", list.id), ("Recursive", "false"))
+            ))
+            return try JSONDecoder().decode(MediaPage.self, from: data).items
+        }
+    }
+
+    func create(_ kind: LibraryListKind, name: String, item: MediaItem) async throws {
+        let operation: Operation = kind == .playlist ? .createPlaylist(name: name, item: item) : .createCollection(name: name, item: item)
+        let machine = isPlex ? try await machineIdentifier() : nil
+        let section: String?
+        if isPlex, kind == .collection {
+            let data = try await server.send(server.request(for: .detail(item.id)))
+            section = try PlexCatalog.collectionSection(data)
+        } else {
+            section = nil
+        }
+        _ = try await server.send(request(operation, machineID: machine, plexSectionID: section))
+    }
+
+    func add(_ item: MediaItem, to list: MediaItem, kind: LibraryListKind) async throws {
+        let machine = isPlex ? try await machineIdentifier() : nil
+        _ = try await server.send(request(.add(kind: kind, listID: list.id, itemID: item.id), machineID: machine))
+    }
+
+    func remove(entryID: String?, itemID: String, from list: MediaItem, kind: LibraryListKind) async throws {
+        switch kind {
+        case .playlist:
+            guard let entryID, !entryID.isEmpty else { throw MediaServerError.invalidResponse }
+            _ = try await server.send(request(.removePlaylistEntry(playlist: list.id, entryID: entryID)))
+        case .collection:
+            _ = try await server.send(request(.removeCollectionItem(collection: list.id, itemID: itemID)))
+        }
+    }
+
+    func move(_ move: PlaylistEntryMove, in playlist: MediaItem) async throws {
+        _ = try await server.send(request(.movePlaylistEntry(playlist: playlist.id, entryID: move.entryID,
+                                                            index: move.index, after: move.after)))
+    }
+
+    func request(_ operation: Operation, machineID: String? = nil, plexSectionID: String? = nil) throws -> URLRequest {
+        if isPlex {
+            return try plexMutation(operation, machineID: machineID, sectionID: plexSectionID)
+        }
+        switch operation {
+        case .createPlaylist(let name, let item):
+            let title = try validatedName(name)
+            if server.session.kind == .emby {
+                return try server.request(path: ["Playlists"],
+                    query: query(("Name", title), ("Ids", item.id), ("UserId", server.session.userID)), method: "POST")
+            }
+            let body = try JSONSerialization.data(withJSONObject: [
+                "Name": title, "Ids": [item.id], "UserId": server.session.userID, "IsPublic": false
+            ])
+            return try server.request(path: ["Playlists"], method: "POST", body: body)
+        case .createCollection(let name, let item):
+            return try server.request(path: ["Collections"], query: query(("Name", validatedName(name)), ("Ids", item.id)), method: "POST")
+        case .add(let kind, let listID, let itemID):
+            return try server.request(path: [kind.path, listID, "Items"], query: query(("Ids", itemID)), method: "POST")
+        case .removePlaylistEntry(let listID, let entryID):
+            guard !entryID.isEmpty else { throw MediaServerError.invalidResponse }
+            return try server.request(path: ["Playlists", listID, "Items"], query: query(("EntryIds", entryID)), method: "DELETE")
+        case .removeCollectionItem(let listID, let itemID):
+            return try server.request(path: ["Collections", listID, "Items"], query: query(("Ids", itemID)), method: "DELETE")
+        case .movePlaylistEntry(let listID, let entryID, let index, _):
+            guard index >= 0, !entryID.isEmpty else { throw MediaServerError.invalidResponse }
+            return try server.request(path: ["Playlists", listID, "Items", entryID, "Move", String(index)], method: "POST")
+        }
+    }
+
+    private func plexMutation(_ operation: Operation, machineID: String?, sectionID: String?) throws -> URLRequest {
+        switch operation {
+        case .createPlaylist(let name, let item):
+            let type = switch item.type {
+            case "Audio", "MusicArtist", "MusicAlbum": "audio"
+            case "Photo": "photo"
+            default: "video"
+            }
+            return try plexRequest("/playlists", method: "POST", query: query(
+                ("title", validatedName(name)), ("type", type), ("smart", "0"), ("uri", itemsURI(item.id, machineID: machineID))
+            ))
+        case .createCollection(let name, let item):
+            let types = ["Movie": "1", "Series": "2", "Season": "3", "Episode": "4", "MusicArtist": "8",
+                         "MusicAlbum": "9", "Audio": "10", "Photo": "13"]
+            guard let type = types[item.type], let sectionID else { throw MediaServerError.invalidResponse }
+            return try plexRequest("/library/collections", method: "POST", query: query(
+                ("title", validatedName(name)), ("type", type), ("smart", "0"), ("sectionId", plexID(sectionID)),
+                ("uri", itemsURI(item.id, machineID: machineID))
+            ))
+        case .add(let kind, let listID, let itemID):
+            let prefix = kind == .playlist ? "/playlists" : "/library/collections"
+            return try plexRequest("\(prefix)/\(plexID(listID))/items", method: "PUT",
+                                    query: query(("uri", itemsURI(itemID, machineID: machineID))))
+        case .removePlaylistEntry(let listID, let entryID):
+            return try plexRequest("/playlists/\(plexID(listID))/items/\(plexID(entryID))", method: "DELETE")
+        case .removeCollectionItem(let listID, let itemID):
+            return try plexRequest("/library/collections/\(plexID(listID))/items/\(plexID(itemID))", method: "DELETE")
+        case .movePlaylistEntry(let listID, let entryID, let index, let after):
+            guard index >= 0, index == 0 || after != nil else { throw MediaServerError.invalidResponse }
+            let anchor = try after.map { try query(("after", plexID($0))) } ?? []
+            return try plexRequest("/playlists/\(plexID(listID))/items/\(plexID(entryID))/move", method: "PUT", query: anchor)
+        }
+    }
+
+    private func machineIdentifier() async throws -> String {
+        struct Identity: Decodable { let machineIdentifier: String }
+        struct Response: Decodable { let MediaContainer: Identity }
+        let data = try await server.send(plexRequest("/identity"))
+        return try JSONDecoder().decode(Response.self, from: data).MediaContainer.machineIdentifier
+    }
+
+    private func itemsURI(_ id: String, machineID: String?) throws -> String {
+        guard let machineID, !machineID.isEmpty, machineID.utf8.allSatisfy({
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45
+        }) else { throw MediaServerError.invalidResponse }
+        return try "server://\(machineID)/com.plexapp.plugins.library/library/metadata/\(plexID(id))"
+    }
+
+    private func plexRequest(_ path: String, method: String = "GET", query: [URLQueryItem] = []) throws -> URLRequest {
+        var request = URLRequest(url: try PlexCatalog.url(base: server.session.baseURL, path: path, query: query))
+        request.httpMethod = method
+        server.authorize(&request)
+        return request
+    }
+
+    private func plexID(_ id: String) throws -> String {
+        guard !id.isEmpty, id.utf8.allSatisfy({ (48...57).contains($0) }) else { throw MediaServerError.invalidURL }
+        return id
+    }
+
+    private func validatedName(_ name: String) throws -> String {
+        let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { throw MediaServerError.invalidResponse }
+        return title
+    }
+
+    private func query(_ fields: (String, String)...) -> [URLQueryItem] {
+        fields.map { URLQueryItem(name: $0.0, value: $0.1) }
+    }
+}

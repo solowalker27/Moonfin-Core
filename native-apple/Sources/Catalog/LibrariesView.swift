@@ -29,9 +29,18 @@ struct LibrariesView: View {
                             }
                         }
                     }
-                    Section("Collections") {
+                    Section("Saved Titles") {
                         NavigationLink(value: Self.favorites) {
                             Label("Favorites", systemImage: "heart")
+                        }
+                        if let server = catalog.server {
+                            ForEach(LibraryListKind.allCases) { kind in
+                                NavigationLink {
+                                    LibraryListsView(client: LibraryListsClient(server: server), kind: kind)
+                                } label: {
+                                    Label(kind.title, systemImage: kind.icon)
+                                }
+                            }
                         }
                     }
                 }
