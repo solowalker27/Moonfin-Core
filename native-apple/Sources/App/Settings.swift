@@ -61,6 +61,12 @@ struct MoonfinSettingsView: View {
                             .accessibilityIdentifier("settings.serverMessages")
                     }
                     if account.kind != .plex {
+                        NavigationLink {
+                            RemoteControlView(accounts: accounts, session: account)
+                        } label: {
+                            Label("Remote Control", systemImage: "appletvremote.gen4")
+                        }
+                        .accessibilityIdentifier("settings.remoteControl")
                         Toggle("Require Server Password", isOn: Binding(get: { accounts.alwaysAuthenticate },
                                                                         set: accounts.setAlwaysAuthenticate))
                             .accessibilityIdentifier("settings.alwaysAuthenticate")

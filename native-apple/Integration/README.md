@@ -66,6 +66,10 @@ Run `python3 native-apple/Integration/run-seerr-details-fixture.py` and set `TES
 
 Run `python3 native-apple/Integration/run-server-messages-fixture.py` and set `TEST_RUNNER_MOONFIN_SERVER_MESSAGES_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/ServerMessagesUITests`. The fixture authenticates a Jellyfin profile, serves a popup and an inbox-only message, and sends a new broadcast over the settings event stream after the app relaunches.
 
+## Native remote control fixture
+
+Run `python3 native-apple/Integration/run-remote-control-fixture.py` and set `TEST_RUNNER_MOONFIN_REMOTE_CONTROL_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/RemoteControlUITests`. The signed UI discovers an authorized Jellyfin receiver and verifies its received Pause, Resume and navigation commands.
+
 ## Title metadata editor fixture
 
 Run `python3 native-apple/Integration/run-title-metadata-fixture.py` and set `TEST_RUNNER_MOONFIN_METADATA_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/TitleMetadataEditorUITests`. The signed-in fixture exercises editing a Jellyfin title through Details and confirms that the update preserves other server fields and refetches the title.
