@@ -7,6 +7,8 @@ enum PlexCatalog {
     private static let typeNumbers = ["Movie": "1", "Series": "2", "Season": "3", "Episode": "4",
                                       "MusicArtist": "8", "MusicAlbum": "9", "Audio": "10", "BoxSet": "18"]
 
+    static func itemTypeNumber(_ type: String) -> String? { typeNumbers[type] }
+
     static func sectionKey(_ id: String) -> String? {
         guard id.hasPrefix(sectionPrefix) else { return nil }
         let key = String(id.dropFirst(sectionPrefix.count))

@@ -215,6 +215,7 @@ struct LibraryItemsView: View {
     @State private var error: String?
     @State private var queryTask: Task<Void, Never>?
     @State private var loadedQuery: Query?
+    @State private var yearOptions = LibraryYearOptions()
 
     private struct Query: Equatable {
         let sort: LibrarySort
@@ -230,6 +231,13 @@ struct LibraryItemsView: View {
         LibraryBrowsingPreferences(data: browsingData).options(scope: preferenceScope, initialFilter: initialFilter)
     }
     private var query: Query { Query(sort: options.sort, filters: options.filters) }
+
+    private var yearSources: [LibraryYearFacets.Source] {
+        guard !kidsModePolicy.enabled, let session = catalog.server?.session else { return [] }
+        if session.kind == .plex, library == nil { return [] }
+        let scope = genreScope ?? library.flatMap { GenreScope.library($0.collectionType) }
+        return [.init(session: session, parentID: library?.id, itemTypes: scope?.itemTypes)]
+    }
 
     var body: some View {
         let visibleItems = loadedQuery == query ? kidsModePolicy.visibleItems(items) : []
@@ -282,11 +290,13 @@ struct LibraryItemsView: View {
                     ForEach(LibrarySort.allCases) { Text($0.title).tag($0) }
                 }
                 LibraryPlayedFilterMenu(filters: option(\.filters), showsFavoriteToggle: initialFilter != .favorite)
+                LibraryYearFilterMenu(choices: yearOptions.choices(for: yearSources), selection: option(\.filters.years))
             } label: {
                 Label("View Options", systemImage: "line.3.horizontal.decrease")
             }
             .accessibilityIdentifier("catalog.view-options")
         }
+        .task(id: yearSources) { await yearOptions.load(sources: yearSources) }
         .task(id: query) {
             guard loadedQuery != query else { return }
             queryTask?.cancel()

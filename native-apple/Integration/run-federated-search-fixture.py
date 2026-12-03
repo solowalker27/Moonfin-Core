@@ -13,6 +13,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
     latest_paging = False
     home_genres = False
     library_filters = False
+    year_facets = False
 
     def do_GET(self):
         if self.path == "/release-people":
@@ -50,6 +51,12 @@ class FixtureHandler(BaseHTTPRequestHandler):
             if server == "alpha":
                 views.append({"Id": "excluded", "Name": "Excluded Shelf", "Type": "CollectionFolder", "CollectionType": "movies"})
             self.page(views)
+        elif self.year_facets and path == "/Items/Filters" and server in ("alpha", "beta"):
+            if query.get("UserId") != ["fixture"] or query.get("ParentId") != ["movies"] or query.get("IncludeItemTypes") != ["Movie"]:
+                self.send_error(422)
+                return
+            years = [2019, 2024] if server == "alpha" else [2024, 2026]
+            self.reply({"Years": years})
         elif self.home_genres and path == "/Genres" and server in ("alpha", "beta"):
             if query.get("IncludeItemTypes") != ["Movie,Series"] or query.get("UserId") != ["fixture"]:
                 self.send_error(422)
@@ -124,6 +131,13 @@ class FixtureHandler(BaseHTTPRequestHandler):
             else:
                 self.page([item] if term in item["Name"].casefold() else [])
         elif path == "/Users/fixture/Items" and query.get("ParentId") == ["movies"]:
+            if self.year_facets and server in ("alpha", "beta") and "Years" in query:
+                year = 2019 if server == "alpha" else 2026
+                selected = query["Years"][0].split(",")
+                item = {"Id": f"{server}-{year}", "Name": f"{server.title()} {year} Movie",
+                        "Type": "Movie", "ProductionYear": year}
+                self.page([item] if str(year) in selected else [])
+                return
             if self.library_filters and server == "scope":
                 if query.get("Filters") == ["IsResumable"] and query.get("IsFavorite") == ["true"]:
                     first = {"Id": "combined-1", "Name": "Favorite in Progress First", "Type": "Movie"}
@@ -235,10 +249,12 @@ if __name__ == "__main__":
     parser.add_argument("--latest-paging", action="store_true")
     parser.add_argument("--home-genres", action="store_true")
     parser.add_argument("--library-filters", action="store_true")
+    parser.add_argument("--year-facets", action="store_true")
     args = parser.parse_args()
     FixtureHandler.latest_paging = args.latest_paging
     FixtureHandler.home_genres = args.home_genres
     FixtureHandler.library_filters = args.library_filters
+    FixtureHandler.year_facets = args.year_facets
     with ThreadingHTTPServer(("127.0.0.1", args.port), FixtureHandler) as server:
         print(f"MOONFIN_FEDERATED_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

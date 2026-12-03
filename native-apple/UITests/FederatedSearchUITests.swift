@@ -3,6 +3,28 @@ import XCTest
 #if os(iOS)
 final class FederatedSearchUITests: XCTestCase {
     @MainActor
+    func testMergedLibraryYearsComeFromBothAuthorizedSourcesAndCanBeCombined() throws {
+        let app = try launchWithTwoOpenServers()
+        tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)
+        let merged = app.descendants(matching: .any)["catalog.merged-library.movies"].firstMatch
+        if !merged.waitForExistence(timeout: 3) {
+            tap(app.buttons["catalog.libraries.scope"])
+            tap(app.descendants(matching: .any)["Merge Movie and TV Libraries"].firstMatch)
+        }
+        tap(merged)
+        XCTAssertTrue(app.buttons["Alpha Alien"].waitForExistence(timeout: 10), app.debugDescription)
+        let options = app.buttons["catalog.merged.view-options"]
+        for year in ["2019", "2026"] {
+            tap(options)
+            if !app.buttons[year].firstMatch.exists { tap(app.buttons["Years"].firstMatch) }
+            tap(app.buttons[year].firstMatch)
+        }
+        XCTAssertTrue(app.buttons["Alpha 2019 Movie"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.buttons["Beta 2026 Movie"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(app.buttons["Alpha Alien"].exists)
+    }
+
+    @MainActor
     func testLibraryFavoriteAndInProgressFiltersCombineAcrossPages() throws {
         let fixture = try fixtureURL()
         let app = launchChooser()

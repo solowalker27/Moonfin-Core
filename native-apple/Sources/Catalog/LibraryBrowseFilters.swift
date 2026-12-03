@@ -36,10 +36,23 @@ struct LibraryBrowseFilters: Codable, Equatable, Sendable {
 
     var playedStatus: PlayedStatus = .all
     var favoritesOnly = false
+    var years: Set<Int> = []
 
-    init(playedStatus: PlayedStatus = .all, favoritesOnly: Bool = false) {
+    private enum CodingKeys: String, CodingKey {
+        case playedStatus, favoritesOnly, years
+    }
+
+    init(playedStatus: PlayedStatus = .all, favoritesOnly: Bool = false, years: Set<Int> = []) {
         self.playedStatus = playedStatus
         self.favoritesOnly = favoritesOnly
+        self.years = years
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        playedStatus = try values.decodeIfPresent(PlayedStatus.self, forKey: .playedStatus) ?? .all
+        favoritesOnly = try values.decodeIfPresent(Bool.self, forKey: .favoritesOnly) ?? false
+        years = try values.decodeIfPresent(Set<Int>.self, forKey: .years) ?? []
     }
 
     init(legacy filter: LibraryFilter) {
@@ -68,11 +81,16 @@ struct LibraryBrowseFilters: Codable, Equatable, Sendable {
             if let played = playedStatus.mediaParameter { query.append(URLQueryItem(name: "Filters", value: played)) }
             if favoritesOnly { query.append(URLQueryItem(name: "IsFavorite", value: "true")) }
         }
+        let selectedYears = years.filter(LibraryYearFacets.isYear).sorted().map(String.init)
+        if !selectedYears.isEmpty {
+            query.append(URLQueryItem(name: kind == .plex ? "year" : "Years", value: selectedYears.joined(separator: ",")))
+        }
         return query
     }
 
     func includes(_ item: MediaItem) -> Bool {
         guard !favoritesOnly || item.userData?.isFavorite == true else { return false }
+        guard years.isEmpty || item.productionYear.map(years.contains) == true else { return false }
         switch playedStatus {
         case .all: return true
         case .unplayed: return item.userData?.played != true

@@ -16,6 +16,7 @@ struct FederatedLibraryBrowseView: View {
     @State private var retryRequest = 0
     @State private var search = ""
     @State private var foreignSelection: FederatedSearch.Hit?
+    @State private var yearOptions = LibraryYearOptions()
 
     private struct LoadOptions: Equatable {
         let filters: LibraryBrowseFilters
@@ -41,6 +42,11 @@ struct FederatedLibraryBrowseView: View {
     private var isAuthorized: Bool {
         let sources = accounts.federatedSearchSources
         return !kidsModePolicy.enabled && group.members.allSatisfy { sources.contains($0.session) }
+    }
+
+    private var yearSources: [LibraryYearFacets.Source] {
+        guard isAuthorized else { return [] }
+        return group.members.map { .init(session: $0.session, parentID: $0.libraryID, itemTypes: group.kind.itemType) }
     }
 
     private var query: Query {
@@ -97,6 +103,7 @@ struct FederatedLibraryBrowseView: View {
         .navigationTitle(group.kind.title)
         .modifier(FederatedTitleGate(accounts: accounts, tab: .libraries, selection: $foreignSelection))
         .task(id: query) { await fetch(query) }
+        .task(id: yearSources) { await yearOptions.load(sources: yearSources) }
     }
 
     @ViewBuilder private func results(_ cards: [FederatedLibrary.Card]) -> some View {
@@ -155,6 +162,7 @@ struct FederatedLibraryBrowseView: View {
                 ForEach(LibrarySort.allCases) { Text($0.title).tag($0) }
             }
             LibraryPlayedFilterMenu(filters: preference(\.filters))
+            LibraryYearFilterMenu(choices: yearOptions.choices(for: yearSources), selection: preference(\.filters.years))
         }
         .accessibilityIdentifier("catalog.merged.view-options")
     }
