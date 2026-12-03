@@ -125,6 +125,64 @@ final class AetherCompatibilityTests: XCTestCase {
     }
 
     @MainActor
+    func testLiveJellyfinNegotiatesAndKeepsMatroskaPlaybackProgress() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_LIVE_AETHER_MATROSKA"] == "1",
+              let address = environment["MOONFIN_LIVE_JELLYFIN_URL"], let url = URL(string: address),
+              url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Jellyfin server and Matroska fixture.")
+        }
+        let username = try XCTUnwrap(environment["MOONFIN_LIVE_JELLYFIN_USER"])
+        let password = try XCTUnwrap(environment["MOONFIN_LIVE_JELLYFIN_PASSWORD"])
+        let account = try await MediaServer.signIn(baseURL: url, kind: .jellyfin, username: username,
+                                                   password: password, deviceID: "moonfin-live-aether-\(UUID())")
+        let server = MediaServer(session: account)
+        let title = "Moonfin Matroska Fixture"
+        let matches = try await server.page(.search(title)).items
+        let item = try XCTUnwrap(matches.first { $0.name == title })
+        let request = PlaybackRequest(title: title, itemID: item.id, serverURL: url, userID: account.userID,
+                                      authorization: account.authorization, accessToken: account.token,
+                                      usesJellyfinEDL: true, runtimeTicks: item.runtimeTicks, deviceID: account.deviceID,
+                                      serverKind: .jellyfin)
+        let player = NativePlayerSession(request: request)
+        defer { player.stop() }
+        await player.start()
+        try await wait("Live Jellyfin did not negotiate an eligible direct Matroska stream.") { player.canUseCompatibilityPlayback }
+        let playSession = try XCTUnwrap(player.resolvedPlaySessionID)
+        XCTAssertFalse(playSession.isEmpty)
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: AetherCompatibilityVideoSurface(session: player))
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            previousWindow?.makeKey()
+        }
+        try await player.startCompatibilityPlayback()
+        try await wait("Aether did not decode the live Jellyfin stream.") {
+            player.compatibilityHasFirstFrame && player.navigationPosition > 0.25
+        }
+        XCTAssertEqual(player.resolvedPlaySessionID, playSession)
+        player.setCompatibilityPlaying(false)
+        await player.seekFromNavigation(to: 6)
+        try await wait("Aether did not pause at the selected source position.") {
+            player.compatibilityIsPaused && abs(player.navigationPosition - 6) < 0.75
+        }
+        player.stop()
+
+        let deadline = ContinuousClock.now + .seconds(10)
+        while ContinuousClock.now < deadline {
+            if let position = try await server.item(item.id).userData?.positionTicks, (52_500_000...67_500_000).contains(position) {
+                return
+            }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        XCTFail("Live Jellyfin did not persist the source position after compatibility playback stopped.")
+    }
+
+    @MainActor
     private func wait(_ message: String, until condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(12)
         repeat {

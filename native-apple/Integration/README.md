@@ -18,6 +18,8 @@ Pass `--library-lists` to create and edit a private playlist on the disposable s
 
 Pass `--sync-play` to use two authenticated device sessions to create and join a group, start shared AVPlayer playback, pause, seek, resume and stop on both sessions. The tests also cover queue edits, repeat and shuffle, correcting a forced playback gap, and reconnecting a client.
 
+Pass `--aether-compatibility` to prepare the opt-in signed iPhone build and add a Matroska title to the live server. The test resolves the authenticated direct stream, decodes video, pauses and seeks, and checks that Jellyfin stores the final source position. The EDL suite runs in the same build.
+
 The standard test scheme skips the live suites unless the environment is configured. The runner configures a separate test launch, keeps the generated credentials in a private temporary file, and prints the XCTest result bundle path.
 
 ## Live Plex playback

@@ -8,6 +8,7 @@ import plistlib
 import secrets
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from urllib.error import HTTPError
@@ -17,12 +18,14 @@ from urllib.request import Request, urlopen
 
 NATIVE = Path(__file__).resolve().parents[1]
 EDL_SUITE = "MoonfinNativeTests/LiveJellyfinPlaybackTests"
+AETHER_SUITE = "MoonfinNativeTests/AetherCompatibilityTests/testLiveJellyfinNegotiatesAndKeepsMatroskaPlaybackProgress"
 SMART_SUITE = "MoonfinNativeTests/LiveSmartDownloadsTests"
 LISTS_SUITE = "MoonfinNativeTests/LiveLibraryListsTests"
 SYNCPLAY_SUITE = "MoonfinNativeTests/LiveSyncPlayTests"
 SMART_SERIES = "Moonfin Smart Fixture"
 EDL_TITLE = "Moonfin EDL Fixture"
 PLAIN_TITLE = "Moonfin Plain Fixture"
+MATROSKA_TITLE = "Moonfin Matroska Fixture"
 EDL = "0 4 0\n4 8 1\n12 14 3\n"
 
 
@@ -30,7 +33,7 @@ def run(*parts, capture=False):
     return subprocess.run(parts, check=True, text=True, stdout=subprocess.PIPE if capture else None).stdout
 
 
-def fixture_media(folder, include_smart):
+def fixture_media(folder, include_smart, include_aether):
     movies = folder / "movies"
     for title in [EDL_TITLE, PLAIN_TITLE]:
         directory = movies / f"{title} (2025)"
@@ -66,12 +69,19 @@ def fixture_media(folder, include_smart):
         if title == PLAIN_TITLE:
             Path(str(stem) + ".en.srt").write_text("1\n00:00:01,500 --> 00:00:09,000\nLive subtitle cue\n")
 
+    template = movies / f"{PLAIN_TITLE} (2025)" / f"{PLAIN_TITLE} (2025).mp4"
+    if include_aether:
+        matroska = movies / f"{MATROSKA_TITLE} (2025)"
+        matroska.mkdir()
+        stem = matroska / matroska.name
+        run("ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(template), "-c", "copy", str(stem) + ".mkv")
+        Path(str(stem) + ".nfo").write_text(f"<movie><title>{MATROSKA_TITLE}</title><year>2025</year></movie>\n")
+
     if include_smart:
         series = folder / "television" / f"{SMART_SERIES} (2025)"
         season = series / "Season 01"
         season.mkdir(parents=True)
         (series / "tvshow.nfo").write_text(f"<tvshow><title>{SMART_SERIES}</title><year>2025</year></tvshow>\n")
-        template = movies / f"{PLAIN_TITLE} (2025)" / f"{PLAIN_TITLE} (2025).mp4"
         higher_resolution = folder / "smart-higher-resolution.mp4"
         run(
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(template), "-vf", "scale=960:540",
@@ -107,7 +117,7 @@ class Jellyfin:
         except HTTPError as error:
             raise RuntimeError(f"{method} {route.split('?')[0]} returned HTTP {error.code}") from None
 
-    def setup(self, include_smart):
+    def setup(self, include_smart, include_aether):
         for _ in range(40):
             try:
                 self.request("/health")
@@ -145,11 +155,14 @@ class Jellyfin:
         time.sleep(2)
         self.request("/Library/Refresh", "POST")
         search = urlencode({"Recursive": "true", "IncludeItemTypes": "Movie", "SearchTerm": "Moonfin", "Fields": "MediaSources"})
+        required_movies = {EDL_TITLE, PLAIN_TITLE}
+        if include_aether:
+            required_movies.add(MATROSKA_TITLE)
         for _ in range(45):
             movies = {
                 item["Name"]: item for item in self.request(f"/Users/{user}/Items?{search}")["Items"]
             }
-            if {EDL_TITLE, PLAIN_TITLE} <= movies.keys():
+            if required_movies <= movies.keys():
                 break
             time.sleep(1)
         else:
@@ -166,6 +179,8 @@ class Jellyfin:
             "MOONFIN_LIVE_JELLYFIN_USER": username,
             "MOONFIN_LIVE_JELLYFIN_PASSWORD": password,
         }
+        if include_aether:
+            environment["MOONFIN_LIVE_AETHER_MATROSKA"] = "1"
         if include_smart:
             self.wait_for_smart_series(user)
             environment["MOONFIN_LIVE_SMART_SERIES"] = SMART_SERIES
@@ -194,10 +209,16 @@ class Jellyfin:
         raise RuntimeError("The generated Smart Downloads episodes did not appear in the Jellyfin library")
 
 
-def test_run(device, work, result, environment):
+def test_run(device, work, result, environment, include_aether):
     destination = "id=" + device
     derived_data = work / "DerivedData"
     suites = [f"-only-testing:{EDL_SUITE}"]
+    project = NATIVE / "MoonfinNative.xcodeproj"
+    signing = ["CODE_SIGNING_ALLOWED=NO"]
+    if include_aether:
+        project = NATIVE / "MoonfinNativeAether.xcodeproj"
+        signing = []
+        suites.append(f"-only-testing:{AETHER_SUITE}")
     if "MOONFIN_LIVE_SMART_SERIES" in environment:
         suites.append(f"-only-testing:{SMART_SUITE}")
     if environment.get("MOONFIN_LIVE_LIBRARY_LISTS") == "1":
@@ -205,9 +226,9 @@ def test_run(device, work, result, environment):
     if environment.get("MOONFIN_LIVE_SYNCPLAY") == "1":
         suites.append(f"-only-testing:{SYNCPLAY_SUITE}")
     run(
-        "xcodebuild", "build-for-testing", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
+        "xcodebuild", "build-for-testing", "-project", str(project),
         "-scheme", "MoonfinNative", "-destination", destination, "-derivedDataPath", str(derived_data),
-        *suites, "CODE_SIGNING_ALLOWED=NO",
+        *suites, *signing,
     )
     products = derived_data / "Build/Products"
     template = next(products.glob("MoonfinNative_*.xctestrun"))
@@ -235,6 +256,7 @@ def main():
     arguments.add_argument("--smart-downloads", action="store_true", help="Also verify Smart Downloads using synthetic episodes")
     arguments.add_argument("--library-lists", action="store_true", help="Also verify playlist editing against the synthetic movie library")
     arguments.add_argument("--sync-play", action="store_true", help="Also verify shared playback with two Jellyfin sessions")
+    arguments.add_argument("--aether-compatibility", action="store_true", help="Also verify Aether playback against a real Jellyfin Matroska title")
     options = arguments.parse_args()
     source = options.plugin_source.resolve()
     if not (source / "src/Jellyfin.Plugin.Edl/Jellyfin.Plugin.Edl.csproj").is_file():
@@ -242,6 +264,8 @@ def main():
     result = options.result_bundle or Path(tempfile.mkdtemp(prefix="moonfin-live-result-")) / "Jellyfin.xcresult"
     if result.exists():
         arguments.error("--result-bundle must point to a new .xcresult path.")
+    if options.aether_compatibility:
+        run(sys.executable, str(NATIVE / "Integration/prepare-aether-build.py"))
     with tempfile.TemporaryDirectory(prefix="moonfin-live-jellyfin-") as temp:
         root = Path(temp)
         plugin = root / "config/plugins/Edl"
@@ -249,7 +273,7 @@ def main():
         cache = root / "cache"
         cache.mkdir()
         media = root / "media"
-        fixture_media(media, options.smart_downloads)
+        fixture_media(media, options.smart_downloads, options.aether_compatibility)
         run(
             "docker", "run", "--rm", "--mount", f"type=bind,source={source},target=/source,readonly",
             "--mount", f"type=bind,source={plugin},target=/out",
@@ -266,12 +290,12 @@ def main():
         ).strip()
         try:
             address = run("docker", "port", container, "8096/tcp", capture=True).strip()
-            credentials = Jellyfin(f"http://{address}").setup(options.smart_downloads)
+            credentials = Jellyfin(f"http://{address}").setup(options.smart_downloads, options.aether_compatibility)
             if options.library_lists:
                 credentials["MOONFIN_LIVE_LIBRARY_LISTS"] = "1"
             if options.sync_play:
                 credentials["MOONFIN_LIVE_SYNCPLAY"] = "1"
-            test_run(options.device, root, result.absolute(), credentials)
+            test_run(options.device, root, result.absolute(), credentials, options.aether_compatibility)
         finally:
             run("docker", "stop", container, capture=True)
     print(f"Live Jellyfin test result: {result}")
