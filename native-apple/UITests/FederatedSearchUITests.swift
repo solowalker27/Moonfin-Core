@@ -3,6 +3,50 @@ import XCTest
 #if os(iOS)
 final class FederatedSearchUITests: XCTestCase {
     @MainActor
+    func testFederatedLatestContinuationAndSeeAllUseTheSourceLibraryAfterPIN() throws {
+        let app = try launchWithTwoOpenServers()
+        tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)
+        let merged = app.descendants(matching: .any)["catalog.merged-library.movies"].firstMatch
+        if !merged.waitForExistence(timeout: 3) {
+            tap(app.buttons["catalog.libraries.scope"])
+            tap(app.descendants(matching: .any)["Merge Movie and TV Libraries"].firstMatch)
+        }
+        tap(app.buttons.matching(identifier: "house").firstMatch)
+        let browse = app.buttons["See All in Alpha Movies"]
+        for _ in 0..<6 where !browse.isHittable { app.swipeUp() }
+        XCTAssertTrue(browse.waitForExistence(timeout: 12), app.debugDescription)
+
+        let shelf = app.scrollViews["Latest in Alpha Movies (Alpha Fixture)"]
+        let load = app.buttons["Load more in Alpha Movies"]
+        tap(load)
+        let later = app.buttons["catalog.item.alpha-recent-16"]
+        for _ in 0..<8 where !later.exists { shelf.swipeLeft() }
+        XCTAssertTrue(later.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(load.exists)
+
+        tap(browse)
+        tap(app.buttons["Open on Alpha Fixture"])
+        let pin = app.secureTextFields["profilePIN.verify"]
+        tap(pin)
+        XCTAssertFalse(app.buttons["Alpha Library First Page"].exists)
+        pin.typeText("4821")
+        tap(app.buttons["Unlock"])
+        XCTAssertTrue(app.buttons["Alpha Library First Page"].waitForExistence(timeout: 12), app.debugDescription)
+
+        let options = app.buttons["catalog.view-options"]
+        for (choice, section) in [("Date Added", "Sort By"), ("Unplayed", "Filter")] {
+            tap(options)
+            if !app.buttons[choice].firstMatch.exists { tap(app.buttons[section].firstMatch) }
+            tap(app.buttons[choice].firstMatch)
+        }
+        XCTAssertTrue(app.buttons["Alpha Filtered First"].waitForExistence(timeout: 10), app.debugDescription)
+        tap(app.buttons["Load More"])
+        XCTAssertTrue(app.buttons["Alpha Filtered Third"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(app.buttons.matching(identifier: "catalog.item.filtered-2").count, 1)
+        XCTAssertTrue(app.tabBars.buttons["Home"].isSelected)
+    }
+
+    @MainActor
     func testFederatedLatestGroupsCopiesAndOpensTheSelectedProfileAfterPIN() throws {
         let app = try launchWithTwoOpenServers()
         tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)

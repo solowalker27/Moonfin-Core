@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 
 class FixtureHandler(BaseHTTPRequestHandler):
     people_ready = Event()
+    latest_paging = False
 
     def do_GET(self):
         if self.path == "/release-people":
@@ -103,7 +104,19 @@ class FixtureHandler(BaseHTTPRequestHandler):
             else:
                 self.page([item] if term in item["Name"].casefold() else [])
         elif path == "/Users/fixture/Items" and query.get("ParentId") == ["movies"]:
-            self.page([self.movie(server, "Alien")])
+            if self.latest_paging and server == "alpha":
+                if query.get("SortBy") == ["DateCreated"] and query.get("SortOrder") == ["Descending"] and query.get("Filters") == ["IsUnplayed"]:
+                    if query.get("StartIndex") == ["2"]:
+                        items = [{"Id": "filtered-2", "Name": "Alpha Filtered Second", "Type": "Movie"},
+                                 {"Id": "filtered-3", "Name": "Alpha Filtered Third", "Type": "Movie"}]
+                    else:
+                        items = [{"Id": "filtered-1", "Name": "Alpha Filtered First", "Type": "Movie"},
+                                 {"Id": "filtered-2", "Name": "Alpha Filtered Second", "Type": "Movie"}]
+                    self.reply({"Items": items, "TotalRecordCount": 3})
+                else:
+                    self.page([{"Id": "browse-initial", "Name": "Alpha Library First Page", "Type": "Movie"}])
+            else:
+                self.page([self.movie(server, "Alien")])
         elif path == "/Users/fixture/Items/shared":
             self.reply(self.movie(server, "Feature Details"))
         elif path == "/Users/fixture/Items/resume-shared":
@@ -114,6 +127,11 @@ class FixtureHandler(BaseHTTPRequestHandler):
             if query.get("ParentId") == ["excluded"]:
                 self.page([{"Id": "excluded-title", "Name": "Excluded Movie", "Type": "Movie"}])
             elif query.get("ParentId") == ["movies"]:
+                if self.latest_paging and server == "alpha":
+                    limit = int(query.get("Limit", ["15"])[0])
+                    self.page([{"Id": f"alpha-recent-{number}", "Name": f"Alpha Recent {number}", "Type": "Movie"}
+                               for number in range(1, min(limit, 22) + 1)])
+                    return
                 date = "2026-12-01T20:00:00Z" if server == "alpha" else "2026-12-02T20:00:00Z"
                 self.page([{"Id": f"{server}-latest", "Name": f"{server.title()} Latest Copy", "Type": "Movie",
                             "ProviderIds": {"Tmdb": "3434"}, "DateCreated": date}])
@@ -182,7 +200,9 @@ class FixtureHandler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--latest-paging", action="store_true")
     args = parser.parse_args()
+    FixtureHandler.latest_paging = args.latest_paging
     with ThreadingHTTPServer(("127.0.0.1", args.port), FixtureHandler) as server:
         print(f"MOONFIN_FEDERATED_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()
