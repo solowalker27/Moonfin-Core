@@ -109,7 +109,7 @@ struct SeerrDiscoveryFiltersView: View {
     }
 
     @ViewBuilder
-    private func filterGroup<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+    private func filterGroup<Content: View>(_ title: String, @ViewBuilder content: @escaping () -> Content) -> some View {
         #if os(tvOS)
         NavigationLink(title) {
             List { content() }
