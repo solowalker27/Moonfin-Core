@@ -34,7 +34,7 @@ final class ExternalChartsUITests: XCTestCase {
         let signIn = app.buttons["login.signIn"]
         reveal(signIn)
         signIn.tap()
-        let libraries = app.tabBars.buttons["Libraries"]
+        let libraries = app.buttons.matching(identifier: "rectangle.stack").firstMatch
         XCTAssertTrue(libraries.waitForExistence(timeout: 12), app.debugDescription)
         libraries.tap()
 
@@ -72,7 +72,7 @@ final class ExternalChartsUITests: XCTestCase {
         reveal(app.buttons["external-chart.row.mdblist_most_watched_week_movies"])
         back(from: "External Charts")
 
-        let home = app.tabBars.buttons["Home"]
+        let home = app.buttons.matching(identifier: "house").firstMatch
         reveal(home, byScrollingDown: false)
         home.tap()
         XCTAssertTrue(app.buttons["home.external-chart.tmdb_popular_movies"].waitForExistence(timeout: 12),
