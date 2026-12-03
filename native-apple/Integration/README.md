@@ -46,6 +46,10 @@ Run `MoonfinNativeUITests/SiloCuratedHomeUITests` with the same fixture to verif
 
 Run `python3 native-apple/Integration/run-home-custom-rows-fixture.py` and set `TEST_RUNNER_MOONFIN_HOME_CUSTOM_ROWS_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/HomeCustomRowsUITests`. The signed-in test adds a named playlist in Edit Home and opens the movie shown in its new row.
 
+## Screensaver artwork fixture
+
+Run `python3 native-apple/Integration/run-screensaver-artwork-fixture.py` and set `TEST_RUNNER_MOONFIN_SCREENSAVER_ARTWORK_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/ScreensaverArtworkUITests`. The fixture checks that a signed-in Preview requests a backdrop from the selected library.
+
 ## Plex original-file contract fixture
 
 Run `python3 native-apple/Integration/run-plex-download-fixture.py` to serve a permission-granted Plex response and a bundled MP4 on loopback. Set `TEST_RUNNER_MOONFIN_PLEX_DOWNLOAD_FIXTURE_URL` to the printed address for `LivePlexPlaybackTests/testPermittedLoopbackPlexProfileDownloadsAndPlaysTheSelectedVersion`. The fixture serves the selected edition only when the authenticated request includes Plex’s download flag.

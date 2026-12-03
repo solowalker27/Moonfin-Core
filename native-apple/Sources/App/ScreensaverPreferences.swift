@@ -19,6 +19,7 @@ struct ScreensaverPreferences: DynamicProperty {
 
 struct ScreensaverSettingsView: View {
     let preview: () -> Void
+    var server: MediaServer? = nil
     private var preferences = ScreensaverPreferences()
 
     var body: some View {
@@ -45,6 +46,14 @@ struct ScreensaverSettingsView: View {
                     Picker("Library Artwork", selection: preferences.$artwork) {
                         ForEach(ScreensaverArtwork.allCases) { Text($0.rawValue).tag($0) }
                     }
+                    if let server {
+                        NavigationLink {
+                            ScreensaverArtworkFilters(server: server)
+                        } label: {
+                            Label("Artwork Filters", systemImage: "line.3.horizontal.decrease")
+                        }
+                        .accessibilityIdentifier("screensaver.artworkFilters")
+                    }
                 }
                 Picker("Backdrop Dimming", selection: preferences.$dimming) {
                     ForEach(Array(stride(from: 0, through: 90, by: 10)), id: \.self) { dimming in
@@ -68,5 +77,65 @@ struct ScreensaverSettingsView: View {
             }
         }
         .navigationTitle("Screensaver")
+    }
+}
+
+private struct ScreensaverArtworkFilters: View {
+    let server: MediaServer
+    @AppStorage(ScreensaverArtworkRules.storageKey) private var stored = Data()
+    @State private var libraries: [MediaItem]?
+    @State private var collections: [MediaItem]?
+
+    private var account: String { server.session.accountID }
+    private var rules: ScreensaverArtworkRules { ScreensaverArtworkRules.read(for: account, in: stored) }
+
+    var body: some View {
+        Form {
+            Section("Titles") {
+                Toggle("Require Content Rating", isOn: setting(\.requireRating))
+                TextField("Excluded Genres", text: setting(\.excludedGenres), prompt: Text("Separate genres with commas"))
+                    .accessibilityIdentifier("screensaver.excludedGenres")
+            }
+            if let libraries { sources(libraries, title: "Libraries") }
+            if let collections { sources(collections, title: "Collections") }
+            if libraries == nil || collections == nil { ProgressView("Loading Artwork Sources") }
+        }
+        .navigationTitle("Artwork Filters")
+        .task {
+            async let catalog = try? server.page(.libraries).items
+            async let lists = try? LibraryListsClient(server: server).lists(.collection)
+            let (loadedLibraries, loadedCollections) = await (catalog, lists)
+            guard !Task.isCancelled else { return }
+            libraries = (loadedLibraries ?? []).filter { ["movies", "tvshows", nil, ""].contains($0.collectionType) }
+            collections = loadedCollections ?? []
+        }
+    }
+
+    @ViewBuilder private func sources(_ items: [MediaItem], title: String) -> some View {
+        if !items.isEmpty {
+            Section {
+                ForEach(items) { item in
+                    Toggle(item.name, isOn: Binding(get: { rules.parents.contains(item.id) }, set: { selected in
+                        var updated = rules
+                        if selected { updated.parents.insert(item.id) }
+                        else { updated.parents.remove(item.id) }
+                        stored = ScreensaverArtworkRules.save(updated, for: account, in: stored)
+                    }))
+                    .accessibilityIdentifier("screensaver.source.\(item.id)")
+                }
+            } header: {
+                Text(title)
+            } footer: {
+                Text("All available sources are used when none are selected.")
+            }
+        }
+    }
+
+    private func setting<Value>(_ key: WritableKeyPath<ScreensaverArtworkRules, Value>) -> Binding<Value> {
+        Binding(get: { rules[keyPath: key] }, set: { new in
+            var updated = rules
+            updated[keyPath: key] = new
+            stored = ScreensaverArtworkRules.save(updated, for: account, in: stored)
+        })
     }
 }

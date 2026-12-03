@@ -139,7 +139,7 @@ struct MoonfinSettingsView: View {
                 .accessibilityIdentifier("settings.themeStore")
                 if let previewScreensaver {
                     NavigationLink {
-                        ScreensaverSettingsView(preview: previewScreensaver)
+                        ScreensaverSettingsView(preview: previewScreensaver, server: accounts.active.map(MediaServer.init(session:)))
                     } label: {
                         Label("Screensaver", systemImage: "rectangle.on.rectangle")
                     }

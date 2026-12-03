@@ -87,7 +87,7 @@ enum ScreensaverPosition: String, CaseIterable, Identifiable {
     }
 }
 
-enum ScreensaverArtwork: String, CaseIterable, Identifiable {
+enum ScreensaverArtwork: String, CaseIterable, Identifiable, Sendable {
     case moviesAndShows = "Movies and Shows"
     case movies = "Movies"
     case shows = "Shows"

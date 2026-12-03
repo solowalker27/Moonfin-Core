@@ -61,10 +61,23 @@ private struct ScreensaverCanvas: View {
     let configuration: ScreensaverConfiguration
     let dismiss: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(ScreensaverArtworkRules.storageKey) private var storedRules = Data()
     @State private var started = Date()
+    @State private var fetchedArtwork: [MediaItem]?
     #if os(tvOS)
     @FocusState private var focused: Bool
     #endif
+
+    private struct ArtworkLoad: Equatable {
+        let backdrop: ScreensaverBackdrop
+        let scope: ScreensaverArtwork
+        let rules: ScreensaverArtworkRules
+    }
+
+    private var artworkLoad: ArtworkLoad {
+        let rules = ScreensaverArtworkRules.read(for: catalog.server?.session.accountID ?? "demo", in: storedRules)
+        return ArtworkLoad(backdrop: configuration.backdrop, scope: configuration.artwork, rules: rules)
+    }
 
     var body: some View {
         Button(action: dismiss) {
@@ -82,6 +95,13 @@ private struct ScreensaverCanvas: View {
         .accessibilityLabel("Dismiss Screensaver")
         .accessibilityIdentifier("screensaver.dismiss")
         .ignoresSafeArea()
+        .task(id: artworkLoad) {
+            let current = artworkLoad
+            fetchedArtwork = nil
+            guard current.backdrop == .library, let server = catalog.server else { return }
+            let items = await ScreensaverArtworkClient(server: server).slides(scope: current.scope, rules: current.rules)
+            if !Task.isCancelled, current == artworkLoad { fetchedArtwork = items }
+        }
         #if os(tvOS)
         .focused($focused)
         .task { focused = true }
@@ -122,6 +142,12 @@ private struct ScreensaverCanvas: View {
 
     private var libraryArtwork: [MediaItem] {
         let candidates = [catalog.featured].compactMap { $0 } + catalog.shelves.flatMap(\.items)
+        if let fetchedArtwork, !fetchedArtwork.isEmpty { return fetchedArtwork }
+        if catalog.server != nil {
+            let load = artworkLoad
+            if !load.rules.parents.isEmpty { return [] }
+            return Array(load.rules.slides(from: candidates, scope: load.scope).prefix(40))
+        }
         var seen: Set<String> = []
         return Array(candidates.filter { configuration.artwork.includes($0) && seen.insert($0.id).inserted }.prefix(40))
     }
