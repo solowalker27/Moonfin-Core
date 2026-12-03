@@ -43,21 +43,6 @@ actor SiloClient {
         }
     }
 
-    private struct Tokens: Sendable {
-        let access: String
-        let refresh: String
-        let refreshAfter: Date
-
-        init(_ response: TokenResponse) throws {
-            guard !response.accessToken.isEmpty, !response.refreshToken.isEmpty else {
-                throw SiloClientError.invalidResponse
-            }
-            access = response.accessToken
-            refresh = response.refreshToken
-            refreshAfter = Date().addingTimeInterval(max(0, response.expiresIn - max(60, response.expiresIn / 5)))
-        }
-    }
-
     private struct ProfileScope: Equatable, Sendable {
         let id: String
         let proof: String?
@@ -71,11 +56,12 @@ actor SiloClient {
     let baseURL: URL
     private let deviceID: String
     private let transport: Transport
-    private var tokens: Tokens?
+    private var tokens: SiloCredentials?
+    private var persistence: (SiloSavedAccount, SiloCredentialStore)?
     private var loginGeneration = UUID()
     private var profile: ProfileScope?
     private var profileSelection = UUID()
-    private var refreshTask: Task<Tokens, Error>?
+    private var refreshTask: Task<SiloCredentials, Error>?
     private var searchCapabilities: (SearchCapabilities, Date)?
 
     init(baseURL: URL, deviceID: String, transport: @escaping Transport = { request in
@@ -114,8 +100,26 @@ actor SiloClient {
             body: JSONEncoder().encode(["username": username, "password": password]), scope: .anonymous)
         guard generation == loginGeneration else { throw CancellationError() }
         guard let account = response.user else { throw SiloClientError.invalidResponse }
-        tokens = try Tokens(response)
+        tokens = try Self.credentials(response)
         return account
+    }
+
+    func saveAccount(_ account: SiloAccount, to store: SiloCredentialStore) throws -> SiloSavedAccount {
+        guard let tokens, !account.passwordChangeRequired else { throw SiloClientError.signedOut }
+        let saved = SiloSavedAccount(baseURL: baseURL, accountID: account.id, username: account.username)
+        try store.save(saved, credentials: tokens)
+        persistence = (saved, store)
+        return saved
+    }
+
+    func restoreAccount(_ saved: SiloSavedAccount, from store: SiloCredentialStore) throws -> SiloAccount {
+        guard saved.baseURL == baseURL, let restored = try store.load(saved) else {
+            throw SiloClientError.signedOut
+        }
+        resetSession()
+        tokens = restored
+        persistence = (saved, store)
+        return SiloAccount(id: saved.accountID, username: saved.username, passwordChangeRequired: false)
     }
 
     func changePassword(current: String, new: String) async throws {
@@ -127,7 +131,11 @@ actor SiloClient {
     }
 
     func signOut() async throws {
-        defer { resetSession() }
+        let generation = loginGeneration
+        let saved = persistence
+        defer { if generation == loginGeneration { resetSession() } }
+        if let (account, store) = saved { try store.remove(account) }
+        persistence = nil
         guard tokens != nil else { return }
         _ = try await send(["auth", "logout"], method: "POST", scope: .account)
     }
@@ -308,7 +316,7 @@ actor SiloClient {
             guard let selected else { throw SiloClientError.profileRequired }
             if let expiry = selected.expires, expiry <= Date() { throw SiloClientError.pinRequired }
         }
-        let auth: Tokens?
+        let auth: SiloCredentials?
         if scope == .anonymous {
             auth = nil
         } else {
@@ -398,16 +406,17 @@ actor SiloClient {
     private func resetSession() {
         loginGeneration = UUID()
         tokens = nil
+        persistence = nil
         refreshTask?.cancel()
         refreshTask = nil
         clearProfile()
     }
 
-    private func refreshed(after previous: Tokens, generation: UUID, force: Bool) async throws -> Tokens {
+    private func refreshed(after previous: SiloCredentials, generation: UUID, force: Bool) async throws -> SiloCredentials {
         guard generation == loginGeneration, let current = tokens else { throw SiloClientError.signedOut }
-        if current.access != previous.access { return current }
+        if current != previous { return current }
         if !force, current.refreshAfter > Date() { return current }
-        let task: Task<Tokens, Error>
+        let task: Task<SiloCredentials, Error>
         if let refreshTask {
             task = refreshTask
         } else {
@@ -418,7 +427,7 @@ actor SiloClient {
                 let (data, status) = try await transport(request)
                 if status == 401 { throw SiloClientError.signedOut }
                 guard (200..<300).contains(status) else { throw SiloClientError.http(status) }
-                return try Tokens(JSONDecoder().decode(TokenResponse.self, from: data))
+                return try Self.credentials(JSONDecoder().decode(TokenResponse.self, from: data))
             }
             refreshTask = task
         }
@@ -427,18 +436,39 @@ actor SiloClient {
             let replacement = try await task.value
             guard generation == loginGeneration else { throw CancellationError() }
             // Only the first waiter replaces the pair and clears this refresh slot.
-            if tokens?.access == current.access {
+            if tokens == current {
                 tokens = replacement
                 refreshTask = nil
+                if let (account, store) = persistence {
+                    try store.save(account, credentials: replacement)
+                }
             }
             return replacement
         } catch {
-            if generation == loginGeneration, tokens?.access == current.access {
+            if generation == loginGeneration, tokens == current {
                 refreshTask = nil
-                if case SiloClientError.signedOut = error { resetSession() }
+                if case SiloClientError.signedOut = error {
+                    if let (account, store) = persistence {
+                        // Another window can have already refreshed the same account.
+                        if let saved = try? store.load(account), saved != current {
+                            tokens = saved
+                            return saved
+                        }
+                        try? store.remove(account)
+                    }
+                    resetSession()
+                }
             }
             throw error
         }
+    }
+
+    private static func credentials(_ response: TokenResponse) throws -> SiloCredentials {
+        guard !response.accessToken.isEmpty, !response.refreshToken.isEmpty else {
+            throw SiloClientError.invalidResponse
+        }
+        let refreshAfter = Date().addingTimeInterval(max(0, response.expiresIn - max(60, response.expiresIn / 5)))
+        return SiloCredentials(access: response.accessToken, refresh: response.refreshToken, refreshAfter: refreshAfter)
     }
 
     private struct SearchCapabilities: Decodable {

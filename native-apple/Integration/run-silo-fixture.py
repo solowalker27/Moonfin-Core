@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""Serve a local Silo v2 fixture for the native iPhone playback UI test."""
+
+import argparse
+import json
+import re
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+
+TITLE = {
+    "content_id": "movie-fixture",
+    "type": "movie",
+    "title": "Fixture Movie",
+    "overview": "A short native playback fixture.",
+    "year": 2026,
+    "versions": [{"file_id": "fixture-file", "resolution": "720p"}],
+}
+
+
+class Fixture(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def response(self, status, data=b"", content_type="application/json", headers=None):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
+        self.end_headers()
+        if self.command != "HEAD":
+            try:
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    def json(self, value, status=200):
+        self.response(status, json.dumps(value).encode())
+
+    def body(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        return json.loads(self.rfile.read(length)) if length else {}
+
+    def has_account(self):
+        return self.headers.get("Authorization") == "Bearer fixture-access"
+
+    def has_profile(self):
+        return (self.has_account() and self.headers.get("X-Profile-Id") == "fixture-family"
+                and self.headers.get("X-Profile-Token") == "fixture-proof")
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        target = urlsplit(self.path)
+        path = target.path
+        if path == "/fixture/playback":
+            with self.server.state_lock:
+                self.json({"mediaRequests": self.server.media_requests, "position": self.server.position})
+        elif path == "/api/v2/system/info":
+            self.json({"api_major": 2, "server_version": "fixture"})
+        elif path == "/api/v2/profiles" and self.has_account():
+            self.json({"items": [{"id": "fixture-family", "name": "Family", "has_pin": True, "is_primary": True}]})
+        elif path == "/api/v2/user/libraries" and self.has_profile():
+            self.json({"items": [{"id": "1", "name": "Movies", "type": "movies"}]})
+        elif path == "/api/v2/catalog" and self.has_profile():
+            self.json({"items": [TITLE], "page": {"has_more": False}})
+        elif path == "/api/v2/catalog/items/movie-fixture" and self.has_profile():
+            self.json(TITLE)
+        elif path == "/api/v2/playback/capabilities" and self.has_profile():
+            self.json({"state": "available", "allowed": True, "protocol_versions": [3], "installation_id": "fixture-install"})
+        elif path == "/api/v2/stream/fixture-session":
+            query = parse_qs(target.query)
+            if query.get("st") == ["fixture-signed"] and query.get("token") == ["fixture-access"]:
+                self.media()
+            else:
+                self.json({"code": "invalid_token"}, 401)
+        else:
+            self.json({"code": "not_found"}, 404)
+
+    def do_POST(self):
+        path = urlsplit(self.path).path
+        body = self.body()
+        if path == "/api/v2/auth/login":
+            if body == {"username": "viewer", "password": "fixture-password"}:
+                self.json({"access_token": "fixture-access", "refresh_token": "fixture-refresh", "expires_in": 3600,
+                           "user": {"id": "viewer", "username": "viewer"}})
+            else:
+                self.json({"code": "invalid_token"}, 401)
+        elif path == "/api/v2/profiles/fixture-family/verify-pin" and self.has_account():
+            self.json({"valid": True, "profile_token": "fixture-proof"} if body.get("pin") == "1234" else {"valid": False})
+        elif path == "/api/v2/playback/start" and self.has_profile():
+            if body.get("file_id") != "fixture-file" or body.get("protocol_version") != 3:
+                self.json({"code": "validation_failed"}, 422)
+                return
+            with self.server.state_lock:
+                self.server.media_requests = 0
+                self.server.position = None
+            self.json({
+                "outcome": "playable",
+                "session_id": "fixture-session",
+                "playback_plan": {
+                    "delivery": "original_http",
+                    "stream": {"url": "/api/v2/stream/fixture-session?st=fixture-signed", "container": "mp4", "headers": {}},
+                    "timeline": {"player_start_seconds": 0, "timeline_offset_seconds": 0},
+                },
+            }, 201)
+        elif path in ("/api/v2/playback/fixture-session/progress", "/api/v2/auth/logout") and self.has_account():
+            self.response(204)
+        else:
+            self.json({"code": "not_found"}, 404)
+
+    def do_DELETE(self):
+        body = self.body()
+        if urlsplit(self.path).path == "/api/v2/playback/fixture-session" and self.has_profile() and body.get("stop_id"):
+            with self.server.state_lock:
+                self.server.position = body.get("position")
+            self.response(204)
+        else:
+            self.json({"code": "not_found"}, 404)
+
+    def media(self):
+        media = self.server.media
+        headers = {"Accept-Ranges": "bytes"}
+        requested = self.headers.get("Range")
+        if requested:
+            match = re.fullmatch(r"bytes=(\d+)-(\d*)", requested)
+            if not match:
+                self.response(416, headers={"Content-Range": f"bytes */{len(media)}"})
+                return
+            start = int(match[1])
+            end = min(int(match[2]) if match[2] else len(media) - 1, len(media) - 1)
+            if start > end:
+                self.response(416, headers={"Content-Range": f"bytes */{len(media)}"})
+                return
+            headers["Content-Range"] = f"bytes {start}-{end}/{len(media)}"
+            payload = media[start:end + 1]
+            status = 206
+        else:
+            payload = media
+            status = 200
+        if self.command == "GET":
+            with self.server.state_lock:
+                self.server.media_requests += 1
+        self.response(status, payload, "video/mp4", headers)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=8098)
+    parser.add_argument("--media", type=Path, default=Path(__file__).resolve().parents[1] / "Resources" / "Demo.mp4")
+    args = parser.parse_args()
+    with ThreadingHTTPServer(("127.0.0.1", args.port), Fixture) as server:
+        server.media = args.media.read_bytes()
+        server.state_lock = threading.Lock()
+        server.position = None
+        server.media_requests = 0
+        print(f"MOONFIN_SILO_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

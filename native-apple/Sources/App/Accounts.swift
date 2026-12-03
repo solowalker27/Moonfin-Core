@@ -68,6 +68,8 @@ final class Accounts {
         }
     }
 
+    var allowsPersistentSiloAccounts: Bool { !demo }
+
     var startupProfileName: String? {
         guard startupBehavior == .useThisProfile else { return nil }
         return saved.first { $0.accountID == preferredStartupAccountID }?.userName
@@ -256,10 +258,12 @@ struct SignInView: View {
     @State private var profileTask: Task<Void, Never>?
     @FocusState private var passwordFocused: Bool
     @State private var pinRequest: PINRequest?
+    @State private var savedSiloAccounts: [SiloSavedAccount] = []
+    private let siloStore = SiloCredentialStore()
 
     var body: some View {
         Form {
-            if !accounts.saved.isEmpty {
+            if !accounts.saved.isEmpty || !savedSiloAccounts.isEmpty {
                 Section("Saved Accounts") {
                     ForEach(accounts.saved, id: \.accountID) { account in
                         if account.requiresPlexHomeSwitch {
@@ -278,6 +282,19 @@ struct SignInView: View {
                             .disabled(operation != nil)
                         }
                     }
+                    ForEach(savedSiloAccounts) { saved in
+                        NavigationLink {
+                            SiloConnectionView(address: "", deviceID: accounts.deviceID, saved: saved, store: siloStore)
+                        } label: {
+                            VStack(alignment: .leading) {
+                                Text(saved.username)
+                                Text("Silo · \(saved.baseURL.host ?? saved.baseURL.absoluteString)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .disabled(operation != nil)
+                    }
                 }
             }
             Section("Server") {
@@ -291,7 +308,8 @@ struct SignInView: View {
                     Text("Emby").tag(ServerKind.emby)
                 }
                 NavigationLink {
-                    SiloConnectionView(address: address, deviceID: accounts.deviceID)
+                    SiloConnectionView(address: address, deviceID: accounts.deviceID,
+                                       store: accounts.allowsPersistentSiloAccounts ? siloStore : nil)
                 } label: {
                     Label("Connect to Silo", systemImage: "server.rack")
                 }
@@ -407,6 +425,11 @@ struct SignInView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", action: cancel)
                 }
+            }
+        }
+        .onAppear {
+            if accounts.allowsPersistentSiloAccounts {
+                savedSiloAccounts = (try? siloStore.accounts()) ?? []
             }
         }
         .onDisappear {

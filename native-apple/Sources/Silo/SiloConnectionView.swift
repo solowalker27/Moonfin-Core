@@ -2,6 +2,9 @@ import SwiftUI
 
 struct SiloConnectionView: View {
     let deviceID: String
+    let saved: SiloSavedAccount?
+    let store: SiloCredentialStore?
+    @State private var didAttemptRestore = false
     @State private var address: String
     @State private var username = ""
     @State private var password = ""
@@ -17,9 +20,12 @@ struct SiloConnectionView: View {
     @State private var operation: Task<Void, Never>?
     @State private var error: String?
 
-    init(address: String, deviceID: String) {
+    init(address: String, deviceID: String, saved: SiloSavedAccount? = nil, store: SiloCredentialStore? = nil) {
         self.deviceID = deviceID
-        _address = State(initialValue: address)
+        self.saved = saved
+        self.store = store
+        _address = State(initialValue: saved?.baseURL.absoluteString ?? address)
+        _username = State(initialValue: saved?.username ?? "")
     }
 
     var body: some View {
@@ -35,6 +41,8 @@ struct SiloConnectionView: View {
                         pinForm(lockedProfile)
                     } else if account != nil {
                         profilesForm
+                    } else if saved != nil && !didAttemptRestore {
+                        ProgressView("Opening Saved Silo Account…")
                     } else {
                         signInForm
                     }
@@ -46,6 +54,7 @@ struct SiloConnectionView: View {
             }
         }
         .navigationTitle(activeProfile.map { "\($0.name) · Silo" } ?? "Silo")
+        .task { restoreSavedAccount() }
         .toolbar {
             if client != nil {
                 ToolbarItem(placement: .primaryAction) {
@@ -138,6 +147,27 @@ struct SiloConnectionView: View {
         }
     }
 
+    private func restoreSavedAccount() {
+        guard !didAttemptRestore, let saved, let store else { return }
+        run {
+            defer { didAttemptRestore = true }
+            let connection = SiloClient(baseURL: saved.baseURL, deviceID: deviceID)
+            let account = try await connection.restoreAccount(saved, from: store)
+            self.account = account
+            client = connection
+            profiles = try await connection.profiles()
+        }
+    }
+
+    private func save(_ account: SiloAccount, with client: SiloClient) async {
+        guard let store else { return }
+        do {
+            _ = try await client.saveAccount(account, to: store)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
     private func signIn() {
         run {
             let url = try ServerAddress.parse(address)
@@ -150,6 +180,7 @@ struct SiloConnectionView: View {
             changingPassword = result.passwordChangeRequired
             if !changingPassword {
                 password = ""
+                await save(result, with: connection)
                 profiles = try await connection.profiles()
             }
         }
@@ -163,6 +194,11 @@ struct SiloConnectionView: View {
             replacement = ""
             confirmation = ""
             changingPassword = false
+            if let account {
+                let updated = SiloAccount(id: account.id, username: account.username, passwordChangeRequired: false)
+                self.account = updated
+                await save(updated, with: client)
+            }
             profiles = try await client.profiles()
         }
     }
@@ -246,6 +282,7 @@ private struct SiloBrowserView: View {
     let profile: SiloProfile
     let onSessionError: (any Error) -> Bool
     @State private var libraries: [SiloLibrary]?
+    @State private var home: SiloHomeRows?
     @State private var search = ""
     @State private var error: String?
 
@@ -257,31 +294,68 @@ private struct SiloBrowserView: View {
                     .id(term)
             } else {
                 List {
-                    if let libraries {
-                        if libraries.isEmpty {
-                            ContentUnavailableView("No Libraries", systemImage: "rectangle.stack",
-                                                   description: Text("This profile has no movie or TV libraries."))
-                        }
-                        ForEach(libraries) { library in
-                            NavigationLink {
-                                SiloCatalogView(client: client, scope: .library(library), onSessionError: onSessionError)
-                                    .navigationTitle(library.name)
-                            } label: {
-                                Label(library.name, systemImage: library.symbol)
+                    if let home {
+                        homeSection("Continue Watching", titles: home.resume)
+                        homeSection("Next Up", titles: home.nextUp)
+                    }
+                    Section("Libraries") {
+                        if let libraries {
+                            if libraries.isEmpty {
+                                ContentUnavailableView("No Libraries", systemImage: "rectangle.stack",
+                                                       description: Text("This profile has no movie or TV libraries."))
                             }
-                            .accessibilityIdentifier("silo.library.\(library.id)")
+                            ForEach(libraries) { library in
+                                NavigationLink {
+                                    SiloCatalogView(client: client, scope: .library(library), onSessionError: onSessionError)
+                                        .navigationTitle(library.name)
+                                } label: {
+                                    Label(library.name, systemImage: library.symbol)
+                                }
+                                .accessibilityIdentifier("silo.library.\(library.id)")
+                            }
+                        } else if let error {
+                            SiloLoadError(message: error) { Task { await loadLibraries() } }
+                        } else {
+                            ProgressView("Loading Libraries…")
                         }
-                    } else if let error {
-                        SiloLoadError(message: error) { Task { await loadLibraries() } }
-                    } else {
-                        ProgressView("Loading Libraries…")
                     }
                 }
-                .refreshable { await loadLibraries() }
+                .refreshable { await loadHome() }
             }
         }
         .searchable(text: $search, prompt: "Search Silo")
-        .task(id: profile.id) { await loadLibraries() }
+        .task(id: profile.id) { await loadHome() }
+    }
+
+    @ViewBuilder
+    private func homeSection(_ heading: String, titles: [SiloTitle]) -> some View {
+        if !titles.isEmpty {
+            Section(heading) {
+                ForEach(titles) { title in
+                    NavigationLink {
+                        SiloTitleView(client: client, summary: title, onSessionError: onSessionError)
+                    } label: {
+                        Label(title.title, systemImage: title.kind.symbol)
+                    }
+                }
+            }
+        }
+    }
+
+    private func loadHome() async {
+        async let shelves: Void = loadHomeRows()
+        await loadLibraries()
+        await shelves
+    }
+
+    private func loadHomeRows() async {
+        do {
+            home = try await client.homeRows()
+        } catch is CancellationError {
+            return
+        } catch {
+            _ = onSessionError(error)
+        }
     }
 
     private func loadLibraries() async {
@@ -413,7 +487,10 @@ private struct SiloTitleView: View {
                     playButtons(for: title)
                 }
                 if let overview = title.overview, !overview.isEmpty {
-                    Text(overview).textSelection(.enabled)
+                    Text(overview)
+                        #if os(iOS)
+                        .textSelection(.enabled)
+                        #endif
                 }
                 if !children.isEmpty {
                     Text(title.kind == .series ? "Seasons" : "Episodes").font(.title2.bold())

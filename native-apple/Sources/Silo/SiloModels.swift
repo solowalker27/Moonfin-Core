@@ -18,6 +18,12 @@ struct SiloAccount: Decodable, Sendable {
         case passwordChangeRequired = "password_change_required"
     }
 
+    init(id: String, username: String, passwordChangeRequired: Bool) {
+        self.id = id
+        self.username = username
+        self.passwordChangeRequired = passwordChangeRequired
+    }
+
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.identifier(forKey: .id)
@@ -146,7 +152,8 @@ struct SiloTitle: Decodable, Identifiable, Sendable {
     let poster: String?
     let backdrop: String?
     let versions: [SiloFileVersion]?
-    let positionSeconds: Double?
+    var positionSeconds: Double?
+    let source: String?
 
     enum CodingKeys: String, CodingKey {
         case id = "content_id"
@@ -161,6 +168,7 @@ struct SiloTitle: Decodable, Identifiable, Sendable {
         case still = "still_url"
         case userState = "user_state"
         case positionSeconds = "position_seconds"
+        case source = "item_source"
     }
 
     private struct UserState: Decodable {
@@ -193,6 +201,7 @@ struct SiloTitle: Decodable, Identifiable, Sendable {
             ?? values.decodeIfPresent([SiloFileVersion].self, forKey: .files)
         let state = try values.decodeIfPresent(UserState.self, forKey: .userState)
         let position = try values.decodeIfPresent(Double.self, forKey: .positionSeconds)
+        source = try values.decodeIfPresent(String.self, forKey: .source)
         positionSeconds = state?.played == true ? nil : state?.position ?? state?.resumePosition ?? position
         let type = try values.decodeIfPresent(String.self, forKey: .kind) ?? String(id.prefix(while: { $0 != "-" }))
         kind = Kind(rawValue: type) ?? .unknown
