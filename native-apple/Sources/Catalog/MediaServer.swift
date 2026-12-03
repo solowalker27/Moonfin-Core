@@ -225,7 +225,7 @@ struct MediaServer: Sendable {
             return try get(items, ("SearchTerm", term), ("Recursive", "true"), ("Limit", "60"), ("Fields", cardFields),
                 ("IncludeItemTypes", "Movie,Series,Episode,Video,MusicAlbum,MusicArtist,MusicVideo,Audio,AudioBook,Book,BoxSet,Person"))
         case .detail(let id):
-            return try get(items + [id], ("Fields", "Overview,People,Genres,ChildCount,UserData,MediaSources,Studios,ParentId"))
+            return try get(items + [id], ("Fields", "Overview,People,Genres,ChildCount,UserData,MediaSources,Studios,ParentId,ProviderIds"))
         case .resume(let offset):
             return try get(isEmby ? items + ["Resume"] : ["UserItems", "Resume"], ("MediaTypes", "Video"),
                 ("StartIndex", offset.map(String.init)), ("Limit", "18"), ("Fields", cardFields))

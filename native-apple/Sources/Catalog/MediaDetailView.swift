@@ -14,6 +14,7 @@ struct MediaDetailView: View {
     @State private var related: [MediaItem] = []
     @State private var extras: [MediaItem] = []
     @State private var trailers: [MediaItem] = []
+    @State private var reviews: [TitleReview] = []
     @State private var mediaSourceID: String?
     @State private var message: String?
     @State private var loadingChildren = false
@@ -24,6 +25,7 @@ struct MediaDetailView: View {
     @State private var playbackPreparation: Task<Void, Never>?
     @AppStorage("resumePlayback") private var resumePlayback = true
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.locale) private var locale
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     #if os(iOS)
     @Environment(DownloadLibrary.self) private var downloads
@@ -33,6 +35,11 @@ struct MediaDetailView: View {
     private var linkedTrailers: [TrailerChoice] {
         guard kidsModePolicy.allows(.externalLinks) else { return [] }
         return TrailerChoice.make(local: [], remote: current.remoteTrailers ?? [])
+    }
+
+    private var reviewQuery: TitleReviewQuery? {
+        guard !kidsModePolicy.enabled, let server = catalog.server, server.session.kind != .plex else { return nil }
+        return TitleReviewQuery(item: current, language: locale.identifier(.bcp47))
     }
 
     var body: some View {
@@ -47,6 +54,7 @@ struct MediaDetailView: View {
                             if !extras.isEmpty { shelf("Extras", items: extras, wide: true) }
                             if let people = current.people, !people.isEmpty { personShelf(people) }
                             if !related.isEmpty { shelf("More Like This", items: related) }
+                            if !reviews.isEmpty { TitleReviewsShelf(reviews: reviews) }
                         }
                     }
                     .padding(.vertical, CatalogLayout.inset)
@@ -60,6 +68,12 @@ struct MediaDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .task(id: item.id) { await load() }
+        .task(id: reviewQuery) {
+            reviews = []
+            guard let reviewQuery, let server = catalog.server else { return }
+            let result = try? await TitleReviewClient(server: server).reviews(reviewQuery)
+            if !Task.isCancelled { reviews = result ?? [] }
+        }
         .sheet(item: $addingToList) { kind in
             if kidsModePolicy.allows(.editLibrary), let server = catalog.server {
                 AddToLibraryListView(client: LibraryListsClient(server: server), kind: kind, item: current)

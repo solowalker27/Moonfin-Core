@@ -89,6 +89,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
     var playlistEntryID: String?
     var parentID: String?
     var remoteTrailers: [RemoteTrailer]?
+    var providerIDs: [String: String]?
 
     enum CodingKeys: String, CodingKey {
         case id = "Id", name = "Name", type = "Type", collectionType = "CollectionType", overview = "Overview"
@@ -97,7 +98,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
         case seriesName = "SeriesName", seriesID = "SeriesId", album = "Album", artists = "Artists", genres = "Genres"
         case seasonID = "SeasonId", premiereDate = "PremiereDate", locationType = "LocationType"
         case playlistEntryID = "PlaylistItemId", parentID = "ParentId"
-        case remoteTrailers = "RemoteTrailers"
+        case remoteTrailers = "RemoteTrailers", providerIDs = "ProviderIds"
         case isVirtualItem = "IsVirtualItem", isMissing = "IsMissing", isPlaceholder = "IsPlaceholder"
         case tags = "Tags", studios = "Studios"
         case people = "People", childCount = "ChildCount", imageTags = "ImageTags", backdropImageTags = "BackdropImageTags"
