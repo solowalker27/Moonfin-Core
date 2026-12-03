@@ -8,6 +8,7 @@ struct MoonfinSettingsView: View {
     var previewScreensaver: (() -> Void)? = nil
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @AppStorage("appearance") private var appearance = Appearance.system
+    @AppStorage(NativeHomeRowsStyle.storageKey) private var homeRowsStyle = NativeHomeRowsStyle.classic
     @AppStorage(NativeBuiltInTheme.storageKey) private var builtInTheme = NativeBuiltInTheme.moonfin
     @AppStorage(ThemeStoreLibrary.storageKey) private var themeData = Data()
     @AppStorage("resumePlayback") private var resume = true
@@ -191,6 +192,20 @@ struct MoonfinSettingsView: View {
                     .accessibilityValue(name)
                 }
                 .accessibilityIdentifier("settings.appTheme")
+                NavigationLink {
+                    List {
+                        NativeHomeRowsChoices(selection: $homeRowsStyle, accessibilityPrefix: "settings.homeRows.style")
+                    }
+                    .navigationTitle("Home Rows")
+                } label: {
+                    LabeledContent {
+                        homeRowsStyle.title
+                    } label: {
+                        Text("Home Rows")
+                    }
+                    .accessibilityValue(homeRowsStyle.title)
+                }
+                .accessibilityIdentifier("settings.homeRows")
                 NavigationLink {
                     ThemeStoreView()
                 } label: {

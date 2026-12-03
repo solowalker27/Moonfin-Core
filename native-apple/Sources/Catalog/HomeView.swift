@@ -62,6 +62,7 @@ struct HomeView: View {
 
     @AppStorage("hiddenHomeTitles") private var hiddenTitles = Data()
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
+    @AppStorage(NativeHomeRowsStyle.storageKey) private var rowStyle = NativeHomeRowsStyle.classic
     @AppStorage(ReleaseCalendarPreferences.storageKey) private var calendarPreferencesData = Data()
     @AppStorage("calendarIncludeUnmonitored") private var includesUnmonitoredReleases = false
     @AppStorage("calendarSpoilerSafe") private var hidesReleaseSpoilers = false
@@ -432,18 +433,19 @@ struct HomeView: View {
                                 let isResume = row == HomeLayout.resume
                                 FederatedHomeActivityShelf(title: isResume ? "Continue Watching" : "Next Up",
                                                            identifier: isResume ? "home.federated-resume" : "home.federated-next-up",
-                                                           hits: hits, catalog: catalog, open: openFederatedHomeHit, hide: isResume ? hide : nil)
+                                                           hits: hits, catalog: catalog, open: openFederatedHomeHit,
+                                                           hide: isResume ? hide : nil, rowStyle: rowStyle)
                             } else if let shelf = latest[row] {
                                 FederatedHomeLatestShelf(row: shelf, catalog: catalog, loading: federatedLatestPages[shelf.id] != nil,
                                                          open: openFederatedHomeHit, browse: { browseLatestLibrary(shelf) },
-                                                         loadMore: { loadMoreLatest(shelf) })
+                                                         loadMore: { loadMoreLatest(shelf) }, rowStyle: rowStyle)
                             } else if row == HomeLayout.genres, let genres {
                                 HomeGenresShelf(snapshot: genres, accounts: accounts, shared: !federatedActivitySources.isEmpty,
                                                 loading: genrePage != nil, loadMore: loadMoreGenres)
                             } else if let shelf = shelves[row] {
                                 MediaShelf(catalog: catalog, shelf: shelf, open: open,
                                            hideFromContinueWatching: row == HomeLayout.resume && !kidsModePolicy.enabled ? hide : nil,
-                                           seeAll: customRows.first { $0.id == row }.map(customRowAction))
+                                           seeAll: customRows.first { $0.id == row }.map(customRowAction), rowStyle: rowStyle)
                             } else if let managed = seerrShelf(for: row), let navigation = seerrHome.navigation {
                                 SeerrManagedHomeShelf(shelf: managed, navigation: navigation)
                             } else if let chart = chart(for: row), let query = chartQuery {

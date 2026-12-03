@@ -39,6 +39,9 @@ final class MoonfinUITests: XCTestCase {
         let next = app.buttons["setup.appearance.continue"]
         XCTAssertTrue(next.waitForExistence(timeout: timeout))
         next.tap()
+        let homeNext = app.buttons["setup.homeRows.continue"]
+        XCTAssertTrue(homeNext.waitForExistence(timeout: timeout))
+        homeNext.tap()
         XCTAssertTrue(app.staticTexts["Continue Watching"].waitForExistence(timeout: timeout))
 
         app.terminate()
@@ -52,6 +55,84 @@ final class MoonfinUITests: XCTestCase {
         let restore = reopened.buttons["Moonfin"].firstMatch
         XCTAssertTrue(restore.waitForExistence(timeout: timeout))
         restore.tap()
+    }
+
+    func testSetupHomeRowsPreviewChangesTheRealHomeAndPersistsInSettings() {
+        let app = launchDemo(extraArguments: ["--fresh"])
+        let welcomeContinue = element("setup.continue", in: app)
+        XCTAssertTrue(welcomeContinue.waitForExistence(timeout: timeout))
+        welcomeContinue.tap()
+        let appearanceContinue = app.buttons["setup.appearance.continue"]
+        XCTAssertTrue(appearanceContinue.waitForExistence(timeout: timeout))
+        appearanceContinue.tap()
+
+        let preview = element("setup.homeRows.preview", in: app)
+        XCTAssertTrue(preview.waitForExistence(timeout: timeout))
+        for (id, name) in [("v1", "Classic"), ("v2", "Modern"), ("carousel", "Carousel")] {
+            let option = app.buttons["setup.homeRows.style.\(id)"]
+            XCTAssertTrue(option.waitForExistence(timeout: timeout))
+            for _ in 0..<4 where !option.isHittable { app.swipeUp() }
+            option.tap()
+            XCTAssertEqual(preview.value as? String, name)
+        }
+        app.buttons["setup.homeRows.continue"].tap()
+        XCTAssertTrue(app.staticTexts["Continue Watching"].waitForExistence(timeout: timeout))
+        let detailPanel = element("home.carousel.resume", in: app)
+        for _ in 0..<5 where !detailPanel.exists { app.swipeUp() }
+        XCTAssertTrue(detailPanel.exists)
+
+        app.terminate()
+        let reopened = launchDemo()
+        destination("Settings", in: reopened).tap()
+        let style = element("settings.homeRows", in: reopened)
+        for _ in 0..<7 where !style.isHittable { reopened.swipeUp() }
+        XCTAssertTrue(style.exists)
+        XCTAssertEqual(style.value as? String, "Carousel")
+        style.tap()
+        let restore = reopened.buttons["settings.homeRows.style.v1"]
+        XCTAssertTrue(restore.waitForExistence(timeout: timeout))
+        restore.tap()
+    }
+
+    func testHomeRowsSkipDiscardsDraftAtAccessibilityTextSize() {
+        let app = launchDemo(extraArguments: ["--fresh", "-UIPreferredContentSizeCategoryName",
+                                               "UICTContentSizeCategoryAccessibilityXXXL"])
+        let welcome = element("setup.continue", in: app)
+        XCTAssertTrue(welcome.waitForExistence(timeout: timeout))
+        welcome.tap()
+        let appearanceContinue = app.buttons["setup.appearance.continue"]
+        XCTAssertTrue(appearanceContinue.waitForExistence(timeout: timeout))
+        appearanceContinue.tap()
+        let back = app.buttons["setup.homeRows.back"]
+        XCTAssertTrue(back.waitForExistence(timeout: timeout))
+        XCTAssertTrue(back.isHittable)
+        back.tap()
+        XCTAssertTrue(appearanceContinue.waitForExistence(timeout: timeout))
+        appearanceContinue.tap()
+
+        let style = element("setup.homeRows.preview", in: app)
+        XCTAssertTrue(style.waitForExistence(timeout: timeout))
+        let initial = style.value as? String
+        let menu = app.buttons["setup.homeRows.style.menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: timeout))
+        XCTAssertTrue(menu.isHittable)
+        menu.tap()
+        let draft = app.buttons["setup.homeRows.style.\(initial == "Carousel" ? "v1" : "carousel")"]
+        let name = initial == "Carousel" ? "Classic" : "Carousel"
+        let choice = draft.exists ? draft : app.buttons[name].firstMatch
+        XCTAssertTrue(choice.waitForExistence(timeout: timeout))
+        choice.tap()
+        XCTAssertEqual(style.value as? String, name)
+        let skip = element("setup.homeRows.skip", in: app)
+        XCTAssertTrue(skip.waitForExistence(timeout: timeout))
+        XCTAssertTrue(skip.isHittable)
+        skip.tap()
+        XCTAssertTrue(destination("Home", in: app).waitForExistence(timeout: timeout))
+        destination("Settings", in: app).tap()
+        let saved = element("settings.homeRows", in: app)
+        for _ in 0..<8 where !saved.isHittable { app.swipeUp() }
+        XCTAssertTrue(saved.exists)
+        XCTAssertEqual(saved.value as? String, initial)
     }
 
     func testFirstRunThemeStepKeepsBackAndSkipAvailableAtAccessibilityTextSize() {

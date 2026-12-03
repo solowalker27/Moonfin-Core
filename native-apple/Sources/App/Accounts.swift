@@ -418,15 +418,26 @@ final class Accounts {
 }
 
 struct WelcomeView: View {
+    private enum Step { case welcome, appearance, homeRows }
+
     let skip: (() -> Void)?
     let proceed: () -> Void
-    @State private var showsAppearance = false
+    @State private var step = Step.welcome
+    @State private var homeRowsDraft: NativeHomeRowsStyle?
+    @AppStorage(NativeHomeRowsStyle.storageKey) private var homeRowsStyle = NativeHomeRowsStyle.classic
 
     var body: some View {
-        if showsAppearance {
-            NativeSetupAppearanceView(back: { showsAppearance = false }, skip: skip ?? proceed, proceed: proceed)
-        } else {
+        switch step {
+        case .welcome:
             welcome
+        case .appearance:
+            NativeSetupAppearanceView(back: { step = .welcome }, skip: skip ?? proceed, proceed: { step = .homeRows })
+        case .homeRows:
+            NativeSetupHomeRowsView(selection: Binding(get: { homeRowsDraft ?? homeRowsStyle }, set: { homeRowsDraft = $0 }),
+                back: { step = .appearance }, skip: skip ?? proceed, proceed: {
+                    if let homeRowsDraft { homeRowsStyle = homeRowsDraft }
+                    proceed()
+                })
         }
     }
 
@@ -444,7 +455,7 @@ struct WelcomeView: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             Spacer()
-            Button("Continue") { showsAppearance = true }
+            Button("Continue") { step = .appearance }
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("setup.continue")
             if let skip {

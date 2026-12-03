@@ -7,7 +7,7 @@ struct FederatedHomeLatestShelf: View {
     let open: (FederatedSearch.Hit) -> Void
     let browse: () -> Void
     let loadMore: () -> Void
-    @Environment(\.horizontalSizeClass) private var sizeClass
+    var rowStyle = NativeHomeRowsStyle.classic
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -28,36 +28,24 @@ struct FederatedHomeLatestShelf: View {
                 }
             }
             .padding(.horizontal, CatalogLayout.inset)
-            ScrollView(.horizontal) {
-                LazyHStack(alignment: .top, spacing: CatalogLayout.spacing) {
-                    ForEach(row.cards) { card in
-                        let hit = card.primary
-                        let count = Set(card.copies.map(\.session.accountID)).count
-                        let source = count > 1 ? "\(count) servers" : hit.session.serverName
-                        VStack(alignment: .leading, spacing: 5) {
-                            MediaTile(catalog: hit.session == catalog.server?.session ? catalog : CatalogModel(session: hit.session),
-                                      item: hit.item) { _ in open(hit) }
-                                .accessibilityHint(source)
-                            Text(source).font(.caption).foregroundStyle(.secondary).lineLimit(1).accessibilityHidden(true)
-                        }
-                        .frame(width: CatalogLayout.posterWidth(sizeClass))
-                        .contextMenu {
-                            if card.copies.count > 1 {
-                                ForEach(card.copies) { copy in
-                                    Button("Open on \(copy.session.serverName)", systemImage: "server.rack") { open(copy) }
-                                }
-                            }
+            NativeHomeMediaRow(items: row.cards, style: rowStyle, prefersWide: false, identifier: row.id, media: \.primary.item) { card, wide in
+                let hit = card.primary
+                let count = Set(card.copies.map(\.session.accountID)).count
+                let source = count > 1 ? "\(count) servers" : hit.session.serverName
+                VStack(alignment: .leading, spacing: 5) {
+                    MediaTile(catalog: hit.session == catalog.server?.session ? catalog : CatalogModel(session: hit.session),
+                              item: hit.item, wide: wide) { _ in open(hit) }
+                        .accessibilityHint(source)
+                    Text(source).font(.caption).foregroundStyle(.secondary).lineLimit(1).accessibilityHidden(true)
+                }
+                .contextMenu {
+                    if card.copies.count > 1 {
+                        ForEach(card.copies) { copy in
+                            Button("Open on \(copy.session.serverName)", systemImage: "server.rack") { open(copy) }
                         }
                     }
                 }
-                .scrollTargetLayout()
-                .padding(.horizontal, CatalogLayout.inset)
-                #if os(tvOS)
-                .padding(.vertical, 10)
-                #endif
             }
-            .scrollIndicators(.hidden)
-            .scrollTargetBehavior(.viewAligned)
             .accessibilityLabel(row.title)
         }
         #if os(tvOS)

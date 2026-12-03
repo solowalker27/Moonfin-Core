@@ -1,0 +1,127 @@
+import SwiftUI
+
+enum NativeHomeRowsStyle: String, CaseIterable, Identifiable {
+    static let storageKey = "homeRowsStyle"
+
+    case classic = "v1"
+    case modern = "v2"
+    case carousel
+
+    var id: String { rawValue }
+
+    var title: Text {
+        switch self {
+        case .classic: Text("Classic")
+        case .modern: Text("Modern")
+        case .carousel: Text("Carousel")
+        }
+    }
+
+    var hint: Text {
+        switch self {
+        case .classic: Text("Fit more media on screen with compact cards.")
+        case .modern: Text("Browse larger posters with titles underneath.")
+        case .carousel: Text("See more about the current title as you browse posters.")
+        }
+    }
+
+    struct Presentation {
+        let wide: Bool
+        let widthScale: CGFloat
+        let showsDetails: Bool
+    }
+
+    func presentation(prefersWide: Bool, isAudio: Bool) -> Presentation {
+        Presentation(wide: self == .classic && prefersWide, widthScale: self == .classic ? 1 : 1.18,
+                     showsDetails: self == .carousel && !isAudio)
+    }
+}
+
+struct NativeHomeMediaRow<Item: Identifiable, Tile: View>: View {
+    let items: [Item]
+    let style: NativeHomeRowsStyle
+    let prefersWide: Bool
+    let identifier: String
+    let media: (Item) -> MediaItem
+    @ViewBuilder let tile: (Item, Bool) -> Tile
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var visible: Item.ID?
+    #if os(tvOS)
+    @FocusState private var focused: Item.ID?
+    #endif
+
+    var body: some View {
+        let audioTypes: Set<String> = ["Audio", "AudioBook", "MusicAlbum", "MusicArtist"]
+        let presentation = style.presentation(prefersWide: prefersWide, isAudio: items.allSatisfy { audioTypes.contains(media($0).type) })
+        VStack(alignment: .leading, spacing: 12) {
+            ScrollView(.horizontal) {
+                LazyHStack(alignment: .top, spacing: CatalogLayout.spacing) {
+                    ForEach(items) { item in
+                        card(item, presentation: presentation)
+                    }
+                }
+                .scrollTargetLayout()
+                .padding(.horizontal, CatalogLayout.inset)
+                #if os(tvOS)
+                .padding(.vertical, 10)
+                #endif
+            }
+            .scrollIndicators(.hidden)
+            .scrollTargetBehavior(.viewAligned)
+            .scrollPosition(id: presentation.showsDetails ? $visible : .constant(nil), anchor: .leading)
+
+            if presentation.showsDetails, let item = selectedItem {
+                HomeCarouselTitlePanel(item: media(item))
+                    .padding(.horizontal, CatalogLayout.inset)
+                    .accessibilityIdentifier("home.carousel.\(identifier)")
+            }
+        }
+    }
+
+    private var selectedItem: Item? {
+        #if os(tvOS)
+        let selection = focused ?? visible
+        #else
+        let selection = visible
+        #endif
+        return items.first { $0.id == selection } ?? items.first
+    }
+
+    @ViewBuilder
+    private func card(_ item: Item, presentation: NativeHomeRowsStyle.Presentation) -> some View {
+        let width = presentation.wide ? CatalogLayout.wideShelfWidth(sizeClass) : CatalogLayout.posterWidth(sizeClass)
+        let content = tile(item, presentation.wide).frame(width: width * presentation.widthScale)
+        #if os(tvOS)
+        if presentation.showsDetails { content.focused($focused, equals: item.id) }
+        else { content }
+        #else
+        content
+        #endif
+    }
+}
+
+struct HomeCarouselTitlePanel: View {
+    let item: MediaItem
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(item.name)
+                .font(.headline)
+            if !item.metadata.isEmpty {
+                Text(item.metadata)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if let overview = item.overview, !overview.isEmpty {
+                Text(overview)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(.regularMaterial, in: .rect(cornerRadius: 16))
+        .accessibilityElement(children: .combine)
+    }
+}

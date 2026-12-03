@@ -15,21 +15,42 @@ struct NativeSetupAppearanceView: View {
     let back: () -> Void
     let skip: () -> Void
     let proceed: () -> Void
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @AppStorage(NativeBuiltInTheme.storageKey) private var builtInTheme = NativeBuiltInTheme.moonfin
     @AppStorage(ThemeStoreLibrary.storageKey) private var themeData = Data()
 
     private var activeTheme: CommunityTheme? { ThemeStoreLibrary(data: themeData).active }
 
     var body: some View {
+        NativeSetupPreviewPage(title: Text("App Theme"), accessibilityPrefix: "setup.appearance",
+            back: back, skip: skip, proceed: proceed,
+            options: VStack(spacing: 8) {
+                NativeBuiltInThemeChoices(accessibilityPrefix: "setup.appearance.theme", usesCards: true)
+            }, preview: NativeThemePreview(name: activeTheme.map { Text($0.displayName) } ?? builtInTheme.label))
+    }
+}
+
+struct NativeSetupPreviewPage<Options: View, Preview: View>: View {
+    let title: Text
+    let accessibilityPrefix: String
+    let back: () -> Void
+    let skip: () -> Void
+    let proceed: () -> Void
+    let options: Options
+    let preview: Preview
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
         GeometryReader { geometry in
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    Text("App Theme")
+                    title
                         .font(.largeTitle.bold())
                         .accessibilityAddTraits(.isHeader)
                     if dynamicTypeSize.isAccessibilitySize {
-                        stacked
+                        VStack(alignment: .leading, spacing: 20) {
+                            options
+                            preview
+                        }
                     } else {
                         ViewThatFits(in: .horizontal) {
                             HStack(alignment: .top, spacing: 24) {
@@ -46,22 +67,42 @@ struct NativeSetupAppearanceView: View {
                 .frame(minHeight: geometry.size.height, alignment:
                     geometry.size.width >= 700 && !dynamicTypeSize.isAccessibilitySize ? .center : .top)
             }
+            .accessibilityIdentifier("\(accessibilityPrefix).content")
         }
         .modifier(NativeThemeCanvas())
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 16) {
-                    backButton
-                    Spacer()
-                    skipButton
-                    continueButton
-                }
-                VStack(spacing: 8) {
-                    continueButton
-                    HStack(spacing: 16) {
-                        backButton
-                        Spacer()
-                        skipButton
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(spacing: 8) {
+                        continueButton
+                        HStack(spacing: 16) {
+                            Button("Back", action: back)
+                                .buttonStyle(.bordered)
+                                .accessibilityIdentifier("\(accessibilityPrefix).back")
+                            Spacer(minLength: 0)
+                            Button("Skip", action: skip)
+                                .buttonStyle(.bordered)
+                                .accessibilityLabel("Skip Setup")
+                                .accessibilityIdentifier("\(accessibilityPrefix).skip")
+                        }
+                        .font(.footnote.weight(.semibold))
+                    }
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 16) {
+                            backButton
+                            Spacer()
+                            skipButton
+                            continueButton
+                        }
+                        VStack(spacing: 8) {
+                            continueButton
+                            HStack(spacing: 16) {
+                                backButton
+                                Spacer()
+                                skipButton
+                            }
+                        }
                     }
                 }
             }
@@ -83,32 +124,22 @@ struct NativeSetupAppearanceView: View {
         }
     }
 
-    private var preview: some View {
-        NativeThemePreview(name: activeTheme.map { Text($0.displayName) } ?? builtInTheme.label)
-    }
-
-    private var options: some View {
-        VStack(spacing: 8) {
-            NativeBuiltInThemeChoices(accessibilityPrefix: "setup.appearance.theme", usesCards: true)
-        }
-    }
-
     private var backButton: some View {
         Button("Back", systemImage: "chevron.backward", action: back)
             .buttonStyle(.bordered)
-            .accessibilityIdentifier("setup.appearance.back")
+            .accessibilityIdentifier("\(accessibilityPrefix).back")
     }
 
     private var skipButton: some View {
         Button("Skip Setup", action: skip)
             .buttonStyle(.bordered)
-            .accessibilityIdentifier("setup.appearance.skip")
+            .accessibilityIdentifier("\(accessibilityPrefix).skip")
     }
 
     private var continueButton: some View {
         Button("Continue", action: proceed)
             .buttonStyle(.borderedProminent)
-            .accessibilityIdentifier("setup.appearance.continue")
+            .accessibilityIdentifier("\(accessibilityPrefix).continue")
     }
 }
 

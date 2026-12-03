@@ -113,7 +113,7 @@ struct MediaShelf: View {
     let open: (MediaItem) -> Void
     var hideFromContinueWatching: ((MediaItem) -> Void)? = nil
     var seeAll: (() -> Void)? = nil
-    @Environment(\.horizontalSizeClass) private var sizeClass
+    var rowStyle = NativeHomeRowsStyle.classic
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -128,37 +128,23 @@ struct MediaShelf: View {
                 }
             }
             .padding(.horizontal, CatalogLayout.inset)
-            ScrollView(.horizontal) {
-                LazyHStack(alignment: .top, spacing: CatalogLayout.spacing) {
-                    ForEach(shelf.items) { item in
-                        MediaTile(catalog: catalog, item: item, wide: shelf.wide, open: open)
-                            .frame(width: cardWidth)
-                            .contextMenu {
-                                if let hideFromContinueWatching {
-                                    Button("Hide from Continue Watching", systemImage: "eye.slash") {
-                                        hideFromContinueWatching(item)
-                                    }
-                                }
+            NativeHomeMediaRow(items: shelf.items, style: rowStyle, prefersWide: shelf.wide,
+                identifier: shelf.id.replacingOccurrences(of: "builtin:", with: ""), media: catalog.resolved) { item, wide in
+                MediaTile(catalog: catalog, item: item, wide: wide, open: open)
+                    .contextMenu {
+                        if let hideFromContinueWatching {
+                            Button("Hide from Continue Watching", systemImage: "eye.slash") {
+                                hideFromContinueWatching(item)
                             }
+                        }
                     }
-                }
-                .scrollTargetLayout()
-                .padding(.horizontal, CatalogLayout.inset)
-                #if os(tvOS)
-                .padding(.vertical, 10)
-                #endif
             }
-            .scrollIndicators(.hidden)
-            .scrollTargetBehavior(.viewAligned)
         }
         #if os(tvOS)
         .focusSection()
         #endif
     }
 
-    private var cardWidth: CGFloat {
-        shelf.wide ? CatalogLayout.wideShelfWidth(sizeClass) : CatalogLayout.posterWidth(sizeClass)
-    }
 }
 
 enum CatalogLayout {
