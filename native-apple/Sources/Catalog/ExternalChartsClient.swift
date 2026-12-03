@@ -3,14 +3,16 @@ import Foundation
 struct ExternalChartsClient: Sendable {
     let server: MediaServer
     var companion: PlexMoonbaseEndpoint? = nil
+    private let libraryIndex: ExternalChartLibraryIndex?
 
-    init(server: MediaServer, companion: PlexMoonbaseEndpoint? = nil) {
+    init(server: MediaServer, companion: PlexMoonbaseEndpoint? = nil, libraryIndex: ExternalChartLibraryIndex? = nil) {
         self.server = server
         self.companion = companion
+        self.libraryIndex = libraryIndex
     }
 
-    init(context: MoonbaseFeatureContext) {
-        self.init(server: MediaServer(session: context.session), companion: context.companion)
+    init(context: MoonbaseFeatureContext, libraryIndex: ExternalChartLibraryIndex? = nil) {
+        self.init(server: MediaServer(session: context.session), companion: context.companion, libraryIndex: libraryIndex)
     }
 
     private var connection: MoonbaseFeatureConnection { .init(server: server, companion: companion) }
@@ -52,30 +54,84 @@ struct ExternalChartsClient: Sendable {
     }
 
     func ownedTitle(_ title: ExternalChartTitle) async throws -> MediaItem? {
+        try Task.checkCancellation()
+        let session = server.session
+        guard !session.token.isEmpty, !session.userID.isEmpty else { throw MediaServerError.http(401) }
+        let trustsMappedID = session.kind == .plex || title.libraryProviderKeys.isEmpty
         if let id = title.localItemID,
-           let item = try? await server.item(id), item.id == id, title.matchesLibraryItem(item) {
+           let item = try await checkedLibraryItem(id, matching: title, trustsMappedID: trustsMappedID) {
             return item
         }
-        guard server.session.kind != .plex else { return nil }
-        let kind = title.kind == .tv ? "Series" : "Movie"
-        let filter: URLQueryItem
-        if server.session.kind == .emby {
-            let providers = [title.tmdbID.map { "tmdb.\($0)" }, title.imdbID.map { "imdb.\($0)" }].compactMap { $0 }
-            guard !providers.isEmpty else { return nil }
-            filter = URLQueryItem(name: "AnyProviderIdEquals", value: providers.joined(separator: ","))
-        } else {
-            // Jellyfin ignores AnyProviderIdEquals. Bound the title search and
-            // accept it only when the result carries the same provider ID.
-            filter = URLQueryItem(name: "SearchTerm", value: title.title)
+        guard !title.libraryProviderKeys.isEmpty else { return nil }
+        switch session.kind {
+        case .plex:
+            return nil
+        case .emby:
+            guard let request = try embyProviderMatchRequest(for: title) else { return nil }
+            let page = try await libraryPage(request)
+            return page.items.prefix(title.libraryProviderKeys.count * 2).first(where: title.matchesLibraryItem)
+        case .jellyfin:
+            let search = URLQueryItem(name: "SearchTerm", value: title.title)
+            let page = try await libraryPage(libraryRequest(types: title.libraryType, limit: 24, filters: [search]))
+            if let matching = page.items.first(where: title.matchesLibraryItem) { return matching }
+            let index = libraryIndex ?? ExternalChartLibraryIndex()
+            let candidateIDs = try await index.candidates(for: title, session: session) { offset in
+                try await libraryPage(libraryProviderPageRequest(at: offset))
+            }
+            for id in candidateIDs {
+                if let item = try await checkedLibraryItem(id, matching: title) { return item }
+            }
+            return nil
         }
-        let query = [filter, URLQueryItem(name: "Recursive", value: "true"),
-                     URLQueryItem(name: "IncludeItemTypes", value: kind),
+    }
+
+    func libraryProviderPageRequest(at offset: Int) throws -> URLRequest {
+        guard server.session.kind == .jellyfin, offset >= 0 else { throw MediaServerError.invalidResponse }
+        return try libraryRequest(types: "Movie,Series", limit: 1000, filters: [
+            URLQueryItem(name: "ImageTypeLimit", value: "0"), URLQueryItem(name: "StartIndex", value: String(offset))
+        ])
+    }
+
+    func embyProviderMatchRequest(for title: ExternalChartTitle) throws -> URLRequest? {
+        guard server.session.kind == .emby else { return nil }
+        let ids = [title.tmdbID.map { "tmdb.\($0)" }, title.imdbID.map { "imdb.\($0)" }].compactMap { $0 }
+        guard !ids.isEmpty else { return nil }
+        let filter = URLQueryItem(name: "AnyProviderIdEquals", value: ids.joined(separator: ","))
+        return try libraryRequest(types: title.libraryType, limit: ids.count * 2, filters: [filter])
+    }
+
+    private func libraryRequest(types: String, limit: Int, filters: [URLQueryItem]) throws -> URLRequest {
+        let session = server.session
+        guard !session.token.isEmpty, !session.userID.isEmpty else { throw MediaServerError.http(401) }
+        let query = [URLQueryItem(name: "Recursive", value: "true"),
+                     URLQueryItem(name: "IncludeItemTypes", value: types),
                      URLQueryItem(name: "Fields", value: "ProviderIds"),
                      URLQueryItem(name: "EnableTotalRecordCount", value: "false"),
-                     URLQueryItem(name: "Limit", value: "24")]
-        let request = try server.request(path: ["Users", server.session.userID, "Items"], query: query)
+                     URLQueryItem(name: "Limit", value: String(limit))] + filters
+        return try server.request(path: ["Users", session.userID, "Items"], query: query)
+    }
+
+    private func libraryPage(_ request: URLRequest) async throws -> MediaPage {
+        try Task.checkCancellation()
         let page = try JSONDecoder().decode(MediaPage.self, from: await server.send(request))
-        return page.items.first(where: title.matchesLibraryItem)
+        try Task.checkCancellation()
+        return page
+    }
+
+    private func checkedLibraryItem(_ id: String, matching title: ExternalChartTitle, trustsMappedID: Bool = false) async throws -> MediaItem? {
+        try Task.checkCancellation()
+        do {
+            let item = try await server.item(id)
+            try Task.checkCancellation()
+            guard item.id == id else { return nil }
+            let matches = trustsMappedID ? title.matchesMappedLibraryItem(item) : title.matchesLibraryItem(item)
+            return matches ? item : nil
+        } catch MediaServerError.http(401) {
+            throw MediaServerError.http(401)
+        } catch {
+            try Task.checkCancellation()
+            return nil
+        }
     }
 
     private func request(path: [String], query: [URLQueryItem] = []) throws -> URLRequest {
@@ -122,21 +178,43 @@ struct ExternalChartTitle: Identifiable, Equatable, Sendable {
 
     var id: String { providerKeys[0] }
 
+    var libraryType: String { kind == .tv ? "Series" : "Movie" }
+
+    var libraryProviderKeys: [String] {
+        [tmdbID.map { "\(kind.rawValue):tmdb:\($0)" }, imdbID.map { "\(kind.rawValue):imdb:\($0)" }].compactMap { $0 }
+    }
+
     fileprivate var providerKeys: [String] {
-        [tmdbID.map { "\(kind.rawValue):tmdb:\($0)" },
-         imdbID.map { "\(kind.rawValue):imdb:\($0)" },
-         localItemID.map { "\(kind.rawValue):local:\($0)" }].compactMap { $0 }
+        libraryProviderKeys + [localItemID.map { "\(kind.rawValue):local:\($0)" }].compactMap { $0 }
     }
 
     func matchesLibraryItem(_ item: MediaItem) -> Bool {
-        guard item.type == (kind == .tv ? "Series" : "Movie"),
-              item.isMissing != true, item.isVirtualItem != true, item.isPlaceholder != true else { return false }
-        if item.id == localItemID { return true }
-        return (item.providerIDs ?? [:]).contains { key, value in
+        !Set(libraryProviderKeys).isDisjoint(with: item.chartLibraryProviderKeys)
+    }
+
+    fileprivate func matchesMappedLibraryItem(_ item: MediaItem) -> Bool {
+        item.id == localItemID && item.type == libraryType && item.isAvailableChartLibraryItem
+    }
+}
+
+extension MediaItem {
+    fileprivate var isAvailableChartLibraryItem: Bool {
+        !id.isEmpty && isMissing != true && isVirtualItem != true && isPlaceholder != true && locationType?.lowercased() != "virtual"
+    }
+
+    var chartLibraryProviderKeys: [String] {
+        guard isAvailableChartLibraryItem, let providerIDs else { return [] }
+        let kind: SeerrKind
+        switch type {
+        case "Movie": kind = .movie
+        case "Series": kind = .tv
+        default: return []
+        }
+        return providerIDs.compactMap { key, value in
             switch key.lowercased() {
-            case "tmdb": tmdbID.map { Int(value) == $0 } == true
-            case "imdb": imdbID == value.lowercased()
-            default: false
+            case "tmdb": Int(value).flatMap { $0 > 0 ? "\(kind.rawValue):tmdb:\($0)" : nil }
+            case "imdb": value.lowercased().validIMDbID.map { "\(kind.rawValue):imdb:\($0)" }
+            default: nil
             }
         }
     }

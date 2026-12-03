@@ -12,6 +12,7 @@ final class CatalogModel {
     }
 
     let server: MediaServer?
+    let externalChartLibraryIndex = ExternalChartLibraryIndex()
     private(set) var libraries: [MediaItem] = []
     private(set) var featured: MediaItem?
     private(set) var shelves: [Shelf] = []

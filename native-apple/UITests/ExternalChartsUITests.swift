@@ -58,7 +58,7 @@ final class ExternalChartsUITests: XCTestCase {
         let owned = app.buttons["external-chart.open-library"]
         XCTAssertTrue(owned.waitForExistence(timeout: 8), app.debugDescription)
         owned.tap()
-        XCTAssertTrue(app.staticTexts["The Library Copy"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["The Renamed Library Copy"].waitForExistence(timeout: 8), app.debugDescription)
         back(from: "Details")
         back(from: "Chart Movie 1")
 

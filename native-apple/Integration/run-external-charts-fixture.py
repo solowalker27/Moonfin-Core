@@ -56,10 +56,28 @@ class Fixture(BaseHTTPRequestHandler):
                 for position in range(1, 27)
             ]})
         elif path == "/Users/viewer/Items" and query.get("SearchTerm") == ["Chart Movie 1"]:
-            self.respond({"Items": [self.library_item("other", "Chart Movie 1", "999"),
-                                    self.library_item("correct", "The Library Copy", "501")]})
+            self.respond({"Items": [self.library_item("other", "Chart Movie 1", "999")]})
+        elif path == "/Users/viewer/Items" and "StartIndex" in query and query.get("Fields") == ["ProviderIds"]:
+            index = query.pop("StartIndex")[0]
+            if query != {"Recursive": ["true"], "IncludeItemTypes": ["Movie,Series"], "Fields": ["ProviderIds"],
+                         "ImageTypeLimit": ["0"], "EnableTotalRecordCount": ["false"], "Limit": ["1000"]}:
+                self.respond({}, 422)
+                return
+            pages = {
+                "0": [self.library_item("other", "Chart Movie 1", "999"),
+                      {**self.library_item("series", "Wrong Media Kind", "501"), "Type": "Series"}],
+                "2": [self.library_item("stale", "The Removed Copy", "501"),
+                      self.library_item("correct", "The Renamed Library Copy", "501")],
+                "4": [],
+            }
+            if index not in pages:
+                self.respond({}, 422)
+                return
+            self.respond({"Items": pages[index], "TotalRecordCount": 0})
+        elif path == "/Users/viewer/Items/stale":
+            self.respond(self.library_item("stale", "A Different Film", "502"))
         elif path == "/Users/viewer/Items/correct":
-            self.respond(self.library_item("correct", "The Library Copy", "501"))
+            self.respond(self.library_item("correct", "The Renamed Library Copy", "501"))
         elif path == "/Users/viewer/Items/Latest":
             self.respond([])
         elif path.startswith(("/Items", "/Shows", "/UserItems/Resume", "/Users/viewer/Items", "/Users/viewer/Views")):

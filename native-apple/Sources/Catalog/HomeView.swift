@@ -346,7 +346,7 @@ struct HomeView: View {
                                 SeerrManagedHomeShelf(shelf: managed, navigation: navigation)
                             } else if let chart = chart(for: row), let query = chartQuery {
                                 ExternalChartShelf(chart: chart, entries: externalCharts.items(in: chart, matching: query),
-                                                   client: ExternalChartsClient(context: query.context))
+                                                   client: ExternalChartsClient(context: query.context, libraryIndex: catalog.externalChartLibraryIndex))
                             } else if let shelf = gameShelves.first(where: { $0.id == row }), let client = gamesClient(for: gamesContext) {
                                 HomeGameShelfView(shelf: shelf, games: gameItems(for: row), client: client)
                             } else if let section = HomeReleaseSection(rawValue: row), let server = catalog.server,

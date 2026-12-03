@@ -97,7 +97,8 @@ struct LibrariesView: View {
                         .accessibilityIdentifier("catalog.genres.all")
                         if let discoverContext, !charts.isEmpty {
                             NavigationLink {
-                                ExternalChartDirectory(charts: charts, client: ExternalChartsClient(context: discoverContext))
+                                ExternalChartDirectory(charts: charts,
+                                                       client: ExternalChartsClient(context: discoverContext, libraryIndex: catalog.externalChartLibraryIndex))
                             } label: {
                                 Label("External Charts", systemImage: "chart.bar.xaxis")
                             }
