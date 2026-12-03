@@ -13,7 +13,8 @@ struct MoonfinSettingsView: View {
     @AppStorage(NativeBuiltInTheme.storageKey) private var builtInTheme = NativeBuiltInTheme.moonfin
     @AppStorage(ThemeStoreLibrary.storageKey) private var themeData = Data()
     @AppStorage("resumePlayback") private var resume = true
-    @AppStorage(PlaybackResumeRewindPreferences.storageKey) private var resumeRewindData = Data()
+    @AppStorage(PlaybackRewindPreferences.resumeStorageKey) private var resumeRewindData = Data()
+    @AppStorage(PlaybackRewindPreferences.unpauseStorageKey) private var unpauseRewindData = Data()
     private var playbackSkips = PlaybackSkipPreferences()
     @AppStorage(TrailerPlaybackPreferences.storageKey) private var trailerPreferencesData = Data()
     @AppStorage(PersonalRatingPreferences.storageKey) private var ratingPreferencesData = Data()
@@ -57,14 +58,14 @@ struct MoonfinSettingsView: View {
         })
     }
 
-    private var resumeRewind: Binding<PlaybackResumeRewind> {
+    private func rewindPreference(_ storage: Binding<Data>) -> Binding<PlaybackRewindInterval> {
         let accountID = accounts.active?.accountID ?? "demo"
         return Binding(get: {
-            PlaybackResumeRewindPreferences(data: resumeRewindData).interval(for: accountID)
+            PlaybackRewindPreferences(data: storage.wrappedValue).interval(for: accountID)
         }, set: { interval in
-            var preferences = PlaybackResumeRewindPreferences(data: resumeRewindData)
+            var preferences = PlaybackRewindPreferences(data: storage.wrappedValue)
             preferences.set(interval, for: accountID)
-            resumeRewindData = preferences.data
+            storage.wrappedValue = preferences.data
         })
     }
 
@@ -296,10 +297,14 @@ struct MoonfinSettingsView: View {
                     .accessibilityIdentifier("syncPlay.settings")
                 }
                 Toggle("Resume from Last Position", isOn: $resume)
-                Picker("Resume Rewind", selection: resumeRewind) {
-                    ForEach(PlaybackResumeRewind.allCases) { Text($0.title).tag($0) }
+                Picker("Resume Rewind", selection: rewindPreference($resumeRewindData)) {
+                    ForEach(PlaybackRewindInterval.allCases) { Text($0.title).tag($0) }
                 }
                 .accessibilityIdentifier("settings.playback.resumeRewind")
+                Picker("Unpause Rewind", selection: rewindPreference($unpauseRewindData)) {
+                    ForEach(PlaybackRewindInterval.allCases) { Text($0.title).tag($0) }
+                }
+                .accessibilityIdentifier("settings.playback.unpauseRewind")
                 Picker("Skip Back Length", selection: playbackSkips.$backward) {
                     ForEach(PlaybackSkipInterval.allCases) { Text($0.title).tag($0) }
                 }

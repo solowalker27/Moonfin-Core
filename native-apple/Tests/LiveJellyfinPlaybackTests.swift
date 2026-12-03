@@ -52,6 +52,29 @@ final class LiveJellyfinPlaybackTests: XCTestCase {
     }
 
     @MainActor
+    func testUnpauseRewindKeepsTheLiveJellyfinSessionAndReportsTheEditedSourceTime() async throws {
+        let (server, media) = try await fixture(named: "Moonfin EDL Fixture")
+        var playbackRequest = request(for: media, on: server)
+        playbackRequest.resumeTicks = 180_000_000
+        playbackRequest.unpauseRewind = .five
+        let playback = NativePlayerSession(request: playbackRequest)
+        defer { playback.stop() }
+        await playback.start()
+        try await waitForPlayback(playback) { (17.95..<19).contains($0) && playback.player.rate > 0 }
+        let playSession = try XCTUnwrap(playback.resolvedPlaySessionID)
+
+        playback.player.pause()
+        try await waitForPlayback(playback) { $0 >= 17.95 && playback.player.timeControlStatus == .paused }
+        playback.player.play()
+        try await waitForPlayback(playback) { (13.95..<15.5).contains($0) && playback.player.rate > 0 }
+        XCTAssertEqual(playback.resolvedPlaySessionID, playSession)
+
+        playback.stop()
+        let position = try await waitForPosition(media, on: server, in: 139_500_000...155_000_000)
+        XCTAssertGreaterThanOrEqual(position, 139_500_000)
+    }
+
+    @MainActor
     func testForcedLiveJellyfinTranscodeKeepsEDLOnTheSourceTimeline() async throws {
         let (server, media) = try await fixture(named: "Moonfin EDL Fixture")
         let playback = NativePlayerSession(request: request(for: media, on: server))

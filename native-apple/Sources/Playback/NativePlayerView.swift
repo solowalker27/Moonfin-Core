@@ -347,23 +347,7 @@ struct NativePlayerView: View {
         .task(id: remoteSignal?.id) {
             guard !synchronized, let command = remoteSignal?.command else { return }
             switch command {
-            case .pause:
-                #if MOONFIN_AETHER_COMPATIBILITY
-                if session.compatibilityPlayback != nil {
-                    session.setCompatibilityPlaying(false)
-                    return
-                }
-                #endif
-                session.player.pause()
-            case .resume:
-                #if MOONFIN_AETHER_COMPATIBILITY
-                if session.compatibilityPlayback != nil {
-                    session.setCompatibilityPlaying(true)
-                    return
-                }
-                #endif
-                session.player.play()
-            case .toggle: session.togglePlayback()
+            case .pause, .resume, .toggle: session.applyRemotePlayback(command)
             case .seek(let ticks):
                 await session.seekFromNavigation(to: Double(ticks) / 10_000_000)
             case .skip(let direction): await session.seekRelative(by: playbackSkips.offset(for: direction))

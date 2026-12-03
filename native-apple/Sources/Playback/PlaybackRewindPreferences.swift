@@ -1,6 +1,6 @@
 import Foundation
 
-enum PlaybackResumeRewind: Int, CaseIterable, Identifiable {
+enum PlaybackRewindInterval: Int, CaseIterable, Identifiable {
     case disabled = 0
     case five = 5
     case ten = 10
@@ -20,8 +20,9 @@ enum PlaybackResumeRewind: Int, CaseIterable, Identifiable {
     }
 }
 
-struct PlaybackResumeRewindPreferences {
-    static let storageKey = "playback.resumeRewindByAccount"
+struct PlaybackRewindPreferences {
+    static let resumeStorageKey = "playback.resumeRewindByAccount"
+    static let unpauseStorageKey = "playback.unpauseRewindByAccount"
 
     private var intervals: [String: Int]
 
@@ -29,11 +30,11 @@ struct PlaybackResumeRewindPreferences {
         intervals = (try? JSONDecoder().decode([String: Int].self, from: data)) ?? [:]
     }
 
-    func interval(for accountID: String) -> PlaybackResumeRewind {
-        intervals[accountID].flatMap(PlaybackResumeRewind.init(rawValue:)) ?? .disabled
+    func interval(for accountID: String) -> PlaybackRewindInterval {
+        intervals[accountID].flatMap(PlaybackRewindInterval.init(rawValue:)) ?? .disabled
     }
 
-    mutating func set(_ interval: PlaybackResumeRewind, for accountID: String) {
+    mutating func set(_ interval: PlaybackRewindInterval, for accountID: String) {
         intervals[accountID] = interval == .disabled ? nil : interval.rawValue
     }
 

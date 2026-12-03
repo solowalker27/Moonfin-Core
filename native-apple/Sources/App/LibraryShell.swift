@@ -38,14 +38,15 @@ struct MoonfinLibraryShell: View {
     @AppStorage(RemoteReceiverClient.enabledKey) private var receivesRemoteControl = false
     @AppStorage("autoplayNextEpisode") private var autoplayNextEpisode = true
     @AppStorage("resumePlayback") private var resume = true
-    @AppStorage(PlaybackResumeRewindPreferences.storageKey) private var resumeRewindData = Data()
+    @AppStorage(PlaybackRewindPreferences.resumeStorageKey) private var resumeRewindData = Data()
+    @AppStorage(PlaybackRewindPreferences.unpauseStorageKey) private var unpauseRewindData = Data()
     @AppStorage("applyEDL") private var applyEDL = true
     @AppStorage("maximumBitrate") private var maximumBitrate = 0
 
     private var kidsModePolicy: KidsModePolicy { KidsModePolicy(enabled: accounts.kidsMode.isEnabled) }
     private var accountID: String { session?.accountID ?? "demo" }
-    private var resumeRewind: PlaybackResumeRewind {
-        PlaybackResumeRewindPreferences(data: resumeRewindData).interval(for: accountID)
+    private var resumeRewind: PlaybackRewindInterval {
+        PlaybackRewindPreferences(data: resumeRewindData).interval(for: accountID)
     }
 
     private struct RemoteNotice {
@@ -487,7 +488,8 @@ struct MoonfinLibraryShell: View {
             localURL: local, isAudio: isAudio, isLive: isLive, isEpisode: isEpisode, deviceID: session?.deviceID,
             maxStreamingBitrate: maximumBitrate > 0 ? maximumBitrate : nil,
             supportsMediaSegments: local == nil && session?.kind == .jellyfin && !isLive && !isAudio,
-            serverKind: session?.kind, isAudiobook: isAudiobook, accountID: accountID, audiobookArtworkURL: audiobookArtworkURL
+            serverKind: session?.kind, isAudiobook: isAudiobook, accountID: accountID, audiobookArtworkURL: audiobookArtworkURL,
+            unpauseRewind: PlaybackRewindPreferences(data: unpauseRewindData).interval(for: accountID)
         )
     }
 

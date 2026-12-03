@@ -193,6 +193,7 @@ final class NativePlayerSession {
     @ObservationIgnored private var navigationClient: PlaybackNavigationClient?
     @ObservationIgnored private var navigationImageGenerator: AVAssetImageGenerator?
     @ObservationIgnored private var navigationResumeRate: Float?
+    @ObservationIgnored private var unpauseRewindPosition: Double?
     @ObservationIgnored private var audiobookSleepTimer = AudiobookSleepTimer()
     @ObservationIgnored private var audiobookSleepFinishedAt: Double?
     @ObservationIgnored private var subtitleLoad: Task<Void, Never>?
@@ -422,6 +423,29 @@ final class NativePlayerSession {
         else { player.pause() }
     }
 
+    func applyRemotePlayback(_ command: RemoteReceiverEvent.Transport) {
+        let wantsPlayback: Bool
+        switch command {
+        case .pause: wantsPlayback = false
+        case .resume: wantsPlayback = true
+        case .toggle: wantsPlayback = isPaused
+        default: return
+        }
+        #if MOONFIN_AETHER_COMPATIBILITY
+        if compatibilityPlayback != nil {
+            setCompatibilityPlaying(wantsPlayback)
+            return
+        }
+        #endif
+        if command == .toggle { onActivity?() }
+        if wantsPlayback {
+            unpauseRewindPosition = nil
+            player.play()
+        } else {
+            player.pause()
+        }
+    }
+
     func seekRelative(by seconds: Double) async {
         if request.isLive {
             await seekLiveTV(.skip(seconds))
@@ -577,6 +601,7 @@ final class NativePlayerSession {
     func seekFromNavigation(to position: Double) async {
         guard !request.isLive, !seeking, !isFinished, prompt == nil,
               position.isFinite, position >= 0 else { return }
+        unpauseRewindPosition = nil
         #if MOONFIN_AETHER_COMPATIBILITY
         if let playback = compatibilityPlayback {
             let attempt = generation
@@ -710,6 +735,7 @@ final class NativePlayerSession {
     func resumeAfterNavigation() {
         guard let rate = navigationResumeRate else { return }
         navigationResumeRate = nil
+        unpauseRewindPosition = nil
         if !isFinished, prompt == nil, expiredAudiobookSleep == nil { player.playImmediately(atRate: rate) }
     }
 
@@ -1331,20 +1357,31 @@ final class NativePlayerSession {
         notificationObservers = [
             center.addObserver(forName: AVPlayer.rateDidChangeNotification, object: player, queue: .main) { [weak self] notice in
                 let reason = notice.userInfo?[rateChangeReasonKey] as? String
-                guard reason == AVPlayer.RateDidChangeReason.setRateCalled.rawValue else { return }
                 MainActor.assumeIsolated {
                     guard let self, self.generation == attempt else { return }
+                    guard reason == AVPlayer.RateDidChangeReason.setRateCalled.rawValue else {
+                        self.unpauseRewindPosition = nil
+                        return
+                    }
                     self.updateLivePlaybackIntent()
                     guard !self.isLoading, !self.seeking, !self.isFinished,
-                          self.prompt == nil, self.navigationResumeRate == nil, self.player.rate == 0 else { return }
-                    self.onActivity?()
+                          self.prompt == nil, self.navigationResumeRate == nil else { return }
+                    self.considerUnpauseRewind()
+                    if self.player.rate == 0 { self.onActivity?() }
                 }
             },
             center.addObserver(forName: AVPlayerItem.mediaSelectionDidChangeNotification, object: item, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.mediaSelectionChanged(for: item) }
             },
             center.addObserver(forName: AVPlayerItem.timeJumpedNotification, object: item, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.timeChanged(afterSeek: true) }
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if let pause = self.unpauseRewindPosition,
+                       abs(pause - self.currentMediaTime) >= Self.unpausePositionTolerance {
+                        self.unpauseRewindPosition = nil
+                    }
+                    self.timeChanged(afterSeek: true)
+                }
             },
             center.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.itemEnded(item) }
@@ -1383,6 +1420,28 @@ final class NativePlayerSession {
                 guard let self, self.generation == attempt else { return }
                 self.timeChanged()
             }
+        }
+    }
+
+    private static let unpausePositionTolerance = 0.1
+
+    private func considerUnpauseRewind() {
+        guard !request.isAudio, !request.isLive, !startsPaused, request.unpauseRewind != .disabled,
+              let item = player.currentItem else { return }
+        let current = currentMediaTime
+        if player.timeControlStatus == .paused {
+            unpauseRewindPosition = current
+            return
+        }
+        guard let pausedPosition = unpauseRewindPosition else { return }
+        unpauseRewindPosition = nil
+        guard abs(current - pausedPosition) < Self.unpausePositionTolerance, pausedPosition > 0 else { return }
+        let target = max(0, pausedPosition - Double(request.unpauseRewind.rawValue))
+        let attempt = generation
+        Task { [weak self, weak item] in
+            guard let self, let item, self.generation == attempt, self.player.currentItem === item,
+                  self.player.timeControlStatus != .paused, abs(self.currentMediaTime - current) < 0.5 else { return }
+            await self.seekFromNavigation(to: target)
         }
     }
 
@@ -1557,6 +1616,7 @@ final class NativePlayerSession {
     }
 
     private func removeItemObservers() {
+        unpauseRewindPosition = nil
         mediaTracks.reset()
         if let periodicObserver {
             player.removeTimeObserver(periodicObserver)
