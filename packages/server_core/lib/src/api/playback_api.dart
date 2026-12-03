@@ -32,3 +32,14 @@ abstract class PlaybackApi {
     String? liveStreamId,
   });
 }
+
+typedef EdlExportResponse = ({int? statusCode, List<int> bytes});
+
+/// Optional playback API capability for fetching an EDL file using the active
+/// server session. The response retains the file bytes or server diagnostics.
+abstract interface class EdlExportApi {
+  Future<EdlExportResponse> getEdlExport(
+    String itemId, {
+    String? mediaSourceId,
+  });
+}

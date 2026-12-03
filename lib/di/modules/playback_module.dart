@@ -49,6 +49,7 @@ import '../../platform/pip_service.dart';
 import '../../preference/preference_constants.dart';
 import '../../preference/user_preferences.dart';
 import '../../syncplay/syncplay_manager.dart';
+import '../../ui/widgets/edl_playback_dialog.dart';
 import '../../watch_party/silo_watch_party_manager.dart';
 import '../../watch_party/watch_party_rooms_service.dart';
 import '../../util/platform_detection.dart';
@@ -681,6 +682,7 @@ void registerPlaybackModule() {
   );
 
   manager.setExternalPlaybackDecider(ExternalPlayerPolicy.coversQueue);
+  manager.setEdlErrorDecider(confirmPlaybackWithoutEdl);
   manager.setNextSeasonItemsProvider(_nextSeasonItemsProvider);
   manager.setResolverConfigurator(_ensureResolverForItem);
   final audioArbiter = PlaybackArbiter();
@@ -834,6 +836,11 @@ void setActiveStreamResolver(MediaServerClient client) {
   final manager = _getIt<PlaybackManager>();
   manager.setResolver(resolver);
   manager.setPlayerService(service);
+  manager.setEdlLoader(
+    client.serverType == ServerType.jellyfin
+        ? JellyfinEdlService(client).load
+        : null,
+  );
 
   _currentActiveResolverClient = client;
 }

@@ -2709,6 +2709,18 @@
   "@playbackFailedForTrailer": {
     "description": "Error when trailer playback fails"
   },
+  "edlPlaybackErrorTitle": "Couldn't apply playback edits",
+  "@edlPlaybackErrorTitle": {
+    "description": "Title when edits from the Jellyfin EDL plugin cannot be loaded or applied"
+  },
+  "edlPlaybackErrorMessage": "Play this video without the cuts and mutes from the Jellyfin EDL plugin?",
+  "@edlPlaybackErrorMessage": {
+    "description": "Asks whether to continue playback without applying the Jellyfin EDL edits"
+  },
+  "edlPlayAnyway": "Play Anyway",
+  "@edlPlayAnyway": {
+    "description": "Button to play the video without the cuts and mutes from the Jellyfin EDL plugin"
+  },
   "photoCountOf": "{current} / {total}",
   "@photoCountOf": {
     "description": "Photo counter showing current and total",

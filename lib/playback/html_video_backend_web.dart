@@ -38,18 +38,58 @@ extension type _MoonfinHlsBridge._(JSObject _) implements JSObject {
 
 class HtmlVideoBackend extends PlayerBackend
     with SubtitleDelayState
-    implements SecondarySubtitleBackend {
+    implements EdlMuteBackend, EdlTimelineBackend, SecondarySubtitleBackend {
   HtmlVideoBackend(this._prefs)
     : _viewType = 'moonfin-html-video-${_nextViewId++}' {
     _videoElement = _createVideoElement();
+    _installVideoEvents();
+    _registerViewFactory();
+  }
+
+  void _installVideoEvents() {
+    final element = _videoElement;
+    bool isCurrent() => !_disposed && identical(element, _videoElement);
+    for (final name in ['playing', 'seeked', 'ratechange', 'loadeddata']) {
+      _videoElement.addEventListener(
+        name,
+        ((web.Event _) {
+          if (!isCurrent()) return;
+          _edlAudioWaiting = false;
+          _scheduleEdlAudio(force: true);
+        }).toJS,
+      );
+    }
+    for (final name in [
+      'pause',
+      'waiting',
+      'stalled',
+      'seeking',
+      'ended',
+      'emptied',
+    ]) {
+      _videoElement.addEventListener(
+        name,
+        ((web.Event _) {
+          if (!isCurrent()) return;
+          if (name == 'stalled' &&
+              element.readyState >= web.HTMLMediaElement.HAVE_FUTURE_DATA) {
+            return;
+          }
+          _edlAudioWaiting = true;
+          _cancelEdlAudioSchedule();
+        }).toJS,
+      );
+    }
     _videoElement.addEventListener(
       'error',
-      ((web.Event _) => _onVideoElementError()).toJS,
+      ((web.Event _) {
+        if (isCurrent()) _onVideoElementError();
+      }).toJS,
     );
     _videoElement.addEventListener(
       'seeked',
       ((web.Event _) {
-        if (_disposed) return;
+        if (!isCurrent()) return;
         // A seek starts a new placement context, unlike a dialogue gap.
         _primaryReferenceCues = const [];
         _positionSecondaryCues();
@@ -59,16 +99,15 @@ class HtmlVideoBackend extends PlayerBackend
     _videoElement.addEventListener(
       'enterpictureinpicture',
       ((web.Event _) {
-        if (!_disposed) inPictureInPicture.value = true;
+        if (isCurrent()) inPictureInPicture.value = true;
       }).toJS,
     );
     _videoElement.addEventListener(
       'leavepictureinpicture',
       ((web.Event _) {
-        if (!_disposed) inPictureInPicture.value = false;
+        if (isCurrent()) inPictureInPicture.value = false;
       }).toJS,
     );
-    _registerViewFactory();
   }
 
   static int _nextViewId = 1;
@@ -77,9 +116,220 @@ class HtmlVideoBackend extends PlayerBackend
   final UserPreferences _prefs;
   final String _viewType;
 
-  late final web.HTMLVideoElement _videoElement;
+  late web.HTMLVideoElement _videoElement;
   final List<({String url, web.HTMLTrackElement element})> _externalTracks = [];
   JSAny? _hlsController;
+  web.AudioContext? _edlAudioContext;
+  web.MediaElementAudioSourceNode? _edlAudioSource;
+  web.GainNode? _edlGain;
+  EdlPlaybackPolicy? _edlAudioPolicy;
+  Duration _edlAudioTimelineOffset = Duration.zero;
+  bool _edlAudioWaiting = false;
+  bool _edlImmediateMute = false;
+  ({double origin, double rate})? _edlAudioAnchor;
+  int _edlAudioScheduleVersion = 0;
+
+  Future<void> _ensureEdlAudioGraph() async {
+    if (_edlAudioContext != null) return;
+    final context = web.AudioContext(
+      web.AudioContextOptions(latencyHint: 'interactive'.toJS),
+    );
+    web.MediaElementAudioSourceNode? source;
+    web.GainNode? gain;
+    try {
+      // Resume before binding the element, so denied autoplay leaves its
+      // normal audio route available for the user's Play Anyway decision.
+      await context.resume().toDart.timeout(const Duration(seconds: 3));
+      if (_disposed) {
+        await context.close().toDart;
+        return;
+      }
+      context.destination.channelCount = context.destination.maxChannelCount;
+      gain = context.createGain();
+      gain.connect(context.destination);
+      source = context.createMediaElementSource(_videoElement);
+      source.connect(gain);
+    } catch (error) {
+      source?.disconnect();
+      gain?.disconnect();
+      unawaited(context.close().toDart.catchError((Object _) => null));
+      if (source != null) _replaceUnloadedVideoElement();
+      throw StateError(
+        'The browser could not initialize EDL audio processing: $error',
+      );
+    }
+    _edlAudioContext = context;
+    _edlAudioSource = source;
+    _edlGain = gain;
+    // Keep the graph inspectable for playback diagnostics and output captures.
+    _videoElement.setProperty('moonfinEdlAudioContext'.toJS, context);
+    _videoElement.setProperty('moonfinEdlGainNode'.toJS, gain);
+    context.addEventListener(
+      'statechange',
+      ((web.Event _) {
+        if (!_disposed) _scheduleEdlAudio(force: true);
+      }).toJS,
+    );
+  }
+
+  void _replaceUnloadedVideoElement() {
+    final previous = _videoElement;
+    final replacement = _createVideoElement();
+    previous.parentNode?.replaceChild(replacement, previous);
+    _videoElement = replacement;
+    _installVideoEvents();
+  }
+
+  Future<void> _discardEdlAudioGraph() async {
+    _edlAudioSource?.disconnect();
+    _edlGain?.disconnect();
+    final context = _edlAudioContext;
+    _edlAudioSource = null;
+    _edlGain = null;
+    _edlAudioContext = null;
+    _edlAudioAnchor = null;
+    if (context == null) return;
+    try {
+      await context.close().toDart;
+    } catch (_) {}
+    _replaceUnloadedVideoElement();
+  }
+
+  Future<void> _resumeEdlAudio() async {
+    final context = _edlAudioContext;
+    if (context == null || context.state == 'running') return;
+    await context.resume().toDart.timeout(const Duration(seconds: 3));
+    if (!_disposed && context.state != 'running') {
+      throw StateError('The browser could not start EDL audio processing.');
+    }
+  }
+
+  @override
+  Future<void> setEdlTimeline(
+    EdlPlaybackPolicy? policy, {
+    Duration timelineOffset = Duration.zero,
+  }) async {
+    if (_disposed) return;
+    _edlAudioPolicy = policy?.hasMuteActions == true ? policy : null;
+    _edlAudioTimelineOffset = timelineOffset;
+    _edlImmediateMute = false;
+    if (_edlAudioPolicy != null) {
+      try {
+        await _ensureEdlAudioGraph();
+        await _resumeEdlAudio();
+      } catch (_) {
+        // Initialization runs before the source opens. A context that fails
+        // to resume must not retain that element's only audio route.
+        await _discardEdlAudioGraph();
+        rethrow;
+      }
+      if (_disposed) return;
+    }
+    _videoElement.muted = false;
+    _scheduleEdlAudio(force: true);
+  }
+
+  double get _edlMediaSeconds =>
+      _videoElement.currentTime +
+      _edlAudioTimelineOffset.inMicroseconds / Duration.microsecondsPerSecond;
+
+  bool _edlMuteAt(double seconds) =>
+      _edlAudioPolicy?.shouldMuteAt(
+        Duration(
+          microseconds: (seconds * Duration.microsecondsPerSecond).round(),
+        ),
+      ) ??
+      _edlImmediateMute;
+
+  void _cancelEdlAudioSchedule() {
+    final context = _edlAudioContext;
+    final gain = _edlGain?.gain;
+    _edlAudioAnchor = null;
+    if (context == null || gain == null) return;
+    final now = context.currentTime;
+    gain.cancelScheduledValues(now);
+    gain.setValueAtTime(_edlMuteAt(_edlMediaSeconds) ? 0 : 1, now);
+  }
+
+  void _scheduleEdlAudio({bool force = false}) {
+    final context = _edlAudioContext;
+    final gain = _edlGain?.gain;
+    if (_disposed || context == null || gain == null) return;
+    final policy = _edlAudioPolicy;
+    if (policy == null ||
+        _edlAudioWaiting ||
+        _videoElement.paused ||
+        _videoElement.seeking ||
+        _videoElement.ended ||
+        _videoElement.readyState < web.HTMLMediaElement.HAVE_FUTURE_DATA ||
+        context.state != 'running') {
+      _cancelEdlAudioSchedule();
+      return;
+    }
+
+    final media = _edlMediaSeconds;
+    final rate = _videoElement.playbackRate;
+    if (!media.isFinite || !rate.isFinite || rate <= 0) return;
+    final now = context.currentTime;
+    final performanceNow = web.window.performance.now();
+    final timestamp = context.getOutputTimestamp();
+    final timestampReady =
+        timestamp.contextTime > 0 && timestamp.performanceTime > 0;
+    // Pair the element's source position with the graph's render clock, so
+    // source samples and scheduled gain changes pass through the same queue.
+    // Output timestamps describe downstream presentation and are retained
+    // for diagnostics, rather than subtracting that queue from this mapping.
+    final outputTime = timestampReady
+        ? timestamp.contextTime +
+              (performanceNow - timestamp.performanceTime) / 1000
+        : now - context.baseLatency;
+    final origin = now - media / rate;
+    final previous = _edlAudioAnchor;
+    if (!force &&
+        previous != null &&
+        previous.rate == rate &&
+        (previous.origin - origin).abs() < 0.002) {
+      return;
+    }
+    _edlAudioAnchor = (origin: origin, rate: rate);
+
+    gain.cancelScheduledValues(now);
+    final renderingMedia = (now - origin) * rate;
+    gain.setValueAtTime(_edlMuteAt(renderingMedia) ? 0 : 1, now);
+    final scheduled = <Map<String, Object>>[];
+    for (final range in policy.muteRanges) {
+      final start = range.start.inMicroseconds / Duration.microsecondsPerSecond;
+      final end = range.end.inMicroseconds / Duration.microsecondsPerSecond;
+      final muteTime = origin + start / rate;
+      final restoreTime = origin + end / rate;
+      if (muteTime > now) gain.setValueAtTime(0, muteTime);
+      if (restoreTime > now) gain.setValueAtTime(1, restoreTime);
+      if (restoreTime > now) {
+        scheduled.add({
+          'start': start,
+          'end': end,
+          'muteContextTime': muteTime,
+          'restoreContextTime': restoreTime,
+        });
+      }
+    }
+    _videoElement.setProperty(
+      'moonfinEdlAudioSchedule'.toJS,
+      {
+        'version': ++_edlAudioScheduleVersion,
+        'mediaTime': media,
+        'rate': rate,
+        'contextTime': now,
+        'performanceTime': performanceNow,
+        'outputContextTime': outputTime,
+        'timestampContextTime': timestamp.contextTime,
+        'timestampPerformanceTime': timestamp.performanceTime,
+        'baseLatency': context.baseLatency,
+        'origin': origin,
+        'ranges': scheduled,
+      }.jsify(),
+    );
+  }
 
   WebSubtitleOverlay? _subtitleOverlay;
   bool _primaryUsesOverlay = false;
@@ -266,6 +516,7 @@ class HtmlVideoBackend extends PlayerBackend
 
   void _pollState() {
     if (_disposed) return;
+    _scheduleEdlAudio();
     final viewport = (_videoElement.clientWidth, _videoElement.clientHeight);
     if (_lastCueViewport != viewport) {
       _lastCueViewport = viewport;
@@ -536,7 +787,9 @@ class HtmlVideoBackend extends PlayerBackend
     // attribute, so it has to be set here rather than on the native path.
     // Asking for CORS on a same origin stream only gives playback another way
     // to fail, and the element outlives the source, so it comes back off again.
-    if (_isCrossOrigin(url)) {
+    // A graph-bound element also needs CORS when a same-origin URL redirects
+    // elsewhere. Otherwise Web Audio can receive silence from a playable URL.
+    if (_edlAudioContext != null || _isCrossOrigin(url)) {
       _videoElement.crossOrigin = 'anonymous';
     } else {
       _videoElement.removeAttribute('crossorigin');
@@ -595,6 +848,15 @@ class HtmlVideoBackend extends PlayerBackend
     _completed = false;
     _completedStream.add(false);
 
+    _edlAudioWaiting = true;
+    await setEdlTimeline(
+      payload['edlPolicy'] as EdlPlaybackPolicy?,
+      timelineOffset: payload['edlTimelineOffset'] as Duration? ?? Duration.zero,
+    );
+    if (_edlAudioPolicy == null) await setEdlMuted(payload['edlMuted'] == true);
+    if (!_isCurrentSource(source)) return;
+    if (autoPlay) await _resumeEdlAudio();
+    if (!_isCurrentSource(source)) return;
     await _applySource(url, container: container, startPosition: startPosition);
     if (!_isCurrentSource(source)) return;
     // Style the first cue even if it arrives before the initial viewport poll.
@@ -651,6 +913,8 @@ class HtmlVideoBackend extends PlayerBackend
     if (_disposed) return;
     final generation = ++_playbackGeneration;
     try {
+      await _resumeEdlAudio();
+      if (!_isCurrentPlaybackRequest(generation)) return;
       await _videoElement.play().toDart;
       if (!_isCurrentPlaybackRequest(generation)) return;
       _setPlaying(true);
@@ -669,6 +933,8 @@ class HtmlVideoBackend extends PlayerBackend
   Future<void> pause() async {
     if (_disposed) return;
     ++_playbackGeneration;
+    _edlAudioWaiting = true;
+    _cancelEdlAudioSchedule();
     _videoElement.pause();
     _setPlaying(false);
     _setBuffering(false);
@@ -679,6 +945,7 @@ class HtmlVideoBackend extends PlayerBackend
     if (_disposed) return;
     ++_sourceGeneration;
     ++_playbackGeneration;
+    await setEdlTimeline(null);
     _videoElement.pause();
     _detachHlsJsSource();
     _videoElement.removeAttribute('src');
@@ -702,8 +969,11 @@ class HtmlVideoBackend extends PlayerBackend
   @override
   Future<void> seekTo(Duration position) async {
     if (_disposed) return;
+    _edlAudioWaiting = true;
+    _cancelEdlAudioSchedule();
     final seconds = position.inMilliseconds / 1000;
     _videoElement.currentTime = seconds;
+    _cancelEdlAudioSchedule();
     _setPosition(position);
   }
 
@@ -761,6 +1031,7 @@ class HtmlVideoBackend extends PlayerBackend
     _playbackSpeed = speed;
     if (_disposed) return;
     _videoElement.playbackRate = speed;
+    _scheduleEdlAudio(force: true);
   }
 
   @override
@@ -877,6 +1148,17 @@ class HtmlVideoBackend extends PlayerBackend
   @override
   Future<void> waitForEmbeddedSubtitleCount(int count) async {
     await waitForTracksReady();
+  }
+
+  @override
+  Future<void> setEdlMuted(bool muted) async {
+    if (_disposed) return;
+    _edlImmediateMute = muted;
+    if (_edlGain != null) {
+      _cancelEdlAudioSchedule();
+    } else {
+      _videoElement.muted = muted;
+    }
   }
 
   @override
@@ -1801,6 +2083,9 @@ class HtmlVideoBackend extends PlayerBackend
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _edlAudioSource?.disconnect();
+    _edlGain?.disconnect();
+    unawaited(_edlAudioContext?.close().toDart);
     _stopStatePolling();
     _clearExternalTracks();
     _subtitleOverlay?.dispose();

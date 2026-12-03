@@ -28,8 +28,13 @@ import 'subtitle_fonts.dart';
 /// music, audiobooks and offline playback. Unlike the tvOS sibling there is
 /// no native player UI: Flutter owns the OSD and the video arrives through
 /// the `moonfin/aether_video` platform view.
-class AetherBackend with SubtitleDelayState, AppleSecondarySubtitleControls
-    implements PlayerBackend, SubtitleLoadingBackend, SecondarySubtitleBackend {
+class AetherBackend
+    with SubtitleDelayState, AppleSecondarySubtitleControls
+    implements
+        PlayerBackend,
+        EdlMuteBackend, EdlTimelineBackend, EdlTimelineFallbackBackend,
+        SubtitleLoadingBackend,
+        SecondarySubtitleBackend {
   AetherBackend(this._prefs) {
     _eventSub = _events.receiveBroadcastStream().listen(
       _handleEvent,
@@ -321,6 +326,13 @@ class AetherBackend with SubtitleDelayState, AppleSecondarySubtitleControls
       'url': url,
       'headers': headers,
       'autoPlay': autoPlay,
+      'edlMuted': payload['edlMuted'] == true,
+      'edlMuteRanges': [
+        for (final range in (payload['edlPolicy'] as EdlPlaybackPolicy?)?.muteRanges ?? const <({Duration start, Duration end})>[])
+          {'start': range.start.inMicroseconds / Duration.microsecondsPerSecond,
+           'end': range.end.inMicroseconds / Duration.microsecondsPerSecond},
+      ],
+      'edlTimelineOffset': (payload['edlTimelineOffset'] as Duration? ?? Duration.zero).inMicroseconds / Duration.microsecondsPerSecond,
       'startPositionMs': startPosition.inMilliseconds,
       'audioStreamIndex': (payload['audioStreamIndex'] as num?)?.toInt() ?? -1,
       'audioBridgeLossless': usesLosslessAudioBridge(
@@ -673,6 +685,28 @@ class AetherBackend with SubtitleDelayState, AppleSecondarySubtitleControls
       'satisfied=$satisfied '
       'waited=${DateTime.now().difference(started).inMilliseconds}ms',
     );
+  }
+
+  @override
+  Future<void> setEdlTimeline(
+    EdlPlaybackPolicy? policy, {
+    Duration timelineOffset = Duration.zero,
+  }) async {
+    await _control.invokeMethod<void>('setEdlTimeline', {
+      'ranges': [
+        for (final range in policy?.muteRanges ?? const <({Duration start, Duration end})>[])
+          {
+            'start': range.start.inMicroseconds / Duration.microsecondsPerSecond,
+            'end': range.end.inMicroseconds / Duration.microsecondsPerSecond,
+          },
+      ],
+      'timelineOffset': timelineOffset.inMicroseconds / Duration.microsecondsPerSecond,
+    });
+  }
+
+  @override
+  Future<void> setEdlMuted(bool muted) async {
+    await _control.invokeMethod<void>('setEdlMuted', {'muted': muted});
   }
 
   @override

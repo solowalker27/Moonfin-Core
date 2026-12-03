@@ -20,7 +20,10 @@ import 'subtitle_fonts.dart';
 
 class Media3PlayerBackend extends PlayerBackend
     with SubtitleDelayState
-    implements SubtitleLoadingBackend, SecondarySubtitleBackend {
+    implements
+        EdlMuteBackend,
+        SubtitleLoadingBackend,
+        SecondarySubtitleBackend {
   @override
   bool get supportsSecondarySubtitleDelay => true;
   @override
@@ -1432,6 +1435,8 @@ class Media3PlayerBackend extends PlayerBackend
       'audioDelayMs': (_audioDelaySeconds * 1000).round(),
       'subtitleDelayMs': (subtitleDelaySeconds * 1000).round(),
       'volumeBoostLevel': _volumeBoostLevel,
+      'edlMuted': payload['edlMuted'] == true,
+      'edlHasMuteActions': payload['edlHasMuteActions'] == true,
       'preview': isPreview,
     });
     await _invoke<void>('setRepeatMode', {
@@ -1799,6 +1804,11 @@ class Media3PlayerBackend extends PlayerBackend
       await waitForTracksReady();
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
+  }
+
+  @override
+  Future<void> setEdlMuted(bool muted) async {
+    await _control.invokeMethod<void>('setEdlMuted', {'muted': muted});
   }
 
   @override

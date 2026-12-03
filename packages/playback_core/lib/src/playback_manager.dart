@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'chapter_steps.dart';
+import 'edl_playback_policy.dart';
 import 'media_stream_resolver.dart';
 import 'playback_arbiter.dart';
 import 'playback_refused_exception.dart';
@@ -118,10 +119,62 @@ void withholdExternalPgsSubtitles(Map<String, dynamic> profile) {
   );
 }
 
+class _EdlSession {
+  _EdlSession(
+    this.policy,
+    this.backend,
+    this.token, {
+    required this.muted,
+    required this.timelineOffset,
+  });
+
+  final EdlPlaybackPolicy policy;
+  final PlayerBackend backend;
+  final int token;
+  final Duration timelineOffset;
+  bool muted;
+  bool ownsMute = false;
+  bool ready = false;
+  bool handlingFailure = false;
+  int seekIntent = 0;
+  bool seeking = false;
+  bool resumeAfterSeek = false;
+  bool hasPausedForSeek = false;
+  Future<void>? muteChange;
+  Timer? muteBoundaryTimer;
+  ({Duration position, Duration time, double speed})? muteAnchor;
+  ({Duration position, Duration time})? lastMuteSample;
+  Duration? timedMutePosition;
+  ({Duration estimate, Duration sample, Duration sampleAge, double speed})?
+  heldMutePosition;
+  int speedRequest = 0;
+  bool changingSpeed = false;
+
+  void resetMuteClock() {
+    muteBoundaryTimer?.cancel();
+    muteBoundaryTimer = null;
+    muteAnchor = null;
+    lastMuteSample = null;
+    timedMutePosition = null;
+    heldMutePosition = null;
+  }
+}
+
 class PlaybackManager implements AudioOwnable {
+  /// [edlClock] can provide monotonic elapsed time for timing tests.
+  PlaybackManager({Duration Function()? edlClock}) : _edlClock = edlClock;
+
   static const _mediaReadyPollInterval = Duration(milliseconds: 100);
   static const _defaultMediaReadyTimeout = Duration(seconds: 60);
   static const _onlineStartupReadyTimeout = Duration(seconds: 15);
+  // Bridge ordinary backend reporting intervals without extrapolating
+  // indefinitely when the player stops reporting progress.
+  static const _edlMuteClockLifetime = Duration(milliseconds: 500);
+  static const _edlPositionJitter = Duration(milliseconds: 150);
+
+  final Duration Function()? _edlClock;
+  late final _edlStopwatch = Stopwatch()..start();
+  Duration get _edlNow => _edlClock?.call() ?? _edlStopwatch.elapsed;
 
   PlayerBackend? _backend;
   MediaStreamResolver? _resolver;
@@ -203,6 +256,13 @@ class PlaybackManager implements AudioOwnable {
   int? _pendingItemAudioStreamIndex;
   double _volume = 100;
   bool _isMuted = false;
+  EdlPlaybackLoader? _edlLoader;
+  Future<bool> Function(Object error)? _edlErrorDecider;
+  ({int itemEpoch, String mediaSourceId, EdlPlaybackLoader loader})? _edlKey;
+  EdlPlaybackPolicy? _edlPolicy;
+  _EdlSession? _edlSession;
+  Future<void>? _edlTimelineChange;
+  int _edlTimelineIntent = 0;
   int? _pendingItemSubtitleStreamIndex;
   String? _pendingItemMediaSourceId;
   String? _lastItemId;
@@ -1263,6 +1323,7 @@ class PlaybackManager implements AudioOwnable {
       return;
     }
     final previous = _backend;
+    _clearEdlSession();
     _streamRecoveryInFlight = false;
     _suppressNextGenericBackendError = false;
     _suppressedDecoderFailureEventId = null;
@@ -1284,6 +1345,24 @@ class PlaybackManager implements AudioOwnable {
 
   void setResolver(MediaStreamResolver resolver) {
     _resolver = resolver;
+  }
+
+  void setEdlLoader(EdlPlaybackLoader? loader) {
+    _edlLoader = loader;
+  }
+
+  /// Return true to continue the item without EDL enforcement.
+  void setEdlErrorDecider(Future<bool> Function(Object error)? decider) {
+    _edlErrorDecider = decider;
+  }
+
+  Future<bool> _playWithoutEdl(Object error) async {
+    _diagnosticLogger?.call('Jellyfin EDL: $error');
+    try {
+      return await _edlErrorDecider?.call(error) ?? false;
+    } catch (_) {
+      return false;
+    }
   }
 
   void setPlayerService(PlayerService service) {
@@ -1435,6 +1514,34 @@ class PlaybackManager implements AudioOwnable {
     interceptor,
   ) {
     _transportInterceptor = interceptor;
+    final session = _activeEdlSession;
+    if (session == null) return;
+    if (interceptor != null) {
+      session.resetMuteClock();
+      session.seekIntent++;
+      session.seeking = false;
+      session.resumeAfterSeek = false;
+      session.hasPausedForSeek = false;
+      unawaited(
+        _setEdlTimeline(
+          session,
+          null,
+        ).then((_) => _setEdlMute(session, false)).catchError((Object error) {
+          _diagnosticLogger?.call('Unable to release EDL mute: $error');
+        }),
+      );
+    } else {
+      unawaited(
+        _setEdlTimeline(session, session.policy).catchError((Object error) {
+          return _handleEdlFailure(
+            session,
+            error,
+            resumeAfter: state.isPlaying,
+          );
+        }),
+      );
+      _observeEdlPosition(state.position);
+    }
   }
 
   /// Whether transport actions are being routed to a coordinator (SyncPlay)
@@ -1469,9 +1576,11 @@ class PlaybackManager implements AudioOwnable {
     }
     _streamSubs.addAll([
       backend.positionStream.listen((pos) {
+        if (!identical(backend, _backend)) return;
         final position = _mediaPosition(pos);
         state.setPosition(position);
         if (pos > Duration.zero) _lastKnownPosition = position;
+        _observeEdlPosition(position);
         // A backend can refuse a speed it was given - bitstreamed audio cannot
         // be time stretched - so track what it actually settled on rather than
         // leaving the UI showing a rate that is not happening.
@@ -1497,12 +1606,14 @@ class PlaybackManager implements AudioOwnable {
         // progress report can tell a viewer pause from a starved stream.
         state.setPlayWhenReady(backend.playWhenReady);
         state.setPlaying(playing);
+        _refreshEdlMuteClock(backend);
         _onProgressStreamsUpdated();
         _evaluateLiveStallWatchdog();
       }),
       backend.bufferingStream.listen((buffering) {
         state.setPlayWhenReady(backend.playWhenReady);
         state.setBuffering(buffering);
+        _refreshEdlMuteClock(backend);
         // On web/MediaKit, buffering going false while playing is already
         // true is the moment playback actually resumes -- the playing
         // stream never fires again to tell us. Run the same bookkeeping
@@ -1519,6 +1630,469 @@ class PlaybackManager implements AudioOwnable {
         errorStream.listen(_onBackendErrorEvent, onError: (_) {}),
       );
     }
+  }
+
+  _EdlSession? get _activeEdlSession {
+    final session = _edlSession;
+    return session != null &&
+            session.token == _playbackSessionToken &&
+            identical(session.backend, _backend)
+        ? session
+        : null;
+  }
+
+  void _clearEdlSession() {
+    _edlSession?.resetMuteClock();
+    _edlSession = null;
+  }
+
+  void _observeEdlPosition(Duration position) {
+    final session = _activeEdlSession;
+    if (session == null ||
+        !session.ready ||
+        session.seeking ||
+        session.handlingFailure ||
+        hasTransportInterceptor) {
+      return;
+    }
+
+    final target = _edlCutTarget(session.policy, position);
+    if (target != null) {
+      unawaited(_seekWithEdl(session, target, verifyCut: true));
+    } else if (session.policy.hasMuteActions &&
+        !(session.backend is EdlTimelineBackend &&
+            session.backend is! EdlTimelineFallbackBackend)) {
+      _observeEdlMuteClock(session, position);
+    }
+  }
+
+  bool _edlClockCanRun(_EdlSession session) =>
+      _activeEdlSession == session &&
+      session.ready &&
+      !session.seeking &&
+      !session.handlingFailure &&
+      !session.changingSpeed &&
+      !_viewerPaused &&
+      !hasTransportInterceptor &&
+      session.backend.isPlaying &&
+      !session.backend.isBuffering;
+
+  void _refreshEdlMuteClock(PlayerBackend backend) {
+    final session = _activeEdlSession;
+    if (session == null ||
+        !identical(session.backend, backend) ||
+        (backend is EdlTimelineBackend && backend is! EdlTimelineFallbackBackend) ||
+        !session.policy.hasMuteActions) {
+      return;
+    }
+    if (!_edlClockCanRun(session)) {
+      _holdEdlMuteClock(session);
+    } else if (session.muteAnchor == null) {
+      _observeEdlPosition(_mediaPosition(backend.position));
+    }
+  }
+
+  Duration _projectEdlPosition(
+    ({Duration position, Duration time, double speed}) anchor,
+    Duration now,
+  ) => anchor.position + (now - anchor.time) * anchor.speed;
+
+  void _holdEdlMuteClock(_EdlSession session) {
+    final anchor = session.muteAnchor;
+    final sample = session.lastMuteSample;
+    if (anchor == null || sample == null) return;
+    final now = _edlNow;
+    final sampleAge = now - sample.time;
+    final timedPosition = session.timedMutePosition ?? sample.position;
+    final knownPosition = timedPosition > sample.position
+        ? timedPosition
+        : sample.position;
+    final estimate = sampleAge <= _edlMuteClockLifetime
+        ? _projectEdlPosition(anchor, now)
+        : knownPosition;
+    session.resetMuteClock();
+    // Freeze an in-between position and its remaining freshness budget.
+    // Reusing the same cached report on resume cannot make it newer.
+    session.heldMutePosition = (
+      estimate: estimate > knownPosition ? estimate : knownPosition,
+      sample: sample.position,
+      sampleAge: sampleAge,
+      speed: anchor.speed,
+    );
+  }
+
+  void _observeEdlMuteClock(_EdlSession session, Duration position) {
+    final speed = session.backend.playbackSpeed;
+    if (!_edlClockCanRun(session) || !speed.isFinite || speed <= 0) {
+      _holdEdlMuteClock(session);
+      _applyEdlMuteAt(session, _edlPositionAfterHold(session, position));
+      return;
+    }
+
+    final now = _edlNow;
+    final anchor = session.muteAnchor;
+    final sample = session.lastMuteSample;
+    if (anchor == null || sample == null || anchor.speed != speed) {
+      _holdEdlMuteClock(session);
+      final startingPosition = _edlPositionAfterHold(session, position);
+      final sampleAge = session.heldMutePosition?.sampleAge ?? Duration.zero;
+      session.resetMuteClock();
+      session.muteAnchor = (
+        position: startingPosition,
+        time: now,
+        speed: speed,
+      );
+      session.lastMuteSample = (position: position, time: now - sampleAge);
+      session.timedMutePosition = startingPosition;
+    } else if (position != sample.position) {
+      final prediction = _projectEdlPosition(anchor, now);
+      final errorInWallTime = (position - prediction).abs() * (1 / speed);
+      if (errorInWallTime > _edlPositionJitter ||
+          now - sample.time > _edlMuteClockLifetime) {
+        session.resetMuteClock();
+        session.muteAnchor = (position: position, time: now, speed: speed);
+        session.lastMuteSample = (position: position, time: now);
+      } else if (position > sample.position) {
+        // Keep the anchor through normal reporting jitter. Repeated or
+        // out-of-order positions must not extend the clock of a stalled player.
+        session.lastMuteSample = (position: position, time: now);
+      }
+    }
+
+    // A cached sample can predate a timer-fired boundary even if it arrived
+    // later. Only a clock reset makes it authoritative behind that boundary.
+    final timedPosition = session.timedMutePosition;
+    final confirmed = session.lastMuteSample!.position;
+    final mutePosition = timedPosition != null && timedPosition > confirmed
+        ? timedPosition
+        : confirmed;
+    _applyEdlMuteAt(session, mutePosition);
+    _scheduleEdlMuteBoundary(session, mutePosition);
+  }
+
+  Duration _edlPositionAfterHold(_EdlSession session, Duration position) {
+    final held = session.heldMutePosition;
+    if (held == null) return position;
+    final lag = held.estimate - position;
+    if (position == held.sample ||
+        (lag >= Duration.zero && lag <= _edlPositionJitter * held.speed)) {
+      if (position > held.sample) {
+        session.heldMutePosition = (
+          estimate: held.estimate,
+          sample: position,
+          sampleAge: Duration.zero,
+          speed: held.speed,
+        );
+      }
+      return held.estimate;
+    }
+    session.heldMutePosition = null;
+    return position;
+  }
+
+  void _scheduleEdlMuteBoundary(_EdlSession session, Duration position) {
+    session.muteBoundaryTimer?.cancel();
+    session.muteBoundaryTimer = null;
+    final anchor = session.muteAnchor!;
+    final sample = session.lastMuteSample!;
+    final boundary = session.policy.nextMuteBoundaryAfter(position);
+    if (boundary == null) return;
+
+    final due = anchor.time + (boundary - anchor.position) * (1 / anchor.speed);
+    final expires = sample.time + _edlMuteClockLifetime;
+    final now = _edlNow;
+    if (due > expires || now > expires) return;
+
+    session.muteBoundaryTimer = Timer(due - now, () {
+      session.muteBoundaryTimer = null;
+      if (!_edlClockCanRun(session)) {
+        _holdEdlMuteClock(session);
+        return;
+      }
+      final reported = _mediaPosition(session.backend.position);
+      if (reported > sample.position ||
+          session.backend.playbackSpeed != anchor.speed) {
+        _observeEdlPosition(reported);
+        return;
+      }
+
+      final now = _edlNow;
+      if (now > expires) return;
+      final estimate = _projectEdlPosition(anchor, now);
+      final reached = estimate >= boundary ? estimate : boundary;
+      session.timedMutePosition = reached;
+      _applyEdlMuteAt(session, reached);
+      _scheduleEdlMuteBoundary(session, reached);
+    });
+  }
+
+  void _applyEdlMuteAt(_EdlSession session, Duration position) {
+    final muted = session.policy.shouldMuteAt(position);
+    if (session.muted == muted) return;
+    unawaited(
+      _setEdlMute(session, muted).catchError((Object error) async {
+        await _handleEdlFailure(session, error, resumeAfter: state.isPlaying);
+      }),
+    );
+  }
+
+  Future<void> _setEdlMute(_EdlSession session, bool muted) async {
+    if (session.backend is EdlTimelineBackend &&
+        session.backend is! EdlTimelineFallbackBackend) {
+      session.muted = muted;
+      return;
+    }
+    if (session.muted != muted) {
+      final previous = session.muteChange;
+      session.muted = muted;
+      session.muteChange = () async {
+        try {
+          await previous;
+        } catch (_) {}
+        if (_activeEdlSession != session || session.muted != muted) return;
+        final backend = session.backend;
+        if (backend is EdlMuteBackend) {
+          if (muted) session.ownsMute = true;
+          await (backend as EdlMuteBackend).setEdlMuted(muted);
+          session.ownsMute = muted;
+        }
+      }();
+    }
+    await session.muteChange;
+  }
+
+  Future<void> _releaseEdlMute(_EdlSession? session) async {
+    if (session == null) return;
+    try {
+      await session.muteChange;
+    } catch (_) {}
+    try {
+      await _setEdlTimeline(session, null);
+    } catch (error) {
+      _diagnosticLogger?.call('Unable to release EDL timeline: $error');
+    }
+    if (!session.ownsMute) return;
+    final backend = session.backend;
+    if (backend is EdlMuteBackend) {
+      try {
+        await (backend as EdlMuteBackend).setEdlMuted(false);
+      } catch (error) {
+        _diagnosticLogger?.call('Unable to release EDL mute: $error');
+      }
+    }
+  }
+
+  Future<void> _setEdlTimeline(
+    _EdlSession session,
+    EdlPlaybackPolicy? policy,
+  ) async {
+    final backend = session.backend;
+    if (backend is! EdlTimelineBackend) return;
+    final intent = ++_edlTimelineIntent;
+    final previous = _edlTimelineChange;
+    final change = () async {
+      try {
+        await previous;
+      } catch (_) {}
+      if (intent != _edlTimelineIntent) return;
+      final active = _activeEdlSession;
+      if (policy != null && (active != session || hasTransportInterceptor)) {
+        return;
+      }
+      if (policy == null &&
+          active != null &&
+          active != session &&
+          identical(active.backend, backend)) {
+        return;
+      }
+      await (backend as EdlTimelineBackend).setEdlTimeline(
+        policy,
+        timelineOffset: session.timelineOffset,
+      );
+    }();
+    _edlTimelineChange = change;
+    await change;
+  }
+
+  Future<void> _handleEdlFailure(
+    _EdlSession session,
+    Object error, {
+    required bool resumeAfter,
+  }) async {
+    if (_activeEdlSession != session ||
+        session.handlingFailure ||
+        hasTransportInterceptor) {
+      return;
+    }
+    session.handlingFailure = true;
+    session.resetMuteClock();
+    try {
+      await session.backend.pause();
+      if (_activeEdlSession != session || hasTransportInterceptor) return;
+      final playWithoutEdl = await _playWithoutEdl(error);
+      if (_activeEdlSession != session || hasTransportInterceptor) return;
+      if (!playWithoutEdl) {
+        await _stopAndReportCurrent();
+        _notifySessionEnded();
+        return;
+      }
+      await _setEdlTimeline(session, null);
+      await _setEdlMute(session, false);
+      if (_activeEdlSession != session || hasTransportInterceptor) return;
+      _edlPolicy = null;
+      _clearEdlSession();
+      if (resumeAfter && !_viewerPaused) await session.backend.resume();
+    } catch (followupError) {
+      if (_activeEdlSession != session) return;
+      _diagnosticLogger?.call(
+        'Unable to continue EDL playback: $followupError',
+      );
+      await _stopAndReportCurrent();
+      _notifySessionEnded();
+    } finally {
+      session.handlingFailure = false;
+    }
+  }
+
+  Future<void> _seekWithEdl(
+    _EdlSession session,
+    Duration target, {
+    required bool verifyCut,
+  }) async {
+    final backend = session.backend;
+    if (!session.seeking) {
+      session.resumeAfterSeek =
+          !_viewerPaused &&
+          (backend.playWhenReady ?? (backend.isPlaying || state.isPlaying));
+    }
+    final intent = ++session.seekIntent;
+    session.seeking = true;
+    session.resetMuteClock();
+    var observedLanding = false;
+    bool shouldResume() => session.resumeAfterSeek && !_viewerPaused;
+    bool isCurrent() =>
+        _activeEdlSession == session &&
+        session.seekIntent == intent &&
+        !hasTransportInterceptor;
+
+    try {
+      // Pause a cut until the player has actually landed outside it.
+      if (verifyCut) {
+        session.hasPausedForSeek = true;
+        await backend.pause();
+        if (!isCurrent()) return;
+      }
+      if (session.policy.shouldMuteAt(target)) {
+        await _setEdlMute(session, true);
+        if (!isCurrent()) return;
+      }
+
+      final duration = _edlMediaDuration;
+      if (verifyCut && duration > Duration.zero && target >= duration) {
+        _finishEdlItem(session, duration);
+        return;
+      }
+
+      for (var attempt = 0; attempt < (verifyCut ? 2 : 1); attempt++) {
+        if (!isCurrent()) return;
+        final positionBeforeSeek = backend.position;
+        await _seekToPlaybackPosition(target);
+        if (!isCurrent()) return;
+        if (!verifyCut) {
+          final landing = _mediaPosition(backend.position);
+          if (backend.position != positionBeforeSeek) {
+            observedLanding = true;
+            final cutTarget = _edlCutTarget(session.policy, landing);
+            if (cutTarget != null) {
+              await _seekWithEdl(session, cutTarget, verifyCut: true);
+              return;
+            }
+            await _setEdlMute(session, session.policy.shouldMuteAt(landing));
+          }
+          if (isCurrent() && session.hasPausedForSeek && shouldResume()) {
+            await backend.resume();
+          }
+          return;
+        }
+
+        // Wait through several reports because some players first echo a seek
+        // target and then correct it to their actual landing position.
+        var held = 0;
+        for (var probe = 0; probe < 10; probe++) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          if (!isCurrent()) return;
+          final landed = _mediaPosition(backend.position);
+          final remainingCut = _edlCutTarget(session.policy, landed);
+          if (remainingCut != null && landed >= target) {
+            target = remainingCut;
+            break;
+          }
+          if (remainingCut == null &&
+              landed >= target &&
+              backend.position != positionBeforeSeek) {
+            if (++held < 3) continue;
+            observedLanding = true;
+            await _setEdlMute(session, session.policy.shouldMuteAt(landed));
+            if (isCurrent() && shouldResume()) {
+              await backend.resume();
+            }
+            return;
+          }
+          held = 0;
+        }
+      }
+      throw StateError('The player could not skip the EDL range.');
+    } catch (error) {
+      if (isCurrent()) {
+        await _handleEdlFailure(session, error, resumeAfter: shouldResume());
+      }
+    } finally {
+      if (session.seekIntent == intent) {
+        session.seeking = false;
+        session.resumeAfterSeek = false;
+        session.hasPausedForSeek = false;
+        if (observedLanding && _activeEdlSession == session) {
+          _refreshEdlMuteClock(backend);
+        }
+      }
+    }
+  }
+
+  Duration? _edlCutTarget(EdlPlaybackPolicy policy, Duration position) {
+    var target = policy.skipTargetAt(position);
+    while (target != null) {
+      // Several backends only accept whole milliseconds. Round forward on
+      // the player's clock so rounding never lands inside the same cut.
+      final microseconds = _playerPosition(target).inMicroseconds;
+      final rounded = _mediaPosition(
+        Duration(
+          milliseconds:
+              (microseconds + Duration.microsecondsPerMillisecond - 1) ~/
+              Duration.microsecondsPerMillisecond,
+        ),
+      );
+      target = policy.skipTargetAt(rounded);
+      if (target == null) return rounded;
+    }
+    return null;
+  }
+
+  Duration get _edlMediaDuration => _itemKnownDuration > Duration.zero
+      ? _itemKnownDuration
+      : _backendMediaDuration;
+
+  void _finishEdlItem(_EdlSession session, Duration duration) {
+    _lastKnownPosition = duration;
+    state.setPosition(duration);
+    // A startup inside the final cut can have come from an auto-advance.
+    // Let the previous transition clear its in-progress flag first.
+    unawaited(
+      Future<void>.delayed(Duration.zero, () {
+        if (_activeEdlSession == session && !hasTransportInterceptor) {
+          _onTrackCompleted(true, skippedToEnd: true);
+        }
+      }),
+    );
   }
 
   void _disposeStreamSubs() {
@@ -1590,8 +2164,9 @@ class PlaybackManager implements AudioOwnable {
     return Duration.zero;
   }
 
-  void _onTrackCompleted(bool completed) {
+  void _onTrackCompleted(bool completed, {bool skippedToEnd = false}) {
     if (!completed) return;
+    _activeEdlSession?.resetMuteClock();
 
     // A live stream has no end, so the player reaching one means the source
     // starved. Every branch below is written for an item that finished and
@@ -1609,7 +2184,7 @@ class PlaybackManager implements AudioOwnable {
       onAudioTrackChanged?.call(itemId, null);
     }
 
-    if (_waitingForMedia ||
+    if ((_waitingForMedia && !skippedToEnd) ||
         _isAutoNexting ||
         _isManualNexting ||
         suppressAutoNext) {
@@ -1627,7 +2202,8 @@ class PlaybackManager implements AudioOwnable {
       return;
     }
     if (_playbackStartTime != null &&
-        clock().difference(_playbackStartTime!).inSeconds < 5) {
+        clock().difference(_playbackStartTime!).inSeconds < 5 &&
+        !skippedToEnd) {
       _logCompletion('too-soon');
       return;
     }
@@ -3198,6 +3774,7 @@ class PlaybackManager implements AudioOwnable {
     _lastKnownPosition = startPosition;
     state.setPosition(startPosition);
     final sessionToken = ++_playbackSessionToken;
+    _clearEdlSession();
     final itemId = _traceItemId(item);
     final changedItem = _lastItemId != null && _lastItemId != itemId;
     if (changedItem) {
@@ -3234,7 +3811,7 @@ class PlaybackManager implements AudioOwnable {
       throw StateError('No MediaStreamResolver configured');
     }
 
-    final startTicks = startPosition > Duration.zero
+    var startTicks = startPosition > Duration.zero
         ? startPosition.inMicroseconds * 10
         : null;
 
@@ -3619,6 +4196,88 @@ class PlaybackManager implements AudioOwnable {
     _mediaSourceId = resolution.mediaSourceId;
     _itemKnownDuration = _resolvedItemDuration(item, resolution.mediaSourceId);
 
+    final edlLoader = _edlLoader;
+    _EdlSession? edlSession;
+    if (edlLoader != null &&
+        resolution.mediaType.trim().toLowerCase() == 'video' &&
+        !resolution.isLocalMedia &&
+        !_isPreroll(item) &&
+        !_currentItemIsLive &&
+        !hasTransportInterceptor) {
+      final edlKey = (
+        itemEpoch: _itemEpoch,
+        mediaSourceId: resolution.mediaSourceId,
+        loader: edlLoader,
+      );
+      final startBeforeEdl = startPosition;
+      final startTicksBeforeEdl = startTicks;
+      try {
+        if (_edlKey != edlKey) {
+          final policy = await edlLoader(
+            MediaStreamResolver.extractItemId(item),
+            resolution.mediaSourceId.isEmpty ? null : resolution.mediaSourceId,
+          );
+          if (sessionToken != _playbackSessionToken) return;
+          _edlKey = edlKey;
+          _edlPolicy = policy;
+        }
+
+        final policy = _edlPolicy;
+        final backend = _backend!;
+        if (policy != null && policy.hasActions && !hasTransportInterceptor) {
+          if (policy.hasMuteActions && backend is! EdlMuteBackend &&
+              backend is! EdlTimelineBackend) {
+            throw StateError('This player cannot apply EDL mute ranges.');
+          }
+          final skip = _edlCutTarget(policy, startPosition);
+          if (skip != null) {
+            final duration = _edlMediaDuration;
+            startPosition = duration > Duration.zero && skip > duration
+                ? duration
+                : skip;
+            startTicks = startPosition.inMicroseconds * 10;
+            _lastKnownPosition = startPosition;
+            state.setPosition(startPosition);
+          }
+          edlSession = _EdlSession(
+            policy,
+            backend,
+            sessionToken,
+            muted: policy.shouldMuteAt(startPosition),
+            timelineOffset: resolution.timelineOffset,
+          );
+          _edlSession = edlSession;
+          await _setEdlTimeline(edlSession, policy);
+          if (sessionToken != _playbackSessionToken) return;
+          if (skip != null &&
+              _itemKnownDuration > Duration.zero &&
+              startPosition >= _itemKnownDuration) {
+            _finishEdlItem(edlSession, _itemKnownDuration);
+            return;
+          }
+        }
+      } catch (error) {
+        if (sessionToken != _playbackSessionToken) return;
+        final playWithoutEdl = await _playWithoutEdl(error);
+        if (sessionToken != _playbackSessionToken) return;
+        if (!playWithoutEdl) {
+          await _stopAndReportCurrent();
+          _notifySessionEnded();
+          return;
+        }
+        _edlKey = edlKey;
+        _edlPolicy = null;
+        final failedSession = _activeEdlSession;
+        if (failedSession != null) await _setEdlTimeline(failedSession, null);
+        _clearEdlSession();
+        edlSession = null;
+        startPosition = startBeforeEdl;
+        startTicks = startTicksBeforeEdl;
+        _lastKnownPosition = startPosition;
+        state.setPosition(startPosition);
+      }
+    }
+
     if (_audioStreamIndex != null && _audioSelectionExplicit) {
       final audioStreams = resolution.mediaStreams.where((s) => s['Type'] == 'Audio').toList();
       final stream = audioStreams.firstWhere(
@@ -3807,6 +4466,14 @@ class PlaybackManager implements AudioOwnable {
       // it returns, and a reset placed after would erase that first frame.
       _liveFrameSeenSinceOpen = false;
       _liveResumedInPlace = false;
+      if (edlSession != null && !hasTransportInterceptor) {
+        backendMediaPayload['edlMuted'] = edlSession.muted;
+        backendMediaPayload['edlHasMuteActions'] =
+            edlSession.policy.hasMuteActions;
+        backendMediaPayload['edlPolicy'] = edlSession.policy;
+        backendMediaPayload['edlTimelineOffset'] = resolution.timelineOffset;
+        edlSession.ownsMute = edlSession.muted;
+      }
       await _backend!.play(
         backendMediaPayload,
         startPosition: useNativeStart
@@ -3816,6 +4483,15 @@ class PlaybackManager implements AudioOwnable {
       if (sessionToken != _playbackSessionToken) {
         _cleanupPreemptedSession(item, resolution);
         return;
+      }
+      if (edlSession != null &&
+          (!useNativeStart ||
+              edlSession.backend.nativelyHandlesStartPosition)) {
+        edlSession.ready = true;
+        final reported = edlSession.backend.position;
+        if (reported > Duration.zero || startPosition == Duration.zero) {
+          _observeEdlPosition(_mediaPosition(reported));
+        }
       }
       if (autoPlayIntent != null &&
           !await reconcileLatestPlaybackIntent()) {
@@ -3877,9 +4553,12 @@ class PlaybackManager implements AudioOwnable {
 
     if (!mediaReady) {
       _currentResolution = null;
+      _clearEdlSession();
       try {
         await _backend!.stop();
       } catch (_) {}
+      await _releaseEdlMute(edlSession);
+      if (sessionToken != _playbackSessionToken) return;
 
       if (_isPreroll(item)) {
         await next();
@@ -3999,6 +4678,13 @@ class PlaybackManager implements AudioOwnable {
     if (sessionToken != _playbackSessionToken) {
       _cleanupPreemptedSession(item, resolution);
       return;
+    }
+
+    if (edlSession != null &&
+        !edlSession.ready &&
+        identical(edlSession, _activeEdlSession)) {
+      edlSession.ready = true;
+      _observeEdlPosition(_mediaPosition(edlSession.backend.position));
     }
 
     if (resolution.externalSubtitles.isNotEmpty) {
@@ -4232,6 +4918,14 @@ class PlaybackManager implements AudioOwnable {
     _viewerPaused = false;
     _viewerPausedAt = null;
     if (await _maybeIntercept(TransportAction.resume)) return;
+    final edlSession = _activeEdlSession;
+    if (!hasTransportInterceptor && edlSession != null) {
+      if (edlSession.handlingFailure) return;
+      if (edlSession.seeking && edlSession.hasPausedForSeek) {
+        edlSession.resumeAfterSeek = true;
+        return;
+      }
+    }
     // A stream the server drops while paused is opened again where it was,
     // in its session, instead of failing on the closed stream.
     final current = _currentResolution;
@@ -4254,6 +4948,8 @@ class PlaybackManager implements AudioOwnable {
   Future<void> pause() async {
     _viewerPaused = true;
     _viewerPausedAt = clock();
+    final session = _activeEdlSession;
+    if (session != null) _holdEdlMuteClock(session);
     if (await _maybeIntercept(TransportAction.pause)) return;
     await _backend?.pause();
   }
@@ -4347,7 +5043,23 @@ class PlaybackManager implements AudioOwnable {
   }
 
   Future<void> seekTo(Duration position) async {
+    _activeEdlSession?.resetMuteClock();
     if (await _maybeIntercept(TransportAction.seek, position: position)) return;
+    final session = _activeEdlSession;
+    if (session != null && !hasTransportInterceptor) {
+      if (session.handlingFailure) return;
+      final target = _edlCutTarget(session.policy, position);
+      await _seekWithEdl(
+        session,
+        target ?? position,
+        verifyCut: target != null,
+      );
+      return;
+    }
+    await _seekToPlaybackPosition(position);
+  }
+
+  Future<void> _seekToPlaybackPosition(Duration position) async {
     _lastKnownPosition = position;
     // While one is being served the stream is being replaced, so a new seek
     // only moves its target.
@@ -4410,18 +5122,35 @@ class PlaybackManager implements AudioOwnable {
   }
 
   /// A seek the player performed on its own, from a control the manager does
-  /// not own (the native tvOS transport). The player has already moved, so
-  /// only the interceptor sees it: whoever is coordinating playback, if
-  /// anyone, gets the same notice a [seekTo] would have given.
+  /// not own (the native tvOS transport). Notify the playback coordinator
+  /// or rebase the local EDL clock on its new position.
   Future<void> notifyExternalSeek(Duration playerPosition) async {
+    _activeEdlSession?.resetMuteClock();
     final position = _mediaPosition(playerPosition);
     _lastKnownPosition = position;
-    await _maybeIntercept(TransportAction.seek, position: position);
+    if (!await _maybeIntercept(TransportAction.seek, position: position)) {
+      _observeEdlPosition(position);
+    }
   }
 
   Future<void> setPlaybackSpeed(double speed) async {
-    await _backend?.setPlaybackSpeed(speed);
-    state.setPlaybackSpeed(speed);
+    final session = _activeEdlSession;
+    final request = session == null ? null : ++session.speedRequest;
+    if (session != null && session.policy.hasMuteActions) {
+      session.changingSpeed = true;
+      _holdEdlMuteClock(session);
+    }
+    try {
+      await _backend?.setPlaybackSpeed(speed);
+      state.setPlaybackSpeed(speed);
+    } finally {
+      if (session != null &&
+          _activeEdlSession == session &&
+          session.speedRequest == request) {
+        session.changingSpeed = false;
+        _refreshEdlMuteClock(session.backend);
+      }
+    }
   }
 
   Future<void> next() async {
@@ -5208,6 +5937,8 @@ class PlaybackManager implements AudioOwnable {
       _retireProgressGeneration(progressGeneration, currentPos);
     }
     _currentResolution = null;
+    final edlSession = _activeEdlSession;
+    _clearEdlSession();
     // A resolver that can move this session to the new stream keeps it: no
     // stop is reported and no transcode killed, and the retired progress
     // generation never reports one late either.
@@ -5229,6 +5960,7 @@ class PlaybackManager implements AudioOwnable {
     try {
       await _backend?.stop();
     } catch (_) {}
+    await _releaseEdlMute(edlSession);
 
     if (item != null && resolution != null && replanFrom == null) {
       final stopReport = _service?.onPlaybackStop(
@@ -5349,6 +6081,7 @@ class PlaybackManager implements AudioOwnable {
           : state.position;
       final regressedBy = restorePosition - pos;
       if (regressedBy > const Duration(seconds: 2)) {
+        _activeEdlSession?.resetMuteClock();
         await _backend?.seekTo(_playerPosition(restorePosition));
       }
     }
@@ -5623,6 +6356,8 @@ class PlaybackManager implements AudioOwnable {
       _deferredStartPosition = Duration.zero;
       _deferPlaybackToExternalPlayer = false;
       _endLiveStallWatch();
+      final edlSession = _activeEdlSession;
+      _clearEdlSession();
       _playbackSessionToken++;
       _stopProgressTimer();
       final backend = _backend;
@@ -5717,7 +6452,11 @@ class PlaybackManager implements AudioOwnable {
       _lastPlaybackItem = null;
       _lastPlaybackResolution = null;
       if (finishedItem != null) notifyFinishedItemStop(finishedItem);
-      await _backend?.stop();
+      try {
+        await _backend?.stop();
+      } finally {
+        await _releaseEdlMute(edlSession);
+      }
       _playbackStartTime = null;
       _waitingForMedia = false;
       if (!skipQueueChange) {
@@ -5758,6 +6497,8 @@ class PlaybackManager implements AudioOwnable {
   }
 
   void dispose() {
+    _clearEdlSession();
+    _playbackSessionToken++;
     _liveRecoveryRetry?.cancel();
     _cancelLiveRecoveryProven();
     _endLiveStallWatch();
