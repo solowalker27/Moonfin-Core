@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import XCTest
 @testable import MoonfinNative
 
@@ -6,8 +7,8 @@ final class AccountPINTests: XCTestCase {
     // Translates the device-only path in test/data/services/pin_guard_test.dart.
     func testKeepsFiveFreeGuessesAndPersistsLockoutAcrossLaunches() throws {
         let service = "org.moonfin.native.test.pin.\(UUID().uuidString)"
-        let pins = AccountPINKeychain(service: service)
         let viewer = try profile()
+        let pins = try testKeychain(service: service, account: viewer)
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         XCTAssertEqual(try pins.update("4821", for: viewer), .accepted)
         defer { _ = try? pins.update(nil, currentPIN: "4821", for: viewer, now: now.addingTimeInterval(1_000)) }
@@ -27,9 +28,9 @@ final class AccountPINTests: XCTestCase {
     }
 
     func testChangesAndRemovesOnlyTheSelectedAccountsPINAfterVerification() throws {
-        let pins = AccountPINKeychain(service: "org.moonfin.native.test.pin.\(UUID().uuidString)")
         let bedroom = try profile(server: "https://bedroom.example.com")
         let livingRoom = try profile(server: "https://living-room.example.com")
+        let pins = try testKeychain(service: "org.moonfin.native.test.pin.\(UUID().uuidString)", account: bedroom)
         XCTAssertEqual(try pins.update("4821", for: bedroom), .accepted)
         defer { _ = try? pins.update(nil, currentPIN: "3182", for: bedroom) }
 
@@ -49,9 +50,9 @@ final class AccountPINTests: XCTestCase {
         let testDomain = "org.moonfin.native.test.accounts.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: testDomain))
         let saved = AccountKeychain(service: testDomain)
-        let pins = AccountPINKeychain(service: testDomain + ".pins")
         let protected = try profile()
         let unprotected = try profile(userID: "unlocked")
+        let pins = try testKeychain(service: testDomain + ".pins", account: protected)
         try saved.save([protected, unprotected])
         XCTAssertEqual(try pins.update("4821", for: protected), .accepted)
         defaults.set(protected.accountID, forKey: "activeAccount")
@@ -73,6 +74,26 @@ final class AccountPINTests: XCTestCase {
         XCTAssertEqual(try accounts.unlockSaved(protected), .required)
         XCTAssertEqual(accounts.active, unprotected)
         XCTAssertEqual(Accounts(demo: false, keychain: saved, pins: pins, defaults: defaults).active, unprotected)
+
+        let renewed = ServerSession(baseURL: protected.baseURL, serverName: protected.serverName, kind: protected.kind,
+                                    userID: protected.userID, userName: protected.userName, token: "new-token",
+                                    deviceID: protected.deviceID)
+        XCTAssertEqual(try accounts.addPasswordlessSession(renewed), .required)
+        XCTAssertEqual(accounts.active, unprotected)
+        XCTAssertEqual(try accounts.unlockSaved(protected, pin: "4821"), .accepted)
+        XCTAssertEqual(accounts.active?.token, "new-token")
+    }
+
+    private func testKeychain(service: String, account: ServerSession) throws -> AccountPINKeychain {
+        let pins = AccountPINKeychain(service: service)
+        #if targetEnvironment(simulator)
+        do {
+            _ = try pins.hasPIN(for: account)
+        } catch ConnectionError.keychain(errSecMissingEntitlement) {
+            throw XCTSkip("Run the simulator tests with ad hoc signing to enable Keychain access.")
+        }
+        #endif
+        return pins
     }
 
     private func profile(server: String = "https://media.example.com", userID: String = "viewer") throws -> ServerSession {
