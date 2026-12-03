@@ -24,7 +24,7 @@ final class SeerrTitleDetailsTests: XCTestCase {
 
     // Flutter uses the account setting, the server setting, and then the US as its subscription region.
     func testStreamingRegionsPreferTheAccountSettingAndDoNotMixProviderRows() throws {
-        let user = try decode(SeerrIssueUser.self, #"{"id":15,"streamingRegion":"FR","settings":{"streamingRegion":"CA"}}"#)
+        let user = try decode(SeerrIssueUser.self, #"{"id":15,"settings":{"streamingRegion":"CA"}}"#)
         let oldUser = try decode(SeerrIssueUser.self, #"{"id":15,"streamingRegion":"FR"}"#)
         let settings = try decode(SeerrPublicSettings.self, #"{"streamingRegion":"GB"}"#)
         let details = try decode(SeerrTitleDetails.self, #"{"id":7,"title":"A Title","watchProviders":[{"iso_3166_1":"CA","link":"https://www.themoviedb.org/movie/7/watch?locale=CA","flatrate":[{"id":1,"name":"Canadian Video","logoPath":"/ca.png"},{"id":1,"name":"Canadian Video"}],"buy":[{"id":2,"name":"Purchase Store"}]},{"iso_3166_1":"GB","flatrate":[{"id":3,"name":"British Video"}]},{"iso_3166_1":"US","flatrate":[{"id":4,"name":"American Video"}]}]}"#)

@@ -318,7 +318,9 @@ struct SeerrTitleView: View {
     @State private var loadedIssueUser: SeerrIssueUser?
     @State private var showsIssueReport = false
     @State private var issueReported = false
-    @State private var detail: SeerrTitle?
+    @State private var detail: SeerrTitleDetails?
+    @State private var related: [SeerrRelatedGroup: SeerrPage] = [:]
+    @State private var publicSettings: SeerrPublicSettings?
     @State private var availableItem: MediaItem?
     @State private var allSeasons = true
     @State private var selected: Set<Int> = []
@@ -327,10 +329,11 @@ struct SeerrTitleView: View {
     @State private var message: String?
     @State private var requested = false
 
-    private var title: SeerrTitle { detail ?? initial }
+    private var title: SeerrTitle { detail?.title ?? initial }
+    private var effectiveUser: SeerrIssueUser? { issueUser ?? loadedIssueUser }
     private var watchlist: SeerrWatchlistState { sharedWatchlist ?? localWatchlist }
     private var isSaved: Bool {
-        watchlist.contains(title, fallback: detail?.onUserWatchlist ?? initial.onUserWatchlist ?? false)
+        watchlist.contains(title, fallback: detail?.title.onUserWatchlist ?? initial.onUserWatchlist ?? false)
     }
     private var seasons: [SeerrTitle.Season] { (title.seasons ?? []).filter { $0.seasonNumber > 0 } }
 
@@ -374,7 +377,7 @@ struct SeerrTitleView: View {
                 }
             }
 
-            if (issueUser ?? loadedIssueUser)?.canCreateIssues == true, title.issueMediaID != nil {
+            if effectiveUser?.canCreateIssues == true, title.issueMediaID != nil {
                 Section {
                     Button("Report an Issue", systemImage: "exclamationmark.bubble") {
                         showsIssueReport = true
@@ -387,9 +390,12 @@ struct SeerrTitleView: View {
             if requested {
                 Label("Request Sent", systemImage: "checkmark.circle")
             }
+
+            supplementalSections
         }
         .navigationTitle(title.name)
         .task { await load() }
+        .task { await loadRelated() }
         .task {
             guard issueUser == nil else { return }
             let user = try? await client.send(.issueUser, as: SeerrIssueUser.self)
@@ -415,6 +421,39 @@ struct SeerrTitleView: View {
         }
     }
 
+    @ViewBuilder
+    private var supplementalSections: some View {
+        if kidsModePolicy.allows(.requests), let kind = title.kind {
+            let navigation = SeerrTitleNavigation(client: client, user: effectiveUser, watchlist: watchlist)
+            if let detail {
+                if let streaming = detail.streaming(userRegion: effectiveUser?.streamingRegion,
+                                                    serverRegion: publicSettings?.streamingRegion) {
+                    SeerrStreamingSection(availability: streaming)
+                }
+                SeerrTitleCreditsSections(details: detail, navigation: navigation)
+            }
+            ForEach(SeerrRelatedGroup.allCases, id: \.self) { group in
+                if let page = related[group] {
+                    SeerrTitleRelatedSection(origin: initial, kind: kind, group: group, page: page, navigation: navigation)
+                }
+            }
+        }
+    }
+
+    private func loadRelated() async {
+        guard kidsModePolicy.allows(.requests), let kind = initial.kind else { return }
+        let id = initial.tmdbID
+        async let recommendations = try? client.send(.related(kind: kind, id: id, group: .recommendations, page: 1), as: SeerrPage.self)
+        async let similar = try? client.send(.related(kind: kind, id: id, group: .similar, page: 1), as: SeerrPage.self)
+        async let settings = try? client.send(.publicSettings, as: SeerrPublicSettings.self)
+
+        let (recommendationPage, similarPage, settingsValue) = await (recommendations, similar, settings)
+        guard !Task.isCancelled else { return }
+        related[.recommendations] = recommendationPage
+        related[.similar] = similarPage
+        publicSettings = settingsValue
+    }
+
     private func seasonSelected(_ id: Int) -> Binding<Bool> {
         Binding(get: { selected.contains(id) }, set: { enabled in
             if enabled { selected.insert(id) } else { selected.remove(id) }
@@ -424,10 +463,10 @@ struct SeerrTitleView: View {
     private func load() async {
         guard let kind = initial.kind else { return }
         do {
-            let data = try await client.send(.detail(kind: kind, id: initial.tmdbID), as: SeerrTitle.self)
+            let data = try await client.send(.detail(kind: kind, id: initial.tmdbID), as: SeerrTitleDetails.self)
             try Task.checkCancellation()
             detail = data
-            if let itemID = data.mediaInfo?.jellyfinMediaId, !itemID.isEmpty {
+            if let itemID = data.title.mediaInfo?.jellyfinMediaId, !itemID.isEmpty {
                 availableItem = try? await client.server.item(itemID)
             }
         } catch where !Task.isCancelled {

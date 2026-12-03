@@ -17,7 +17,7 @@ struct SeerrSessionResult: Decodable {
     let success: Bool
 }
 
-struct SeerrPage: Decodable {
+struct SeerrPage: Decodable, Sendable {
     let page: Int?
     let totalPages: Int?
     let media: [SeerrTitle]
@@ -193,6 +193,10 @@ struct SeerrClient: Sendable {
         case requests(offset: Int, requestedBy: Int?)
         case create(kind: SeerrKind, id: Int, seasons: [Int]?, ultraHD: Bool)
         case remove(id: Int)
+        case related(kind: SeerrKind, id: Int, group: SeerrRelatedGroup, page: Int)
+        case publicSettings
+        case person(id: Int)
+        case personCredits(id: Int)
         case issueUser, issueCounts
         case issues(filter: SeerrIssueFilter, offset: Int)
         case issue(id: Int)
@@ -275,6 +279,18 @@ struct SeerrClient: Sendable {
         case .remove(let id):
             guard id > 0 else { throw MediaServerError.invalidURL }
             return try server.request(path: api + ["request", String(id)], method: "DELETE")
+        case .related(let kind, let id, let group, let page):
+            guard id > 0 else { throw MediaServerError.invalidURL }
+            return try read(api + [kind.rawValue, String(id), group.rawValue],
+                            query: [URLQueryItem(name: "page", value: String(max(1, page)))])
+        case .publicSettings:
+            return try read(api + ["settings", "public"])
+        case .person(let id):
+            guard id > 0 else { throw MediaServerError.invalidURL }
+            return try read(api + ["person", String(id)])
+        case .personCredits(let id):
+            guard id > 0 else { throw MediaServerError.invalidURL }
+            return try read(api + ["person", String(id), "combined_credits"])
         case .issueUser:
             return try read(api + ["auth", "me"])
         case .issueCounts:
