@@ -18,6 +18,7 @@ struct NativePlayerView: View {
     @State private var channelSwitch: Task<Void, Never>?
     @State private var channelError: String?
     #if os(iOS)
+    @AppStorage(PlaybackVideoFitPreferences.storageKey) private var videoFitData = Data()
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @FocusState private var playerKeyboardFocused: Bool
     #endif
@@ -210,12 +211,19 @@ struct NativePlayerView: View {
             .padding(.top, usesPictureInPictureSurface ? 44 : 0)
         }
         .overlay(alignment: .topTrailing) {
-            Button("Close Player", systemImage: "xmark") {
-                close()
+            HStack {
+                #if os(iOS)
+                if offersVideoFit, !session.isLoading, !session.isFinished, session.prompt == nil {
+                    videoFitMenu
+                }
+                #endif
+                Button("Close Player", systemImage: "xmark") {
+                    close()
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.glass)
+                .accessibilityIdentifier("playback-close")
             }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.glass)
-            .accessibilityIdentifier("playback-close")
             .padding()
         }
         .overlay(alignment: .bottomTrailing) {
@@ -475,7 +483,7 @@ struct NativePlayerView: View {
     @ViewBuilder private var nativePlaybackSurface: some View {
         #if os(iOS)
         if usesPictureInPictureSurface {
-            NativePictureInPictureSurface(player: session.player)
+            NativePictureInPictureSurface(player: session.player, videoFit: videoFitMode)
         } else {
             VideoPlayer(player: session.player)
         }
@@ -485,6 +493,38 @@ struct NativePlayerView: View {
     }
 
     #if os(iOS)
+    private var offersVideoFit: Bool {
+        usesPictureInPictureSurface && PlaybackVideoFit.isAvailable(
+            isAudio: session.request.isAudio, isLive: session.request.isLive, synchronized: synchronized
+        )
+    }
+
+    private var videoFitAccountID: String { session.request.accountID ?? "demo" }
+
+    private var videoFitMode: PlaybackVideoFit {
+        guard offersVideoFit else { return .fit }
+        return PlaybackVideoFitPreferences(data: videoFitData).mode(for: videoFitAccountID)
+    }
+
+    private var videoFitMenu: some View {
+        Menu {
+            Picker("Video Fit", selection: Binding(get: { videoFitMode }, set: { mode in
+                var preferences = PlaybackVideoFitPreferences(data: videoFitData)
+                preferences.set(mode, for: videoFitAccountID)
+                videoFitData = preferences.data
+            })) {
+                ForEach(PlaybackVideoFit.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Label("Video Fit", systemImage: "aspectratio")
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.glass)
+        .accessibilityValue(Text(videoFitMode.title))
+        .accessibilityIdentifier("playback.videoFit")
+    }
+
     private var keyboardAvailable: Bool {
         allowsKeyboardInput && !voiceOverEnabled && !showsNavigation && !showsPlaybackInformation && !showsAudiobookControls
             && !showsLiveChannels && !showsLiveGuide && channelSwitch == nil && channelError == nil
