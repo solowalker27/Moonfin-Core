@@ -85,6 +85,10 @@ struct MoonbaseGame: Decodable, Identifiable, Hashable, Sendable {
         overview = try? fields.decode(String.self, forKey: .overview)
         rating = try? fields.decode(Double.self, forKey: .rating)
     }
+
+    func relatedGames(in systemCatalog: [Self]) -> [Self] {
+        Array(systemCatalog.lazy.filter { $0.id != id }.prefix(20))
+    }
 }
 
 enum RommAccountAction: String {

@@ -135,6 +135,23 @@ final class MoonbaseGamesUITests: XCTestCase {
     }
 
     @MainActor
+    func testOpensARelatedGamesFullDetailsAndReturnsToTheOriginalGame() throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_GAMES_FIXTURE_URL"] else {
+            throw XCTSkip("Start the local Moonbase Games fixture.")
+        }
+        let app = openGameLibrary(from: address)
+        openGame(in: app)
+        let owl = app.descendants(matching: .any)["games.related.owl"].firstMatch
+        tap(owl, scrolling: app)
+        XCTAssertTrue(app.navigationBars["Night Owl"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Explore the treetops after dark."].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.descendants(matching: .any)["games.related.owl"].exists)
+        tap(app.navigationBars.buttons.firstMatch)
+        XCTAssertTrue(app.navigationBars["Forest Fox"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(owl.waitForExistence(timeout: 10))
+    }
+
+    @MainActor
     private func openGameLibrary(from address: String) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()

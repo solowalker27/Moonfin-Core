@@ -27,6 +27,8 @@ GAME = {
     "overview": "A short adventure through the woods.",
     "bios": [BIOS],
 }
+OWL = {"id": "owl", "title": "Night Owl", "system": "nes", "core": "fceumm",
+       "overview": "Explore the treetops after dark."}
 DISC = {"id": "earth", "title": "Planet Earth", "system": "PlayStation", "core": "psx", "fileName": "Earth.m3u", "bios": [BIOS]}
 BAD_DISC = {"id": "bad-disc", "title": "Incomplete Disc", "system": "PlayStation", "core": "psx", "fileName": "Bad.cue"}
 
@@ -64,9 +66,11 @@ class GameFixture(BaseHTTPRequestHandler):
             if parse_qs(url.query) != {"system": ["nes"]}:
                 self.respond(400, {})
                 return
-            self.respond(200, [GAME, {"id": "owl", "title": "Night Owl", "system": "nes", "core": "fceumm"}])
+            self.respond(200, [GAME, {key: value for key, value in OWL.items() if key != "overview"}])
         elif url.path == "/Moonfin/Games/retro/Games/fox" and self.authorized():
             self.respond(200, GAME)
+        elif url.path == "/Moonfin/Games/retro/Games/owl" and self.authorized():
+            self.respond(200, OWL)
         elif url.path == "/Moonfin/Games/retro/Games/earth" and self.authorized():
             self.respond(200, DISC)
         elif url.path == "/Moonfin/Games/retro/Games/bad-disc" and self.authorized():

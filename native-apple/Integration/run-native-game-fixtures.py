@@ -65,8 +65,10 @@ def main():
                 "-only-testing:MoonfinNativeTests/NativeGameResumeTests",
                 "-only-testing:MoonfinNativeTests/NativeGameAutosaveTests",
                 "-only-testing:MoonfinNativeTests/NativeGameCoreSettingsTests",
+                "-only-testing:MoonfinNativeTests/MoonbaseRelatedGamesTests",
                 "-only-testing:MoonfinNativeUITests/MoonbaseGamesUITests/testPlaysAndClosesAGameWithTheBundledFixtureCore",
                 "-only-testing:MoonfinNativeUITests/MoonbaseGamesUITests/testGameCoreSettingsPersistAcrossSessions",
+                "-only-testing:MoonfinNativeUITests/MoonbaseGamesUITests/testOpensARelatedGamesFullDetailsAndReturnsToTheOriginalGame",
                 f"MOONFIN_GAME_TEST_FRAMEWORKS={directory}", "test",
             ], check=True, cwd=ROOT, env=environment)
         finally:

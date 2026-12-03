@@ -108,13 +108,9 @@ private struct MoonbaseGameCatalogView: View {
                     } else {
                         List(visible) { game in
                             NavigationLink {
-                                MoonbaseGameDetailView(client: client, library: library, summary: game)
+                                MoonbaseGameDetailView(client: client, library: library, summary: game, systemCatalog: games)
                             } label: {
-                                HStack(spacing: 12) {
-                                    MoonbaseGameArtwork(client: client, libraryID: library.id, gameID: game.id, maxSize: 128)
-                                        .frame(width: 52, height: 52)
-                                    Text(game.title)
-                                }
+                                MoonbaseGameRow(client: client, libraryID: library.id, game: game)
                             }
                             .accessibilityIdentifier("games.game.\(game.id)")
                         }
@@ -141,6 +137,7 @@ private struct MoonbaseGameDetailView: View {
     let client: MoonbaseGamesClient
     let library: MoonbaseGameLibrary
     let summary: MoonbaseGame
+    let systemCatalog: [MoonbaseGame]
     @State private var launch: NativeGameLaunchMode?
     @State private var saveRevision = UUID()
     @State private var availableSave: SaveQuery?
@@ -157,6 +154,7 @@ private struct MoonbaseGameDetailView: View {
                 let core = BundledGameCore.installedURL(for: game.core)
                 let saveQuery = SaveQuery(identity: client.identity, gameID: game.id, revision: saveRevision)
                 let canContinue = availableSave == saveQuery
+                let related = game.relatedGames(in: systemCatalog)
                 List {
                     Section {
                         MoonbaseGameArtwork(client: client, libraryID: library.id, gameID: game.id, maxSize: 700)
@@ -194,6 +192,18 @@ private struct MoonbaseGameDetailView: View {
                         }
                         if let size = game.sizeBytes, size > 0 {
                             LabeledContent("Size", value: ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
+                        }
+                    }
+                    if !related.isEmpty {
+                        Section("More from This System") {
+                            ForEach(related) { other in
+                                NavigationLink {
+                                    MoonbaseGameDetailView(client: client, library: library, summary: other, systemCatalog: systemCatalog)
+                                } label: {
+                                    MoonbaseGameRow(client: client, libraryID: library.id, game: other)
+                                }
+                                .accessibilityIdentifier("games.related.\(other.id)")
+                            }
                         }
                     }
                 }
@@ -235,6 +245,20 @@ private struct MoonbaseGameDetailView: View {
     private func metadata(_ label: String, _ value: String?) -> some View {
         if let value, !value.isEmpty {
             LabeledContent(label, value: value)
+        }
+    }
+}
+
+private struct MoonbaseGameRow: View {
+    let client: MoonbaseGamesClient
+    let libraryID: String
+    let game: MoonbaseGame
+
+    var body: some View {
+        HStack(spacing: 12) {
+            MoonbaseGameArtwork(client: client, libraryID: libraryID, gameID: game.id, maxSize: 128)
+                .frame(width: 52, height: 52)
+            Text(game.title)
         }
     }
 }
