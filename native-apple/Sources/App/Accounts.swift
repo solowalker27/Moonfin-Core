@@ -2,42 +2,67 @@ import SwiftUI
 
 @MainActor @Observable
 final class Accounts {
-    private let keychain = AccountKeychain()
+    private let keychain: AccountKeychain
+    private let defaults: UserDefaults
+    let pins: AccountPINKeychain
     private(set) var saved: [ServerSession] = []
     private(set) var active: ServerSession?
     var error: String?
     let deviceID: String
 
-    init(demo: Bool) {
+    init(demo: Bool, keychain: AccountKeychain = AccountKeychain(), pins: AccountPINKeychain = AccountPINKeychain(),
+         defaults: UserDefaults = .standard) {
+        self.keychain = keychain
+        self.pins = pins
+        self.defaults = defaults
         if demo {
             deviceID = "moonfin-demo"
             return
         }
 
-        let defaults = UserDefaults.standard
         let deviceID = defaults.string(forKey: "deviceID") ?? UUID().uuidString
         defaults.set(deviceID, forKey: "deviceID")
         self.deviceID = deviceID
         do {
             saved = try keychain.load()
-            let selected = defaults.string(forKey: "activeAccount")
-            active = saved.first { $0.accountID == selected }
+            if let selected = saved.first(where: { $0.accountID == defaults.string(forKey: "activeAccount") }),
+               try !pins.hasPIN(for: selected) {
+                active = selected
+            }
         } catch {
             self.error = error.localizedDescription
         }
     }
 
     func add(_ session: ServerSession) throws {
+        try save(session)
+        activate(session)
+    }
+
+    func addPasswordlessSession(_ session: ServerSession) throws -> AccountPINOutcome {
+        try save(session)
+        return try unlockSaved(session)
+    }
+
+    private func save(_ session: ServerSession) throws {
         var updated = saved.filter { $0.accountID != session.accountID }
         updated.append(session)
         try keychain.save(updated)
         saved = updated
-        select(session)
     }
 
-    func select(_ session: ServerSession) {
+    func unlockSaved(_ session: ServerSession, pin: String? = nil) throws -> AccountPINOutcome {
+        guard let stored = saved.first(where: { $0.accountID == session.accountID }) else {
+            throw ConnectionError.accountUnavailable
+        }
+        let outcome = try pins.verify(pin, for: stored)
+        if outcome == .accepted { activate(stored) }
+        return outcome
+    }
+
+    private func activate(_ session: ServerSession) {
         active = session
-        UserDefaults.standard.set(session.accountID, forKey: "activeAccount")
+        defaults.set(session.accountID, forKey: "activeAccount")
     }
 
     func remove(_ session: ServerSession) {
@@ -47,7 +72,7 @@ final class Accounts {
             saved = updated
             if active?.accountID == session.accountID {
                 active = nil
-                UserDefaults.standard.removeObject(forKey: "activeAccount")
+                defaults.removeObject(forKey: "activeAccount")
             }
         } catch {
             self.error = error.localizedDescription
@@ -88,6 +113,11 @@ struct WelcomeView: View {
 }
 
 struct SignInView: View {
+    private struct PINRequest: Identifiable {
+        let account: ServerSession
+        var id: String { account.accountID }
+    }
+
     let accounts: Accounts
     var cancel: (() -> Void)? = nil
     @State private var address = ""
@@ -104,6 +134,7 @@ struct SignInView: View {
     @State private var profileStatus: String?
     @State private var profileTask: Task<Void, Never>?
     @FocusState private var passwordFocused: Bool
+    @State private var pinRequest: PINRequest?
 
     var body: some View {
         Form {
@@ -118,8 +149,7 @@ struct SignInView: View {
                             }
                         } else {
                             Button {
-                                accounts.select(account)
-                                cancel?()
+                                unlockSaved(account)
                             } label: {
                                 savedAccountLabel(account)
                             }
@@ -256,6 +286,24 @@ struct SignInView: View {
         }
         .onChange(of: address) { resetPublicProfiles() }
         .onChange(of: kind) { resetPublicProfiles() }
+        .sheet(item: $pinRequest) { request in
+            AccountPINUnlockView(account: request.account, accounts: accounts) {
+                pinRequest = nil
+                cancel?()
+            }
+        }
+    }
+
+    private func unlockSaved(_ account: ServerSession) {
+        do {
+            if try accounts.unlockSaved(account) == .accepted {
+                cancel?()
+            } else {
+                pinRequest = PINRequest(account: account)
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 
     private func loadPublicProfiles() {
@@ -336,7 +384,7 @@ struct SignInView: View {
         let username = username.trimmingCharacters(in: .whitespacesAndNewlines)
         let password = password
         let kind = kind
-        run { url in
+        run(requiresSavedPIN: password.isEmpty) { url in
             try await MediaServer.signIn(
                 baseURL: url, kind: kind, username: username, password: password, deviceID: accounts.deviceID
             )
@@ -352,7 +400,7 @@ struct SignInView: View {
         }
     }
 
-    private func run(_ authenticate: @escaping (URL) async throws -> ServerSession) {
+    private func run(requiresSavedPIN: Bool = false, _ authenticate: @escaping (URL) async throws -> ServerSession) {
         error = nil
         let input = address
         operation = Task {
@@ -364,9 +412,17 @@ struct SignInView: View {
                 let url = try ServerAddress.parse(input)
                 let session = try await authenticate(url)
                 try Task.checkCancellation()
-                try accounts.add(session)
                 password = ""
-                cancel?()
+                if requiresSavedPIN {
+                    if try accounts.addPasswordlessSession(session) == .accepted {
+                        cancel?()
+                    } else {
+                        pinRequest = PINRequest(account: session)
+                    }
+                } else {
+                    try accounts.add(session)
+                    cancel?()
+                }
             } catch where Task.isCancelled {
                 return
             } catch {

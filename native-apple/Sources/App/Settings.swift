@@ -22,6 +22,13 @@ struct MoonfinSettingsView: View {
                     LabeledContent("Server", value: account.serverName)
                     LabeledContent("Signed In As", value: account.userName)
                     Button("Switch or Add Account", systemImage: "person.2") { showAccounts = true }
+                    if account.kind != .plex {
+                        NavigationLink {
+                            AccountPINSettingsView(account: account, pins: accounts.pins)
+                        } label: {
+                            Label("Profile PIN", systemImage: "lock")
+                        }
+                    }
                 }
                 if demo || accounts.active?.kind == .jellyfin {
                     Button("Quick Connect", systemImage: "number") { showQuickConnect = true }

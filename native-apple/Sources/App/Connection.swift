@@ -30,7 +30,7 @@ enum QuickConnectCode {
 }
 
 enum ConnectionError: LocalizedError {
-    case invalidAddress, keychain(OSStatus), quickConnectUnavailable, unrecognizedResponse
+    case invalidAddress, keychain(OSStatus), quickConnectUnavailable, unrecognizedResponse, accountUnavailable
 
     var errorDescription: String? {
         switch self {
@@ -38,6 +38,7 @@ enum ConnectionError: LocalizedError {
         case .keychain(let code): "Moonfin couldn’t update your saved accounts (\(code))."
         case .quickConnectUnavailable: "Quick Connect is unavailable on this server."
         case .unrecognizedResponse: "Moonfin couldn’t read the server response."
+        case .accountUnavailable: "This account is no longer saved on this device."
         }
     }
 }
@@ -49,11 +50,13 @@ extension ServerSession {
 }
 
 struct AccountKeychain {
-    private let query: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "org.moonfin.native",
-        kSecAttrAccount as String: "saved-server-accounts"
-    ]
+    var service = "org.moonfin.native"
+
+    private var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: service,
+         kSecAttrAccount as String: "saved-server-accounts"]
+    }
 
     func load() throws -> [ServerSession] {
         var request = query
