@@ -38,7 +38,7 @@ struct SeerrDiscoveryFiltersView: View {
 
                 Section("Filters") {
                     if !genres.isEmpty {
-                        DisclosureGroup("Genres") {
+                        filterGroup("Genres") {
                             ForEach(genres) { genre in
                                 Toggle(genre.name, isOn: selection(genre.id, values: $options.genreIDs))
                                     .accessibilityIdentifier("seerr.genre.\(genre.id)")
@@ -54,7 +54,7 @@ struct SeerrDiscoveryFiltersView: View {
                         }
                     }
                     if kind == .tv {
-                        DisclosureGroup("Series Status") {
+                        filterGroup("Series Status") {
                             ForEach(SeerrBrowseOptions.TVStatus.allCases) { status in
                                 Toggle(status.title, isOn: selection(status, values: $options.tvStatuses))
                             }
@@ -106,6 +106,18 @@ struct SeerrDiscoveryFiltersView: View {
             }
             .task(id: retry) { await loadFilterChoices() }
         }
+    }
+
+    @ViewBuilder
+    private func filterGroup<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        #if os(tvOS)
+        NavigationLink(title) {
+            List { content() }
+                .navigationTitle(title)
+        }
+        #else
+        DisclosureGroup(title, content: content)
+        #endif
     }
 
     private func selection<Value: Hashable>(_ value: Value, values: Binding<Set<Value>>) -> Binding<Bool> {

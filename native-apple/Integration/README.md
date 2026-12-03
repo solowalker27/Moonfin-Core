@@ -49,3 +49,7 @@ Run `python3 native-apple/Integration/run-plex-download-fixture.py` to serve a p
 ## Multi-server search fixture
 
 Run `python3 native-apple/Integration/run-federated-search-fixture.py` and set `TEST_RUNNER_MOONFIN_FEDERATED_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/FederatedSearchUITests`. Two loopback server paths require independent credentials and return the same item ID. The UI tests verify both results in Search and merged Movies, then exercise the server-backed PIN before opening the selected title.
+
+## Seerr discovery fixture
+
+Run `python3 native-apple/Integration/run-seerr-discovery-fixture.py` and set `TEST_RUNNER_MOONFIN_SEERR_DISCOVERY_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/SeerrDiscoveryUITests`. The tests enter Discover through the signed-in Libraries tab, page through the watchlist, add and remove a movie, and filter by genre.
