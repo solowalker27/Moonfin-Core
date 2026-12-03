@@ -180,7 +180,7 @@ private struct SeerrTitleRow: View {
     }
 }
 
-private struct SeerrTitleView: View {
+struct SeerrTitleView: View {
     let client: SeerrClient
     let initial: SeerrTitle
 
