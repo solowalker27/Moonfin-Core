@@ -15,13 +15,13 @@ final class PlaybackInformationUITests: XCTestCase {
         play.tap()
         XCTAssertTrue(app.buttons["playback.information.open"].waitForExistence(timeout: 8))
 
-        app.typeText("i")
+        app.typeKey("i", modifierFlags: [])
         let info = app.navigationBars["Playback Info"]
         XCTAssertTrue(info.waitForExistence(timeout: 8))
         app.buttons["Done"].tap()
         XCTAssertTrue(info.waitForNonExistence(timeout: 8))
 
-        app.typeText("h")
+        app.typeKey("h", modifierFlags: [])
         XCTAssertTrue(play.waitForExistence(timeout: 8))
     }
 

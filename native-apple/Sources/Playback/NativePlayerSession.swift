@@ -106,6 +106,7 @@ final class NativePlayerSession {
     @ObservationIgnored private var secondarySubtitleLoad: Task<Void, Never>?
     @ObservationIgnored private var secondarySubtitleCues: PlaybackSubtitleCues?
     @ObservationIgnored private var nativeSubtitleSelection: (AVMediaSelectionGroup, AVMediaSelectionOption?)?
+    @ObservationIgnored private var previousKeyboardSubtitle: Int?
     @ObservationIgnored private var segments: [PlaybackServer.Segment] = []
     @ObservationIgnored private var forceTranscoding = false
     @ObservationIgnored private var fallbackPosition: Double?
@@ -201,6 +202,54 @@ final class NativePlayerSession {
         guard let marker, !seeking else { return }
         onActivity?()
         await seek(to: timeline.resolve(mediaTime: marker.range.upperBound))
+    }
+
+    func togglePlayback() {
+        onActivity?()
+        if player.timeControlStatus == .paused { player.play() }
+        else { player.pause() }
+    }
+
+    func seekRelative(by seconds: Double) async {
+        if request.isLive {
+            await seekLiveTV(.skip(seconds))
+        } else {
+            let position = max(0, navigationPosition + seconds)
+            await seekFromNavigation(to: min(position, navigationDuration ?? position))
+        }
+    }
+
+    func changePlaybackVolume(by amount: Float) {
+        player.volume = min(max(player.volume + amount, 0), 1)
+        onActivity?()
+    }
+
+    func togglePlaybackMute() {
+        if let original = editsOriginalMute { editsOriginalMute = !original }
+        else { player.isMuted.toggle() }
+        onActivity?()
+    }
+
+    func stepPlaybackSpeed(by direction: Int) {
+        let speeds: [Float] = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
+        guard let nearest = speeds.indices.min(by: {
+            abs(speeds[$0] - player.defaultRate) < abs(speeds[$1] - player.defaultRate)
+        }) else { return }
+        let index = min(max(nearest + direction, 0), speeds.count - 1)
+        player.defaultRate = speeds[index]
+        if player.timeControlStatus != .paused { player.play() }
+        onActivity?()
+    }
+
+    func toggleExternalSubtitles() {
+        if let current = selectedExternalSubtitle {
+            previousKeyboardSubtitle = current
+            selectExternalSubtitle(nil)
+        } else {
+            let previous = externalSubtitleTracks.first { $0.id == previousKeyboardSubtitle }
+            selectExternalSubtitle((previous ?? externalSubtitleTracks.first)?.id)
+        }
+        onActivity?()
     }
 
     func seekFromNavigation(to position: Double) async {

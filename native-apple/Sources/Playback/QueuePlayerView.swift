@@ -76,7 +76,13 @@ struct QueuePlayerView: View {
             }
         }, onActivity: {
             if queue.playbackID == playbackID { stillWatching.noteActivity() }
-        }, onClose: onClose, remoteSignal: transportPlayerID == playbackID ? transportSignal : nil)
+        }, onClose: onClose, remoteSignal: transportPlayerID == playbackID ? transportSignal : nil,
+           allowsKeyboardInput: !showsQueue && stillWatching.pending == nil, onKeyboardQueueStep: { action in
+            guard queue.playbackID == playbackID else { return false }
+            let changed = action == .next ? queue.playUpcoming(at: 0) : queue.playPrevious()
+            if changed { stillWatching.noteActivity() }
+            return changed
+        })
         .id(playbackID)
         .overlay(alignment: .topTrailing) { queueButton }
         .overlay(alignment: .bottomTrailing) {

@@ -9,6 +9,10 @@ struct NativePlayerView: View {
     @State private var session: NativePlayerSession
     @State private var showsNavigation = false
     @State private var showsPlaybackInformation = false
+    #if os(iOS)
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    @FocusState private var playerKeyboardFocused: Bool
+    #endif
     let onFinish: () -> Void
     let onReplay: (() -> Void)?
     let onClose: (() -> Void)?
@@ -16,6 +20,8 @@ struct NativePlayerView: View {
     let watchParty: MoonbaseWatchPartyPlayer?
     private var synchronized: Bool { syncPlay != nil || watchParty != nil }
     let remoteSignal: RemotePlaybackSignal?
+    let allowsKeyboardInput: Bool
+    let onKeyboardQueueStep: ((PlaybackKeyboardAction) -> Bool)?
 
     init(
         request: PlaybackRequest,
@@ -26,7 +32,9 @@ struct NativePlayerView: View {
         onClose: (() -> Void)? = nil,
         syncPlay: SyncPlayPlayback? = nil,
         watchParty: MoonbaseWatchPartyPlayer? = nil,
-        remoteSignal: RemotePlaybackSignal? = nil
+        remoteSignal: RemotePlaybackSignal? = nil,
+        allowsKeyboardInput: Bool = true,
+        onKeyboardQueueStep: ((PlaybackKeyboardAction) -> Bool)? = nil
     ) {
         _session = State(initialValue: NativePlayerSession(
             request: request, onPosition: onPosition, onActivity: onActivity, startsPaused: syncPlay != nil || watchParty != nil
@@ -37,6 +45,8 @@ struct NativePlayerView: View {
         self.syncPlay = syncPlay
         self.watchParty = watchParty
         self.remoteSignal = remoteSignal
+        self.allowsKeyboardInput = allowsKeyboardInput
+        self.onKeyboardQueueStep = onKeyboardQueueStep
     }
 
     var body: some View {
@@ -148,6 +158,20 @@ struct NativePlayerView: View {
             ).appearance(isHDR: session.playbackInformation?.usesHDRCaptionProfile == true))
         }
         .preferredColorScheme(.dark)
+        #if os(iOS)
+        .focusable(interactions: .edit)
+        .focused($playerKeyboardFocused)
+        .focusEffectDisabled()
+        .task(id: keyboardAvailable) {
+            guard keyboardAvailable else {
+                playerKeyboardFocused = false
+                return
+            }
+            await Task.yield()
+            if !Task.isCancelled { playerKeyboardFocused = true }
+        }
+        .onKeyPress(phases: [.down, .repeat], action: handleKeyboard)
+        #endif
         #if os(tvOS)
         .onExitCommand(perform: close)
         #endif
@@ -172,14 +196,10 @@ struct NativePlayerView: View {
             switch command {
             case .pause: session.player.pause()
             case .resume: session.player.play()
-            case .toggle:
-                if session.player.timeControlStatus == .paused { session.player.play() }
-                else { session.player.pause() }
+            case .toggle: session.togglePlayback()
             case .seek(let ticks):
                 await session.seekFromNavigation(to: Double(ticks) / 10_000_000)
-            case .skip(let seconds):
-                let position = max(0, session.navigationPosition + seconds)
-                await session.seekFromNavigation(to: min(position, session.navigationDuration ?? position))
+            case .skip(let seconds): await session.seekRelative(by: seconds)
             case .previous, .next, .stop: break
             }
         }
@@ -225,6 +245,55 @@ struct NativePlayerView: View {
             Text(prompt.message)
         }
     }
+
+    #if os(iOS)
+    private var keyboardAvailable: Bool {
+        allowsKeyboardInput && !voiceOverEnabled && !showsNavigation && !showsPlaybackInformation
+            && session.prompt == nil && session.subtitleError == nil && syncPlay?.coordinator.error == nil
+    }
+
+    private func handleKeyboard(_ key: KeyPress) -> KeyPress.Result {
+        guard keyboardAvailable, let action = PlaybackKeyboardAction.action(for: key.key, modifiers: key.modifiers),
+              !synchronized || action.allowedInGroup else { return .ignored }
+        if key.phase == .repeat, !action.acceptsRepeat { return .handled }
+
+        switch action {
+        case .close: close()
+        case .information:
+            guard session.playbackInformation != nil else { return .ignored }
+            showsPlaybackInformation = true
+        case .next, .previous:
+            guard onKeyboardQueueStep?(action) == true else { return .ignored }
+        default:
+            guard !session.isLoading, !session.isFinished else { return .ignored }
+            return handlePlaybackKeyboardAction(action)
+        }
+        return .handled
+    }
+
+    private func handlePlaybackKeyboardAction(_ action: PlaybackKeyboardAction) -> KeyPress.Result {
+        switch action {
+        case .togglePlayback: session.togglePlayback()
+        case .skipSegment:
+            guard session.marker != nil else { return .ignored }
+            Task { await session.skipMarker() }
+        case .seekBack, .seekForward:
+            guard !session.request.isLive || session.liveTVTimeShift != nil else { return .ignored }
+            Task { await session.seekRelative(by: action == .seekBack ? -10 : 30) }
+        case .volumeUp, .volumeDown:
+            session.changePlaybackVolume(by: action == .volumeUp ? 0.05 : -0.05)
+        case .mute: session.togglePlaybackMute()
+        case .subtitles:
+            guard !session.externalSubtitleTracks.isEmpty else { return .ignored }
+            session.toggleExternalSubtitles()
+        case .slower, .faster:
+            guard !session.request.isLive else { return .ignored }
+            session.stepPlaybackSpeed(by: action == .slower ? -1 : 1)
+        default: return .ignored
+        }
+        return .handled
+    }
+    #endif
 
     private func close() {
         if let syncPlay {
