@@ -66,19 +66,19 @@ final class MoonfinUITests: XCTestCase {
     // test/ui/widgets/quick_connect_code_dialog_test.dart
     func testQuickConnectDismissalLeavesSettingsUsable() {
         let app = launchDemo()
-        destination("Settings", in: app).tap()
-        let quickConnect = element("settings.quickConnect", in: app)
-        XCTAssertTrue(quickConnect.waitForExistence(timeout: timeout))
-        quickConnect.tap()
-
-        let code = element("quickConnect.code", in: app)
-        XCTAssertTrue(code.waitForExistence(timeout: timeout))
-        code.tap()
-        code.typeText("482177")
-
+        let code = enterQuickConnectCode(in: app)
         element("quickConnect.cancel", in: app).tap()
         XCTAssertTrue(code.waitForNonExistence(timeout: timeout))
-        XCTAssertTrue(quickConnect.isHittable)
+        XCTAssertTrue(element("settings.quickConnect", in: app).isHittable)
+    }
+
+    func testQuickConnectApprovalReportsSuccessAndClosesCodeEntry() {
+        let app = launchDemo()
+        let code = enterQuickConnectCode(in: app)
+        element("quickConnect.authorize", in: app).tap()
+        let success = app.staticTexts["Quick Connect request authorized."]
+        XCTAssertTrue(success.waitForExistence(timeout: timeout))
+        XCTAssertTrue(code.waitForNonExistence(timeout: timeout))
     }
 
     // test/ui/screens/downloads/downloads_home_test.dart
@@ -86,6 +86,24 @@ final class MoonfinUITests: XCTestCase {
         let app = launchDemo()
         destination("Downloads", in: app).tap()
         XCTAssertTrue(element("downloads.empty", in: app).waitForExistence(timeout: timeout))
+    }
+
+    // test/ui/screens/downloads/downloads_home_test.dart and test/offline/download_catalog_test.dart
+    func testDownloadedTitleCanOpenOfflinePlayback() {
+        let app = launchDemo()
+        openMovie(in: app)
+        let download = element("detail.download", in: app)
+        XCTAssertTrue(download.waitForExistence(timeout: timeout))
+        download.tap()
+
+        destination("Downloads", in: app).tap()
+        let saved = titledElement(movie, in: app)
+        XCTAssertTrue(saved.waitForExistence(timeout: timeout))
+        saved.tap()
+        let close = element("playback-close", in: app)
+        XCTAssertTrue(close.waitForExistence(timeout: timeout))
+        close.tap()
+        XCTAssertTrue(saved.waitForExistence(timeout: timeout))
     }
 
     // test/ui/navigation/playback_launcher_test.dart and player_routes_test.dart
@@ -113,6 +131,19 @@ final class MoonfinUITests: XCTestCase {
         let title = titledElement(movie, in: app)
         XCTAssertTrue(title.waitForExistence(timeout: timeout))
         title.tap()
+    }
+
+    private func enterQuickConnectCode(in app: XCUIApplication) -> XCUIElement {
+        destination("Settings", in: app).tap()
+        let quickConnect = element("settings.quickConnect", in: app)
+        XCTAssertTrue(quickConnect.waitForExistence(timeout: timeout))
+        quickConnect.tap()
+
+        let code = element("quickConnect.code", in: app)
+        XCTAssertTrue(code.waitForExistence(timeout: timeout))
+        code.tap()
+        code.typeText("482177")
+        return code
     }
     #elseif os(tvOS)
     // test/ui/library_browse_grid_focus_test.dart and test/ui/widgets/focus/dpad_list_tile_test.dart
