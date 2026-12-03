@@ -5,6 +5,9 @@ struct ReleaseCalendarView: View {
     let libraries: [MediaItem]
     let availability: ReleaseCalendarAvailability
     @Environment(\.calendar) private var userCalendar
+    @AppStorage(ReleaseCalendarPreferences.storageKey) private var preferenceData = Data()
+    @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
+    @State private var showsSettings = false
     @State private var month = Date.now
     @State private var entries: [ReleaseCalendarEntry] = []
     @State private var filter = ReleaseCalendarFilter()
@@ -21,12 +24,11 @@ struct ReleaseCalendarView: View {
     @AppStorage("calendarSpoilerSafe") private var spoilerSafe = false
     @AppStorage("calendarIncludeUnmonitored") private var includeUnmonitored = false
 
-    private var calendar: Calendar {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = userCalendar.timeZone
-        calendar.firstWeekday = userCalendar.firstWeekday
-        return calendar
+    private var accountID: String { client.server.session.accountID }
+    private var preferences: ReleaseCalendarPreferences.Options {
+        ReleaseCalendarPreferences(data: preferenceData).options(accountID: accountID)
     }
+    private var calendar: Calendar { preferences.weekStart.calendar(basedOn: userCalendar) }
 
     private var window: ReleaseCalendarWindow { ReleaseCalendarWindow(monthContaining: month, calendar: calendar) }
     private var showingMonth: Bool { display == .month }
@@ -34,6 +36,9 @@ struct ReleaseCalendarView: View {
         var current = filter
         current.scope = scope
         current.spoilerSafe = spoilerSafe
+        current.showSpecials = preferences.showsSpecials
+        let movieFormats = HomeLayout(data: layoutData).releaseCalendar(accountID: accountID).releases
+        current.releases = preferences.visibleReleases(movieReleases: movieFormats)
         return current
     }
 
@@ -96,13 +101,19 @@ struct ReleaseCalendarView: View {
                     set: { scope = $0 ? .myShows : .everything }
                 ))
                 Toggle("Spoiler Safe", isOn: $spoilerSafe)
-                Toggle("Include Specials", isOn: $filter.showSpecials)
-                Toggle("Include Unmonitored", isOn: $includeUnmonitored)
-                Menu("Release Types") {
-                    ForEach(ReleaseCalendarEntry.Release.allCases) { release in
-                        Toggle(release.title, isOn: binding(release, through: $filter.releases))
+                Toggle("Include Specials", isOn: Binding(
+                    get: { preferences.showsSpecials },
+                    set: { value in
+                        var stored = ReleaseCalendarPreferences(data: preferenceData)
+                        var options = preferences
+                        options.showsSpecials = value
+                        stored.save(options, accountID: accountID)
+                        preferenceData = stored.data
                     }
-                }
+                ))
+                Toggle("Include Unmonitored", isOn: $includeUnmonitored)
+                Menu("Release Types") { ReleaseCalendarSourceSettings(accountID: accountID) }
+                Button("Calendar Settings", systemImage: "gearshape") { showsSettings = true }
                 if !libraries.isEmpty {
                     Menu("Libraries") {
                         ForEach(libraries) { library in
@@ -112,6 +123,16 @@ struct ReleaseCalendarView: View {
                 }
             }
             .accessibilityIdentifier("calendar.options")
+        }
+        .sheet(isPresented: $showsSettings) {
+            NavigationStack {
+                ReleaseCalendarSettingsView(accountID: accountID)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { showsSettings = false }
+                        }
+                    }
+            }
         }
         .task(id: query) { await load() }
         .task(id: progressQuery) { await loadProgress() }
@@ -219,7 +240,8 @@ struct ReleaseCalendarView: View {
     }
 
     private func releaseLink(_ entry: ReleaseCalendarEntry) -> some View {
-        let presentation = entry.presentation(hidingSpoilers: effectiveFilter.hidesSpoilers(entry, progress: progress))
+        let hidesSpoilers = ReleaseCalendarFilter(spoilerSafe: spoilerSafe).hidesSpoilers(entry, progress: progress)
+        let presentation = entry.presentation(hidingSpoilers: hidesSpoilers)
         return NavigationLink {
             ReleaseEntryView(client: client, entry: entry, presentation: presentation,
                              supportsReminders: availability.supportsReminders)
@@ -241,30 +263,41 @@ struct ReleaseCalendarView: View {
     }
 
     private func monthGrid(byDay: [Date: [ReleaseCalendarEntry]]) -> some View {
+        let calendar = calendar
+        let window = window
+        let preferences = preferences
         let start = window.interval.start
-        let weekday = calendar.component(.weekday, from: start)
-        let leading = (weekday - calendar.firstWeekday + 7) % 7
+        let leading = ReleaseCalendarWeekStart.leadingDays(before: start, in: calendar)
         let days = calendar.range(of: .day, in: .month, for: start) ?? 1..<1
         let columns = Array(repeating: GridItem(.flexible(minimum: 0), spacing: 4), count: 7)
         return LazyVGrid(columns: columns, spacing: 7) {
             ForEach(0..<7, id: \.self) { index in
-                let symbol = calendar.veryShortStandaloneWeekdaySymbols[(index + calendar.firstWeekday - 1) % 7]
-                Text(symbol).font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true)
+                let weekday = (index + calendar.firstWeekday - 1) % 7
+                Text(calendar.veryShortStandaloneWeekdaySymbols[weekday])
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel(calendar.standaloneWeekdaySymbols[weekday])
+                    .accessibilityIdentifier("calendar.weekday.\(index)")
             }
             ForEach(0..<leading, id: \.self) { _ in Color.clear.frame(height: 1) }
             ForEach(days, id: \.self) { day in
                 let date = window.addingDays(day - 1, to: start)
-                let count = byDay[date]?.count ?? 0
+                let dayEntries = byDay[date] ?? []
+                let count = dayEntries.count
+                let hasPremiere = preferences.hasPremiere(in: dayEntries)
                 Button {
                     selectedDay = date
                 } label: {
-                    Text(day.formatted())
-                        .frame(maxWidth: .infinity, minHeight: 36)
+                    VStack(spacing: 2) {
+                        Text(day.formatted())
+                        if hasPremiere { Text("New").font(.caption2).foregroundStyle(.tint) }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 36)
                 }
                 .buttonStyle(.bordered)
                 .tint(date == selectedDay ? .accentColor : count > 0 ? .secondary : nil)
                 .accessibilityLabel(Text(date, format: .dateTime.weekday().month().day()))
-                .accessibilityValue(Text("\(count) releases"))
+                .accessibilityValue(hasPremiere ? Text("\(count) releases, new premiere") : Text("\(count) releases"))
                 .accessibilityAddTraits(date == selectedDay ? .isSelected : [])
             }
         }
@@ -281,7 +314,7 @@ struct ReleaseCalendarView: View {
                 HStack {
                     Text(entry.release.title)
                     if entry.hasTime { Text(entry.date, format: .dateTime.hour().minute()) }
-                    if let badge = entry.badge { Text(badge) }
+                    if let badge = preferences.badge(for: entry) { Text(badge) }
                     TimelineView(.periodic(from: .now, by: 60)) { context in
                         Text(entry.availability(at: context.date, calendar: calendar).title)
                     }
@@ -339,10 +372,15 @@ struct ReleaseEntryView: View {
     let supportsReminders: Bool
 
     @Environment(\.calendar) private var calendar
+    @AppStorage(ReleaseCalendarPreferences.storageKey) private var preferenceData = Data()
     @State private var media: MediaItem?
     @State private var reminder: Bool?
     @State private var saving = false
     @State private var message: String?
+
+    private var preferences: ReleaseCalendarPreferences.Options {
+        ReleaseCalendarPreferences(data: preferenceData).options(accountID: client.server.session.accountID)
+    }
 
     var body: some View {
         Form {
@@ -362,7 +400,7 @@ struct ReleaseEntryView: View {
                         Text(entry.availability(at: context.date, calendar: calendar).title)
                     }
                 }
-                if let badge = entry.badge { Text(badge) }
+                if let badge = preferences.badge(for: entry) { Text(badge) }
                 if let overview = presentation.overview { Text(overview) }
             }
             if let media {

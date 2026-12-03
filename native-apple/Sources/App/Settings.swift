@@ -23,6 +23,7 @@ struct MoonfinSettingsView: View {
     @State private var showKidsModeSetup = false
     @State private var achievementAccount: ServerSession?
     @State private var achievementConfiguration: AchievementConfiguration?
+    @State private var calendarEntitlement: MoonbaseFeatureContext?
     @State private var gamesAvailability: (identity: MoonbaseGamesClient.Identity, libraries: [MoonbaseGameLibrary])?
 
     private var gamesClient: MoonbaseGamesClient? {
@@ -30,6 +31,11 @@ struct MoonfinSettingsView: View {
         let companion = accounts.plexFeatureMoonbaseEndpoint(for: account)
         guard account.kind != .plex || companion != nil else { return nil }
         return MoonbaseGamesClient(server: MediaServer(session: account), companion: companion)
+    }
+
+    private var calendarContext: MoonbaseFeatureContext? {
+        guard kidsModePolicy.allows(.calendar) else { return nil }
+        return accounts.featureMoonbaseContext(for: accounts.active)
     }
 
     var body: some View {
@@ -127,6 +133,16 @@ struct MoonfinSettingsView: View {
                         .accessibilityIdentifier("settings.kids.enable")
                 }
             }
+            if let context = calendarContext, calendarEntitlement == context {
+                Section("Calendar") {
+                    NavigationLink {
+                        ReleaseCalendarSettingsView(accountID: context.session.accountID)
+                    } label: {
+                        Label("Calendar Settings", systemImage: "calendar")
+                    }
+                    .accessibilityIdentifier("settings.release-calendar")
+                }
+            }
             Section("Appearance") {
                 Picker("Appearance", selection: $appearance) {
                     ForEach(Appearance.allCases) { option in
@@ -207,6 +223,13 @@ struct MoonfinSettingsView: View {
             }
         }
         .navigationTitle("Settings")
+        .task(id: calendarContext) {
+            guard let context = calendarContext else { return }
+            let client = ReleaseCalendarClient(server: MediaServer(session: context.session), companion: context.companion)
+            let status = try? await client.availability()
+            guard !Task.isCancelled, context == calendarContext else { return }
+            calendarEntitlement = status?.isAvailable == true ? context : nil
+        }
         .task(id: gamesClient?.identity) {
             gamesAvailability = nil
             guard let gamesClient, let libraries = try? await gamesClient.libraries(),

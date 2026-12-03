@@ -6,6 +6,7 @@ struct LibrariesView: View {
     let open: (MediaItem) -> Void
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
+    @AppStorage(ReleaseCalendarPreferences.storageKey) private var calendarPreferencesData = Data()
     @AppStorage("mergeOpenServerLibraries") private var mergeOpenServerLibraries = false
     @State private var seerr: (MoonbaseFeatureContext, SeerrAccountStatus)?
     @State private var calendar: (MoonbaseFeatureContext, ReleaseCalendarAvailability)?
@@ -29,7 +30,9 @@ struct LibrariesView: View {
         let seerr = self.seerr?.0 == discoverContext ? self.seerr?.1 : nil
         let calendar = self.calendar?.0 == calendarContext ? self.calendar?.1 : nil
         let showsDiscover = seerr?.enabled == true
-        let showsCalendar = calendar?.isAvailable == true
+        let calendarPreferences = ReleaseCalendarPreferences(data: calendarPreferencesData).options(accountID: accountID)
+        let showsCalendar = calendarPreferences.allowsNavigation(available: calendar?.isAvailable == true,
+                                                                  allowed: kidsModePolicy.allows(.calendar))
         Group {
             if !kidsModePolicy.allows(.libraries) {
                 ContentUnavailableView("Open Libraries from My Media", systemImage: "rectangle.stack")

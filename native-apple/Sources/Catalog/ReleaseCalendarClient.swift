@@ -64,7 +64,8 @@ struct ReleaseCalendarEntry: Identifiable, Sendable {
     var tvdbID: Int?
     var tmdbID: Int?
     var imdbID: String?
-    var badge: String?
+    var episodeBadge: ReleaseCalendarEpisodeBadge?
+    var badge: String? { episodeBadge?.title }
     var posterURL: URL?
     var stillURL: URL?
     var providerHasFile = false
@@ -262,19 +263,19 @@ private struct SonarrEpisode: Decodable {
             hasTime: instant != nil, release: .airing, subtitle: title == "TBA" ? nil : title, overview: overview,
             season: seasonNumber, episode: episodeNumber, libraryIDs: moonfinLibraryIds ?? [], itemID: moonfinItemId,
             playableID: moonfinEpisodeId, tvdbID: series.tvdbId.flatMap { $0 > 0 ? $0 : nil },
-            tmdbID: series.tmdbId, imdbID: series.imdbId, badge: badge,
+            tmdbID: series.tmdbId, imdbID: series.imdbId, episodeBadge: badge,
             posterURL: series.images?.releaseArtwork(.poster), stillURL: images?.releaseArtwork(.screenshot),
             providerHasFile: hasFile == true)
     }
 
-    private var badge: String? {
+    private var badge: ReleaseCalendarEpisodeBadge? {
         switch finaleType {
-        case "series": "Series Finale"
-        case "season": "Season Finale"
-        case "midseason": "Midseason Finale"
+        case "series": .seriesFinale
+        case "season": .seasonFinale
+        case "midseason": .midseasonFinale
         default:
             if episodeNumber == 1, let seasonNumber, seasonNumber > 0 {
-                seasonNumber == 1 ? "Series Premiere" : "Season Premiere"
+                seasonNumber == 1 ? .seriesPremiere : .seasonPremiere
             } else { nil }
         }
     }

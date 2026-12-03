@@ -40,6 +40,7 @@ struct HomeView: View {
 
     @AppStorage("hiddenHomeTitles") private var hiddenTitles = Data()
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
+    @AppStorage(ReleaseCalendarPreferences.storageKey) private var calendarPreferencesData = Data()
     @AppStorage("calendarIncludeUnmonitored") private var includesUnmonitoredReleases = false
     @AppStorage("calendarSpoilerSafe") private var hidesReleaseSpoilers = false
     @State private var demoVisibility = HomeVisibility()
@@ -352,13 +353,26 @@ struct HomeView: View {
         }
         .modifier(CommunityThemeCanvas())
         .navigationTitle("Home")
-        #if os(iOS)
         .toolbar {
+            if let server = catalog.server, let availability = calendarAvailability,
+               ReleaseCalendarPreferences(data: calendarPreferencesData).options(accountID: accountID)
+                    .allowsNavigation(available: availability.isAvailable, allowed: kidsModePolicy.allows(.calendar)) {
+                ToolbarItem {
+                    NavigationLink {
+                        ReleaseCalendarView(client: ReleaseCalendarClient(server: server, companion: calendarContext?.companion),
+                                            libraries: catalog.libraries, availability: availability)
+                    } label: {
+                        Label("Release Calendar", systemImage: "calendar")
+                    }
+                    .accessibilityIdentifier("home.release-calendar")
+                }
+            }
+            #if os(iOS)
             if !kidsModePolicy.enabled {
                 ToolbarItem { homeOptions }
             }
+            #endif
         }
-        #endif
         .sheet(isPresented: $editingLayout) {
             HomeLayoutEditor(accountID: accountID, rows: availableRows, customCatalog: catalog,
                              includesReleaseOptions: calendarAvailability != nil)
