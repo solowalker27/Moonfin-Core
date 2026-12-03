@@ -215,6 +215,8 @@ private struct PublicationReader: View {
     @State private var changedPosition = false
     @State private var scrollFraction: Double
     @State private var fragment: String?
+    @State private var savedPlaces: [ReaderSavedPlace]
+    @State private var requestedOffset = 0
     @State private var showContents = false
     @AppStorage("moonfin.reader.appearance.v1") private var storedAppearance = Data()
     @AppStorage("moonfin.reader.comicDirection") private var direction: ComicDirection = .book
@@ -223,6 +225,7 @@ private struct PublicationReader: View {
     @State private var showAppearance = false
 
     private let bookmarks = ReaderBookmarkStore()
+    private let savedPlaceStore = ReaderSavedPlaceStore()
 
     init(publication: ReaderPublication, bookmarkKey: ReaderBookmarkKey, api: BookProgressAPI?,
          initialServerProgress: OfflineResumeBookmark?) {
@@ -231,6 +234,7 @@ private struct PublicationReader: View {
         self.api = api
         self.initialServerProgress = initialServerProgress
         let saved = ReaderBookmarkStore().load(for: bookmarkKey)
+        _savedPlaces = State(initialValue: ReaderSavedPlaceStore().load(for: bookmarkKey))
         if let imported = Self.importedLocation(publication: publication, api: api,
                 remote: initialServerProgress, replacing: saved)?.location {
             _index = State(initialValue: imported.index)
@@ -307,6 +311,7 @@ private struct PublicationReader: View {
                 )
                 .id(appearance)
                 .id(section.id)
+                .id(requestedOffset)
             }
         }
         .onGeometryChange(for: Bool.self) { geometry in
@@ -317,6 +322,9 @@ private struct PublicationReader: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Contents", systemImage: "list.bullet") { showContents = true }
                     .accessibilityIdentifier("bookReader.contents")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                ReaderBookmarkButton(isSaved: savedPlaces.contains { $0.section == section.path }, toggle: toggleBookmark)
             }
             if !isComic {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -382,30 +390,45 @@ private struct PublicationReader: View {
     }
 
     private var contents: some View {
-        NavigationStack {
-            List(Array(publication.sections.enumerated()), id: \.element.id) { position, section in
+        ReaderContentsSheet(title: "Contents", locationLabel: isComic ? "Pages" : "Chapters", savedPlaces: savedPlaces,
+                            jumpTo: jumpToBookmark, remove: removeBookmark) {
+            ForEach(Array(publication.sections.enumerated()), id: \.element.id) { position, chapter in
                 Button {
                     select(position)
                     showContents = false
                 } label: {
                     HStack {
-                        Text(section.title)
+                        Text(chapter.title)
                         Spacer()
-                        if position == index {
-                            Image(systemName: "checkmark").foregroundStyle(.tint)
-                        }
+                        if position == index { Image(systemName: "checkmark").foregroundStyle(.tint) }
                     }
                 }
                 .accessibilityIdentifier("bookReader.section.\(position)")
             }
-            .navigationTitle(isComic ? "Pages" : "Contents")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { showContents = false }
-                }
-            }
         }
+    }
+
+    private func toggleBookmark() {
+        if let saved = savedPlaces.first(where: { $0.section == section.path }) {
+            removeBookmark(saved)
+        } else {
+            let place = ReaderSavedPlace(section: section.path, title: section.title,
+                                         index: index, offset: scrollFraction)
+            savedPlaceStore.add(place, for: bookmarkKey)
+            savedPlaces = savedPlaceStore.load(for: bookmarkKey)
+        }
+    }
+
+    private func removeBookmark(_ place: ReaderSavedPlace) {
+        savedPlaceStore.remove(section: place.section, for: bookmarkKey)
+        savedPlaces = savedPlaceStore.load(for: bookmarkKey)
+    }
+
+    private func jumpToBookmark(_ place: ReaderSavedPlace) {
+        if let position = publication.sections.firstIndex(where: { $0.path == place.section }) {
+            select(position, offset: place.offset)
+        }
+        showContents = false
     }
 
     private func navigationButton(previous: Bool, image: String) -> some View {
@@ -431,11 +454,15 @@ private struct PublicationReader: View {
         select(index, anchor: anchor)
     }
 
-    private func select(_ position: Int, anchor: String? = nil) {
-        guard publication.sections.indices.contains(position), position != index else { return }
+    private func select(_ position: Int, anchor: String? = nil, offset: Double? = nil) {
+        guard publication.sections.indices.contains(position) else { return }
+        if position == index {
+            guard let offset, offset != scrollFraction else { return }
+            requestedOffset += 1
+        }
         index = position
         changedPosition = true
-        scrollFraction = 0
+        scrollFraction = offset ?? 0
         fragment = anchor
         saveBookmark()
     }

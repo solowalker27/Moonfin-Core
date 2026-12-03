@@ -3,6 +3,12 @@ import Foundation
 struct ReaderBookmarkKey: Codable, Hashable {
     let accountID: String
     let itemID: String
+
+    func storageKey(for category: String) -> String? {
+        // Encoding an ordered tuple prevents collisions across server/profile IDs.
+        guard let data = try? JSONEncoder().encode([accountID, itemID]) else { return nil }
+        return "moonfin.reader.\(category)." + data.base64EncodedString()
+    }
 }
 
 struct ReaderBookmark: Codable, Equatable {
@@ -16,19 +22,12 @@ struct ReaderBookmarkStore {
     var defaults: UserDefaults = .standard
 
     func load(for key: ReaderBookmarkKey) -> ReaderBookmark? {
-        guard let key = storageKey(for: key), let data = defaults.data(forKey: key) else { return nil }
+        guard let key = key.storageKey(for: "bookmark"), let data = defaults.data(forKey: key) else { return nil }
         return try? JSONDecoder().decode(ReaderBookmark.self, from: data)
     }
 
     func save(_ bookmark: ReaderBookmark, for key: ReaderBookmarkKey) {
-        guard let key = storageKey(for: key), let data = try? JSONEncoder().encode(bookmark) else { return }
+        guard let key = key.storageKey(for: "bookmark"), let data = try? JSONEncoder().encode(bookmark) else { return }
         defaults.set(data, forKey: key)
-    }
-
-    private func storageKey(for key: ReaderBookmarkKey) -> String? {
-        // Encoding an ordered tuple prevents collisions across server/profile IDs.
-        let parts = [key.accountID, key.itemID]
-        guard let data = try? JSONEncoder().encode(parts) else { return nil }
-        return "moonfin.reader.bookmark." + data.base64EncodedString()
     }
 }

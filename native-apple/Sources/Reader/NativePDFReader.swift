@@ -70,10 +70,12 @@ private struct PDFPageReader: View {
 
     @Environment(\.openURL) private var openURL
     @State private var pages: PDFPageState
+    @State private var savedPlaces: [ReaderSavedPlace]
     @State private var showsContents = false
     @State private var searchRequest = 0
 
     private let bookmarks = ReaderBookmarkStore()
+    private let savedPlaceStore = ReaderSavedPlaceStore()
 
     init(document: PDFDocument, key: ReaderBookmarkKey, api: BookProgressAPI?, remote: OfflineResumeBookmark?) {
         self.document = document
@@ -90,6 +92,7 @@ private struct PDFPageReader: View {
             imported = nil
         }
         _pages = State(initialValue: pageState)
+        _savedPlaces = State(initialValue: ReaderSavedPlaceStore().load(for: key))
     }
 
     var body: some View {
@@ -101,6 +104,9 @@ private struct PDFPageReader: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Contents", systemImage: "list.bullet") { showsContents = true }
                         .accessibilityIdentifier("bookReader.contents")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    ReaderBookmarkButton(isSaved: savedPlaces.contains { $0.section == pages.bookmark.section }, toggle: toggleBookmark)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Search PDF", systemImage: "magnifyingglass") { searchRequest += 1 }
@@ -142,36 +148,48 @@ private struct PDFPageReader: View {
     }
 
     private var contents: some View {
-        NavigationStack {
-            List {
-                if !outline.isEmpty {
-                    Section("Outline") {
-                        ForEach(Array(outline.enumerated()), id: \.offset) { index, entry in
-                            Button { jump(to: entry.page) } label: {
-                                LabeledContent(entry.title, value: "\(entry.page + 1)")
-                                    .padding(.leading, CGFloat(min(entry.depth, 6)) * 12)
-                            }
-                            .accessibilityIdentifier("bookReader.pdf.outline.\(index)")
+        ReaderContentsSheet(title: "Contents", locationLabel: "Pages", savedPlaces: savedPlaces,
+                            jumpTo: { jump(to: $0.index) }, remove: removeBookmark) {
+            if !outline.isEmpty {
+                Section("Outline") {
+                    ForEach(Array(outline.enumerated()), id: \.offset) { index, entry in
+                        Button { jump(to: entry.page) } label: {
+                            LabeledContent(entry.title, value: "\(entry.page + 1)")
+                                .padding(.leading, CGFloat(min(entry.depth, 6)) * 12)
                         }
-                    }
-                }
-                Section("Pages") {
-                    ForEach(0..<pages.pageCount, id: \.self) { index in
-                        Button { jump(to: index) } label: {
-                            HStack {
-                                Text("Page \(index + 1)")
-                                Spacer()
-                                if index == pages.index { Image(systemName: "checkmark").foregroundStyle(.tint) }
-                            }
-                        }
-                        .accessibilityIdentifier("bookReader.section.\(index)")
+                        .accessibilityIdentifier("bookReader.pdf.outline.\(index)")
                     }
                 }
             }
-            .navigationTitle("Contents")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showsContents = false } } }
+            Section("Pages") {
+                ForEach(0..<pages.pageCount, id: \.self) { index in
+                    Button { jump(to: index) } label: {
+                        HStack {
+                            Text("Page \(index + 1)")
+                            Spacer()
+                            if index == pages.index { Image(systemName: "checkmark").foregroundStyle(.tint) }
+                        }
+                    }
+                    .accessibilityIdentifier("bookReader.section.\(index)")
+                }
+            }
         }
+    }
+
+    private func toggleBookmark() {
+        let section = pages.bookmark.section
+        if let saved = savedPlaces.first(where: { $0.section == section }) {
+            removeBookmark(saved)
+        } else {
+            let place = ReaderSavedPlace(section: section, title: "Page \(pages.index + 1)", index: pages.index, offset: 0)
+            savedPlaceStore.add(place, for: key)
+            savedPlaces = savedPlaceStore.load(for: key)
+        }
+    }
+
+    private func removeBookmark(_ place: ReaderSavedPlace) {
+        savedPlaceStore.remove(section: place.section, for: key)
+        savedPlaces = savedPlaceStore.load(for: key)
     }
 
     private func jump(to page: Int) {
