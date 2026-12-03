@@ -5,16 +5,29 @@ extension ThemeColor {
 }
 
 extension EnvironmentValues {
-    @Entry var communityTheme: CommunityTheme? = nil
+    @Entry var nativeThemePalette: CommunityTheme.Palette? = nil
 }
 
-struct CommunityThemeCanvas: ViewModifier {
-    @Environment(\.communityTheme) private var theme
+struct NativeThemeStyle: ViewModifier {
+    let builtInTheme: NativeBuiltInTheme
+    let communityTheme: CommunityTheme?
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        let palette = communityTheme?.colors ?? builtInTheme.palette(isDark: colorScheme == .dark)
+        content
+            .tint(palette?.nativeTint.color)
+            .environment(\.nativeThemePalette, palette)
+    }
+}
+
+struct NativeThemeCanvas: ViewModifier {
+    @Environment(\.nativeThemePalette) private var palette
 
     func body(content: Content) -> some View {
         content.background {
-            if let theme {
-                theme.nativeBackground.color.ignoresSafeArea()
+            if let palette {
+                palette.nativeBackground.color.ignoresSafeArea()
             }
         }
     }
@@ -36,7 +49,7 @@ struct ThemeStoreView: View {
                     if let selected = library.active {
                         LabeledContent("Current Theme", value: selected.displayName)
                             .accessibilityIdentifier("themeStore.selected")
-                        Button("Use System Appearance", action: clearSelection)
+                        Button("Use App Theme", action: clearSelection)
                     }
                     ForEach(library.themes.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }) { installed in
                         NavigationLink {

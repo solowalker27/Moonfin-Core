@@ -21,6 +21,61 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertFalse(skip.exists)
     }
 
+    // Flutter setup's App Theme step updates its Home preview and persists each choice.
+    func testFirstRunThemePreviewPersistsInSettings() {
+        let app = launchDemo(extraArguments: ["--fresh"])
+        let welcomeContinue = element("setup.continue", in: app)
+        XCTAssertTrue(welcomeContinue.waitForExistence(timeout: timeout))
+        welcomeContinue.tap()
+
+        let preview = element("setup.appearance.preview", in: app)
+        XCTAssertTrue(preview.waitForExistence(timeout: timeout))
+        for (id, title) in [("glass", "Glass"), ("8bit_hero", "8-bit Hero"), ("neon_pulse", "Neon Pulse")] {
+            let choice = app.buttons["setup.appearance.theme." + id]
+            XCTAssertTrue(choice.waitForExistence(timeout: timeout))
+            choice.tap()
+            XCTAssertEqual(preview.value as? String, title)
+        }
+        let next = app.buttons["setup.appearance.continue"]
+        XCTAssertTrue(next.waitForExistence(timeout: timeout))
+        next.tap()
+        XCTAssertTrue(app.staticTexts["Continue Watching"].waitForExistence(timeout: timeout))
+
+        app.terminate()
+        let reopened = launchDemo()
+        destination("Settings", in: reopened).tap()
+        let theme = element("settings.appTheme", in: reopened)
+        for _ in 0..<7 where !theme.isHittable { reopened.swipeUp() }
+        XCTAssertTrue(theme.exists)
+        XCTAssertEqual(theme.value as? String, "Neon Pulse")
+        theme.tap()
+        let restore = reopened.buttons["Moonfin"].firstMatch
+        XCTAssertTrue(restore.waitForExistence(timeout: timeout))
+        restore.tap()
+    }
+
+    func testFirstRunThemeStepKeepsBackAndSkipAvailableAtAccessibilityTextSize() {
+        let app = launchDemo(extraArguments: ["--fresh", "-UIPreferredContentSizeCategoryName",
+                                               "UICTContentSizeCategoryAccessibilityXXXL"])
+        let welcomeContinue = element("setup.continue", in: app)
+        XCTAssertTrue(welcomeContinue.waitForExistence(timeout: timeout))
+        welcomeContinue.tap()
+
+        let back = app.buttons["setup.appearance.back"]
+        XCTAssertTrue(back.waitForExistence(timeout: timeout))
+        XCTAssertTrue(back.isHittable)
+        back.tap()
+        XCTAssertTrue(welcomeContinue.waitForExistence(timeout: timeout))
+        welcomeContinue.tap()
+
+        let skip = app.buttons["setup.appearance.skip"]
+        XCTAssertTrue(skip.waitForExistence(timeout: timeout))
+        XCTAssertTrue(skip.isHittable)
+        skip.tap()
+        XCTAssertTrue(destination("Home", in: app).waitForExistence(timeout: timeout))
+        XCTAssertFalse(element("setup.appearance.preview", in: app).exists)
+    }
+
     // test/ui/widgets/bottom_nav/bottom_navbar_test.dart and
     // test/ui/widgets/bottom_nav/bottom_nav_model_test.dart
     func testNativeNavigationKeepsPrimaryDestinationsReachable() {

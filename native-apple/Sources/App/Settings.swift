@@ -8,6 +8,8 @@ struct MoonfinSettingsView: View {
     var previewScreensaver: (() -> Void)? = nil
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @AppStorage("appearance") private var appearance = Appearance.system
+    @AppStorage(NativeBuiltInTheme.storageKey) private var builtInTheme = NativeBuiltInTheme.moonfin
+    @AppStorage(ThemeStoreLibrary.storageKey) private var themeData = Data()
     @AppStorage("resumePlayback") private var resume = true
     @AppStorage("autoplayNextEpisode") private var autoplayNextEpisode = true
     @AppStorage("stillWatchingBehavior") private var stillWatchingBehavior = StillWatchingBehavior.disabled
@@ -151,6 +153,22 @@ struct MoonfinSettingsView: View {
                         Text(option.rawValue).tag(option)
                     }
                 }
+                NavigationLink {
+                    List {
+                        NativeBuiltInThemeChoices(accessibilityPrefix: "settings.appTheme.option")
+                    }
+                    .navigationTitle("App Theme")
+                } label: {
+                    let active = ThemeStoreLibrary(data: themeData).active
+                    let name = active.map { Text($0.displayName) } ?? builtInTheme.label
+                    LabeledContent {
+                        name
+                    } label: {
+                        Text("App Theme")
+                    }
+                    .accessibilityValue(name)
+                }
+                .accessibilityIdentifier("settings.appTheme")
                 NavigationLink {
                     ThemeStoreView()
                 } label: {

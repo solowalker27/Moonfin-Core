@@ -8,6 +8,7 @@ struct MoonfinNativeApp: App {
     @State private var downloads: DownloadLibrary
     #endif
     @AppStorage("appearance") private var appearance = Appearance.system
+    @AppStorage(NativeBuiltInTheme.storageKey) private var builtInTheme = NativeBuiltInTheme.moonfin
     @AppStorage(ThemeStoreLibrary.storageKey) private var themeData = Data()
     private let demo: Bool
     private let fresh: Bool
@@ -27,8 +28,7 @@ struct MoonfinNativeApp: App {
         WindowGroup {
             MoonfinRootView(accounts: accounts, demo: demo, fresh: fresh)
                 .preferredColorScheme(theme.map { $0.usesDarkAppearance ? .dark : .light } ?? appearance.colorScheme)
-                .tint(theme?.nativeTint.color)
-                .environment(\.communityTheme, theme)
+                .modifier(NativeThemeStyle(builtInTheme: builtInTheme, communityTheme: theme))
                 #if os(iOS)
                 .environment(downloads)
                 #endif

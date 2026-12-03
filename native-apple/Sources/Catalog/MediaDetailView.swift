@@ -76,7 +76,7 @@ struct MediaDetailView: View {
                 ContentUnavailableView("Unavailable in Kids Mode", systemImage: "lock")
             }
         }
-        .modifier(CommunityThemeCanvas())
+        .modifier(NativeThemeCanvas())
         .navigationTitle("Details")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)

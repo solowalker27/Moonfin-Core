@@ -393,8 +393,17 @@ final class Accounts {
 struct WelcomeView: View {
     let skip: (() -> Void)?
     let proceed: () -> Void
+    @State private var showsAppearance = false
 
     var body: some View {
+        if showsAppearance {
+            NativeSetupAppearanceView(back: { showsAppearance = false }, skip: skip ?? proceed, proceed: proceed)
+        } else {
+            welcome
+        }
+    }
+
+    private var welcome: some View {
         VStack(spacing: 28) {
             Spacer()
             Image(systemName: "moon.stars.fill")
@@ -408,7 +417,7 @@ struct WelcomeView: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             Spacer()
-            Button("Continue", action: proceed)
+            Button("Continue") { showsAppearance = true }
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("setup.continue")
             if let skip {

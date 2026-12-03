@@ -115,20 +115,30 @@ struct CommunityTheme: Codable, Identifiable, Equatable, Sendable {
         try fields.encode(colors, forKey: .colors)
     }
 
-    var usesDarkAppearance: Bool { colors.background.luminance < 0.179 }
+    var usesDarkAppearance: Bool { colors.usesDarkAppearance }
+    var nativeBackground: ThemeColor { colors.nativeBackground }
+    var nativeTint: ThemeColor { colors.nativeTint }
+}
+
+extension CommunityTheme.Palette {
+    var usesDarkAppearance: Bool { background.luminance < 0.179 }
 
     var nativeBackground: ThemeColor {
         let base = ThemeColor(hex: usesDarkAppearance ? "#1C1C1E" : "#FFFFFF")!
-        return base.mixed(with: colors.background, amount: 0.4 * colors.background.opacity)
+        return base.mixed(with: background, amount: 0.4 * background.opacity)
+    }
+
+    var nativeSurface: ThemeColor {
+        nativeBackground.mixed(with: surface, amount: 0.28 * surface.opacity)
     }
 
     var nativeTint: ThemeColor {
         let target = ThemeColor(hex: usesDarkAppearance ? "#FFFFFF" : "#000000")!
-        let background = nativeBackground
-        let accent = background.mixed(with: colors.accent, amount: colors.accent.opacity)
+        let canvas = nativeBackground
+        let color = canvas.mixed(with: accent, amount: accent.opacity)
         for step in 0..<20 {
-            let tint = accent.mixed(with: target, amount: Double(step) / 20)
-            if tint.contrast(with: background) >= 4.6 { return tint }
+            let tint = color.mixed(with: target, amount: Double(step) / 20)
+            if tint.contrast(with: canvas) >= 4.6 { return tint }
         }
         return target
     }

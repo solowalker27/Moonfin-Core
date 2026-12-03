@@ -408,7 +408,7 @@ struct HomeView: View {
                 #endif
             }
         }
-        .modifier(CommunityThemeCanvas())
+        .modifier(NativeThemeCanvas())
         .modifier(FederatedTitleGate(accounts: accounts, tab: .home, selection: $foreignResumeSelection))
         .navigationTitle("Home")
         .toolbar {
