@@ -100,6 +100,10 @@ struct SignInView: View {
     @State private var nearbyServers: [DiscoveredMediaServer] = []
     @State private var discoveryStatus: String?
     @State private var discoveryTask: Task<Void, Never>?
+    @State private var publicProfiles: [PublicServerProfile] = []
+    @State private var profileStatus: String?
+    @State private var profileTask: Task<Void, Never>?
+    @FocusState private var passwordFocused: Bool
 
     var body: some View {
         Form {
@@ -161,6 +165,30 @@ struct SignInView: View {
                 }
             }
             Section("Account") {
+                Button("Browse Public Profiles", systemImage: "person.2", action: loadPublicProfiles)
+                    .disabled(operation != nil || profileTask != nil || address.isEmpty)
+                    .accessibilityIdentifier("login.publicProfiles")
+                if profileTask != nil {
+                    ProgressView("Loading profiles…")
+                }
+                ForEach(publicProfiles) { profile in
+                    Button {
+                        username = profile.name
+                        password = ""
+                        resetPublicProfiles()
+                        if profile.hasPassword {
+                            passwordFocused = true
+                        } else {
+                            signIn()
+                        }
+                    } label: {
+                        publicProfileLabel(profile)
+                    }
+                    .disabled(operation != nil)
+                }
+                if let profileStatus {
+                    Text(profileStatus).foregroundStyle(.secondary)
+                }
                 TextField("Username", text: $username)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -168,6 +196,7 @@ struct SignInView: View {
                     .accessibilityIdentifier("login.username")
                 SecureField("Password", text: $password)
                     .textContentType(.password)
+                    .focused($passwordFocused)
                     .accessibilityIdentifier("login.password")
                 Button("Sign In", systemImage: "person.crop.circle.badge.checkmark", action: signIn)
                     .disabled(operation != nil || address.isEmpty || username.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -223,6 +252,57 @@ struct SignInView: View {
         .onDisappear {
             operation?.cancel()
             discoveryTask?.cancel()
+            resetPublicProfiles()
+        }
+        .onChange(of: address) { resetPublicProfiles() }
+        .onChange(of: kind) { resetPublicProfiles() }
+    }
+
+    private func loadPublicProfiles() {
+        guard profileTask == nil else { return }
+        resetPublicProfiles()
+        let input = address
+        let kind = kind
+        profileTask = Task {
+            defer { if !Task.isCancelled { profileTask = nil } }
+            do {
+                let url = try ServerAddress.parse(input)
+                let client = PublicServerProfilesClient(baseURL: url, kind: kind, deviceID: accounts.deviceID)
+                let profiles = try await client.load()
+                try Task.checkCancellation()
+                guard address == input, self.kind == kind else { return }
+                publicProfiles = profiles
+                if profiles.isEmpty { profileStatus = "This server has no public profiles." }
+            } catch where Task.isCancelled {
+                return
+            } catch {
+                profileStatus = "Couldn’t load public profiles. You can enter your username and password below."
+            }
+        }
+    }
+
+    private func resetPublicProfiles() {
+        profileTask?.cancel()
+        profileTask = nil
+        publicProfiles = []
+        profileStatus = nil
+    }
+
+    private func publicProfileLabel(_ profile: PublicServerProfile) -> some View {
+        HStack {
+            AsyncImage(url: profile.avatarURL) { phase in
+                if let image = phase.image {
+                    image.resizable().scaledToFill()
+                } else {
+                    Image(systemName: "person.crop.circle.fill")
+                        .font(.title2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: 34, height: 34)
+            .clipShape(.circle)
+            .accessibilityHidden(true)
+            Text(profile.name)
         }
     }
 
@@ -274,13 +354,14 @@ struct SignInView: View {
 
     private func run(_ authenticate: @escaping (URL) async throws -> ServerSession) {
         error = nil
+        let input = address
         operation = Task {
             defer {
                 challenge = nil
                 operation = nil
             }
             do {
-                let url = try ServerAddress.parse(address)
+                let url = try ServerAddress.parse(input)
                 let session = try await authenticate(url)
                 try Task.checkCancellation()
                 try accounts.add(session)
