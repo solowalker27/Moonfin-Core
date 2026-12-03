@@ -114,7 +114,9 @@ enum PlexCatalog {
                 return route("/library/people/\(person)/media")
             }
             return try route(metadata(id))
-        case .resume(let offset), .nextUp(let offset):
+        case .resume(let offset, let limit):
+            return paged(route("/hubs/continueWatching/items"), offset: offset ?? 0, limit: limit)
+        case .nextUp(let offset):
             return paged(route("/hubs/continueWatching/items"), offset: offset ?? 0, limit: 18)
         case .latest(let parentID):
             guard let parentID else {

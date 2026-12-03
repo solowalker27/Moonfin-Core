@@ -60,6 +60,13 @@ class FixtureHandler(BaseHTTPRequestHandler):
             self.page([{"Id": "fixture-channel", "Name": "Télé Culture", "ChannelNumber": "7"},
                        {"Id": "orion-channel", "Name": "Orion Broadcast", "ChannelNumber": "8"},
                        {"Id": "arrival-channel", "Name": "Arrival Channel", "ChannelNumber": "9"}])
+        elif server in ("alpha", "beta") and path == "/UserItems/Resume":
+            recent = "2026-12-02T20:00:00Z" if server == "alpha" else "2026-12-01T20:00:00Z"
+            item = {"Id": "resume-shared", "Name": f"{server.title()} Resume Film", "Type": "Movie",
+                    "ProviderIds": {"Tmdb": "42"}, "RunTimeTicks": 36000000000,
+                    "UserData": {"LastPlayedDate": recent, "PlaybackPositionTicks": 600000000}}
+            self.page([item, {**item, "Name": "Alpha Old Duplicate", "UserData": {"LastPlayedDate": "2026-11-01T12:00:00Z"}}]
+                      if server == "alpha" and query.get("Limit") == ["45"] else [item])
         elif path == "/Users/fixture/Items" and query.get("Studios") == ["Moonfin Studio"] and "SearchTerm" not in query:
             self.page([{"Id": "studio-film", "Name": "Movie by Moonfin Studio", "Type": "Movie"}])
         elif path == "/Users/fixture/Items" and "SearchTerm" in query:
@@ -85,6 +92,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
             self.page([self.movie(server, "Alien")])
         elif path == "/Users/fixture/Items/shared":
             self.reply(self.movie(server, "Feature Details"))
+        elif path == "/Users/fixture/Items/resume-shared":
+            self.reply({"Id": "resume-shared", "Name": f"{server.title()} Resume Details", "Type": "Movie"})
         elif path == "/Users/Me":
             self.reply({"Id": "fixture", "Name": "Fixture Viewer", "Policy": {"IsAdministrator": False}})
         else:

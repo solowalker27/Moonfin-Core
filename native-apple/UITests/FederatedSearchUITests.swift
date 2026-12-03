@@ -3,6 +3,34 @@ import XCTest
 #if os(iOS)
 final class FederatedSearchUITests: XCTestCase {
     @MainActor
+    func testMergedContinueWatchingPreservesBothProgressCopiesAndGatesTheSourceProfile() throws {
+        let app = try launchWithTwoOpenServers()
+        let home = app.buttons.matching(identifier: "house").firstMatch
+        tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)
+        let merged = app.descendants(matching: .any)["catalog.merged-library.movies"].firstMatch
+        if !merged.waitForExistence(timeout: 3) {
+            tap(app.buttons["catalog.libraries.scope"])
+            tap(app.descendants(matching: .any)["Merge Movie and TV Libraries"].firstMatch)
+        }
+        tap(home)
+        XCTAssertTrue(app.buttons["Beta Resume Film"].waitForExistence(timeout: 10), app.debugDescription)
+        let alpha = app.buttons["Alpha Resume Film"]
+        XCTAssertTrue(alpha.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(app.buttons["Alpha Old Duplicate"].exists)
+        tap(alpha)
+        tap(app.buttons["Open on Alpha Fixture"])
+
+        let pin = app.secureTextFields["profilePIN.verify"]
+        tap(pin)
+        XCTAssertFalse(app.staticTexts["Alpha Resume Details"].exists)
+        pin.typeText("4821")
+        tap(app.buttons["Unlock"])
+        XCTAssertTrue(app.staticTexts["Alpha Resume Details"].waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["Beta Resume Details"].exists)
+        XCTAssertTrue(app.tabBars.buttons["Home"].isSelected)
+    }
+
+    @MainActor
     func testStudioPrefixSearchUsesTheAuthenticatedCatalogStudioFilter() throws {
         let url = try fixtureURL()
         let app = launchChooser()

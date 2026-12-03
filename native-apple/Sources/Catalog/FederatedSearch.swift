@@ -1,7 +1,7 @@
 import Foundation
 
 struct FederatedSearch: Sendable {
-    enum DestinationTab: Sendable { case search, libraries }
+    enum DestinationTab: Sendable { case home, search, libraries }
 
     struct Hit: Identifiable, Equatable, Sendable {
         struct ID: Hashable, Sendable {

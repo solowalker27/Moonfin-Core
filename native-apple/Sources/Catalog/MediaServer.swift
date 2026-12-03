@@ -100,7 +100,7 @@ struct MediaServer: Sendable {
         case librarySearch(String, scope: CatalogSearchLibrary, itemTypes: [String])
         case peopleSearch(String)
         case detail(String)
-        case resume(startIndex: Int?)
+        case resume(startIndex: Int?, limit: Int = 18)
         case nextUp(startIndex: Int?)
         case latest(parentID: String?)
         case seasons(String)
@@ -249,9 +249,9 @@ struct MediaServer: Sendable {
                            ("EnableImageTypes", "Primary"))
         case .detail(let id):
             return try get(items + [id], ("Fields", "Overview,People,Genres,ChildCount,UserData,MediaSources,Studios,ParentId,ProviderIds"))
-        case .resume(let offset):
+        case .resume(let offset, let limit):
             return try get(isEmby ? items + ["Resume"] : ["UserItems", "Resume"], ("MediaTypes", "Video"),
-                ("StartIndex", offset.map(String.init)), ("Limit", "18"), ("Fields", cardFields))
+                ("StartIndex", offset.map(String.init)), ("Limit", String(limit)), ("Fields", cardFields + ",UserData"))
         case .nextUp(let offset):
             return try get(["Shows", "NextUp"], ("UserId", session.userID), ("StartIndex", offset.map(String.init)),
                 ("Limit", "18"), ("Fields", cardFields), ("LegacyNextUp", isEmby ? "true" : nil))

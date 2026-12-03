@@ -20,6 +20,10 @@ struct HomeVisibility {
         return items.filter { !hidden.contains(key(for: $0)) }
     }
 
+    func showsInContinueWatching(_ item: MediaItem, accountID: String) -> Bool {
+        hiddenByAccount[accountID]?.contains(key(for: item)) != true
+    }
+
     mutating func hide(_ item: MediaItem, accountID: String) {
         hiddenByAccount[accountID, default: []].insert(key(for: item))
     }

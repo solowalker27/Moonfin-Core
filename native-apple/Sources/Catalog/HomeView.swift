@@ -18,6 +18,11 @@ struct HomeView: View {
         let revision: Int
     }
 
+    private struct FederatedResumeLoad: Equatable {
+        let sources: [ServerSession]
+        let revision: Int
+    }
+
     private struct ReleaseLoad: Equatable {
         let context: MoonbaseFeatureContext
         let window: ReleaseCalendarWindow
@@ -44,6 +49,7 @@ struct HomeView: View {
     @AppStorage(ReleaseCalendarPreferences.storageKey) private var calendarPreferencesData = Data()
     @AppStorage("calendarIncludeUnmonitored") private var includesUnmonitoredReleases = false
     @AppStorage("calendarSpoilerSafe") private var hidesReleaseSpoilers = false
+    @AppStorage("mergeOpenServerLibraries") private var mergeOpenServerLibraries = false
     @State private var demoVisibility = HomeVisibility()
     @State private var editingLayout = false
     @State private var supplements: [HomeSupplement: [MediaItem]] = [:]
@@ -56,11 +62,26 @@ struct HomeView: View {
     @State private var gamesHome = HomeGameShelves()
     @State private var releaseAvailability: (MoonbaseFeatureContext, ReleaseCalendarAvailability)?
     @State private var releaseResult: (ReleaseLoad, [ReleaseCalendarEntry], [String: ReleaseCalendarSeriesProgress])?
+    @State private var federatedResume: (sources: [ServerSession], snapshot: FederatedHomeResume.Snapshot)?
+    @State private var foreignResumeSelection: FederatedSearch.Hit?
 
     private var accountID: String { catalog.server?.session.accountID ?? "demo" }
     private var visibility: HomeVisibility { catalog.isDemo ? demoVisibility : HomeVisibility(data: hiddenTitles) }
     private var layout: HomeLayout { HomeLayout(data: layoutData) }
     private var pinnedLibraries: [MediaItem] { layout.pinned(in: catalog.libraries, accountID: accountID) }
+
+    private var federatedResumeLoad: FederatedResumeLoad? {
+        guard !kidsModePolicy.enabled, mergeOpenServerLibraries, layout.isEnabled(row: HomeLayout.resume, accountID: accountID),
+              let active = catalog.server?.session, accounts.active == active else { return nil }
+        let sources = accounts.federatedSearchSources
+        guard sources.count > 1 else { return nil }
+        return FederatedResumeLoad(sources: sources, revision: max(1, catalog.homeRevision))
+    }
+
+    private var federatedResumeHits: [FederatedSearch.Hit] {
+        guard let sources = federatedResumeLoad?.sources, let federatedResume, federatedResume.sources == sources else { return [] }
+        return federatedResume.snapshot.visible(to: sources, visibility: visibility)
+    }
 
     private var recommendationOptions: HomeRecommendationOptions { layout.recommendations(accountID: accountID) }
 
@@ -275,13 +296,14 @@ struct HomeView: View {
         return shelves
     }
 
-    private func visibleRows(shelves: [String: CatalogModel.Shelf]) -> [String] {
+    private func visibleRows(shelves: [String: CatalogModel.Shelf], hasFederatedResume: Bool) -> [String] {
         let ids = availableRows.map(\.id) + catalog.shelves.map(\.id) + recommendationOptions.rowIDs
         let preferred = layout.enabledRows(defaults: ids, accountID: accountID)
         return kidsModePolicy.homeRows(preferred, libraries: catalog.libraries).filter { id in
             switch id {
             case HomeLayout.featured: catalog.featured != nil
             case HomeLayout.pinnedLibraries: !pinnedLibraries.isEmpty
+            case HomeLayout.resume: hasFederatedResume || shelves[id] != nil
             default:
                 if let section = HomeReleaseSection(rawValue: id) {
                     (!homeReleaseOptions.merge || section == releaseSections.first) && !calendarEntries(in: section).isEmpty
@@ -296,7 +318,8 @@ struct HomeView: View {
 
     var body: some View {
         let shelves = visibleShelves
-        let rows = visibleRows(shelves: shelves)
+        let mergedResume = federatedResumeHits
+        let rows = visibleRows(shelves: shelves, hasFederatedResume: !mergedResume.isEmpty)
         Group {
             if catalog.loadingHome && catalog.shelves.isEmpty {
                 ProgressView("Loading Home")
@@ -338,6 +361,8 @@ struct HomeView: View {
                                 hero(featured)
                             } else if row == HomeLayout.pinnedLibraries {
                                 pinnedShelf
+                            } else if row == HomeLayout.resume, !mergedResume.isEmpty {
+                                FederatedHomeResumeShelf(hits: mergedResume, catalog: catalog, open: openResumeHit, hide: hide)
                             } else if let shelf = shelves[row] {
                                 MediaShelf(catalog: catalog, shelf: shelf, open: open,
                                            hideFromContinueWatching: row == HomeLayout.resume && !kidsModePolicy.enabled ? hide : nil,
@@ -384,6 +409,7 @@ struct HomeView: View {
             }
         }
         .modifier(CommunityThemeCanvas())
+        .modifier(FederatedTitleGate(accounts: accounts, tab: .home, selection: $foreignResumeSelection))
         .navigationTitle("Home")
         .toolbar {
             if let server = catalog.server, let availability = calendarAvailability,
@@ -420,6 +446,7 @@ struct HomeView: View {
             if enabled { customGenre = nil }
         }
         .task { await catalog.loadHome() }
+        .task(id: federatedResumeLoad) { await loadFederatedResume(federatedResumeLoad) }
         .task(id: calendarContext) { await checkCalendarAvailability(calendarContext) }
         .task(id: releaseLoad) { await loadCalendarReleases(request: releaseLoad) }
         .task(id: discoverContext) { await loadSeerrHome(discoverContext) }
@@ -558,6 +585,23 @@ struct HomeView: View {
         var updated = visibility
         updated.hide(item, accountID: accountID)
         saveVisibility(updated)
+    }
+
+    private func loadFederatedResume(_ request: FederatedResumeLoad?) async {
+        guard !Task.isCancelled, request == federatedResumeLoad else { return }
+        guard let request else { federatedResume = nil; foreignResumeSelection = nil; return }
+        let snapshot = try? await FederatedHomeResume().snapshot(sources: request.sources)
+        guard !Task.isCancelled, request == federatedResumeLoad, let snapshot else { return }
+        federatedResume = (request.sources, snapshot)
+    }
+
+    private func openResumeHit(_ hit: FederatedSearch.Hit) {
+        guard federatedResumeLoad?.sources.contains(hit.session) == true else { return }
+        if hit.session == catalog.server?.session {
+            open(catalog.resolved(hit.item))
+        } else {
+            foreignResumeSelection = hit
+        }
     }
 
     private func saveVisibility(_ visibility: HomeVisibility) {

@@ -78,7 +78,11 @@ struct MoonfinLibraryShell: View {
         let hit = accounts.federatedSearchDestination
         let item = hit?.session.accountID == session?.accountID ? hit?.item : nil
         _initialFederatedItem = State(initialValue: item)
-        let foreignTab: DestinationTab = accounts.federatedDestinationTab == .libraries ? .libraries : .search
+        let foreignTab: DestinationTab = switch accounts.federatedDestinationTab {
+        case .home: .home
+        case .libraries: .libraries
+        default: .search
+        }
         _selectedTab = State(initialValue: item == nil ? .home : foreignTab)
         _syncPlay = State(initialValue: session.flatMap { $0.kind == .jellyfin ? SyncPlayCoordinator(session: $0) : nil })
     }
@@ -272,7 +276,8 @@ struct MoonfinLibraryShell: View {
     private var tabs: some View {
         TabView(selection: $selectedTab) {
             Tab("Home", systemImage: "house", value: DestinationTab.home) {
-                CatalogNavigation(detail: detail, remote: homeRemote, remoteEnabled: remoteControlActive) { open in
+                CatalogNavigation(initialItem: selectedTab == .home ? initialFederatedItem : nil,
+                                  detail: detail, remote: homeRemote, remoteEnabled: remoteControlActive) { open in
                     HomeView(catalog: catalog, accounts: accounts, open: open)
                         .toolbar {
                             if !kidsModePolicy.enabled {
@@ -304,6 +309,7 @@ struct MoonfinLibraryShell: View {
                             }
                         }
                 }
+                .task { if selectedTab == .home { initialFederatedItem = nil } }
             }
             if kidsModePolicy.allows(.libraries) {
                 Tab("Libraries", systemImage: "rectangle.stack", value: DestinationTab.libraries) {
