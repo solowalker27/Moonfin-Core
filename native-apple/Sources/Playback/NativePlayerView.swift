@@ -6,9 +6,11 @@ struct NativePlayerView: View {
     @AppStorage(CaptionAppearance.storageKey) private var captionAppearanceData = Data()
     @AppStorage(CaptionProfiles.alternateKey) private var hdrCaptionAppearanceData = Data()
     @AppStorage(CaptionProfiles.separateHDRKey) private var separatesHDRCaptionAppearance = false
+    @AppStorage("audiobookDefaultSpeed") private var audiobookDefaultSpeed = 1.0
     @State private var session: NativePlayerSession
     @State private var showsNavigation = false
     @State private var showsPlaybackInformation = false
+    @State private var showsAudiobookControls = false
     #if os(iOS)
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @FocusState private var playerKeyboardFocused: Bool
@@ -19,6 +21,7 @@ struct NativePlayerView: View {
     let syncPlay: SyncPlayPlayback?
     let watchParty: MoonbaseWatchPartyPlayer?
     private var synchronized: Bool { syncPlay != nil || watchParty != nil }
+    private var canUseAudiobookControls: Bool { !synchronized && session.offersAudiobookControls }
     private var hasCompatibilityPlayback: Bool {
         #if MOONFIN_AETHER_COMPATIBILITY
         return session.compatibilityPlayback != nil
@@ -172,14 +175,36 @@ struct NativePlayerView: View {
                 .buttonStyle(.glass)
                 .padding(.horizontal)
                 .padding(.bottom, 64)
-            }
-        }
-        .overlay(alignment: .bottomLeading) {
-            if offersNavigation, let chapter = session.currentAudioChapter {
-                audioChapterControls(chapter)
+            } else if canUseAudiobookControls, !session.isLoading, !session.isFinished, session.prompt == nil {
+                Button("Audiobook Controls", systemImage: "slider.horizontal.3") { showsAudiobookControls = true }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.glass)
+                    .controlSize(.large)
+                    .accessibilityIdentifier("playback.audio.controls")
                     .padding(.horizontal)
                     .padding(.bottom, 64)
             }
+        }
+        .overlay(alignment: .bottomLeading) {
+            VStack(alignment: .leading, spacing: 8) {
+                if canUseAudiobookControls, let timer = session.audiobookSleepStatus {
+                    Label {
+                        Text(Duration.seconds(timer.remainingSeconds), format: .time(pattern: .hourMinuteSecond))
+                    } icon: {
+                        Image(systemName: timer.isSuspended ? "pause" : "timer")
+                    }
+                    .font(.caption.monospacedDigit())
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.regularMaterial, in: Capsule())
+                }
+                if offersNavigation, let chapter = session.currentAudioChapter {
+                    audioChapterControls(chapter)
+                }
+            }
+            .padding(.horizontal)
+            .padding(.trailing, canUseAudiobookControls ? 56 : 0)
+            .padding(.bottom, 64)
         }
         .overlay(alignment: .bottom) {
             if let syncPlay {
@@ -236,6 +261,22 @@ struct NativePlayerView: View {
         }
         .sheet(isPresented: $showsPlaybackInformation) {
             PlaybackInformationView(session: session)
+        }
+        .sheet(isPresented: $showsAudiobookControls) {
+            AudiobookTransportView(session: session, changeSpeed: changeAudiobookSpeed)
+        }
+        .onChange(of: canUseAudiobookControls, initial: true) { _, enabled in
+            if enabled { session.setAudiobookSpeed(audiobookDefaultSpeed) }
+        }
+        .onChange(of: session.expiredAudiobookSleep) { _, expired in
+            if expired != nil { showsAudiobookControls = false }
+        }
+        .alert("Sleep Timer Finished", isPresented: Binding(
+            get: { session.expiredAudiobookSleep != nil }, set: { _ in }
+        )) {
+            Button("Restart Sleep Timer") { session.resolveExpiredAudiobookSleep(resume: true, restart: true) }
+            Button("Resume Playback") { session.resolveExpiredAudiobookSleep(resume: true, restart: false) }
+            Button("Done", role: .cancel) { session.resolveExpiredAudiobookSleep(resume: false, restart: false) }
         }
         .interactiveDismissDisabled(synchronized)
         .onAppear { if !synchronized { remoteVolume?.attach(session) } }
@@ -325,6 +366,11 @@ struct NativePlayerView: View {
         }
     }
 
+    private func changeAudiobookSpeed(_ speed: Double) {
+        session.setAudiobookSpeed(speed)
+        audiobookDefaultSpeed = session.audiobookSpeed
+    }
+
     private func audioChapterControls(_ chapter: PlaybackChapter) -> some View {
         HStack(spacing: 12) {
             Button("Previous chapter", systemImage: "backward.end") {
@@ -380,7 +426,7 @@ struct NativePlayerView: View {
 
     #if os(iOS)
     private var keyboardAvailable: Bool {
-        allowsKeyboardInput && !voiceOverEnabled && !showsNavigation && !showsPlaybackInformation
+        allowsKeyboardInput && !voiceOverEnabled && !showsNavigation && !showsPlaybackInformation && !showsAudiobookControls
             && session.prompt == nil && session.subtitleError == nil && syncPlay?.coordinator.error == nil
     }
 
@@ -420,7 +466,12 @@ struct NativePlayerView: View {
             session.toggleExternalSubtitles()
         case .slower, .faster:
             guard !session.request.isLive else { return .ignored }
-            session.stepPlaybackSpeed(by: action == .slower ? -1 : 1)
+            let step = action == .slower ? -1 : 1
+            if canUseAudiobookControls {
+                changeAudiobookSpeed(AudiobookPlaybackSpeed.step(from: session.audiobookSpeed, by: step))
+            } else {
+                session.stepPlaybackSpeed(by: step)
+            }
         default: return .ignored
         }
         return .handled

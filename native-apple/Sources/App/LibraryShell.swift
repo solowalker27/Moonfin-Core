@@ -418,7 +418,8 @@ struct MoonfinLibraryShell: View {
             resumeTicks: !demo && !startAtBeginning ? item.userData?.positionTicks ?? 0 : 0,
             runtimeTicks: demo ? 180_000_000 : item.runtimeTicks,
             isAudio: ["Audio", "AudioBook", "Audiobook"].contains(item.type) || item.mediaType == "Audio",
-            isLive: item.type == "TvChannel", isEpisode: item.type == "Episode", mediaSourceID: item.preferredMediaSourceID
+            isLive: item.type == "TvChannel", isEpisode: item.type == "Episode", mediaSourceID: item.preferredMediaSourceID,
+            isAudiobook: item.isAudiobook
         )
     }
 
@@ -433,7 +434,7 @@ struct MoonfinLibraryShell: View {
     private func makeRequest(
         itemID: String, title: String, resumeTicks: Int64 = 0, runtimeTicks: Int64? = nil,
         localURL: URL? = nil, isAudio: Bool = false, isLive: Bool = false, isEpisode: Bool = false,
-        mediaSourceID: String? = nil, synchronized: Bool = false
+        mediaSourceID: String? = nil, synchronized: Bool = false, isAudiobook: Bool = false
     ) -> PlaybackRequest {
         let local = localURL ?? (demo ? Bundle.main.url(forResource: "Demo", withExtension: "mp4") : nil)
         return PlaybackRequest(
@@ -444,7 +445,7 @@ struct MoonfinLibraryShell: View {
             localURL: local, isAudio: isAudio, isLive: isLive, isEpisode: isEpisode, deviceID: session?.deviceID,
             maxStreamingBitrate: maximumBitrate > 0 ? maximumBitrate : nil,
             supportsMediaSegments: local == nil && session?.kind == .jellyfin && !isLive && !isAudio,
-            serverKind: session?.kind
+            serverKind: session?.kind, isAudiobook: isAudiobook
         )
     }
 
@@ -734,7 +735,8 @@ struct MoonfinLibraryShell: View {
         var request = makeRequest(
             itemID: item.itemID ?? item.id, title: item.title, resumeTicks: item.resumeTicks,
             runtimeTicks: item.runtimeTicks, localURL: downloads.file(for: item),
-            isAudio: ["Audio", "AudioBook", "Audiobook"].contains(item.mediaType ?? "")
+            isAudio: ["Audio", "AudioBook", "Audiobook"].contains(item.mediaType ?? ""),
+            isAudiobook: item.mediaType?.lowercased() == "audiobook"
         )
         request.offlineSubtitles = downloads.offlineSubtitles(for: item)
         request.offlineChapters = item.chapters ?? []

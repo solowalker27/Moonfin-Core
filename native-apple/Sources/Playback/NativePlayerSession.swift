@@ -73,6 +73,9 @@ final class NativePlayerSession {
     private(set) var marker: PlaybackServer.Segment?
     private(set) var navigation = PlaybackNavigationMetadata()
     private(set) var currentAudioChapter: PlaybackChapter?
+    private(set) var audiobookSpeed: Double = 1
+    private(set) var audiobookSleepStatus: AudiobookSleepTimer.Status?
+    private(set) var expiredAudiobookSleep: AudiobookSleepTimer.Setting?
     private(set) var playbackInformation: PlaybackInformation?
     private(set) var hasMultipleParts = false
     private(set) var liveTVTimeShift: LiveTVTimeShiftState?
@@ -113,6 +116,15 @@ final class NativePlayerSession {
         currentAudioChapter.flatMap { navigation.nextAudioChapter(after: $0.start) } != nil
     }
 
+    var offersAudiobookControls: Bool {
+        request.isAudio && (request.isAudiobook || currentAudioChapter != nil)
+    }
+
+    var canSleepAtChapterEnd: Bool {
+        AudiobookSleepTimer.chapterEnd(chapters: navigation.chapters, position: navigationPosition,
+                                       runtime: navigationDuration) != nil
+    }
+
     let request: PlaybackRequest
     private let startsPaused: Bool
     private let serverFactory: ServerFactory
@@ -148,6 +160,8 @@ final class NativePlayerSession {
     @ObservationIgnored private var navigationClient: PlaybackNavigationClient?
     @ObservationIgnored private var navigationImageGenerator: AVAssetImageGenerator?
     @ObservationIgnored private var navigationResumeRate: Float?
+    @ObservationIgnored private var audiobookSleepTimer = AudiobookSleepTimer()
+    @ObservationIgnored private var audiobookSleepFinishedAt: Double?
     @ObservationIgnored private var subtitleLoad: Task<Void, Never>?
     @ObservationIgnored private var subtitleObserver: Any?
     @ObservationIgnored private var subtitleCues: PlaybackSubtitleCues?
@@ -440,6 +454,76 @@ final class NativePlayerSession {
         onActivity?()
     }
 
+    func setAudiobookSpeed(_ speed: Double) {
+        guard offersAudiobookControls, let speed = AudiobookPlaybackSpeed.normalized(speed), audiobookSpeed != speed else { return }
+        audiobookSpeed = speed
+        player.defaultRate = Float(speed)
+        if player.timeControlStatus != .paused { player.play() }
+        onActivity?()
+    }
+
+    func beginAudiobookSleep(_ setting: AudiobookSleepTimer.Setting) {
+        guard offersAudiobookControls, !isLoading, !isFinished else { return }
+        audiobookSleepTimer.begin(setting, chapters: navigation.chapters, position: navigationPosition,
+                                  runtime: navigationDuration, now: ContinuousClock().now, playing: player.timeControlStatus == .playing)
+        publishAudiobookSleepStatus()
+    }
+
+    func setAudiobookSleepSuspended(_ suspended: Bool) {
+        guard let setting = audiobookSleepTimer.setting else { return }
+        let expired = audiobookSleepTimer.setSuspended(suspended, now: ContinuousClock().now, position: navigationPosition,
+                                                        playing: player.timeControlStatus == .playing)
+        publishAudiobookSleepStatus()
+        if expired { pauseForExpiredAudiobookSleep(setting) }
+    }
+
+    func extendAudiobookSleep() {
+        audiobookSleepTimer.extendDuration(by: .seconds(300))
+        publishAudiobookSleepStatus()
+    }
+
+    func cancelAudiobookSleep() {
+        audiobookSleepTimer.cancel()
+        publishAudiobookSleepStatus()
+    }
+
+    func resolveExpiredAudiobookSleep(resume: Bool, restart: Bool) {
+        guard let setting = expiredAudiobookSleep else { return }
+        expiredAudiobookSleep = nil
+        let finishedAt = audiobookSleepFinishedAt
+        audiobookSleepFinishedAt = nil
+        guard resume else { return }
+        if let finishedAt {
+            finish(at: finishedAt)
+        } else {
+            if restart { beginAudiobookSleep(setting) }
+            player.play()
+        }
+        onActivity?()
+    }
+
+    @discardableResult
+    private func updateAudiobookSleep(position: Double, playing: Bool, reachedEnd: Bool = false) -> Bool {
+        guard let setting = audiobookSleepTimer.setting else { return false }
+        let expired = audiobookSleepTimer.update(now: ContinuousClock().now, position: position,
+                                                 playing: playing, reachedEnd: reachedEnd)
+        publishAudiobookSleepStatus()
+        if expired { pauseForExpiredAudiobookSleep(setting) }
+        return expired
+    }
+
+    private func publishAudiobookSleepStatus() {
+        let status = audiobookSleepTimer.status
+        if audiobookSleepStatus != status { audiobookSleepStatus = status }
+    }
+
+    private func pauseForExpiredAudiobookSleep(_ setting: AudiobookSleepTimer.Setting) {
+        expiredAudiobookSleep = setting
+        player.pause()
+        if canReportPosition { reportPosition(currentMediaTime) }
+        if startedReporting { reportProgress() }
+    }
+
     func toggleExternalSubtitles() {
         if let current = selectedExternalSubtitle {
             previousKeyboardSubtitle = current
@@ -573,7 +657,7 @@ final class NativePlayerSession {
     func resumeAfterNavigation() {
         guard let rate = navigationResumeRate else { return }
         navigationResumeRate = nil
-        if !isFinished, prompt == nil { player.playImmediately(atRate: rate) }
+        if !isFinished, prompt == nil, expiredAudiobookSleep == nil { player.playImmediately(atRate: rate) }
     }
 
     func selectExternalSubtitle(_ trackID: Int?) {
@@ -753,6 +837,9 @@ final class NativePlayerSession {
         navigationResumeRate = nil
         navigation = PlaybackNavigationMetadata()
         currentAudioChapter = nil
+        cancelAudiobookSleep()
+        expiredAudiobookSleep = nil
+        audiobookSleepFinishedAt = nil
         resetExternalSubtitles()
         seeking = false
         lastObservedPlaybackTime = nil
@@ -1027,6 +1114,7 @@ final class NativePlayerSession {
 
         setEditMute(position.isMuted)
         updateAudioChapter(at: position.mediaTime)
+        updateAudiobookSleep(position: position.mediaTime, playing: player.timeControlStatus == .playing)
         if afterSeek { updateSubtitleText() }
         let activeMarker = segments.first { $0.range.contains(position.mediaTime) }
         if marker != activeMarker { marker = activeMarker }
@@ -1050,6 +1138,7 @@ final class NativePlayerSession {
         let resumeRate = player.rate > 0 ? player.rate : player.defaultRate
         let target = Self.cmTime(position.playerTime)
         seeking = true
+        updateAudiobookSleep(position: currentMediaTime, playing: false)
         updateSubtitleText()
         player.pause()
         if timeline.policy?.hasActions == true { setEditMute(true) }
@@ -1062,7 +1151,7 @@ final class NativePlayerSession {
                 setEditMute(timeline.resolve(playerTime: currentTime).isMuted)
                 updateAudioChapter(at: currentMediaTime)
                 updateSubtitleText()
-                if shouldResume { player.playImmediately(atRate: resumeRate) }
+                if shouldResume && expiredAudiobookSleep == nil { player.playImmediately(atRate: resumeRate) }
                 if canReportPosition { reportPosition(currentMediaTime) }
                 if startedReporting { reportProgress() }
                 return
@@ -1179,6 +1268,11 @@ final class NativePlayerSession {
     }
 
     private func finish(at time: Double) {
+        if updateAudiobookSleep(position: time, playing: false, reachedEnd: true) || expiredAudiobookSleep != nil {
+            audiobookSleepFinishedAt = time
+            return
+        }
+        cancelAudiobookSleep()
         isFinished = true
         liveTVTimeShift = nil
         resetExternalSubtitles()

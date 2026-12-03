@@ -21,6 +21,7 @@ struct PlaybackRequest: Identifiable {
     var serverKind: ServerKind? = nil
     var offlineSubtitles: [PlaybackSubtitleTrack] = []
     var offlineChapters: [PlaybackChapter] = []
+    var isAudiobook = false
 
     var id: String { (serverURL?.absoluteString ?? "") + "#" + itemID }
 }

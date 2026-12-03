@@ -126,14 +126,19 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
         }
     }
 
-    var shouldSaveAudiobookChapters: Bool {
+    var isAudiobook: Bool {
         if type.lowercased() == "audiobook" { return true }
-        guard type.lowercased() == "audio" || mediaType?.lowercased() == "audio" else { return false }
+        guard isAudioItem else { return false }
         let bookLibraries = ["books", "audiobooks"]
         return bookLibraries.contains(parentCollectionType?.lowercased() ?? "")
             || bookLibraries.contains(collectionType?.lowercased() ?? "")
-            || (runtimeTicks ?? 0) > 30 * 60 * 10_000_000
     }
+
+    var shouldSaveAudiobookChapters: Bool {
+        isAudiobook || (isAudioItem && (runtimeTicks ?? 0) > 30 * 60 * 10_000_000)
+    }
+
+    private var isAudioItem: Bool { type.lowercased() == "audio" || mediaType?.lowercased() == "audio" }
 
     var hasChildren: Bool {
         switch type {
