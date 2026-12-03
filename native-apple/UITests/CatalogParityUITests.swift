@@ -48,6 +48,36 @@ final class CatalogParityUITests: XCTestCase {
         app.buttons["Unpin from Home"].tap()
     }
 
+    func testLibraryListViewPersistsOnRelaunchWithoutChangingOtherLibraries() {
+        var app = launchDemo()
+        destination("Libraries", in: app).tap()
+        element("catalog.library.movies", in: app).tap()
+        selectLayout("List", in: app)
+        XCTAssertTrue(element("catalog.layout.list", in: app).waitForExistence(timeout: 10))
+
+        app.terminate()
+        app = launchDemo()
+        destination("Libraries", in: app).tap()
+        element("catalog.library.shows", in: app).tap()
+        XCTAssertTrue(element("catalog.layout.grid", in: app).waitForExistence(timeout: 10))
+        app.navigationBars.buttons.firstMatch.tap()
+        element("catalog.library.movies", in: app).tap()
+        XCTAssertTrue(element("catalog.layout.list", in: app).waitForExistence(timeout: 10))
+        selectLayout("Grid", in: app)
+    }
+
+    private func selectLayout(_ layout: String, in app: XCUIApplication) {
+        let options = element("catalog.view-options", in: app)
+        XCTAssertTrue(options.waitForExistence(timeout: 10))
+        options.tap()
+        let choice = app.buttons[layout].firstMatch
+        if !choice.exists {
+            app.buttons["View As"].firstMatch.tap()
+        }
+        XCTAssertTrue(choice.waitForExistence(timeout: 10))
+        choice.tap()
+    }
+
     private func launchDemo() -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--demo"]

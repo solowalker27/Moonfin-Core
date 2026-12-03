@@ -36,6 +36,50 @@ final class PlexMultipartTests: XCTestCase {
         XCTAssertEqual(transcode.partOffset, 90.023)
     }
 
+    func testTranscodedPartsUseDistinctEncoderIdentitiesOnDecisionStartAndStop() async throws {
+        let base = try XCTUnwrap(URL(string: "https://plex.example.net"))
+        let fixture = Self.payload(partDuration: 90_023)
+        let log = TimelineLog()
+        let client = PlexStreamClient(baseURL: base, deviceID: "fixture", token: "", transport: { request in
+            let url = try XCTUnwrap(request.url)
+            if url.path.hasPrefix("/library/metadata/") { return fixture }
+            var event = Self.parameters(url)
+            event["route"] = url.lastPathComponent
+            await log.record(event)
+            return Data("{}".utf8)
+        })
+        let request = Self.playbackRequest(base, resume: 0)
+        let first = try await client.resolve(request, forceTranscoding: true)
+        let media = try XCTUnwrap(first.plexMedia)
+        let movieSession = try XCTUnwrap(first.sessionID)
+        let second = try await client.resolvePart(1, of: media, playback: request, logicalSessionID: movieSession, transcode: true)
+        let firstEncoder = try XCTUnwrap(first.encoderSessionID)
+        let secondEncoder = try XCTUnwrap(second.encoderSessionID)
+        XCTAssertNotEqual(firstEncoder, secondEncoder)
+        XCTAssertNotEqual(firstEncoder, movieSession)
+        XCTAssertEqual(second.sessionID, movieSession)
+        for (stream, identifier) in [(first, firstEncoder), (second, secondEncoder)] {
+            let start = Self.parameters(stream.url)
+            XCTAssertEqual(start["session"], identifier)
+            XCTAssertEqual(start["X-Plex-Session-Identifier"], identifier)
+        }
+
+        await client.release(first, isAudio: false)
+        await client.report(.progress, playback: request, stream: second, seconds: 120.023, paused: false)
+        await client.release(second, isAudio: false)
+
+        let events = await log.events
+        for route in ["decision", "stop"] {
+            let matching = events.filter { $0["route"] == route }
+            XCTAssertEqual(matching.compactMap { $0["session"] }, [firstEncoder, secondEncoder])
+            XCTAssertEqual(matching.compactMap { $0["X-Plex-Session-Identifier"] }, [firstEncoder, secondEncoder])
+        }
+        let timeline = try XCTUnwrap(events.first { $0["route"] == "timeline" })
+        XCTAssertEqual(timeline["X-Plex-Session-Identifier"], movieSession)
+        XCTAssertEqual(timeline["time"], "120023")
+        XCTAssertEqual(timeline["duration"], "180046")
+    }
+
     @MainActor
     func testNativePlayerAdvancesSplitFilesAndReportsOneLogicalSession() async throws {
         let file = try XCTUnwrap(Bundle.main.url(forResource: "Demo", withExtension: "mp4"))
