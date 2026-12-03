@@ -253,7 +253,7 @@ final class SyncPlayCoordinator {
 
     private func connect() async throws {
         guard socket == nil else { return }
-        let delegate = SyncPlaySocket()
+        let delegate = MediaServerSocketConnection()
         let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
         let connection = session.webSocketTask(with: try client.socketRequest())
         socketSession = session
@@ -568,7 +568,7 @@ final class SyncPlayCoordinator {
     }
 }
 
-private final class SyncPlaySocket: NSObject, URLSessionWebSocketDelegate, Sendable {
+final class MediaServerSocketConnection: NSObject, URLSessionWebSocketDelegate, Sendable {
     private let connection = AsyncThrowingStream<Void, Error>.makeStream()
 
     func waitUntilOpen() async throws {

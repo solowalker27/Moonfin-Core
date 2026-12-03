@@ -96,6 +96,32 @@ final class MoonbaseWatchPartyTests: XCTestCase {
         XCTAssertTrue(eventRequests.allSatisfy { $0.value(forHTTPHeaderField: "X-Moonfin-Room-Token") == "room-token" })
     }
 
+    func testPlexCompanionUsesServerCredentialAndExcludesTheCloudAccountCredential() async throws {
+        let endpoint = try PlexMoonbaseEndpoint("https://bridge.example/watch")
+        func account(_ token: String) -> MediaServer {
+            MediaServer(session: ServerSession(baseURL: URL(string: "https://plex.example")!, serverName: "Plex Fixture",
+                      kind: .plex, userID: "sam", userName: "Sam", token: token, deviceID: "fixture",
+                      plexHome: .init(cloudToken: "cloud-token", serverIdentifier: "pms")))
+        }
+        let client = MoonbaseWatchPartyClient(server: account("pms-token"), companion: endpoint) { request in
+            XCTAssertEqual(request.url?.absoluteString, "https://bridge.example/watch/Moonfin/WatchParty/Config")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Plex-Token"), "pms-token")
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+            let response = try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(request.url), statusCode: 200,
+                                                       httpVersion: nil, headerFields: nil))
+            return (Data(#"{"enabled":true}"#.utf8), response)
+        }
+        let enabled = try await client.configuration()
+        XCTAssertEqual(enabled?.enabled, true)
+
+        let cloud = MoonbaseWatchPartyClient(server: account("cloud-token"), companion: endpoint) { _ in
+            XCTFail("The companion was contacted with a cloud account credential")
+            throw URLError(.badServerResponse)
+        }
+        let unavailable = try await cloud.configuration()
+        XCTAssertNil(unavailable)
+    }
+
     private func makeClient(_ fixture: PartyFixture) -> MoonbaseWatchPartyClient {
         let session = ServerSession(baseURL: URL(string: "https://jf.example/media")!, serverName: "Fixture",
                                     kind: .jellyfin, userID: "sam", userName: "Sam", token: "user-token", deviceID: "test")

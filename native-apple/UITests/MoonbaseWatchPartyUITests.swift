@@ -1,0 +1,73 @@
+import Foundation
+import XCTest
+
+#if os(iOS)
+final class MoonbaseWatchPartyUITests: XCTestCase {
+    @MainActor
+    func testJoinsPINProtectedPartyReceivesNewMemberThroughLongPollAndLeaves() throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_WATCH_PARTY_FIXTURE_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run this opt-in test with the local Watch Party fixture.")
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO"]
+        app.launch()
+        signIn(to: url, in: app)
+
+        XCTAssertTrue(app.buttons["syncPlay.home"].exists)
+        tap(app.buttons["watchParty.home"])
+        let listed = app.buttons["watchParty.room.protected"]
+        tap(listed)
+
+        let pin = app.secureTextFields["watchParty.pin"]
+        tap(pin)
+        pin.typeText("1111")
+        tap(app.buttons["watchParty.confirm"])
+        XCTAssertTrue(app.staticTexts["That room PIN is incorrect."].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts["Jordan"].exists)
+
+        tap(pin)
+        pin.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4) + "4821")
+        tap(app.buttons["watchParty.confirm"])
+        XCTAssertTrue(app.staticTexts["Jordan"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Maya"].exists)
+        XCTAssertTrue(app.staticTexts["Sam"].exists)
+        tap(app.buttons["watchParty.leave"])
+        XCTAssertTrue(listed.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["Jordan"].exists)
+    }
+
+    @MainActor
+    private func signIn(to url: URL, in app: XCUIApplication) {
+        let address = app.textFields["login.address"]
+        let username = app.textFields["login.username"]
+        let password = app.secureTextFields["login.password"]
+        for (field, value) in [(address, url.absoluteString), (username, "viewer"), (password, "fixture-password")] {
+            scroll(to: field, in: app)
+            tap(field)
+            field.typeText(value)
+        }
+        let signIn = app.buttons["login.signIn"]
+        scroll(to: signIn, in: app)
+        tap(signIn)
+        XCTAssertTrue(address.waitForNonExistence(timeout: 12))
+        let postponePasswordSave = app.sheets["Save Password?"].buttons["Not Now"]
+        if postponePasswordSave.waitForExistence(timeout: 3) { postponePasswordSave.tap() }
+        XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 12))
+    }
+
+    @MainActor
+    private func scroll(to element: XCUIElement, in app: XCUIApplication) {
+        for _ in 0..<5 where !element.isHittable { app.swipeUp() }
+    }
+
+    @MainActor
+    private func tap(_ element: XCUIElement) {
+        XCTAssertTrue(element.waitForExistence(timeout: 10), "Expected \(element)")
+        element.tap()
+    }
+}
+#endif

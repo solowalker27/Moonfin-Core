@@ -12,20 +12,38 @@ struct MoonfinLibraryShell: View {
     @State private var catalog: CatalogModel
     @State private var selectedTab: DestinationTab
     @State private var initialFederatedItem: MediaItem?
+    @Environment(\.scenePhase) private var scenePhase
     #if os(iOS)
     @Environment(DownloadLibrary.self) private var downloads
-    @Environment(\.scenePhase) private var scenePhase
     @State private var plexDownloadsAllowed = false
     #endif
     @State private var playback: PresentedPlayback?
     @State private var screensaverPreviewRequest: UUID?
     @State private var syncPlay: SyncPlayCoordinator?
+    @State private var watchParties: MoonbaseWatchPartyCoordinator?
+    @State private var remoteSignal: RemotePlaybackSignal?
+    @State private var remoteNotice: RemoteNotice?
+    @AppStorage(RemoteReceiverClient.enabledKey) private var receivesRemoteControl = false
     @AppStorage("autoplayNextEpisode") private var autoplayNextEpisode = true
     @AppStorage("resumePlayback") private var resume = true
     @AppStorage("applyEDL") private var applyEDL = true
     @AppStorage("maximumBitrate") private var maximumBitrate = 0
 
     private var kidsModePolicy: KidsModePolicy { KidsModePolicy(enabled: accounts.kidsMode.isEnabled) }
+
+    private struct RemoteNotice {
+        let title: String
+        let body: String
+    }
+
+    private var remoteClient: RemoteReceiverClient? {
+        guard let session, [.jellyfin, .emby].contains(session.kind), accounts.active == session else { return nil }
+        return RemoteReceiverClient(server: MediaServer(session: session))
+    }
+
+    private var remoteControlActive: Bool {
+        receivesRemoteControl && scenePhase == .active && !kidsModePolicy.enabled && remoteClient != nil
+    }
 
     init(accounts: Accounts, session: ServerSession?, demo: Bool) {
         self.accounts = accounts
@@ -38,6 +56,11 @@ struct MoonfinLibraryShell: View {
         let foreignTab: DestinationTab = accounts.federatedDestinationTab == .libraries ? .libraries : .search
         _selectedTab = State(initialValue: item == nil ? .home : foreignTab)
         _syncPlay = State(initialValue: session.flatMap { $0.kind == .jellyfin ? SyncPlayCoordinator(session: $0) : nil })
+        _watchParties = State(initialValue: session.map {
+            MoonbaseWatchPartyCoordinator(client: MoonbaseWatchPartyClient(
+                server: MediaServer(session: $0), companion: accounts.plexMoonbaseEndpoint(for: $0)
+            ))
+        })
     }
 
     var body: some View {
@@ -56,16 +79,44 @@ struct MoonfinLibraryShell: View {
                 if enabled {
                     playback = nil
                     syncPlay?.closeConnection()
+                    watchParties?.disconnect()
                 }
             }
             .onChange(of: accounts.active?.accountID) {
-                if accounts.active?.accountID != session?.accountID { syncPlay?.closeConnection() }
+                if accounts.active?.accountID != session?.accountID {
+                    syncPlay?.closeConnection()
+                    watchParties?.disconnect()
+                }
             }
             .task {
                 if let session { accounts.clearFederatedSearchDestination(for: session.accountID) }
             }
             .task(id: syncPlay?.selection) {
                 await presentSyncPlay(syncPlay?.selection)
+            }
+            .task(id: kidsModePolicy.enabled) {
+                if !kidsModePolicy.enabled { await watchParties?.checkAvailability() }
+            }
+            .task(id: watchParties?.monitorID) {
+                await watchParties?.monitor(watchParties?.monitorID)
+            }
+            .onDisappear { watchParties?.disconnect() }
+            .task(id: remoteControlActive) {
+                if remoteControlActive, let remoteClient {
+                    await remoteClient.listen(deliver: handleRemoteControl)
+                }
+            }
+            .onChange(of: receivesRemoteControl) { _, enabled in
+                if !enabled, let remoteClient {
+                    Task { _ = try? await remoteClient.server.send(remoteClient.capabilityRequest(enabled: false)) }
+                }
+            }
+            .alert(remoteNotice?.title ?? "Remote Message", isPresented: Binding(
+                get: { remoteNotice != nil }, set: { if !$0 { remoteNotice = nil } }
+            )) {
+                Button("OK") { remoteNotice = nil }
+            } message: {
+                Text(remoteNotice?.body ?? "")
             }
             .alert("SyncPlay", isPresented: Binding(
                 get: { playback?.syncPlay == nil && syncPlay?.error != nil },
@@ -158,7 +209,7 @@ struct MoonfinLibraryShell: View {
                         makeRequest(for: $0, startAtBeginning: true)
                     }
                 },
-                onFinish: playbackFinished, onPosition: playbackPositionChanged, onClose: onClose
+                onFinish: playbackFinished, onPosition: playbackPositionChanged, onClose: onClose, remoteSignal: remoteSignal
             )
         }
     }
@@ -179,6 +230,16 @@ struct MoonfinLibraryShell: View {
                                 #else
                                 ToolbarItem { ServerMessagesHomeButton() }
                                 #endif
+                            }
+                            if let watchParties, watchParties.available, !kidsModePolicy.enabled {
+                                ToolbarItem {
+                                    NavigationLink {
+                                        MoonbaseWatchPartiesView(coordinator: watchParties)
+                                    } label: {
+                                        Label("Watch Parties", systemImage: "person.2.badge.plus")
+                                    }
+                                    .accessibilityIdentifier("watchParty.home")
+                                }
                             }
                             if let syncPlay, !kidsModePolicy.enabled {
                                 ToolbarItem {
@@ -226,7 +287,7 @@ struct MoonfinLibraryShell: View {
             #endif
             Tab("Settings", systemImage: "gearshape", value: DestinationTab.settings) {
                 NavigationStack {
-                    MoonfinSettingsView(accounts: accounts, demo: demo, syncPlay: syncPlay) {
+                    MoonfinSettingsView(accounts: accounts, demo: demo, syncPlay: syncPlay, watchParties: watchParties) {
                         screensaverPreviewRequest = UUID()
                     }
                 }
@@ -371,6 +432,41 @@ struct MoonfinLibraryShell: View {
             syncPlay.error = error.localizedDescription
             await syncPlay.leave()
         }
+    }
+
+    private func handleRemoteControl(_ event: RemoteReceiverEvent) async {
+        guard remoteControlActive, let remoteClient else { return }
+        switch event {
+        case .message(let title, let body):
+            remoteNotice = RemoteNotice(title: title, body: body)
+        case .transport(let command):
+            guard syncPlay?.group == nil, playback != nil else { return }
+            if command == .stop { playback = nil }
+            else { remoteSignal = RemotePlaybackSignal(command: command) }
+        case .playNow(let start):
+            guard syncPlay?.group == nil else { return }
+            let selected = start.items[start.startIndex]
+            let server = remoteClient.server
+            guard let title = try? await server.item(selected), remotePlayable(title),
+                  !Task.isCancelled, remoteControlActive, syncPlay?.group == nil else { return }
+            var request = makeRequest(for: title, startAtBeginning: true)
+            let requestedPosition = start.positionTicks ?? 0
+            request.resumeTicks = min(title.runtimeTicks ?? requestedPosition, requestedPosition)
+            if let sourceID = start.sourceID { request.mediaSourceID = sourceID }
+            var upcoming: [MediaItem] = []
+            for id in start.items.dropFirst(start.startIndex + 1) {
+                guard !Task.isCancelled, remoteControlActive else { return }
+                if let item = try? await server.item(id), remotePlayable(item) { upcoming.append(item) }
+            }
+            guard !Task.isCancelled, remoteControlActive, syncPlay?.group == nil else { return }
+            remoteSignal = nil
+            presentPlayback(request, episode: upcoming.isEmpty && title.type == "Episode" ? title : nil,
+                            plannedUpcoming: upcoming, containerKind: upcoming.isEmpty ? nil : .playlist)
+        }
+    }
+
+    private func remotePlayable(_ item: MediaItem) -> Bool {
+        ["Movie", "Episode", "Audio", "AudioBook", "Audiobook", "Video"].contains(item.type)
     }
 
     private func playbackFinished(_ request: PlaybackRequest) {

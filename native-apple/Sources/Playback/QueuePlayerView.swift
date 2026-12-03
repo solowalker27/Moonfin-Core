@@ -8,6 +8,8 @@ struct QueuePlayerView: View {
     @State private var stillWatching = StillWatchingState()
     @State private var showsQueue = false
     @State private var secondsRemaining = 0
+    @State private var transportSignal: RemotePlaybackSignal?
+    @State private var transportPlayerID: UUID?
 
     let autoplay: Bool
     let allowRepeats: Bool
@@ -15,6 +17,7 @@ struct QueuePlayerView: View {
     let onFinish: (PlaybackRequest) -> Void
     let onPosition: (PlaybackRequest, Int64) -> Void
     let onClose: (() -> Void)?
+    let remoteSignal: RemotePlaybackSignal?
 
     private let autoplayDelay = 7
 
@@ -25,7 +28,8 @@ struct QueuePlayerView: View {
         loadUpcoming: @escaping @MainActor () async -> [PlaybackRequest] = { [] },
         onFinish: @escaping (PlaybackRequest) -> Void,
         onPosition: @escaping (PlaybackRequest, Int64) -> Void,
-        onClose: (() -> Void)? = nil
+        onClose: (() -> Void)? = nil,
+        remoteSignal: RemotePlaybackSignal? = nil
     ) {
         _queue = State(initialValue: PlaybackQueue(request: request))
         self.autoplay = autoplay
@@ -34,6 +38,7 @@ struct QueuePlayerView: View {
         self.onFinish = onFinish
         self.onPosition = onPosition
         self.onClose = onClose
+        self.remoteSignal = remoteSignal
     }
 
     var body: some View {
@@ -54,7 +59,7 @@ struct QueuePlayerView: View {
             }
         }, onActivity: {
             if queue.playbackID == playbackID { stillWatching.noteActivity() }
-        }, onClose: onClose)
+        }, onClose: onClose, remoteSignal: transportPlayerID == playbackID ? transportSignal : nil)
         .id(playbackID)
         .overlay(alignment: .topTrailing) { queueButton }
         .overlay(alignment: .bottomTrailing) {
@@ -84,6 +89,17 @@ struct QueuePlayerView: View {
                 queue.advance(countdown)
             } else {
                 await runCountdown(for: countdown)
+            }
+        }
+        .onChange(of: remoteSignal) { _, signal in
+            guard let signal else { return }
+            stillWatching.noteActivity()
+            switch signal.command {
+            case .next: _ = queue.playUpcoming(at: 0)
+            case .previous: _ = queue.playPrevious()
+            default:
+                transportPlayerID = queue.playbackID
+                transportSignal = signal
             }
         }
     }

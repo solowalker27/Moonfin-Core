@@ -13,6 +13,7 @@ struct NativePlayerView: View {
     let onReplay: (() -> Void)?
     let onClose: (() -> Void)?
     let syncPlay: SyncPlayPlayback?
+    let remoteSignal: RemotePlaybackSignal?
 
     init(
         request: PlaybackRequest,
@@ -21,7 +22,8 @@ struct NativePlayerView: View {
         onReplay: (() -> Void)? = nil,
         onActivity: (() -> Void)? = nil,
         onClose: (() -> Void)? = nil,
-        syncPlay: SyncPlayPlayback? = nil
+        syncPlay: SyncPlayPlayback? = nil,
+        remoteSignal: RemotePlaybackSignal? = nil
     ) {
         _session = State(initialValue: NativePlayerSession(
             request: request, onPosition: onPosition, onActivity: onActivity, startsPaused: syncPlay != nil
@@ -30,6 +32,7 @@ struct NativePlayerView: View {
         self.onReplay = onReplay
         self.onClose = onClose
         self.syncPlay = syncPlay
+        self.remoteSignal = remoteSignal
     }
 
     var body: some View {
@@ -154,6 +157,22 @@ struct NativePlayerView: View {
                 await syncPlay.coordinator.play(session, selection: syncPlay.selection)
             } else {
                 await session.start()
+            }
+        }
+        .task(id: remoteSignal?.id) {
+            guard syncPlay == nil, let command = remoteSignal?.command else { return }
+            switch command {
+            case .pause: session.player.pause()
+            case .resume: session.player.play()
+            case .toggle:
+                if session.player.timeControlStatus == .paused { session.player.play() }
+                else { session.player.pause() }
+            case .seek(let ticks):
+                await session.seekFromNavigation(to: Double(ticks) / 10_000_000)
+            case .skip(let seconds):
+                let position = max(0, session.navigationPosition + seconds)
+                await session.seekFromNavigation(to: min(position, session.navigationDuration ?? position))
+            case .previous, .next, .stop: break
             }
         }
         .onDisappear { session.stop() }

@@ -4,6 +4,7 @@ struct MoonfinSettingsView: View {
     let accounts: Accounts
     let demo: Bool
     var syncPlay: SyncPlayCoordinator? = nil
+    var watchParties: MoonbaseWatchPartyCoordinator? = nil
     var previewScreensaver: (() -> Void)? = nil
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @AppStorage("appearance") private var appearance = Appearance.system
@@ -13,6 +14,7 @@ struct MoonfinSettingsView: View {
     @AppStorage("applyEDL") private var applyEDL = true
     @AppStorage("maximumBitrate") private var maximumBitrate = 0
     @AppStorage(ServerMessageInbox.showHomeButtonKey) private var showServerMessages = false
+    @AppStorage(RemoteReceiverClient.enabledKey) private var receivesRemoteControl = false
     @State private var showAccounts = false
     @State private var showQuickConnect = false
     @State private var showSignOut = false
@@ -67,6 +69,8 @@ struct MoonfinSettingsView: View {
                             Label("Remote Control", systemImage: "appletvremote.gen4")
                         }
                         .accessibilityIdentifier("settings.remoteControl")
+                        Toggle("Receive Remote Control", isOn: $receivesRemoteControl)
+                            .accessibilityIdentifier("settings.receiveRemoteControl")
                         Toggle("Require Server Password", isOn: Binding(get: { accounts.alwaysAuthenticate },
                                                                         set: accounts.setAlwaysAuthenticate))
                             .accessibilityIdentifier("settings.alwaysAuthenticate")
@@ -143,6 +147,13 @@ struct MoonfinSettingsView: View {
                 }
             }
             Section("Playback") {
+                if let watchParties, watchParties.available {
+                    NavigationLink {
+                        MoonbaseWatchPartiesView(coordinator: watchParties)
+                    } label: {
+                        Label("Watch Parties", systemImage: "person.2.badge.plus")
+                    }
+                }
                 if let syncPlay {
                     NavigationLink {
                         SyncPlayGroupsView(coordinator: syncPlay)

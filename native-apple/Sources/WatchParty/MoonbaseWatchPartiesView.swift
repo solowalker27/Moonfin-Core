@@ -1,0 +1,204 @@
+import SwiftUI
+
+struct MoonbaseWatchPartiesView: View {
+    let coordinator: MoonbaseWatchPartyCoordinator
+
+    @State private var code = ""
+    @State private var pin = ""
+    @State private var codeError: String?
+    @State private var prompt: PINPrompt?
+    @State private var confirmingEnd = false
+
+    private struct PINPrompt: Identifiable {
+        var id = UUID()
+        let action: Action
+        var error: String?
+    }
+
+    private enum Action {
+        case create
+        case join(MoonbaseWatchPartyClient.Join)
+
+        var isCreate: Bool {
+            if case .create = self { return true }
+            return false
+        }
+    }
+
+    var body: some View {
+        List {
+            if let room = coordinator.room {
+                currentRoom(room)
+            } else {
+                joinSections
+            }
+            if let error = coordinator.error {
+                Section { Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.secondary) }
+            }
+        }
+        .navigationTitle("Watch Parties")
+        .task { await coordinator.refresh() }
+        #if os(iOS)
+        .refreshable { await coordinator.refresh() }
+        #endif
+        .toolbar {
+            if coordinator.room == nil {
+                ToolbarItem {
+                    Button("Refresh", systemImage: "arrow.clockwise") {
+                        Task { await coordinator.refresh() }
+                    }
+                    .disabled(coordinator.refreshing)
+                }
+            }
+        }
+        .sheet(item: $prompt, onDismiss: { pin = "" }) { request in
+            NavigationStack {
+                Form {
+                    Section {
+                        SecureField(request.action.isCreate ? "Room PIN (Optional)" : "Room PIN", text: $pin)
+                            .accessibilityIdentifier("watchParty.pin")
+                        if let error = prompt?.error { Text(error).foregroundStyle(.secondary) }
+                    }
+                }
+                .navigationTitle(request.action.isCreate ? "Start Watch Party" : "Join Watch Party")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { prompt = nil }
+                            .disabled(coordinator.changingMembership)
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(request.action.isCreate ? "Start" : "Join") {
+                            perform(request.action, pin: pin, inPrompt: true)
+                        }
+                        .disabled(coordinator.changingMembership)
+                        .accessibilityIdentifier("watchParty.confirm")
+                    }
+                }
+            }
+            .interactiveDismissDisabled(coordinator.changingMembership)
+        }
+        .alert("End Watch Party?", isPresented: $confirmingEnd) {
+            Button("Cancel", role: .cancel) {}
+            Button("End Watch Party", role: .destructive) { Task { await coordinator.leave(close: true) } }
+        } message: {
+            Text("This ends the party for everyone in the room.")
+        }
+    }
+
+    @ViewBuilder private var joinSections: some View {
+        Section("Join with a Code") {
+            TextField("Room Code or Invitation", text: $code)
+                #if os(iOS)
+                .textInputAutocapitalization(.characters)
+                .autocorrectionDisabled()
+                #endif
+                .accessibilityIdentifier("watchParty.code")
+            Button("Join", systemImage: "person.badge.plus") { perform(.join(.code(code))) }
+                .disabled(code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || coordinator.changingMembership)
+                .accessibilityIdentifier("watchParty.join")
+            if let codeError { Text(codeError).foregroundStyle(.secondary) }
+        }
+        Section("Open Rooms") {
+            if coordinator.refreshing && coordinator.rooms.isEmpty {
+                ProgressView("Finding Watch Parties")
+            } else if coordinator.rooms.isEmpty {
+                Text("No watch parties are open.").foregroundStyle(.secondary)
+            }
+            ForEach(coordinator.rooms) { room in
+                Button {
+                    let action = Action.join(.room(room.id))
+                    if room.hasPIN == true && room.isMember != true {
+                        prompt = PINPrompt(action: action)
+                    } else {
+                        perform(action)
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(room.title ?? room.hostName ?? "Watch Party", systemImage: room.hasPIN == true ? "lock" : "person.2")
+                        if let host = room.hostName, room.title != nil {
+                            Text("Hosted by \(host)").font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        if let count = room.memberCount {
+                            Text("\(count) members").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .disabled(coordinator.changingMembership)
+                .accessibilityIdentifier("watchParty.room.\(room.id)")
+            }
+        }
+        Section {
+            Button("Start Watch Party", systemImage: "plus") { prompt = PINPrompt(action: .create) }
+                .disabled(coordinator.changingMembership)
+                .accessibilityIdentifier("watchParty.start")
+        }
+    }
+
+    @ViewBuilder private func currentRoom(_ room: MoonbaseWatchPartyRoom) -> some View {
+        Section("Your Watch Party") {
+            if let code = room.code, !code.isEmpty {
+                LabeledContent("Room Code", value: MoonbaseWatchPartyClient.displayCode(code))
+                    .accessibilityIdentifier("watchParty.activeCode")
+                #if os(iOS)
+                if let url = coordinator.client.inviteURL(for: room) {
+                    ShareLink(item: url) { Label("Share Invitation", systemImage: "square.and.arrow.up") }
+                }
+                #endif
+            }
+            if coordinator.reconnecting { ProgressView("Reconnecting") }
+            if room.phase == "playing" { Label("Playback in Progress", systemImage: "play.circle") }
+        }
+        Section("Members") {
+            ForEach(room.members) { member in
+                HStack {
+                    Text(member.name)
+                    Spacer()
+                    if member.isSelf == true {
+                        Text("You").foregroundStyle(.secondary)
+                    }
+                    if member.isHost == true {
+                        Text("Host").foregroundStyle(.secondary)
+                    }
+                    if member.connected == false {
+                        Text("Disconnected").foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        Section {
+            Button("Leave Watch Party", role: .destructive) {
+                Task { await coordinator.leave() }
+            }
+            .disabled(coordinator.changingMembership)
+            .accessibilityIdentifier("watchParty.leave")
+            if room.isHost {
+                Button("End Watch Party", role: .destructive) { confirmingEnd = true }
+                    .disabled(coordinator.changingMembership)
+            }
+        }
+    }
+
+    private func perform(_ action: Action, pin: String? = nil, inPrompt: Bool = false) {
+        codeError = nil
+        Task {
+            do {
+                switch action {
+                case .create: try await coordinator.create(pin: pin)
+                case .join(let intent): try await coordinator.join(intent, pin: pin)
+                }
+                if coordinator.room != nil {
+                    prompt = nil
+                    code = ""
+                }
+            } catch let failure as MoonbaseWatchPartyError where failure.needsPIN && !inPrompt {
+                prompt = PINPrompt(action: action)
+            } catch {
+                if inPrompt {
+                    prompt?.error = error.localizedDescription
+                } else {
+                    codeError = error.localizedDescription
+                }
+            }
+        }
+    }
+}

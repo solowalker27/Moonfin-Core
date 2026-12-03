@@ -72,6 +72,12 @@ Run `python3 native-apple/Integration/run-server-messages-fixture.py` and set `T
 
 Run `python3 native-apple/Integration/run-remote-control-fixture.py` and set `TEST_RUNNER_MOONFIN_REMOTE_CONTROL_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/RemoteControlUITests`. The signed UI discovers an authorized Jellyfin receiver and verifies its received Pause, Resume and navigation commands.
 
+Run `python3 native-apple/Integration/run-remote-receiver-fixture.py` and set `TEST_RUNNER_MOONFIN_REMOTE_RECEIVER_FIXTURE_URL` when running `MoonfinNativeUITests/RemoteReceiverUITests`. The signed-in receiver displays a message and starts and stops AVPlayer from the authenticated server WebSocket.
+
+## Moonbase Watch Party rooms fixture
+
+Run `python3 native-apple/Integration/run-watch-party-fixture.py` and set `TEST_RUNNER_MOONFIN_WATCH_PARTY_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/MoonbaseWatchPartyUITests`. The fixture checks joining a PIN-protected room, receiving a member update, and leaving with the membership token.
+
 ## Title metadata editor fixture
 
 Run `python3 native-apple/Integration/run-title-metadata-fixture.py` and set `TEST_RUNNER_MOONFIN_METADATA_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/TitleMetadataEditorUITests`. The signed-in fixture exercises editing a Jellyfin title through Details and confirms that the update preserves other server fields and refetches the title.
