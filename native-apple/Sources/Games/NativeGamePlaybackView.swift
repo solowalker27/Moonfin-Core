@@ -26,10 +26,15 @@ struct NativeGamePlaybackView: View {
     @State private var showsDiskOptions = false
     @State private var diskBusy = false
     @State private var diskMessage: String?
+    @State private var coreOptions: [NativeGameCoreOption] = []
+    @State private var coreSettings: NativeGameCoreSettingsStore?
+    @State private var showsCoreOptions = false
+    @State private var coreOptionSaving = false
+    @State private var coreOptionMessage: String?
 
     private var playbackSuspended: Bool {
         paused || scenePhase != .active || showsSaveOptions || savesBusy || saveMessage != nil
-            || showsDiskOptions || diskBusy || diskMessage != nil || showsFreshCloseOptions || closing
+            || showsDiskOptions || diskBusy || diskMessage != nil || showsFreshCloseOptions || closing || showsCoreOptions
     }
 
     var body: some View {
@@ -83,6 +88,13 @@ struct NativeGamePlaybackView: View {
                     ToolbarItem(placement: .primaryAction) {
                         diskControls
                     }
+                    ToolbarItem(placement: .primaryAction) {
+                        if !coreOptions.isEmpty {
+                            Button("Core Settings", systemImage: "slider.horizontal.3") { showsCoreOptions = true }
+                                .disabled(frame == nil || closing)
+                                .accessibilityIdentifier("games.coreSettings")
+                        }
+                    }
                 }
                 .confirmationDialog("Game Saves", isPresented: $showsSaveOptions) {
                     Button("Save State", systemImage: "square.and.arrow.down") { Task { await saveState() } }
@@ -97,6 +109,10 @@ struct NativeGamePlaybackView: View {
                     Button("OK", role: .cancel) { saveMessage = nil }
                 } message: {
                     Text(saveMessage ?? "")
+                }
+                .sheet(isPresented: $showsCoreOptions) {
+                    NativeGameCoreOptionsView(options: coreOptions, saving: coreOptionSaving,
+                        message: coreOptionMessage, apply: applyCoreOption)
                 }
                 .task(id: attempt) { await play() }
                 .task(id: playbackSuspended) {
@@ -161,6 +177,9 @@ struct NativeGamePlaybackView: View {
         freshIntentResolved = false
         diskState = nil
         diskMessage = nil
+        coreOptions = []
+        coreSettings = nil
+        coreOptionMessage = nil
         let staging = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: staging) }
         var batteryStore: NativeGameSaveStore?
@@ -172,12 +191,18 @@ struct NativeGamePlaybackView: View {
             let store = NativeGameSaveStore(location: location, remote: client.saveRemote)
             _ = try? await store.synchronize(.sram)
             let initialState = try await launchMode.initialState(using: store)
+            let settings = BundledGameCore.identifier(for: game.core).map {
+                NativeGameCoreSettingsStore(coreID: $0, gameID: game.id, deviceID: account.deviceID, remote: client.saveRemote)
+            }
+            let savedOptions = (try? await settings?.load()) ?? [:]
             try await runner.open(core: core, rom: content.rom, directory: location.directory, gameID: location.gameIdentifier,
-                systemDirectory: content.systemDirectory, initialState: initialState)
+                systemDirectory: content.systemDirectory, options: savedOptions, initialState: initialState)
             batteryStore = store
             saveStore = store
             hasManualCheckpoint = (try? await store.manualCheckpoint()) != nil
             diskState = await runner.diskState()
+            coreSettings = settings
+            coreOptions = await runner.coreOptions()
             await runner.setPaused(playbackSuspended)
             while !Task.isCancelled {
                 if let latest = try await runner.frame(), let image = latest.image {
@@ -193,6 +218,28 @@ struct NativeGamePlaybackView: View {
         if let batteryStore {
             // Leaving the view cancels play(), but the core has just flushed its battery save.
             Task { _ = try? await batteryStore.synchronize(.sram) }
+        }
+    }
+
+    private func applyCoreOption(_ id: String, _ value: String) async {
+        guard !coreOptionSaving else { return }
+        coreOptionSaving = true
+        coreOptionMessage = nil
+        defer { coreOptionSaving = false }
+        do {
+            coreOptions = try await runner.setCoreOption(id: id, value: value)
+        } catch {
+            coreOptionMessage = error.localizedDescription
+            return
+        }
+        do {
+            guard let coreSettings else { throw NativeGameCoreSettingsError.unreadable }
+            let values = Dictionary(coreOptions.map { ($0.id, $0.current) }, uniquingKeysWith: { _, newest in newest })
+            try await coreSettings.save(values)
+        } catch NativeGameCoreSettingsError.unreadable {
+            coreOptionMessage = NativeGameCoreSettingsError.unreadable.localizedDescription
+        } catch {
+            coreOptionMessage = "This change applies to the current game session. Moonbase couldn’t save it."
         }
     }
 

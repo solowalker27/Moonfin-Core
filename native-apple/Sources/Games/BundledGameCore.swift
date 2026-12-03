@@ -11,8 +11,10 @@ enum BundledGameCore {
         "psx": "pcsx_rearmed", "pcsx_rearmed": "pcsx_rearmed"
     ]
 
+    static func identifier(for system: String?) -> String? { system.flatMap { names[$0] } }
+
     static func frameworkName(for identifier: String?) -> String? {
-        identifier.flatMap { names[$0] }.map { "\($0)_libretro" }
+        self.identifier(for: identifier).map { "\($0)_libretro" }
     }
 
     static func installedURL(for identifier: String?, bundle: Bundle = .main) -> URL? {

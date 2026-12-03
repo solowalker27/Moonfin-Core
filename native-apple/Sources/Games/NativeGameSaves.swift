@@ -1,14 +1,16 @@
 import CryptoKit
 import Foundation
 
-enum MoonbaseGameSaveKind: String, Hashable, Sendable {
+enum MoonbaseGameSaveKind: Hashable, Sendable {
     case state
     case sram
 }
 
 struct MoonbaseGameSaveKey: Hashable, Sendable {
+    enum Kind: String, Hashable, Sendable { case state, sram, settings }
+
     let id: String
-    let kind: MoonbaseGameSaveKind
+    let kind: Kind
 
     static func state(gameID: String, core: String) -> Self {
         Self(id: "lr-\(core)-\(gameID)", kind: .state)
@@ -16,6 +18,15 @@ struct MoonbaseGameSaveKey: Hashable, Sendable {
 
     static func battery(gameID: String) -> Self {
         Self(id: gameID, kind: .sram)
+    }
+
+    static func settings(coreID: String, gameID: String? = nil, deviceID: String? = nil) -> Self {
+        var parts = ["moonfin-native", coreID]
+        if let gameID {
+            parts.append(gameID)
+            if let deviceID, !deviceID.isEmpty { parts.append(deviceID) }
+        }
+        return Self(id: parts.joined(separator: "-"), kind: .settings)
     }
 }
 

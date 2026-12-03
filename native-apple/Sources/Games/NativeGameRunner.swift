@@ -71,7 +71,7 @@ actor NativeGameRunner {
     }
 
     func open(core: URL, rom: URL, directory: URL, gameID: String, systemDirectory: URL? = nil,
-              initialState: Data? = nil, audio: Bool = true) throws {
+              options: [String: String] = [:], initialState: Data? = nil, audio: Bool = true) throws {
         guard session == nil else { throw NativeGameError.alreadyRunning }
         try Task.checkCancellation()
         let system = systemDirectory ?? directory.appending(path: "system", directoryHint: .isDirectory)
@@ -90,7 +90,18 @@ actor NativeGameRunner {
         guard let host = lh_create(LH_FORMAT_RGBA8888, callbacks) else { throw NativeGameError.loadFailed }
         let active = Session(host: host, signals: signals)
         var geometry = lh_av_info()
-        let loaded = lh_load(host, core.path, rom.path, system.path, saves.path, gameID, nil, nil, 0, &geometry)
+        let savedOptions = options.sorted { $0.key < $1.key }
+        let keys = savedOptions.map { strdup($0.key) }
+        let values = savedOptions.map { strdup($0.value) }
+        defer {
+            keys.forEach { free($0) }
+            values.forEach { free($0) }
+        }
+        guard keys.allSatisfy({ $0 != nil }), values.allSatisfy({ $0 != nil }) else { throw NativeGameError.loadFailed }
+        let keyPointers = keys.map { $0.map { UnsafePointer($0) } }
+        let valuePointers = values.map { $0.map { UnsafePointer($0) } }
+        let loaded = lh_load(host, core.path, rom.path, system.path, saves.path, gameID, keyPointers, valuePointers,
+            Int32(savedOptions.count), &geometry)
         guard loaded != LH_ERR_SESSION_BUSY.rawValue else { throw NativeGameError.alreadyRunning }
         guard loaded == LH_OK.rawValue else { throw NativeGameError.loadFailed }
         try Task.checkCancellation()
@@ -152,6 +163,47 @@ actor NativeGameRunner {
         guard (1...MoonbaseGameSaveRemote.maximumBytes).contains(bytes.count) else { throw NativeGameError.invalidSave }
         let result = bytes.withUnsafeBytes { lh_unserialize(host, $0.baseAddress, $0.count) }
         guard result == 0 else { throw NativeGameError.invalidSave }
+    }
+
+    func coreOptions() -> [NativeGameCoreOption] {
+        guard let host = session?.host else { return [] }
+        var options: [NativeGameCoreOption] = []
+        for index in 0..<lh_option_count(host) {
+            var option = lh_option()
+            guard lh_get_option(host, index, &option) == 0 else { break }
+            let id = withUnsafeBytes(of: &option.id, decodeOptionString)
+            let label = withUnsafeBytes(of: &option.label, decodeOptionString)
+            let current = withUnsafeBytes(of: &option.current, decodeOptionString)
+            let count = min(Int(option.choice_count), Int(LH_OPTION_CHOICE_MAX))
+            let width = Int(LH_OPTION_VALUE_MAX)
+            let choices = withUnsafeBytes(of: &option.choices) { bytes in
+                (0..<count).map { index in
+                    let start = index * width
+                    return decodeOptionString(UnsafeRawBufferPointer(rebasing: bytes[start..<(start + width)]))
+                }
+            }
+            if !id.isEmpty, !choices.isEmpty {
+                options.append(NativeGameCoreOption(id: id, label: label.isEmpty ? id : label, current: current, choices: choices))
+            }
+        }
+        return options
+    }
+
+    func setCoreOption(id: String, value: String) throws -> [NativeGameCoreOption] {
+        guard let host = session?.host else { throw NativeGameError.stopped }
+        guard coreOptions().contains(where: { $0.id == id && $0.choices.contains(value) }) else {
+            throw NativeGameCoreSettingsError.invalidOption
+        }
+        lh_set_option(host, id, value)
+        let options = coreOptions()
+        guard options.contains(where: { $0.id == id && $0.current == value }) else {
+            throw NativeGameCoreSettingsError.invalidOption
+        }
+        return options
+    }
+
+    private func decodeOptionString(_ bytes: UnsafeRawBufferPointer) -> String {
+        String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
     }
 
     func diskState() -> NativeGameDiskState? {

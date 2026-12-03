@@ -153,7 +153,7 @@ class GameFixture(BaseHTTPRequestHandler):
         prefix = "/Moonfin/Games/Saves/"
         identifier = unquote(url.path[len(prefix):]) if url.path.startswith(prefix) else ""
         kind = parse_qs(url.query).get("kind", ["state"])[0]
-        if identifier and kind in ("state", "sram"):
+        if identifier and kind in ("state", "sram", "settings"):
             return identifier, kind
         return None
 
