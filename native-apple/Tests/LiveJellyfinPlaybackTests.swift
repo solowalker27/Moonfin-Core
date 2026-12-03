@@ -7,6 +7,9 @@ final class LiveJellyfinPlaybackTests: XCTestCase {
     @MainActor
     func testDirectPlayAppliesLiveJellyfinEDLAndSavesProgress() async throws {
         let (server, media) = try await fixture(named: "Moonfin EDL Fixture")
+        _ = try await server.send(server.request(for: .played(media.id, enabled: false)))
+        let baseline = try await server.item(media.id)
+        XCTAssertEqual(baseline.userData?.positionTicks ?? 0, 0)
         let request = request(for: media, on: server)
         let service = PlaybackServer(request: request, baseURL: server.session.baseURL)
         let stream = try await service.resolve()
@@ -23,6 +26,7 @@ final class LiveJellyfinPlaybackTests: XCTestCase {
         let playback = NativePlayerSession(request: request)
         defer { playback.stop() }
         await playback.start()
+        XCTAssertGreaterThanOrEqual(playback.player.currentTime().seconds, 3.95)
         try await waitForPlayback(playback) { $0 >= 4 && $0 < 8 && playback.player.isMuted }
 
         // Cue just ahead of the second cut, then let AVPlayer run across its boundary.
@@ -35,7 +39,12 @@ final class LiveJellyfinPlaybackTests: XCTestCase {
         XCTAssertTrue(sought)
         try await waitForPlayback(playback) { $0 >= 10.8 && $0 < 12 && !playback.player.isMuted }
         playback.player.play()
-        try await waitForPlayback(playback) { $0 >= 14 && $0 < 16 && !playback.player.isMuted }
+        var enteredCommercial = false
+        try await waitForPlayback(playback) { time in
+            if (12.45..<13.8).contains(time) { enteredCommercial = true }
+            return time >= 14 && time < 16 && !playback.player.isMuted
+        }
+        XCTAssertFalse(enteredCommercial, "Playback should jump across the commercial rather than run through it.")
 
         playback.stop()
         let stored = try await waitForPosition(media, on: server, in: 130_000_000...160_000_000)
@@ -45,19 +54,12 @@ final class LiveJellyfinPlaybackTests: XCTestCase {
     @MainActor
     func testForcedLiveJellyfinTranscodeKeepsEDLOnTheSourceTimeline() async throws {
         let (server, media) = try await fixture(named: "Moonfin EDL Fixture")
-        let request = request(for: media, on: server)
-        let service = PlaybackServer(request: request, baseURL: server.session.baseURL)
-        let stream = try await service.resolve(forceTranscoding: true)
-        defer {
-            Task { await service.release(stream) }
-        }
-        XCTAssertEqual(stream.method, "Transcode")
-        XCTAssertEqual(stream.url.pathExtension, "m3u8")
-
-        let playback = NativePlayerSession(request: request)
+        let playback = NativePlayerSession(request: request(for: media, on: server))
         defer { playback.stop() }
         await playback.start(transcode: true)
         try await waitForPlayback(playback) { $0 >= 4 && $0 < 8 && playback.player.isMuted }
+        let asset = try XCTUnwrap(playback.player.currentItem?.asset as? AVURLAsset)
+        XCTAssertEqual(asset.url.pathExtension, "m3u8")
         try await waitForPlayback(playback) { $0 >= 8.1 && !playback.player.isMuted }
     }
 

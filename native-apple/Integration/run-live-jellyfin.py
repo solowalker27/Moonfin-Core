@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""Run the opt-in iPhone playback tests against a disposable local Jellyfin."""
+import argparse
+import json
+import os
+from pathlib import Path
+import plistlib
+import secrets
+import subprocess
+import tempfile
+import time
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+
+NATIVE = Path(__file__).resolve().parents[1]
+SUITE = "MoonfinNativeTests/LiveJellyfinPlaybackTests"
+EDL_TITLE = "Moonfin EDL Fixture"
+PLAIN_TITLE = "Moonfin Plain Fixture"
+EDL = "0 4 0\n4 8 1\n12 14 3\n"
+
+
+def run(*parts, capture=False):
+    return subprocess.run(parts, check=True, text=True, stdout=subprocess.PIPE if capture else None).stdout
+
+
+def fixture_media(folder):
+    for title in [EDL_TITLE, PLAIN_TITLE]:
+        directory = folder / f"{title} (2025)"
+        directory.mkdir(parents=True)
+        stem = directory / directory.name
+        run(
+            "ffmpeg", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=duration=24:size=640x360:rate=24",
+            "-f", "lavfi", "-i", "sine=frequency=550:duration=24",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast", "-c:a", "aac",
+            "-movflags", "+faststart", str(stem) + ".mp4",
+        )
+        Path(str(stem) + ".nfo").write_text(f"<movie><title>{title}</title><year>2025</year></movie>\n")
+        if title == EDL_TITLE:
+            sidecars = directory / "edl"
+            sidecars.mkdir()
+            (sidecars / f"{directory.name}.edl").write_text(EDL)
+
+
+class Jellyfin:
+    def __init__(self, address):
+        self.address = address
+        self.authorization = 'MediaBrowser Client="Moonfin fixture", Device="Docker host", DeviceId="moonfin-fixture", Version="1"'
+
+    def request(self, route, method="GET", payload=None):
+        request = Request(
+            self.address + route,
+            data=None if payload is None else json.dumps(payload).encode(),
+            headers={"Authorization": self.authorization, "Content-Type": "application/json"},
+            method=method,
+        )
+        try:
+            with urlopen(request, timeout=15) as response:
+                data = response.read()
+                return json.loads(data) if data and "json" in response.headers.get("Content-Type", "") else data
+        except HTTPError as error:
+            raise RuntimeError(f"{method} {route.split('?')[0]} returned HTTP {error.code}") from None
+
+    def setup(self):
+        for _ in range(40):
+            try:
+                self.request("/health")
+                self.request("/Startup/Configuration")
+                info = self.request("/System/Info/Public")
+                break
+            except (OSError, RuntimeError):
+                time.sleep(1)
+        else:
+            raise RuntimeError("The disposable Jellyfin server did not start")
+
+        username = "moonfin-test"
+        password = secrets.token_urlsafe(24)
+        self.request("/Startup/Configuration", "POST", {
+            "UICulture": "en-US", "MetadataCountryCode": "US", "PreferredMetadataLanguage": "en"
+        })
+        self.request("/Startup/FirstUser")
+        self.request("/Startup/User", "POST", {"Name": username, "Password": password})
+        self.request("/Startup/RemoteAccess", "POST", {"EnableRemoteAccess": True, "EnableAutomaticPortMapping": False})
+        self.request("/Startup/Complete", "POST")
+        authenticated = self.request("/Users/AuthenticateByName", "POST", {"Username": username, "Pw": password})
+        self.authorization += ', Token="' + authenticated["AccessToken"] + '"'
+        user = authenticated["User"]["Id"]
+
+        # Stock Jellyfin marks short videos watched instead of retaining a
+        # resume position. Keep the fixture small and still verify persistence.
+        configuration = self.request("/System/Configuration")
+        configuration["MinResumeDurationSeconds"] = 0
+        self.request("/System/Configuration", "POST", configuration)
+
+        library_query = urlencode({"name": "Moonfin Fixtures", "collectionType": "movies", "refreshLibrary": "true"})
+        self.request("/Library/VirtualFolders?" + library_query, "POST", {
+            "LibraryOptions": {
+                "PathInfos": [{"Path": "/media"}],
+                "EnableInternetProviders": False,
+                "EnableRealtimeMonitor": False,
+            },
+        })
+        # The startup scan can already be running when the library is added.
+        time.sleep(2)
+        self.request("/Library/Refresh", "POST")
+        search = urlencode({"Recursive": "true", "IncludeItemTypes": "Movie", "SearchTerm": "Moonfin", "Fields": "MediaSources"})
+        for _ in range(45):
+            movies = {
+                item["Name"]: item for item in self.request(f"/Users/{user}/Items?{search}")["Items"]
+            }
+            if {EDL_TITLE, PLAIN_TITLE} <= movies.keys():
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError("The generated fixture movies did not appear in the Jellyfin library")
+
+        edited = movies[EDL_TITLE]
+        source_query = urlencode({"mediaSourceId": edited["MediaSources"][0]["Id"]})
+        exported = self.request(f"/Plugins/Edl/ByItem/{edited['Id']}?{source_query}")
+        if exported.decode().splitlines() != EDL.splitlines():
+            raise RuntimeError("The installed plugin did not return the expected EDL fixture")
+        print(f"Verified Jellyfin {info['Version']} and the plugin export on {self.address}", flush=True)
+        return {
+            "MOONFIN_LIVE_JELLYFIN_URL": self.address,
+            "MOONFIN_LIVE_JELLYFIN_USER": username,
+            "MOONFIN_LIVE_JELLYFIN_PASSWORD": password,
+        }
+
+
+def test_run(device, work, result, environment):
+    destination = "id=" + device
+    derived_data = work / "DerivedData"
+    run(
+        "xcodebuild", "build-for-testing", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
+        "-scheme", "MoonfinNative", "-destination", destination, "-derivedDataPath", str(derived_data),
+        f"-only-testing:{SUITE}", "CODE_SIGNING_ALLOWED=NO",
+    )
+    products = derived_data / "Build/Products"
+    template = next(products.glob("MoonfinNative_*.xctestrun"))
+    config = plistlib.loads(template.read_bytes())
+    targets = [
+        target for group in config.get("TestConfigurations", []) for target in group["TestTargets"]
+    ] if "TestConfigurations" in config else [config["MoonfinNativeTests"]]
+    for target in targets:
+        if target["BlueprintName"] == "MoonfinNativeTests":
+            target.setdefault("EnvironmentVariables", {}).update(environment)
+    test_file = products / "LiveJellyfin.xctestrun"
+    with os.fdopen(os.open(test_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as out:
+        plistlib.dump(config, out)
+    run(
+        "xcodebuild", "test-without-building", "-xctestrun", str(test_file), "-destination", destination,
+        "-parallel-testing-enabled", "NO", f"-only-testing:{SUITE}", "-resultBundlePath", str(result),
+    )
+
+
+def main():
+    arguments = argparse.ArgumentParser(description=__doc__)
+    arguments.add_argument("device", help="iPhone Simulator identifier from xcrun simctl list devices")
+    arguments.add_argument("--plugin-source", type=Path, default=NATIVE.parents[1] / "jellyfin-edl")
+    arguments.add_argument("--result-bundle", type=Path, help="Destination for the .xcresult test report")
+    options = arguments.parse_args()
+    source = options.plugin_source.resolve()
+    if not (source / "src/Jellyfin.Plugin.Edl/Jellyfin.Plugin.Edl.csproj").is_file():
+        arguments.error("Pass the path of the Jellyfin EDL plugin checkout with --plugin-source.")
+    result = options.result_bundle or Path(tempfile.mkdtemp(prefix="moonfin-live-result-")) / "Jellyfin.xcresult"
+    if result.exists():
+        arguments.error("--result-bundle must point to a new .xcresult path.")
+    with tempfile.TemporaryDirectory(prefix="moonfin-live-jellyfin-") as temp:
+        root = Path(temp)
+        plugin = root / "config/plugins/Edl"
+        plugin.mkdir(parents=True)
+        cache = root / "cache"
+        cache.mkdir()
+        media = root / "media"
+        fixture_media(media)
+        run(
+            "docker", "run", "--rm", "--mount", f"type=bind,source={source},target=/source,readonly",
+            "--mount", f"type=bind,source={plugin},target=/out",
+            "mcr.microsoft.com/dotnet/sdk:10.0", "sh", "-c",
+            "mkdir /build && cp -R /source/src /build/ && "
+            "dotnet publish /build/src/Jellyfin.Plugin.Edl/Jellyfin.Plugin.Edl.csproj -c Release -o /out",
+        )
+        container = run(
+            "docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
+            "--mount", f"type=bind,source={root / 'config'},target=/config",
+            "--mount", f"type=bind,source={cache},target=/cache",
+            "--mount", f"type=bind,source={media},target=/media,readonly",
+            "ghcr.io/jellyfin/jellyfin:12.4", capture=True,
+        ).strip()
+        try:
+            address = run("docker", "port", container, "8096/tcp", capture=True).strip()
+            credentials = Jellyfin(f"http://{address}").setup()
+            test_run(options.device, root, result.absolute(), credentials)
+        finally:
+            run("docker", "stop", container, capture=True)
+    print(f"Live Jellyfin test result: {result}")
+
+
+if __name__ == "__main__":
+    main()
