@@ -74,7 +74,8 @@ actor NativeGameRunner {
     }
 
     func open(core: URL, rom: URL, directory: URL, gameID: String, systemDirectory: URL? = nil,
-              options: [String: String] = [:], initialState: Data? = nil, audio: Bool = true) throws {
+              options: [String: String] = [:], initialState: Data? = nil, audio: Bool = true,
+              controllerBindings: [GameControllerKey: GameControllerBindings] = [:]) throws {
         guard session == nil else { throw NativeGameError.alreadyRunning }
         try Task.checkCancellation()
         let system = systemDirectory ?? directory.appending(path: "system", directoryHint: .isDirectory)
@@ -92,6 +93,7 @@ actor NativeGameRunner {
         callbacks.controller_count = { _ in Int32(GCController.controllers().filter { $0.extendedGamepad != nil }.count) }
         guard let host = lh_create(LH_FORMAT_RGBA8888, callbacks) else { throw NativeGameError.loadFailed }
         let active = Session(host: host, signals: signals)
+        active.input.setControllerBindings(controllerBindings)
         var geometry = lh_av_info()
         let savedOptions = options.sorted { $0.key < $1.key }
         let keys = savedOptions.map { strdup($0.key) }
@@ -151,6 +153,15 @@ actor NativeGameRunner {
 
     func takeControllerMenuRequest() -> Bool {
         session?.signals.takeControllerMenuRequest() ?? false
+    }
+
+    func controllerDevices() -> [GameControllerDevice] {
+        session?.input.controllerDevices ?? []
+    }
+
+    func applyControllerBindings(_ bindings: [GameControllerKey: GameControllerBindings]) {
+        guard !Task.isCancelled else { return }
+        session?.input.setControllerBindings(bindings)
     }
 
     func pulseInput(_ button: NativeGameButton) {

@@ -94,6 +94,7 @@
 		1F0E94BF5F365424C271303F /* ExternalChartsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C2EE29B7BBB17D1192B05B8 /* ExternalChartsTests.swift */; };
 		1F322A6E243EE5FB45136FEA /* SeerrDiscoveryUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5FF6540B28DFCA64EFE8BE1 /* SeerrDiscoveryUITests.swift */; };
 		1F334280BAA3CB4020D422EE /* AdministrationLibrariesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0975C4DD0C0C5EE05335B288 /* AdministrationLibrariesView.swift */; };
+		1FF69838F80A4484DB15B9D1 /* NativeGameControllerPresetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94071BAF4397C25AE07A4AAB /* NativeGameControllerPresetTests.swift */; };
 		205E3C067405B2BB41E124A7 /* SeerrDownloadProgressView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8F289118658410C75290E91 /* SeerrDownloadProgressView.swift */; };
 		207130BBB81A842724400079 /* PlexMoonbaseSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3451FBDF2563F36A5DD510B /* PlexMoonbaseSettingsView.swift */; };
 		208C40DF392EB06FE3EEBAA8 /* Settings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18FA68929F12DBD7758D8C2F /* Settings.swift */; };
@@ -105,6 +106,7 @@
 		22837F652FBF536729A55C8C /* AudiobookCSVExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E6915F12AFD313792D719E4 /* AudiobookCSVExport.swift */; };
 		22B52F28945246479306B606 /* FederatedTitleGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80B1E47E5E4D320B1069372E /* FederatedTitleGate.swift */; };
 		22FC1ADFC09A035C082A6377 /* PlexHomeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E587E581E4F7522B58A7B80 /* PlexHomeTests.swift */; };
+		236F55ABF63CB860B285A365 /* NativeGameControllerMappingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9260891F34B93CC801E55DB /* NativeGameControllerMappingsView.swift */; };
 		240AF633A906620721405DB6 /* FederatedLibraryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA3C93D2F482DDDABF540AF7 /* FederatedLibraryTests.swift */; };
 		24156C7E31A7FD2512F97C66 /* PlexPartDurationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 834220A0B81810601A4F0E30 /* PlexPartDurationTests.swift */; };
 		242E925C6DCCCD6448AC71E7 /* DualSubtitleControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4F4A89E2BA0D437895A2544 /* DualSubtitleControls.swift */; };
@@ -192,6 +194,7 @@
 		3D53B040EABA2D06BE386636 /* SeerrRecentDiscoveryUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE7722312E2471CF058AF8C8 /* SeerrRecentDiscoveryUITests.swift */; };
 		3E6AC2009F3EBDCD9397192E /* ReaderContentsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD63C0962122B2E76E5B5B1C /* ReaderContentsSheet.swift */; };
 		3F4E7A316CADF64694263E7D /* PlexHome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 583E2E8AC5F2C4E9719C63EF /* PlexHome.swift */; };
+		3F657BE74265A87D7929FE70 /* GameControllerPresetStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 575577E06D5D1D9B958E8317 /* GameControllerPresetStore.swift */; };
 		3FEA4049321EF7E447416991 /* NativePlayerSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BCC31515C0078E8694E6080 /* NativePlayerSession.swift */; };
 		404B145153405D1CAE5447AC /* ExternalChartsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1169368F6DF5A4ED0008D2A5 /* ExternalChartsUITests.swift */; };
 		40AAD854754757B9D3045425 /* TitleReviewsShelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88DEEE322942BAB553596201 /* TitleReviewsShelf.swift */; };
@@ -239,6 +242,7 @@
 		4E6265C475D2D581784F15ED /* SyncPlayDriftTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8AAB3BB5718400389047188 /* SyncPlayDriftTests.swift */; };
 		4E8DBE2B543E62397DB1200C /* GameInputController.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAF803537969E669B080340A /* GameInputController.swift */; };
 		4EF875787A7C2A5007EECAA8 /* HomeReleaseCalendarShelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAF9F45C512139634D733A3A /* HomeReleaseCalendarShelf.swift */; };
+		4FC6C7C5120D0EEF01F70260 /* NativeGameControllerMappingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9260891F34B93CC801E55DB /* NativeGameControllerMappingsView.swift */; };
 		4FC8EF0C45C8A1836B21AD20 /* libretro_host.c in Sources */ = {isa = PBXBuildFile; fileRef = A6958DFCAB0DDF5CCCB18CD0 /* libretro_host.c */; };
 		50BFB3BA919C142851F78D7A /* GameAudioOutput.swift in Sources */ = {isa = PBXBuildFile; fileRef = D479136A46F7F7F7E2995833 /* GameAudioOutput.swift */; };
 		50C06788435472A81B929406 /* SiloItemActionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4130ECFEBE0F918397EA113 /* SiloItemActionsTests.swift */; };
@@ -316,6 +320,7 @@
 		65116EDF366C4DBCF5FCEB34 /* SeerrCollection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 879A1310ABC0B875761B3BB0 /* SeerrCollection.swift */; };
 		6539942130B6A05C2EBA1853 /* AdministrationUsersView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A2076EBEF38D30314A25358 /* AdministrationUsersView.swift */; };
 		653D4FDACA2F3E19D4D6A99B /* SeerrArrDownloadView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E45DA8C92E3DF97DA29A886 /* SeerrArrDownloadView.swift */; };
+		6653BFD992234F2F5F658894 /* GameControllerPreset.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D9C7C1940E8E783A04A0914 /* GameControllerPreset.swift */; };
 		665FFFDFA97D438BA2B1A622 /* TitleMetadataEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39DBA0210C05831484610635 /* TitleMetadataEditor.swift */; };
 		671F1EBE2EC5CC0726F06251 /* LiveHLSRecoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 208321108782FEDBC6166C1E /* LiveHLSRecoveryTests.swift */; };
 		67351DFE268F52508319CEEF /* NativeGameDownloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEEFC0BA65BE9616FE046D6C /* NativeGameDownloads.swift */; };
@@ -607,6 +612,7 @@
 		C0E8EC28561F9AB0E0E13FD8 /* SeerrIssueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F910A0E53A658BA1DEA7398 /* SeerrIssueTests.swift */; };
 		C1339640949E910CB056267B /* NativePlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2118144AA119F8D49980B641 /* NativePlayerView.swift */; };
 		C20F00268480837C98298D1D /* AudiobookSavedPlacesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5B977A1AB460B758D923A0B /* AudiobookSavedPlacesView.swift */; };
+		C31832A00BC468EC9C7C120D /* GameControllerPresetStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 575577E06D5D1D9B958E8317 /* GameControllerPresetStore.swift */; };
 		C341F1C3B3DE055666330E43 /* SeerrTitleMetadataView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7BCA2F89EEC2EFC164E716E /* SeerrTitleMetadataView.swift */; };
 		C350F076649F2825BA0E88AF /* KidsModeUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35C988C2851B8DDD73A058FD /* KidsModeUITests.swift */; };
 		C360B457643B9172862A9B73 /* QueuePlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39749F430360D68A34F52CD6 /* QueuePlayerView.swift */; };
@@ -671,6 +677,7 @@
 		D2E8FB94774B3E010078BEC0 /* AdministrationDeviceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D284CE29BD6327CCD1C7848B /* AdministrationDeviceTests.swift */; };
 		D32BABBB7F57E90EFFB815A3 /* SiloConnectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A1485C7490A7C0686D9FCAA /* SiloConnectionView.swift */; };
 		D4EBBC3A01BBF86A5E219D0E /* AudiobookTransportUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9C792055354D719A8F251E8 /* AudiobookTransportUITests.swift */; };
+		D4F0E981F4F9727C46B07486 /* NativeGameControllerPresetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94071BAF4397C25AE07A4AAB /* NativeGameControllerPresetTests.swift */; };
 		D50ABD40256C1801FA1498A9 /* ScreensaverPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7BE50BC5A0B5BB54A3533DF /* ScreensaverPreferences.swift */; };
 		D5996CDD127E79FBD6EB46A6 /* NativeGameDownloadsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9821B1F39E9E76BBDC3B3734 /* NativeGameDownloadsView.swift */; };
 		D5BEF2BA6C4F906148D22E2B /* NativeMediaTracks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51FA77C8581AD2D10CB33EF6 /* NativeMediaTracks.swift */; };
@@ -776,6 +783,7 @@
 		F8FA27AF5B2118A62531270F /* MoonbaseWatchPartyUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9766ED067D88903772D456BF /* MoonbaseWatchPartyUITests.swift */; };
 		FA03B2916322E3DED36EA06A /* NativeGameContent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 074CE64F94FDBB4A4CD5DFDE /* NativeGameContent.swift */; };
 		FA8C22530E1A62B9F9619275 /* ScreensaverContext.swift in Sources */ = {isa = PBXBuildFile; fileRef = F28E5E560801F918CEA86AFF /* ScreensaverContext.swift */; };
+		FA9F1223BDDFB07D6D442D10 /* GameControllerPreset.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D9C7C1940E8E783A04A0914 /* GameControllerPreset.swift */; };
 		FAC43C48FCE1FB503BED0670 /* ExternalChart.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE1A94A7AC778431376B2AED /* ExternalChart.swift */; };
 		FBA3B1B80CED0AA498B20EE1 /* ServerMessagesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0349750E3F737AE2DA0CF38C /* ServerMessagesTests.swift */; };
 		FBAEA2C29451CC2628A54E97 /* SiloStartup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A8F79676212FE627A493DED /* SiloStartup.swift */; };
@@ -984,6 +992,7 @@
 		54CD2A9B8A24907C2CEDE92F /* ReaderTarArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderTarArchive.swift; sourceTree = "<group>"; };
 		5532C714C92B0BADD6D51747 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 		562D1B69F2769378AD19F018 /* SeerrRequestsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SeerrRequestsView.swift; sourceTree = "<group>"; };
+		575577E06D5D1D9B958E8317 /* GameControllerPresetStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameControllerPresetStore.swift; sourceTree = "<group>"; };
 		57A1B8AD3B799DAE54046848 /* DownloadCatalogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadCatalogTests.swift; sourceTree = "<group>"; };
 		5828635DEAEBE89A908FCAA4 /* ReleaseCalendarAvailability.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReleaseCalendarAvailability.swift; sourceTree = "<group>"; };
 		583E2E8AC5F2C4E9719C63EF /* PlexHome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlexHome.swift; sourceTree = "<group>"; };
@@ -1042,6 +1051,7 @@
 		7D474DCA0E8890F5C84A60DE /* LibraryShell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryShell.swift; sourceTree = "<group>"; };
 		7D49E0F1695D12D507B43D45 /* NativePictureInPictureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePictureInPictureTests.swift; sourceTree = "<group>"; };
 		7D613FDE02BB3A904119EE07 /* SiloClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiloClientTests.swift; sourceTree = "<group>"; };
+		7D9C7C1940E8E783A04A0914 /* GameControllerPreset.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameControllerPreset.swift; sourceTree = "<group>"; };
 		7EDE47FC288DAB9F62D0C8D1 /* StillWatching.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StillWatching.swift; sourceTree = "<group>"; };
 		7F660BEA1990569278B65515 /* AdministrationTaskView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdministrationTaskView.swift; sourceTree = "<group>"; };
 		801CE4E3DB8F4E73CDA15879 /* EdlPlaybackPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EdlPlaybackPolicy.swift; sourceTree = "<group>"; };
@@ -1079,6 +1089,7 @@
 		932745F7CAD7B68C14C02EFC /* PlaybackSubtitles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackSubtitles.swift; sourceTree = "<group>"; };
 		93699CC919007EBB9A72D6FF /* HomeReleaseCalendar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeReleaseCalendar.swift; sourceTree = "<group>"; };
 		93767080779B9A27EAD2B94B /* EmbyConnectTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmbyConnectTests.swift; sourceTree = "<group>"; };
+		94071BAF4397C25AE07A4AAB /* NativeGameControllerPresetTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeGameControllerPresetTests.swift; sourceTree = "<group>"; };
 		940C06D28AE6BF46A91565C2 /* ExternalChartHome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExternalChartHome.swift; sourceTree = "<group>"; };
 		943EE9E1E7B3A98A8D1E707A /* SeerrRequestCreation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SeerrRequestCreation.swift; sourceTree = "<group>"; };
 		945815EF52EB273796ED67B3 /* AudiobookNowPlayingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudiobookNowPlayingView.swift; sourceTree = "<group>"; };
@@ -1232,6 +1243,7 @@
 		D63B67C5D22DA07248512EEA /* DownloadQuality.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadQuality.swift; sourceTree = "<group>"; };
 		D76AECFE209FD3835B08B9D2 /* AetherCompatibilityUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AetherCompatibilityUITests.swift; sourceTree = "<group>"; };
 		D7B8C26CBEEDA733FC653BD8 /* MoonbaseWatchPartiesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoonbaseWatchPartiesView.swift; sourceTree = "<group>"; };
+		D9260891F34B93CC801E55DB /* NativeGameControllerMappingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeGameControllerMappingsView.swift; sourceTree = "<group>"; };
 		D97588D2027FF4C03BE7BDA5 /* ServerMessagesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerMessagesView.swift; sourceTree = "<group>"; };
 		D97D7018AA21489B70CE3572 /* ReleaseCalendarSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReleaseCalendarSettingsView.swift; sourceTree = "<group>"; };
 		D9E09F8F22A4A751FE0E320B /* KidsModeViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KidsModeViews.swift; sourceTree = "<group>"; };
@@ -1307,6 +1319,7 @@
 			isa = PBXGroup;
 			children = (
 				D479136A46F7F7F7E2995833 /* GameAudioOutput.swift */,
+				7D9C7C1940E8E783A04A0914 /* GameControllerPreset.swift */,
 				EAF803537969E669B080340A /* GameInputController.swift */,
 			);
 			path = Classes;
@@ -1479,6 +1492,7 @@
 				DD2A28AB347D064333114AEC /* MoonbaseWatchPartyVotingTests.swift */,
 				70C2026A4E6E5ADF11F18B9A /* NativeGameAutosaveTests.swift */,
 				CAD04A3E32F6DF6D909CDAC9 /* NativeGameContentTests.swift */,
+				94071BAF4397C25AE07A4AAB /* NativeGameControllerPresetTests.swift */,
 				F5BE7DDDA1BE5ECEC7904203 /* NativeGameControllerStartTests.swift */,
 				3F3907B5858D86ECD26BC71E /* NativeGameCoreSettingsTests.swift */,
 				600D0A54BBC48E4BBBDCB5FD /* NativeGameDiskTests.swift */,
@@ -1703,12 +1717,14 @@
 			isa = PBXGroup;
 			children = (
 				FC96FAB51ACA8821C7BE71C8 /* BundledGameCore.swift */,
+				575577E06D5D1D9B958E8317 /* GameControllerPresetStore.swift */,
 				B1418A655550B4754E5BE291 /* HomeGameShelfView.swift */,
 				CC651F1A5EF50C77F229190C /* HomeGameShelves.swift */,
 				CD8D1567E7A4B6A2FCE1A9A4 /* MoonbaseGamesClient.swift */,
 				11FA1B73CF84115B789864EA /* MoonbaseGamesModels.swift */,
 				0E636841847F9A40CF57724E /* MoonbaseGamesViews.swift */,
 				074CE64F94FDBB4A4CD5DFDE /* NativeGameContent.swift */,
+				D9260891F34B93CC801E55DB /* NativeGameControllerMappingsView.swift */,
 				114BE7CD94FA5F951F28AC83 /* NativeGameCoreOptionsView.swift */,
 				B684E8A014B547F61602B64F /* NativeGameCoreSettings.swift */,
 				AEEFC0BA65BE9616FE046D6C /* NativeGameDownloads.swift */,
@@ -2408,6 +2424,8 @@
 				4D00BAD2471883C678AA69E2 /* FederatedSearch.swift in Sources */,
 				22B52F28945246479306B606 /* FederatedTitleGate.swift in Sources */,
 				50BFB3BA919C142851F78D7A /* GameAudioOutput.swift in Sources */,
+				6653BFD992234F2F5F658894 /* GameControllerPreset.swift in Sources */,
+				C31832A00BC468EC9C7C120D /* GameControllerPresetStore.swift in Sources */,
 				05C5C12F081408F4B8A0F70D /* GameInputController.swift in Sources */,
 				BB543042C7884BF6DF8944A8 /* GenreBrowser.swift in Sources */,
 				CD41F78FDE4BF30187EB8244 /* HomeCustomRow.swift in Sources */,
@@ -2462,6 +2480,7 @@
 				618005C2715CE202ABEDA66B /* NativeComicPages.swift in Sources */,
 				157CF6D3C7B83E41C79F76AC /* NativeEPUBPage.swift in Sources */,
 				110425874C7DFF228B132244 /* NativeGameContent.swift in Sources */,
+				4FC6C7C5120D0EEF01F70260 /* NativeGameControllerMappingsView.swift in Sources */,
 				A90E60FDB12EE4C66BE1E3C2 /* NativeGameCoreOptionsView.swift in Sources */,
 				765E1BEC6DC45E72CE65D1C0 /* NativeGameCoreSettings.swift in Sources */,
 				67351DFE268F52508319CEEF /* NativeGameDownloads.swift in Sources */,
@@ -2664,6 +2683,8 @@
 				8AA63A573230F2E9B36DB1B9 /* FederatedSearch.swift in Sources */,
 				43C972D4C8EAB566CEB0FBFA /* FederatedTitleGate.swift in Sources */,
 				A3CB23A72265F66056D6936F /* GameAudioOutput.swift in Sources */,
+				FA9F1223BDDFB07D6D442D10 /* GameControllerPreset.swift in Sources */,
+				3F657BE74265A87D7929FE70 /* GameControllerPresetStore.swift in Sources */,
 				4E8DBE2B543E62397DB1200C /* GameInputController.swift in Sources */,
 				48A73A731466DC86511A3908 /* GenreBrowser.swift in Sources */,
 				43E1CE96601061304CF92687 /* HomeCustomRow.swift in Sources */,
@@ -2718,6 +2739,7 @@
 				4E2D89D1D9041CDDF1A066F3 /* NativeComicPages.swift in Sources */,
 				C43DBEAD4B204692FBA3D744 /* NativeEPUBPage.swift in Sources */,
 				FA03B2916322E3DED36EA06A /* NativeGameContent.swift in Sources */,
+				236F55ABF63CB860B285A365 /* NativeGameControllerMappingsView.swift in Sources */,
 				69FA3DF3A02A9A7FA65830AE /* NativeGameCoreOptionsView.swift in Sources */,
 				0A9A1BCCBC9287FEE7A1E85E /* NativeGameCoreSettings.swift in Sources */,
 				A0367106D5D3494E3EDBE705 /* NativeGameDownloads.swift in Sources */,
@@ -2936,6 +2958,7 @@
 				27FDAA7CF80CB46D1FC17FC0 /* MoonbaseWatchPartyVotingTests.swift in Sources */,
 				5AEF61AD331BB6ED6CF13A84 /* NativeGameAutosaveTests.swift in Sources */,
 				E6AA2EC0B505E24D7D4C827A /* NativeGameContentTests.swift in Sources */,
+				D4F0E981F4F9727C46B07486 /* NativeGameControllerPresetTests.swift in Sources */,
 				9C514B38D8A8DB1E64DBC1E2 /* NativeGameControllerStartTests.swift in Sources */,
 				35ACA584844125B8B78A1A7E /* NativeGameCoreSettingsTests.swift in Sources */,
 				37A49ACDDF2E008EB78F792B /* NativeGameDiskTests.swift in Sources */,
@@ -3093,6 +3116,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				1FF69838F80A4484DB15B9D1 /* NativeGameControllerPresetTests.swift in Sources */,
 				B43A81DE7E5B41E8FF6A580A /* NativeGameControllerStartTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

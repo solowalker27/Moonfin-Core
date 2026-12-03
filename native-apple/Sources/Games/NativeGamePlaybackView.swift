@@ -32,6 +32,11 @@ struct NativeGamePlaybackView: View {
     @State private var coreOptionSaving = false
     @State private var coreOptionMessage: String?
     @State private var showsRestartConfirmation = false
+    @State private var showsControllerMappings = false
+
+    private var controllerPresets: GameControllerPresetStore {
+        GameControllerPresetStore(accountID: client.identity.account.accountID)
+    }
 
     private var playbackSuspended: Bool {
         paused || gameplayUnavailable
@@ -40,7 +45,7 @@ struct NativeGamePlaybackView: View {
     private var gameplayUnavailable: Bool {
         scenePhase != .active || showsSaveOptions || savesBusy || saveMessage != nil
             || showsDiskOptions || diskBusy || diskMessage != nil || showsFreshCloseOptions || closing || showsCoreOptions
-            || showsRestartConfirmation || coreOptionSaving
+            || showsRestartConfirmation || coreOptionSaving || showsControllerMappings
     }
 
     var body: some View {
@@ -97,6 +102,11 @@ struct NativeGamePlaybackView: View {
                     ToolbarItem(placement: .primaryAction) {
                         coreControls
                     }
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("Controller Mapping", systemImage: "gamecontroller") { showsControllerMappings = true }
+                            .disabled(frame == nil || gameplayUnavailable)
+                            .accessibilityIdentifier("games.controllerMappings")
+                    }
                     #if os(tvOS)
                     ToolbarItem(placement: .primaryAction) {
                         Menu("Game Controls", systemImage: "gamecontroller") {
@@ -125,6 +135,9 @@ struct NativeGamePlaybackView: View {
                 .sheet(isPresented: $showsCoreOptions) {
                     NativeGameCoreOptionsView(options: coreOptions, saving: coreOptionSaving,
                         message: coreOptionMessage, apply: applyCoreOption, restart: restartCore)
+                }
+                .sheet(isPresented: $showsControllerMappings) {
+                    NativeGameControllerMappingsView(runner: runner, store: controllerPresets, gameID: game.id)
                 }
                 .task(id: attempt) { await play() }
                 .task(id: playbackSuspended) {
@@ -249,7 +262,8 @@ struct NativeGamePlaybackView: View {
             }
             let savedOptions = (try? await settings?.load()) ?? [:]
             try await runner.open(core: core, rom: content.rom, directory: location.directory, gameID: location.gameIdentifier,
-                systemDirectory: content.systemDirectory, options: savedOptions, initialState: initialState)
+                systemDirectory: content.systemDirectory, options: savedOptions, initialState: initialState,
+                controllerBindings: controllerPresets.bindings(for: game.id))
             batteryStore = store
             saveStore = store
             hasManualCheckpoint = (try? await store.manualCheckpoint()) != nil

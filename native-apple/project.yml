@@ -52,6 +52,7 @@ targets:
       - path: ../native/libretro_host/libretro_host.c
       - path: ../ios/game_host/Classes/GameAudioOutput.swift
       - path: ../ios/game_host/Classes/GameInputController.swift
+      - path: ../ios/game_host/Classes/GameControllerPreset.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.moonfin.native
@@ -70,6 +71,7 @@ targets:
       - path: ../native/libretro_host/libretro_host.c
       - path: ../ios/game_host/Classes/GameAudioOutput.swift
       - path: ../ios/game_host/Classes/GameInputController.swift
+      - path: ../ios/game_host/Classes/GameControllerPreset.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.moonfin.native.tv
@@ -113,6 +115,7 @@ targets:
     platform: tvOS
     sources:
       - Tests/NativeGameControllerStartTests.swift
+      - Tests/NativeGameControllerPresetTests.swift
     dependencies:
       - target: MoonfinNativeTV
     settings:

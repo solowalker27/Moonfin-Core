@@ -38,7 +38,10 @@ final class GameInputController {
   private let maskLock = NSLock()
   private let startPolicy: StartPolicy
   private var portMasks = [UInt16](repeating: 0, count: 4)
+  private var physicalMasks = [UInt16](repeating: 0, count: 4)
   private var devices = [ObjectIdentifier?](repeating: nil, count: 4)
+  private var deviceProfiles = [GameControllerDevice?](repeating: nil, count: 4)
+  private var bindings: [GameControllerKey: GameControllerBindings] = [:]
   private var pulseMask: UInt16 = 0
   private var pulseWork: [Int: (token: UUID, work: DispatchWorkItem)] = [:]
   private var startHold: DispatchWorkItem?
@@ -69,6 +72,21 @@ final class GameInputController {
 
   var controllerCount: Int {
     GCController.controllers().filter { $0.extendedGamepad != nil }.count
+  }
+
+  var controllerDevices: [GameControllerDevice] {
+    maskLock.withLock { deviceProfiles.compactMap { $0 } }
+  }
+
+  func setControllerBindings(_ bindings: [GameControllerKey: GameControllerBindings]) {
+    maskLock.withLock {
+      self.bindings = bindings
+      for port in portMasks.indices where deviceProfiles[port] != nil {
+        let systemButtons = portMasks[port] & (Pad.start | Pad.select)
+        portMasks[port] = remapLocked(physicalMasks[port], port: port) | systemButtons
+        pushLocked(port)
+      }
+    }
   }
 
   func start() {
@@ -107,9 +125,11 @@ final class GameInputController {
     nativeMenuOpen = false
     televisionMenuPressed = false
     devices = [nil, nil, nil, nil]
+    deviceProfiles = [nil, nil, nil, nil]
     pulseMask = 0
     dartMask = 0
     portMasks = [0, 0, 0, 0]
+    physicalMasks = [0, 0, 0, 0]
     pushAllLocked()
     host = nil
     maskLock.unlock()
@@ -204,19 +224,9 @@ final class GameInputController {
 
   private func attachAll() {
     let pads = GCController.controllers().filter { $0.extendedGamepad != nil }
-    maskLock.withLock {
-      for port in portMasks.indices {
-        let identifier = port < pads.count ? ObjectIdentifier(pads[port]) : nil
-        guard identifier != devices[port] else { continue }
-        devices[port] = identifier
-        portMasks[port] = 0
-        if port == 0 {
-          cancelStartHoldLocked()
-          televisionMenuPressed = false
-        }
-        pushLocked(port)
-      }
-    }
+    updateControllerRoster(pads.map {
+      (ObjectIdentifier($0), GameControllerModel(category: $0.productCategory, vendor: $0.vendorName ?? ""))
+    })
     for (port, controller) in pads.enumerated() where port < portMasks.count {
       controller.playerIndex = GCControllerPlayerIndex(rawValue: port) ?? .indexUnset
       let gamepad = controller.extendedGamepad!
@@ -235,6 +245,51 @@ final class GameInputController {
         self?.refresh(pad: gamepad, port: port, controllerID: identifier)
       }
     }
+  }
+
+  func updateControllerRoster(_ connected: [(ObjectIdentifier, GameControllerModel)]) {
+    maskLock.withLock {
+      let active = Array(connected.prefix(portMasks.count))
+      let identities = Set(active.map { $0.0 })
+      var previous: [ObjectIdentifier: GameControllerKey] = [:]
+      for port in devices.indices {
+        if let id = devices[port], let profile = deviceProfiles[port], identities.contains(id) {
+          previous[id] = profile.key
+        }
+      }
+      var used = Set(previous.values)
+      for port in devices.indices {
+        let device = port < active.count ? active[port] : nil
+        let identifier = device?.0
+        if let (id, model) = device {
+          let key = previous[id] ?? availableKey(for: model, used: used)
+          used.insert(key)
+          deviceProfiles[port] = GameControllerDevice(key: key, port: port)
+        } else {
+          deviceProfiles[port] = nil
+        }
+        guard identifier != devices[port] else { continue }
+        devices[port] = identifier
+        physicalMasks[port] = 0
+        portMasks[port] = 0
+        if port == 0 {
+          cancelStartHoldLocked()
+          televisionMenuPressed = false
+        }
+        pushLocked(port)
+      }
+    }
+  }
+
+  private func availableKey(for model: GameControllerModel, used: Set<GameControllerKey>) -> GameControllerKey {
+    var slot = 0
+    while used.contains(GameControllerKey(model: model, slot: slot)) { slot += 1 }
+    return GameControllerKey(model: model, slot: slot)
+  }
+
+  private func remapLocked(_ mask: UInt16, port: Int) -> UInt16 {
+    guard startPolicy != .flutter, let profile = deviceProfiles[port], let table = bindings[profile.key] else { return mask }
+    return table.remap(mask)
   }
 
   private func refresh(pad: GCExtendedGamepad, port: Int, controllerID: ObjectIdentifier) {
@@ -262,7 +317,8 @@ final class GameInputController {
     guard let (previous, current, togglesMenu) = maskLock.withLock({ () -> (UInt16, UInt16, Bool)? in
       guard controllerID == nil || devices[port] == controllerID else { return nil }
       let previous = portMasks[port]
-      var current = mask
+      physicalMasks[port] = mask
+      var current = remapLocked(mask, port: port)
       switch startPolicy {
       case .television:
         if options { current |= Pad.start }

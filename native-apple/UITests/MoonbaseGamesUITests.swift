@@ -3,6 +3,40 @@ import XCTest
 #if os(iOS)
 final class MoonbaseGamesUITests: XCTestCase {
     @MainActor
+    func testControllerMappingSheet() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_GAME_UI_FIXTURE"] == "1", let address = environment["MOONFIN_GAMES_FIXTURE_URL"] else {
+            throw XCTSkip("Embed the simulator game core and run with the local Moonbase Games fixture.")
+        }
+        let app = openGameLibrary(from: address)
+        openGame(in: app)
+        tap(app.buttons["games.play"].firstMatch)
+        XCTAssertTrue(app.images["games.frame"].waitForExistence(timeout: 15), app.debugDescription)
+        tap(app.buttons["games.controllerMappings"])
+        XCTAssertTrue(app.navigationBars["Controller Mapping"].waitForExistence(timeout: 8), app.debugDescription)
+        let device = app.buttons["games.controllerMappings.device.0"]
+        if device.waitForExistence(timeout: 3) {
+            tap(device)
+            let south = app.buttons["games.controllerMappings.button.1000"]
+            tap(south)
+            tap(app.buttons["games.controllerMappings.action.5"])
+            XCTAssertEqual(south.value as? String, "D-pad Down", app.debugDescription)
+            tap(app.buttons["games.controllerMappings.reset"])
+            XCTAssertEqual(south.value as? String, "B", app.debugDescription)
+            let back = app.navigationBars.buttons.matching(NSPredicate(
+                format: "identifier == %@ AND label == %@", "BackButton", "Controller Mapping"
+            )).firstMatch
+            tap(back)
+        } else {
+            XCTAssertTrue(app.descendants(matching: .any)["games.controllerMappings.empty"].firstMatch.exists,
+                          app.debugDescription)
+        }
+        tap(app.buttons["games.controllerMappings.done"])
+        XCTAssertTrue(app.navigationBars["Controller Mapping"].waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.images["games.frame"].exists, app.debugDescription)
+    }
+
+    @MainActor
     func testRestartsWithCoreSettingsAndResetsThemToTheirSavedDefaults() throws {
         let environment = ProcessInfo.processInfo.environment
         guard environment["MOONFIN_GAME_UI_FIXTURE"] == "1", let address = environment["MOONFIN_GAMES_FIXTURE_URL"] else {

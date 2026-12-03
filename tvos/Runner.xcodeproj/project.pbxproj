@@ -19,6 +19,7 @@
 		3AC3CEF468D8D4EB37B773D1 /* GameSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD0CCE08AF23DCECD17895AC /* GameSession.swift */; };
 		3B3967161E833CAB004F5970 /* Flutter.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3B3967151E833CAB004F5970 /* Flutter.framework */; };
 		572ECC94C4EC71C3ED83CAF1 /* GameInputController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 112802CD31173650976CCFDD /* GameInputController.swift */; };
+		7B00AD67814E44CD905E0B9C /* GameControllerPreset.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC972131AD724F4B2F1AF583 /* GameControllerPreset.swift */; };
 		5BA7845828F41526E1B65D24 /* Pods_Runner.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1E49740A9B3056886C7389DA /* Pods_Runner.framework */; };
 		5CE155E72FDE599A002FEC36 /* AVKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5CE155E62FDE599A002FEC36 /* AVKit.framework */; };
 		63160795D06DD3057225A07E /* libass in Frameworks */ = {isa = PBXBuildFile; productRef = 6839BF2ED5903422B72FBF8A /* libass */; };
@@ -105,6 +106,7 @@
 		06981437AF8387C9BD61CC96 /* Pods-Runner.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Runner.release.xcconfig"; path = "Target Support Files/Pods-Runner/Pods-Runner.release.xcconfig"; sourceTree = "<group>"; };
 		0BA87242020D32A77511E6D3 /* AetherPlayerWrapper.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = AetherPlayerWrapper.swift; path = Aether/AetherPlayerWrapper.swift; sourceTree = "<group>"; };
 		112802CD31173650976CCFDD /* GameInputController.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = GameInputController.swift; sourceTree = "<group>"; };
+		AC972131AD724F4B2F1AF583 /* GameControllerPreset.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = GameControllerPreset.swift; sourceTree = "<group>"; };
 		147184DF7C5FC0873513C3FA /* SubtitleFontLocator.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SubtitleFontLocator.swift; path = Aether/SubtitleFontLocator.swift; sourceTree = "<group>"; };
 		1498D2321E8E86230040F4C2 /* GeneratedPluginRegistrant.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GeneratedPluginRegistrant.h; sourceTree = "<group>"; };
 		1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = GeneratedPluginRegistrant.m; sourceTree = "<group>"; };
@@ -223,6 +225,7 @@
 				4EDED7BFBF49D54BA9795365 /* AppleTvGameChannel.swift */,
 				D2A868E735744FD641776321 /* AppleTvGameInputViewController.swift */,
 				D5DC400404ADA61BB07E400A /* GameAudioOutput.swift */,
+				AC972131AD724F4B2F1AF583 /* GameControllerPreset.swift */,
 				112802CD31173650976CCFDD /* GameInputController.swift */,
 				CD0CCE08AF23DCECD17895AC /* GameSession.swift */,
 				26AF6C4FDC95C4A3E0FE6876 /* GameVideoOutput.swift */,
@@ -585,6 +588,7 @@
 				0BB4A7E017A41C2DC92AA740 /* AppleTvGameChannel.swift in Sources */,
 				C1F1E8188A6812EC3C6A9EF1 /* AppleTvGameInputViewController.swift in Sources */,
 				1DFED451953EAD7F2A8939DF /* GameAudioOutput.swift in Sources */,
+				7B00AD67814E44CD905E0B9C /* GameControllerPreset.swift in Sources */,
 				572ECC94C4EC71C3ED83CAF1 /* GameInputController.swift in Sources */,
 				3AC3CEF468D8D4EB37B773D1 /* GameSession.swift in Sources */,
 				0891769C67B4C60864B42A13 /* GameVideoOutput.swift in Sources */,
