@@ -148,7 +148,7 @@ struct PlaybackInformation {
         }
     }
 
-    struct Source: Decodable {
+    struct Source: Decodable, Hashable, Sendable {
         let container: String?
         let bitRate: Int?
         let size: Int64?
@@ -163,7 +163,16 @@ struct PlaybackInformation {
             container = PlaybackInformation.nonempty(try? fields.decode(String.self, forKey: .container))
             bitRate = (try? fields.decode(Int.self, forKey: .bitRate)).flatMap { $0 > 0 ? $0 : nil }
             size = (try? fields.decode(Int64.self, forKey: .size)).flatMap { $0 > 0 ? $0 : nil }
-            tracks = (try? fields.decode([TrackEntry].self, forKey: .tracks))?.compactMap(\.track) ?? []
+            tracks = (try? fields.decode(MediaStreams.self, forKey: .tracks))?.tracks ?? []
+        }
+    }
+
+    struct MediaStreams: Decodable, Hashable, Sendable {
+        let tracks: [Track]
+
+        init(from decoder: Decoder) throws {
+            let entries = (try? decoder.singleValueContainer().decode([TrackEntry].self)) ?? []
+            tracks = entries.compactMap(\.track)
         }
 
         private struct TrackEntry: Decodable {
@@ -172,13 +181,14 @@ struct PlaybackInformation {
         }
     }
 
-    struct Track: Identifiable, Decodable {
-        enum Kind: String { case video, audio, subtitle }
+    struct Track: Identifiable, Decodable, Hashable, Sendable {
+        enum Kind: String, Sendable { case video, audio, subtitle }
 
         let id: Int
         let kind: Kind
         var codec: String?
         var title: String?
+        var displayTitle: String?
         var language: String?
         var profile: String?
         var width: Int?
@@ -186,6 +196,7 @@ struct PlaybackInformation {
         var frameRate: Double?
         var range: String?
         var channels: Int?
+        var channelLayout: String?
         var isForced = false
 
         var resolution: String? {
@@ -206,9 +217,11 @@ struct PlaybackInformation {
         }
 
         enum CodingKeys: String, CodingKey {
-            case type = "Type", index = "Index", codec = "Codec", title = "Title", language = "Language", profile = "Profile"
+            case type = "Type", index = "Index", codec = "Codec", title = "Title", displayTitle = "DisplayTitle"
+            case language = "Language", profile = "Profile"
             case width = "Width", height = "Height", frameRate = "RealFrameRate", averageFrameRate = "AverageFrameRate"
-            case range = "VideoRange", rangeType = "VideoRangeType", channels = "Channels", isForced = "IsForced"
+            case range = "VideoRange", rangeType = "VideoRangeType", channels = "Channels", channelLayout = "ChannelLayout"
+            case isForced = "IsForced"
         }
 
         init(from decoder: Decoder) throws {
@@ -231,9 +244,11 @@ struct PlaybackInformation {
                 channels: try? fields.decode(Int.self, forKey: .channels)
             )
             title = name(.title)
+            displayTitle = name(.displayTitle)
             language = name(.language)
             profile = name(.profile)
             range = name(.rangeType) ?? name(.range)
+            channelLayout = name(.channelLayout)
             isForced = (try? fields.decode(Bool.self, forKey: .isForced)) ?? false
         }
     }

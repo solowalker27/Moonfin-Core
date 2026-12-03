@@ -450,6 +450,36 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertFalse(preview.exists)
     }
 
+    // Flutter premiere_detail_content_test.dart keeps ratings above the first-screen scroll action.
+    func testPremierePutsRatingsOnItsFirstScreenAndOpensTheLowerSections() {
+        let app = launchDemoWithDetailStyle("premiere", title: "Premiere")
+        let usesLandscape = app.frame.width >= 700
+        if usesLandscape { XCUIDevice.shared.orientation = .landscapeLeft }
+        defer { if usesLandscape { XCUIDevice.shared.orientation = .portrait } }
+
+        let featured = app.buttons["catalog.featured"]
+        XCTAssertTrue(featured.waitForExistence(timeout: timeout))
+        featured.tap()
+        let ratings = element("detail.premiere.ratings", in: app)
+        XCTAssertTrue(ratings.waitForExistence(timeout: timeout))
+        let play = app.buttons["detail.play"]
+        XCTAssertTrue(play.isHittable)
+        XCTAssertLessThan(play.frame.midY, ratings.frame.midY)
+        XCTAssertLessThan(ratings.frame.maxY, app.frame.maxY)
+        let score = element("detail.premiere.rating.community", in: app)
+        XCTAssertEqual(score.value as? String, "8.2 out of 10")
+        if usesLandscape {
+            let more = app.buttons["detail.premiere.more"]
+            XCTAssertTrue(more.isHittable)
+            XCTAssertLessThan(ratings.frame.maxY, more.frame.minY)
+            more.tap()
+            let related = app.buttons["catalog.item.last-observatory"].firstMatch
+            XCTAssertTrue(related.waitForExistence(timeout: timeout))
+            let reached = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: related)
+            XCTAssertEqual(XCTWaiter.wait(for: [reached], timeout: timeout), .completed)
+        }
+    }
+
     func testPremiereCanBePreviewedAndSkippedAtTheLargestTextSize() {
         let app = launchDemo(extraArguments: ["--fresh", "-UIPreferredContentSizeCategoryName",
                                                "UICTContentSizeCategoryAccessibilityXXXL"])

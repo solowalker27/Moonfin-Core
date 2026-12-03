@@ -1,0 +1,177 @@
+import SwiftUI
+
+struct NativeTitleRatings {
+    let community: Double?
+    let critic: Double?
+
+    init?(item: MediaItem) {
+        community = Self.rating(item.communityRating, maximum: 10)
+        critic = Self.rating(item.criticRating, maximum: 100)
+        guard community != nil || critic != nil else { return nil }
+    }
+
+    private static func rating(_ score: Double?, maximum: Double) -> Double? {
+        guard let score, score.isFinite, score > 0, score <= maximum else { return nil }
+        return score
+    }
+}
+
+struct NativeTitleMediaDetails {
+    let sourceName: String?
+    let container: String?
+    let bitRate: Int?
+    let size: Int64?
+    let tracks: [PlaybackInformation.Track]
+
+    var video: [PlaybackInformation.Track] { tracks.filter { $0.kind == .video } }
+    var audio: [PlaybackInformation.Track] { tracks.filter { $0.kind == .audio } }
+    var subtitles: [PlaybackInformation.Track] { tracks.filter { $0.kind == .subtitle } }
+    var hasTechnicalFacts: Bool { container != nil || bitRate != nil || size != nil || !video.isEmpty }
+
+    init?(item: MediaItem, sourceID: String?) {
+        let primary = item.mediaSources?.first
+        let source = item.mediaSources?.first { $0.id == sourceID } ?? primary
+        let information = source?.mediaInformation
+        sourceName = Self.nonempty(source?.name)
+        container = Self.nonempty(information?.container ?? source?.container)?.uppercased()
+        bitRate = information?.bitRate
+        size = information?.size
+        let sourceTracks = information?.tracks ?? []
+        tracks = sourceTracks.isEmpty && source?.id == primary?.id ? item.mediaStreams?.tracks ?? [] : sourceTracks
+        guard sourceName != nil || container != nil || bitRate != nil || size != nil || !tracks.isEmpty else { return nil }
+    }
+
+    private static func nonempty(_ value: String?) -> String? {
+        guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
+        return value
+    }
+}
+
+struct NativePremiereRatingsStrip: View {
+    let ratings: NativeTitleRatings
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 18) { scores }
+            VStack(spacing: 12) { scores }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("detail.premiere.ratings")
+    }
+
+    @ViewBuilder private var scores: some View {
+        if let community = ratings.community {
+            let value = community.formatted(.number.precision(.fractionLength(1)).locale(locale))
+            score("Community Rating", label: "\(value) / 10", spoken: String(localized: "\(value) out of 10", locale: locale),
+                  symbol: "star.fill", id: "community")
+        }
+        if let critic = ratings.critic {
+            let value = (critic / 100).formatted(.percent.precision(.fractionLength(0)).locale(locale))
+            score("Critic Rating", label: value, spoken: value, symbol: "checkmark.seal.fill", id: "critics")
+        }
+    }
+
+    private func score(_ title: LocalizedStringKey, label: String, spoken: String, symbol: String, id: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(label).font(.callout.bold()).monospacedDigit()
+                Text(title).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(title))
+        .accessibilityValue(spoken)
+        .accessibilityIdentifier("detail.premiere.rating.\(id)")
+    }
+}
+
+struct NativePremiereMediaSections<Version: View>: View {
+    let details: NativeTitleMediaDetails?
+    let showsVersions: Bool
+    let version: Version
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        if showsVersions || details?.audio.isEmpty == false || details?.subtitles.isEmpty == false {
+            section("Audio and Subtitles", id: "tracks") {
+                VStack(alignment: .leading, spacing: 14) {
+                    version
+                    trackGroup("Audio", tracks: details?.audio ?? [])
+                    trackGroup("Subtitles", tracks: details?.subtitles ?? [])
+                }
+            }
+        }
+        if let details, details.hasTechnicalFacts || (!showsVersions && details.sourceName != nil) {
+            section("File Details", id: "file") {
+                VStack(alignment: .leading, spacing: 10) {
+                    if !showsVersions { fact("File", details.sourceName) }
+                    fact("Container", details.container)
+                    fact("Source Bitrate", bitRate(details.bitRate))
+                    fact("File Size", details.size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) })
+                    ForEach(details.video) { track in
+                        fact("Video Codec", track.codec)
+                        fact("Resolution", track.resolution)
+                        fact("Dynamic Range", track.range)
+                        fact("Frame Rate", frameRate(track.frameRate))
+                    }
+                }
+            }
+        }
+    }
+
+    private func section<Content: View>(_ title: LocalizedStringKey, id: String,
+                                        @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            content()
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial, in: .rect(cornerRadius: 20))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("detail.premiere.\(id)")
+    }
+
+    @ViewBuilder private func trackGroup(_ title: LocalizedStringKey, tracks: [PlaybackInformation.Track]) -> some View {
+        if !tracks.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+                ForEach(tracks) { track in
+                    let language = track.language.map { locale.localizedString(forLanguageCode: $0) ?? $0 }
+                    let channels = track.channelLayout ?? track.channels.map { String(localized: "\($0) channels") }
+                    let suppliedTitle = track.title ?? track.displayTitle
+                    let name = suppliedTitle ?? [language, track.codec, channels].compactMap { $0 }.joined(separator: " ")
+                    let metadata = suppliedTitle == nil ? [] : [language, track.codec, channels].compactMap { $0 }
+                    let detail = metadata + (track.isForced ? [String(localized: "Forced")] : [])
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(name.isEmpty ? String(localized: "Track \(track.id)") : name)
+                        if !detail.isEmpty {
+                            Text(detail.joined(separator: " · ")).font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func fact(_ label: LocalizedStringKey, _ value: String?) -> some View {
+        if let value { LabeledContent(label) { Text(value) } }
+    }
+
+    private func bitRate(_ value: Int?) -> String? {
+        guard let value else { return nil }
+        let megabits = value >= 1_000_000
+        let amount = Double(value) / (megabits ? 1_000_000 : 1_000)
+        let formatted = amount.formatted(.number.precision(.fractionLength(0...2)).locale(locale))
+        return megabits ? String(localized: "\(formatted) Mbps", locale: locale)
+            : String(localized: "\(formatted) kbps", locale: locale)
+    }
+
+    private func frameRate(_ value: Double?) -> String? {
+        guard let value else { return nil }
+        let formatted = value.formatted(.number.precision(.fractionLength(0...3)).locale(locale))
+        return String(localized: "\(formatted) fps", locale: locale)
+    }
+}

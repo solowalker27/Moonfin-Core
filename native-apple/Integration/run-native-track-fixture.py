@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Serve a multitrack MP4 to exercise AVPlayer's selectable local media groups."""
 
+import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -12,6 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 
 ITEM = "11111111111111111111111111111111"
 SOURCE = "native-track-source"
+ALTERNATE = "native-track-alternate"
 SESSION = "native-track-session"
 TOKEN = "synthetic-native-track-token"
 TITLE = {"Id": ITEM, "Name": "Native Track Fixture", "Type": "Movie", "RunTimeTicks": 450_000_000}
@@ -86,12 +88,16 @@ class Fixture(BaseHTTPRequestHandler):
         if route.path == "/System/Info/Public":
             return self.data({"ServerName": "Native Track Fixture"})
         if route.path == f"/Videos/{ITEM}/stream" and query.get("api_key") == [TOKEN]:
-            if query.get("PlaySessionId") == [SESSION] and query.get("MediaSourceId") == [SOURCE]:
+            expected_source = ALTERNATE if self.server.premiere_media else SOURCE
+            if query.get("PlaySessionId") == [SESSION] and query.get("MediaSourceId") == [expected_source]:
                 return self.serve_movie()
         if not self.authorized():
             return self.reply(401)
         if route.path == f"/Users/viewer/Items/{ITEM}":
-            return self.data(TITLE)
+            fields = set(query.get("Fields", [""])[0].split(","))
+            if self.server.premiere_media and "Chapters" not in fields and not {"MediaSources", "MediaStreams"} <= fields:
+                return self.reply(422)
+            return self.data(self.premiere_title() if self.server.premiere_media else TITLE)
         if route.path == "/Users/viewer/Items" and query.get("SearchTerm") == [TITLE["Name"]]:
             return self.data({"Items": [TITLE], "TotalRecordCount": 1})
         if route.path.endswith("/Latest"):
@@ -108,18 +114,37 @@ class Fixture(BaseHTTPRequestHandler):
         if not self.authorized():
             return self.reply(401)
         if route == f"/Items/{ITEM}/PlaybackInfo":
+            source = ALTERNATE if self.server.premiere_media else SOURCE
+            if self.server.premiere_media and payload.get("MediaSourceId") != source:
+                return self.reply(422)
             return self.data({"PlaySessionId": SESSION, "MediaSources": [{
-                "Id": SOURCE, "Container": "mp4", "SupportsDirectPlay": True, "RunTimeTicks": TITLE["RunTimeTicks"],
+                "Id": source, "Container": "mp4", "SupportsDirectPlay": True, "RunTimeTicks": TITLE["RunTimeTicks"],
             }]})
         if route in ("/Sessions/Playing", "/Sessions/Playing/Progress", "/Sessions/Playing/Stopped"):
             return self.reply(204)
         self.reply(404)
 
+    def premiere_title(self):
+        video = {"Type": "Video", "Index": 0, "Codec": "h264", "Width": 320, "Height": 180, "RealFrameRate": 12}
+        return {**TITLE, "CommunityRating": 7.8, "CriticRating": 82, "MediaSources": [
+            {"Id": SOURCE, "Name": "Standard", "Container": "mp4", "Size": len(self.server.movie),
+             "MediaStreams": [video, {"Type": "Audio", "Index": 1, "Codec": "aac", "Title": "Standard English",
+                                       "Language": "eng", "Channels": 1}]},
+            {"Id": ALTERNATE, "Name": "Alternate", "Container": "mp4", "Size": len(self.server.movie),
+             "MediaStreams": [video, {"Type": "Audio", "Index": 2, "Codec": "aac", "Title": "Alternate Japanese",
+                                       "Language": "jpn", "Channels": 1},
+                              {"Type": "Subtitle", "Index": 3, "Codec": "mov_text", "Language": "eng"}]},
+        ]}
+
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--premiere-media", action="store_true")
+    args = parser.parse_args()
     with TemporaryDirectory(prefix="moonfin-native-tracks-") as work:
         with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
             server.movie = fixture_media(Path(work))
+            server.premiere_media = args.premiere_media
             print(f"MOONFIN_NATIVE_TRACK_FIXTURE_URL=http://127.0.0.1:{server.server_port}", flush=True)
             server.serve_forever()
 

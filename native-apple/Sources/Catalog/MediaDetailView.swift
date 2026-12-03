@@ -195,7 +195,8 @@ struct MediaDetailView: View {
                 #else
                 let fillsViewport = geometry.size.width > geometry.size.height
                 #endif
-                detailScroll(premiereHeight: NativeDetailStyle.premiereHeroHeight(for: geometry.size, fillsViewport: fillsViewport))
+                premiereDetail(height: NativeDetailStyle.premiereHeroHeight(for: geometry.size, fillsViewport: fillsViewport),
+                               showsScrollControl: fillsViewport)
             }
         case .modern:
             modernDetail
@@ -210,28 +211,19 @@ struct MediaDetailView: View {
         }
     }
 
-    private func detailScroll(classicStacks: Bool = true, premiereHeight: CGFloat? = nil) -> some View {
+    private func detailScroll(classicStacks: Bool = true) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                header(classicStacks: classicStacks, premiereHeight: premiereHeight)
-                    .padding(.horizontal, premiereHeight == nil ? CatalogLayout.inset : 0)
-                if premiereHeight != nil {
-                    VStack(alignment: .leading, spacing: 15) {
-                        additionalActions
-                        overview
-                    }
-                    .padding(.horizontal, CatalogLayout.inset)
-                }
+                header(classicStacks: classicStacks).padding(.horizontal, CatalogLayout.inset)
                 if current.hasChildren { childSection }
                 if detailStyle == .minimalist { minimalistDetails }
                 else { additionalSections }
             }
-            .padding(.top, premiereHeight == nil ? CatalogLayout.inset : 0)
-            .padding(.bottom, CatalogLayout.inset)
+            .padding(.vertical, CatalogLayout.inset)
         }
     }
 
-    private func header(classicStacks: Bool, premiereHeight: CGFloat?) -> some View {
+    private func header(classicStacks: Bool) -> some View {
         Group {
             switch detailStyle {
             case .classic:
@@ -275,23 +267,82 @@ struct MediaDetailView: View {
                         additionalActions
                         overview
                     })
-            case .premiere:
-                NativeTitleBackdropHeader(minimumHeight: premiereHeight ?? 360, inset: CatalogLayout.inset,
-                    artwork: MediaArtwork(catalog: catalog, item: current, wide: true, prominent: true),
-                    information: VStack(spacing: 10) {
-                        title
-                        titleMetadata
-                        playbackStatus
-                    }, actions: actions)
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("detail.premiere.hero")
-            case .modern, .spotlight, .quickLook, .frost:
+            case .modern, .spotlight, .premiere, .quickLook, .frost:
                 EmptyView()
             }
         }
         #if os(tvOS)
         .focusSection()
         #endif
+    }
+
+    private func premiereDetail(height: CGFloat, showsScrollControl: Bool) -> some View {
+        ScrollViewReader { scroll in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    premiereHero(height: height, showsScrollControl: showsScrollControl, scroll: scroll)
+                    VStack(alignment: .leading, spacing: 24) {
+                        VStack(alignment: .leading, spacing: 15) {
+                            additionalActions
+                            overview
+                        }
+                        .padding(.horizontal, CatalogLayout.inset)
+                        if current.hasChildren { childSection }
+                        if !kidsModePolicy.enabled {
+                            NativePremiereMediaSections(details: premiereSourceDetails, showsVersions: canChooseVersion,
+                                version: mediaVersionPicker.accessibilityIdentifier("detail.premiere.version"))
+                                .padding(.horizontal, CatalogLayout.inset)
+                                #if os(tvOS)
+                                .focusSection()
+                                #endif
+                        }
+                        additionalSections
+                    }
+                    .id("premiere.sections")
+                }
+                .padding(.bottom, CatalogLayout.inset)
+            }
+        }
+    }
+
+    private func premiereHero(height: CGFloat, showsScrollControl: Bool, scroll: ScrollViewProxy) -> some View {
+        NativeTitleBackdropHeader(minimumHeight: height, inset: CatalogLayout.inset,
+            artwork: MediaArtwork(catalog: catalog, item: current, wide: true, prominent: true),
+            information: VStack(spacing: 10) {
+                title
+                titleMetadata
+                playbackStatus
+            }, actions: VStack(spacing: 14) {
+                actions
+                if !kidsModePolicy.enabled, let ratings = NativeTitleRatings(item: current) {
+                    NativePremiereRatingsStrip(ratings: ratings)
+                }
+                if showsScrollControl && hasPremiereSections {
+                    Button("More Details", systemImage: "chevron.down") {
+                        withAnimation(.smooth) { scroll.scrollTo("premiere.sections", anchor: .top) }
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("detail.premiere.more")
+                }
+            })
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("detail.premiere.hero")
+            #if os(tvOS)
+            .focusSection()
+            #endif
+    }
+
+    private var premiereSourceDetails: NativeTitleMediaDetails? {
+        NativeTitleMediaDetails(item: current, sourceID: mediaSourceID)
+    }
+
+    private var hasPremiereSections: Bool {
+        if current.hasChildren { return true }
+        guard !kidsModePolicy.enabled else { return false }
+        return current.overview?.isEmpty == false || canChooseVersion || premiereSourceDetails != nil
+            || !trailers.isEmpty || !linkedTrailers.isEmpty || !extras.isEmpty || !related.isEmpty || !reviews.isEmpty
+            || current.people?.isEmpty == false
     }
 
     private var modernDetail: some View {
@@ -638,7 +689,15 @@ struct MediaDetailView: View {
             }
         }
         #endif
-        if kidsModePolicy.allows(.chooseVersion), let sources = current.mediaSources, sources.count > 1 {
+        if detailStyle != .premiere { mediaVersionPicker }
+    }
+
+    private var canChooseVersion: Bool {
+        kidsModePolicy.allows(.chooseVersion) && (current.mediaSources?.count ?? 0) > 1
+    }
+
+    @ViewBuilder private var mediaVersionPicker: some View {
+        if canChooseVersion, let sources = current.mediaSources {
             Picker("Version", selection: $mediaSourceID) {
                 Text("Automatic").tag(String?.none)
                 ForEach(sources) { source in

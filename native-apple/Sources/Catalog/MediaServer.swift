@@ -273,7 +273,7 @@ struct MediaServer: Sendable {
             return try get(["Persons"], ("UserId", session.userID), ("SearchTerm", term), ("Limit", "24"),
                            ("EnableImageTypes", "Primary"))
         case .detail(let id):
-            return try get(items + [id], ("Fields", "Overview,People,Genres,ChildCount,UserData,MediaSources,Studios,ParentId,ProviderIds,Tags"))
+            return try get(items + [id], ("Fields", "Overview,People,Genres,ChildCount,UserData,MediaSources,MediaStreams,Studios,ParentId,ProviderIds,Tags"))
         case .resume(let offset, let limit):
             return try get(isEmby ? items + ["Resume"] : ["UserItems", "Resume"], ("MediaTypes", "Video"),
                 ("StartIndex", offset.map(String.init)), ("Limit", String(limit)), ("Fields", cardFields + ",UserData"))

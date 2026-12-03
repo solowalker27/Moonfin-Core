@@ -40,6 +40,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
         let container: String?
         var runtimeTicks: Int64?
         var subtitleStreams: PlaybackSubtitleTrack.MediaStreams?
+        var mediaInformation: PlaybackInformation.Source?
 
         enum CodingKeys: String, CodingKey {
             case id = "Id", name = "Name", container = "Container", runtimeTicks = "RunTimeTicks"
@@ -50,6 +51,15 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
     struct Studio: Decodable, Hashable, Sendable {
         let name: String
         enum CodingKeys: String, CodingKey { case name = "Name" }
+    }
+
+    struct CriticScore: Decodable, Hashable, Sendable {
+        let value: Double?
+
+        init(from decoder: Decoder) throws {
+            let field = try decoder.singleValueContainer()
+            value = (try? field.decode(Double.self)) ?? (try? field.decode(String.self)).flatMap(Double.init)
+        }
     }
 
     struct RemoteTrailer: Decodable, Hashable, Sendable {
@@ -77,6 +87,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
     var productionYear: Int?
     var officialRating: String?
     var communityRating: Double?
+    var criticScore: CriticScore?
     var runtimeTicks: Int64?
     var indexNumber: Int?
     var parentIndexNumber: Int?
@@ -109,6 +120,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
     var mediaType: String?
     var status: String?
     var mediaSources: [Source]?
+    var mediaStreams: PlaybackInformation.MediaStreams?
     var preferredMediaSourceID: String?
     var playlistEntryID: String?
     var parentID: String?
@@ -124,6 +136,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
         case id = "Id", name = "Name", type = "Type", collectionType = "CollectionType", overview = "Overview"
         case parentCollectionType = "ParentCollectionType"
         case productionYear = "ProductionYear", officialRating = "OfficialRating", communityRating = "CommunityRating"
+        case criticScore = "CriticRating", mediaStreams = "MediaStreams"
         case runtimeTicks = "RunTimeTicks", indexNumber = "IndexNumber", parentIndexNumber = "ParentIndexNumber"
         case seriesName = "SeriesName", seriesID = "SeriesId", album = "Album", artists = "Artists", genres = "Genres"
         case seriesPrimaryImageTag = "SeriesPrimaryImageTag"
@@ -141,6 +154,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
     }
 
     var isTrailer: Bool { type.caseInsensitiveCompare("Trailer") == .orderedSame || extraKind?.isTrailer == true }
+    var criticRating: Double? { criticScore?.value }
 
     var isPlayable: Bool {
         switch type {
@@ -196,6 +210,18 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
         case "Photo": "photo"
         default: "folder"
         }
+    }
+}
+
+extension MediaItem.Source {
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(String.self, forKey: .id)
+        name = try fields.decodeIfPresent(String.self, forKey: .name)
+        container = try fields.decodeIfPresent(String.self, forKey: .container)
+        runtimeTicks = try fields.decodeIfPresent(Int64.self, forKey: .runtimeTicks)
+        subtitleStreams = try fields.decodeIfPresent(PlaybackSubtitleTrack.MediaStreams.self, forKey: .subtitleStreams)
+        mediaInformation = try? PlaybackInformation.Source(from: decoder)
     }
 }
 
