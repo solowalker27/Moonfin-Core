@@ -18,6 +18,8 @@ struct MoonfinSettingsView: View {
     @State private var message: String?
     @State private var administrationAccount: ServerSession?
     @State private var showKidsModeSetup = false
+    @State private var achievementAccount: ServerSession?
+    @State private var achievementConfiguration: AchievementConfiguration?
 
     var body: some View {
         if kidsModePolicy.enabled {
@@ -56,6 +58,15 @@ struct MoonfinSettingsView: View {
                         AccountPINSettingsView(account: account, accounts: accounts)
                     } label: {
                         Label("Profile PIN", systemImage: "lock")
+                    }
+                    if achievementAccount == account, let achievementConfiguration {
+                        NavigationLink {
+                            AchievementsView(client: AchievementsClient(server: MediaServer(session: account)),
+                                             configuration: achievementConfiguration)
+                        } label: {
+                            Label("Achievements", systemImage: "trophy")
+                        }
+                        .accessibilityIdentifier("settings.achievements")
                     }
                     if account.kind == .plex, account.plexHome != nil {
                         NavigationLink {
@@ -155,6 +166,16 @@ struct MoonfinSettingsView: View {
             if let account, account.kind != .plex, await ServerAdministrationClient(session: account).hasAccess(), !Task.isCancelled {
                 administrationAccount = account
             }
+        }
+        .task(id: accounts.active) {
+            achievementAccount = nil
+            achievementConfiguration = nil
+            guard let account = accounts.active, account.kind == .jellyfin else { return }
+            let client = AchievementsClient(server: MediaServer(session: account))
+            guard let configuration = await client.configuration(), !Task.isCancelled, accounts.active == account else { return }
+            achievementConfiguration = configuration
+            achievementAccount = account
+            await client.recordLogin()
         }
         .sheet(isPresented: $showAccounts) {
             NavigationStack {
