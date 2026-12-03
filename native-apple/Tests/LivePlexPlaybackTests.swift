@@ -1,0 +1,89 @@
+import AVFoundation
+import Foundation
+import XCTest
+@testable import MoonfinNative
+
+final class LivePlexPlaybackTests: XCTestCase {
+    @MainActor
+    func testPlexLibraryDirectPlaybackAndTimeline() async throws {
+        let (server, fixture) = try await movie()
+        let search = try await server.page(.search("Moonfin Plex Fixture"))
+        XCTAssertTrue(search.items.contains { $0.id == fixture.id })
+        _ = try await server.send(server.request(for: .played(fixture.id, enabled: false)))
+        let baseline = try await server.item(fixture.id)
+        XCTAssertEqual(baseline.userData?.positionTicks ?? 0, 0)
+
+        var playback = request(for: fixture, on: server)
+        playback.resumeTicks = 650_000_000
+        let player = NativePlayerSession(request: playback)
+        defer { player.stop() }
+        await player.start()
+        try await waitForPlayback(player, in: 64.5..<80)
+        let asset = try XCTUnwrap(player.player.currentItem?.asset as? AVURLAsset)
+        XCTAssertTrue(asset.url.path.hasPrefix("/library/parts/"))
+        player.stop()
+
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(10)
+        while clock.now < deadline {
+            let recorded = try await server.item(fixture.id).userData?.positionTicks ?? 0
+            if (645_000_000..<800_000_000).contains(recorded) { return }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        XCTFail("Plex did not persist the playback position submitted via its timeline API.")
+    }
+
+    @MainActor
+    func testPlexUniversalHLSStartsPlayback() async throws {
+        let (server, fixture) = try await movie()
+        var playback = request(for: fixture, on: server)
+        playback.maxStreamingBitrate = 500_000
+        let player = NativePlayerSession(request: playback)
+        defer { player.stop() }
+        await player.start(transcode: true)
+        try await waitForPlayback(player, in: 0.15..<15)
+        let asset = try XCTUnwrap(player.player.currentItem?.asset as? AVURLAsset)
+        XCTAssertEqual(asset.url.path, "/video/:/transcode/universal/start.m3u8")
+    }
+
+    private func movie() async throws -> (MediaServer, MediaItem) {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_LIVE_PLEX_URL"] else {
+            throw XCTSkip("Set MOONFIN_LIVE_PLEX_URL to the disposable Plex fixture server.")
+        }
+        let url = try XCTUnwrap(URL(string: address))
+        guard url.host() == "127.0.0.1" || url.host() == "localhost" else {
+            throw PlaybackFailure("The Plex integration fixture must run on loopback.")
+        }
+        let server = MediaServer(session: ServerSession(
+            baseURL: url, serverName: "Moonfin Plex Fixture", kind: .plex, userID: "local-fixture",
+            userName: "Local Fixture", token: "", deviceID: "moonfin-plex-integration-\(UUID())"
+        ))
+        let libraries = try await server.page(.libraries)
+        let library = try XCTUnwrap(libraries.items.first { $0.name == "Moonfin Plex Fixtures" })
+        let listing = try await server.page(.items(parentID: library.id, startIndex: 0, sort: .title, filter: .all))
+        let fixture = try XCTUnwrap(listing.items.first { $0.name == "Moonfin Plex Fixture" })
+        return (server, try await server.item(fixture.id))
+    }
+
+    private func request(for media: MediaItem, on server: MediaServer) -> PlaybackRequest {
+        PlaybackRequest(
+            title: media.name, itemID: media.id, serverURL: server.session.baseURL,
+            userID: server.session.userID, authorization: server.session.authorization,
+            accessToken: server.session.token, usesJellyfinEDL: false, runtimeTicks: media.runtimeTicks,
+            deviceID: server.session.deviceID, serverKind: .plex
+        )
+    }
+
+    @MainActor
+    private func waitForPlayback(_ player: NativePlayerSession, in range: Range<Double>) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(20)
+        while clock.now < deadline {
+            if let prompt = player.prompt { throw PlaybackFailure(prompt.message) }
+            let time = player.player.currentTime().seconds
+            if player.player.currentItem?.status == .readyToPlay, range.contains(time) { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        throw PlaybackFailure("Plex playback did not advance at the expected position.")
+    }
+}
