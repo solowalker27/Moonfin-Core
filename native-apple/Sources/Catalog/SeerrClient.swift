@@ -211,6 +211,7 @@ struct SeerrClient: Sendable {
         case recentDiscovery(SeerrRecentDiscovery, user: SeerrIssueUser)
         case managedShelves
         case managedShelf(SeerrManagedShelf, page: Int)
+        case companyBrowse(kind: SeerrCompanyKind, providerID: Int, page: Int)
         case browse(kind: SeerrKind, options: SeerrBrowseOptions, page: Int)
         case upcoming(kind: SeerrKind, page: Int)
         case discoveryGenres(kind: SeerrKind)
@@ -288,6 +289,9 @@ struct SeerrClient: Sendable {
             guard shelf.isSupported, let route = shelf.route else { throw MediaServerError.invalidURL }
             if shelf.kind == .search { return try request(.search(shelf.data, page: page)) }
             return try read(api + route.path, query: route.query + [URLQueryItem(name: "page", value: String(max(1, page)))])
+        case .companyBrowse(let kind, let providerID, let page):
+            guard let path = kind.path(providerID: providerID) else { throw MediaServerError.invalidURL }
+            return try read(api + path, query: [URLQueryItem(name: "page", value: String(max(1, page)))])
         case .browse(let kind, let options, let page):
             let category = kind == .tv ? "tv" : "movies"
             return try read(api + ["discover", category], query: options.query(kind: kind, page: page))

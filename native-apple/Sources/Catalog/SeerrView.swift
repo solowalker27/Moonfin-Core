@@ -301,6 +301,18 @@ private struct SeerrDiscoveryView: View {
                     Label("Server Shelves", systemImage: "rectangle.stack")
                 }
                 .accessibilityIdentifier("seerr.shelves")
+                NavigationLink {
+                    SeerrCompanyDirectoryView(kind: .studio, navigation: shelfNavigation)
+                } label: {
+                    Label("Studios", systemImage: "film")
+                }
+                .accessibilityIdentifier("seerr.discovery.studios")
+                NavigationLink {
+                    SeerrCompanyDirectoryView(kind: .network, navigation: shelfNavigation)
+                } label: {
+                    Label("Networks", systemImage: "tv")
+                }
+                .accessibilityIdentifier("seerr.discovery.networks")
             }
             if feed.filterKind != nil {
                 Button("Sort and Filter", systemImage: "line.3.horizontal.decrease.circle") {

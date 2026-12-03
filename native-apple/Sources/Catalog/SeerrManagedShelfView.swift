@@ -105,33 +105,46 @@ struct SeerrManagedShelfView: View {
     let shelf: SeerrManagedShelf
     let navigation: SeerrTitleNavigation
 
-    @State private var items: [SeerrTitle] = []
-    @State private var nextPage: Int? = 1
+    var body: some View {
+        SeerrPagedTitlesView(title: shelf.title, navigation: navigation, moreIdentifier: "seerr.shelf.more") { page in
+            .managedShelf(shelf, page: page)
+        }
+    }
+}
+
+struct SeerrPagedTitlesView: View {
+    let title: String
+    let navigation: SeerrTitleNavigation
+    var kind: SeerrKind? = nil
+    let moreIdentifier: String
+    let endpoint: (Int) -> SeerrClient.Endpoint
+
+    @State private var results = SeerrPagedTitleResults()
     @State private var started = false
     @State private var loading = false
     @State private var error: String?
 
     var body: some View {
         List {
-            ForEach(items) { navigation.titleLink($0) }
+            ForEach(results.items) { navigation.titleLink($0) }
             if loading || !started {
                 ProgressView("Loading Titles")
             } else if let error {
                 Text(error).foregroundStyle(.secondary)
                 Button("Try Again") { Task { await load() } }
-            } else if nextPage != nil {
+            } else if results.nextPage != nil {
                 Button("Load More") { Task { await load() } }
-                    .accessibilityIdentifier("seerr.shelf.more")
-            } else if items.isEmpty {
+                    .accessibilityIdentifier(moreIdentifier)
+            } else if results.items.isEmpty {
                 ContentUnavailableView("No Titles", systemImage: "film")
             }
         }
-        .navigationTitle(shelf.title)
+        .navigationTitle(title)
         .task { if !started { await load() } }
     }
 
     private func load() async {
-        guard !loading, let page = nextPage else { return }
+        guard !loading, let page = results.nextPage else { return }
         loading = true
         error = nil
         defer {
@@ -139,10 +152,9 @@ struct SeerrManagedShelfView: View {
             if !Task.isCancelled { started = true }
         }
         do {
-            let results = try await navigation.client.send(.managedShelf(shelf, page: page), as: SeerrPage.self)
+            let response = try await navigation.client.send(endpoint(page), as: SeerrPage.self)
             try Task.checkCancellation()
-            items = SeerrManagedShelf.displayTitles(items + results.media)
-            nextPage = page < (results.totalPages ?? page) ? page + 1 : nil
+            results.append(response, requestedPage: page, kind: kind)
         } catch where !Task.isCancelled {
             self.error = error.localizedDescription
         } catch {}

@@ -79,8 +79,9 @@ struct SeerrManagedShelf: Decodable, Hashable, Sendable {
         case .search:
             return Route(["search"], [URLQueryItem(name: "query", value: data)])
         case .studio, .network:
-            guard let id = Int(data), id > 0 else { return nil }
-            return kind == .studio ? Route(movie + ["studio", String(id)]) : Route(series + ["network", String(id)])
+            guard let id = Int(data) else { return nil }
+            let company: SeerrCompanyKind = kind == .studio ? .studio : .network
+            return company.path(providerID: id).map { Route($0) }
         case .movieStreaming, .seriesStreaming:
             let parts = data.split(separator: ",", omittingEmptySubsequences: false)
             guard parts.count >= 2 else { return nil }
@@ -98,5 +99,17 @@ struct SeerrManagedShelf: Decodable, Hashable, Sendable {
         return items.filter { item in
             item.isVisibleInSeerrDiscovery && seen.insert(item.id).inserted
         }
+    }
+}
+
+struct SeerrPagedTitleResults {
+    private(set) var items: [SeerrTitle] = []
+    private(set) var nextPage: Int? = 1
+
+    mutating func append(_ page: SeerrPage, requestedPage: Int, kind: SeerrKind? = nil) {
+        guard nextPage == requestedPage else { return }
+        let incoming = kind.map { kind in page.media.filter { $0.kind == kind } } ?? page.media
+        items = SeerrManagedShelf.displayTitles(items + incoming)
+        nextPage = requestedPage < (page.totalPages ?? requestedPage) ? requestedPage + 1 : nil
     }
 }
