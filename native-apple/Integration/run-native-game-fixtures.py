@@ -59,6 +59,7 @@ def main():
                 "-destination", f"platform=iOS Simulator,id={args.simulator_id}", "-parallel-testing-enabled", "NO",
                 "-derivedDataPath", str(directory / "DerivedData"), "-resultBundlePath", str(result),
                 "-only-testing:MoonfinNativeTests/NativeGamePlaybackTests",
+                "-only-testing:MoonfinNativeTests/NativeGameControllerStartTests",
                 "-only-testing:MoonfinNativeTests/NativeGameSaveTests",
                 "-only-testing:MoonfinNativeTests/NativeGameContentTests",
                 "-only-testing:MoonfinNativeTests/NativeGameDiskTests",

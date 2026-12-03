@@ -248,9 +248,18 @@ final class MoonbaseGamesUITests: XCTestCase {
                                  launchArguments: [String] = []) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"] + launchArguments
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO"] + launchArguments
         app.launch()
-        type(address, into: app.textFields["login.address"], in: app)
+        let addressField = app.textFields["login.address"]
+        if !addressField.waitForExistence(timeout: 5) {
+            // Simulator keychain entries can survive earlier fixture installations.
+            for _ in 0..<16 {
+                if addressField.exists { break }
+                app.swipeUp()
+            }
+        }
+        type(address, into: addressField, in: app)
         type("viewer", into: app.textFields["login.username"], in: app)
         tap(app.buttons["login.signIn"], scrolling: app)
         XCTAssertTrue(app.navigationBars[homeTitle].waitForExistence(timeout: 10), app.debugDescription)

@@ -138,6 +138,7 @@ actor NativeGameRunner {
     func setPaused(_ paused: Bool) {
         guard let session else { return }
         self.paused = paused
+        session.input.setNativeMenuOpen(paused)
         if paused {
             touchMask = 0
             session.input.setDartMask(0)
@@ -146,6 +147,14 @@ actor NativeGameRunner {
             lh_resume(session.host)
         }
         session.audio?.setPaused(paused)
+    }
+
+    func takeControllerMenuRequest() -> Bool {
+        session?.signals.takeControllerMenuRequest() ?? false
+    }
+
+    func pulseInput(_ button: NativeGameButton) {
+        session?.input.pulse(index: button.rawValue, durationMs: 150)
     }
 
     func saveState() throws -> Data {
@@ -267,7 +276,11 @@ actor NativeGameRunner {
     private final class Session {
         let host: OpaquePointer
         let signals: Signals
-        let input = GameInputController()
+        #if os(tvOS)
+        let input = GameInputController(startPolicy: .television)
+        #else
+        let input = GameInputController(startPolicy: .nativeTouch)
+        #endif
         private(set) var audio: GameAudioOutput?
         private var sampleRate: Double = 0
         private var controlsStarted = false
@@ -279,6 +292,7 @@ actor NativeGameRunner {
 
         func start(audio: Bool, sampleRate: Double) {
             input.attach(host: host)
+            input.onMenuPressed = { [signals] in signals.requestControllerMenu() }
             input.start()
             controlsStarted = true
             if audio {
@@ -308,6 +322,7 @@ actor NativeGameRunner {
         private var pending = false
         private var aspect: Double = 0
         private var stopped = false
+        private var controllerMenuRequested = false
 
         static func from(_ pointer: UnsafeMutableRawPointer?) -> Signals? {
             pointer.map { Unmanaged<Signals>.fromOpaque($0).takeUnretainedValue() }
@@ -316,6 +331,14 @@ actor NativeGameRunner {
         func markFrame() { lock.withLock { pending = true } }
         func setAspect(_ aspect: Double) { lock.withLock { self.aspect = aspect.isFinite ? aspect : 0 } }
         func stop() { lock.withLock { stopped = true } }
+        func requestControllerMenu() { lock.withLock { controllerMenuRequested = true } }
+
+        func takeControllerMenuRequest() -> Bool {
+            lock.withLock {
+                defer { controllerMenuRequested = false }
+                return controllerMenuRequested
+            }
+        }
 
         func takeFrame() throws -> Double? {
             try lock.withLock {

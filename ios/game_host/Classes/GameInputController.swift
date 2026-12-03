@@ -8,6 +8,12 @@ import libretro_host
 // mirror to Flutter so the in-game overlay can be driven with the same
 // controller, and the Menu button opens it.
 final class GameInputController {
+  enum StartPolicy: Equatable {
+    case flutter
+    case nativeTouch
+    case television
+  }
+
   private enum Pad {
     static let b: UInt16 = 1 << 0
     static let y: UInt16 = 1 << 1
@@ -30,9 +36,15 @@ final class GameInputController {
   // Masks are written on the main thread and read from the host run loop, so
   // every access goes through the lock.
   private let maskLock = NSLock()
+  private let startPolicy: StartPolicy
   private var portMasks = [UInt16](repeating: 0, count: 4)
+  private var devices = [ObjectIdentifier?](repeating: nil, count: 4)
   private var pulseMask: UInt16 = 0
-  private var pulseWork: [Int: DispatchWorkItem] = [:]
+  private var pulseWork: [Int: (token: UUID, work: DispatchWorkItem)] = [:]
+  private var startHold: DispatchWorkItem?
+  private var startGeneration = 0
+  private var nativeMenuOpen = false
+  private var televisionMenuPressed = false
 
   // RetroPad mask supplied from Dart (keyboard play and the deferred Start).
   private var dartMask: UInt16 = 0
@@ -46,9 +58,14 @@ final class GameInputController {
   private var host: OpaquePointer?
 
   var onButton: ((Int, Bool) -> Void)?
+  var onMenuPressed: (() -> Void)?
   var onControllersChanged: ((Int) -> Void)?
 
   private var observers: [NSObjectProtocol] = []
+
+  init(startPolicy: StartPolicy = .flutter) {
+    self.startPolicy = startPolicy
+  }
 
   var controllerCount: Int {
     GCController.controllers().filter { $0.extendedGamepad != nil }.count
@@ -78,14 +95,20 @@ final class GameInputController {
     GCController.stopWirelessControllerDiscovery()
     observers.forEach { NotificationCenter.default.removeObserver($0) }
     observers.removeAll()
-    pulseWork.values.forEach { $0.cancel() }
-    pulseWork.removeAll()
     for controller in GCController.controllers() {
       controller.extendedGamepad?.valueChangedHandler = nil
       controller.extendedGamepad?.buttonMenu.pressedChangedHandler = nil
+      controller.extendedGamepad?.buttonOptions?.pressedChangedHandler = nil
     }
     maskLock.lock()
+    pulseWork.values.forEach { $0.work.cancel() }
+    pulseWork.removeAll()
+    cancelStartHoldLocked()
+    nativeMenuOpen = false
+    televisionMenuPressed = false
+    devices = [nil, nil, nil, nil]
     pulseMask = 0
+    dartMask = 0
     portMasks = [0, 0, 0, 0]
     pushAllLocked()
     host = nil
@@ -110,10 +133,10 @@ final class GameInputController {
   private func maskLocked(forPort port: Int) -> UInt16 {
     guard port >= 0, port < portMasks.count else { return 0 }
     guard port == 0 else { return portMasks[port] }
-    // Start is withheld from the physical pad because Dart owns it: a quick
-    // press is pulsed back down, a hold opens the in game menu. The pulse and
-    // Dart masks keep the bit so those paths still work.
-    return (portMasks[0] & ~Pad.start) | pulseMask | dartMask
+    // On iPhone a short primary Menu press reaches the core as a pulse.
+    // On Apple TV Options is a normal Start input and Menu is separately routed.
+    let physical = startPolicy == .television ? portMasks[0] : portMasks[0] & ~Pad.start
+    return physical | pulseMask | dartMask
   }
 
   // Reports port's combined mask to the host's input latch. Must be called
@@ -156,47 +179,65 @@ final class GameInputController {
 
   func pulse(index: Int, durationMs: Int) {
     guard index >= 0, index < 16 else { return }
+    maskLock.withLock { pulseLocked(index: index, durationMs: durationMs) }
+  }
+
+  private func pulseLocked(index: Int, durationMs: Int) {
     let bit = UInt16(1) << UInt16(index)
-    maskLock.lock()
     pulseMask |= bit
     pushLocked(0)
-    maskLock.unlock()
-    pulseWork[index]?.cancel()
+    pulseWork[index]?.work.cancel()
+    let token = UUID()
     let work = DispatchWorkItem { [weak self] in
       guard let self else { return }
-      self.maskLock.lock()
-      self.pulseMask &= ~bit
-      self.pushLocked(0)
-      self.maskLock.unlock()
+      self.maskLock.withLock {
+        guard self.pulseWork[index]?.token == token else { return }
+        self.pulseWork[index] = nil
+        self.pulseMask &= ~bit
+        self.pushLocked(0)
+      }
     }
-    pulseWork[index] = work
+    pulseWork[index] = (token, work)
     DispatchQueue.main.asyncAfter(
       deadline: .now() + Double(durationMs) / 1000.0, execute: work)
   }
 
   private func attachAll() {
     let pads = GCController.controllers().filter { $0.extendedGamepad != nil }
+    maskLock.withLock {
+      for port in portMasks.indices {
+        let identifier = port < pads.count ? ObjectIdentifier(pads[port]) : nil
+        guard identifier != devices[port] else { continue }
+        devices[port] = identifier
+        portMasks[port] = 0
+        if port == 0 {
+          cancelStartHoldLocked()
+          televisionMenuPressed = false
+        }
+        pushLocked(port)
+      }
+    }
     for (port, controller) in pads.enumerated() where port < portMasks.count {
       controller.playerIndex = GCControllerPlayerIndex(rawValue: port) ?? .indexUnset
       let gamepad = controller.extendedGamepad!
+      let identifier = ObjectIdentifier(controller)
       gamepad.valueChangedHandler = { [weak self] pad, _ in
-        self?.refresh(pad: pad, port: port)
+        self?.refresh(pad: pad, port: port, controllerID: identifier)
       }
       // buttonMenu changes do not always reach valueChangedHandler, so refresh
       // from its own handler too.
-      gamepad.buttonMenu.pressedChangedHandler = { [weak self] _, _, _ in
-        self?.refresh(pad: gamepad, port: port)
+      gamepad.buttonMenu.pressedChangedHandler = { [weak self, weak gamepad] _, _, _ in
+        guard let gamepad else { return }
+        self?.refresh(pad: gamepad, port: port, controllerID: identifier)
+      }
+      gamepad.buttonOptions?.pressedChangedHandler = { [weak self, weak gamepad] _, _, _ in
+        guard let gamepad else { return }
+        self?.refresh(pad: gamepad, port: port, controllerID: identifier)
       }
     }
-    maskLock.lock()
-    for port in pads.count..<portMasks.count {
-      portMasks[port] = 0
-      pushLocked(port)
-    }
-    maskLock.unlock()
   }
 
-  private func refresh(pad: GCExtendedGamepad, port: Int) {
+  private func refresh(pad: GCExtendedGamepad, port: Int, controllerID: ObjectIdentifier) {
     var mask: UInt16 = 0
     if pad.buttonA.isPressed { mask |= Pad.b }
     if pad.buttonB.isPressed { mask |= Pad.a }
@@ -212,21 +253,82 @@ final class GameInputController {
     if pad.rightTrigger.isPressed { mask |= Pad.r2 }
     if pad.leftThumbstickButton?.isPressed == true { mask |= Pad.l3 }
     if pad.rightThumbstickButton?.isPressed == true { mask |= Pad.r3 }
-    // Standard layout: the Menu button (Xbox menu, DualSense options) is Start
-    // and the Options button (view, create) is Select. Start stays in the full
-    // mask here so its presses mirror to Dart, and mask(forPort:) withholds it
-    // from the core.
-    if pad.buttonMenu.isPressed { mask |= Pad.start }
-    if pad.buttonOptions?.isPressed == true { mask |= Pad.select }
+    updatePhysicalInput(mask: mask, menu: pad.buttonMenu.isPressed,
+                        options: pad.buttonOptions?.isPressed == true, port: port, controllerID: controllerID)
+  }
 
-    maskLock.lock()
-    let old = portMasks[port]
-    portMasks[port] = mask
-    pushLocked(port)
-    maskLock.unlock()
-    guard port == 0, old != mask, let onButton else { return }
-    for bit in 0..<16 where (old ^ mask) & (1 << bit) != 0 {
-      onButton(bit, mask & (1 << bit) != 0)
+  func updatePhysicalInput(mask: UInt16, menu: Bool, options: Bool, port: Int, controllerID: ObjectIdentifier? = nil) {
+    guard (0..<4).contains(port) else { return }
+    guard let (previous, current, togglesMenu) = maskLock.withLock({ () -> (UInt16, UInt16, Bool)? in
+      guard controllerID == nil || devices[port] == controllerID else { return nil }
+      let previous = portMasks[port]
+      var current = mask
+      switch startPolicy {
+      case .television:
+        if options { current |= Pad.start }
+      case .flutter, .nativeTouch:
+        if menu { current |= Pad.start }
+        if options { current |= Pad.select }
+      }
+      portMasks[port] = current
+      let togglesMenu = port == 0 && updatePrimaryMenuLocked(menu, wasStartPressed: previous & Pad.start != 0)
+      pushLocked(port)
+      return (previous, current, togglesMenu)
+    }) else { return }
+    if togglesMenu { onMenuPressed?() }
+    guard port == 0, previous != current, let onButton else { return }
+    for bit in 0..<16 where (previous ^ current) & (1 << bit) != 0 {
+      onButton(bit, current & (1 << bit) != 0)
     }
+  }
+
+  func setNativeMenuOpen(_ open: Bool) {
+    maskLock.withLock {
+      nativeMenuOpen = open
+      if open { cancelStartHoldLocked() }
+    }
+  }
+
+  private func updatePrimaryMenuLocked(_ pressed: Bool, wasStartPressed: Bool) -> Bool {
+    switch startPolicy {
+    case .flutter:
+      return false
+    case .television:
+      let toggled = pressed && !televisionMenuPressed
+      televisionMenuPressed = pressed
+      return toggled
+    case .nativeTouch:
+      guard pressed != wasStartPressed else { return false }
+      if pressed {
+        if nativeMenuOpen { return true }
+        scheduleStartHoldLocked()
+      } else if startHold != nil {
+        cancelStartHoldLocked()
+        pulseLocked(index: 3, durationMs: 150)
+      }
+      return false
+    }
+  }
+
+  private func scheduleStartHoldLocked() {
+    cancelStartHoldLocked()
+    let generation = startGeneration
+    let work = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      let held = self.maskLock.withLock {
+        guard generation == self.startGeneration, self.startHold != nil else { return false }
+        self.startHold = nil
+        return true
+      }
+      if held { self.onMenuPressed?() }
+    }
+    startHold = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(1_500), execute: work)
+  }
+
+  private func cancelStartHoldLocked() {
+    startGeneration &+= 1
+    startHold?.cancel()
+    startHold = nil
   }
 }

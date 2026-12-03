@@ -34,7 +34,11 @@ struct NativeGamePlaybackView: View {
     @State private var showsRestartConfirmation = false
 
     private var playbackSuspended: Bool {
-        paused || scenePhase != .active || showsSaveOptions || savesBusy || saveMessage != nil
+        paused || gameplayUnavailable
+    }
+
+    private var gameplayUnavailable: Bool {
+        scenePhase != .active || showsSaveOptions || savesBusy || saveMessage != nil
             || showsDiskOptions || diskBusy || diskMessage != nil || showsFreshCloseOptions || closing || showsCoreOptions
             || showsRestartConfirmation || coreOptionSaving
     }
@@ -93,6 +97,16 @@ struct NativeGamePlaybackView: View {
                     ToolbarItem(placement: .primaryAction) {
                         coreControls
                     }
+                    #if os(tvOS)
+                    ToolbarItem(placement: .primaryAction) {
+                        Menu("Game Controls", systemImage: "gamecontroller") {
+                            Button("Start") { pulseTelevisionInput(.start) }
+                            Button("Select") { pulseTelevisionInput(.select) }
+                        }
+                        .disabled(frame == nil || gameplayUnavailable)
+                        .accessibilityIdentifier("games.buttons")
+                    }
+                    #endif
                 }
                 .confirmationDialog("Game Saves", isPresented: $showsSaveOptions) {
                     Button("Save State", systemImage: "square.and.arrow.down") { Task { await saveState() } }
@@ -116,9 +130,25 @@ struct NativeGamePlaybackView: View {
                 .task(id: playbackSuspended) {
                     await runner.setPaused(playbackSuspended)
                 }
+                #if os(tvOS)
+                .onPlayPauseCommand {
+                    if frame != nil, !gameplayUnavailable { paused.toggle() }
+                }
+                #endif
             }
         }
     }
+
+    #if os(tvOS)
+    private func pulseTelevisionInput(_ button: NativeGameButton) {
+        guard !gameplayUnavailable else { return }
+        paused = false
+        Task {
+            await runner.setPaused(false)
+            await runner.pulseInput(button)
+        }
+    }
+    #endif
 
     private var closeControl: some View {
         Button("Close", systemImage: "xmark") { requestClose() }
@@ -228,6 +258,9 @@ struct NativeGamePlaybackView: View {
             coreOptions = await runner.coreOptions()
             await runner.setPaused(playbackSuspended)
             while !Task.isCancelled {
+                if await runner.takeControllerMenuRequest(), frame != nil, !gameplayUnavailable {
+                    paused.toggle()
+                }
                 if let latest = try await runner.frame(), let image = latest.image {
                     frame = image
                     aspect = latest.aspect

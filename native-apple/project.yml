@@ -108,6 +108,16 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.moonfin.native.tv.uitests
         TEST_TARGET_NAME: MoonfinNativeTV
+  MoonfinNativeTVTests:
+    type: bundle.unit-test
+    platform: tvOS
+    sources:
+      - Tests/NativeGameControllerStartTests.swift
+    dependencies:
+      - target: MoonfinNativeTV
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.moonfin.native.tv.tests
 schemes:
   MoonfinNative:
     build:
@@ -123,4 +133,5 @@ schemes:
         MoonfinNativeTV: all
     test:
       targets:
+        - MoonfinNativeTVTests
         - MoonfinNativeTVUITests
