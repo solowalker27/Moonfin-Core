@@ -206,12 +206,8 @@ struct LiveTVView: View {
             }
             Section("DVR") {
                 NavigationLink {
-                    LiveTVList(title: "Recordings", empty: "No Recordings", load: client.recordings) {
-                        EmptyView()
-                    } row: { recording in
-                        Button(recording.name, systemImage: "play.circle") {
-                            play(recording.id, recording.name, recording.runtimeTicks, false)
-                        }
+                    LiveTVSavedRecordingsView(client: client) { recording in
+                        play(recording.id, recording.name, recording.runtimeTicks, false)
                     }
                 } label: {
                     Label("Recordings", systemImage: "record.circle")
@@ -264,7 +260,7 @@ struct LiveTVView: View {
     }
 }
 
-private struct LiveTVList<Item: Identifiable, Header: View, Row: View>: View {
+struct LiveTVList<Item: Identifiable, Header: View, Row: View>: View {
     let title: String
     let empty: String
     let load: () async throws -> [Item]

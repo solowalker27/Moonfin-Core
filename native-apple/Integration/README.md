@@ -202,3 +202,7 @@ TMPDIR=/private/tmp python3 native-apple/Integration/run-live-moonbase-complete-
 ```
 
 The runner builds Moonbase for Jellyfin 10.10.7 and supplies two synthetic XMLTV airings. It shuts down the server after the signed test confirms the later airing twice and verifies Jellyfin kept exactly one timer.
+
+## Moonbase incomplete recordings
+
+Run `python3 native-apple/Integration/run-moonbase-incomplete-recordings-fixture.py jellyfin` and `python3 native-apple/Integration/run-moonbase-incomplete-recordings-fixture.py emby`. Set `TEST_RUNNER_MOONFIN_JELLYFIN_INCOMPLETE_URL` and `TEST_RUNNER_MOONFIN_EMBY_INCOMPLETE_URL` to the printed addresses for `MoonbaseIncompleteRecordingsUITests`. The fixtures verify scoped DVR badges and confirmation of Keep as Complete for exactly one recording after the app rechecks the viewer’s permissions and the recording’s current state.

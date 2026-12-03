@@ -76,7 +76,7 @@ struct MediaDetailView: View {
                 ContentUnavailableView("Unavailable in Kids Mode", systemImage: "lock")
             }
         }
-        .modifier(NativeThemeCanvas())
+        .modifier(CommunityThemeCanvas())
         .navigationTitle("Details")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -153,6 +153,12 @@ struct MediaDetailView: View {
                 Text(metadata)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+            }
+            if kidsModePolicy.allows(.liveTV), let server = catalog.server, server.session.kind != .plex,
+               current.type == "Recording" || current.tags?.contains(where: {
+                   $0.caseInsensitiveCompare(MoonbaseIncompleteRecording.itemTag) == .orderedSame
+               }) == true {
+                MoonbaseRecordingDetailStatus(client: .init(session: server.session), recordingID: current.id)
             }
             if current.progress > 0, current.userData?.played != true {
                 ProgressView(value: current.progress)
