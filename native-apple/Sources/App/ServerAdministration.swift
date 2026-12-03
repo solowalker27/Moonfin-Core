@@ -23,12 +23,13 @@ struct ServerAdministrationClient: Sendable {
 
     func administrationRequest(
         path: [String], query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil,
-        accept: String = "application/json"
+        accept: String = "application/json", contentType: String? = nil
     ) async throws -> Data {
         guard try await isAdministrator() else { throw MediaServerError.http(403) }
         var request = try server.request(path: path, query: query, method: method, body: body)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue(accept, forHTTPHeaderField: "Accept")
+        if let contentType { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
         return try await send(request)
     }
 

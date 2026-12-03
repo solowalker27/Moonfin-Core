@@ -40,11 +40,36 @@ final class TitleMetadataEditorUITests: XCTestCase {
     }
 
     @MainActor
-    private func signIn(to url: URL, in app: XCUIApplication) {
+    func testAdministratorRemovesTheSelectedArtwork() throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_METADATA_FIXTURE_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run this opt-in test with the local title metadata fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO"]
+        app.launch()
+        signIn(to: url, in: app, password: "")
+        tap(app.tabBars.buttons["Search"])
+        let search = app.searchFields.firstMatch
+        tap(search)
+        search.typeText("Alien")
+        tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Alien")).firstMatch)
+        tap(app.buttons["detail.moreActions"])
+        tap(app.buttons["Edit Artwork"])
+        tap(app.buttons["Remove Backdrop Artwork"])
+        tap(app.alerts.buttons["Remove"])
+        XCTAssertTrue(app.staticTexts["No Artwork"].waitForExistence(timeout: 12))
+    }
+
+    @MainActor
+    private func signIn(to url: URL, in app: XCUIApplication, password value: String = "fixture-password") {
         let address = app.textFields["login.address"]
         let username = app.textFields["login.username"]
         let password = app.secureTextFields["login.password"]
-        for (field, value) in [(address, url.absoluteString), (username, "editor"), (password, "fixture-password")] {
+        let fields = [(address, url.absoluteString), (username, "editor"), (password, value)]
+        for (field, value) in fields where !value.isEmpty {
             scroll(to: field, in: app)
             tap(field)
             field.typeText(value)

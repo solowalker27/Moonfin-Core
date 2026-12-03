@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 
 class MetadataFixture(BaseHTTPRequestHandler):
     lock = Lock()
+    artwork = [{"ImageType": "Backdrop", "ImageIndex": 0, "ImageTag": "fixture", "Width": 1280, "Height": 720}]
     item = {
         "Id": "metadata-movie", "Name": "Alien", "Type": "Movie",
         "Overview": "Original overview.", "ProductionYear": 1979,
@@ -31,6 +32,9 @@ class MetadataFixture(BaseHTTPRequestHandler):
             self.reply({"Id": "editor", "Name": "Fixture Editor", "Policy": {"IsAdministrator": True}})
         elif target.path == "/Items/metadata-movie/MetadataEditor":
             self.reply({"ExternalIdInfos": [{"Key": "Imdb", "Name": "IMDb"}]})
+        elif target.path == "/Items/metadata-movie/Images":
+            with self.lock:
+                self.reply(self.artwork)
         elif target.path == "/Users/editor/Items/metadata-movie":
             with self.lock:
                 self.reply(self.item)
@@ -46,7 +50,7 @@ class MetadataFixture(BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0"))
         payload = json.loads(self.rfile.read(length) or b"{}")
-        if self.path == "/Users/AuthenticateByName" and payload == {"Username": "editor", "Pw": "fixture-password"}:
+        if self.path == "/Users/AuthenticateByName" and payload.get("Username") == "editor" and payload.get("Pw") in ("", "fixture-password"):
             self.reply({"AccessToken": "metadata-fixture-token", "User": {"Id": "editor", "Name": "Fixture Editor"}})
         elif not self.authorized():
             self.send_error(401)
@@ -58,6 +62,18 @@ class MetadataFixture(BaseHTTPRequestHandler):
                     self.send_error(422, "Metadata body did not preserve the server-owned values")
                     return
                 self.item.update(payload)
+            self.send_response(204)
+            self.end_headers()
+        else:
+            self.send_error(404)
+
+    def do_DELETE(self):
+        target = urlsplit(self.path)
+        if not self.authorized():
+            self.send_error(401)
+        elif target.path == "/Items/metadata-movie/Images/Backdrop" and parse_qs(target.query) == {"ImageIndex": ["0"]}:
+            with self.lock:
+                self.artwork.clear()
             self.send_response(204)
             self.end_headers()
         else:

@@ -88,6 +88,8 @@ For synchronized Jellyfin playback, run `python3 native-apple/Integration/run-wa
 
 Run `python3 native-apple/Integration/run-title-metadata-fixture.py` and set `TEST_RUNNER_MOONFIN_METADATA_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/TitleMetadataEditorUITests`. The signed-in fixture exercises editing a Jellyfin title through Details and confirms that the update preserves other server fields and refetches the title.
 
+The same metadata fixture exercises listing existing artwork, confirming removal of the selected image, and refreshing the list after the server accepts the deletion.
+
 ## Moonbase Games fixture
 
 Run `python3 native-apple/Integration/run-moonbase-games-fixture.py` and set `TEST_RUNNER_MOONFIN_GAMES_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/MoonbaseGamesUITests`. The signed UI test opens Games from Settings, browses a system and its titles, validates game metadata, and links and unlinks a fixture RomM account.

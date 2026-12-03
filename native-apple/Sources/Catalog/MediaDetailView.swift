@@ -23,6 +23,7 @@ struct MediaDetailView: View {
     @State private var addingToList: LibraryListKind?
     @State private var editingList = false
     @State private var editingMetadata = false
+    @State private var editingArtwork = false
     @State private var metadataAccountID: String?
     @State private var playbackPreparation: Task<Void, Never>?
     @AppStorage("resumePlayback") private var resumePlayback = true
@@ -109,6 +110,13 @@ struct MediaDetailView: View {
         .sheet(isPresented: $editingMetadata) {
             if let session = metadataSession, canEditMetadata {
                 TitleMetadataEditorView(client: ServerAdministrationClient(session: session), itemID: current.id) {
+                    Task { await load() }
+                }
+            }
+        }
+        .sheet(isPresented: $editingArtwork) {
+            if let session = metadataSession, canEditMetadata {
+                TitleArtworkEditorView(client: TitleArtworkClient(session: session), itemID: current.id) {
                     Task { await load() }
                 }
             }
@@ -289,6 +297,7 @@ struct MediaDetailView: View {
                 }
                 if canEditMetadata {
                     Button("Edit Metadata", systemImage: "square.and.pencil") { editingMetadata = true }
+                    Button("Edit Artwork", systemImage: "photo.on.rectangle") { editingArtwork = true }
                 }
                 if catalog.server != nil {
                     if let kind = LibraryListKind(item: current) {
