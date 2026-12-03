@@ -86,7 +86,7 @@ Run `python3 native-apple/Integration/run-server-messages-fixture.py` and set `T
 
 Run `python3 native-apple/Integration/run-remote-control-fixture.py` and set `TEST_RUNNER_MOONFIN_REMOTE_CONTROL_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/RemoteControlUITests`. The signed UI discovers an authorized Jellyfin receiver and verifies its received Pause, Resume and navigation commands.
 
-Run `python3 native-apple/Integration/run-remote-receiver-fixture.py` and set `TEST_RUNNER_MOONFIN_REMOTE_RECEIVER_FIXTURE_URL` when running `MoonfinNativeUITests/RemoteReceiverUITests`. The signed-in receiver displays a message and starts and stops AVPlayer from the authenticated server WebSocket.
+Run `python3 native-apple/Integration/run-remote-receiver-fixture.py` and set `TEST_RUNNER_MOONFIN_REMOTE_RECEIVER_FIXTURE_URL` when running `MoonfinNativeUITests/RemoteReceiverUITests`. The signed-in receiver displays a message and starts and stops AVPlayer from the authenticated server WebSocket. Other cases verify Home and Search navigation, tagged query updates, and player volume and mute reporting.
 
 The audio screensaver case uses the same fixture with a fresh launch, streams synthetic audio, waits for the one-minute idle delay, and verifies that dismissing the screensaver leaves playback active.
 

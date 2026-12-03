@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 
 enum RemoteReceiverEvent: Equatable {
@@ -12,6 +13,12 @@ enum RemoteReceiverEvent: Equatable {
         case pause, resume, toggle, stop, next, previous, seek(Int64), skip(Double)
     }
 
+    enum Navigation: Equatable {
+        case home, search(inputID: String?), text(RemoteSearchEdit), move(RemoteCatalogDirection), select, back
+    }
+
+    case navigation(Navigation)
+    case volume(RemotePlaybackVolume)
     case playNow(Start)
     case transport(Transport)
     case message(title: String, body: String)
@@ -45,10 +52,49 @@ enum RemoteReceiverEvent: Equatable {
             default: nil
             }
         case "generalcommand":
-            guard string(fields["Name"])?.lowercased() == "displaymessage",
-                  let args = fields["Arguments"] as? [String: Any], let text = string(args["Text"]) else { return nil }
-            let title = string(args["Header"]) ?? "Remote Message"
+            guard let name = string(fields["Name"]) else { return nil }
+            return generalCommand(name.lowercased(), arguments: fields["Arguments"] as? [String: Any] ?? [:])
+        default: return nil
+        }
+    }
+
+    private static func generalCommand(_ name: String, arguments: [String: Any]) -> Self? {
+        switch name {
+        case "displaymessage":
+            guard let text = string(arguments["Text"]) else { return nil }
+            let title = string(arguments["Header"]) ?? "Remote Message"
             return .message(title: String(title.prefix(160)), body: String(text.prefix(2_000)))
+        case "gohome": return .navigation(.home)
+        case "gotosearch":
+            let inputID = string(arguments["MoonfinInputId"])
+            guard arguments["MoonfinInputId"] == nil || inputID != nil else { return nil }
+            return .navigation(.search(inputID: inputID))
+        case "sendstring":
+            guard let raw = arguments["String"] as? String else { return nil }
+            let inputID = string(arguments["MoonfinInputId"])
+            let revision = string(arguments["MoonfinRevision"]).flatMap(Int.init)
+            guard arguments["MoonfinInputId"] == nil || (inputID != nil && (revision ?? -1) >= 0) else { return nil }
+            return .navigation(.text(.init(value: String(raw.prefix(2_000)), inputID: inputID, revision: revision)))
+        case "moveup": return .navigation(.move(.up))
+        case "movedown": return .navigation(.move(.down))
+        case "moveleft": return .navigation(.move(.left))
+        case "moveright": return .navigation(.move(.right))
+        case "select": return .navigation(.select)
+        case "back": return .navigation(.back)
+        case "setvolume":
+            let raw = arguments["Volume"]
+            let value: Double?
+            if let string = string(raw) { value = Double(string) }
+            else if let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() { value = number.doubleValue }
+            else { value = nil }
+            guard let value, value.isFinite else { return nil }
+            let gain = value > 0 && value < 1 ? value : value / 100
+            return .volume(.set(Float(min(1, max(0, gain)))))
+        case "volumeup": return .volume(.step(1))
+        case "volumedown": return .volume(.step(-1))
+        case "mute": return .volume(.mute(true))
+        case "unmute": return .volume(.mute(false))
+        case "togglemute": return .volume(.toggleMute)
         default: return nil
         }
     }
@@ -106,7 +152,10 @@ struct RemoteReceiverClient {
             let SupportedCommands: [String]
         }
         let data = try JSONEncoder().encode(Capabilities(PlayableMediaTypes: enabled ? ["Audio", "Video"] : [],
-            SupportsMediaControl: enabled, SupportedCommands: enabled ? ["DisplayMessage"] : []))
+            SupportsMediaControl: enabled, SupportedCommands: enabled ? [
+                "DisplayMessage", "GoHome", "GoToSearch", "SendString", "MoveUp", "MoveDown", "MoveLeft", "MoveRight",
+                "Select", "Back", "SetVolume", "VolumeUp", "VolumeDown", "Mute", "Unmute", "ToggleMute",
+            ] : []))
         return try server.request(path: ["Sessions", "Capabilities", "Full"], method: "POST", body: data)
     }
 

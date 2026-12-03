@@ -27,6 +27,13 @@ struct MoonfinLibraryShell: View {
     @State private var watchParties: MoonbaseWatchPartyCoordinator?
     @State private var remoteSignal: RemotePlaybackSignal?
     @State private var remoteNotice: RemoteNotice?
+    @State private var remoteVolume = RemotePlaybackVolumeControl()
+    @State private var homeRemote = RemoteCatalogFocus()
+    @State private var librariesRemote = RemoteCatalogFocus()
+    @State private var searchRemote = RemoteCatalogFocus()
+    @State private var remoteSearchInput: RemoteSearchInput?
+    @State private var remoteActivity: UUID?
+    @State private var screensaverShowing = false
     @AppStorage(RemoteReceiverClient.enabledKey) private var receivesRemoteControl = false
     @AppStorage("autoplayNextEpisode") private var autoplayNextEpisode = true
     @AppStorage("resumePlayback") private var resume = true
@@ -77,7 +84,8 @@ struct MoonfinLibraryShell: View {
 
     var body: some View {
         ScreensaverHost(catalog: catalog, available: playback == nil && !kidsModePolicy.enabled,
-                        previewRequest: screensaverPreviewRequest) {
+                        previewRequest: screensaverPreviewRequest, remoteActivity: remoteActivity,
+                        onVisibilityChanged: { screensaverShowing = $0 }) {
             playbackSurface
         }
             .modifier(ServerMessagesHost(
@@ -132,6 +140,12 @@ struct MoonfinLibraryShell: View {
                 if remoteControlActive, let remoteClient {
                     await remoteClient.listen(deliver: handleRemoteControl)
                 }
+            }
+            .onChange(of: selectedTab) { _, tab in
+                if tab != .search { remoteSearchInput = nil }
+            }
+            .onChange(of: remoteControlActive) { _, active in
+                if !active { remoteSearchInput = nil }
             }
             .onChange(of: receivesRemoteControl) { _, enabled in
                 if !enabled, let remoteClient {
@@ -245,6 +259,7 @@ struct MoonfinLibraryShell: View {
                 onFinish: playbackFinished, onPosition: playbackPositionChanged, onClose: onClose,
                 remoteSignal: remoteSignal, screensaverCatalog: catalog
             )
+            .environment(remoteVolume)
         }
     }
 
@@ -255,7 +270,7 @@ struct MoonfinLibraryShell: View {
     private var tabs: some View {
         TabView(selection: $selectedTab) {
             Tab("Home", systemImage: "house", value: DestinationTab.home) {
-                CatalogNavigation(detail: detail) { open in
+                CatalogNavigation(detail: detail, remote: homeRemote, remoteEnabled: remoteControlActive) { open in
                     HomeView(catalog: catalog, open: open)
                         .toolbar {
                             if !kidsModePolicy.enabled {
@@ -290,7 +305,8 @@ struct MoonfinLibraryShell: View {
             }
             if kidsModePolicy.allows(.libraries) {
                 Tab("Libraries", systemImage: "rectangle.stack", value: DestinationTab.libraries) {
-                    CatalogNavigation(initialItem: selectedTab == .libraries ? initialFederatedItem : nil, detail: detail) { open in
+                    CatalogNavigation(initialItem: selectedTab == .libraries ? initialFederatedItem : nil,
+                                      detail: detail, remote: librariesRemote, remoteEnabled: remoteControlActive) { open in
                         LibrariesView(catalog: catalog, accounts: accounts, open: open)
                             .toolbar {
                                 if kidsModePolicy.allows(.liveTV), let session, session.kind != .plex {
@@ -328,15 +344,17 @@ struct MoonfinLibraryShell: View {
             }
             #if os(iOS)
             Tab(value: DestinationTab.search, role: .search) {
-                CatalogNavigation(initialItem: selectedTab == .search ? initialFederatedItem : nil, detail: detail) { open in
-                    SearchView(catalog: catalog, accounts: accounts, open: open)
+                CatalogNavigation(initialItem: selectedTab == .search ? initialFederatedItem : nil,
+                                  detail: detail, remote: searchRemote, remoteEnabled: remoteControlActive) { open in
+                    SearchView(catalog: catalog, accounts: accounts, open: open, remoteInput: remoteSearchInput)
                 }
                 .task { if selectedTab == .search { initialFederatedItem = nil } }
             }
             #else
             Tab("Search", systemImage: "magnifyingglass", value: DestinationTab.search) {
-                CatalogNavigation(initialItem: selectedTab == .search ? initialFederatedItem : nil, detail: detail) { open in
-                    SearchView(catalog: catalog, accounts: accounts, open: open)
+                CatalogNavigation(initialItem: selectedTab == .search ? initialFederatedItem : nil,
+                                  detail: detail, remote: searchRemote, remoteEnabled: remoteControlActive) { open in
+                    SearchView(catalog: catalog, accounts: accounts, open: open, remoteInput: remoteSearchInput)
                 }
                 .task { if selectedTab == .search { initialFederatedItem = nil } }
             }
@@ -499,6 +517,11 @@ struct MoonfinLibraryShell: View {
     private func handleRemoteControl(_ event: RemoteReceiverEvent) async {
         guard remoteControlActive, let remoteClient else { return }
         switch event {
+        case .navigation(let command):
+            handleRemoteNavigation(command)
+        case .volume(let command):
+            guard syncPlay?.group == nil, watchParties?.playbackSelection == nil, playback != nil else { return }
+            remoteVolume.apply(command)
         case .message(let title, let body):
             remoteNotice = RemoteNotice(title: title, body: body)
         case .transport(let command):
@@ -522,9 +545,63 @@ struct MoonfinLibraryShell: View {
             }
             guard !Task.isCancelled, remoteControlActive, syncPlay?.group == nil, watchParties?.playbackSelection == nil else { return }
             remoteSignal = nil
+            remoteSearchInput = nil
             presentPlayback(request, episode: upcoming.isEmpty && title.type == "Episode" ? title : nil,
                             plannedUpcoming: upcoming, containerKind: upcoming.isEmpty ? nil : .playlist)
         }
+    }
+
+    private var selectedRemoteCatalog: RemoteCatalogFocus? {
+        switch selectedTab {
+        case .home: homeRemote
+        case .libraries: librariesRemote
+        case .search: searchRemote
+        case .downloads, .settings: nil
+        }
+    }
+
+    private func handleRemoteNavigation(_ command: RemoteReceiverEvent.Navigation) {
+        guard syncPlay?.group == nil, watchParties?.playbackSelection == nil else { return }
+        switch command {
+        case .home:
+            remoteActivity = UUID()
+            playback = nil
+            remoteSearchInput = nil
+            homeRemote.reset()
+            selectedTab = .home
+        case .search(let inputID):
+            openRemoteSearch(RemoteSearchInput(inputID: inputID))
+        case .text(let edit):
+            if selectedTab == .search, searchRemote.isAtRoot, var input = remoteSearchInput {
+                guard input.accept(edit) else { return }
+                remoteSearchInput = input
+                remoteActivity = UUID()
+            } else if edit.inputID == nil {
+                var input = RemoteSearchInput(inputID: nil)
+                guard input.accept(edit) else { return }
+                openRemoteSearch(input)
+            }
+        case .move(let direction):
+            remoteActivity = UUID()
+            if !screensaverShowing, playback == nil, remoteNotice == nil { selectedRemoteCatalog?.move(direction) }
+        case .select:
+            remoteActivity = UUID()
+            if !screensaverShowing, playback == nil, remoteNotice == nil { selectedRemoteCatalog?.select() }
+        case .back:
+            remoteActivity = UUID()
+            guard !screensaverShowing else { return }
+            if remoteNotice != nil { remoteNotice = nil }
+            else if playback != nil { playback = nil }
+            else if selectedRemoteCatalog?.back() != true { selectedTab = .home }
+        }
+    }
+
+    private func openRemoteSearch(_ input: RemoteSearchInput) {
+        remoteActivity = UUID()
+        playback = nil
+        searchRemote.reset()
+        remoteSearchInput = input
+        selectedTab = .search
     }
 
     private func remotePlayable(_ item: MediaItem) -> Bool {
@@ -655,11 +732,16 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @State private var path: NavigationPath
     let detail: (MediaItem, @escaping (MediaItem) -> Void) -> Detail
+    let remote: RemoteCatalogFocus?
+    let remoteEnabled: Bool
     let content: (@escaping (MediaItem) -> Void) -> Content
 
     init(initialItem: MediaItem? = nil, detail: @escaping (MediaItem, @escaping (MediaItem) -> Void) -> Detail,
+         remote: RemoteCatalogFocus? = nil, remoteEnabled: Bool = false,
          content: @escaping (@escaping (MediaItem) -> Void) -> Content) {
         self.detail = detail
+        self.remote = remote
+        self.remoteEnabled = remoteEnabled
         self.content = content
         var path = NavigationPath()
         if let initialItem { path.append(initialItem) }
@@ -669,6 +751,7 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
     var body: some View {
         NavigationStack(path: $path) {
             content(open)
+                .environment(\.remoteCatalogFocus, remoteEnabled && path.isEmpty ? remote : nil)
                 .navigationDestination(for: MediaItem.self) { item in
                     if kidsModePolicy.allows(item) {
                         detail(item, open)
@@ -677,6 +760,14 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
                     }
                 }
         }
+        .onAppear {
+            remote?.install(reset: { path = NavigationPath() }, pop: {
+                guard !path.isEmpty else { return false }
+                path.removeLast()
+                return true
+            }, isAtRoot: { path.isEmpty })
+        }
+        .onDisappear { remote?.uninstall() }
     }
 
     private func open(_ item: MediaItem) {

@@ -45,7 +45,10 @@ final class RemoteReceiverTests: XCTestCase {
             XCTAssertEqual(capabilities.httpMethod, "POST")
             let body = try JSONSerialization.jsonObject(with: XCTUnwrap(capabilities.httpBody)) as? [String: Any]
             XCTAssertEqual(body?["SupportsMediaControl"] as? Bool, true)
-            XCTAssertEqual(body?["SupportedCommands"] as? [String], ["DisplayMessage"])
+            XCTAssertEqual(body?["SupportedCommands"] as? [String], [
+                "DisplayMessage", "GoHome", "GoToSearch", "SendString", "MoveUp", "MoveDown", "MoveLeft", "MoveRight",
+                "Select", "Back", "SetVolume", "VolumeUp", "VolumeDown", "Mute", "Unmute", "ToggleMute",
+            ])
         }
     }
 

@@ -54,11 +54,60 @@ final class RemoteReceiverUITests: XCTestCase {
         XCTAssertTrue(stopped)
     }
 
+    @MainActor
+    func testRemoteSearchSelectBackAndNativePlayerVolumeReachTheAuthorizedServer() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_REMOTE_RECEIVER_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the loopback remote receiver fixture.")
+        }
+        continueAfterFailure = false
+        let app = launch(address: address)
+        let registered = try await waitForState(address) { $0.registered }
+        XCTAssertTrue(registered)
+
+        try await general("GoToSearch", ["MoonfinInputId": "remote-search"], to: address)
+        try await general("SendString", ["String": "Remote Fixture", "MoonfinInputId": "remote-search", "MoonfinRevision": "3"], to: address)
+        try await general("SendString", ["String": "stale term", "MoonfinInputId": "remote-search", "MoonfinRevision": "2"], to: address)
+        let second = app.buttons["catalog.item.second"]
+        XCTAssertTrue(second.waitForExistence(timeout: 12), app.debugDescription)
+        try await general("MoveRight", to: address)
+        try await general("MoveRight", to: address)
+        try await general("Select", to: address)
+        XCTAssertTrue(app.navigationBars["Details"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Remote Fixture Second"].exists)
+        try await general("Back", to: address)
+        XCTAssertTrue(second.waitForExistence(timeout: 8))
+        try await general("GoHome", to: address)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 8))
+
+        try await publish(#"{"MessageType":"Play","Data":{"PlayCommand":"PlayNow","ItemIds":["feature"],"MediaSourceId":"fixture-source"}}"#, to: address)
+        let started = try await waitForState(address) { $0.mediaRequests > 0 && $0.volumeReports?.isEmpty == false }
+        XCTAssertTrue(started)
+
+        try await general("SetVolume", ["Volume": "40"], to: address)
+        try await general("VolumeUp", to: address)
+        try await general("VolumeUp", to: address)
+        let raised = try await waitForState(address) { $0.volumeReports?.last == .init(level: 60, muted: false) }
+        XCTAssertTrue(raised)
+        try await general("Mute", to: address)
+        let muted = try await waitForState(address) { $0.volumeReports?.last == .init(level: 60, muted: true) }
+        XCTAssertTrue(muted)
+        try await general("Unmute", to: address)
+        let restored = try await waitForState(address) { $0.volumeReports?.last == .init(level: 60, muted: false) }
+        XCTAssertTrue(restored)
+    }
+
     private struct State: Decodable {
         let registered: Bool
         let mediaRequests: Int
         let audioRequests: Int
         let audioStopped: Bool
+        let volumeReports: [VolumeReport]?
+    }
+
+    private struct VolumeReport: Decodable, Equatable {
+        let level: Int
+        let muted: Bool
     }
 
     private func waitForState(_ address: URL, until ready: (State) -> Bool) async throws -> Bool {
@@ -87,6 +136,12 @@ final class RemoteReceiverUITests: XCTestCase {
         tap(app.buttons["login.signIn"], in: app)
         XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12))
         return app
+    }
+
+    private func general(_ name: String, _ args: [String: String] = [:], to address: URL) async throws {
+        let event = ["MessageType": "GeneralCommand", "Data": ["Name": name, "Arguments": args]] as [String: Any]
+        let data = try JSONSerialization.data(withJSONObject: event)
+        try await publish(String(decoding: data, as: UTF8.self), to: address)
     }
 
     private func publish(_ event: String, to address: URL) async throws {

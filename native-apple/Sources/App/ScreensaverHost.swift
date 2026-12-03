@@ -4,6 +4,8 @@ struct ScreensaverHost<Content: View>: View {
     let catalog: CatalogModel
     let available: Bool
     let previewRequest: UUID?
+    var remoteActivity: UUID? = nil
+    var onVisibilityChanged: (Bool) -> Void = { _ in }
     @ViewBuilder let content: () -> Content
     @Environment(\.scenePhase) private var scenePhase
     @State private var idle = ScreensaverIdleState()
@@ -45,6 +47,11 @@ struct ScreensaverHost<Content: View>: View {
         .onChange(of: previewRequest) { _, request in
             if request != nil { idle.preview() }
         }
+        .onChange(of: remoteActivity) { _, activity in
+            guard activity != nil else { return }
+            if !idle.dismiss(at: now) { idle.activity(at: now) }
+        }
+        .onChange(of: idle.isShowing, initial: true) { _, showing in onVisibilityChanged(showing) }
         .task(id: idle.deadline) {
             guard let deadline = idle.deadline else { return }
             do {

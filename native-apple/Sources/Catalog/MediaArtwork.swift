@@ -52,9 +52,8 @@ struct MediaTile: View {
 
     var body: some View {
         let current = catalog.resolved(item)
-        Button {
-            open(current)
-        } label: {
+        let activate = { open(current) }
+        Button(action: activate) {
             VStack(alignment: .leading, spacing: 6) {
                 Color.clear
                     .aspectRatio(wide ? 16 / 9.0 : aspectRatio, contentMode: .fit)
@@ -100,6 +99,7 @@ struct MediaTile: View {
         .accessibilityLabel(current.name)
         .accessibilityHint(current.metadata)
         .accessibilityIdentifier("catalog.item.\(current.id)")
+        .modifier(RemoteCatalogTileFocus(activate: activate))
     }
 
     private var aspectRatio: Double {

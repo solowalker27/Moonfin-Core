@@ -84,6 +84,7 @@ final class NativePlayerSession {
     @ObservationIgnored private var liveTVSeekableObservation: NSKeyValueObservation?
     @ObservationIgnored private var transportObservation: NSKeyValueObservation?
     @ObservationIgnored private var editsOriginalMute: Bool?
+    @ObservationIgnored private var lastNonzeroPlaybackVolume: Float = 1
     @ObservationIgnored private var resumeAfterEdit = true
     @ObservationIgnored private var seeking = false
     @ObservationIgnored private var partTransitionTask: Task<Void, Never>?
@@ -225,9 +226,40 @@ final class NativePlayerSession {
     }
 
     func togglePlaybackMute() {
-        if let original = editsOriginalMute { editsOriginalMute = !original }
-        else { player.isMuted.toggle() }
+        setUserPlaybackMute(!userPlaybackMuted)
         onActivity?()
+    }
+
+    func applyRemoteVolume(_ command: RemotePlaybackVolume) {
+        if player.volume > 0 { lastNonzeroPlaybackVolume = player.volume }
+        switch command {
+        case .set(let gain):
+            setRemotePlaybackGain(gain)
+        case .step(let direction):
+            let current = userPlaybackMuted ? 0 : player.volume
+            setRemotePlaybackGain(current + (direction > 0 ? 0.1 : -0.1))
+        case .mute(let muted):
+            setUserPlaybackMute(muted)
+            if !muted && player.volume == 0 { player.volume = lastNonzeroPlaybackVolume }
+        case .toggleMute:
+            let muted = !userPlaybackMuted && player.volume > 0
+            setUserPlaybackMute(muted)
+            if !muted && player.volume == 0 { player.volume = lastNonzeroPlaybackVolume }
+        }
+        if startedReporting { reportProgress() }
+        onActivity?()
+    }
+
+    private var userPlaybackMuted: Bool { editsOriginalMute ?? player.isMuted }
+
+    private func setUserPlaybackMute(_ muted: Bool) {
+        if editsOriginalMute != nil { editsOriginalMute = muted }
+        else { player.isMuted = muted }
+    }
+
+    private func setRemotePlaybackGain(_ gain: Float) {
+        player.volume = min(max(gain, 0), 1)
+        setUserPlaybackMute(player.volume == 0)
     }
 
     func stepPlaybackSpeed(by direction: Int) {
@@ -967,13 +999,14 @@ final class NativePlayerSession {
         let position = time ?? currentMediaTime
         let paused = isPaused
         let muted = player.isMuted
+        let gain = Int((player.volume * 100).rounded())
         let canSeek = !request.isLive || liveTVTimeShift != nil
         let previous = reportTask
         lastProgressReport = Date()
         lastReportedPause = paused
         reportTask = Task {
             await previous?.value
-            await server.report(event, stream: stream, seconds: position, paused: paused, muted: muted, canSeek: canSeek)
+            await server.report(event, stream: stream, seconds: position, paused: paused, muted: muted, volume: gain, canSeek: canSeek)
         }
     }
 

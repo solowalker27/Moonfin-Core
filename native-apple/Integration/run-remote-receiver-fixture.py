@@ -15,6 +15,7 @@ import wave
 
 TOKEN = "receiver-fixture-token"
 TITLE = {"Id": "feature", "Type": "Movie", "Name": "Remote Fixture Feature", "RunTimeTicks": 180000000}
+SECOND = {"Id": "second", "Type": "Movie", "Name": "Remote Fixture Second", "RunTimeTicks": 180000000}
 AUDIO = {"Id": "audio", "Type": "Audio", "Name": "Remote Fixture Audio", "RunTimeTicks": 1200000000}
 MEDIA = Path(__file__).resolve().parents[1] / "Resources" / "Demo.mp4"
 WEBSOCKET_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -55,7 +56,8 @@ class Fixture(BaseHTTPRequestHandler):
             self.json({"ServerName": "Receiver Fixture"})
         elif target.path == "/fixture/state":
             self.json({"registered": self.server.registered, "mediaRequests": self.server.media_requests,
-                       "audioRequests": self.server.audio_requests, "audioStopped": self.server.audio_stopped})
+                       "audioRequests": self.server.audio_requests, "audioStopped": self.server.audio_stopped,
+                       "volumeReports": self.server.volume_reports[:]})
         elif target.path == "/socket" and query.get("ApiKey") == [TOKEN] and query.get("deviceId"):
             self.events()
         elif target.path == "/Videos/feature/stream" and query.get("api_key") == [TOKEN]:
@@ -70,6 +72,10 @@ class Fixture(BaseHTTPRequestHandler):
             self.json(TITLE)
         elif target.path == "/Users/viewer/Items/audio":
             self.json(AUDIO)
+        elif target.path == "/Users/viewer/Items/second":
+            self.json(SECOND)
+        elif target.path == "/Users/viewer/Items" and query.get("SearchTerm") == ["Remote Fixture"]:
+            self.json({"Items": [TITLE, SECOND], "TotalRecordCount": 2})
         elif target.path.endswith("/Latest"):
             self.json([])
         elif target.path.startswith(("/Users/", "/Shows/", "/UserItems/")):
@@ -97,6 +103,8 @@ class Fixture(BaseHTTPRequestHandler):
                 {"Id": "fixture-source", "RunTimeTicks": ticks, "SupportsDirectPlay": True}
             ]})
         elif path.startswith("/Sessions/Playing"):
+            if payload.get("ItemId") == "feature" and isinstance(payload.get("VolumeLevel"), int):
+                self.server.volume_reports.append({"level": payload["VolumeLevel"], "muted": payload.get("IsMuted", False)})
             if path.endswith("/Stopped") and payload.get("ItemId") == "audio":
                 self.server.audio_stopped = True
             self.respond(204)
@@ -148,5 +156,6 @@ if __name__ == "__main__":
         server.media_requests = 0
         server.audio_requests = 0
         server.audio_stopped = False
+        server.volume_reports = []
         print(f"MOONFIN_REMOTE_RECEIVER_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

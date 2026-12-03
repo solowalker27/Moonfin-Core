@@ -148,7 +148,8 @@ struct PlaybackServer {
         }
     }
 
-    func report(_ event: PlaybackEvent, stream: Stream, seconds: Double, paused: Bool, muted: Bool, canSeek: Bool? = nil) async {
+    func report(_ event: PlaybackEvent, stream: Stream, seconds: Double, paused: Bool, muted: Bool,
+                volume: Int? = nil, canSeek: Bool? = nil) async {
         if let plex {
             await plex.report(event, playback: request, stream: stream, seconds: seconds, paused: paused)
             return
@@ -163,6 +164,7 @@ struct PlaybackServer {
             "PlayMethod": stream.method,
             "RepeatMode": "RepeatNone"
         ]
+        payload["VolumeLevel"] = volume
         payload["MediaSourceId"] = stream.sourceID
         payload["PlaySessionId"] = stream.sessionID
         payload["LiveStreamId"] = stream.liveStreamID

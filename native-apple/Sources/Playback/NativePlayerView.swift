@@ -20,6 +20,7 @@ struct NativePlayerView: View {
     let watchParty: MoonbaseWatchPartyPlayer?
     private var synchronized: Bool { syncPlay != nil || watchParty != nil }
     let remoteSignal: RemotePlaybackSignal?
+    @Environment(RemotePlaybackVolumeControl.self) private var remoteVolume: RemotePlaybackVolumeControl?
     let allowsKeyboardInput: Bool
     let onKeyboardQueueStep: ((PlaybackKeyboardAction) -> Bool)?
 
@@ -182,6 +183,8 @@ struct NativePlayerView: View {
             PlaybackInformationView(session: session)
         }
         .interactiveDismissDisabled(synchronized)
+        .onAppear { if !synchronized { remoteVolume?.attach(session) } }
+        .onDisappear { remoteVolume?.detach(session) }
         .task {
             if let syncPlay {
                 await syncPlay.coordinator.play(session, selection: syncPlay.selection)

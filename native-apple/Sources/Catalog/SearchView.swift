@@ -4,6 +4,7 @@ struct SearchView: View {
     let catalog: CatalogModel
     let accounts: Accounts
     let open: (MediaItem) -> Void
+    var remoteInput: RemoteSearchInput? = nil
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @State private var query = ""
     @State private var responses: [NativeSearchSections.Phase: NativeSearchSections.Response] = [:]
@@ -135,6 +136,9 @@ struct SearchView: View {
             }
         }
         .modifier(FederatedTitleGate(accounts: accounts, tab: .search, selection: $foreignSelection))
+        .onChange(of: remoteInput?.updateID, initial: true) { _, _ in
+            if let remoteInput { query = remoteInput.text }
+        }
         .onChange(of: searchQuery) { selectedCategory = nil }
         .task(id: searchQuery) { await search(searchQuery) }
         .task(id: kidsModePolicy.enabled) { await checkSmartSearch() }
