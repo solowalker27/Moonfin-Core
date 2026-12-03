@@ -1,0 +1,22 @@
+import Foundation
+
+struct PlaybackRequest: Identifiable {
+    let title: String
+    let itemID: String
+    let serverURL: URL?
+    let userID: String
+    let authorization: String
+    let accessToken: String
+    let usesJellyfinEDL: Bool
+    var resumeTicks: Int64 = 0
+    var mediaSourceID: String? = nil
+    var runtimeTicks: Int64? = nil
+    var localURL: URL? = nil
+    var isAudio = false
+    var isLive = false
+    var deviceID: String? = nil
+    var maxStreamingBitrate: Int? = nil
+    var supportsMediaSegments = false
+
+    var id: String { (serverURL?.absoluteString ?? "") + "#" + itemID }
+}

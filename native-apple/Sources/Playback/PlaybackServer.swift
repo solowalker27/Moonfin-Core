@@ -1,0 +1,273 @@
+import Foundation
+
+struct PlaybackServer {
+    struct Stream {
+        let url: URL
+        let sourceID: String?
+        let sessionID: String?
+        let liveStreamID: String?
+        let runtime: Double?
+        let method: String
+    }
+
+    struct Segment: Decodable, Equatable {
+        let type: String
+        let startTicks: Int64
+        let endTicks: Int64
+
+        enum CodingKeys: String, CodingKey {
+            case type = "Type"
+            case startTicks = "StartTicks"
+            case endTicks = "EndTicks"
+        }
+
+        var title: String { type.caseInsensitiveCompare("Intro") == .orderedSame ? "Skip Intro" : "Skip Credits" }
+        var range: Range<Double> { Double(startTicks) / 10_000_000..<Double(endTicks) / 10_000_000 }
+    }
+
+    enum PlaybackEvent: String {
+        case start = "Sessions/Playing"
+        case progress = "Sessions/Playing/Progress"
+        case stop = "Sessions/Playing/Stopped"
+    }
+
+    let request: PlaybackRequest
+    let baseURL: URL
+
+    func resolve(forceTranscoding: Bool = false) async throws -> Stream {
+        var payload: [String: Any] = [
+            "UserId": request.userID,
+            "EnableDirectPlay": !forceTranscoding && !request.isLive,
+            "EnableDirectStream": !forceTranscoding,
+            "EnableTranscoding": true,
+            "AutoOpenLiveStream": request.isLive,
+            "DeviceProfile": Self.deviceProfile
+        ]
+        payload["MediaSourceId"] = request.mediaSourceID
+        payload["MaxStreamingBitrate"] = request.maxStreamingBitrate
+
+        let path = baseURL.appending(component: "Items").appending(component: request.itemID).appending(component: "PlaybackInfo")
+        let url = path.appending(queryItems: [URLQueryItem(name: "userId", value: request.userID)])
+        let data = try await send(url, method: "POST", body: payload, timeout: 180)
+
+        let info = try JSONDecoder().decode(PlaybackInfo.self, from: data)
+        guard info.errorCode == nil else {
+            throw PlaybackFailure("The server could not prepare a compatible stream.")
+        }
+        let candidate: Source?
+        if let sourceID = request.mediaSourceID {
+            candidate = info.sources.first { $0.id.caseInsensitiveCompare(sourceID) == .orderedSame }
+        } else {
+            candidate = info.sources.first
+        }
+        guard let source = candidate else { throw PlaybackFailure("The server did not provide the selected media source.") }
+
+        let urlAndMethod: (URL, String)
+        let basename = request.isAudio ? "Audio" : "Videos"
+        let directPath = baseURL.appending(component: basename).appending(component: request.itemID).appending(component: "stream")
+
+        if source.supportsDirectPlay == true, !request.isLive, !forceTranscoding {
+            urlAndMethod = (directPath.appending(queryItems: [URLQueryItem(name: "Static", value: "true")]), "DirectPlay")
+        } else if let transcoding = source.transcodingURL {
+            urlAndMethod = (try resolveServerURL(transcoding), "Transcode")
+        } else if let direct = source.directStreamURL, !forceTranscoding {
+            urlAndMethod = (try resolveServerURL(direct), "DirectStream")
+        } else {
+            throw PlaybackFailure("The server did not provide a stream compatible with the native player.")
+        }
+
+        guard var streamURL = URLComponents(url: urlAndMethod.0, resolvingAgainstBaseURL: false),
+              PlaybackHTTP.sameOrigin(baseURL, urlAndMethod.0) else {
+            throw PlaybackFailure("The server returned a stream on a different address.")
+        }
+
+        var query = streamURL.queryItems ?? []
+        // Keep the player timeline aligned with the media. AVPlayer resumes by seeking.
+        query.removeAll { $0.name.caseInsensitiveCompare("StartTimeTicks") == .orderedSame }
+        func appendIfAbsent(_ name: String, _ value: String?) {
+            guard let value, !value.isEmpty, !query.contains(where: {
+                $0.name.caseInsensitiveCompare(name) == .orderedSame
+            }) else { return }
+            query.append(URLQueryItem(name: name, value: value))
+        }
+        appendIfAbsent("MediaSourceId", source.id)
+        appendIfAbsent("PlaySessionId", info.sessionID)
+        appendIfAbsent("LiveStreamId", source.liveStreamID)
+        appendIfAbsent("DeviceId", request.deviceID)
+        appendIfAbsent("api_key", request.accessToken)
+        streamURL.queryItems = query
+        guard let finalURL = streamURL.url else { throw PlaybackFailure("The server provided an invalid stream address.") }
+
+        let ticks = source.runtimeTicks ?? request.runtimeTicks ?? 0
+        return Stream(
+            url: finalURL,
+            sourceID: source.id,
+            sessionID: info.sessionID,
+            liveStreamID: source.liveStreamID,
+            runtime: ticks > 0 && !request.isLive ? Double(ticks) / 10_000_000 : nil,
+            method: urlAndMethod.1
+        )
+    }
+
+    func loadSegments() async throws -> [Segment] {
+        let url = baseURL.appending(component: "MediaSegments").appending(component: request.itemID)
+        let data = try await send(url)
+        let index = try JSONDecoder().decode(Segments.self, from: data)
+        return index.items.filter {
+            ["intro", "outro"].contains($0.type.lowercased()) && $0.startTicks >= 0 && $0.endTicks > $0.startTicks
+        }
+    }
+
+    func report(_ event: PlaybackEvent, stream: Stream, seconds: Double, paused: Bool, muted: Bool) async {
+        let ticks = Int64(exactly: (seconds * 10_000_000).rounded()) ?? 0
+        var payload: [String: Any] = [
+            "ItemId": request.itemID,
+            "PositionTicks": max(0, ticks),
+            "CanSeek": !request.isLive,
+            "IsPaused": paused,
+            "IsMuted": muted,
+            "PlayMethod": stream.method,
+            "RepeatMode": "RepeatNone"
+        ]
+        payload["MediaSourceId"] = stream.sourceID
+        payload["PlaySessionId"] = stream.sessionID
+        payload["LiveStreamId"] = stream.liveStreamID
+
+        _ = try? await send(baseURL.appending(path: event.rawValue), method: "POST", body: payload)
+        if event == .stop { await release(stream) }
+    }
+
+    func release(_ stream: Stream) async {
+        if let liveStreamID = stream.liveStreamID {
+            let url = baseURL.appending(path: "LiveStreams/Close")
+                .appending(queryItems: [URLQueryItem(name: "LiveStreamId", value: liveStreamID)])
+            _ = try? await send(url, method: "POST")
+        }
+        if stream.method == "Transcode", let deviceID = request.deviceID, let sessionID = stream.sessionID {
+            let url = baseURL.appending(path: "Videos/ActiveEncodings").appending(queryItems: [
+                URLQueryItem(name: "deviceId", value: deviceID),
+                URLQueryItem(name: "playSessionId", value: sessionID)
+            ])
+            _ = try? await send(url, method: "DELETE")
+        }
+    }
+
+    private func send(_ url: URL, method: String = "GET", body: [String: Any]? = nil, timeout: TimeInterval = 15) async throws -> Data {
+        var http = URLRequest(url: url, timeoutInterval: timeout)
+        http.httpMethod = method
+        http.setValue(request.authorization, forHTTPHeaderField: "Authorization")
+        http.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let body {
+            http.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            http.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        let (data, response) = try await PlaybackHTTP.data(for: http)
+        guard (200..<300).contains(response.statusCode) else {
+            throw PlaybackFailure("The server returned HTTP \(response.statusCode) while preparing playback.")
+        }
+        return data
+    }
+
+    private func resolveServerURL(_ path: String) throws -> URL {
+        guard let relative = URLComponents(string: path) else {
+            throw PlaybackFailure("The server provided an invalid stream address.")
+        }
+        if let absolute = relative.url, relative.scheme != nil || relative.host != nil {
+            return absolute
+        }
+        guard var result = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
+            throw PlaybackFailure("The server provided an invalid stream address.")
+        }
+        let basePath = result.percentEncodedPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let streamPath = relative.percentEncodedPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let includesBase = streamPath == basePath || streamPath.hasPrefix(basePath + "/")
+        result.percentEncodedPath = "/" + ([includesBase ? "" : basePath, streamPath].filter { !$0.isEmpty }).joined(separator: "/")
+        result.percentEncodedQuery = relative.percentEncodedQuery
+        guard let url = result.url else { throw PlaybackFailure("The server provided an invalid stream address.") }
+        return url
+    }
+
+    private struct PlaybackInfo: Decodable {
+        let sources: [Source]
+        let sessionID: String?
+        let errorCode: String?
+
+        enum CodingKeys: String, CodingKey {
+            case sources = "MediaSources"
+            case sessionID = "PlaySessionId"
+            case errorCode = "ErrorCode"
+        }
+    }
+
+    private struct Source: Decodable {
+        let id: String
+        let supportsDirectPlay: Bool?
+        let directStreamURL: String?
+        let transcodingURL: String?
+        let liveStreamID: String?
+        let runtimeTicks: Int64?
+
+        enum CodingKeys: String, CodingKey {
+            case id = "Id"
+            case supportsDirectPlay = "SupportsDirectPlay"
+            case directStreamURL = "DirectStreamUrl"
+            case transcodingURL = "TranscodingUrl"
+            case liveStreamID = "LiveStreamId"
+            case runtimeTicks = "RunTimeTicks"
+        }
+    }
+
+    private struct Segments: Decodable {
+        let items: [Segment]
+
+        enum CodingKeys: String, CodingKey {
+            case items = "Items"
+        }
+    }
+
+    private static let deviceProfile: [String: Any] = [
+        "Name": "Moonfin Native",
+        "MaxStreamingBitrate": 120_000_000,
+        "MaxStaticBitrate": 150_000_000,
+        "MusicStreamingTranscodingBitrate": 384_000,
+        "DirectPlayProfiles": [
+            [
+                "Container": "mp4,m4v,mov",
+                "Type": "Video",
+                "VideoCodec": "h264,hevc",
+                "AudioCodec": "aac,mp3,ac3,eac3,alac"
+            ],
+            [
+                "Container": "mp3,m4a,m4b,aac,flac,alac,wav",
+                "Type": "Audio"
+            ]
+        ],
+        "TranscodingProfiles": [
+            [
+                "Container": "ts", "Type": "Video", "Protocol": "hls",
+                "Context": "Streaming", "VideoCodec": "h264", "AudioCodec": "aac",
+                "MaxAudioChannels": "2", "MinSegments": 1, "SegmentLength": 3,
+                "BreakOnNonKeyFrames": true
+            ],
+            [
+                "Container": "aac", "Type": "Audio", "Protocol": "hls",
+                "Context": "Streaming", "AudioCodec": "aac", "MaxAudioChannels": "2"
+            ]
+        ],
+        "SubtitleProfiles": [
+            ["Format": "vtt", "Method": "Hls"],
+            ["Format": "srt", "Method": "Hls"],
+            ["Format": "mov_text", "Method": "Embed"],
+            ["Format": "pgs", "Method": "Encode"],
+            ["Format": "dvdsub", "Method": "Encode"],
+            ["Format": "ass", "Method": "Encode"]
+        ]
+    ]
+}
+
+struct PlaybackFailure: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+
+    init(_ message: String) { self.message = message }
+}
