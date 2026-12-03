@@ -9,6 +9,17 @@ struct TrailerChoice: Identifiable {
     var item: MediaItem? = nil
     var url: URL? = nil
 
+    enum RemotePresentation: Equatable {
+        case inline
+        case external(canPlayInline: Bool)
+    }
+
+    func remotePresentation(prefersExternal: Bool) -> RemotePresentation? {
+        guard item == nil, let url else { return nil }
+        let directMedia = ["mp4", "mov", "m4v", "m3u8"].contains(url.pathExtension.lowercased())
+        return directMedia && !prefersExternal ? .inline : .external(canPlayInline: directMedia)
+    }
+
     static func make(local: [MediaItem], remote: [MediaItem.RemoteTrailer]) -> [Self] {
         var seen = Set<String>()
         let files = local.compactMap { item -> Self? in
@@ -40,7 +51,7 @@ struct TrailerChoice: Identifiable {
         return (title.isEmpty ? fallback : title, subtitled)
     }
 
-    private static func youtubeID(_ components: URLComponents) -> String? {
+    static func youtubeID(_ components: URLComponents) -> String? {
         let host = components.host?.lowercased()
         let path = components.path.split(separator: "/")
         var candidate: String?
@@ -65,8 +76,10 @@ struct TrailerChoice: Identifiable {
 struct TrailerChooserButton: View {
     let choices: [TrailerChoice]
     let play: (MediaItem) -> Void
+    var prefersExternal = false
 
     @Environment(\.openURL) private var openURL
+    @Environment(\.kidsModePolicy) private var kidsModePolicy
     @State private var showing = false
     @State private var selection: TrailerChoice?
     @State private var remote: TrailerChoice?
@@ -108,13 +121,19 @@ struct TrailerChooserButton: View {
     private func openSelection() {
         guard let choice = selection else { return }
         selection = nil
+        guard kidsModePolicy.allows(.externalLinks) else { return }
         if let item = choice.item {
             play(item)
-        } else if let url = choice.url {
-            if ["mp4", "mov", "m4v", "m3u8"].contains(url.pathExtension.lowercased()) {
-                remote = choice
-            } else {
-                openURL(url) { accepted in if !accepted { error = true } }
+            return
+        }
+        guard let url = choice.url, let presentation = choice.remotePresentation(prefersExternal: prefersExternal) else { return }
+        switch presentation {
+        case .inline:
+            remote = choice
+        case .external(let canPlayInline):
+            openURL(url) { accepted in
+                guard !accepted else { return }
+                if canPlayInline { remote = choice } else { error = true }
             }
         }
     }

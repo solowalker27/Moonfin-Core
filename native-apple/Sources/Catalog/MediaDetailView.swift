@@ -8,12 +8,15 @@ struct MediaDetailView: View {
     var download: ((MediaItem, OfflineDownloadQuality) -> Void)? = nil
     var playContainer: ((ContainerPlaybackPlan) -> Void)? = nil
     var syncPlay: SyncPlayCoordinator? = nil
+    var trailerContext: MoonbaseFeatureContext? = nil
 
     @State private var fetched: MediaItem?
     @State private var children: [MediaItem] = []
     @State private var related: [MediaItem] = []
     @State private var extras: [MediaItem] = []
     @State private var trailers: [MediaItem] = []
+    @State private var checkedTrailersFor: String?
+    @State private var discoveredTrailer: (TrailerLookup, TrailerChoice)?
     @State private var reviews: [TitleReview] = []
     @State private var mediaSourceID: String?
     @State private var message: String?
@@ -27,6 +30,7 @@ struct MediaDetailView: View {
     @State private var metadataAccountID: String?
     @State private var playbackPreparation: Task<Void, Never>?
     @AppStorage("resumePlayback") private var resumePlayback = true
+    @AppStorage(TrailerPlaybackPreferences.storageKey) private var trailerPreferencesData = Data()
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.locale) private var locale
     @Environment(\.kidsModePolicy) private var kidsModePolicy
@@ -34,10 +38,33 @@ struct MediaDetailView: View {
     @Environment(DownloadLibrary.self) private var downloads
     #endif
 
+    private struct TrailerLookup: Equatable {
+        let itemID: String
+        let context: MoonbaseFeatureContext
+        let query: TitleTrailerFallback.Query
+    }
+
     private var current: MediaItem { catalog.resolved(fetched ?? item) }
+
+    private var trailerLookup: TrailerLookup? {
+        guard checkedTrailersFor == item.id, fetched?.id == item.id,
+              let trailerContext, trailerContext.session == catalog.server?.session,
+              let query = TitleTrailerFallback.Query(item: current, localTrailers: trailers,
+                                                    allowsExternalLinks: kidsModePolicy.allows(.externalLinks)) else { return nil }
+        return TrailerLookup(itemID: item.id, context: trailerContext, query: query)
+    }
+
     private var linkedTrailers: [TrailerChoice] {
         guard kidsModePolicy.allows(.externalLinks) else { return [] }
-        return TrailerChoice.make(local: [], remote: current.remoteTrailers ?? [])
+        let choices = TrailerChoice.make(local: [], remote: current.remoteTrailers ?? [])
+        if choices.isEmpty, let discoveredTrailer, discoveredTrailer.0 == trailerLookup {
+            return [discoveredTrailer.1]
+        }
+        return choices
+    }
+
+    private var opensTrailersExternally: Bool {
+        TrailerPlaybackPreferences(data: trailerPreferencesData).opensExternally(accountID: catalog.server?.session.accountID ?? "demo")
     }
 
     private var metadataSession: ServerSession? {
@@ -82,6 +109,7 @@ struct MediaDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .task(id: item.id) { await load() }
+        .task(id: trailerLookup) { await discoverTrailer(trailerLookup) }
         .task(id: metadataSession) {
             metadataAccountID = nil
             guard let session = metadataSession,
@@ -166,7 +194,8 @@ struct MediaDetailView: View {
             }
             actions
             if !linkedTrailers.isEmpty {
-                TrailerChooserButton(choices: TrailerChoice.make(local: trailers, remote: []) + linkedTrailers, play: play)
+                TrailerChooserButton(choices: TrailerChoice.make(local: trailers, remote: []) + linkedTrailers,
+                                     play: play, prefersExternal: opensTrailersExternally)
             }
             if current.type == "Photo" {
                 PhotoGalleryButton(catalog: catalog, photo: current)
@@ -466,8 +495,16 @@ struct MediaDetailView: View {
         #endif
     }
 
+    private func discoverTrailer(_ request: TrailerLookup?) async {
+        discoveredTrailer = nil
+        guard let request, let choice = try? await TitleTrailerFallback(context: request.context).trailer(request.query),
+              !Task.isCancelled, request == trailerLookup else { return }
+        discoveredTrailer = (request, choice)
+    }
+
     private func load() async {
         guard kidsModePolicy.allows(item) else { return }
+        checkedTrailersFor = nil
         let showChildren = item.hasChildren
         loadingChildren = showChildren
         defer { loadingChildren = false }
@@ -501,8 +538,10 @@ struct MediaDetailView: View {
         let trailerItems = await previews
         guard !Task.isCancelled else { return }
         related = siblings
-        extras = bonusItems
-        trailers = trailerItems
+        extras = bonusItems.filter { !$0.isTrailer }
+        var seen = Set<String>()
+        trailers = (trailerItems + bonusItems.filter(\.isTrailer)).filter { !$0.id.isEmpty && seen.insert($0.id).inserted }
+        checkedTrailersFor = item.id
     }
 
     private func mutate(_ operation: @escaping @MainActor () async throws -> Void) {

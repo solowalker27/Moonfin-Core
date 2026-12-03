@@ -3,6 +3,32 @@ import XCTest
 #if os(iOS)
 final class FederatedSearchUITests: XCTestCase {
     @MainActor
+    func testTitleDetailFindsAuthenticatedTrailerAndKeepsExistingServerTrailer() throws {
+        let fixture = try fixtureURL()
+        let app = launchChooser()
+        signIn(on: fixture.appendingPathComponent("scope"), with: app, password: nil)
+        openSearch(in: app)
+        let field = app.searchFields.firstMatch
+        tap(field)
+        field.typeText("Alien")
+        tap(app.buttons["Scope Alien"])
+        let chooser = app.buttons["detail.trailer-chooser"]
+        for _ in 0..<4 where !chooser.isHittable { app.swipeUp() }
+        tap(chooser)
+        XCTAssertTrue(app.buttons["Online Trailer"].waitForExistence(timeout: 10), app.debugDescription)
+        tap(app.buttons["Done"])
+        tap(app.navigationBars["Details"].buttons.firstMatch)
+
+        tap(field)
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Alien".count) + "Linked")
+        tap(app.buttons["Linked Feature"])
+        for _ in 0..<4 where !chooser.isHittable { app.swipeUp() }
+        tap(chooser)
+        XCTAssertTrue(app.buttons["Server Preview"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(app.buttons["Online Trailer"].exists)
+    }
+
+    @MainActor
     func testMergedLibraryYearsComeFromBothAuthorizedSourcesAndCanBeCombined() throws {
         let app = try launchWithTwoOpenServers()
         tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)

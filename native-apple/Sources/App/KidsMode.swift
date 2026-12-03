@@ -25,7 +25,7 @@ struct KidsModePolicy: Equatable, Sendable {
         guard enabled else { return true }
         let type = item.type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let collection = item.collectionType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return collection != "livetv" && !["livetv", "tvchannel", "livetvchannel", "program", "recording", "trailer"].contains(type)
+        return collection != "livetv" && !item.isTrailer && !["livetv", "tvchannel", "livetvchannel", "program", "recording", "trailer"].contains(type)
     }
 
     func visibleItems(_ items: [MediaItem]) -> [MediaItem] {

@@ -14,6 +14,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
     home_genres = False
     library_filters = False
     year_facets = False
+    trailer_fallback = False
 
     def do_GET(self):
         if self.path == "/release-people":
@@ -45,6 +46,11 @@ class FixtureHandler(BaseHTTPRequestHandler):
             ]})
         elif server == "seerr" and path == "/Moonfin/Seerr/Api/movie/4242":
             self.reply({"id": 4242, "title": "Arrival Request", "overview": "Authenticated request details"})
+        elif self.trailer_fallback and server == "scope" and path == "/Moonfin/Tmdb/Details":
+            if query != {"type": ["movie"], "tmdbId": ["4422"]}:
+                self.send_error(422)
+                return
+            self.reply({"trailerUrl": "https://www.youtube.com/watch?v=JtqIas3bYhg"})
         elif path == "/Users/fixture/Views":
             views = [{"Id": "movies", "Name": f"{server.title()} Movies", "Type": "CollectionFolder", "CollectionType": "movies"},
                      {"Id": "books", "Name": f"{server.title()} Reading Room", "Type": "CollectionFolder", "CollectionType": "books"}]
@@ -114,7 +120,9 @@ class FixtureHandler(BaseHTTPRequestHandler):
         elif path == "/Users/fixture/Items" and "SearchTerm" in query:
             term = query["SearchTerm"][0].casefold()
             item = self.movie(server, "Alien")
-            if term == "alice":
+            if self.trailer_fallback and server == "scope" and term == "linked":
+                self.page([{"Id": "linked", "Name": "Linked Feature", "Type": "Movie"}])
+            elif term == "alice":
                 self.page([{"Id": "alice-film", "Name": "Alice Film", "Type": "Movie"},
                            {"Id": "alice-show", "Name": "Alice Show", "Type": "Series"}])
             elif term == "orion" and query.get("ParentId") == ["books"]:
@@ -163,8 +171,14 @@ class FixtureHandler(BaseHTTPRequestHandler):
                     self.page([{"Id": "browse-initial", "Name": "Alpha Library First Page", "Type": "Movie"}])
             else:
                 self.page([self.movie(server, "Alien")])
+        elif self.trailer_fallback and server == "scope" and path == "/Users/fixture/Items/linked":
+            self.reply({"Id": "linked", "Name": "Linked Feature", "Type": "Movie", "ProviderIds": {"Tmdb": "5500"},
+                        "RemoteTrailers": [{"Name": "Server Preview", "Url": "https://www.youtube.com/watch?v=SQsSqU2S8dk"}]})
         elif path == "/Users/fixture/Items/shared":
-            self.reply(self.movie(server, "Feature Details"))
+            item = self.movie(server, "Feature Details")
+            if self.trailer_fallback and server == "scope":
+                item["ProviderIds"] = {"Tmdb": "4422"}
+            self.reply(item)
         elif path == "/Users/fixture/Items/resume-shared":
             self.reply({"Id": "resume-shared", "Name": f"{server.title()} Resume Details", "Type": "Movie"})
         elif path == "/Users/fixture/Items/next-shared":
@@ -250,11 +264,13 @@ if __name__ == "__main__":
     parser.add_argument("--home-genres", action="store_true")
     parser.add_argument("--library-filters", action="store_true")
     parser.add_argument("--year-facets", action="store_true")
+    parser.add_argument("--trailer-fallback", action="store_true")
     args = parser.parse_args()
     FixtureHandler.latest_paging = args.latest_paging
     FixtureHandler.home_genres = args.home_genres
     FixtureHandler.library_filters = args.library_filters
     FixtureHandler.year_facets = args.year_facets
+    FixtureHandler.trailer_fallback = args.trailer_fallback
     with ThreadingHTTPServer(("127.0.0.1", args.port), FixtureHandler) as server:
         print(f"MOONFIN_FEDERATED_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

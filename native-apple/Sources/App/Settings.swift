@@ -11,6 +11,7 @@ struct MoonfinSettingsView: View {
     @AppStorage(NativeBuiltInTheme.storageKey) private var builtInTheme = NativeBuiltInTheme.moonfin
     @AppStorage(ThemeStoreLibrary.storageKey) private var themeData = Data()
     @AppStorage("resumePlayback") private var resume = true
+    @AppStorage(TrailerPlaybackPreferences.storageKey) private var trailerPreferencesData = Data()
     @AppStorage("autoplayNextEpisode") private var autoplayNextEpisode = true
     @AppStorage("stillWatchingBehavior") private var stillWatchingBehavior = StillWatchingBehavior.disabled
     @AppStorage("applyEDL") private var applyEDL = true
@@ -38,6 +39,17 @@ struct MoonfinSettingsView: View {
     private var calendarContext: MoonbaseFeatureContext? {
         guard kidsModePolicy.allows(.calendar) else { return nil }
         return accounts.featureMoonbaseContext(for: accounts.active)
+    }
+
+    private var opensTrailersExternally: Binding<Bool> {
+        let accountID = accounts.active?.accountID ?? "demo"
+        return Binding(get: {
+            TrailerPlaybackPreferences(data: trailerPreferencesData).opensExternally(accountID: accountID)
+        }, set: { enabled in
+            var preferences = TrailerPlaybackPreferences(data: trailerPreferencesData)
+            preferences.setOpenExternally(enabled, accountID: accountID)
+            trailerPreferencesData = preferences.data
+        })
     }
 
     var body: some View {
@@ -211,6 +223,8 @@ struct MoonfinSettingsView: View {
                     .accessibilityIdentifier("syncPlay.settings")
                 }
                 Toggle("Resume from Last Position", isOn: $resume)
+                Toggle("Open Trailers Externally", isOn: opensTrailersExternally)
+                    .accessibilityIdentifier("settings.externalTrailers")
                 Toggle("Autoplay Next Episode", isOn: $autoplayNextEpisode)
                     .accessibilityIdentifier("settings.autoplayNextEpisode")
                 if let account = accounts.active {

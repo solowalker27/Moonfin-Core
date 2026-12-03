@@ -392,11 +392,15 @@ struct MoonfinLibraryShell: View {
             LibraryItemsView(catalog: catalog, library: favorites ? nil : item,
                              initialFilter: favorites ? .favorite : .all, open: open)
         } else {
+            let trailerContext = kidsModePolicy.allows(.externalLinks) && accounts.active == catalog.server?.session
+                ? accounts.featureMoonbaseContext(for: catalog.server?.session) : nil
             #if os(iOS)
             MediaDetailView(catalog: catalog, item: item, play: play, open: open,
-                            download: canStartDownloads ? download : nil, playContainer: play, syncPlay: syncPlay)
+                            download: canStartDownloads ? download : nil, playContainer: play, syncPlay: syncPlay,
+                            trailerContext: trailerContext)
             #else
-            MediaDetailView(catalog: catalog, item: item, play: play, open: open, playContainer: play, syncPlay: syncPlay)
+            MediaDetailView(catalog: catalog, item: item, play: play, open: open, playContainer: play, syncPlay: syncPlay,
+                            trailerContext: trailerContext)
             #endif
         }
     }

@@ -58,6 +58,15 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
         enum CodingKeys: String, CodingKey { case name = "Name", address = "Url" }
     }
 
+    struct ExtraKind: Decodable, Hashable, Sendable {
+        let isTrailer: Bool
+
+        init(from decoder: Decoder) throws {
+            let value = try decoder.singleValueContainer()
+            isTrailer = (try? value.decode(String.self))?.caseInsensitiveCompare("Trailer") == .orderedSame
+        }
+    }
+
     let id: String
     let name: String
     let type: String
@@ -103,6 +112,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
     var parentID: String?
     var guid: String?
     var remoteTrailers: [RemoteTrailer]?
+    var extraKind: ExtraKind?
     var providerIDs: [String: String]?
     var sortName: String?
     var originalTitle: String?
@@ -119,7 +129,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
         case seasonID = "SeasonId", premiereDate = "PremiereDate", locationType = "LocationType"
         case playlistEntryID = "PlaylistItemId", parentID = "ParentId"
         case guid = "Guid"
-        case remoteTrailers = "RemoteTrailers", providerIDs = "ProviderIds"
+        case remoteTrailers = "RemoteTrailers", providerIDs = "ProviderIds", extraKind = "ExtraType"
         case sortName = "SortName", originalTitle = "OriginalTitle", dateCreated = "DateCreated"
         case isVirtualItem = "IsVirtualItem", isMissing = "IsMissing", isPlaceholder = "IsPlaceholder"
         case tags = "Tags", studios = "Studios"
@@ -127,6 +137,8 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
         case parentBackdropItemID = "ParentBackdropItemId", parentBackdropImageTags = "ParentBackdropImageTags"
         case userData = "UserData", isFolder = "IsFolder", mediaType = "MediaType", mediaSources = "MediaSources"
     }
+
+    var isTrailer: Bool { type.caseInsensitiveCompare("Trailer") == .orderedSame || extraKind?.isTrailer == true }
 
     var isPlayable: Bool {
         switch type {

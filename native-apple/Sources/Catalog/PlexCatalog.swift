@@ -110,7 +110,7 @@ enum PlexCatalog {
                 guard person.isPlexNumber else { throw MediaServerError.invalidURL }
                 return route("/library/people/\(person)/media")
             }
-            return try route(metadata(id))
+            return try route(metadata(id), ("includeGuids", "1"))
         case .resume(let offset, let limit):
             return paged(route("/hubs/continueWatching/items"), offset: offset ?? 0, limit: limit)
         case .nextUp(let offset, let limit, _, _):
