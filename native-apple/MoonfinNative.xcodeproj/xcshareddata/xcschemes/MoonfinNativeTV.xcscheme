@@ -44,6 +44,17 @@
             parallelizable = "NO">
             <BuildableReference
                BuildableIdentifier = "primary"
+               BlueprintIdentifier = "EE80D84AB3EF1E8B1D71A2A3"
+               BuildableName = "MoonfinNativeTVTests.xctest"
+               BlueprintName = "MoonfinNativeTVTests"
+               ReferencedContainer = "container:MoonfinNative.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
                BlueprintIdentifier = "629241D4B1B280B4613D95E0"
                BuildableName = "MoonfinNativeTVUITests.xctest"
                BlueprintName = "MoonfinNativeTVUITests"
