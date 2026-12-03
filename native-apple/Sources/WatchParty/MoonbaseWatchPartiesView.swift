@@ -8,6 +8,8 @@ struct MoonbaseWatchPartiesView: View {
     @State private var codeError: String?
     @State private var prompt: PINPrompt?
     @State private var confirmingEnd = false
+    @State private var titleQuery = ""
+    @State private var matchingTitles: [MediaItem] = []
 
     private struct PINPrompt: Identifiable {
         var id = UUID()
@@ -38,6 +40,7 @@ struct MoonbaseWatchPartiesView: View {
         }
         .navigationTitle("Watch Parties")
         .task { await coordinator.refresh() }
+        .task(id: titleQuery) { await findTitles(titleQuery) }
         #if os(iOS)
         .refreshable { await coordinator.refresh() }
         #endif
@@ -146,7 +149,37 @@ struct MoonbaseWatchPartiesView: View {
                 #endif
             }
             if coordinator.reconnecting { ProgressView("Reconnecting") }
-            if room.phase == "playing" { Label("Playback in Progress", systemImage: "play.circle") }
+            if room.phase == "playing" {
+                if coordinator.playbackSelection != nil {
+                    Button("Join Playback", systemImage: "play.circle") { coordinator.reopenPlayback() }
+                    if room.isHost {
+                        Button("Return to Lobby", systemImage: "stop.circle") { Task { await coordinator.stopPlayback() } }
+                    }
+                } else {
+                    Label("Playback in Progress", systemImage: "play.circle")
+                }
+            }
+        }
+        if room.isHost, room.phase != "playing", coordinator.client.supportsPlayback {
+            Section("Choose a Title") {
+                TextField("Search Your Library", text: $titleQuery)
+                    .accessibilityIdentifier("watchParty.titleSearch")
+                ForEach(matchingTitles.prefix(12)) { item in
+                    Button(item.name, systemImage: item.artworkSymbol) {
+                        Task {
+                            await coordinator.stage(item)
+                            titleQuery = ""
+                        }
+                    }
+                    .disabled(coordinator.changingPlayback)
+                }
+                if room.selectedContentID != nil {
+                    if let title = coordinator.stagedTitle { Text(title).font(.headline) }
+                    Button("Start Playback", systemImage: "play.fill") { Task { await coordinator.startPlayback() } }
+                        .disabled(coordinator.changingPlayback)
+                        .accessibilityIdentifier("watchParty.startPlayback")
+                }
+            }
         }
         Section("Members") {
             ForEach(room.members) { member in
@@ -200,5 +233,16 @@ struct MoonbaseWatchPartiesView: View {
                 }
             }
         }
+    }
+
+    private func findTitles(_ input: String) async {
+        matchingTitles = []
+        let term = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty, coordinator.room?.isHost == true, coordinator.client.supportsPlayback else { return }
+        do {
+            try await Task.sleep(for: .milliseconds(250))
+            let titles = try await coordinator.client.searchPlayableTitles(term)
+            if !Task.isCancelled, input == titleQuery { matchingTitles = titles }
+        } catch {}
     }
 }

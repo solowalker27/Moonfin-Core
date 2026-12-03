@@ -100,6 +100,9 @@ struct MoonfinLibraryShell: View {
             .task(id: watchParties?.monitorID) {
                 await watchParties?.monitor(watchParties?.monitorID)
             }
+            .task(id: watchPartyPresentation) {
+                await presentWatchParty(watchParties?.playbackSelection)
+            }
             .onDisappear { watchParties?.disconnect() }
             .task(id: remoteControlActive) {
                 if remoteControlActive, let remoteClient {
@@ -194,6 +197,12 @@ struct MoonfinLibraryShell: View {
             }, onPosition: { ticks in
                 playbackPositionChanged(playback.request, ticks)
             }, syncPlay: syncPlay)
+        } else if let watchParty = playback.watchParty {
+            NativePlayerView(request: playback.request, onFinish: {
+                playbackFinished(playback.request)
+            }, onPosition: { ticks in
+                playbackPositionChanged(playback.request, ticks)
+            }, onClose: onClose, watchParty: watchParty)
         } else {
             QueuePlayerView(
                 request: playback.request,
@@ -399,15 +408,43 @@ struct MoonfinLibraryShell: View {
     private func presentPlayback(
         _ request: PlaybackRequest, episode: MediaItem? = nil,
         plannedUpcoming: [MediaItem] = [], containerKind: ContainerPlaybackPlan.Kind? = nil,
-        syncPlay: SyncPlayPlayback? = nil
+        syncPlay: SyncPlayPlayback? = nil, watchParty: MoonbaseWatchPartyPlayer? = nil
     ) {
         guard !request.isLive || kidsModePolicy.allows(.liveTV) else { return }
         #if os(iOS)
         downloads.setSmartDownloadPlayback(itemID: request.itemID, accountID: accountID)
         #endif
         playback = PresentedPlayback(
-            request: request, episode: episode, plannedUpcoming: plannedUpcoming, containerKind: containerKind, syncPlay: syncPlay
+            request: request, episode: episode, plannedUpcoming: plannedUpcoming, containerKind: containerKind,
+            syncPlay: syncPlay, watchParty: watchParty
         )
+    }
+
+    private var watchPartyPresentation: String? {
+        guard let watchParties, let selection = watchParties.playbackSelection else { return nil }
+        return selection.id + (watchParties.requestedPlayback?.uuidString ?? "")
+    }
+
+    private func presentWatchParty(_ selection: MoonbaseWatchPartySelection?) async {
+        guard let watchParties, let session, !kidsModePolicy.enabled else { return }
+        guard let selection else {
+            if playback?.watchParty != nil { playback = nil }
+            return
+        }
+        guard playback?.watchParty?.selection.id != selection.id, syncPlay?.group == nil else { return }
+
+        do {
+            let item = try await MediaServer(session: session).item(selection.contentID)
+            guard !Task.isCancelled, watchParties.playbackSelection?.id == selection.id,
+                  !kidsModePolicy.enabled, MoonbaseWatchPartyClient.isSharedVideo(item), syncPlay?.group == nil else { return }
+            let request = makeRequest(itemID: item.id, title: item.name, resumeTicks: SyncPlayTime.ticks(selection.position),
+                                      runtimeTicks: item.runtimeTicks, isEpisode: item.type == "Episode",
+                                      mediaSourceID: selection.fileID, synchronized: true)
+            presentPlayback(request, watchParty: MoonbaseWatchPartyPlayer(coordinator: watchParties, selection: selection))
+        } catch where Task.isCancelled {
+        } catch {
+            watchParties.notePlaybackFailure(error)
+        }
     }
 
     private func presentSyncPlay(_ selection: SyncPlaySelection?) async {
@@ -440,15 +477,15 @@ struct MoonfinLibraryShell: View {
         case .message(let title, let body):
             remoteNotice = RemoteNotice(title: title, body: body)
         case .transport(let command):
-            guard syncPlay?.group == nil, playback != nil else { return }
+            guard syncPlay?.group == nil, watchParties?.playbackSelection == nil, playback != nil else { return }
             if command == .stop { playback = nil }
             else { remoteSignal = RemotePlaybackSignal(command: command) }
         case .playNow(let start):
-            guard syncPlay?.group == nil else { return }
+            guard syncPlay?.group == nil, watchParties?.playbackSelection == nil else { return }
             let selected = start.items[start.startIndex]
             let server = remoteClient.server
             guard let title = try? await server.item(selected), remotePlayable(title),
-                  !Task.isCancelled, remoteControlActive, syncPlay?.group == nil else { return }
+                  !Task.isCancelled, remoteControlActive, syncPlay?.group == nil, watchParties?.playbackSelection == nil else { return }
             var request = makeRequest(for: title, startAtBeginning: true)
             let requestedPosition = start.positionTicks ?? 0
             request.resumeTicks = min(title.runtimeTicks ?? requestedPosition, requestedPosition)
@@ -458,7 +495,7 @@ struct MoonfinLibraryShell: View {
                 guard !Task.isCancelled, remoteControlActive else { return }
                 if let item = try? await server.item(id), remotePlayable(item) { upcoming.append(item) }
             }
-            guard !Task.isCancelled, remoteControlActive, syncPlay?.group == nil else { return }
+            guard !Task.isCancelled, remoteControlActive, syncPlay?.group == nil, watchParties?.playbackSelection == nil else { return }
             remoteSignal = nil
             presentPlayback(request, episode: upcoming.isEmpty && title.type == "Episode" ? title : nil,
                             plannedUpcoming: upcoming, containerKind: upcoming.isEmpty ? nil : .playlist)
@@ -583,8 +620,9 @@ private struct PresentedPlayback: Identifiable {
     let plannedUpcoming: [MediaItem]
     let containerKind: ContainerPlaybackPlan.Kind?
     let syncPlay: SyncPlayPlayback?
+    let watchParty: MoonbaseWatchPartyPlayer?
 
-    var id: String { syncPlay?.selection.id ?? request.id }
+    var id: String { watchParty?.selection.id ?? syncPlay?.selection.id ?? request.id }
     var continuousPlayback: Bool { containerKind == .album || containerKind == .playlist }
 }
 

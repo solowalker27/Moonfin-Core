@@ -41,6 +41,44 @@ final class MoonbaseWatchPartyUITests: XCTestCase {
     }
 
     @MainActor
+    func testGuestAttachesResolvedSessionWaitsForReadyAndFollowsServerPlay() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_WATCH_PARTY_PLAYBACK_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run this opt-in test with the local Watch Party playback fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO"]
+        app.launch()
+        signIn(to: url, in: app)
+        tap(app.buttons["watchParty.home"])
+        tap(app.buttons["watchParty.room.protected"])
+        let pin = app.secureTextFields["watchParty.pin"]
+        tap(pin)
+        pin.typeText("4821")
+        tap(app.buttons["watchParty.confirm"])
+
+        XCTAssertTrue(app.staticTexts["The host controls playback."].waitForExistence(timeout: 20))
+        XCTAssertFalse(app.buttons["watchParty.transport"].exists)
+        let state = url.appendingPathComponent("fixture/state")
+        var finished = false
+        for _ in 0..<20 {
+            let (data, _) = try await URLSession.shared.data(from: state)
+            if let values = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               values["playingReport"] as? Bool == true {
+                XCTAssertEqual(values["attached"] as? Bool, true)
+                XCTAssertEqual(values["ready"] as? Bool, true)
+                XCTAssertGreaterThan(values["mediaRequests"] as? Int ?? 0, 0)
+                finished = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        XCTAssertTrue(finished, "The guest should report playback only after the server’s command.")
+    }
+
+    @MainActor
     private func signIn(to url: URL, in app: XCUIApplication) {
         let address = app.textFields["login.address"]
         let username = app.textFields["login.username"]

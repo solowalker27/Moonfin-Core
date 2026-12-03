@@ -14,10 +14,17 @@ final class MoonbaseWatchPartyCoordinator {
     private(set) var roomState: MoonbaseWatchPartyRoomState?
     private(set) var error: String?
     var room: MoonbaseWatchPartyRoom? { roomState?.room }
+    private(set) var stagedTitle: String?
+    private(set) var changingPlayback = false
+    private(set) var requestedPlayback: UUID?
+    var playbackSelection: MoonbaseWatchPartySelection? { client.supportsPlayback ? room?.selection : nil }
+    var playbackCommand: MoonbaseWatchPartyCommand? { roomState?.command }
+    var clockOffset: Double { clock.offset }
 
     @ObservationIgnored private var access: MoonbaseWatchPartyAccess?
     @ObservationIgnored private var membershipAttempt = UUID()
     @ObservationIgnored private var leaving = false
+    @ObservationIgnored private var clock = MoonbaseWatchPartyClock()
 
     init(client: MoonbaseWatchPartyClient) { self.client = client }
 
@@ -51,6 +58,59 @@ final class MoonbaseWatchPartyCoordinator {
 
     func create(pin: String? = nil) async throws {
         try await enter { try await client.create(pin: pin) }
+    }
+
+    func stage(_ selected: MediaItem) async {
+        guard MoonbaseWatchPartyClient.isSharedVideo(selected) else { return }
+        await changePlayback { access in
+            let room = try await client.stage(access, contentID: selected.id)
+            stagedTitle = selected.name
+            return room
+        }
+    }
+
+    func startPlayback() async {
+        guard room?.selectedContentID != nil else { return }
+        await changePlayback { try await client.start($0) }
+    }
+
+    func stopPlayback() async {
+        await changePlayback { try await client.stop($0) }
+    }
+
+    func reopenPlayback() { requestedPlayback = UUID() }
+
+    func notePlaybackFailure(_ error: Error) { self.error = error.localizedDescription }
+
+    private func changePlayback(_ action: (MoonbaseWatchPartyAccess) async throws -> MoonbaseWatchPartyRoom) async {
+        guard client.supportsPlayback, room?.isHost == true, !changingPlayback, let access, let id = monitorID else { return }
+        changingPlayback = true
+        defer { if monitorID == id { changingPlayback = false } }
+        do {
+            let updated = try await action(access)
+            guard monitorID == id, !Task.isCancelled else { return }
+            roomState?.apply([.init(type: "snapshot", room: updated, command: nil, clientSentAt: nil,
+                                    serverReceivedAt: nil, serverSentAt: nil)])
+        } catch {
+            if monitorID == id, !Task.isCancelled { self.error = error.localizedDescription }
+        }
+    }
+
+    func sendPlayback(_ messages: [MoonbaseWatchPartyMessage], selection: MoonbaseWatchPartySelection) async throws {
+        guard let access, playbackSelection?.id == selection.id else { return }
+        let received = try await client.post(messages, access: access)
+        guard playbackSelection?.id == selection.id, !Task.isCancelled else { return }
+        roomState?.apply(received)
+        if let termination = roomState?.termination {
+            endFromServer(termination)
+            return
+        }
+        for event in received where event.type == "pong" {
+            guard let sent = MoonbaseWatchPartyCommand.date(event.clientSentAt),
+                  let received = MoonbaseWatchPartyCommand.date(event.serverReceivedAt),
+                  let replied = MoonbaseWatchPartyCommand.date(event.serverSentAt) else { continue }
+            clock.observe(clientSent: sent, serverReceived: received, serverSent: replied, clientReceived: .now)
+        }
     }
 
     private func enter(_ operation: () async throws -> MoonbaseWatchPartyAccess) async throws {
@@ -169,6 +229,10 @@ final class MoonbaseWatchPartyCoordinator {
         monitorID = nil
         reconnecting = false
         changingMembership = false
+        changingPlayback = false
+        requestedPlayback = nil
+        stagedTitle = nil
+        clock = MoonbaseWatchPartyClock()
         leaving = false
         error = nil
     }

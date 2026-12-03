@@ -82,6 +82,8 @@ Run `python3 native-apple/Integration/run-remote-receiver-fixture.py` and set `T
 
 Run `python3 native-apple/Integration/run-watch-party-fixture.py` and set `TEST_RUNNER_MOONFIN_WATCH_PARTY_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/MoonbaseWatchPartyUITests`. The fixture checks joining a PIN-protected room, receiving a member update, and leaving with the membership token.
 
+For synchronized Jellyfin playback, run `python3 native-apple/Integration/run-watch-party-playback-fixture.py` and set `TEST_RUNNER_MOONFIN_WATCH_PARTY_PLAYBACK_URL` to the printed URL for the same XCTest class. The fixture sends a timed Play only after the native client attaches its resolved server play session, requests the MP4 stream, and reports ready.
+
 ## Title metadata editor fixture
 
 Run `python3 native-apple/Integration/run-title-metadata-fixture.py` and set `TEST_RUNNER_MOONFIN_METADATA_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/TitleMetadataEditorUITests`. The signed-in fixture exercises editing a Jellyfin title through Details and confirms that the update preserves other server fields and refetches the title.

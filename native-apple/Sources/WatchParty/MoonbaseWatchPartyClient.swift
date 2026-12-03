@@ -64,6 +64,12 @@ struct MoonbaseWatchPartyRoom: Decodable, Equatable, Sendable {
     let phase: String?
     let playbackState: String?
     let selectedContentID: String?
+    let selectedFileID: String?
+    let attachedSessionID: String?
+    let selectionRevision: Int?
+    let canControlTransport: Bool?
+    let anchorPosition: Double?
+    let anchorDate: String?
     let generation: Int?
     let role: String?
     let invitePath: String?
@@ -73,10 +79,26 @@ struct MoonbaseWatchPartyRoom: Decodable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id = "room_id", code, phase, playbackState = "playback_state", selectedContentID = "selected_content_id", generation
+        case selectedFileID = "selected_file_id", attachedSessionID = "attached_session_id", selectionRevision = "selection_revision"
+        case canControlTransport = "self_can_control_transport", anchorPosition = "anchor_position_seconds", anchorDate = "anchor_at"
         case role = "self_role", invitePath = "invite_path", inviteAddress = "invite_url", hasPIN = "has_pin", members
     }
 
     var isHost: Bool { role == "host" }
+
+    var selection: MoonbaseWatchPartySelection? {
+        guard phase == "playing", let contentID = selectedContentID, !contentID.isEmpty else { return nil }
+        return MoonbaseWatchPartySelection(roomID: id, revision: selectionRevision ?? 0, contentID: contentID,
+                                           fileID: selectedFileID, position: max(0, anchorPosition ?? 0))
+    }
+
+    func canRequestTransport(sessionID: String, ready: Bool) -> Bool {
+        phase == "playing" && attachedSessionID == sessionID && canControlTransport == true && ready
+    }
+
+    func canReportReady(sessionID: String, playerReady: Bool, aligned: Bool) -> Bool {
+        phase == "playing" && playbackState == "waiting" && attachedSessionID == sessionID && playerReady && aligned
+    }
 }
 
 struct MoonbaseWatchPartyAccess: Sendable {
@@ -90,6 +112,15 @@ struct MoonbaseWatchPartyEvents: Decodable, Sendable {
     struct Event: Decodable, Sendable {
         let type: String
         let room: MoonbaseWatchPartyRoom?
+        let command: MoonbaseWatchPartyCommand?
+        let clientSentAt: String?
+        let serverReceivedAt: String?
+        let serverSentAt: String?
+
+        enum CodingKeys: String, CodingKey {
+            case type, room, command, clientSentAt = "client_sent_at"
+            case serverReceivedAt = "server_received_at", serverSentAt = "server_sent_at"
+        }
     }
 
     let cursor: Int
@@ -101,19 +132,30 @@ struct MoonbaseWatchPartyRoomState: Sendable {
     private(set) var room: MoonbaseWatchPartyRoom
     private(set) var cursor = 0
     private(set) var termination: Termination?
+    private(set) var command: MoonbaseWatchPartyCommand?
 
     init(access: MoonbaseWatchPartyAccess) { room = access.room }
 
     mutating func apply(_ page: MoonbaseWatchPartyEvents) {
         guard page.cursor >= cursor, termination == nil else { return }
         cursor = page.cursor
-        for event in page.messages {
+        apply(page.messages)
+    }
+
+    mutating func apply(_ events: [MoonbaseWatchPartyEvents.Event]) {
+        guard termination == nil else { return }
+        for event in events {
             switch event.type {
             case "snapshot":
                 if let snapshot = event.room, snapshot.id == room.id,
                    (snapshot.generation ?? 0) >= (room.generation ?? 0) {
+                    if room.selectionRevision != snapshot.selectionRevision { command = nil }
                     room = snapshot
                     if snapshot.phase == "ended" { termination = .closed }
+                }
+            case "transport_command":
+                if let next = event.command, next.revision == room.selectionRevision ?? 0 {
+                    command = next
                 }
             case "room_closed":
                 termination = .closed
@@ -136,6 +178,15 @@ struct MoonbaseWatchPartyClient: Sendable {
     private let transport: Transport
 
     var accountID: String { server.session.accountID }
+    var supportsPlayback: Bool { server.session.kind == .jellyfin }
+
+    func searchPlayableTitles(_ term: String) async throws -> [MediaItem] {
+        try await server.page(.search(term)).items.filter { Self.isSharedVideo($0) }
+    }
+
+    static func isSharedVideo(_ item: MediaItem) -> Bool {
+        ["Movie", "Episode", "Video", "MusicVideo"].contains(item.type) && item.mediaType != "Audio"
+    }
 
     init(server: MediaServer, companion: PlexMoonbaseEndpoint? = nil, transport: Transport? = nil) {
         self.server = server
@@ -205,6 +256,37 @@ struct MoonbaseWatchPartyClient: Sendable {
         ]
         let data = try await send(["Rooms", access.room.id, "Events"], query: query, access: access, timeout: 35)
         return try JSONDecoder().decode(MoonbaseWatchPartyEvents.self, from: data)
+    }
+
+    func post(_ messages: [MoonbaseWatchPartyMessage], access: MoonbaseWatchPartyAccess) async throws
+        -> [MoonbaseWatchPartyEvents.Event] {
+        struct Request: Encodable { let messages: [MoonbaseWatchPartyMessage] }
+        struct Reply: Decodable { let messages: [MoonbaseWatchPartyEvents.Event]? }
+        let body = try JSONEncoder().encode(Request(messages: messages))
+        let data = try await send(["Rooms", access.room.id, "Messages"], method: "POST", body: body, access: access)
+        return try JSONDecoder().decode(Reply.self, from: data).messages ?? []
+    }
+
+    func stage(_ access: MoonbaseWatchPartyAccess, contentID: String) async throws -> MoonbaseWatchPartyRoom {
+        try await updateRoom(["Rooms", access.room.id, "Stage"], access: access,
+                             body: JSONEncoder().encode(["content_id": contentID]))
+    }
+
+    func start(_ access: MoonbaseWatchPartyAccess) async throws -> MoonbaseWatchPartyRoom {
+        try await updateRoom(["Rooms", access.room.id, "Start"], access: access,
+                             body: JSONEncoder().encode(["position_seconds": 0]))
+    }
+
+    func stop(_ access: MoonbaseWatchPartyAccess) async throws -> MoonbaseWatchPartyRoom {
+        try await updateRoom(["Rooms", access.room.id, "Stop"], access: access)
+    }
+
+    private func updateRoom(_ path: [String], access: MoonbaseWatchPartyAccess, body: Data? = nil) async throws -> MoonbaseWatchPartyRoom {
+        struct Reply: Decodable { let room: MoonbaseWatchPartyRoom }
+        let data = try await send(path, method: "POST", body: body, access: access)
+        let room = try JSONDecoder().decode(Reply.self, from: data).room
+        guard room.id == access.room.id else { throw MediaServerError.invalidResponse }
+        return room
     }
 
     func inviteURL(for room: MoonbaseWatchPartyRoom) -> URL? {

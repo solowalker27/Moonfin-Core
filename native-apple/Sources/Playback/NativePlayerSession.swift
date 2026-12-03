@@ -268,6 +268,19 @@ final class NativePlayerSession {
 
     var isReadyForSyncPlay: Bool { !isLoading && !seeking && player.currentItem?.status == .readyToPlay }
 
+    var resolvedPlaySessionID: String? { stream?.sessionID }
+
+    func applyWatchPartyPosition(_ position: Double, playing: Bool, tolerance: Double) async {
+        guard let item = player.currentItem, !isFinished, prompt == nil, position.isFinite else { return }
+        if !playing { player.pause() }
+        if abs(position - navigationPosition) > tolerance {
+            await seek(to: timeline.resolve(mediaTime: max(0, position)), autoplay: false)
+        }
+        if playing, player.currentItem === item, !isFinished, !Task.isCancelled, prompt == nil {
+            player.playImmediately(atRate: 1)
+        }
+    }
+
     func applySyncPlay(_ command: SyncPlayCommand, serverOffset: TimeInterval) async {
         guard let item = player.currentItem, !isFinished else { return }
         let position = command.targetPosition(at: .now, serverOffset: serverOffset)

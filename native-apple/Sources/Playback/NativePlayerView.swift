@@ -13,6 +13,8 @@ struct NativePlayerView: View {
     let onReplay: (() -> Void)?
     let onClose: (() -> Void)?
     let syncPlay: SyncPlayPlayback?
+    let watchParty: MoonbaseWatchPartyPlayer?
+    private var synchronized: Bool { syncPlay != nil || watchParty != nil }
     let remoteSignal: RemotePlaybackSignal?
 
     init(
@@ -23,28 +25,30 @@ struct NativePlayerView: View {
         onActivity: (() -> Void)? = nil,
         onClose: (() -> Void)? = nil,
         syncPlay: SyncPlayPlayback? = nil,
+        watchParty: MoonbaseWatchPartyPlayer? = nil,
         remoteSignal: RemotePlaybackSignal? = nil
     ) {
         _session = State(initialValue: NativePlayerSession(
-            request: request, onPosition: onPosition, onActivity: onActivity, startsPaused: syncPlay != nil
+            request: request, onPosition: onPosition, onActivity: onActivity, startsPaused: syncPlay != nil || watchParty != nil
         ))
         self.onFinish = onFinish
         self.onReplay = onReplay
         self.onClose = onClose
         self.syncPlay = syncPlay
+        self.watchParty = watchParty
         self.remoteSignal = remoteSignal
     }
 
     var body: some View {
-        let offersNavigation = syncPlay == nil && session.offersNavigation
+        let offersNavigation = !synchronized && session.offersNavigation
         let subtitleTracks = session.externalSubtitleTracks
         let hasPlaybackInformation = session.playbackInformation != nil
         ZStack {
             Color.black.ignoresSafeArea()
             VideoPlayer(player: session.player)
                 .ignoresSafeArea()
-                .allowsHitTesting(syncPlay == nil && !session.isFinished && session.prompt == nil)
-                .accessibilityHidden(syncPlay != nil)
+                .allowsHitTesting(!synchronized && !session.isFinished && session.prompt == nil)
+                .accessibilityHidden(synchronized)
                 .accessibilityIdentifier("playback-screen")
 
             if session.isLoading {
@@ -52,7 +56,7 @@ struct NativePlayerView: View {
                     .tint(.white)
                     .foregroundStyle(.white)
             } else if session.isFinished {
-                if syncPlay != nil {
+                if synchronized {
                     ProgressView("Waiting for the group…").tint(.white).foregroundStyle(.white)
                 } else {
                     VStack(spacing: 16) {
@@ -82,7 +86,7 @@ struct NativePlayerView: View {
                         .buttonStyle(.glass)
                         .accessibilityIdentifier("playback.timeline.open")
                 }
-                if syncPlay == nil && session.liveTVTimeShift != nil {
+                if !synchronized && session.liveTVTimeShift != nil {
                     LiveTVTimeShiftButton(session: session)
                 }
                 if !subtitleTracks.isEmpty {
@@ -122,7 +126,7 @@ struct NativePlayerView: View {
             .padding()
         }
         .overlay(alignment: .bottomTrailing) {
-            if let marker = session.marker, syncPlay == nil {
+            if let marker = session.marker, !synchronized {
                 Button(marker.title, systemImage: "forward.end") {
                     Task { await session.skipMarker() }
                 }
@@ -134,6 +138,8 @@ struct NativePlayerView: View {
         .overlay(alignment: .bottom) {
             if let syncPlay {
                 SyncPlayControls(playback: syncPlay, player: session)
+            } else if let watchParty {
+                MoonbaseWatchPartyControls(playback: watchParty)
             }
         }
         .overlay(alignment: .bottom) {
@@ -151,16 +157,18 @@ struct NativePlayerView: View {
         .sheet(isPresented: $showsPlaybackInformation) {
             PlaybackInformationView(session: session)
         }
-        .interactiveDismissDisabled(syncPlay != nil)
+        .interactiveDismissDisabled(synchronized)
         .task {
             if let syncPlay {
                 await syncPlay.coordinator.play(session, selection: syncPlay.selection)
+            } else if let watchParty {
+                await watchParty.follow(session)
             } else {
                 await session.start()
             }
         }
         .task(id: remoteSignal?.id) {
-            guard syncPlay == nil, let command = remoteSignal?.command else { return }
+            guard !synchronized, let command = remoteSignal?.command else { return }
             switch command {
             case .pause: session.player.pause()
             case .resume: session.player.play()
