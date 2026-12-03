@@ -3,6 +3,7 @@ import SwiftUI
 struct MoonfinSettingsView: View {
     let accounts: Accounts
     let demo: Bool
+    var syncPlay: SyncPlayCoordinator? = nil
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @AppStorage("appearance") private var appearance = Appearance.system
     @AppStorage("resumePlayback") private var resume = true
@@ -91,6 +92,14 @@ struct MoonfinSettingsView: View {
                 }
             }
             Section("Playback") {
+                if let syncPlay {
+                    NavigationLink {
+                        SyncPlayGroupsView(coordinator: syncPlay)
+                    } label: {
+                        Label("SyncPlay", systemImage: "person.2.wave.2")
+                    }
+                    .accessibilityIdentifier("syncPlay.settings")
+                }
                 Toggle("Resume from Last Position", isOn: $resume)
                 Toggle("Autoplay Next Episode", isOn: $autoplayNextEpisode)
                     .accessibilityIdentifier("settings.autoplayNextEpisode")

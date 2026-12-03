@@ -1,0 +1,182 @@
+import SwiftUI
+
+struct SyncPlayGroupsView: View {
+    @Bindable var coordinator: SyncPlayCoordinator
+    @State private var groupName = ""
+    @State private var showsCreateGroup = false
+
+    var body: some View {
+        List {
+            if let current = coordinator.group {
+                Section("Your Group") {
+                    LabeledContent("Group", value: current.name)
+                    LabeledContent("Status", value: current.state.title)
+                    if !current.participants.isEmpty {
+                        LabeledContent("Participants", value: current.participants.formatted(.list(type: .and)))
+                    }
+                    Button("Leave Group", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                        Task { await coordinator.leave() }
+                    }
+                    .accessibilityIdentifier("syncPlay.leave")
+                }
+                if current.state == .idle {
+                    Section {
+                        Text("Choose a movie, episode, or song from your library to start watching together.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } else {
+                Section {
+                    Button("Create Group", systemImage: "plus") {
+                        groupName = ""
+                        showsCreateGroup = true
+                    }
+                    .accessibilityIdentifier("syncPlay.create")
+                }
+                Section("Available Groups") {
+                    if coordinator.groups.isEmpty {
+                        if coordinator.loading {
+                            ProgressView("Loading Groups")
+                        } else {
+                            Text("No groups available").foregroundStyle(.secondary)
+                        }
+                    }
+                    ForEach(coordinator.groups) { group in
+                        Button {
+                            Task { await coordinator.join(group) }
+                        } label: {
+                            LabeledContent {
+                                Text(group.participants.count.formatted())
+                            } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(group.name)
+                                    Text(group.state.title).font(.subheadline).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .accessibilityIdentifier("syncPlay.join.\(group.id)")
+                    }
+                }
+            }
+        }
+        .navigationTitle("SyncPlay")
+        .disabled(coordinator.changingMembership)
+        .overlay {
+            if coordinator.changingMembership {
+                ProgressView().padding().background(.regularMaterial, in: .rect(cornerRadius: 14))
+            }
+        }
+        .toolbar {
+            ToolbarItem {
+                Button("Refresh Groups", systemImage: "arrow.clockwise") {
+                    Task { await coordinator.refresh() }
+                }
+                .disabled(coordinator.loading)
+                .accessibilityIdentifier("syncPlay.refresh")
+            }
+        }
+        .task { await coordinator.refresh() }
+        .alert("New SyncPlay Group", isPresented: $showsCreateGroup) {
+            TextField("Group Name", text: $groupName)
+                .accessibilityIdentifier("syncPlay.name")
+            Button("Cancel", role: .cancel) {}
+            Button("Create") {
+                Task { await coordinator.create(groupName) }
+            }
+            .disabled(groupName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+    }
+}
+
+struct SyncPlayPlayback {
+    let coordinator: SyncPlayCoordinator
+    let selection: SyncPlaySelection
+
+    func stop() { Task { await coordinator.perform(.stop) } }
+    func seek(_ position: TimeInterval) { Task { await coordinator.perform(.seek(position)) } }
+}
+
+struct SyncPlayControls: View {
+    let playback: SyncPlayPlayback
+    let player: NativePlayerSession
+    @State private var scrubPosition: Double?
+
+    private var coordinator: SyncPlayCoordinator { playback.coordinator }
+    private var playing: Bool { coordinator.group?.state == .playing }
+    private var itemID: String { playback.selection.id }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+                if let duration = player.navigationDuration {
+                    progress(duration: duration)
+                }
+            }
+            HStack {
+                Button("Previous Item", systemImage: "backward.end.fill") { send(.previous(itemID)) }
+                    .disabled((coordinator.queue?.index ?? 0) <= 0)
+                Button(playing ? "Pause Group" : "Play Group", systemImage: playing ? "pause.fill" : "play.fill") {
+                    send(playing ? .pause : .play)
+                }
+                .accessibilityIdentifier("syncPlay.transport.toggle")
+                Button("Next Item", systemImage: "forward.end.fill") { send(.next(itemID)) }
+                    .disabled(coordinator.queue.map { $0.index + 1 >= $0.items.count } ?? true)
+                if let queue = coordinator.queue {
+                    Menu("Group Queue", systemImage: "list.bullet") {
+                        ForEach(Array(queue.items.enumerated()), id: \.element.id) { index, item in
+                            Button("Item \(index + 1)", systemImage: item.id == itemID ? "play.fill" : "film") {
+                                send(.select(item.id))
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("syncPlay.transport.queue")
+                }
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.glass)
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 12)
+        .background(.regularMaterial, in: .rect(cornerRadius: 24))
+        .padding(.horizontal, 18)
+        .padding(.bottom)
+    }
+
+    @ViewBuilder
+    private func progress(duration: TimeInterval) -> some View {
+        let position = min(duration, player.navigationPosition)
+        #if os(tvOS)
+        HStack {
+            Button("Back 15 Seconds", systemImage: "gobackward.15") { playback.seek(max(0, position - 15)) }
+                .labelStyle(.iconOnly)
+            ProgressView(value: position, total: duration)
+            Button("Forward 15 Seconds", systemImage: "goforward.15") { playback.seek(min(duration, position + 15)) }
+                .labelStyle(.iconOnly)
+        }
+        #else
+        Slider(value: Binding(get: { scrubPosition ?? position }, set: { scrubPosition = $0 }),
+               in: 0...duration, onEditingChanged: { editing in
+            if !editing, let scrubPosition {
+                playback.seek(scrubPosition)
+                self.scrubPosition = nil
+            }
+        }) {
+            Text("Group Playback Position")
+        }
+        .accessibilityIdentifier("syncPlay.transport.position")
+        #endif
+    }
+
+    private func send(_ action: SyncPlayRequest) { Task { await coordinator.perform(action) } }
+}
+
+extension SyncPlayGroup.Status {
+    var title: String {
+        switch self {
+        case .idle: "Ready"
+        case .waiting: "Waiting"
+        case .paused: "Paused"
+        case .playing: "Playing"
+        }
+    }
+}

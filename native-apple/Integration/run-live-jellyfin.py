@@ -19,6 +19,7 @@ NATIVE = Path(__file__).resolve().parents[1]
 EDL_SUITE = "MoonfinNativeTests/LiveJellyfinPlaybackTests"
 SMART_SUITE = "MoonfinNativeTests/LiveSmartDownloadsTests"
 LISTS_SUITE = "MoonfinNativeTests/LiveLibraryListsTests"
+SYNCPLAY_SUITE = "MoonfinNativeTests/LiveSyncPlayTests"
 SMART_SERIES = "Moonfin Smart Fixture"
 EDL_TITLE = "Moonfin EDL Fixture"
 PLAIN_TITLE = "Moonfin Plain Fixture"
@@ -179,6 +180,8 @@ def test_run(device, work, result, environment):
         suites.append(f"-only-testing:{SMART_SUITE}")
     if environment.get("MOONFIN_LIVE_LIBRARY_LISTS") == "1":
         suites.append(f"-only-testing:{LISTS_SUITE}")
+    if environment.get("MOONFIN_LIVE_SYNCPLAY") == "1":
+        suites.append(f"-only-testing:{SYNCPLAY_SUITE}")
     run(
         "xcodebuild", "build-for-testing", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
         "-scheme", "MoonfinNative", "-destination", destination, "-derivedDataPath", str(derived_data),
@@ -209,6 +212,7 @@ def main():
     arguments.add_argument("--result-bundle", type=Path, help="Destination for the .xcresult test report")
     arguments.add_argument("--smart-downloads", action="store_true", help="Also verify Smart Downloads using synthetic episodes")
     arguments.add_argument("--library-lists", action="store_true", help="Also verify playlist editing against the synthetic movie library")
+    arguments.add_argument("--sync-play", action="store_true", help="Also verify shared playback with two Jellyfin sessions")
     options = arguments.parse_args()
     source = options.plugin_source.resolve()
     if not (source / "src/Jellyfin.Plugin.Edl/Jellyfin.Plugin.Edl.csproj").is_file():
@@ -243,6 +247,8 @@ def main():
             credentials = Jellyfin(f"http://{address}").setup(options.smart_downloads)
             if options.library_lists:
                 credentials["MOONFIN_LIVE_LIBRARY_LISTS"] = "1"
+            if options.sync_play:
+                credentials["MOONFIN_LIVE_SYNCPLAY"] = "1"
             test_run(options.device, root, result.absolute(), credentials)
         finally:
             run("docker", "stop", container, capture=True)

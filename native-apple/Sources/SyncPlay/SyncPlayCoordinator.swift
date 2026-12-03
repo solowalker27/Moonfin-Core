@@ -1,0 +1,440 @@
+import AVFoundation
+import Foundation
+import Observation
+
+struct SyncPlaySelection: Equatable, Identifiable {
+    let item: SyncPlayQueueItem
+    let position: TimeInterval
+
+    var id: String { item.id }
+}
+
+@MainActor @Observable
+final class SyncPlayCoordinator {
+    private(set) var groups: [SyncPlayGroup] = []
+    private(set) var selection: SyncPlaySelection?
+    private(set) var loading = false
+    private(set) var changingMembership = false
+    var error: String?
+
+    var group: SyncPlayGroup? { state.group }
+    var queue: SyncPlayQueue? { state.queue }
+
+    @ObservationIgnored private let client: SyncPlayClient
+    private var state = SyncPlayGroupState()
+    @ObservationIgnored private var socketSession: URLSession?
+    @ObservationIgnored private var socket: URLSessionWebSocketTask?
+    @ObservationIgnored private var keepAlive: Task<Void, Never>?
+    @ObservationIgnored private var socketReader: Task<Void, Never>?
+    @ObservationIgnored private var clockSync: Task<Void, Never>?
+    @ObservationIgnored private var commandTimer: Task<Void, Never>?
+    @ObservationIgnored private var commandApplication: Task<Void, Never>?
+    @ObservationIgnored private var readyPending = false
+    @ObservationIgnored private var bufferingReported = false
+    @ObservationIgnored private var mostRecentCommand: SyncPlayCommand?
+    @ObservationIgnored private var commandToApply: SyncPlayCommand?
+    @ObservationIgnored private var clockSample: SyncPlayTimeSample?
+    @ObservationIgnored private var activePlayerID: String?
+    @ObservationIgnored private weak var activePlayer: NativePlayerSession?
+    @ObservationIgnored private var membershipAttempt = 0
+
+    init(session: ServerSession) {
+        client = SyncPlayClient(server: MediaServer(session: session))
+    }
+
+    deinit {
+        socket?.cancel(with: .goingAway, reason: nil)
+        socketSession?.invalidateAndCancel()
+        socketReader?.cancel()
+        keepAlive?.cancel()
+        clockSync?.cancel()
+        commandTimer?.cancel()
+    }
+
+    func refresh() async {
+        guard !loading else { return }
+        loading = true
+        defer { loading = false }
+        do {
+            groups = try await client.groups()
+        } catch is CancellationError {
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func create(_ name: String) async {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        await changeMembership(.create(trimmed))
+    }
+
+    func join(_ group: SyncPlayGroup) async {
+        await changeMembership(.join(group.id))
+    }
+
+    func leave() async {
+        guard group != nil, !changingMembership else { return }
+        changingMembership = true
+        defer { changingMembership = false }
+        do {
+            _ = try await client.send(.leave)
+            resetGroup()
+            disconnectSocket()
+            await refresh()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func closeConnection() {
+        let shouldLeave = group != nil || changingMembership
+        membershipAttempt += 1
+        resetGroup()
+        disconnectSocket()
+        if shouldLeave {
+            let client = self.client
+            Task { _ = try? await client.send(.leave) }
+        }
+    }
+
+    func startQueue(_ items: [String], position: TimeInterval) async {
+        guard !items.isEmpty else { return }
+        await perform(.setQueue(items, index: 0, position: position))
+    }
+
+    func perform(_ request: SyncPlayRequest) async {
+        guard group != nil else { return }
+        do {
+            _ = try await client.send(request)
+        } catch is CancellationError {
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func finished(_ playlistItemID: String) async {
+        guard let action = state.finish(playlistItemID) else { return }
+        await perform(action)
+    }
+
+    func play(_ player: NativePlayerSession, selection: SyncPlaySelection) async {
+        guard self.selection?.id == selection.id else { return }
+        activePlayer = player
+        activePlayerID = selection.id
+        await player.start()
+        defer {
+            if activePlayer === player {
+                activePlayer = nil
+                activePlayerID = nil
+            }
+        }
+
+        while !Task.isCancelled, self.selection?.id == selection.id, activePlayer === player {
+            if player.isReadyForSyncPlay {
+                applyPendingCommand()
+                await monitorBuffering(player, playlistItemID: selection.id)
+            }
+            do {
+                try await Task.sleep(for: .milliseconds(200))
+            } catch {
+                return
+            }
+        }
+    }
+
+    private func changeMembership(_ action: SyncPlayRequest) async {
+        guard group == nil, !changingMembership else { return }
+        changingMembership = true
+        membershipAttempt += 1
+        let attempt = membershipAttempt
+        defer {
+            if membershipAttempt == attempt { changingMembership = false }
+        }
+        do {
+            try await connect()
+            guard attempt == membershipAttempt else { return }
+            clockSample = try? await client.timeSample()
+            guard attempt == membershipAttempt else { return }
+            _ = try await client.send(action)
+            guard attempt == membershipAttempt else {
+                _ = try? await client.send(.leave)
+                return
+            }
+            let clock = ContinuousClock()
+            let deadline = clock.now + .seconds(8)
+            while group == nil, changingMembership, attempt == membershipAttempt, clock.now < deadline {
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            if group == nil, changingMembership, attempt == membershipAttempt {
+                _ = try? await client.send(.leave)
+                error = "Jellyfin didn’t confirm the group membership."
+            }
+        } catch is CancellationError {
+        } catch {
+            guard attempt == membershipAttempt else { return }
+            self.error = "Couldn’t connect to SyncPlay. \(Self.connectionMessage(error))"
+        }
+    }
+
+    private func connect() async throws {
+        guard socket == nil else { return }
+        let delegate = SyncPlaySocket()
+        let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+        let connection = session.webSocketTask(with: try client.socketRequest())
+        socketSession = session
+        socket = connection
+        connection.resume()
+        do {
+            try await delegate.waitUntilOpen()
+        } catch {
+            if socket === connection { disconnectSocket() }
+            throw error
+        }
+        guard socket === connection else { throw CancellationError() }
+        keepAlive = Task { [weak self] in
+            do {
+                while !Task.isCancelled {
+                    try await Task.sleep(for: .seconds(30))
+                    try await connection.send(.string(#"{"MessageType":"KeepAlive"}"#))
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.socketLost(connection)
+            }
+        }
+        socketReader = Task { [weak self] in
+            do {
+                while !Task.isCancelled {
+                    let message = try await connection.receive()
+                    let data: Data
+                    switch message {
+                    case .data(let bytes): data = bytes
+                    case .string(let string): data = Data(string.utf8)
+                    @unknown default: continue
+                    }
+                    if let event = try? JSONDecoder().decode(SyncPlayEvent.self, from: data) {
+                        self?.receive(event)
+                    }
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.socketLost(connection)
+            }
+        }
+    }
+
+    private static func connectionMessage(_ error: Error) -> String {
+        // WebSocket transport errors can contain an authenticated URL.
+        if error is URLError { return "Check the server connection and try again." }
+        return error.localizedDescription
+    }
+
+    private func disconnectSocket() {
+        socket?.cancel(with: .goingAway, reason: nil)
+        socket = nil
+        socketSession?.invalidateAndCancel()
+        socketSession = nil
+        socketReader?.cancel()
+        socketReader = nil
+        keepAlive?.cancel()
+        keepAlive = nil
+    }
+
+    private func socketLost(_ connection: URLSessionWebSocketTask) {
+        guard socket === connection else { return }
+        disconnectSocket()
+        if group != nil || changingMembership {
+            error = "The connection to the SyncPlay group was interrupted."
+            resetGroup()
+        }
+    }
+
+    private func resetGroup() {
+        state = SyncPlayGroupState()
+        selection = nil
+        changingMembership = false
+        clearCommand()
+        clockSample = nil
+        clockSync?.cancel()
+        clockSync = nil
+    }
+
+    private func receive(_ event: SyncPlayEvent) {
+        let previousGroup = group
+        let previousItemID = queue?.currentItem?.id
+        switch event {
+        case .joined(var joined):
+            guard changingMembership || joined.id == group?.id else { return }
+            if group?.id != joined.id, joined.state == .playing || joined.state == .paused {
+                joined.state = .waiting
+            }
+            state.receive(.joined(joined))
+            if group?.id != previousGroup?.id { startClockSync() }
+        case .left(let groupID) where groupID == group?.id || groupID.isEmpty:
+            resetGroup()
+        case .rejected(let groupID, let message) where groupID == group?.id || changingMembership:
+            error = message
+            resetGroup()
+        case .queue(let groupID, let queue) where groupID == group?.id:
+            state.receive(event)
+            guard queue.currentItem?.id != previousItemID else { return }
+            clearCommand()
+            selection = queue.currentItem.map { SyncPlaySelection(item: $0, position: queue.startPosition) }
+            // Selecting a new entry can take the server into Waiting without a StateUpdate.
+            readyPending = selection != nil
+            if readyPending { state.receive(.state(groupID: groupID, .waiting)) }
+        case .state(let groupID, let status) where groupID == group?.id:
+            state.receive(event)
+            if status == .waiting && previousGroup?.state != .waiting {
+                readyPending = true
+            } else if status != .waiting {
+                readyPending = false
+            }
+        case .command(let command):
+            receive(command)
+        default:
+            state.receive(event)
+        }
+    }
+
+    private func receive(_ command: SyncPlayCommand) {
+        guard state.accepts(command), command != mostRecentCommand,
+              command.emittedAt >= (mostRecentCommand?.emittedAt ?? .distantPast) else { return }
+        mostRecentCommand = command
+        commandTimer?.cancel()
+        commandTimer = nil
+        commandToApply = command
+        switch command.kind {
+        case .stop:
+            clearCommand()
+            selection = nil
+            state.receive(.state(groupID: command.groupID, .idle))
+        case .pause:
+            readyPending = group?.state == .waiting && readyPending
+            applyPendingCommand()
+        case .seek:
+            readyPending = true
+            applyPendingCommand()
+        case .unpause:
+            readyPending = false
+            bufferingReported = false
+            state.receive(.state(groupID: command.groupID, .playing))
+            applyPendingCommand()
+        }
+    }
+
+    private func clearCommand() {
+        commandTimer?.cancel()
+        commandTimer = nil
+        commandToApply = nil
+        commandApplication = nil
+        mostRecentCommand = nil
+        readyPending = false
+        bufferingReported = false
+    }
+
+    private func applyPendingCommand() {
+        guard let command = commandToApply, commandTimer == nil,
+              let player = activePlayer, player.isReadyForSyncPlay,
+              let activePlayerID, selection?.id == activePlayerID else { return }
+        let delay = command.kind == .unpause ? command.delay(at: .now, serverOffset: clockSample?.offset ?? 0) : 0
+        commandTimer = Task { [weak self, weak player] in
+            do {
+                if delay > 0 { try await Task.sleep(for: .seconds(min(delay, 30))) }
+                try Task.checkCancellation()
+            } catch {
+                return
+            }
+            guard let self, let player, commandToApply == command, selection?.id == activePlayerID else { return }
+            commandToApply = nil
+            commandTimer = nil
+            let previous = commandApplication
+            commandApplication = Task { [weak self, weak player] in
+                await previous?.value
+                guard let self, let player, mostRecentCommand == command, selection?.id == activePlayerID else { return }
+                await player.applySyncPlay(command, serverOffset: clockSample?.offset ?? 0)
+                if mostRecentCommand == command { commandApplication = nil }
+            }
+        }
+    }
+
+    private func monitorBuffering(_ player: NativePlayerSession, playlistItemID: String) async {
+        guard commandToApply == nil, commandApplication == nil else { return }
+        let waiting = player.player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        let when = Date().addingTimeInterval(clockSample?.offset ?? 0)
+        let position = player.navigationPosition
+        if waiting, group?.state == .playing, !bufferingReported {
+            bufferingReported = true
+            do {
+                _ = try await client.send(.buffering(playlistItemID, position: position, playing: true, when: when))
+            } catch {
+                bufferingReported = false
+            }
+        } else if !waiting, readyPending || bufferingReported {
+            readyPending = false
+            bufferingReported = false
+            do {
+                _ = try await client.send(.ready(playlistItemID, position: position,
+                                                playing: player.player.rate > 0, when: when))
+            } catch {
+                if selection?.id == playlistItemID, group?.state == .waiting { readyPending = true }
+            }
+        }
+    }
+
+    private func startClockSync() {
+        clockSync?.cancel()
+        let client = self.client
+        clockSync = Task { [weak self] in
+            var sampled: [SyncPlayTimeSample] = []
+            while !Task.isCancelled {
+                if let sample = try? await client.timeSample(), !Task.isCancelled {
+                    sampled.append(sample)
+                    if sampled.count > 6 { sampled.removeFirst() }
+                    let best = sampled.min { $0.pingMilliseconds < $1.pingMilliseconds } ?? sample
+                    self?.clockSample = best
+                    _ = try? await client.send(.ping(best.pingMilliseconds))
+                }
+                do {
+                    try await Task.sleep(for: .seconds(10))
+                } catch {
+                    return
+                }
+            }
+        }
+    }
+}
+
+private final class SyncPlaySocket: NSObject, URLSessionWebSocketDelegate, Sendable {
+    private let connection = AsyncThrowingStream<Void, Error>.makeStream()
+
+    func waitUntilOpen() async throws {
+        let continuation = connection.continuation
+        let timeout = Task {
+            do {
+                try await Task.sleep(for: .seconds(12))
+                continuation.finish(throwing: URLError(.timedOut))
+            } catch {}
+        }
+        defer { timeout.cancel() }
+        var events = connection.stream.makeAsyncIterator()
+        guard try await events.next() != nil else { throw URLError(.cannotConnectToHost) }
+    }
+
+    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
+        connection.continuation.yield(())
+        connection.continuation.finish()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        connection.continuation.finish(throwing: error ?? URLError(.networkConnectionLost))
+    }
+
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}

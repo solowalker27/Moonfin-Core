@@ -16,6 +16,8 @@ Pass `--smart-downloads` to add a synthetic two-episode TV series. Its tests ver
 
 Pass `--library-lists` to create and edit a private playlist on the disposable server. The test checks ordering, removal of the selected entry, and continued access to its original media.
 
+Pass `--sync-play` to use two authenticated device sessions to create and join a group, start shared AVPlayer playback, pause, seek, resume, and stop on both sessions.
+
 The standard test scheme skips the live suites unless the environment is configured. The runner configures a separate test launch, keeps the generated credentials in a private temporary file, and prints the XCTest result bundle path.
 
 ## Live Plex playback

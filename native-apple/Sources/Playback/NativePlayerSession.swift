@@ -58,6 +58,7 @@ final class NativePlayerSession {
     }
 
     let request: PlaybackRequest
+    private let startsPaused: Bool
     private let serverFactory: ServerFactory
     private let editLoader: EditLoader
     private let onPosition: ((Int64) -> Void)?
@@ -101,12 +102,14 @@ final class NativePlayerSession {
         request: PlaybackRequest,
         onPosition: ((Int64) -> Void)? = nil,
         onActivity: (() -> Void)? = nil,
+        startsPaused: Bool = false,
         serverFactory: @escaping ServerFactory = { PlaybackServer(request: $0, baseURL: $1) },
         editLoader: @escaping EditLoader = NativePlayerSession.fetchEdits
     ) {
         self.request = request
         self.onPosition = onPosition
         self.onActivity = onActivity
+        self.startsPaused = startsPaused
         self.serverFactory = serverFactory
         self.editLoader = editLoader
     }
@@ -201,6 +204,20 @@ final class NativePlayerSession {
             }
         }
         await seek(to: target)
+    }
+
+    var isReadyForSyncPlay: Bool { !isLoading && !seeking && player.currentItem?.status == .readyToPlay }
+
+    func applySyncPlay(_ command: SyncPlayCommand, serverOffset: TimeInterval) async {
+        guard let item = player.currentItem, !isFinished else { return }
+        let position = command.targetPosition(at: .now, serverOffset: serverOffset)
+        if command.kind != .unpause { player.pause() }
+        if abs(position - navigationPosition) > 0.15 {
+            await seek(to: timeline.resolve(mediaTime: position), autoplay: false)
+        }
+        if command.kind == .unpause, player.currentItem === item, !isFinished, prompt == nil {
+            player.playImmediately(atRate: 1)
+        }
     }
 
     func pauseForNavigation() {
@@ -377,11 +394,11 @@ final class NativePlayerSession {
         observe(item: item)
 
         if position.playerTime > 0 {
-            await seek(to: position, autoplay: true)
+            await seek(to: position, autoplay: !startsPaused)
             guard attempt == generation, !Task.isCancelled else { return }
         } else {
             setEditMute(position.isMuted)
-            player.play()
+            if !startsPaused { player.play() }
         }
 
         guard prompt == nil else { return }

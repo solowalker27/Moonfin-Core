@@ -11,6 +11,7 @@ struct MoonfinLibraryShell: View {
     @Environment(\.scenePhase) private var scenePhase
     #endif
     @State private var playback: PresentedPlayback?
+    @State private var syncPlay: SyncPlayCoordinator?
     @AppStorage("autoplayNextEpisode") private var autoplayNextEpisode = true
     @AppStorage("resumePlayback") private var resume = true
     @AppStorage("applyEDL") private var applyEDL = true
@@ -23,13 +24,31 @@ struct MoonfinLibraryShell: View {
         self.session = session
         self.demo = demo
         _catalog = State(initialValue: session.map(CatalogModel.init(session:)) ?? CatalogModel.demo())
+        _syncPlay = State(initialValue: session.flatMap { $0.kind == .jellyfin ? SyncPlayCoordinator(session: $0) : nil })
     }
 
     var body: some View {
         playbackSurface
             .environment(\.kidsModePolicy, kidsModePolicy)
             .onChange(of: kidsModePolicy.enabled) { _, enabled in
-                if enabled { playback = nil }
+                if enabled {
+                    playback = nil
+                    syncPlay?.closeConnection()
+                }
+            }
+            .onChange(of: accounts.active?.accountID) {
+                if accounts.active?.accountID != session?.accountID { syncPlay?.closeConnection() }
+            }
+            .task(id: syncPlay?.selection) {
+                await presentSyncPlay(syncPlay?.selection)
+            }
+            .alert("SyncPlay", isPresented: Binding(
+                get: { playback?.syncPlay == nil && syncPlay?.error != nil },
+                set: { if !$0 { syncPlay?.error = nil } }
+            )) {
+                Button("OK", role: .cancel) { syncPlay?.error = nil }
+            } message: {
+                Text(syncPlay?.error ?? "")
             }
             #if os(iOS)
             .task(id: scenePhase == .active && kidsModePolicy.allows(.downloads)) {
@@ -75,27 +94,38 @@ struct MoonfinLibraryShell: View {
             .id(kidsModePolicy.enabled)
             .fullScreenCover(item: $playback, onDismiss: playbackDismissed) { playback in
                 player(for: playback)
+                    .id(playback.id)
             }
         #endif
     }
 
+    @ViewBuilder
     private func player(for playback: PresentedPlayback, onClose: (() -> Void)? = nil) -> some View {
-        QueuePlayerView(
-            request: playback.request,
-            autoplay: playback.continuousPlayback || autoplayNextEpisode,
-            allowRepeats: playback.containerKind == .playlist,
-            loadUpcoming: {
-                let episodes: [MediaItem] = if let episode = playback.episode {
-                    await catalog.episodeQueue(after: episode)
-                } else {
-                    []
-                }
-                return kidsModePolicy.visibleItems(episodes.isEmpty ? playback.plannedUpcoming : episodes).map {
-                    makeRequest(for: $0, startAtBeginning: true)
-                }
-            },
-            onFinish: playbackFinished, onPosition: playbackPositionChanged, onClose: onClose
-        )
+        if let syncPlay = playback.syncPlay {
+            NativePlayerView(request: playback.request, onFinish: {
+                playbackFinished(playback.request)
+                Task { await syncPlay.coordinator.finished(syncPlay.selection.id) }
+            }, onPosition: { ticks in
+                playbackPositionChanged(playback.request, ticks)
+            }, syncPlay: syncPlay)
+        } else {
+            QueuePlayerView(
+                request: playback.request,
+                autoplay: playback.continuousPlayback || autoplayNextEpisode,
+                allowRepeats: playback.containerKind == .playlist,
+                loadUpcoming: {
+                    let episodes: [MediaItem] = if let episode = playback.episode {
+                        await catalog.episodeQueue(after: episode)
+                    } else {
+                        []
+                    }
+                    return kidsModePolicy.visibleItems(episodes.isEmpty ? playback.plannedUpcoming : episodes).map {
+                        makeRequest(for: $0, startAtBeginning: true)
+                    }
+                },
+                onFinish: playbackFinished, onPosition: playbackPositionChanged, onClose: onClose
+            )
+        }
     }
 
     #if os(tvOS)
@@ -107,6 +137,18 @@ struct MoonfinLibraryShell: View {
             Tab("Home", systemImage: "house") {
                 CatalogNavigation(detail: detail) { open in
                     HomeView(catalog: catalog, open: open)
+                        .toolbar {
+                            if let syncPlay, !kidsModePolicy.enabled {
+                                ToolbarItem {
+                                    NavigationLink {
+                                        SyncPlayGroupsView(coordinator: syncPlay)
+                                    } label: {
+                                        Label("Watch Together", systemImage: "person.2.wave.2")
+                                    }
+                                    .accessibilityIdentifier("syncPlay.home")
+                                }
+                            }
+                        }
                 }
             }
             if kidsModePolicy.allows(.libraries) {
@@ -141,7 +183,7 @@ struct MoonfinLibraryShell: View {
             #endif
             Tab("Settings", systemImage: "gearshape") {
                 NavigationStack {
-                    MoonfinSettingsView(accounts: accounts, demo: demo)
+                    MoonfinSettingsView(accounts: accounts, demo: demo, syncPlay: syncPlay)
                 }
             }
             #if os(iOS)
@@ -182,13 +224,29 @@ struct MoonfinLibraryShell: View {
 
     private func play(_ item: MediaItem) {
         guard kidsModePolicy.allows(item), kidsModePolicy.allows(.play) else { return }
-        presentPlayback(makeRequest(for: item), episode: item.type == "Episode" ? item : nil)
+        let request = makeRequest(for: item)
+        if let syncPlay, syncPlay.group != nil, !request.isLive {
+            Task {
+                let upcoming = item.type == "Episode" ? await catalog.episodeQueue(after: item) : []
+                await syncPlay.startQueue([item.id] + upcoming.map(\.id), position: SyncPlayTime.seconds(request.resumeTicks))
+            }
+        } else {
+            presentPlayback(request, episode: item.type == "Episode" ? item : nil)
+        }
     }
 
     private func play(_ plan: ContainerPlaybackPlan) {
         guard kidsModePolicy.allows(plan.first), kidsModePolicy.allows(.play) else { return }
+        let request = makeRequest(for: plan.first, startAtBeginning: plan.resumeTicks == 0)
+        if let syncPlay, syncPlay.group != nil {
+            Task {
+                await syncPlay.startQueue([plan.first.id] + plan.upcoming.map(\.id),
+                                          position: SyncPlayTime.seconds(request.resumeTicks))
+            }
+            return
+        }
         presentPlayback(
-            makeRequest(for: plan.first, startAtBeginning: plan.resumeTicks == 0),
+            request,
             episode: plan.kind == .episodic ? plan.first : nil,
             plannedUpcoming: kidsModePolicy.visibleItems(plan.upcoming), containerKind: plan.kind
         )
@@ -215,14 +273,14 @@ struct MoonfinLibraryShell: View {
     private func makeRequest(
         itemID: String, title: String, resumeTicks: Int64 = 0, runtimeTicks: Int64? = nil,
         localURL: URL? = nil, isAudio: Bool = false, isLive: Bool = false, isEpisode: Bool = false,
-        mediaSourceID: String? = nil
+        mediaSourceID: String? = nil, synchronized: Bool = false
     ) -> PlaybackRequest {
         let local = localURL ?? (demo ? Bundle.main.url(forResource: "Demo", withExtension: "mp4") : nil)
         return PlaybackRequest(
             title: title, itemID: itemID, serverURL: local == nil ? session?.baseURL : nil,
             userID: session?.userID ?? "", authorization: session?.authorization ?? "",
-            accessToken: session?.token ?? "", usesJellyfinEDL: applyEDL && session?.kind == .jellyfin && local == nil,
-            resumeTicks: resume ? resumeTicks : 0, mediaSourceID: mediaSourceID, runtimeTicks: runtimeTicks,
+            accessToken: session?.token ?? "", usesJellyfinEDL: !synchronized && applyEDL && session?.kind == .jellyfin && local == nil,
+            resumeTicks: resume || synchronized ? resumeTicks : 0, mediaSourceID: mediaSourceID, runtimeTicks: runtimeTicks,
             localURL: local, isAudio: isAudio, isLive: isLive, isEpisode: isEpisode, deviceID: session?.deviceID,
             maxStreamingBitrate: maximumBitrate > 0 ? maximumBitrate : nil,
             supportsMediaSegments: local == nil && session?.kind == .jellyfin && !isLive && !isAudio,
@@ -232,15 +290,40 @@ struct MoonfinLibraryShell: View {
 
     private func presentPlayback(
         _ request: PlaybackRequest, episode: MediaItem? = nil,
-        plannedUpcoming: [MediaItem] = [], containerKind: ContainerPlaybackPlan.Kind? = nil
+        plannedUpcoming: [MediaItem] = [], containerKind: ContainerPlaybackPlan.Kind? = nil,
+        syncPlay: SyncPlayPlayback? = nil
     ) {
         guard !request.isLive || kidsModePolicy.allows(.liveTV) else { return }
         #if os(iOS)
         downloads.setSmartDownloadPlayback(itemID: request.itemID, accountID: accountID)
         #endif
         playback = PresentedPlayback(
-            request: request, episode: episode, plannedUpcoming: plannedUpcoming, containerKind: containerKind
+            request: request, episode: episode, plannedUpcoming: plannedUpcoming, containerKind: containerKind, syncPlay: syncPlay
         )
+    }
+
+    private func presentSyncPlay(_ selection: SyncPlaySelection?) async {
+        guard let syncPlay, let session, !kidsModePolicy.enabled else { return }
+        guard let selection else {
+            if playback?.syncPlay != nil { playback = nil }
+            return
+        }
+
+        do {
+            let item = try await MediaServer(session: session).item(selection.item.itemID)
+            guard !Task.isCancelled, syncPlay.selection?.id == selection.id, !kidsModePolicy.enabled else { return }
+            let request = makeRequest(
+                itemID: item.id, title: item.name, resumeTicks: SyncPlayTime.ticks(selection.position),
+                runtimeTicks: item.runtimeTicks,
+                isAudio: ["Audio", "AudioBook", "Audiobook"].contains(item.type) || item.mediaType == "Audio",
+                isEpisode: item.type == "Episode", synchronized: true
+            )
+            presentPlayback(request, syncPlay: SyncPlayPlayback(coordinator: syncPlay, selection: selection))
+        } catch is CancellationError {
+        } catch {
+            syncPlay.error = error.localizedDescription
+            await syncPlay.leave()
+        }
     }
 
     private func playbackFinished(_ request: PlaybackRequest) {
@@ -323,8 +406,9 @@ private struct PresentedPlayback: Identifiable {
     let episode: MediaItem?
     let plannedUpcoming: [MediaItem]
     let containerKind: ContainerPlaybackPlan.Kind?
+    let syncPlay: SyncPlayPlayback?
 
-    var id: String { request.id }
+    var id: String { syncPlay?.selection.id ?? request.id }
     var continuousPlayback: Bool { containerKind == .album || containerKind == .playlist }
 }
 

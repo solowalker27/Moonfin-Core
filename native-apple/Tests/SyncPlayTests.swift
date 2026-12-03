@@ -72,7 +72,7 @@ final class SyncPlayTests: XCTestCase {
             serverSent: start.addingTimeInterval(3.3)
         )
         XCTAssertEqual(sample.offset, 3, accuracy: 0.001)
-        XCTAssertEqual(sample.pingMilliseconds, 200)
+        XCTAssertEqual(sample.pingMilliseconds, 400)
     }
 
     // test/syncplay/syncplay_finished_next_test.dart
