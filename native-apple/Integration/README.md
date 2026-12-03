@@ -151,6 +151,10 @@ Moonbase saves use a read-before-upload comparison against the last synchronized
 
 The gameplay fixture also serves synthetic firmware and ZIP-delivered disc tracks. Moonfin stages BIOS files in the Libretro system directory, prepares archived PlayStation CUE tracks and M3U playlists, and switches discs in-session on cores that advertise disk control.
 
+## Native audio and subtitle tracks
+
+Run `python3 native-apple/Integration/run-native-track-fixture.py` and set `TEST_RUNNER_MOONFIN_NATIVE_TRACK_FIXTURE_URL` to the printed loopback address for `NativeMediaTrackTests` and `NativeMediaTrackUITests`. The fixture generates two AAC audio tracks and two embedded text captions. The tests select actual AVPlayer options and verify that changing captions preserves the current EDL cut and mute timeline.
+
 ## Native localization catalog
 
 Run `python3 native-apple/Integration/update-native-localizations.py` after changing SwiftUI labels or updating Flutter translations. The script imports exact English literal matches into the native string catalog. Pass `--check` to verify the checked-in catalog.

@@ -28,6 +28,7 @@ final class NativePlayerSession {
     }
 
     let player = AVPlayer()
+    private let mediaTracks = NativeMediaTracks()
     private(set) var isLoading = true
     #if MOONFIN_AETHER_COMPATIBILITY
     private(set) var compatibilityPlayback: AetherCompatibilityPlayback?
@@ -87,6 +88,12 @@ final class NativePlayerSession {
     private(set) var secondarySubtitleText: String?
     private(set) var secondarySubtitleDelay: Double = 0
     var subtitleError: String?
+
+    var audioTracks: [NativeMediaTrack] { mediaTracks.audioTracks }
+    var embeddedSubtitleTracks: [NativeMediaTrack] { mediaTracks.embeddedSubtitleTracks }
+    var selectedAudioTrack: NativeMediaTrack.ID? { mediaTracks.selectedAudioTrack }
+    var selectedEmbeddedSubtitle: NativeMediaTrack.ID? { mediaTracks.selectedEmbeddedSubtitle }
+    var canTurnSubtitlesOff: Bool { mediaTracks.canTurnSubtitlesOff }
 
     var secondarySubtitleTracks: [PlaybackSubtitleTrack] {
         SecondarySubtitleRules.availableTracks(externalSubtitleTracks, primary: selectedExternalSubtitle)
@@ -660,6 +667,18 @@ final class NativePlayerSession {
         if !isFinished, prompt == nil, expiredAudiobookSleep == nil { player.playImmediately(atRate: rate) }
     }
 
+    func selectAudioTrack(_ id: NativeMediaTrack.ID) {
+        mediaTracks.selectAudioTrack(id)
+        onActivity?()
+    }
+
+    func selectEmbeddedSubtitle(_ id: NativeMediaTrack.ID?) {
+        guard mediaTracks.canSelectEmbeddedSubtitle(id) else { return }
+        selectExternalSubtitle(nil)
+        mediaTracks.selectEmbeddedSubtitle(id)
+        onActivity?()
+    }
+
     func selectExternalSubtitle(_ trackID: Int?) {
         subtitleLoad?.cancel()
         subtitleLoad = nil
@@ -667,8 +686,8 @@ final class NativePlayerSession {
         selectedExternalSubtitle = nil
         setExternalSubtitle(nil)
         if let (group, option) = nativeSubtitleSelection {
-            player.currentItem?.select(option, in: group)
             nativeSubtitleSelection = nil
+            player.currentItem?.select(option, in: group)
         }
         guard let trackID, let track = externalSubtitleTracks.first(where: { $0.id == trackID }),
               let playerItem = player.currentItem else { return }
@@ -680,7 +699,7 @@ final class NativePlayerSession {
             do {
                 let cues = try await loadExternalSubtitle(track)
                 let group = try? await playerItem.asset.loadMediaSelectionGroup(for: .legible)
-                guard generation == attempt, !Task.isCancelled else { return }
+                guard generation == attempt, player.currentItem === playerItem, !Task.isCancelled else { return }
                 if let group, group.allowsEmptySelection {
                     nativeSubtitleSelection = (group, playerItem.currentMediaSelection.selectedMediaOption(in: group))
                     playerItem.select(nil, in: group)
@@ -1021,6 +1040,7 @@ final class NativePlayerSession {
     }
 
     private func observe(item: AVPlayerItem) {
+        mediaTracks.load(for: item)
         periodicObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 5), queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.timeChanged() }
         }
@@ -1045,6 +1065,9 @@ final class NativePlayerSession {
                           self.prompt == nil, self.navigationResumeRate == nil, self.player.rate == 0 else { return }
                     self.onActivity?()
                 }
+            },
+            center.addObserver(forName: AVPlayerItem.mediaSelectionDidChangeNotification, object: item, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.mediaSelectionChanged(for: item) }
             },
             center.addObserver(forName: AVPlayerItem.timeJumpedNotification, object: item, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.timeChanged(afterSeek: true) }
@@ -1079,6 +1102,17 @@ final class NativePlayerSession {
                 guard let self, self.generation == attempt else { return }
                 self.timeChanged()
             }
+        }
+    }
+
+    private func mediaSelectionChanged(for item: AVPlayerItem) {
+        guard player.currentItem === item else { return }
+        mediaTracks.synchronizeSelection(for: item)
+        if let (subtitles, _) = nativeSubtitleSelection,
+           item.currentMediaSelection.selectedMediaOption(in: subtitles) != nil {
+            // AVKit selected a new primary caption while an external caption was active.
+            nativeSubtitleSelection = nil
+            selectExternalSubtitle(nil)
         }
     }
 
@@ -1237,6 +1271,7 @@ final class NativePlayerSession {
     }
 
     private func removeItemObservers() {
+        mediaTracks.reset()
         if let periodicObserver {
             player.removeTimeObserver(periodicObserver)
             self.periodicObserver = nil

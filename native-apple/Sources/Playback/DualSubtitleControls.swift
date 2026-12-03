@@ -1,18 +1,57 @@
 import SwiftUI
 
+struct NativeAudioTrackMenu: View {
+    let session: NativePlayerSession
+
+    var body: some View {
+        Menu {
+            Picker("Audio Track", selection: Binding(
+                get: { session.selectedAudioTrack },
+                set: { if let id = $0 { session.selectAudioTrack(id) } }
+            )) {
+                ForEach(session.audioTracks) { track in Text(track.title).tag(Optional(track.id)) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Label("Audio Track", systemImage: "waveform")
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.glass)
+        .accessibilityValue(Text(selectedTitle ?? String(localized: "Automatic")))
+        .accessibilityIdentifier("playback.audioTracks")
+    }
+
+    private var selectedTitle: String? {
+        session.audioTracks.first { $0.id == session.selectedAudioTrack }?.title
+    }
+}
+
 struct NativeSubtitleMenu: View {
+    private enum Primary: Hashable {
+        case off
+        case embedded(NativeMediaTrack.ID)
+        case external(Int)
+    }
+
     let session: NativePlayerSession
     @State private var showsSecondarySettings = false
 
     var body: some View {
         Menu {
-            Picker("External Subtitles", selection: Binding(
-                get: { session.selectedExternalSubtitle },
-                set: session.selectExternalSubtitle
-            )) {
-                Text("Off").tag(nil as Int?)
-                ForEach(session.externalSubtitleTracks) { track in Text(track.title).tag(Optional(track.id)) }
+            Picker("Subtitles", selection: Binding(get: { primary }, set: selectPrimary)) {
+                if session.canTurnSubtitlesOff { Text("Off").tag(Primary.off) }
+                ForEach(session.embeddedSubtitleTracks) { track in
+                    Text(track.title).tag(Primary.embedded(track.id))
+                }
+                if !session.externalSubtitleTracks.isEmpty {
+                    Section("External Subtitles") {
+                        ForEach(session.externalSubtitleTracks) { track in
+                            Text(track.title).tag(Primary.external(track.id))
+                        }
+                    }
+                }
             }
+            .pickerStyle(.inline)
             if !session.secondarySubtitleTracks.isEmpty {
                 Menu("Secondary Subtitle", systemImage: "text.line.2.alt") {
                     Picker("Secondary Subtitle", selection: Binding(
@@ -29,13 +68,36 @@ struct NativeSubtitleMenu: View {
                 .accessibilityIdentifier("playback.secondarySubtitle")
             }
         } label: {
-            Label("External Subtitles", systemImage: "captions.bubble")
+            Label("Subtitles", systemImage: "captions.bubble")
         }
         .labelStyle(.iconOnly)
         .buttonStyle(.glass)
+        .accessibilityValue(Text(primaryTitle))
         .accessibilityIdentifier("playback.externalSubtitles")
         .sheet(isPresented: $showsSecondarySettings) {
             SecondarySubtitleSettingsView(session: session)
+        }
+    }
+
+    private var primary: Primary {
+        if let id = session.selectedExternalSubtitle { return .external(id) }
+        if let id = session.selectedEmbeddedSubtitle { return .embedded(id) }
+        return .off
+    }
+
+    private var primaryTitle: String {
+        switch primary {
+        case .off: String(localized: "Off")
+        case .embedded(let id): session.embeddedSubtitleTracks.first { $0.id == id }?.title ?? ""
+        case .external(let id): session.externalSubtitleTracks.first { $0.id == id }?.title ?? ""
+        }
+    }
+
+    private func selectPrimary(_ choice: Primary) {
+        switch choice {
+        case .off: session.selectEmbeddedSubtitle(nil)
+        case .embedded(let id): session.selectEmbeddedSubtitle(id)
+        case .external(let id): session.selectExternalSubtitle(id)
         }
     }
 }

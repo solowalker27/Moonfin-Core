@@ -74,7 +74,6 @@ struct NativePlayerView: View {
 
     var body: some View {
         let offersNavigation = !synchronized && session.offersNavigation
-        let subtitleTracks = session.externalSubtitleTracks
         let hasPlaybackInformation = session.playbackInformation != nil
         ZStack {
             Color.black.ignoresSafeArea()
@@ -128,7 +127,11 @@ struct NativePlayerView: View {
                 if !synchronized && session.liveTVTimeShift != nil {
                     LiveTVTimeShiftButton(session: session)
                 }
-                if !subtitleTracks.isEmpty {
+                if session.audioTracks.count > 1, !session.isFinished, session.prompt == nil {
+                    NativeAudioTrackMenu(session: session)
+                }
+                if !session.isFinished, session.prompt == nil,
+                   !session.externalSubtitleTracks.isEmpty || !session.embeddedSubtitleTracks.isEmpty {
                     NativeSubtitleMenu(session: session)
                 }
                 if hasPlaybackInformation {
