@@ -12,6 +12,7 @@ struct MoonfinSettingsView: View {
     @AppStorage("stillWatchingBehavior") private var stillWatchingBehavior = StillWatchingBehavior.disabled
     @AppStorage("applyEDL") private var applyEDL = true
     @AppStorage("maximumBitrate") private var maximumBitrate = 0
+    @AppStorage(ServerMessageInbox.showHomeButtonKey) private var showServerMessages = false
     @State private var showAccounts = false
     @State private var showQuickConnect = false
     @State private var showSignOut = false
@@ -48,6 +49,10 @@ struct MoonfinSettingsView: View {
                         if !accounts.usesActiveProfileAtStartup {
                             Button("Use \(account.userName) on Launch") { accounts.setStartupBehavior(.useThisProfile) }
                         }
+                    }
+                    if account.kind != .plex || accounts.plexMoonbaseEndpoint(for: account) != nil {
+                        Toggle("Show Server Messages on Home", isOn: $showServerMessages)
+                            .accessibilityIdentifier("settings.serverMessages")
                     }
                     if account.kind != .plex {
                         Toggle("Require Server Password", isOn: Binding(get: { accounts.alwaysAuthenticate },

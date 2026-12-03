@@ -53,3 +53,7 @@ Run `python3 native-apple/Integration/run-federated-search-fixture.py` and set `
 ## Seerr discovery fixture
 
 Run `python3 native-apple/Integration/run-seerr-discovery-fixture.py` and set `TEST_RUNNER_MOONFIN_SEERR_DISCOVERY_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/SeerrDiscoveryUITests`. The tests enter Discover through the signed-in Libraries tab, page through the watchlist, add and remove a movie, and filter by genre.
+
+## Moonbase server messages fixture
+
+Run `python3 native-apple/Integration/run-server-messages-fixture.py` and set `TEST_RUNNER_MOONFIN_SERVER_MESSAGES_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/ServerMessagesUITests`. The fixture authenticates a Jellyfin profile, serves a popup and an inbox-only message, and sends a new broadcast over the settings event stream after the app relaunches.

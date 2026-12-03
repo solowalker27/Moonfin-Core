@@ -190,6 +190,12 @@ struct MediaServer: Sendable {
         return (data, response)
     }
 
+    static func stream(for request: URLRequest) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
+        let (bytes, response) = try await transport.bytes(for: request)
+        guard let response = response as? HTTPURLResponse else { throw MediaServerError.invalidResponse }
+        return (bytes, response)
+    }
+
     func authorize(_ request: inout URLRequest) {
         if session.kind == .plex {
             PlexLinkClient.configure(&request, deviceID: session.deviceID, token: session.token)

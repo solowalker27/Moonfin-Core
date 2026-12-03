@@ -45,6 +45,10 @@ struct MoonfinLibraryShell: View {
                         previewRequest: screensaverPreviewRequest) {
             playbackSurface
         }
+            .modifier(ServerMessagesHost(
+                session: session, companion: session.flatMap { accounts.plexMoonbaseEndpoint(for: $0) },
+                allowed: !kidsModePolicy.enabled, playerPresented: playback != nil
+            ))
             .environment(\.kidsModePolicy, kidsModePolicy)
             .onChange(of: kidsModePolicy.enabled) { _, enabled in
                 initialFederatedItem = nil
@@ -169,6 +173,13 @@ struct MoonfinLibraryShell: View {
                 CatalogNavigation(detail: detail) { open in
                     HomeView(catalog: catalog, open: open)
                         .toolbar {
+                            if !kidsModePolicy.enabled {
+                                #if os(iOS)
+                                ToolbarItem(placement: .topBarLeading) { ServerMessagesHomeButton() }
+                                #else
+                                ToolbarItem { ServerMessagesHomeButton() }
+                                #endif
+                            }
                             if let syncPlay, !kidsModePolicy.enabled {
                                 ToolbarItem {
                                     NavigationLink {
