@@ -45,6 +45,14 @@ struct GenreCategory: Hashable, Identifiable, Sendable {
     let id: String
     let name: String
     let count: Int?
+    var primaryImageTag: String?
+    var primaryImageAspectRatio: Double?
+    var providerGenreKey: String?
+
+    fileprivate var hasPortraitArtwork: Bool {
+        guard let primaryImageTag, !primaryImageTag.isEmpty, let primaryImageAspectRatio else { return false }
+        return primaryImageAspectRatio > 0 && primaryImageAspectRatio < 1
+    }
 }
 
 struct GenreBrowser: Sendable {
@@ -95,6 +103,59 @@ struct GenreBrowser: Sendable {
         return .init(genres: Self.mediaGenres(page.items, scope: options.videoScope), nextOffset: more ? nextOffset : nil)
     }
 
+    func homeGenreArtworkRequest(genre: GenreCategory, scope: GenreScope) throws -> URLRequest {
+        if server.session.kind == .plex {
+            guard let key = genre.providerGenreKey else { throw MediaServerError.invalidURL }
+            return try plexRequest("/library/all", query: query([
+                ("genre", key), ("type", scope.plexTypes), ("sort", "random"),
+                ("X-Plex-Container-Start", "0"), ("X-Plex-Container-Size", "10")
+            ]))
+        }
+        return try server.request(path: ["Users", server.session.userID, "Items"], query: query([
+            ("GenreIds", genre.id), ("Recursive", "true"), ("IncludeItemTypes", scope.itemTypes),
+            ("ExcludeItemTypes", "Episode"), ("SortBy", "Random"), ("SortOrder", "Ascending"),
+            ("Limit", "10"), ("EnableImageTypes", "Primary"), ("ImageTypeLimit", "1")
+        ]))
+    }
+
+    func homeGenreArtwork(for genre: GenreCategory, scope: GenreScope) async -> URL? {
+        let data: Data?
+        if genre.hasPortraitArtwork {
+            data = nil
+        } else {
+            data = try? await server.send(homeGenreArtworkRequest(genre: genre, scope: scope))
+        }
+        return homeGenreArtworkURL(for: genre, from: data, scope: scope)
+    }
+
+    func homeGenreArtworkURL(for genre: GenreCategory, from data: Data?, scope: GenreScope) -> URL? {
+        if genre.hasPortraitArtwork { return primaryArtwork(id: genre.id, tag: genre.primaryImageTag) }
+
+        let types = Set(scope.itemTypes.components(separatedBy: ","))
+        if let data {
+            if server.session.kind == .plex {
+                let endpoint = MediaServer.Endpoint.items(parentID: nil, startIndex: 0, sort: .title, filter: .all)
+                if let page = try? PlexCatalog.decodePage(data, endpoint: endpoint) {
+                    for item in page.items.prefix(10) where types.contains(item.type) {
+                        if let tag = item.imageTags?["Primary"], !tag.isEmpty,
+                           let image = server.artwork(for: item, wide: false) { return image }
+                    }
+                }
+            } else if let page = try? JSONDecoder().decode(GenreArtworkSamples.self, from: data) {
+                for item in page.items.prefix(10) where types.contains(item.type ?? "") {
+                    if let image = primaryArtwork(id: item.id, tag: item.primaryTag) { return image }
+                }
+            }
+        }
+        return primaryArtwork(id: genre.id, tag: genre.primaryImageTag)
+    }
+
+    private func primaryArtwork(id: String?, tag: String?) -> URL? {
+        guard let id, !id.isEmpty, let tag, !tag.isEmpty else { return nil }
+        let item = MediaItem(id: id, name: "", type: "", imageTags: ["Primary": tag])
+        return server.artwork(for: item, wide: false)
+    }
+
     func itemRequest(parentID: String?, genre: GenreCategory, scope: GenreScope, offset: Int,
                      sort: LibrarySort, filter: LibraryFilter, browseFilters: LibraryBrowseFilters? = nil) throws -> URLRequest {
         if server.session.kind == .plex {
@@ -132,7 +193,8 @@ struct GenreBrowser: Sendable {
         entries.compactMap { genre in
             let count = genre.count(in: scope)
             guard !genre.id.isEmpty, !genre.name.isEmpty, count != 0 else { return nil }
-            return GenreCategory(id: genre.id, name: genre.name, count: count)
+            return GenreCategory(id: genre.id, name: genre.name, count: count,
+                                 primaryImageTag: genre.primaryTag, primaryImageAspectRatio: genre.primaryImageAspectRatio)
         }
     }
 
@@ -169,7 +231,7 @@ struct GenreBrowser: Sendable {
             let name = genre.name.trimmingCharacters(in: .whitespacesAndNewlines)
             let key = name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: locale)
             guard !key.isEmpty, known.insert(key).inserted else { return nil }
-            return GenreCategory(id: key, name: name, count: nil)
+            return GenreCategory(id: key, name: name, count: nil, providerGenreKey: genre.id)
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
@@ -206,10 +268,18 @@ private struct MediaGenres: Decodable {
         let shows: Int?
         let albums: Int?
         let songs: Int?
+        let primaryImageTag: String?
+        let primaryImageAspectRatio: Double?
+        let imageTags: [String: String]?
+
+        var primaryTag: String? {
+            [imageTags?["Primary"], primaryImageTag].compactMap { $0 }.first { !$0.isEmpty }
+        }
 
         enum CodingKeys: String, CodingKey {
             case id = "Id", name = "Name", movies = "MovieCount", shows = "SeriesCount"
             case albums = "AlbumCount", songs = "SongCount"
+            case primaryImageTag = "PrimaryImageTag", primaryImageAspectRatio = "PrimaryImageAspectRatio", imageTags = "ImageTags"
         }
 
         func count(in scope: GenreScope) -> Int? {
@@ -226,6 +296,26 @@ private struct MediaGenres: Decodable {
             case .songs: return songs
             case .books, .video: return nil
             }
+        }
+    }
+}
+
+private struct GenreArtworkSamples: Decodable {
+    let items: [Entry]
+    enum CodingKeys: String, CodingKey { case items = "Items" }
+
+    struct Entry: Decodable {
+        let id: String?
+        let type: String?
+        let primaryImageTag: String?
+        let imageTags: [String: String]?
+
+        var primaryTag: String? {
+            [primaryImageTag, imageTags?["Primary"]].compactMap { $0 }.first { !$0.isEmpty }
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case id = "Id", type = "Type", primaryImageTag = "PrimaryImageTag", imageTags = "ImageTags"
         }
     }
 }

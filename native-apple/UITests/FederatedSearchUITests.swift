@@ -201,25 +201,46 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
+    func testHomeGenreArtworkUsesStoredAndRepresentativeImagesFromTheRightServers() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_HOME_GENRE_ARTWORK_FIXTURE"] == "1" else {
+            throw XCTSkip("Run this test with the Home genre artwork fixture enabled.")
+        }
+        let fixture = try fixtureURL()
+        let app = try launchWithTwoOpenServers()
+        enableMergedHomeGenres(in: app)
+
+        let alpha = app.buttons["Adventure on Alpha Fixture"]
+        for _ in 0..<9 where !alpha.isHittable { app.swipeUp() }
+        XCTAssertTrue(alpha.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.buttons["Adventure on Beta Fixture"].exists)
+        XCTAssertFalse(app.buttons["Empty on Alpha Fixture"].exists)
+
+        let expected: Set<String> = ["alpha:sample:adventure", "alpha:sample:no-art", "beta:sample:no-art",
+                                     "alpha:image:alpha-sample", "beta:image:beta-stored"]
+        var requests = Set<String>()
+        for _ in 0..<24 {
+            let (data, _) = try await URLSession.shared.data(from: fixture.appendingPathComponent("genre-artwork-requests"))
+            requests = Set(try JSONDecoder().decode([String].self, from: data))
+            if requests == expected { break }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        XCTAssertEqual(requests, expected)
+        let artwork = XCTAttachment(screenshot: app.screenshot())
+        artwork.name = "Stored and representative Home genre artworks"
+        artwork.lifetime = .keepAlways
+        add(artwork)
+
+        let fallback = app.buttons["Without Artwork on Beta Fixture"]
+        let shelf = app.scrollViews["Genres"].firstMatch
+        for _ in 0..<4 where !fallback.isHittable { shelf.swipeLeft() }
+        tap(fallback)
+        XCTAssertTrue(app.navigationBars["Without Artwork"].waitForExistence(timeout: 10), app.debugDescription)
+    }
+
+    @MainActor
     func testFederatedGenresKeepSourceCopiesAndGateForeignGenreBeforeBrowsing() throws {
         let app = try launchWithTwoOpenServers()
-        tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)
-        let merged = app.descendants(matching: .any)["catalog.merged-library.movies"].firstMatch
-        if !merged.waitForExistence(timeout: 3) {
-            tap(app.buttons["catalog.libraries.scope"])
-            tap(app.descendants(matching: .any)["Merge Movie and TV Libraries"].firstMatch)
-        }
-        tap(app.buttons.matching(identifier: "house").firstMatch)
-        tap(app.buttons["home.options"])
-        tap(app.buttons["Edit Home"])
-        let toggle = app.switches["home.row.builtin:genres"].firstMatch
-        scrollTo(toggle, in: app)
-        XCTAssertTrue(toggle.waitForExistence(timeout: 8), app.debugDescription)
-        if toggle.value as? String == "0" {
-            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
-        }
-        XCTAssertEqual(toggle.value as? String, "1", app.debugDescription)
-        tap(app.buttons["Done"])
+        enableMergedHomeGenres(in: app)
 
         let alpha = app.buttons["Adventure on Alpha Fixture"]
         let beta = app.buttons["Adventure on Beta Fixture"]
@@ -509,11 +530,42 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
+    private func enableMergedHomeGenres(in app: XCUIApplication) {
+        tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)
+        let merged = app.descendants(matching: .any)["catalog.merged-library.movies"].firstMatch
+        if !merged.waitForExistence(timeout: 3) {
+            tap(app.buttons["catalog.libraries.scope"])
+            tap(app.descendants(matching: .any)["Merge Movie and TV Libraries"].firstMatch)
+        }
+        tap(app.buttons.matching(identifier: "house").firstMatch)
+        tap(app.buttons["home.options"])
+        tap(app.buttons["Edit Home"])
+        let toggle = app.switches["home.row.builtin:genres"].firstMatch
+        scrollTo(toggle, in: app)
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8), app.debugDescription)
+        if toggle.value as? String == "0" {
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        }
+        XCTAssertEqual(toggle.value as? String, "1", app.debugDescription)
+        tap(app.buttons["Done"])
+    }
+
+    @MainActor
     private func launchWithTwoOpenServers() throws -> XCUIApplication {
         let url = try fixtureURL()
         let app = launchChooser()
         signIn(on: url.appendingPathComponent("alpha"), with: app)
-        tap(app.tabBars.buttons["Settings"])
+        let settings = app.tabBars.buttons["Settings"].firstMatch
+        for _ in 0..<4 where !settings.isHittable { app.swipeDown() }
+        XCTAssertTrue(settings.isHittable, app.debugDescription)
+        let settingsBar = app.navigationBars["Settings"]
+        settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        if !settingsBar.waitForExistence(timeout: 3) {
+            XCUIDevice.shared.press(.home)
+            app.activate()
+            tap(settings)
+        }
+        XCTAssertTrue(settingsBar.waitForExistence(timeout: 8), app.debugDescription)
         tap(app.buttons["Switch or Add Account"])
         signIn(on: url.appendingPathComponent("beta"), with: app)
         return app

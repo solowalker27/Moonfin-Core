@@ -40,13 +40,20 @@ struct HomeGenresShelf: View {
                         }
                     }
                 }
+                #if os(tvOS)
+                .buttonStyle(.card)
+                #else
                 .buttonStyle(.plain)
+                #endif
                 .padding(.vertical, 5)
             }
             .contentMargins(.horizontal, CatalogLayout.inset, for: .scrollContent)
             .scrollIndicators(.hidden)
             .accessibilityLabel("Genres")
         }
+        #if os(tvOS)
+        .focusSection()
+        #endif
         .confirmationDialog("Switch Server", isPresented: Binding(
             get: { foreign != nil }, set: { if !$0 { foreign = nil } }
         ), titleVisibility: .visible, presenting: foreign) { card in
@@ -77,10 +84,22 @@ struct HomeGenresShelf: View {
 
     private func tile(_ card: FederatedHomeGenres.Card) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            Image(systemName: "square.grid.2x2")
-                .font(.title2)
-                .foregroundStyle(.tint)
-                .padding(.bottom, 4)
+            Color.clear
+                .aspectRatio(2.0 / 3, contentMode: .fit)
+                .overlay {
+                    if let url = card.artworkURL {
+                        AsyncImage(url: url) { phase in
+                            if let image = phase.image {
+                                image.resizable().scaledToFill()
+                            } else {
+                                placeholder
+                            }
+                        }
+                    } else {
+                        placeholder
+                    }
+                }
+                .clipShape(.rect(cornerRadius: 13))
                 .accessibilityHidden(true)
             Text(card.genre.name)
                 .font(.headline)
@@ -92,8 +111,12 @@ struct HomeGenresShelf: View {
         }
         .lineLimit(1)
         .frame(width: CatalogLayout.posterWidth(sizeClass), alignment: .leading)
-        .padding(12)
-        .background(.quaternary, in: .rect(cornerRadius: 13))
+    }
+
+    private var placeholder: some View {
+        Rectangle()
+            .fill(.quaternary)
+            .overlay { Image(systemName: "square.grid.2x2").font(.title2).foregroundStyle(.tint) }
     }
 
     private func open(_ card: FederatedHomeGenres.Card) {

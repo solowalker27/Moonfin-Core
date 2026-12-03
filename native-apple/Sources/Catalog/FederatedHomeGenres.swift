@@ -14,6 +14,7 @@ struct FederatedHomeGenres: Sendable {
     struct Card: Identifiable, Equatable, Sendable {
         let genre: GenreCategory
         let session: ServerSession
+        var artworkURL: URL?
 
         var id: FederatedSearch.Hit.ID { .init(account: session.accountID, item: genre.id) }
     }
@@ -38,31 +39,43 @@ struct FederatedHomeGenres: Sendable {
     }
 
     typealias Loader = @Sendable (ServerSession, Options, Int, Int) async throws -> Page
+    typealias ArtworkLoader = @Sendable (Card, Options) async throws -> URL?
     let load: Loader
+    private let loadArtwork: ArtworkLoader
 
-    init(load: @escaping Loader = { session, options, offset, limit in
-        let server = MediaServer(session: session)
-        let browser = GenreBrowser(server: server)
-        if session.kind == .plex {
-            let libraries = try await server.page(.libraries).items
-            return Page(genres: try await browser.allGenres(libraries: libraries, scope: options.videoScope), nextOffset: nil)
+    init() {
+        self.init(artwork: { card, options in
+            await GenreBrowser(server: MediaServer(session: card.session))
+                .homeGenreArtwork(for: card.genre, scope: options.videoScope)
+        }) { session, options, offset, limit in
+            let server = MediaServer(session: session)
+            let browser = GenreBrowser(server: server)
+            if session.kind == .plex {
+                let libraries = try await server.page(.libraries).items
+                let genres = try await browser.allGenres(libraries: libraries, scope: options.videoScope)
+                return Page(genres: genres, nextOffset: nil)
+            }
+            return try await browser.homeGenrePage(options: options, offset: offset, limit: limit)
         }
-        return try await browser.homeGenrePage(options: options, offset: offset, limit: limit)
-    }) {
+    }
+
+    init(artwork: @escaping ArtworkLoader = { _, _ in nil }, load: @escaping Loader) {
         self.load = load
+        self.loadArtwork = artwork
     }
 
     func snapshot(sources: [ServerSession], options: Options) async throws -> Snapshot {
         let initial = sources.map { Cursor(source: $0) }
         let fetched = try await fetch(initial, options: options, limit: Self.pageSize * 3)
-        return consume(Snapshot(cards: [], cursors: fetched, options: options))
+        return try await resolveArtwork(consume(Snapshot(cards: [], cursors: fetched, options: options)), startingAt: 0)
     }
 
     func extend(_ snapshot: Snapshot, authorized: [ServerSession]) async throws -> Snapshot {
         let active = snapshot.cursors.filter { authorized.contains($0.source) }
         let fetched = try await fetch(active, options: snapshot.options, limit: Self.pageSize)
         let cards = snapshot.cards.filter { authorized.contains($0.session) }
-        return consume(Snapshot(cards: cards, cursors: fetched, options: snapshot.options))
+        let next = consume(Snapshot(cards: cards, cursors: fetched, options: snapshot.options))
+        return try await resolveArtwork(next, startingAt: cards.count)
     }
 
     private func fetch(_ cursors: [Cursor], options: Options, limit: Int) async throws -> [Cursor] {
@@ -84,6 +97,26 @@ struct FederatedHomeGenres: Sendable {
         }
         try Task.checkCancellation()
         return cursors
+    }
+
+    private func resolveArtwork(_ snapshot: Snapshot, startingAt firstIndex: Int) async throws -> Snapshot {
+        let enriched = await withTaskGroup(of: (Int, URL?).self) { group in
+            var indices = snapshot.cards.indices.dropFirst(firstIndex).makeIterator()
+            func queueNext() {
+                guard !Task.isCancelled, let index = indices.next() else { return }
+                let card = snapshot.cards[index]
+                group.addTask { (index, try? await loadArtwork(card, snapshot.options)) }
+            }
+            for _ in 0..<6 { queueNext() }
+            var result = snapshot
+            for await (index, url) in group {
+                result.cards[index].artworkURL = url
+                queueNext()
+            }
+            return result
+        }
+        try Task.checkCancellation()
+        return enriched
     }
 
     private func consume(_ snapshot: Snapshot) -> Snapshot {

@@ -2,9 +2,10 @@
 """Serve authenticated Jellyfin-compatible federated and library search fixtures."""
 
 import argparse
+import base64
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Event
+from threading import Event, Lock
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -12,6 +13,12 @@ class FixtureHandler(BaseHTTPRequestHandler):
     people_ready = Event()
     latest_paging = False
     home_genres = False
+    home_genre_artwork = False
+    genre_artwork_requests = set()
+    genre_artwork_lock = Lock()
+    genre_png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAACAAAAAwCAIAAAD/zu84AAAAL0lEQVR4nO3NQQkAAAgEsGtlGBua0hQ+hMH+S/WcikAgEAgEAoFAIBAIBAKB4FOwEoVoagzW84YAAAAASUVORK5CYII="
+    )
     library_filters = False
     year_facets = False
     trailer_fallback = False
@@ -24,6 +31,10 @@ class FixtureHandler(BaseHTTPRequestHandler):
             self.people_ready.set()
             self.reply({})
             return
+        if self.home_genre_artwork and self.path == "/genre-artwork-requests":
+            with self.genre_artwork_lock:
+                self.reply(sorted(self.genre_artwork_requests))
+            return
         target = self.target()
         if target is None:
             return
@@ -31,6 +42,9 @@ class FixtureHandler(BaseHTTPRequestHandler):
         if path == "/System/Info/Public":
             self.reply({"ServerName": f"{server.title()} Fixture"})
             return
+        if self.home_genre_artwork and path.endswith("/Images/Primary"):
+            if self.serve_genre_artwork(server, path, query):
+                return
         if not self.authorized(server):
             return
         if path == "/Moonfin/Pin":
@@ -79,8 +93,30 @@ class FixtureHandler(BaseHTTPRequestHandler):
             if query.get("IncludeItemTypes") != ["Movie,Series"] or query.get("UserId") != ["fixture"]:
                 self.send_error(422)
                 return
-            self.page([{"Id": "adventure", "Name": "Adventure", "MovieCount": 2, "SeriesCount": 1},
-                       {"Id": "empty", "Name": "Empty", "MovieCount": 0, "SeriesCount": 0}])
+            adventure = {"Id": "adventure", "Name": "Adventure", "MovieCount": 2, "SeriesCount": 1}
+            empty = {"Id": "empty", "Name": "Empty", "MovieCount": 0, "SeriesCount": 0}
+            genres = [adventure, empty]
+            if self.home_genre_artwork:
+                if server == "beta":
+                    adventure.update({"ImageTags": {"Primary": "beta-stored"},
+                                      "PrimaryImageAspectRatio": 0.67})
+                genres.append({"Id": "no-art", "Name": "Without Artwork", "MovieCount": 1, "SeriesCount": 0})
+            self.page(genres)
+        elif self.home_genre_artwork and path == "/Users/fixture/Items" and query.get("SortBy") == ["Random"]:
+            genre = query.get("GenreIds", [""])[0]
+            required = {"GenreIds": [genre], "IncludeItemTypes": ["Movie,Series"], "ExcludeItemTypes": ["Episode"],
+                        "Recursive": ["true"], "SortBy": ["Random"], "SortOrder": ["Ascending"],
+                        "Limit": ["10"], "EnableImageTypes": ["Primary"], "ImageTypeLimit": ["1"]}
+            if server not in ("alpha", "beta") or genre not in ("adventure", "no-art") or query != required:
+                self.send_error(422)
+                return
+            self.record_genre_artwork(f"{server}:sample:{genre}")
+            if genre == "no-art":
+                self.page([{"Id": "no-poster", "Type": "Movie", "Name": "Sample Without a Poster"}])
+            else:
+                self.page([{"Id": "representative", "Type": "Movie", "Name": "Artwork Sample",
+                            "ImageTags": {"Primary": "alpha-sample"}}]
+                          if server == "alpha" else [])
         elif self.home_genres and path == "/Users/fixture/Items" and query.get("GenreIds") == ["adventure"]:
             if query.get("IncludeItemTypes") != ["Movie,Series"] or query.get("Recursive") != ["true"]:
                 self.send_error(422)
@@ -289,6 +325,29 @@ class FixtureHandler(BaseHTTPRequestHandler):
         self.send_error(401)
         return False
 
+    def serve_genre_artwork(self, server, path, query):
+        expected = {
+            ("alpha", "/Items/representative/Images/Primary"): "alpha-sample",
+            ("beta", "/Items/adventure/Images/Primary"): "beta-stored",
+        }.get((server, path))
+        if expected is None:
+            return False
+        if (query.get("ApiKey") != [f"{server}-fixture-token"] or query.get("tag") != [expected]
+                or query.get("maxWidth") != ["440"]):
+            self.send_error(422)
+            return True
+        self.record_genre_artwork(f"{server}:image:{expected}")
+        self.send_response(200)
+        self.send_header("Content-Type", "image/png")
+        self.send_header("Content-Length", str(len(self.genre_png)))
+        self.end_headers()
+        self.wfile.write(self.genre_png)
+        return True
+
+    def record_genre_artwork(self, name):
+        with self.genre_artwork_lock:
+            self.genre_artwork_requests.add(name)
+
     @staticmethod
     def arcade_game(server):
         return {"id": "shared", "title": "Moon Pilot" if server == "beta" else "Unrelated Cabinet",
@@ -316,6 +375,7 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--latest-paging", action="store_true")
     parser.add_argument("--home-genres", action="store_true")
+    parser.add_argument("--home-genre-artwork", action="store_true")
     parser.add_argument("--library-filters", action="store_true")
     parser.add_argument("--year-facets", action="store_true")
     parser.add_argument("--trailer-fallback", action="store_true")
@@ -323,7 +383,8 @@ if __name__ == "__main__":
     parser.add_argument("--search-games", action="store_true")
     args = parser.parse_args()
     FixtureHandler.latest_paging = args.latest_paging
-    FixtureHandler.home_genres = args.home_genres
+    FixtureHandler.home_genres = args.home_genres or args.home_genre_artwork
+    FixtureHandler.home_genre_artwork = args.home_genre_artwork
     FixtureHandler.library_filters = args.library_filters
     FixtureHandler.year_facets = args.year_facets
     FixtureHandler.trailer_fallback = args.trailer_fallback
