@@ -1,0 +1,139 @@
+import Foundation
+import XCTest
+@testable import MoonfinNative
+
+final class PlaybackQueueTests: XCTestCase {
+    // test/util/season_queue_context_test.dart
+    func testSeasonQueuesSortRegularEpisodesAndKeepInlinedSpecialsInAirOrder() throws {
+        let first = episode("s1e1", number: 1)
+        let second = episode("s1e2", number: 2)
+        let third = episode("s1e3", number: 3)
+        let special = episode("airs-after", season: 0, number: 1)
+        XCTAssertEqual(
+            EpisodeQueuePlanner.successors(after: first, in: [third, first, second])?.map(\.id),
+            [second.id, third.id]
+        )
+        XCTAssertEqual(
+            EpisodeQueuePlanner.successors(after: first, in: [first, special, second])?.map(\.id),
+            [special.id, second.id]
+        )
+        XCTAssertEqual(
+            EpisodeQueuePlanner.successors(after: second, in: [first, second, special])?.map(\.id),
+            [special.id]
+        )
+        XCTAssertNil(EpisodeQueuePlanner.successors(after: special, in: [first, second]))
+    }
+
+    // test/playback/silo_next_episode_test.dart
+    func testSeasonFinaleContinuesWithLowestHigherRegularSeason() {
+        let specials = MediaItem(id: "specials", name: "Specials", type: "Season", indexNumber: 0)
+        let later = MediaItem(id: "season-4", name: "Season 4", type: "Season", indexNumber: 4)
+        let next = MediaItem(id: "season-2", name: "Season 2", type: "Season", indexNumber: 2)
+        let current = MediaItem(id: "season-1", name: "Season 1", type: "Season", indexNumber: 1)
+        XCTAssertEqual(
+            EpisodeQueuePlanner.nextSeason(after: 1, in: [later, specials, current, next])?.id,
+            next.id
+        )
+        XCTAssertNil(EpisodeQueuePlanner.nextSeason(after: 4, in: [later, specials, current, next]))
+    }
+
+    // test/playback/silo_next_episode_test.dart and lib/util/episode_playability.dart
+    func testMissingFutureAndRuntimeLessEpisodesDoNotAutoplay() throws {
+        let first = episode("current", number: 1)
+        let future = try decodedEpisode("future", number: 2, extra: ", \"PremiereDate\": \"2026-01-02T00:00:00.0000000Z\"")
+        let nearPremiere = try decodedEpisode("near", number: 3, extra: ", \"PremiereDate\": \"2026-01-01T00:04:00Z\"")
+        let virtual = try decodedEpisode("virtual", number: 4, extra: ", \"LocationType\": \"Virtual\"")
+        let missing = try decodedEpisode("missing", number: 5, extra: ", \"IsMissing\": true")
+        let zeroRuntime = try decodedEpisode("empty", number: 6, extra: ", \"RunTimeTicks\": 0")
+        let noSources = try decodedEpisode("no-sources", number: 7, extra: ", \"MediaSources\": []")
+        let wrongSeries = MediaItem(id: "other", name: "Other series", type: "Episode",
+                                    indexNumber: 8, parentIndexNumber: 1, seriesID: "other-series")
+        let playable = episode("available", number: 9)
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-01-01T00:00:00Z"))
+        XCTAssertEqual(
+            EpisodeQueuePlanner.successors(
+                after: first,
+                in: [first, future, nearPremiere, virtual, missing, zeroRuntime, noSources, wrongSeries, playable],
+                now: now
+            )?.map(\.id),
+            [nearPremiere.id, playable.id]
+        )
+    }
+
+    // test/playback/appletv_prompt_controller_test.dart
+    func testCompletingAnEpisodeOffersNextAndDoesNotWrap() throws {
+        var queue = PlaybackQueue(request: request("one", resumeTicks: 70_000_000))
+        queue.append([request("two", resumeTicks: 30_000_000)])
+        XCTAssertNil(queue.nextUp)
+        XCTAssertEqual(queue.current.resumeTicks, 70_000_000)
+
+        XCTAssertTrue(queue.finish(playbackID: queue.playbackID))
+        let next = try XCTUnwrap(queue.nextUp)
+        XCTAssertEqual(next.itemID, "two")
+        XCTAssertTrue(queue.advance(next))
+        XCTAssertEqual(queue.current.itemID, "two")
+        XCTAssertEqual(queue.current.resumeTicks, 0)
+
+        XCTAssertTrue(queue.finish(playbackID: queue.playbackID))
+        XCTAssertNil(queue.nextUp)
+    }
+
+    func testAStaleCountdownCannotAdvanceAfterReplayOrClosingNextUp() throws {
+        var queue = PlaybackQueue(request: request("one"))
+        queue.append([request("two")])
+        let firstPlayback = queue.playbackID
+        XCTAssertTrue(queue.finish(playbackID: firstPlayback))
+        let dismissed = try XCTUnwrap(queue.nextUp)
+        queue.dismissNextUp()
+        XCTAssertFalse(queue.advance(dismissed))
+        XCTAssertFalse(queue.finish(playbackID: firstPlayback))
+
+        queue.restartCurrent()
+        XCTAssertNotEqual(queue.playbackID, firstPlayback)
+        XCTAssertFalse(queue.finish(playbackID: firstPlayback))
+        XCTAssertFalse(queue.advance(dismissed))
+        XCTAssertTrue(queue.finish(playbackID: queue.playbackID))
+        XCTAssertEqual(queue.nextUp?.itemID, "two")
+    }
+
+    // packages/playback_core/lib/src/queue_service.dart
+    func testManualSelectionAndQueueEditsLeaveCurrentItemIntact() {
+        var queue = PlaybackQueue(request: request("one"))
+        queue.append([request("one"), request("two"), request("three"), request("four"), request("two")])
+        XCTAssertEqual(queue.upcoming.map(\.itemID), ["two", "three", "four"])
+
+        queue.moveUpcoming(from: IndexSet(integer: 2), to: 0)
+        queue.removeUpcoming(at: IndexSet(integer: 1))
+        XCTAssertEqual(queue.current.itemID, "one")
+        XCTAssertEqual(queue.upcoming.map(\.itemID), ["four", "three"])
+
+        XCTAssertTrue(queue.playUpcoming(at: 1))
+        XCTAssertEqual(queue.current.itemID, "three")
+        XCTAssertTrue(queue.playPrevious())
+        XCTAssertEqual(queue.current.itemID, "four")
+    }
+
+    func testFinishingBeforeEpisodeLookupReturnsStillOffersTheNextEpisode() {
+        var queue = PlaybackQueue(request: request("one"))
+        XCTAssertTrue(queue.finish(playbackID: queue.playbackID))
+        XCTAssertNil(queue.nextUp)
+        queue.append([request("two")])
+        XCTAssertEqual(queue.nextUp?.itemID, "two")
+    }
+
+    private func episode(_ id: String, season: Int = 1, number: Int) -> MediaItem {
+        MediaItem(id: id, name: id, type: "Episode", indexNumber: number, parentIndexNumber: season, seriesID: "series")
+    }
+
+    private func decodedEpisode(_ id: String, number: Int, extra: String) throws -> MediaItem {
+        let json = """
+            {"Id":"\(id)","Name":"\(id)","Type":"Episode","SeriesId":"series","ParentIndexNumber":1,"IndexNumber":\(number)\(extra)}
+            """
+        return try JSONDecoder().decode(MediaItem.self, from: Data(json.utf8))
+    }
+
+    private func request(_ id: String, resumeTicks: Int64 = 0) -> PlaybackRequest {
+        PlaybackRequest(title: id, itemID: id, serverURL: nil, userID: "", authorization: "",
+                        accessToken: "", usesJellyfinEDL: false, resumeTicks: resumeTicks)
+    }
+}
