@@ -34,6 +34,12 @@ final class ExternalSubtitleTests: XCTestCase {
             let url = try XCTUnwrap(http.url)
             XCTAssertEqual(http.value(forHTTPHeaderField: "Authorization"), "test-auth")
             XCTAssertEqual(url.path, "/jellyfin/Items/film/PlaybackInfo")
+            let body = try XCTUnwrap(http.httpBody)
+            let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            let profiles = try XCTUnwrap(payload["SubtitleProfiles"] as? [[String: String]])
+            XCTAssertTrue(profiles.contains { $0["Format"] == "srt" && $0["Method"] == "External" })
+            XCTAssertTrue(profiles.contains { $0["Format"] == "vtt" && $0["Method"] == "External" })
+            XCTAssertTrue(profiles.contains { $0["Format"] == "pgs" && $0["Method"] == "Encode" })
             return (Data("""
             {"PlaySessionId":"session","MediaSources":[
                 {"Id":"other","SupportsDirectPlay":true,"MediaStreams":[

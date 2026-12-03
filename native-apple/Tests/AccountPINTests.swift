@@ -62,8 +62,8 @@ final class AccountPINTests: XCTestCase {
             defaults.removePersistentDomain(forName: testDomain)
         }
 
-        let accounts = Accounts(demo: false, keychain: saved, pins: pins, defaults: defaults,
-                                pinTransport: { _ in throw URLError(.notConnectedToInternet) })
+        let offline: MoonbasePINClient.Transport = { _ in throw URLError(.notConnectedToInternet) }
+        let accounts = Accounts(demo: false, keychain: saved, pins: pins, defaults: defaults, pinTransport: offline)
         XCTAssertEqual(accounts.saved, [protected, unprotected])
         XCTAssertNil(accounts.active)
         let requiredAtLaunch = try await accounts.unlockSaved(protected)
@@ -79,7 +79,9 @@ final class AccountPINTests: XCTestCase {
         XCTAssertEqual(direct, .accepted)
         XCTAssertEqual(requiredOnSwitch, .required)
         XCTAssertEqual(accounts.active, unprotected)
-        XCTAssertEqual(Accounts(demo: false, keychain: saved, pins: pins, defaults: defaults).active, unprotected)
+        let reopened = Accounts(demo: false, keychain: saved, pins: pins, defaults: defaults, pinTransport: offline)
+        await reopened.restoreStartupAccount()
+        XCTAssertEqual(reopened.active, unprotected)
 
         let renewed = ServerSession(baseURL: protected.baseURL, serverName: protected.serverName, kind: protected.kind,
                                     userID: protected.userID, userName: protected.userName, token: "new-token",
