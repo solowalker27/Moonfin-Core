@@ -35,3 +35,11 @@ Live TV Timeline appears when AVPlayer reports a contiguous seekable range of at
 The server and tuner determine how much history is available. Streams without a DVR range, including those that retain only a short playback buffer, use the standard live player controls. Time shifting consumes the existing stream and requires a compatible HLS delivery with retained segments.
 
 Run `python3 native-apple/Integration/run-live-hls-fixture.py` to serve generated 80-second and 10-second rolling HLS windows on loopback. Set `TEST_RUNNER_MOONFIN_LIVE_HLS_FIXTURE_URL` to the printed address when running `MoonfinNativeTests/LiveHLSRewindTests`. The tests exercise actual AVPlayer seeking and resumption without requiring a physical tuner.
+
+## Silo contract fixtures
+
+Run `python3 native-apple/Integration/run-silo-fixture.py` to serve the local account and MP4 playback fixture. Set `TEST_RUNNER_MOONFIN_SILO_FIXTURE_URL` to the printed address when running `MoonfinNativeUITests/SiloPlaybackUITests`. The scenarios cover password and household PIN sign-in, device approval, byte-range playback, progress reporting, and switching quality at the current source position.
+
+## Plex original-file contract fixture
+
+Run `python3 native-apple/Integration/run-plex-download-fixture.py` to serve a permission-granted Plex response and a bundled MP4 on loopback. Set `TEST_RUNNER_MOONFIN_PLEX_DOWNLOAD_FIXTURE_URL` to the printed address for `LivePlexPlaybackTests/testPermittedLoopbackPlexProfileDownloadsAndPlaysTheSelectedVersion`. The fixture serves the selected edition only when the authenticated request includes Plex’s download flag.

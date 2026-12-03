@@ -22,6 +22,20 @@ final class LibriVoxPlaybackTests: XCTestCase {
         XCTAssertEqual(session.currentChapter?.title, "Chapter 3")
     }
 
+    func testNativePlaybackRestoresTheSavedTimeWithinAChapter() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).wav")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try makeSilence(duration: 4, at: file)
+        let chapter = LibriVoxChapter(id: "saved", number: 1, title: "Saved Chapter", url: file, duration: 4, readers: [])
+        let session = LibriVoxPlayback(chapters: [chapter])
+        defer { session.stop() }
+        session.play(chapterAt: 0, from: 2)
+        let advanced = await wait { session.elapsed > 2.15 }
+        XCTAssertTrue(advanced)
+        XCTAssertEqual(session.currentChapter?.id, "saved")
+        XCTAssertNil(session.failure)
+    }
+
     func testPublicInternetArchiveChapterReachesReadyAndAdvancesTime() async throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_LIVE_LIBRIVOX_AUDIO"] == "1" else {
             throw XCTSkip("Enable the opt-in public Internet Archive playback test.")

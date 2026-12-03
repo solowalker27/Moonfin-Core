@@ -53,6 +53,7 @@ struct LibrariesView: View {
                             Label("All Genres", systemImage: "square.grid.2x2")
                         }
                         .accessibilityIdentifier("catalog.genres.all")
+                        if kidsModePolicy.allows(.externalLinks) { LibriVoxDiscoveryLink() }
                     }
                     Section("Saved Titles") {
                         NavigationLink(value: Self.favorites) {
@@ -96,6 +97,7 @@ struct LibrariesView: View {
             await loadSeerrStatus()
         }
         .navigationTitle("Libraries")
+        .navigationDestination(for: LibriVoxRoute.self) { LibriVoxDestinationView(route: $0) }
     }
 
     private func loadSeerrStatus() async {
