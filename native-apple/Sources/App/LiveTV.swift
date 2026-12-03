@@ -128,7 +128,7 @@ struct LiveTVClient {
         try await items("SeriesTimers")
     }
 
-    func record(_ programID: String, newEpisodesOnly: Bool? = nil) async throws {
+    func record(_ programID: String, seriesEpisodes: SeriesRecordingEpisodes? = nil) async throws {
         let request = try server.request(path: ["LiveTv", "Timers", "Defaults"], query: [
             URLQueryItem(name: "ProgramId", value: programID)
         ])
@@ -140,16 +140,16 @@ struct LiveTVClient {
             try Task.checkCancellation()
             defaults = [:]
         }
-        let create = try recordingRequest(programID: programID, defaults: defaults, newEpisodesOnly: newEpisodesOnly)
+        let create = try recordingRequest(programID: programID, defaults: defaults, seriesEpisodes: seriesEpisodes)
         _ = try await server.send(create)
     }
 
-    func recordingRequest(programID: String, defaults: [String: Any], newEpisodesOnly: Bool?) throws -> URLRequest {
+    func recordingRequest(programID: String, defaults: [String: Any], seriesEpisodes: SeriesRecordingEpisodes?) throws -> URLRequest {
         var values = defaults
         values["ProgramId"] = programID
-        if let newEpisodesOnly { values["RecordNewOnly"] = newEpisodesOnly }
+        _ = seriesEpisodes?.apply(to: &values)
         let data = try JSONSerialization.data(withJSONObject: values)
-        return try server.request(path: ["LiveTv", newEpisodesOnly == nil ? "Timers" : "SeriesTimers"], method: "POST", body: data)
+        return try server.request(path: ["LiveTv", seriesEpisodes == nil ? "Timers" : "SeriesTimers"], method: "POST", body: data)
     }
 
     func cancel(_ timerID: String, series: Bool) async throws {
@@ -330,6 +330,13 @@ struct LiveTVProgramView: View {
             }
             if scheduledSeries || program.seriesTimerID?.isEmpty == false {
                 Label("Series Recording Scheduled", systemImage: "calendar.badge.checkmark")
+                if let timerID = program.seriesTimerID, !timerID.isEmpty {
+                    NavigationLink {
+                        LiveTVSeriesRecordingView(client: client, timerID: timerID, name: program.name)
+                    } label: {
+                        Label("Series Settings", systemImage: "calendar.badge.clock")
+                    }
+                }
             } else if program.isSeries == true, let end = program.end, end > .now {
                 Button("Record Series", systemImage: "calendar.badge.plus") { chooseSeries = true }
                     .disabled(saving)
@@ -337,8 +344,11 @@ struct LiveTVProgramView: View {
         }
         .navigationTitle(program.name)
         .confirmationDialog("Record Series", isPresented: $chooseSeries, titleVisibility: .visible) {
-            Button("New Episodes") { record(newEpisodesOnly: true) }
-            Button("All Episodes") { record(newEpisodesOnly: false) }
+            ForEach(SeriesRecordingEpisodes.allCases) { mode in
+                Button(mode.title) { record(seriesEpisodes: mode) }
+            }
+        } message: {
+            Text("Which episodes should be recorded?")
         }
         .alert("Recording", isPresented: Binding(
             get: { message != nil }, set: { if !$0 { message = nil } }
@@ -347,13 +357,13 @@ struct LiveTVProgramView: View {
         } message: { Text(message ?? "") }
     }
 
-    private func record(newEpisodesOnly: Bool? = nil) {
+    private func record(seriesEpisodes: SeriesRecordingEpisodes? = nil) {
         saving = true
         Task {
             defer { saving = false }
             do {
-                try await client.record(program.id, newEpisodesOnly: newEpisodesOnly)
-                if newEpisodesOnly == nil {
+                try await client.record(program.id, seriesEpisodes: seriesEpisodes)
+                if seriesEpisodes == nil {
                     scheduled = true
                 } else {
                     scheduledSeries = true
@@ -375,16 +385,22 @@ private struct RecordingTimerRow: View {
     @State private var error: String?
 
     var body: some View {
-        if !cancelled {
+        if !cancelled, series {
+            NavigationLink {
+                LiveTVSeriesRecordingView(client: client, timerID: timer.id, name: timer.name) { cancelled = true }
+            } label: {
+                Label(timer.name, systemImage: "calendar.badge.clock")
+            }
+        } else if !cancelled {
             Button(timer.name, systemImage: "calendar.badge.minus") { confirmation = true }
                 .disabled(saving)
-                .confirmationDialog(series ? "Cancel this series recording?" : "Cancel this recording?", isPresented: $confirmation, titleVisibility: .visible) {
+                .confirmationDialog("Cancel this recording?", isPresented: $confirmation, titleVisibility: .visible) {
                     Button("Cancel Recording", role: .destructive) {
                         saving = true
                         Task {
                             defer { saving = false }
                             do {
-                                try await client.cancel(timer.id, series: series)
+                                try await client.cancel(timer.id, series: false)
                                 cancelled = true
                             } catch {
                                 self.error = error.localizedDescription

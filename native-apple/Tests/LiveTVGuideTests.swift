@@ -65,14 +65,14 @@ final class LiveTVGuideTests: XCTestCase {
     func testSeriesRecordingUsesTheSeriesRouteAndPreservesServerDefaults() throws {
         let client = fixtureClient(.emby)
         let defaults: [String: Any] = ["PrePaddingSeconds": 60, "RecordNewOnly": false]
-        let request = try client.recordingRequest(programID: "id", defaults: defaults, newEpisodesOnly: true)
+        let request = try client.recordingRequest(programID: "id", defaults: defaults, seriesEpisodes: .newOnly)
         XCTAssertEqual(request.url?.path, "/prefix/LiveTv/SeriesTimers")
         XCTAssertEqual(request.httpMethod, "POST")
         let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
         XCTAssertEqual(body["ProgramId"] as? String, "id")
         XCTAssertEqual(body["PrePaddingSeconds"] as? Int, 60)
         XCTAssertEqual(body["RecordNewOnly"] as? Bool, true)
-        let single = try client.recordingRequest(programID: "id", defaults: [:], newEpisodesOnly: nil)
+        let single = try client.recordingRequest(programID: "id", defaults: [:], seriesEpisodes: nil)
         XCTAssertEqual(single.url?.path, "/prefix/LiveTv/Timers")
         XCTAssertEqual(try client.cancellationRequest("timer", series: true).url?.path, "/prefix/LiveTv/SeriesTimers/timer")
     }

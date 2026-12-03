@@ -172,3 +172,15 @@ The live Jellyfin runner also tests moving to HLS while paused in an EDL mute an
 ## Native localization catalog
 
 Run `python3 native-apple/Integration/update-native-localizations.py` after changing SwiftUI labels or updating Flutter translations. The script imports exact English literal matches into the native string catalog. Pass `--check` to verify the checked-in catalog.
+
+## DVR series recording
+
+Run `python3 native-apple/Integration/run-dvr-series-fixture.py jellyfin` and `python3 native-apple/Integration/run-dvr-series-fixture.py emby` separately. Set `TEST_RUNNER_MOONFIN_JELLYFIN_DVR_URL` and `TEST_RUNNER_MOONFIN_EMBY_DVR_URL` to the printed loopback URLs for `LiveTVSeriesRecordingUITests`. The fixtures cover series-specific episode choices, authenticated full-rule updates based on the latest server state, and existing recording and cancellation routes.
+
+To verify persistence against a disposable Jellyfin 12.4 server, run the following after generating the native project. Docker must be running.
+
+```sh
+TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-dvr.py SIMULATOR_ID --result-bundle /private/tmp/MoonfinDVR.xcresult
+```
+
+The runner seeds a future XMLTV series and a local M3U tuner, signs in through the iPhone app’s DVR client, and compares the saved rule to its original server response. It shuts down Jellyfin before any scheduled program airs.
