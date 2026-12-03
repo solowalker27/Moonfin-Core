@@ -10,6 +10,14 @@ struct PlaybackServer {
         let method: String
         var externalSubtitles: [PlaybackSubtitleTrack] = []
         var information: PlaybackInformation? = nil
+        var plexMedia: PlexCatalog.Playable?
+        var partIndex = 0
+        var encoderSessionID: String?
+
+        var partOffset: Double {
+            guard let parts = plexMedia?.parts, parts.indices.contains(partIndex) else { return 0 }
+            return parts[partIndex].offset
+        }
     }
 
     struct Segment: Decodable, Equatable {
@@ -36,14 +44,15 @@ struct PlaybackServer {
     let request: PlaybackRequest
     let baseURL: URL
     var transport: JellyfinEdlService.Transport = PlaybackHTTP.data(for:)
+    var plexTransport: PlexStreamClient.Transport = MediaServer.sendRequest
 
     private var plex: PlexStreamClient? {
         guard request.serverKind == .plex, let deviceID = request.deviceID else { return nil }
-        return PlexStreamClient(baseURL: baseURL, deviceID: deviceID, token: request.accessToken)
+        return PlexStreamClient(baseURL: baseURL, deviceID: deviceID, token: request.accessToken, transport: plexTransport)
     }
 
-    func resolve(forceTranscoding: Bool = false) async throws -> Stream {
-        if let plex { return try await plex.resolve(request, forceTranscoding: forceTranscoding) }
+    func resolve(forceTranscoding: Bool = false, initialTime: Double? = nil) async throws -> Stream {
+        if let plex { return try await plex.resolve(request, forceTranscoding: forceTranscoding, initialTime: initialTime) }
         var payload: [String: Any] = [
             "UserId": request.userID,
             "EnableDirectPlay": !forceTranscoding && !request.isLive,
@@ -119,6 +128,14 @@ struct PlaybackServer {
                 ? source.mediaStreams?.tracks ?? [] : [],
             information: PlaybackInformation(method: urlAndMethod.1, streamURL: finalURL, source: source.information)
         )
+    }
+
+    func resolvePart(_ index: Int, of stream: Stream) async throws -> Stream {
+        guard let plex, let media = stream.plexMedia, let sessionID = stream.sessionID else {
+            throw PlaybackFailure("The server did not provide the selected media part.")
+        }
+        return try await plex.resolvePart(index, of: media, playback: request, logicalSessionID: sessionID,
+                                          transcode: stream.method == "Transcode")
     }
 
     func loadSegments() async throws -> [Segment] {

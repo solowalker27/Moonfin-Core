@@ -7,6 +7,7 @@ import Observation
 @Observable
 final class NativePlayerSession {
     typealias EditLoader = (PlaybackRequest, PlaybackServer.Stream) async throws -> EdlPlaybackPolicy?
+    typealias ServerFactory = (PlaybackRequest, URL) -> PlaybackServer
 
     enum Prompt: Equatable {
         case edit(String)
@@ -33,12 +34,13 @@ final class NativePlayerSession {
     private(set) var marker: PlaybackServer.Segment?
     private(set) var navigation = PlaybackNavigationMetadata()
     private(set) var playbackInformation: PlaybackInformation?
+    private(set) var hasMultipleParts = false
     private(set) var externalSubtitleTracks: [PlaybackSubtitleTrack] = []
     private(set) var selectedExternalSubtitle: Int?
     private(set) var subtitleText: String?
     var subtitleError: String?
 
-    var navigationPosition: Double { currentTime }
+    var navigationPosition: Double { currentMediaTime }
 
     var navigationDuration: Double? {
         let duration = timeline.duration ?? player.currentItem?.duration.seconds
@@ -52,10 +54,11 @@ final class NativePlayerSession {
 
     var offersNavigation: Bool {
         !request.isLive && !isLoading && !isFinished && prompt == nil
-            && (!navigation.chapters.isEmpty || navigation.previewManifest != nil || offersLocalPreviews)
+            && (hasMultipleParts || !navigation.chapters.isEmpty || navigation.previewManifest != nil || offersLocalPreviews)
     }
 
     let request: PlaybackRequest
+    private let serverFactory: ServerFactory
     private let editLoader: EditLoader
     private let onPosition: ((Int64) -> Void)?
     private let onActivity: (() -> Void)?
@@ -72,6 +75,7 @@ final class NativePlayerSession {
     @ObservationIgnored private var editsOriginalMute: Bool?
     @ObservationIgnored private var resumeAfterEdit = true
     @ObservationIgnored private var seeking = false
+    @ObservationIgnored private var partTransitionTask: Task<Void, Never>?
     @ObservationIgnored private var lastObservedPlaybackTime: Double?
     @ObservationIgnored private var startedReporting = false
     @ObservationIgnored private var lastProgressReport: Date?
@@ -97,11 +101,13 @@ final class NativePlayerSession {
         request: PlaybackRequest,
         onPosition: ((Int64) -> Void)? = nil,
         onActivity: (() -> Void)? = nil,
+        serverFactory: @escaping ServerFactory = { PlaybackServer(request: $0, baseURL: $1) },
         editLoader: @escaping EditLoader = NativePlayerSession.fetchEdits
     ) {
         self.request = request
         self.onPosition = onPosition
         self.onActivity = onActivity
+        self.serverFactory = serverFactory
         self.editLoader = editLoader
     }
 
@@ -124,10 +130,10 @@ final class NativePlayerSession {
                     url: local, sourceID: nil, sessionID: nil, liveStreamID: nil, runtime: duration, method: "DirectPlay"
                 )
             } else if let baseURL = request.serverURL {
-                let client = PlaybackServer(request: request, baseURL: baseURL)
+                let client = serverFactory(request, baseURL)
                 resolvingServer = client
                 server = client
-                resolved = try await client.resolve(forceTranscoding: transcode)
+                resolved = try await client.resolve(forceTranscoding: transcode, initialTime: initialTime)
             } else {
                 throw PlaybackFailure("The video does not have a playable source.")
             }
@@ -137,6 +143,7 @@ final class NativePlayerSession {
                 return
             }
             stream = resolved
+            hasMultipleParts = resolved.plexMedia != nil
             let policy: EdlPlaybackPolicy?
             do {
                 policy = try await editLoader(request, resolved)
@@ -160,12 +167,12 @@ final class NativePlayerSession {
         guard case .edit = prompt else { return }
         prompt = nil
         if player.currentItem != nil {
-            timeline = PlaybackTimeline(policy: nil, duration: timeline.duration)
+            timeline = PlaybackTimeline(policy: nil, offset: timeline.offset, duration: timeline.duration)
             removeBoundaryObserver()
             setEditMute(false)
             if resumeAfterEdit { player.play() }
             if !startedReporting && !canReportPosition {
-                playbackStarted(at: currentTime)
+                playbackStarted(at: currentMediaTime)
                 loadMarkers(attempt: generation)
             }
         } else if let stream {
@@ -184,7 +191,16 @@ final class NativePlayerSession {
         guard !request.isLive, !seeking, !isFinished, prompt == nil,
               position.isFinite, position >= 0, player.currentItem != nil else { return }
         onActivity?()
-        await seek(to: timeline.resolve(mediaTime: position))
+        let target = timeline.resolve(mediaTime: position)
+        if !target.isFinished, let stream, let parts = stream.plexMedia {
+            let index = parts.partIndex(at: position)
+            if index != stream.partIndex {
+                let shouldResume = player.timeControlStatus != .paused
+                await changePart(to: index, at: position, autoplay: shouldResume)
+                return
+            }
+        }
+        await seek(to: target)
     }
 
     func pauseForNavigation() {
@@ -289,6 +305,9 @@ final class NativePlayerSession {
 
     func stop() {
         generation += 1
+        partTransitionTask?.cancel()
+        partTransitionTask = nil
+        hasMultipleParts = false
         markerTask?.cancel()
         markerTask = nil
         navigationTask?.cancel()
@@ -306,7 +325,7 @@ final class NativePlayerSession {
         seeking = false
         lastObservedPlaybackTime = nil
         player.pause()
-        if canReportPosition { reportPosition(currentTime) }
+        if canReportPosition { reportPosition(currentMediaTime) }
         canReportPosition = false
         lastPositionReport = nil
         if startedReporting {
@@ -316,17 +335,7 @@ final class NativePlayerSession {
         }
         startedReporting = false
 
-        if let periodicObserver {
-            player.removeTimeObserver(periodicObserver)
-            self.periodicObserver = nil
-        }
-        removeBoundaryObserver()
-        for observer in notificationObservers {
-            NotificationCenter.default.removeObserver(observer)
-        }
-        notificationObservers.removeAll()
-        statusObservation = nil
-        transportObservation = nil
+        removeItemObservers()
         setEditMute(false)
         player.replaceCurrentItem(with: nil)
         stream = nil
@@ -353,7 +362,7 @@ final class NativePlayerSession {
 
     private func install(stream: PlaybackServer.Stream, policy: EdlPlaybackPolicy?, initialTime: Double, attempt: Int) async {
         isLoading = true
-        timeline = PlaybackTimeline(policy: policy, duration: stream.runtime)
+        timeline = PlaybackTimeline(policy: policy, offset: stream.partOffset, duration: stream.runtime)
         let position = timeline.resolve(mediaTime: request.isLive ? 0 : initialTime)
         if position.isFinished {
             beginReporting(at: position.mediaTime)
@@ -377,7 +386,7 @@ final class NativePlayerSession {
 
         guard prompt == nil else { return }
         isLoading = false
-        playbackStarted(at: currentTime)
+        playbackStarted(at: currentMediaTime)
         loadMarkers(attempt: attempt)
         loadNavigation(for: item.asset, stream: stream, attempt: attempt)
     }
@@ -387,7 +396,72 @@ final class NativePlayerSession {
         return time.isFinite ? max(0, time) : 0
     }
 
+    private var currentMediaTime: Double {
+        let position = currentTime + timeline.offset
+        return min(position, timeline.duration ?? position)
+    }
+
+    private func itemEnded(_ item: AVPlayerItem) {
+        guard player.currentItem === item, !isFinished else { return }
+        if let stream, let parts = stream.plexMedia?.parts, parts.indices.contains(stream.partIndex + 1) {
+            guard !seeking else { return }
+            let next = stream.partIndex + 1
+            let position = parts[next].offset
+            let attempt = generation
+            seeking = true
+            partTransitionTask = Task {
+                guard generation == attempt, !Task.isCancelled else { return }
+                await changePart(to: next, at: position, autoplay: true)
+            }
+        } else {
+            finish(at: timeline.duration ?? currentMediaTime)
+        }
+    }
+
+    private func changePart(to index: Int, at position: Double, autoplay: Bool) async {
+        guard let server, let previous = stream else { return }
+        let attempt = generation
+        let rate = player.rate > 0 ? player.rate : player.defaultRate
+        seeking = true
+        isLoading = true
+        removeItemObservers()
+        player.pause()
+        do {
+            let replacement = try await server.resolvePart(index, of: previous)
+            guard generation == attempt, !Task.isCancelled else {
+                release(stream: replacement, from: server)
+                return
+            }
+
+            release(stream: previous, from: server)
+            stream = replacement
+            timeline = PlaybackTimeline(policy: timeline.policy, offset: replacement.partOffset, duration: replacement.runtime)
+            lastObservedPlaybackTime = nil
+            let item = AVPlayerItem(url: replacement.url)
+            player.replaceCurrentItem(with: item)
+            loadPlaybackInformation(from: item.asset, stream: replacement, attempt: attempt)
+            observe(item: item)
+
+            let target = timeline.resolve(mediaTime: position)
+            if target.playerTime > 0 {
+                await seek(to: target, autoplay: autoplay)
+                guard generation == attempt, !Task.isCancelled else { return }
+            } else {
+                seeking = false
+                if autoplay { player.playImmediately(atRate: rate) }
+                if canReportPosition { reportPosition(currentMediaTime) }
+                if startedReporting { reportProgress() }
+            }
+            isLoading = false
+        } catch {
+            guard generation == attempt, !Task.isCancelled else { return }
+            seeking = false
+            playbackFailed(at: position)
+        }
+    }
+
     private func loadPlaybackInformation(from asset: AVAsset, stream: PlaybackServer.Stream, attempt: Int) {
+        playbackInformationTask?.cancel()
         let basic = stream.information ?? PlaybackInformation(method: stream.method, streamURL: stream.url, localURL: request.localURL)
         playbackInformation = basic
         guard !request.isLive else { return }
@@ -428,19 +502,19 @@ final class NativePlayerSession {
                 MainActor.assumeIsolated { self?.timeChanged(afterSeek: true) }
             },
             center.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self, !self.isFinished else { return }
-                    self.finish(at: self.timeline.duration ?? self.currentTime)
-                }
+                MainActor.assumeIsolated { self?.itemEnded(item) }
             },
             center.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: item, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.playbackFailed() }
+                MainActor.assumeIsolated {
+                    guard let self, self.player.currentItem === item else { return }
+                    self.playbackFailed()
+                }
             }
         ]
         statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             guard item.status == .failed else { return }
             Task { @MainActor in
-                guard let self, self.generation == attempt else { return }
+                guard let self, self.generation == attempt, self.player.currentItem === item else { return }
                 self.playbackFailed()
             }
         }
@@ -514,7 +588,7 @@ final class NativePlayerSession {
                 setEditMute(timeline.resolve(playerTime: currentTime).isMuted)
                 updateSubtitleText()
                 if shouldResume { player.playImmediately(atRate: resumeRate) }
-                if canReportPosition { reportPosition(currentTime) }
+                if canReportPosition { reportPosition(currentMediaTime) }
                 if startedReporting { reportProgress() }
                 return
             }
@@ -580,10 +654,24 @@ final class NativePlayerSession {
         self.boundaryObserver = nil
     }
 
-    private func playbackFailed() {
+    private func removeItemObservers() {
+        if let periodicObserver {
+            player.removeTimeObserver(periodicObserver)
+            self.periodicObserver = nil
+        }
+        removeBoundaryObserver()
+        for observer in notificationObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        notificationObservers.removeAll()
+        statusObservation = nil
+        transportObservation = nil
+    }
+
+    private func playbackFailed(at position: Double? = nil) {
         guard !isFinished else { return }
         if prompt != nil { return }
-        fallbackPosition = currentTime > 0 ? currentTime : fallbackPosition
+        fallbackPosition = position ?? (currentMediaTime > 0 ? currentMediaTime : fallbackPosition)
         isLoading = false
         prompt = .playback("The native player could not play this stream.", canTranscode: canTranscode)
         updateSubtitleText()
@@ -639,7 +727,7 @@ final class NativePlayerSession {
 
     private func reportProgress(_ event: PlaybackServer.PlaybackEvent = .progress, at time: Double? = nil) {
         guard let server, let stream else { return }
-        let position = time ?? currentTime
+        let position = time ?? currentMediaTime
         let paused = isPaused
         let muted = player.isMuted
         let previous = reportTask

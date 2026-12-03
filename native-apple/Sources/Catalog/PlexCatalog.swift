@@ -12,10 +12,21 @@ enum PlexCatalog {
     }
 
     struct Playable {
+        struct Part {
+            let key: String
+            let offset: Double
+        }
+
         let sourceID: String?
-        let partKey: String
+        let parts: [Part]
         let runtime: Double?
         let mediaIndex: Int
+
+        var partKey: String { parts[0].key }
+
+        func partIndex(at seconds: Double) -> Int {
+            parts.lastIndex { $0.offset <= seconds } ?? 0
+        }
     }
 
     static func route(for endpoint: MediaServer.Endpoint) throws -> Route {
@@ -161,10 +172,24 @@ enum PlexCatalog {
             index = 0
         }
         let source = versions[index]
-        guard let part = source.parts?.first,
-              source.parts?.count == 1 else { throw MediaServerError.invalidResponse }
-        let runtime = (source.duration ?? item.duration).map { Double($0) / 1_000 }
-        return Playable(sourceID: source.id.map(String.init), partKey: part.key, runtime: runtime, mediaIndex: index)
+        guard let parts = source.parts, let first = parts.first else { throw MediaServerError.invalidResponse }
+        if parts.count == 1 {
+            let runtime = (source.duration ?? item.duration ?? first.duration).map { Double($0) / 1_000 }
+            return Playable(sourceID: source.id.map(String.init), parts: [Playable.Part(key: first.key, offset: 0)],
+                            runtime: runtime, mediaIndex: index)
+        }
+
+        var offset: Int64 = 0
+        var playableParts: [Playable.Part] = []
+        for part in parts {
+            guard let duration = part.duration, duration > 0 else { throw MediaServerError.invalidResponse }
+            let total = offset.addingReportingOverflow(duration)
+            guard !total.overflow else { throw MediaServerError.invalidResponse }
+            playableParts.append(Playable.Part(key: part.key, offset: Double(offset) / 1_000))
+            offset = total.partialValue
+        }
+        return Playable(sourceID: source.id.map(String.init), parts: playableParts,
+                        runtime: Double(offset) / 1_000, mediaIndex: index)
     }
 
     static func url(base: URL, path: String, query: [URLQueryItem] = [], token: String? = nil) throws -> URL {
@@ -354,7 +379,18 @@ enum PlexCatalog {
         enum CodingKeys: String, CodingKey { case id, duration, container, videoResolution, parts = "Part" }
     }
 
-    private struct Part: Decodable { let key: String }
+    private struct Part: Decodable {
+        let key: String
+        let duration: Int64?
+
+        enum CodingKeys: String, CodingKey { case key, duration }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            key = try fields.decode(String.self, forKey: .key)
+            duration = try? fields.decode(Int64.self, forKey: .duration)
+        }
+    }
 
     private struct Tag: Decodable {
         let id: Int?
