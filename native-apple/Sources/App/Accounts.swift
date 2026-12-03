@@ -97,6 +97,9 @@ struct SignInView: View {
     @State private var challenge: QuickConnectClient.Challenge?
     @State private var operation: Task<Void, Never>?
     @State private var error: String?
+    @State private var nearbyServers: [DiscoveredMediaServer] = []
+    @State private var discoveryStatus: String?
+    @State private var discoveryTask: Task<Void, Never>?
 
     var body: some View {
         Form {
@@ -129,6 +132,32 @@ struct SignInView: View {
                 Picker("Type", selection: $kind) {
                     Text("Jellyfin").tag(ServerKind.jellyfin)
                     Text("Emby").tag(ServerKind.emby)
+                }
+            }
+            Section("Nearby Servers") {
+                Button("Find Nearby Servers", systemImage: "network", action: discover)
+                    .disabled(discoveryTask != nil || operation != nil)
+                    .accessibilityIdentifier("login.discover")
+                if discoveryTask != nil {
+                    ProgressView("Looking for local servers…")
+                }
+                ForEach(nearbyServers) { server in
+                    Button {
+                        kind = server.kind
+                        address = server.address.absoluteString
+                        error = nil
+                    } label: {
+                        VStack(alignment: .leading) {
+                            Text(server.name)
+                            Text("\(server.kind.name) · \(server.address.absoluteString)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(operation != nil)
+                }
+                if let discoveryStatus {
+                    Text(discoveryStatus).foregroundStyle(.secondary)
                 }
             }
             Section("Account") {
@@ -191,7 +220,29 @@ struct SignInView: View {
                 }
             }
         }
-        .onDisappear { operation?.cancel() }
+        .onDisappear {
+            operation?.cancel()
+            discoveryTask?.cancel()
+        }
+    }
+
+    private func discover() {
+        guard discoveryTask == nil else { return }
+        discoveryStatus = nil
+        nearbyServers = []
+        discoveryTask = Task {
+            defer { discoveryTask = nil }
+            do {
+                nearbyServers = try await MediaServerDiscovery().scan()
+                if nearbyServers.isEmpty {
+                    discoveryStatus = "No Jellyfin or Emby servers replied. Check Local Network access or enter a server address."
+                }
+            } catch where Task.isCancelled {
+                return
+            } catch {
+                discoveryStatus = error.localizedDescription
+            }
+        }
     }
 
     private func savedAccountLabel(_ account: ServerSession) -> some View {
