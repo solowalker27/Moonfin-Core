@@ -13,6 +13,7 @@ struct MoonfinSettingsView: View {
     @AppStorage(NativeBuiltInTheme.storageKey) private var builtInTheme = NativeBuiltInTheme.moonfin
     @AppStorage(ThemeStoreLibrary.storageKey) private var themeData = Data()
     @AppStorage("resumePlayback") private var resume = true
+    @AppStorage(PlaybackResumeRewindPreferences.storageKey) private var resumeRewindData = Data()
     private var playbackSkips = PlaybackSkipPreferences()
     @AppStorage(TrailerPlaybackPreferences.storageKey) private var trailerPreferencesData = Data()
     @AppStorage(PersonalRatingPreferences.storageKey) private var ratingPreferencesData = Data()
@@ -53,6 +54,17 @@ struct MoonfinSettingsView: View {
             var preferences = NativeDetailStylePreferences(data: detailStyleData)
             preferences.set(style, for: accountID)
             detailStyleData = preferences.data
+        })
+    }
+
+    private var resumeRewind: Binding<PlaybackResumeRewind> {
+        let accountID = accounts.active?.accountID ?? "demo"
+        return Binding(get: {
+            PlaybackResumeRewindPreferences(data: resumeRewindData).interval(for: accountID)
+        }, set: { interval in
+            var preferences = PlaybackResumeRewindPreferences(data: resumeRewindData)
+            preferences.set(interval, for: accountID)
+            resumeRewindData = preferences.data
         })
     }
 
@@ -284,6 +296,10 @@ struct MoonfinSettingsView: View {
                     .accessibilityIdentifier("syncPlay.settings")
                 }
                 Toggle("Resume from Last Position", isOn: $resume)
+                Picker("Resume Rewind", selection: resumeRewind) {
+                    ForEach(PlaybackResumeRewind.allCases) { Text($0.title).tag($0) }
+                }
+                .accessibilityIdentifier("settings.playback.resumeRewind")
                 Picker("Skip Back Length", selection: playbackSkips.$backward) {
                     ForEach(PlaybackSkipInterval.allCases) { Text($0.title).tag($0) }
                 }

@@ -18,6 +18,7 @@ from urllib.request import Request, urlopen
 
 NATIVE = Path(__file__).resolve().parents[1]
 EDL_SUITE = "MoonfinNativeTests/LiveJellyfinPlaybackTests"
+RESUME_SUITE = "MoonfinNativeUITests/PlaybackResumeRewindUITests"
 AETHER_SUITE = "MoonfinNativeTests/AetherCompatibilityTests/testLiveJellyfinNegotiatesAndKeepsMatroskaPlaybackProgress"
 SMART_SUITE = "MoonfinNativeTests/LiveSmartDownloadsTests"
 LISTS_SUITE = "MoonfinNativeTests/LiveLibraryListsTests"
@@ -29,8 +30,8 @@ MATROSKA_TITLE = "Moonfin Matroska Fixture"
 EDL = "0 4 0\n4 8 1\n12 14 3\n"
 
 
-def run(*parts, capture=False):
-    return subprocess.run(parts, check=True, text=True, stdout=subprocess.PIPE if capture else None).stdout
+def run(*parts, capture=False, environment=None):
+    return subprocess.run(parts, check=True, text=True, stdout=subprocess.PIPE if capture else None, env=environment).stdout
 
 
 def fixture_media(folder, include_smart, include_aether):
@@ -117,7 +118,7 @@ class Jellyfin:
         except HTTPError as error:
             raise RuntimeError(f"{method} {route.split('?')[0]} returned HTTP {error.code}") from None
 
-    def setup(self, include_smart, include_aether):
+    def setup(self, include_smart, include_aether, resume_rewind=False):
         for _ in range(40):
             try:
                 self.request("/health")
@@ -184,7 +185,23 @@ class Jellyfin:
         if include_smart:
             self.wait_for_smart_series(user)
             environment["MOONFIN_LIVE_SMART_SERIES"] = SMART_SERIES
+        if resume_rewind:
+            self.seed_resume_bookmark(edited, user)
+            environment["MOONFIN_LIVE_JELLYFIN_REPORT_AUTHORIZATION"] = self.authorization
         return environment
+
+    def seed_resume_bookmark(self, movie, user):
+        item = movie["Id"]
+        ticks = 180_000_000
+        payload = {
+            "ItemId": item, "MediaSourceId": movie["MediaSources"][0]["Id"],
+            "PositionTicks": ticks, "PlayMethod": "DirectPlay", "CanSeek": True,
+        }
+        self.request("/Sessions/Playing", "POST", payload)
+        self.request("/Sessions/Playing/Stopped", "POST", payload)
+        stored = self.request(f"/Users/{user}/Items/{item}")["UserData"]["PlaybackPositionTicks"]
+        if stored != ticks:
+            raise RuntimeError(f"The Resume Rewind fixture retained {stored} ticks instead of {ticks}")
 
     def add_library(self, name, kind, path):
         query = urlencode({"name": name, "collectionType": kind, "refreshLibrary": "false"})
@@ -209,12 +226,16 @@ class Jellyfin:
         raise RuntimeError("The generated Smart Downloads episodes did not appear in the Jellyfin library")
 
 
-def test_run(device, work, result, environment, include_aether):
+def test_run(device, work, result, environment, include_aether, resume_rewind=False):
     destination = "id=" + device
     derived_data = work / "DerivedData"
     suites = [f"-only-testing:{EDL_SUITE}"]
     project = NATIVE / "MoonfinNative.xcodeproj"
     signing = ["CODE_SIGNING_ALLOWED=NO"]
+    if resume_rewind:
+        # The catalog test uses a seeded bookmark the regular playback cases intentionally reset.
+        suites = [f"-only-testing:{RESUME_SUITE}"]
+        signing = []
     if include_aether:
         project = NATIVE / "MoonfinNativeAether.xcodeproj"
         signing = []
@@ -227,7 +248,7 @@ def test_run(device, work, result, environment, include_aether):
         suites.append(f"-only-testing:{SYNCPLAY_SUITE}")
     run(
         "xcodebuild", "build-for-testing", "-project", str(project),
-        "-scheme", "MoonfinNative", "-destination", destination, "-derivedDataPath", str(derived_data),
+        "-scheme", "MoonfinNative", "-destination", destination, "-derivedDataPath", str(derived_data), "-jobs", "3",
         *suites, *signing,
     )
     products = derived_data / "Build/Products"
@@ -237,14 +258,21 @@ def test_run(device, work, result, environment, include_aether):
         target for group in config.get("TestConfigurations", []) for target in group["TestTargets"]
     ] if "TestConfigurations" in config else [config["MoonfinNativeTests"]]
     for target in targets:
-        if target["BlueprintName"] == "MoonfinNativeTests":
+        if target["BlueprintName"] == "MoonfinNativeTests" and not resume_rewind:
             target.setdefault("EnvironmentVariables", {}).update(environment)
     test_file = products / "LiveJellyfin.xctestrun"
     with os.fdopen(os.open(test_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as out:
         plistlib.dump(config, out)
+    # Xcode forwards TEST_RUNNER_ variables to the UI runner. Scheme environment
+    # variables for an application-hosted XCTest target are set in its test plan.
+    runner_environment = None
+    if resume_rewind:
+        runner_environment = os.environ.copy()
+        runner_environment.update((f"TEST_RUNNER_{key}", value) for key, value in environment.items())
     run(
         "xcodebuild", "test-without-building", "-xctestrun", str(test_file), "-destination", destination,
         "-parallel-testing-enabled", "NO", *suites, "-resultBundlePath", str(result),
+        environment=runner_environment,
     )
 
 
@@ -257,7 +285,10 @@ def main():
     arguments.add_argument("--library-lists", action="store_true", help="Also verify playlist editing against the synthetic movie library")
     arguments.add_argument("--sync-play", action="store_true", help="Also verify shared playback with two Jellyfin sessions")
     arguments.add_argument("--aether-compatibility", action="store_true", help="Also verify Aether playback against a real Jellyfin Matroska title")
+    arguments.add_argument("--resume-rewind", action="store_true", help="Verify signed catalog Resume against a seeded bookmark and real EDL")
     options = arguments.parse_args()
+    if options.resume_rewind and (options.smart_downloads or options.library_lists or options.sync_play or options.aether_compatibility):
+        arguments.error("--resume-rewind runs its own fixture; run the other opt-in suites separately.")
     source = options.plugin_source.resolve()
     if not (source / "src/Jellyfin.Plugin.Edl/Jellyfin.Plugin.Edl.csproj").is_file():
         arguments.error("Pass the path of the Jellyfin EDL plugin checkout with --plugin-source.")
@@ -290,12 +321,14 @@ def main():
         ).strip()
         try:
             address = run("docker", "port", container, "8096/tcp", capture=True).strip()
-            credentials = Jellyfin(f"http://{address}").setup(options.smart_downloads, options.aether_compatibility)
+            credentials = Jellyfin(f"http://{address}").setup(
+                options.smart_downloads, options.aether_compatibility, options.resume_rewind
+            )
             if options.library_lists:
                 credentials["MOONFIN_LIVE_LIBRARY_LISTS"] = "1"
             if options.sync_play:
                 credentials["MOONFIN_LIVE_SYNCPLAY"] = "1"
-            test_run(options.device, root, result.absolute(), credentials, options.aether_compatibility)
+            test_run(options.device, root, result.absolute(), credentials, options.aether_compatibility, options.resume_rewind)
         finally:
             run("docker", "stop", container, capture=True)
     print(f"Live Jellyfin test result: {result}")

@@ -12,6 +12,8 @@ Use `xcrun simctl list devices available` to find the iPhone simulator identifie
 
 The suite verifies authenticated catalog search and detail loading, direct playback with a real version-specific plugin export, cut and mute behavior in AVPlayer, a stop position persisted by Jellyfin, forced HLS transcoding, external SRT delivery during direct playback, embedded and dual external captions through an EDL skip, a downloaded caption rendered from disk, and ordinary playback for a title without an EDL. The server's minimum resume duration is lowered for the synthetic clips so Jellyfin persists their positions.
 
+Run `--resume-rewind` separately to verify the signed iPhone catalog flow. The disposable server stores an 18-second bookmark on the edited movie. The test selects five seconds of rewind in Settings, taps Resume, and checks the opening position reported to Jellyfin at the end of the 12–14-second cut.
+
 Pass `--smart-downloads` to add a synthetic two-episode TV series. Its tests verify system-managed episode downloads, a playable H.264 MP4 from the Mobile preset, replacement, newer bookmark import, and outbound progress and completion from a reopened library.
 
 Pass `--library-lists` to create and edit a private playlist on the disposable server. The test checks ordering, removal of the selected entry, and continued access to its original media.
@@ -20,7 +22,7 @@ Pass `--sync-play` to use two authenticated device sessions to create and join a
 
 Pass `--aether-compatibility` to prepare the opt-in signed iPhone build and add a Matroska title to the live server. The test resolves the authenticated direct stream, decodes video, pauses and seeks, and checks that Jellyfin stores the final source position. The EDL suite runs in the same build.
 
-The standard test scheme skips the live suites unless the environment is configured. The runner configures a separate test launch, keeps the generated credentials in a private temporary file, and prints the XCTest result bundle path.
+The standard test scheme skips the live suites unless the environment is configured. The runner passes the generated credentials to a separate test launch and prints the XCTest result bundle path.
 
 ## Live Plex playback
 

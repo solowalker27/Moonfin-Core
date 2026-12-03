@@ -38,11 +38,15 @@ struct MoonfinLibraryShell: View {
     @AppStorage(RemoteReceiverClient.enabledKey) private var receivesRemoteControl = false
     @AppStorage("autoplayNextEpisode") private var autoplayNextEpisode = true
     @AppStorage("resumePlayback") private var resume = true
+    @AppStorage(PlaybackResumeRewindPreferences.storageKey) private var resumeRewindData = Data()
     @AppStorage("applyEDL") private var applyEDL = true
     @AppStorage("maximumBitrate") private var maximumBitrate = 0
 
     private var kidsModePolicy: KidsModePolicy { KidsModePolicy(enabled: accounts.kidsMode.isEnabled) }
     private var accountID: String { session?.accountID ?? "demo" }
+    private var resumeRewind: PlaybackResumeRewind {
+        PlaybackResumeRewindPreferences(data: resumeRewindData).interval(for: accountID)
+    }
 
     private struct RemoteNotice {
         let title: String
@@ -415,8 +419,9 @@ struct MoonfinLibraryShell: View {
 
     private func play(_ item: MediaItem) {
         guard kidsModePolicy.allows(item), kidsModePolicy.allows(.play) else { return }
-        let request = makeRequest(for: item)
-        if let syncPlay, syncPlay.group != nil, !request.isLive {
+        let startsInGroup = syncPlay?.group != nil && item.type != "TvChannel"
+        let request = makeRequest(for: item, synchronized: startsInGroup)
+        if let syncPlay, startsInGroup {
             Task {
                 let upcoming = item.type == "Episode" ? await catalog.episodeQueue(after: item) : []
                 await syncPlay.startQueue([item.id] + upcoming.map(\.id), position: SyncPlayTime.seconds(request.resumeTicks))
@@ -428,8 +433,9 @@ struct MoonfinLibraryShell: View {
 
     private func play(_ plan: ContainerPlaybackPlan) {
         guard kidsModePolicy.allows(plan.first), kidsModePolicy.allows(.play) else { return }
-        let request = makeRequest(for: plan.first, startAtBeginning: plan.resumeTicks == 0)
-        if let syncPlay, syncPlay.group != nil {
+        let startsInGroup = syncPlay?.group != nil
+        let request = makeRequest(for: plan.first, startAtBeginning: plan.resumeTicks == 0, synchronized: startsInGroup)
+        if let syncPlay, startsInGroup {
             Task {
                 await syncPlay.startQueue([plan.first.id] + plan.upcoming.map(\.id),
                                           position: SyncPlayTime.seconds(request.resumeTicks))
@@ -443,14 +449,14 @@ struct MoonfinLibraryShell: View {
         )
     }
 
-    private func makeRequest(for item: MediaItem, startAtBeginning: Bool = false) -> PlaybackRequest {
+    private func makeRequest(for item: MediaItem, startAtBeginning: Bool = false, synchronized: Bool = false) -> PlaybackRequest {
         makeRequest(
             itemID: item.id, title: item.name,
-            resumeTicks: !demo && !startAtBeginning ? item.userData?.positionTicks ?? 0 : 0,
+            resumeTicks: !demo && resume && !startAtBeginning ? item.userData?.positionTicks ?? 0 : 0,
             runtimeTicks: demo ? 180_000_000 : item.runtimeTicks,
             isAudio: ["Audio", "AudioBook", "Audiobook"].contains(item.type) || item.mediaType == "Audio",
             isLive: item.type == "TvChannel", isEpisode: item.type == "Episode", mediaSourceID: item.preferredMediaSourceID,
-            isAudiobook: item.isAudiobook,
+            synchronized: synchronized, isAudiobook: item.isAudiobook,
             audiobookArtworkURL: item.shouldSaveAudiobookChapters
                 ? session.flatMap { MediaServer(session: $0).audiobookArtwork(for: item) } : nil
         )
@@ -471,11 +477,13 @@ struct MoonfinLibraryShell: View {
         audiobookArtworkURL: URL? = nil
     ) -> PlaybackRequest {
         let local = localURL ?? (demo ? Bundle.main.url(forResource: "Demo", withExtension: "mp4") : nil)
+        let start = resume || synchronized ? resumeTicks : 0
         return PlaybackRequest(
             title: title, itemID: itemID, serverURL: local == nil ? session?.baseURL : nil,
             userID: session?.userID ?? "", authorization: session?.authorization ?? "",
             accessToken: session?.token ?? "", usesJellyfinEDL: !synchronized && applyEDL && session?.kind == .jellyfin && local == nil,
-            resumeTicks: resume || synchronized ? resumeTicks : 0, mediaSourceID: mediaSourceID, runtimeTicks: runtimeTicks,
+            resumeTicks: resumeRewind.startPosition(start, synchronized: synchronized),
+            mediaSourceID: mediaSourceID, runtimeTicks: runtimeTicks,
             localURL: local, isAudio: isAudio, isLive: isLive, isEpisode: isEpisode, deviceID: session?.deviceID,
             maxStreamingBitrate: maximumBitrate > 0 ? maximumBitrate : nil,
             supportsMediaSegments: local == nil && session?.kind == .jellyfin && !isLive && !isAudio,
@@ -570,7 +578,7 @@ struct MoonfinLibraryShell: View {
             guard let title = try? await server.item(selected), remotePlayable(title),
                   !Task.isCancelled, remoteControlActive, syncPlay?.group == nil, watchParties?.playbackSelection == nil else { return }
             var request = makeRequest(for: title, startAtBeginning: true)
-            let requestedPosition = start.positionTicks ?? 0
+            let requestedPosition = resumeRewind.startPosition(start.positionTicks ?? 0)
             request.resumeTicks = min(title.runtimeTicks ?? requestedPosition, requestedPosition)
             if let sourceID = start.sourceID { request.mediaSourceID = sourceID }
             var upcoming: [MediaItem] = []
