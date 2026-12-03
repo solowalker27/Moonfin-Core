@@ -14,6 +14,7 @@ struct MoonfinSettingsView: View {
     @AppStorage("resumePlayback") private var resume = true
     private var playbackSkips = PlaybackSkipPreferences()
     @AppStorage(TrailerPlaybackPreferences.storageKey) private var trailerPreferencesData = Data()
+    @AppStorage(PersonalRatingPreferences.storageKey) private var ratingPreferencesData = Data()
     @AppStorage("autoplayNextEpisode") private var autoplayNextEpisode = true
     @AppStorage("stillWatchingBehavior") private var stillWatchingBehavior = StillWatchingBehavior.disabled
     @AppStorage("applyEDL") private var applyEDL = true
@@ -51,6 +52,16 @@ struct MoonfinSettingsView: View {
             var preferences = TrailerPlaybackPreferences(data: trailerPreferencesData)
             preferences.setOpenExternally(enabled, accountID: accountID)
             trailerPreferencesData = preferences.data
+        })
+    }
+
+    private func ratingStyle(accountID: String) -> Binding<PersonalRatingPreferences.Style> {
+        Binding(get: {
+            PersonalRatingPreferences(data: ratingPreferencesData).style(accountID: accountID)
+        }, set: { style in
+            var preferences = PersonalRatingPreferences(data: ratingPreferencesData)
+            preferences.setStyle(style, accountID: accountID)
+            ratingPreferencesData = preferences.data
         })
     }
 
@@ -172,6 +183,14 @@ struct MoonfinSettingsView: View {
                 }
             }
             Section("Appearance") {
+                if let account = accounts.active, account.kind != .plex {
+                    Picker("Personal Rating Style", selection: ratingStyle(accountID: account.accountID)) {
+                        ForEach(PersonalRatingPreferences.Style.allCases) { style in
+                            Text(style.title).tag(style)
+                        }
+                    }
+                    .accessibilityIdentifier("settings.personalRatingStyle")
+                }
                 Picker("Appearance", selection: $appearance) {
                     ForEach(Appearance.allCases) { option in
                         Text(option.rawValue).tag(option)

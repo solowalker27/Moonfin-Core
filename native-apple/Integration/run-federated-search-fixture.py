@@ -15,6 +15,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
     library_filters = False
     year_facets = False
     trailer_fallback = False
+    personal_rating = False
+    rating = None
 
     def do_GET(self):
         if self.path == "/release-people":
@@ -178,6 +180,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
             item = self.movie(server, "Feature Details")
             if self.trailer_fallback and server == "scope":
                 item["ProviderIds"] = {"Tmdb": "4422"}
+            if self.personal_rating and server == "scope":
+                item["UserData"] = self.rated_item()
             self.reply(item)
         elif path == "/Users/fixture/Items/resume-shared":
             self.reply({"Id": "resume-shared", "Name": f"{server.title()} Resume Details", "Type": "Movie"})
@@ -209,7 +213,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
         target = self.target()
         if target is None:
             return
-        server, path, _ = target
+        server, path, query = target
         length = int(self.headers.get("Content-Length", "0"))
         body = json.loads(self.rfile.read(length) or b"{}")
         if path == "/Users/AuthenticateByName":
@@ -224,8 +228,34 @@ class FixtureHandler(BaseHTTPRequestHandler):
         elif self.authorized(server):
             if server == "alpha" and path == "/Moonfin/Pin/Verify":
                 self.reply({"valid": body.get("pin") == "4821"})
+            elif self.personal_rating and server == "scope" and path == "/UserItems/shared/Rating":
+                if query == {"Likes": ["true"]} and not body:
+                    FixtureHandler.rating = 10
+                    self.reply(self.rated_item())
+                elif query == {"Likes": ["false"]} and not body:
+                    self.send_error(409)
+                else:
+                    self.send_error(422)
             else:
                 self.send_error(404)
+
+    def do_DELETE(self):
+        target = self.target()
+        if target is None:
+            return
+        server, path, query = target
+        if not self.authorized(server):
+            return
+        if self.personal_rating and server == "scope" and path == "/UserItems/shared/Rating" and not query:
+            FixtureHandler.rating = None
+            self.reply(self.rated_item())
+        else:
+            self.send_error(404)
+
+    def rated_item(self):
+        rating = FixtureHandler.rating
+        return {"Rating": rating, "Likes": None if rating is None else rating >= 6.5,
+                "IsFavorite": True, "PlaybackPositionTicks": 600000000}
 
     def target(self):
         address = urlsplit(self.path)
@@ -265,12 +295,14 @@ if __name__ == "__main__":
     parser.add_argument("--library-filters", action="store_true")
     parser.add_argument("--year-facets", action="store_true")
     parser.add_argument("--trailer-fallback", action="store_true")
+    parser.add_argument("--personal-rating", action="store_true")
     args = parser.parse_args()
     FixtureHandler.latest_paging = args.latest_paging
     FixtureHandler.home_genres = args.home_genres
     FixtureHandler.library_filters = args.library_filters
     FixtureHandler.year_facets = args.year_facets
     FixtureHandler.trailer_fallback = args.trailer_fallback
+    FixtureHandler.personal_rating = args.personal_rating
     with ThreadingHTTPServer(("127.0.0.1", args.port), FixtureHandler) as server:
         print(f"MOONFIN_FEDERATED_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

@@ -30,6 +30,8 @@ final class CatalogModel {
 
     private var favorites: [String: Bool] = [:]
     private var playback: [String: ProgressOverride] = [:]
+    private var ratingChanges: [String: TitlePersonalRating] = [:]
+    private var embyRatings: [String: TitlePersonalRating]?
 
     var isDemo: Bool { server == nil }
 
@@ -290,6 +292,27 @@ final class CatalogModel {
     func trailers(for item: MediaItem) async -> [MediaItem] {
         guard let server, ["Movie", "Series"].contains(item.type) else { return [] }
         return await optionalPage(server, .localTrailers(item.id)) ?? []
+    }
+
+    func personalRating(for item: MediaItem) -> TitlePersonalRating {
+        if let updated = ratingChanges[item.id] { return updated }
+        if let embyRatings { return embyRatings[item.id] ?? TitlePersonalRating() }
+        return TitlePersonalRating(userData: item.userData)
+    }
+
+    func loadPersonalRatings() async throws {
+        guard let server, server.session.kind == .emby, embyRatings == nil else { return }
+        let ratings = try await TitlePersonalRatingClient(server: server).ratings()
+        try Task.checkCancellation()
+        if embyRatings == nil { embyRatings = ratings }
+    }
+
+    func updatePersonalRating(for item: MediaItem, change: TitlePersonalRating.Change) async throws {
+        guard let server, TitlePersonalRating.supports(item: item, kind: server.session.kind, kidsMode: false) else {
+            throw MediaServerError.invalidURL
+        }
+        let rating = try await TitlePersonalRatingClient(server: server).change(change, itemID: item.id)
+        ratingChanges[item.id] = rating
     }
 
     func updateFavorite(for item: MediaItem) async throws {

@@ -3,6 +3,38 @@ import XCTest
 #if os(iOS)
 final class FederatedSearchUITests: XCTestCase {
     @MainActor
+    func testPersonalRatingKeepsFavoritesAndRollsBackARejectedChange() throws {
+        let fixture = try fixtureURL()
+        let app = launchChooser()
+        signIn(on: fixture.appendingPathComponent("scope"), with: app, password: nil)
+        openSearch(in: app)
+        let field = app.searchFields.firstMatch
+        tap(field)
+        field.typeText("Alien")
+        tap(app.buttons["Scope Alien"])
+        let rate = app.buttons["detail.personal-rating"]
+        for _ in 0..<4 where !rate.isHittable { app.swipeUp() }
+        tap(rate)
+        tap(app.buttons["Like"])
+        XCTAssertTrue(rate.waitForExistence(timeout: 10))
+        XCTAssertEqual(rate.value as? String, "Liked")
+        XCTAssertEqual(app.buttons["detail.favorite"].label, "Remove from Favorites")
+
+        tap(rate)
+        tap(app.buttons["Dislike"])
+        XCTAssertTrue(app.staticTexts["Couldn’t Save Rating"].waitForExistence(timeout: 10), app.debugDescription)
+        tap(app.buttons["OK"])
+        tap(app.buttons["Done"])
+        XCTAssertEqual(rate.value as? String, "Liked")
+
+        tap(rate)
+        tap(app.buttons["Clear Rating"])
+        XCTAssertTrue(rate.waitForExistence(timeout: 10))
+        XCTAssertEqual(rate.value as? String, "Unrated")
+        XCTAssertEqual(app.buttons["detail.favorite"].label, "Remove from Favorites")
+    }
+
+    @MainActor
     func testTitleDetailFindsAuthenticatedTrailerAndKeepsExistingServerTrailer() throws {
         let fixture = try fixtureURL()
         let app = launchChooser()

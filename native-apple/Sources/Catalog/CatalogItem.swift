@@ -6,6 +6,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
         var isFavorite: Bool?
         var played: Bool?
         var rating: Double?
+        var likes: Bool?
         var lastPlayedDate: String?
         var unplayedItemCount: Int?
 
@@ -16,7 +17,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
 
         enum CodingKeys: String, CodingKey {
             case positionTicks = "PlaybackPositionTicks", isFavorite = "IsFavorite", played = "Played", rating = "Rating"
-            case lastPlayedDate = "LastPlayedDate"
+            case likes = "Likes", lastPlayedDate = "LastPlayedDate"
             case unplayedItemCount = "UnplayedItemCount"
         }
     }
@@ -204,6 +205,7 @@ extension MediaItem.UserData {
         isFavorite = try values.decodeIfPresent(Bool.self, forKey: .isFavorite)
         played = try values.decodeIfPresent(Bool.self, forKey: .played)
         rating = try values.decodeIfPresent(Double.self, forKey: .rating)
+        likes = try? values.decode(Bool.self, forKey: .likes)
         lastPlayedDate = try values.decodeIfPresent(String.self, forKey: .lastPlayedDate)
         unplayedItemCount = (try? values.decode(Int.self, forKey: .unplayedItemCount))
             ?? (try? values.decode(String.self, forKey: .unplayedItemCount)).flatMap(Int.init)

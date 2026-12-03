@@ -293,6 +293,10 @@ struct MediaDetailView: View {
         .disabled(updating)
         .accessibilityLabel(favorite ? "Remove from Favorites" : "Add to Favorites")
         .accessibilityIdentifier("detail.favorite")
+        if let session = catalog.server?.session,
+           TitlePersonalRating.supports(item: current, kind: session.kind, kidsMode: kidsModePolicy.enabled) {
+            PersonalRatingButton(catalog: catalog, item: current, session: session)
+        }
         if kidsModePolicy.allows(.download), download != nil, current.isPlayable || current.type == "Book" {
             Button {
                 if OfflineDownloadQuality.canTranscode(kind: catalog.server?.session.kind, type: current.type) {
