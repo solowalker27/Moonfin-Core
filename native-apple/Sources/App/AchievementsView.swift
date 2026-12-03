@@ -270,4 +270,3 @@ private struct AchievementBadgeDetailView: View {
         }
     }
 }
-

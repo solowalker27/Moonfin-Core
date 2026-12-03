@@ -69,7 +69,7 @@ Xcode 27.2 built the phone, tablet, and television apps. Home screen visual revi
 
 | Simulator | Result |
 | --- | --- |
-| iPhone 18 Pro, iOS 27.2 | The signed regression suite passed 249 tests with nine opt-in live cases skipped. The combined signed UI suite ran 26 cases with two Silo fixture cases skipped and zero failures. Both skipped cases passed in the separate Silo fixture runs. |
+| iPhone 18 Pro, iOS 27.2 | The signed regression suite ran 409 cases with 23 opt-in live cases skipped and zero failures. The combined signed UI suite ran 26 cases with two Silo fixture cases skipped and zero failures. Both skipped cases passed in the separate Silo fixture runs. |
 | iPad Pro 13-inch (M5), iPadOS 27.2 | Passed the nine baseline UI scenarios, followed by local discovery, EPUB, PDF, CBZ and CBT acceptance, and separate All Genres, Silo and AirPlay UI checks. The merged signed suite ran 401 cases with 19 opt-in cases skipped and zero failures. It also exercised the permitted Plex contract, live HLS rewind, and a public LibriVox recording. |
 | Apple TV 4K (3rd generation), tvOS 27.0 | Passed the Siri Remote test from navigation to the featured title, into playback, and back to its details. The build included the screensaver and Live TV controls. |
 
