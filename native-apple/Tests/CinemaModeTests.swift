@@ -26,6 +26,27 @@ final class CinemaModeTests: XCTestCase {
         XCTAssertEqual(restored.options(for: "guest"), CinemaModeOptions())
     }
 
+    func testFreshPlexMoviesCanUseCinemaWithoutASeparateCatalogMediaType() throws {
+        let movie = MediaItem(id: "42", name: "Plex Feature", type: "Movie")
+        let request = PlaybackRequest(
+            title: movie.name, itemID: movie.id, serverURL: try XCTUnwrap(URL(string: "https://media.example.invalid")),
+            userID: "viewer", authorization: "", accessToken: "issued-token", usesJellyfinEDL: false,
+            mediaSourceID: "51", serverKind: .plex
+        )
+        let options = CinemaModeOptions()
+        XCTAssertTrue(CinemaModePlan.applies(to: movie, request: request, openingTicks: 0, options: options))
+        let clip = MediaItem(id: "8", name: "Local pre-roll", type: "Video")
+        var queue = PlaybackQueue(
+            request: request, prerolls: CinemaModePlan.requests(from: [clip], before: request, skipButton: true)
+        )
+        XCTAssertEqual(queue.current.itemID, clip.id)
+        XCTAssertEqual(queue.current.accessToken, request.accessToken)
+        XCTAssertTrue(queue.advanceCinemaPreroll(playbackID: queue.playbackID))
+        XCTAssertEqual(queue.current.itemID, movie.id)
+        XCTAssertEqual(queue.current.mediaSourceID, "51")
+        XCTAssertFalse(CinemaModePlan.applies(to: movie, request: request, openingTicks: 2_000_000, options: options))
+    }
+
     // lib/ui/screens/detail/item_detail_screen.dart _prerollsForStart
     func testOnlyFreshEligibleVideoRequestsPrerolls() throws {
         let options = CinemaModeOptions()

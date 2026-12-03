@@ -571,9 +571,9 @@ struct MoonfinLibraryShell: View {
     private func loadCinemaPrerolls(for playback: PresentedPlayback) async -> [PlaybackRequest] {
         guard let options = playback.cinemaMode, let session, accounts.active?.accountID == session.accountID,
               !kidsModePolicy.enabled,
-              let result = try? await MediaServer(session: session).page(.cinemaPrerolls(playback.request.itemID)),
+              let prerolls = try? await MediaServer(session: session).cinemaPrerolls(for: playback.request.itemID),
               !Task.isCancelled, accounts.active?.accountID == session.accountID, !kidsModePolicy.enabled else { return [] }
-        return CinemaModePlan.requests(from: result.items, before: playback.request, skipButton: options.skipButton)
+        return CinemaModePlan.requests(from: prerolls, before: playback.request, skipButton: options.skipButton)
     }
 
     private func makeRequest(for item: MediaItem, startAtBeginning: Bool = false, synchronized: Bool = false) -> PlaybackRequest {

@@ -180,6 +180,27 @@ enum PlexCatalog {
         scope.itemTypes(episodes: episodes).compactMap { ["Movie": "1", "Series": "2", "Episode": "4"][$0] }.joined(separator: ",")
     }
 
+    static func decodeMachineIdentifier(_ data: Data) throws -> String {
+        guard let machineID = try JSONDecoder().decode(Response.self, from: data).container?.machineIdentifier else {
+            throw MediaServerError.invalidResponse
+        }
+        return machineID
+    }
+
+    static func libraryItemURI(_ id: String, machineID: String?) throws -> String {
+        guard let machineID, !machineID.isEmpty, machineID.utf8.allSatisfy({
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45
+        }) else { throw MediaServerError.invalidResponse }
+        guard id.isPlexNumber else { throw MediaServerError.invalidURL }
+        return "server://\(machineID)/com.plexapp.plugins.library/library/metadata/\(id)"
+    }
+
+    static func decodeCinemaPrerolls(_ data: Data, before featureID: String) throws -> [MediaItem] {
+        let entries = try JSONDecoder().decode(Response.self, from: data).container?.metadata ?? []
+        guard let feature = entries.firstIndex(where: { $0.ratingKey == featureID }) else { return [] }
+        return entries[..<feature].compactMap(\.mediaItem)
+    }
+
     static func decodePage(_ data: Data, endpoint: MediaServer.Endpoint) throws -> MediaPage {
         let container = try JSONDecoder().decode(Response.self, from: data).container
         guard let container else { throw MediaServerError.invalidResponse }
@@ -329,8 +350,9 @@ enum PlexCatalog {
         let type: String?
         let totalSize: Int?
         let librarySectionID: NumericID?
+        let machineIdentifier: String?
         enum CodingKeys: String, CodingKey {
-            case metadata = "Metadata", directories = "Directory", hubs = "Hub", totalSize, librarySectionID, type
+            case metadata = "Metadata", directories = "Directory", hubs = "Hub", totalSize, librarySectionID, type, machineIdentifier
         }
     }
 

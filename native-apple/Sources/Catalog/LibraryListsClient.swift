@@ -179,7 +179,7 @@ struct LibraryListsClient {
             default: "video"
             }
             return try plexRequest("/playlists", method: "POST", query: query(
-                ("title", validatedName(name)), ("type", type), ("smart", "0"), ("uri", itemsURI(item.id, machineID: machineID))
+                ("title", validatedName(name)), ("type", type), ("smart", "0"), ("uri", PlexCatalog.libraryItemURI(item.id, machineID: machineID))
             ))
         case .createCollection(let name, let item):
             let types = ["Movie": "1", "Series": "2", "Season": "3", "Episode": "4", "MusicArtist": "8",
@@ -187,12 +187,12 @@ struct LibraryListsClient {
             guard let type = types[item.type], let sectionID else { throw MediaServerError.invalidResponse }
             return try plexRequest("/library/collections", method: "POST", query: query(
                 ("title", validatedName(name)), ("type", type), ("smart", "0"), ("sectionId", plexID(sectionID)),
-                ("uri", itemsURI(item.id, machineID: machineID))
+                ("uri", PlexCatalog.libraryItemURI(item.id, machineID: machineID))
             ))
         case .add(let kind, let listID, let itemID):
             let prefix = kind == .playlist ? "/playlists" : "/library/collections"
             return try plexRequest("\(prefix)/\(plexID(listID))/items", method: "PUT",
-                                    query: query(("uri", itemsURI(itemID, machineID: machineID))))
+                                    query: query(("uri", PlexCatalog.libraryItemURI(itemID, machineID: machineID))))
         case .removePlaylistEntry(let listID, let entryID):
             return try plexRequest("/playlists/\(plexID(listID))/items/\(plexID(entryID))", method: "DELETE")
         case .removeCollectionItem(let listID, let itemID):
@@ -205,17 +205,8 @@ struct LibraryListsClient {
     }
 
     private func machineIdentifier() async throws -> String {
-        struct Identity: Decodable { let machineIdentifier: String }
-        struct Response: Decodable { let MediaContainer: Identity }
         let data = try await server.send(plexRequest("/identity"))
-        return try JSONDecoder().decode(Response.self, from: data).MediaContainer.machineIdentifier
-    }
-
-    private func itemsURI(_ id: String, machineID: String?) throws -> String {
-        guard let machineID, !machineID.isEmpty, machineID.utf8.allSatisfy({
-            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45
-        }) else { throw MediaServerError.invalidResponse }
-        return try "server://\(machineID)/com.plexapp.plugins.library/library/metadata/\(plexID(id))"
+        return try PlexCatalog.decodeMachineIdentifier(data)
     }
 
     private func plexRequest(_ path: String, method: String = "GET", query: [URLQueryItem] = []) throws -> URLRequest {

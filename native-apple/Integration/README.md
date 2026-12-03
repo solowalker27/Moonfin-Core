@@ -28,6 +28,8 @@ The standard test scheme skips the live suites unless the environment is configu
 
 Run `python3 native-apple/Integration/run-cinema-mode-fixture.py jellyfin` for Jellyfin or substitute `emby` for Emby. Pass its printed loopback address to `CinemaModeUITests` as `TEST_RUNNER_MOONFIN_CINEMA_FIXTURE_URL`. Set `TEST_RUNNER_MOONFIN_CINEMA_FIXTURE_PROVIDER=emby` for the Emby login flow. The signed iPhone cases check the authenticated intros route, independent pre-roll and feature reports, the selected media version, and bypassing Cinema Mode when resuming a bookmark.
 
+For stock Plex, use a disposable unclaimed Plex Media Server on loopback. Enable Cinema Trailers for the Movies library and set its server pre-roll to a local synthetic MP4. Set `MOONFIN_LIVE_PLEX_CINEMA_URL` and `MOONFIN_LIVE_PLEX_CINEMA_ITEM` in the test environment and run `PlexCinemaPrerollTests`. This verifies that AVPlayer opens the pre-roll first and that Plex ends its reporting session before starting the selected feature part. The accompanying request fixture verifies Plex token and client identity forwarding.
+
 ## Live Plex playback
 
 Use a disposable, unclaimed Plex Media Server with a local Movies library named `Moonfin Plex Fixtures`. Put a generated H.264/AAC MP4 three minutes long in that library, titled `Moonfin Plex Fixture`. The test uses a loopback URL and reads the server without an account token. A fresh server may need to download its official codecs before it can produce HLS.

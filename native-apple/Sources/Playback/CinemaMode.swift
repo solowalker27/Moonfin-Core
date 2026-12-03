@@ -31,21 +31,22 @@ enum CinemaPreroll: Equatable {
 
 enum CinemaModePlan {
     static func supports(_ kind: ServerKind?) -> Bool {
-        kind == .jellyfin || kind == .emby
+        kind == .jellyfin || kind == .emby || kind == .plex
     }
 
     static func applies(to item: MediaItem, request: PlaybackRequest, openingTicks: Int64, options: CinemaModeOptions,
                         kidsMode: KidsModePolicy = KidsModePolicy(enabled: false)) -> Bool {
         supports(request.serverKind) && request.serverURL != nil && request.localURL == nil && !request.accessToken.isEmpty
             && !kidsMode.enabled && options.enabled && openingTicks <= 0 && !request.isLive && !request.isAudio
-            && item.mediaType == "Video" && item.type != "TvChannel" && !item.isTrailer && item.status != "InProgress"
+            && isVideo(item, on: request.serverKind) && item.type != "TvChannel" && !item.isTrailer
+            && item.status != "InProgress"
             && (item.type != "Episode" || options.episodes)
     }
 
     static func requests(from items: [MediaItem], before feature: PlaybackRequest, skipButton: Bool) -> [PlaybackRequest] {
         items.filter {
             !$0.id.isEmpty && $0.id != feature.itemID && !$0.hasChildren && $0.type != "TvChannel"
-                && ($0.isTrailer || $0.mediaType == "Video")
+                && ($0.isTrailer || isVideo($0, on: feature.serverKind))
         }.map { item in
             PlaybackRequest(
                 title: item.name, itemID: item.id, serverURL: feature.serverURL, userID: feature.userID,
@@ -54,6 +55,29 @@ enum CinemaModePlan {
                 serverKind: feature.serverKind, accountID: feature.accountID, cinemaPreroll: skipButton ? .skippable : .standard
             )
         }
+    }
+
+    private static func isVideo(_ item: MediaItem, on kind: ServerKind?) -> Bool {
+        item.mediaType == "Video"
+            || (kind == .plex && ["Movie", "Episode", "Video", "MusicVideo", "Trailer"].contains(item.type))
+    }
+}
+
+extension MediaServer {
+    func cinemaPrerolls(
+        for itemID: String, transport: (URLRequest) async throws -> Data = MediaServer.sendRequest
+    ) async throws -> [MediaItem] {
+        if session.kind != .plex { return try await page(.cinemaPrerolls(itemID)).items }
+
+        let identity = try await transport(request(path: ["identity"]))
+        let uri = try PlexCatalog.libraryItemURI(itemID, machineID: PlexCatalog.decodeMachineIdentifier(identity))
+        let queue = try request(path: ["playQueues"], query: [
+            URLQueryItem(name: "type", value: "video"),
+            URLQueryItem(name: "uri", value: uri),
+            URLQueryItem(name: "extrasPrefixCount", value: "2"),
+        ], method: "POST")
+        let response = try await transport(queue)
+        return try PlexCatalog.decodeCinemaPrerolls(response, before: itemID)
     }
 }
 
