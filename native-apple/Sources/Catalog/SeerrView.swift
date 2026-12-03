@@ -328,26 +328,41 @@ struct SeerrTitleView: View {
     @State private var localWatchlist = SeerrWatchlistState()
 
     @State private var loadedIssueUser: SeerrIssueUser?
-    @State private var showsIssueReport = false
+    @State private var sheet: Sheet?
     @State private var issueReported = false
+    @State private var submittedMovies: Set<SeerrRequestQuality> = []
+    @State private var submittedSeasons: [SeerrRequestQuality: Set<Int>] = [:]
+    @State private var requestSent = false
     @State private var detail: SeerrTitleDetails?
     @State private var related: [SeerrRelatedGroup: SeerrPage] = [:]
     @State private var publicSettings: SeerrPublicSettings?
     @State private var availableItem: MediaItem?
-    @State private var allSeasons = true
-    @State private var selected: Set<Int> = []
-    @State private var confirming = false
-    @State private var waiting = false
     @State private var message: String?
-    @State private var requested = false
+    @State private var requestRevision = 0
+
+    private enum Sheet: Identifiable {
+        case request(SeerrRequestQuality)
+        case issue
+
+        var id: String {
+            switch self {
+            case .request(let quality): "request:\(quality.rawValue)"
+            case .issue: "issue"
+            }
+        }
+    }
 
     private var title: SeerrTitle { detail?.title ?? initial }
     private var effectiveUser: SeerrIssueUser? { issueUser ?? loadedIssueUser }
     private var watchlist: SeerrWatchlistState { sharedWatchlist ?? localWatchlist }
+    private var requestPolicy: SeerrRequestPolicy? {
+        guard kidsModePolicy.allows(.requests), let detail, let effectiveUser else { return nil }
+        return SeerrRequestPolicy(title: detail.title, user: effectiveUser, settings: publicSettings,
+                                  submittedMovies: submittedMovies, submittedSeasons: submittedSeasons)
+    }
     private var isSaved: Bool {
         watchlist.contains(title, fallback: detail?.title.onUserWatchlist ?? initial.onUserWatchlist ?? false)
     }
-    private var seasons: [SeerrTitle.Season] { (title.seasons ?? []).filter { $0.seasonNumber > 0 } }
 
     var body: some View {
         Form {
@@ -372,59 +387,51 @@ struct SeerrTitleView: View {
                 }
             }
 
-            if title.canRequest && !requested, let kind = initial.kind {
-                Section("Request") {
-                    if kind == .tv, !seasons.isEmpty {
-                        Toggle("All Seasons", isOn: $allSeasons)
-                        if !allSeasons {
-                            ForEach(seasons) { season in
-                                Toggle(season.name ?? "Season \(season.seasonNumber)", isOn: seasonSelected(season.id))
-                            }
-                        }
-                    }
-                    Button(kind == .movie ? "Request Movie" : "Request Series", systemImage: "plus.circle") {
-                        confirming = true
-                    }
-                    .disabled(waiting || !allSeasons && selected.isEmpty)
-                }
+            if let requestPolicy {
+                SeerrRequestControls(policy: requestPolicy, requestSent: requestSent) { sheet = .request($0) }
             }
 
             if effectiveUser?.canCreateIssues == true, title.issueMediaID != nil {
                 Section {
                     Button("Report an Issue", systemImage: "exclamationmark.bubble") {
-                        showsIssueReport = true
+                        sheet = .issue
                     }
                     .accessibilityIdentifier("seerr.issue.report")
                 }
             }
 
-            if waiting { ProgressView() }
-            if requested {
-                Label("Request Sent", systemImage: "checkmark.circle")
-            }
-
             supplementalSections
         }
         .navigationTitle(title.name)
-        .task { await load() }
+        .task(id: requestRevision) { await load() }
         .task { await loadRelated() }
+        .task {
+            let settings = try? await client.send(.publicSettings, as: SeerrPublicSettings.self)
+            if !Task.isCancelled { publicSettings = settings }
+        }
         .task {
             guard issueUser == nil else { return }
             let user = try? await client.send(.issueUser, as: SeerrIssueUser.self)
             if !Task.isCancelled { loadedIssueUser = user }
         }
-        .sheet(isPresented: $showsIssueReport, onDismiss: {
+        .sheet(item: $sheet, onDismiss: {
             if issueReported {
                 issueReported = false
                 message = "Issue reported."
             }
-        }) {
-            if let mediaID = title.issueMediaID, let kind = initial.kind {
-                SeerrIssueReportView(client: client, title: title, mediaID: mediaID, kind: kind) { issueReported = true }
+        }) { selection in
+            switch selection {
+            case .request(let quality):
+                if let policy = requestPolicy, let kind = title.kind {
+                    SeerrRequestForm(client: client, kind: kind, quality: quality, initialPolicy: policy) { selection in
+                        requestSubmitted(quality, selection: selection)
+                    }
+                }
+            case .issue:
+                if let mediaID = title.issueMediaID, let kind = initial.kind {
+                    SeerrIssueReportView(client: client, title: title, mediaID: mediaID, kind: kind) { issueReported = true }
+                }
             }
-        }
-        .confirmationDialog("Request \(title.name)?", isPresented: $confirming, titleVisibility: .visible) {
-            Button("Send Request") { Task { await request() } }
         }
         .alert("Discover", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("OK", role: .cancel) { message = nil }
@@ -457,19 +464,10 @@ struct SeerrTitleView: View {
         let id = initial.tmdbID
         async let recommendations = try? client.send(.related(kind: kind, id: id, group: .recommendations, page: 1), as: SeerrPage.self)
         async let similar = try? client.send(.related(kind: kind, id: id, group: .similar, page: 1), as: SeerrPage.self)
-        async let settings = try? client.send(.publicSettings, as: SeerrPublicSettings.self)
-
-        let (recommendationPage, similarPage, settingsValue) = await (recommendations, similar, settings)
+        let (recommendationPage, similarPage) = await (recommendations, similar)
         guard !Task.isCancelled else { return }
         related[.recommendations] = recommendationPage
         related[.similar] = similarPage
-        publicSettings = settingsValue
-    }
-
-    private func seasonSelected(_ id: Int) -> Binding<Bool> {
-        Binding(get: { selected.contains(id) }, set: { enabled in
-            if enabled { selected.insert(id) } else { selected.remove(id) }
-        })
     }
 
     private func load() async {
@@ -486,6 +484,20 @@ struct SeerrTitleView: View {
         } catch {}
     }
 
+    private func requestSubmitted(_ quality: SeerrRequestQuality, selection: SeerrRequestSelection) {
+        switch selection {
+        case .movie:
+            submittedMovies.insert(quality)
+        case .allSeasons:
+            let seasons = requestPolicy?.eligibleSeasonNumbers(for: quality) ?? []
+            submittedSeasons[quality, default: []].formUnion(seasons)
+        case .seasons(let seasons):
+            submittedSeasons[quality, default: []].formUnion(seasons)
+        }
+        requestSent = true
+        requestRevision += 1
+    }
+
     private func updateWatchlist() async {
         guard kidsModePolicy.allows(.requests) else { return }
         do {
@@ -495,15 +507,6 @@ struct SeerrTitleView: View {
         } catch {}
     }
 
-    private func request() async {
-        guard let kind = initial.kind, !waiting, !requested else { return }
-        waiting = true
-        defer { waiting = false }
-        do {
-            _ = try await client.send(.create(kind: kind, id: initial.tmdbID, seasons: allSeasons ? nil : Array(selected), ultraHD: false))
-            requested = true
-        } catch { message = error.localizedDescription }
-    }
 }
 
 private struct SeerrRequestsView: View {

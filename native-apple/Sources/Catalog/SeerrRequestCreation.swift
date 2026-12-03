@@ -1,0 +1,182 @@
+import Foundation
+
+enum SeerrRequestQuality: String, CaseIterable, Identifiable, Sendable {
+    case hd, ultraHD = "4k"
+
+    var id: Self { self }
+    var title: String { self == .hd ? "HD" : "4K" }
+    var is4K: Bool { self == .ultraHD }
+}
+
+enum SeerrRequestSelection: Equatable, Sendable {
+    case movie
+    case allSeasons
+    case seasons([Int])
+
+    var seasonNumbers: [Int]? {
+        guard case .seasons(let numbers) = self else { return nil }
+        return numbers
+    }
+}
+
+enum SeerrRequestCreationError: LocalizedError, Equatable {
+    case permission, titleUnavailable, seasonUnavailable, quotaExceeded, duplicate
+
+    var errorDescription: String? {
+        switch self {
+        case .permission: "This account can’t request this quality."
+        case .titleUnavailable: "This title is no longer available to request in this quality."
+        case .seasonUnavailable: "Choose seasons that are still available to request."
+        case .quotaExceeded: "This request exceeds the remaining quota."
+        case .duplicate: "This title or season has already been requested."
+        }
+    }
+}
+
+struct SeerrRequestQuota: Decodable, Sendable {
+    struct Limit: Decodable, Sendable {
+        let limit: Int?
+        let remaining: Int?
+        let restricted: Bool?
+
+        var remainingRequests: Int? {
+            if restricted == true { return 0 }
+            guard let limit, limit > 0 else { return nil }
+            return remaining.map { max(0, $0) }
+        }
+    }
+
+    let movie: Limit?
+    let tv: Limit?
+
+    func limit(for kind: SeerrKind) -> Limit? { kind == .movie ? movie : tv }
+}
+
+struct SeerrRequestSeasonAvailability: Decodable, Sendable {
+    let seasonNumber: Int
+    let status: Int?
+    let status4k: Int?
+
+    func status(for quality: SeerrRequestQuality) -> Int? { quality.is4K ? status4k : status }
+}
+
+struct SeerrRequestCoverage: Decodable, Sendable {
+    struct Season: Decodable, Sendable { let seasonNumber: Int? }
+
+    private let status: Int?
+    private let is4k: Bool?
+    private let seasons: [Season]?
+
+    var quality: SeerrRequestQuality { is4k == true ? .ultraHD : .hd }
+    var isOpen: Bool { status == 1 || status == 2 }
+    var coveredSeasons: Set<Int> { Set((seasons ?? []).compactMap(\.seasonNumber).filter { $0 > 0 }) }
+}
+
+struct SeerrRequestPolicy {
+    let title: SeerrTitle
+    let user: SeerrIssueUser?
+    var settings: SeerrPublicSettings?
+    var quota: SeerrRequestQuota?
+    var submittedMovies: Set<SeerrRequestQuality> = []
+    var submittedSeasons: [SeerrRequestQuality: Set<Int>] = [:]
+
+    func permits(_ quality: SeerrRequestQuality) -> Bool {
+        guard let kind = title.kind, let user, user.canRequest(kind, quality: quality) else { return false }
+        if !quality.is4K { return true }
+        return (kind == .tv ? settings?.series4kEnabled : settings?.movie4kEnabled) == true
+    }
+
+    func canRequest(_ quality: SeerrRequestQuality) -> Bool {
+        guard permits(quality) else { return false }
+        return title.kind == .tv ? !eligibleSeasonNumbers(for: quality).isEmpty : movieIsRequestable(for: quality)
+    }
+
+    var knownSeasonNumbers: [Int] {
+        if let seasons = title.seasons, !seasons.isEmpty {
+            return Set(seasons.map(\.seasonNumber).filter { $0 > 0 }).sorted()
+        }
+        guard let count = title.numberOfSeasons, count > 0 else { return [] }
+        return Array(1...count)
+    }
+
+    var remainingQuota: Int? {
+        title.kind.flatMap { quota?.limit(for: $0)?.remainingRequests }
+    }
+
+    func eligibleSeasonNumbers(for quality: SeerrRequestQuality) -> [Int] {
+        guard title.kind == .tv, title.mediaInfo?.status != 6 else { return [] }
+        let status = titleStatus(for: quality)
+        if status == 6 || (status == 5 && !title.mayHaveFutureSeasons) { return [] }
+        let active = openRequests(for: quality)
+        guard !active.contains(where: { $0.coveredSeasons.isEmpty }) else { return [] }
+
+        var unavailable = submittedSeasons[quality] ?? []
+        for request in active { unavailable.formUnion(request.coveredSeasons) }
+        for season in title.mediaInfo?.seasons ?? [] where [2, 3, 4, 5, 6].contains(season.status(for: quality) ?? 0) {
+            unavailable.insert(season.seasonNumber)
+        }
+        if [2, 3, 5].contains(status), unavailable.isEmpty { return [] }
+        return knownSeasonNumbers.filter { !unavailable.contains($0) }
+    }
+
+    func selection(_ quality: SeerrRequestQuality, seasonNumbers: Set<Int>? = nil) throws -> SeerrRequestSelection {
+        guard permits(quality) else { throw SeerrRequestCreationError.permission }
+        if title.kind == .movie {
+            guard movieIsRequestable(for: quality) else { throw SeerrRequestCreationError.titleUnavailable }
+            try checkQuota(count: 1)
+            return .movie
+        }
+
+        let eligible = Set(eligibleSeasonNumbers(for: quality))
+        let selected = seasonNumbers ?? eligible
+        guard !selected.isEmpty, selected.isSubset(of: eligible) else { throw SeerrRequestCreationError.seasonUnavailable }
+        try checkQuota(count: selected.count)
+        if seasonNumbers == nil, selected.count == knownSeasonNumbers.count { return .allSeasons }
+        return .seasons(selected.sorted())
+    }
+
+    private func checkQuota(count: Int) throws {
+        if let remainingQuota, count > remainingQuota { throw SeerrRequestCreationError.quotaExceeded }
+    }
+
+    private func movieIsRequestable(for quality: SeerrRequestQuality) -> Bool {
+        title.mediaInfo?.status != 6 && ![2, 3, 4, 5, 6].contains(titleStatus(for: quality)) &&
+            openRequests(for: quality).isEmpty && !submittedMovies.contains(quality)
+    }
+
+    private func titleStatus(for quality: SeerrRequestQuality) -> Int {
+        (quality.is4K ? title.mediaInfo?.status4k : title.mediaInfo?.status) ?? 1
+    }
+
+    private func openRequests(for quality: SeerrRequestQuality) -> [SeerrRequestCoverage] {
+        (title.mediaInfo?.requests ?? []).filter { $0.quality == quality && $0.isOpen }
+    }
+}
+
+extension SeerrClient {
+    func submitRequest(kind: SeerrKind, id: Int, quality: SeerrRequestQuality, selection: SeerrRequestSelection) async throws {
+        let request = try request(.create(kind: kind, id: id, seasons: selection.seasonNumbers, ultraHD: quality.is4K))
+        let (data, response) = try await MediaServer.response(for: request)
+        try validateRequestResponse(status: response.statusCode, data: data)
+    }
+
+    func validateRequestResponse(status: Int, data: Data) throws {
+        switch status {
+        case 202: throw SeerrRequestCreationError.seasonUnavailable
+        case 409: throw SeerrRequestCreationError.duplicate
+        case 403:
+            let payload = try? decode(SeerrRequestRejection.self, data: data)
+            let reason = (payload?.message ?? payload?.error ?? "").lowercased()
+            if reason.contains("quota") { throw SeerrRequestCreationError.quotaExceeded }
+            if reason.contains("blocklist") { throw SeerrRequestCreationError.titleUnavailable }
+            throw SeerrRequestCreationError.permission
+        case 200..<300: return
+        default: throw MediaServerError.http(status)
+        }
+    }
+}
+
+private struct SeerrRequestRejection: Decodable {
+    let message: String?
+    let error: String?
+}

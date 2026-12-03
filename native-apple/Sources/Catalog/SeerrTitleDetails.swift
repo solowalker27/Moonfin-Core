@@ -20,6 +20,8 @@ enum SeerrRelatedGroup: String, CaseIterable, Sendable {
 
 struct SeerrPublicSettings: Decodable, Sendable {
     let streamingRegion: String?
+    let movie4kEnabled: Bool?
+    let series4kEnabled: Bool?
 }
 
 struct SeerrTitleDetails: Decodable, Sendable {

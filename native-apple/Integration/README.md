@@ -68,6 +68,8 @@ Run `python3 native-apple/Integration/run-seerr-details-fixture.py` and set `TES
 
 Run `python3 native-apple/Integration/run-seerr-shelves-fixture.py` and set `TEST_RUNNER_MOONFIN_SEERR_SHELVES_FIXTURE_URL` when running `MoonfinNativeUITests/SeerrManagedShelvesUITests`. The test browses an administrator-defined shelf over two pages, verifies the blocklist, and pins the shelf to Home.
 
+Run `python3 native-apple/Integration/run-seerr-request-fixture.py` and set `TEST_RUNNER_MOONFIN_SEERR_REQUEST_FIXTURE_URL` to the printed URL for `MoonfinNativeUITests/SeerrRequestCreationUITests`. The signed iPhone fixture checks request permissions and quotas, then submits one eligible season to the configured 4K backend.
+
 ## Release calendar progress fixture
 
 Run `python3 native-apple/Integration/run-release-calendar-fixture.py` and set `TEST_RUNNER_MOONFIN_RELEASE_CALENDAR_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/ReleaseCalendarProgressUITests`. The signed-in fixture exercises My Shows and verifies that Spoiler Safe hides title and plot in both the agenda and episode details.

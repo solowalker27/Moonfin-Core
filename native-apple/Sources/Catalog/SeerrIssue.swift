@@ -82,6 +82,15 @@ struct SeerrIssueUser: Decodable, Sendable {
         canManageIssues || (canChange(issue) && issue.comments.count <= 1)
     }
 
+    func canRequest(_ kind: SeerrKind, quality: SeerrRequestQuality) -> Bool {
+        switch quality {
+        case .hd:
+            return hasPermission(32) || hasPermission(kind == .movie ? 262_144 : 524_288)
+        case .ultraHD:
+            return hasPermission(1_024) || hasPermission(kind == .movie ? 2_048 : 4_096)
+        }
+    }
+
     private func hasPermission(_ bit: Int) -> Bool { (permissions ?? 0) & (2 | bit) != 0 }
 }
 

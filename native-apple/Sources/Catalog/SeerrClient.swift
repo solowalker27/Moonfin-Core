@@ -38,6 +38,8 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
         let status: Int?
         let status4k: Int?
         let jellyfinMediaId: String?
+        let seasons: [SeerrRequestSeasonAvailability]?
+        let requests: [SeerrRequestCoverage]?
     }
 
     struct Season: Decodable, Identifiable, Sendable {
@@ -59,11 +61,13 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
     let mediaInfo: MediaInfo?
     let seasons: [Season]?
     let numberOfSeasons: Int?
+    let seriesState: String?
     let onUserWatchlist: Bool?
 
     enum CodingKeys: String, CodingKey {
         case tmdbID = "id", mediaType, title, seriesName = "name", overview, releaseDate
         case firstAirDate, posterPath, mediaInfo, seasons, numberOfSeasons, onUserWatchlist
+        case seriesState = "status"
         case watchlistTMDbID = "tmdbId", watchlistMedia = "media"
     }
 
@@ -95,6 +99,7 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
         }
         seasons = try values.decodeIfPresent([Season].self, forKey: .seasons)
         numberOfSeasons = try values.decodeIfPresent(Int.self, forKey: .numberOfSeasons)
+        seriesState = try values.decodeIfPresent(String.self, forKey: .seriesState)
         onUserWatchlist = watchlistRecord ? true : try values.decodeIfPresent(Bool.self, forKey: .onUserWatchlist)
     }
 
@@ -123,6 +128,11 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
         case 6: "Blocklisted"
         default: nil
         }
+    }
+
+    var mayHaveFutureSeasons: Bool {
+        guard kind == .tv, let seriesState else { return false }
+        return ["returning series", "in production", "planned"].contains(seriesState.lowercased())
     }
 
     var canRequest: Bool { ![2, 3, 5, 6].contains(mediaInfo?.status ?? 1) }
@@ -197,6 +207,7 @@ struct SeerrClient: Sendable {
         case remove(id: Int)
         case related(kind: SeerrKind, id: Int, group: SeerrRelatedGroup, page: Int)
         case publicSettings
+        case quota(userID: Int)
         case person(id: Int)
         case personCredits(id: Int)
         case issueUser, issueCounts
@@ -293,6 +304,9 @@ struct SeerrClient: Sendable {
                             query: [URLQueryItem(name: "page", value: String(max(1, page)))])
         case .publicSettings:
             return try read(api + ["settings", "public"])
+        case .quota(let userID):
+            guard userID > 0 else { throw MediaServerError.invalidURL }
+            return try read(api + ["user", String(userID), "quota"])
         case .person(let id):
             guard id > 0 else { throw MediaServerError.invalidURL }
             return try read(api + ["person", String(id)])
