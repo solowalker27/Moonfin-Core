@@ -246,11 +246,50 @@ actor SiloClient {
         return URL(string: (base.hasSuffix("/") ? base : base + "/") + relative)
     }
 
-    var activeProfileID: String? { profile?.id }
+    struct ProfileIdentity: Equatable, Sendable {
+        let id: String
+        let selection: UUID
+    }
+
+    var activeProfile: ProfileIdentity? {
+        profile.map { ProfileIdentity(id: $0.id, selection: profileSelection) }
+    }
+
+    func streamURL(_ value: String, forProfile profile: ProfileIdentity) throws -> URL {
+        guard activeProfile == profile, let tokens else { throw CancellationError() }
+        let prefixes = ["/stream/", "/playback/transcode/"]
+        var path = value.hasPrefix("/api/v1/") ? String(value.dropFirst(7)) : value
+        if prefixes.contains(where: path.hasPrefix) { path = "/api/v2" + path }
+        guard let url = artworkURL(path), var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.fragment == nil else { throw SiloClientError.incompatibleStream }
+        let port: (URL) -> Int = { $0.port ?? ($0.scheme?.lowercased() == "https" ? 443 : 80) }
+        guard url.scheme?.lowercased() == baseURL.scheme?.lowercased(),
+              url.host?.lowercased() == baseURL.host?.lowercased(), port(url) == port(baseURL) else {
+            return url
+        }
+        let basePath = baseURL.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let route = (basePath.isEmpty ? "" : "/" + basePath) + "/api/v2/"
+        let segments = parts.path.split(separator: "/")
+        guard !segments.contains("."), !segments.contains(".."),
+              ["stream/", "playback/transcode/"].contains(where: { parts.path.hasPrefix(route + $0) }) else {
+            throw SiloClientError.incompatibleStream
+        }
+        if parts.queryItems?.contains(where: { $0.name == "token" }) != true {
+            let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+            guard let token = tokens.access.addingPercentEncoding(withAllowedCharacters: allowed) else {
+                throw SiloClientError.invalidResponse
+            }
+            let query = parts.percentEncodedQuery
+            parts.percentEncodedQuery = (query?.isEmpty == false ? (query ?? "") + "&" : "") + "token=" + token
+        }
+        guard let stream = parts.url else { throw SiloClientError.incompatibleStream }
+        return stream
+    }
 
     func decoded<Value: Decodable>(_ path: [String], query: [URLQueryItem] = [], method: String = "GET",
-                                   body: Data? = nil, scope: Scope = .profile) async throws -> Value {
-        let data = try await send(path, query: query, method: method, body: body, scope: scope)
+                                   body: Data? = nil, scope: Scope = .profile,
+                                   forProfile expectedProfile: ProfileIdentity? = nil) async throws -> Value {
+        let data = try await send(path, query: query, method: method, body: body, scope: scope, forProfile: expectedProfile)
         do {
             return try JSONDecoder().decode(Value.self, from: data)
         } catch {
@@ -260,7 +299,8 @@ actor SiloClient {
 
     @discardableResult
     func send(_ path: [String], query: [URLQueryItem] = [], method: String = "GET",
-              body: Data? = nil, scope: Scope = .profile) async throws -> Data {
+              body: Data? = nil, scope: Scope = .profile, forProfile expectedProfile: ProfileIdentity? = nil) async throws -> Data {
+        if let expectedProfile, activeProfile != expectedProfile { throw CancellationError() }
         let generation = loginGeneration
         let selection = profileSelection
         let selected = scope == .profile ? profile : nil

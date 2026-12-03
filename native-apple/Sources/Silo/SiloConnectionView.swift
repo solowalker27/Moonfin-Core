@@ -399,6 +399,7 @@ private struct SiloTitleView: View {
     @State private var children: [SiloTitle] = []
     @State private var loading = true
     @State private var error: String?
+    @State private var presentation: SiloPlayerPresentation?
 
     var body: some View {
         let title = detail ?? summary
@@ -408,6 +409,9 @@ private struct SiloTitleView: View {
                 Text(title.title).font(.largeTitle.bold())
                 let metadata = metadata(for: title)
                 if !metadata.isEmpty { Text(metadata).foregroundStyle(.secondary) }
+                if [.movie, .episode].contains(title.kind) {
+                    playButtons(for: title)
+                }
                 if let overview = title.overview, !overview.isEmpty {
                     Text(overview).textSelection(.enabled)
                 }
@@ -431,8 +435,28 @@ private struct SiloTitleView: View {
             .frame(maxWidth: .infinity)
         }
         .navigationTitle(title.title)
+        .fullScreenCover(item: $presentation, onDismiss: { Task { await load() } }) { selected in
+            SiloPlayerView(client: client, presentation: selected, onSessionError: onSessionError)
+        }
         .task { await load() }
         .refreshable { await load() }
+    }
+
+    private func playButtons(for title: SiloTitle) -> some View {
+        let resume = title.positionSeconds ?? summary.positionSeconds ?? 0
+        return HStack {
+            Button(resume > 0 ? "Resume" : "Play", systemImage: "play.fill") {
+                presentation = SiloPlayerPresentation(title: title, start: resume)
+            }
+            .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier("silo.play")
+            if resume > 0 {
+                Button("Start Over", systemImage: "arrow.counterclockwise") {
+                    presentation = SiloPlayerPresentation(title: title, start: 0)
+                }
+                .buttonStyle(.bordered)
+            }
+        }
     }
 
     private func metadata(for title: SiloTitle) -> String {

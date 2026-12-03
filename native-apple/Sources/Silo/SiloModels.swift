@@ -160,6 +160,7 @@ struct SiloTitle: Decodable, Identifiable, Sendable {
         case backdrop = "backdrop_url"
         case still = "still_url"
         case userState = "user_state"
+        case positionSeconds = "position_seconds"
     }
 
     private struct UserState: Decodable {
@@ -191,7 +192,8 @@ struct SiloTitle: Decodable, Identifiable, Sendable {
         versions = try values.decodeIfPresent([SiloFileVersion].self, forKey: .versions)
             ?? values.decodeIfPresent([SiloFileVersion].self, forKey: .files)
         let state = try values.decodeIfPresent(UserState.self, forKey: .userState)
-        positionSeconds = state?.played == true ? nil : state?.position ?? state?.resumePosition
+        let position = try values.decodeIfPresent(Double.self, forKey: .positionSeconds)
+        positionSeconds = state?.played == true ? nil : state?.position ?? state?.resumePosition ?? position
         let type = try values.decodeIfPresent(String.self, forKey: .kind) ?? String(id.prefix(while: { $0 != "-" }))
         kind = Kind(rawValue: type) ?? .unknown
     }
