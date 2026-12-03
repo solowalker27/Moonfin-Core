@@ -1,6 +1,6 @@
 import Foundation
 
-struct ReaderBookmarkKey: Codable, Equatable {
+struct ReaderBookmarkKey: Codable, Hashable {
     let accountID: String
     let itemID: String
 }
@@ -8,6 +8,8 @@ struct ReaderBookmarkKey: Codable, Equatable {
 struct ReaderBookmark: Codable, Equatable {
     let section: String
     let scrollFraction: Double
+    var savedAt: Date? = nil
+    var reportedTicks: Int64? = nil
 }
 
 struct ReaderBookmarkStore {

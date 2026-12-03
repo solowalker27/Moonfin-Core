@@ -25,6 +25,7 @@ struct NativeBookReader: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var document: Document?
+    @State private var initialServerProgress: OfflineResumeBookmark?
     @State private var error: String?
     @State private var previewURL: URL?
     @State private var retry = 0
@@ -41,13 +42,19 @@ struct NativeBookReader: View {
         source = .file(fileURL)
     }
 
+    private var progressAPI: BookProgressAPI? {
+        guard case .server(let server, let item) = source, server.session.kind != .plex else { return nil }
+        return BookProgressAPI(server: server, itemID: item.id)
+    }
+
     var body: some View {
         NavigationStack {
             Group {
                 if let document {
                     switch document {
                     case .publication(let publication):
-                        PublicationReader(publication: publication, bookmarkKey: bookmarkKey)
+                        PublicationReader(publication: publication, bookmarkKey: bookmarkKey, api: progressAPI,
+                                          initialServerProgress: initialServerProgress)
                     case .preview(let url, _):
                         VStack(spacing: 16) {
                             Button("Open Preview", systemImage: "doc.text.magnifyingglass") { previewURL = url }
@@ -80,7 +87,9 @@ struct NativeBookReader: View {
         .task(id: retry) {
             error = nil
             do {
+                async let remote = progressAPI?.remote()
                 let loaded = try await source.load()
+                initialServerProgress = try? await remote
                 try Task.checkCancellation()
                 document = loaded
             } catch where Task.isCancelled {
@@ -196,8 +205,11 @@ private extension NativeBookReader {
 private struct PublicationReader: View {
     let publication: ReaderPublication
     let bookmarkKey: ReaderBookmarkKey
+    let api: BookProgressAPI?
+    let initialServerProgress: OfflineResumeBookmark?
 
     @State private var index: Int
+    @State private var changedPosition = false
     @State private var scrollFraction: Double
     @State private var fragment: String?
     @State private var showContents = false
@@ -209,15 +221,38 @@ private struct PublicationReader: View {
 
     private let bookmarks = ReaderBookmarkStore()
 
-    init(publication: ReaderPublication, bookmarkKey: ReaderBookmarkKey) {
+    init(publication: ReaderPublication, bookmarkKey: ReaderBookmarkKey, api: BookProgressAPI?,
+         initialServerProgress: OfflineResumeBookmark?) {
         self.publication = publication
         self.bookmarkKey = bookmarkKey
+        self.api = api
+        self.initialServerProgress = initialServerProgress
         let saved = ReaderBookmarkStore().load(for: bookmarkKey)
-        let section = saved.flatMap { bookmark in
-            publication.sections.firstIndex { $0.path == bookmark.section }
+        if let imported = Self.importedLocation(publication: publication, api: api,
+                remote: initialServerProgress, replacing: saved)?.location {
+            _index = State(initialValue: imported.index)
+            _scrollFraction = State(initialValue: imported.offset)
+        } else {
+            let section = saved.flatMap { bookmark in
+                publication.sections.firstIndex { $0.path == bookmark.section }
+            }
+            _index = State(initialValue: section ?? 0)
+            _scrollFraction = State(initialValue: section == nil ? 0 : saved?.scrollFraction ?? 0)
         }
-        _index = State(initialValue: section ?? 0)
-        _scrollFraction = State(initialValue: section == nil ? 0 : saved?.scrollFraction ?? 0)
+    }
+
+    private var progressScale: BookProgressScale {
+        BookProgressScale(format: publication.format, sectionCount: publication.sections.count)
+    }
+
+    private static func importedLocation(publication: ReaderPublication, api: BookProgressAPI?,
+                                         remote: OfflineResumeBookmark?, replacing saved: ReaderBookmark?)
+        -> (location: BookProgressLocation, progress: OfflineResumeBookmark)? {
+        let scale = BookProgressScale(format: publication.format, sectionCount: publication.sections.count)
+        guard api?.supports(publication.format) == true,
+              let imported = BookProgressPolicy.imported(remote, replacing: saved),
+              let location = scale.location(for: imported.ticks) else { return nil }
+        return (location, imported)
     }
 
     private var appearance: ReaderAppearance { ReaderAppearance(data: storedAppearance) }
@@ -261,7 +296,10 @@ private struct PublicationReader: View {
                     publication: publication, section: section, initialOffset: scrollFraction, fragment: fragment,
                     appearance: appearance, onLink: openLink,
                     onScroll: { fraction in
-                        scrollFraction = (fraction * 1000).rounded() / 1000
+                        let rounded = (fraction * 1000).rounded() / 1000
+                        guard abs(rounded - scrollFraction) > 0.001 else { return }
+                        scrollFraction = rounded
+                        changedPosition = true
                     }
                 )
                 .id(appearance)
@@ -305,6 +343,14 @@ private struct PublicationReader: View {
         .sheet(isPresented: $showAppearance) {
             ReaderAppearanceSheet(appearance: appearance) { options in
                 storedAppearance = options.data
+            }
+        }
+        .onAppear {
+            if let imported = Self.importedLocation(publication: publication, api: api, remote: initialServerProgress,
+                                                        replacing: bookmarks.load(for: bookmarkKey)) {
+                bookmarks.save(ReaderBookmark(section: publication.sections[imported.location.index].path,
+                    scrollFraction: imported.location.offset, savedAt: imported.progress.updatedAt,
+                    reportedTicks: imported.progress.ticks), for: bookmarkKey)
             }
         }
         .task(id: scrollFraction) {
@@ -385,13 +431,25 @@ private struct PublicationReader: View {
     private func select(_ position: Int, anchor: String? = nil) {
         guard publication.sections.indices.contains(position), position != index else { return }
         index = position
+        changedPosition = true
         scrollFraction = 0
         fragment = anchor
         saveBookmark()
     }
 
     private func saveBookmark() {
-        bookmarks.save(ReaderBookmark(section: section.path, scrollFraction: scrollFraction), for: bookmarkKey)
+        guard changedPosition else { return }
+        let previous = bookmarks.load(for: bookmarkKey)
+        guard previous?.section != section.path || previous?.scrollFraction != scrollFraction else { return }
+        let bookmark = ReaderBookmark(section: section.path, scrollFraction: scrollFraction, savedAt: Date(),
+                                      reportedTicks: previous?.reportedTicks)
+        bookmarks.save(bookmark, for: bookmarkKey)
+        guard let api, api.supports(publication.format) else { return }
+        let ticks = progressScale.ticks(for: BookProgressLocation(index: index, offset: scrollFraction))
+        let finished = isComic
+            ? Double((comicPages.max() ?? index) + 1) / Double(publication.sections.count) >= 0.98
+            : index == publication.sections.count - 1 && scrollFraction >= 0.99
+        BookProgressWriter.shared.submit(api: api, key: bookmarkKey, bookmark: bookmark, ticks: ticks, finished: finished)
     }
 }
 
