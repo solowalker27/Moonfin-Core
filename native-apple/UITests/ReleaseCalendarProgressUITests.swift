@@ -30,6 +30,7 @@ final class ReleaseCalendarProgressUITests: XCTestCase {
 
         let calendar = app.buttons["Release Calendar"]
         XCTAssertTrue(calendar.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertFalse(app.buttons["catalog.seerr"].exists)
         calendar.tap()
 
         let followed = app.buttons["calendar.release.sonarr:11"]

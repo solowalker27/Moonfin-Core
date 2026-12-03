@@ -56,7 +56,7 @@ class Fixture(BaseHTTPRequestHandler):
             self.send({"enabled": True, "authenticated": True, "seerrUserId": 42})
             return
         if path == "/Moonfin/Ping":
-            self.send({"calendarDaysBack": 7, "calendarDaysAhead": 15})
+            self.send({"installed": True, "calendarAvailable": True, "calendarDaysBack": 7, "calendarDaysAhead": 15})
         elif path == "/Moonfin/Seerr/Sonarr/Calendar":
             self.send(EPISODES)
         elif path == "/Moonfin/Seerr/Radarr/Calendar":
