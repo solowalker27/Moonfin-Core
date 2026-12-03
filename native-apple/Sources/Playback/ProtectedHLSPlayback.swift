@@ -6,8 +6,9 @@ final class ProtectedHLSPlayback {
     let item: AVPlayerItem
     private let task: Task<Void, Never>
 
-    private init(url: URL, task: Task<Void, Never>) {
+    private init(url: URL, isLive: Bool, task: Task<Void, Never>) {
         item = AVPlayerItem(url: url)
+        item.canUseNetworkResourcesForLiveStreamingWhilePaused = isLive
         self.task = task
     }
 
@@ -16,7 +17,7 @@ final class ProtectedHLSPlayback {
     func close() { task.cancel() }
 
     static func prepare(url: URL, request: PlaybackRequest) async throws -> ProtectedHLSPlayback? {
-        guard !request.isLive, request.serverKind == .jellyfin || request.serverKind == .emby,
+        guard request.serverKind == .jellyfin || request.serverKind == .emby,
               url.pathExtension.lowercased() == "m3u8", let base = request.serverURL,
               let origin = ServerClientCertificateOrigin(base), ServerClientCertificateOrigin(url) == origin,
               let transport = try MediaServer.clientCertificateTransport(for: URLRequest(url: url)) else { return nil }
@@ -24,7 +25,8 @@ final class ProtectedHLSPlayback {
         let endpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
         let parameters = NWParametersBuilder.parameters { TCP() }.localEndpoint(endpoint).requiredInterfaceType(.loopback)
         let listener = try NetworkListener<TCP>(using: parameters)
-        let service = try ProtectedHLSService(origin: origin, masterURL: url, transport: transport, authorization: request.authorization)
+        let service = try ProtectedHLSService(origin: origin, masterURL: url, isLive: request.isLive,
+                                              transport: transport, authorization: request.authorization)
         let (ports, state) = AsyncThrowingStream<UInt16, Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
         listener.onStateUpdate { listener, event in
             switch event {
@@ -54,7 +56,7 @@ final class ProtectedHLSPlayback {
                 throw URLError(.cannotConnectToHost)
             }
             try Task.checkCancellation()
-            return ProtectedHLSPlayback(url: localURL, task: server)
+            return ProtectedHLSPlayback(url: localURL, isLive: request.isLive, task: server)
         } catch {
             server.cancel()
             throw error
@@ -77,13 +79,15 @@ private struct ProtectedHLSService: Sendable {
     let masterPath: String
     private let routes: ProtectedHLSRoutes
 
-    init(origin: ServerClientCertificateOrigin, masterURL: URL, transport: ServerHTTPTransport, authorization: String) throws {
+    init(origin: ServerClientCertificateOrigin, masterURL: URL, isLive: Bool,
+         transport: ServerHTTPTransport, authorization: String) throws {
         self.origin = origin
         self.transport = transport
         self.authorization = authorization
         let prefix = "/\(UUID().uuidString)/"
         masterPath = prefix + "master.m3u8"
-        routes = ProtectedHLSRoutes(prefix: prefix, masterPath: masterPath, url: try ProtectedHLSPlaylist.strippingCredentials(from: masterURL))
+        routes = ProtectedHLSRoutes(prefix: prefix, masterPath: masterPath,
+                                   url: try ProtectedHLSPlaylist.strippingCredentials(from: masterURL), isLive: isLive)
     }
 
     func accept(_ peer: NetworkConnection<TCP>, localAuthority: String) async {
@@ -214,14 +218,17 @@ private struct ProtectedHLSService: Sendable {
     }
 }
 
-private actor ProtectedHLSRoutes {
+actor ProtectedHLSRoutes {
     private let prefix: String
+    private let isLive: Bool
     private var paths: [URL: String]
     private var urls: [String: URL]
+    private var mediaExpiration: [URL: ContinuousClock.Instant] = [:]
     private var activeConnections = 0
 
-    init(prefix: String, masterPath: String, url: URL) {
+    init(prefix: String, masterPath: String, url: URL, isLive: Bool) {
         self.prefix = prefix
+        self.isLive = isLive
         self.paths = [url: masterPath]
         self.urls = [masterPath: url]
     }
@@ -236,9 +243,12 @@ private actor ProtectedHLSRoutes {
 
     func url(for path: String) -> URL? { urls[path] }
 
-    func rewrite(_ playlist: Data, from upstream: URL) throws -> Data {
+    func rewrite(_ playlist: Data, from upstream: URL, now: ContinuousClock.Instant = .now) throws -> Data {
+        if isLive { discardExpiredMedia(at: now) }
         var pending: [URL: String] = [:]
+        var referencedMedia: Set<URL> = []
         let rewritten = try ProtectedHLSPlaylist.rewrite(playlist, relativeTo: upstream) { url in
+            if isLive, url.pathExtension.lowercased() != "m3u8" { referencedMedia.insert(url) }
             if let path = paths[url] ?? pending[url] { return path }
             guard urls.count + pending.count < 24_000 else { throw URLError(.dataLengthExceedsMaximum) }
             let suffix = url.pathExtension.lowercased()
@@ -251,6 +261,35 @@ private actor ProtectedHLSRoutes {
             paths[url] = path
             urls[path] = url
         }
+        if isLive {
+            // A segment may still be in an AVFoundation playlist snapshot after
+            // it rolls out of the newest playlist. Keep its URL through that window.
+            let deadline = now + Self.mediaRetention(for: playlist)
+            for url in referencedMedia {
+                mediaExpiration[url] = max(mediaExpiration[url] ?? deadline, deadline)
+            }
+            mediaExpiration[upstream] = nil
+        }
         return rewritten
+    }
+
+    private func discardExpiredMedia(at now: ContinuousClock.Instant) {
+        let expired = mediaExpiration.filter { $0.value <= now }.keys
+        for url in expired {
+            mediaExpiration[url] = nil
+            if let path = paths.removeValue(forKey: url) { urls[path] = nil }
+        }
+    }
+
+    private static func mediaRetention(for playlist: Data) -> Duration {
+        var window: Double = 0
+        var maximumSegment: Double = 0
+        for line in String(decoding: playlist, as: UTF8.self).split(whereSeparator: \.isNewline) where line.hasPrefix("#EXTINF:") {
+            let value = line.dropFirst(8).prefix(while: { $0 != "," })
+            guard let seconds = Double(value), seconds.isFinite, seconds > 0 else { continue }
+            window += seconds
+            maximumSegment = max(maximumSegment, seconds)
+        }
+        return .seconds(min(86_400, max(180, window + maximumSegment)))
     }
 }
