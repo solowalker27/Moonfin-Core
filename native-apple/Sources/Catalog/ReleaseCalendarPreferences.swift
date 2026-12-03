@@ -44,6 +44,8 @@ struct ReleaseCalendarPreferences {
         var showsSpecials = false
         var colorMode = ReleaseCalendarColorMode.type
         var countdownArtwork = ReleaseCalendarArtworkStyle.poster
+        var selectionAction = ReleaseCalendarSelectionAction.details
+        var offersRequests = true
 
         init() {}
 
@@ -57,6 +59,8 @@ struct ReleaseCalendarPreferences {
             showsSpecials = try values.decodeIfPresent(Bool.self, forKey: .showsSpecials) ?? showsSpecials
             colorMode = (try? values.decode(ReleaseCalendarColorMode.self, forKey: .colorMode)) ?? colorMode
             countdownArtwork = (try? values.decode(ReleaseCalendarArtworkStyle.self, forKey: .countdownArtwork)) ?? countdownArtwork
+            selectionAction = (try? values.decode(ReleaseCalendarSelectionAction.self, forKey: .selectionAction)) ?? selectionAction
+            offersRequests = try values.decodeIfPresent(Bool.self, forKey: .offersRequests) ?? offersRequests
         }
 
         func allowsNavigation(available: Bool, allowed: Bool) -> Bool {

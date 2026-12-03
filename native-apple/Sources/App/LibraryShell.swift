@@ -94,6 +94,7 @@ struct MoonfinLibraryShell: View {
                 allowed: !kidsModePolicy.enabled, playerPresented: playback != nil
             ))
             .environment(\.kidsModePolicy, kidsModePolicy)
+            .environment(\.releaseCalendarPlayback, releaseCalendarPlayback)
             .onChange(of: kidsModePolicy.enabled) { _, enabled in
                 initialFederatedItem = nil
                 selectedTab = .home
@@ -380,6 +381,14 @@ struct MoonfinLibraryShell: View {
             #else
             MediaDetailView(catalog: catalog, item: item, play: play, open: open, playContainer: play, syncPlay: syncPlay)
             #endif
+        }
+    }
+
+    private var releaseCalendarPlayback: ReleaseCalendarPlayback? {
+        guard let session, kidsModePolicy.allows(.calendar) else { return nil }
+        return ReleaseCalendarPlayback(accountID: session.accountID) { item in
+            guard accounts.active?.accountID == session.accountID, kidsModePolicy.allows(.calendar) else { return }
+            play(item)
         }
     }
 
@@ -781,14 +790,9 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
         NavigationStack(path: $path) {
             content(open)
                 .environment(\.remoteCatalogFocus, remoteEnabled && path.isEmpty ? remote : nil)
-                .navigationDestination(for: MediaItem.self) { item in
-                    if kidsModePolicy.allows(item) {
-                        detail(item, open)
-                    } else {
-                        ContentUnavailableView("Unavailable in Kids Mode", systemImage: "lock")
-                    }
-                }
+                .navigationDestination(for: MediaItem.self, destination: destination)
         }
+        .environment(\.releaseCalendarDetails, { item in AnyView(destination(item)) })
         .onAppear {
             remote?.install(reset: { path = NavigationPath() }, pop: {
                 guard !path.isEmpty else { return false }
@@ -797,6 +801,15 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
             }, isAtRoot: { path.isEmpty })
         }
         .onDisappear { remote?.uninstall() }
+    }
+
+    @ViewBuilder
+    private func destination(_ item: MediaItem) -> some View {
+        if kidsModePolicy.allows(item) {
+            detail(item, open)
+        } else {
+            ContentUnavailableView("Unavailable in Kids Mode", systemImage: "lock")
+        }
     }
 
     private func open(_ item: MediaItem) {

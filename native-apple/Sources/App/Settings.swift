@@ -136,7 +136,9 @@ struct MoonfinSettingsView: View {
             if let context = calendarContext, calendarEntitlement == context {
                 Section("Calendar") {
                     NavigationLink {
-                        ReleaseCalendarSettingsView(accountID: context.session.accountID)
+                        ReleaseCalendarSettingsView(accountID: context.session.accountID,
+                                                    seerrClient: SeerrClient(server: MediaServer(session: context.session),
+                                                                             companion: context.companion))
                     } label: {
                         Label("Calendar Settings", systemImage: "calendar")
                     }

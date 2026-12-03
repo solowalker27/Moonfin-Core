@@ -121,7 +121,7 @@ struct ReleaseCalendarView: View {
         }
         .sheet(isPresented: $showsSettings) {
             NavigationStack {
-                ReleaseCalendarSettingsView(accountID: accountID)
+                ReleaseCalendarSettingsView(accountID: accountID, seerrClient: client.seerrClient)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("Done") { showsSettings = false }
@@ -246,7 +246,8 @@ struct ReleaseCalendarView: View {
 
     private func releaseDetails(_ entry: ReleaseCalendarEntry, presentation: ReleaseCalendarPresentation) -> some View {
         ReleaseEntryView(client: client, entry: entry, presentation: presentation,
-                         supportsReminders: availability.supportsReminders)
+                         supportsReminders: availability.supportsReminders,
+                         playWhenAvailable: preferences.selectionAction == .play)
     }
 
     private func hidesSpoilers(_ entry: ReleaseCalendarEntry) -> Bool {
@@ -447,16 +448,38 @@ struct ReleaseEntryView: View {
     let entry: ReleaseCalendarEntry
     let presentation: ReleaseCalendarPresentation
     let supportsReminders: Bool
+    var playWhenAvailable = false
 
     @Environment(\.calendar) private var calendar
+    @Environment(\.kidsModePolicy) private var kidsModePolicy
+    @Environment(\.releaseCalendarPlayback) private var playback
+    @Environment(\.releaseCalendarDetails) private var details
     @AppStorage(ReleaseCalendarPreferences.storageKey) private var preferenceData = Data()
     @State private var media: MediaItem?
+    @State private var seerrStatus: SeerrAccountStatus?
+    @State private var startedAutomatically = false
     @State private var reminder: Bool?
     @State private var saving = false
     @State private var message: String?
 
+    private var accountID: String { client.server.session.accountID }
     private var preferences: ReleaseCalendarPreferences.Options {
-        ReleaseCalendarPreferences(data: preferenceData).options(accountID: client.server.session.accountID)
+        ReleaseCalendarPreferences(data: preferenceData).options(accountID: accountID)
+    }
+    private var actions: ReleaseCalendarActionPolicy { .init(entry: entry) }
+    private var allowsActions: Bool { kidsModePolicy.allows(.calendar) }
+    private var canPlay: Bool {
+        guard let media, playback?.accountID == accountID else { return false }
+        return actions.canPlay(media, kidsMode: kidsModePolicy)
+    }
+    private var seerrTarget: ReleaseCalendarActionPolicy.SeerrTarget? {
+        actions.seerrTarget(hasLibraryItem: media != nil, status: seerrStatus, kidsMode: kidsModePolicy,
+                            offersRequests: preferences.offersRequests)
+    }
+
+    private struct ActionQuery: Equatable {
+        let allowed: Bool
+        let offersRequests: Bool
     }
 
     var body: some View {
@@ -480,10 +503,32 @@ struct ReleaseEntryView: View {
                 if let badge = preferences.badge(for: entry) { Text(badge) }
                 if let overview = presentation.overview { Text(overview) }
             }
-            if let media {
-                NavigationLink(value: media) { Label("Open in Library", systemImage: "play.circle") }
+            if canPlay {
+                Button("Play", systemImage: "play.fill", action: play)
+                    .accessibilityIdentifier("calendar.action.play")
             }
-            if let reminder, entry.playableID == nil {
+            if allowsActions, let media, let details {
+                NavigationLink {
+                    details(media)
+                } label: {
+                    Label("Open Details", systemImage: "info.circle")
+                }
+                .accessibilityIdentifier("calendar.action.details")
+            }
+            if let seerrTarget {
+                NavigationLink {
+                    SeerrTitleView(client: client.seerrClient,
+                                   initial: SeerrTitle(tmdbID: seerrTarget.tmdbID, kind: seerrTarget.kind, name: entry.title))
+                } label: {
+                    if seerrTarget.action == .request {
+                        Label("Request in Seerr", systemImage: "plus.circle")
+                    } else {
+                        Label("View in Seerr", systemImage: "sparkle.magnifyingglass")
+                    }
+                }
+                .accessibilityIdentifier(seerrTarget.action == .request ? "calendar.action.seerr-request" : "calendar.action.seerr-details")
+            }
+            if allowsActions, let reminder, entry.playableID == nil {
                 Button(reminder ? "Remove Reminder" : "Remind Me", systemImage: reminder ? "bell.slash" : "bell") {
                     Task { await setReminder(!reminder) }
                 }
@@ -491,14 +536,14 @@ struct ReleaseEntryView: View {
             }
         }
         .navigationTitle(entry.title)
-        .task {
-            if supportsReminders, entry.playableID == nil, let key = entry.reminderKey,
-               let reminders = try? await client.reminderKeys() {
+        .task(id: allowsActions) {
+            if allowsActions, supportsReminders, entry.playableID == nil, let key = entry.reminderKey,
+               let reminders = try? await client.reminderKeys(), !Task.isCancelled {
                 reminder = reminders.contains(key)
             }
         }
-        .task {
-            if let id = entry.playableID ?? entry.itemID { media = try? await client.server.item(id) }
+        .task(id: ActionQuery(allowed: allowsActions, offersRequests: preferences.offersRequests)) {
+            await loadActions()
         }
         .alert("Release Reminder", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("OK", role: .cancel) { message = nil }
@@ -507,8 +552,43 @@ struct ReleaseEntryView: View {
         }
     }
 
+    private func play() {
+        guard canPlay, let media else { return }
+        playback?.play(media)
+    }
+
+    private func loadActions() async {
+        guard allowsActions else { return }
+        let resolved = await libraryItem()
+        guard !Task.isCancelled else { return }
+        media = resolved
+        if playWhenAvailable, !startedAutomatically, canPlay {
+            startedAutomatically = true
+            play()
+        }
+        if kidsModePolicy.allows(.requests),
+           actions.seerrCandidate(hasLibraryItem: media != nil, offersRequests: preferences.offersRequests) != nil {
+            let status = try? await client.seerrClient.establishAccount()
+            guard !Task.isCancelled else { return }
+            seerrStatus = status
+        }
+    }
+
+    private func libraryItem() async -> MediaItem? {
+        for id in actions.libraryIDs {
+            guard !Task.isCancelled else { return nil }
+            if let item = try? await client.server.item(id), actions.matchesLibraryItem(item, id: id) {
+                if id == actions.playableID, !actions.canPlay(item, kidsMode: kidsModePolicy), actions.libraryIDs.count > 1 {
+                    continue
+                }
+                return item
+            }
+        }
+        return nil
+    }
+
     private func setReminder(_ enabled: Bool) async {
-        guard !saving else { return }
+        guard allowsActions, !saving else { return }
         saving = true
         defer { saving = false }
         do {
@@ -516,6 +596,16 @@ struct ReleaseEntryView: View {
             reminder = enabled
         } catch { message = error.localizedDescription }
     }
+}
+
+struct ReleaseCalendarPlayback {
+    let accountID: String
+    let play: @MainActor (MediaItem) -> Void
+}
+
+extension EnvironmentValues {
+    @Entry var releaseCalendarPlayback: ReleaseCalendarPlayback? = nil
+    @Entry var releaseCalendarDetails: (@MainActor (MediaItem) -> AnyView)? = nil
 }
 
 struct ReleaseCalendarArtworkView: View {

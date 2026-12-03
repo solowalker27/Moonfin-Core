@@ -70,6 +70,7 @@ struct ReleaseCalendarEntry: Identifiable, Sendable {
     var backdropURL: URL?
     var stillURL: URL?
     var providerHasFile = false
+    var monitored = true
 
     var reminderKey: String? {
         if release == .airing {
@@ -235,6 +236,7 @@ private struct SonarrEpisode: Decodable {
         let tmdbId: Int?
         let imdbId: String?
         let images: [ReleaseCalendarArt]?
+        let monitored: Bool?
     }
 
     let series: Series?
@@ -251,6 +253,7 @@ private struct SonarrEpisode: Decodable {
     let moonfinEpisodeId: String?
     let moonfinLibraryIds: [String]?
     let hasFile: Bool?
+    let monitored: Bool?
 
     func entry(window: ReleaseCalendarWindow) -> ReleaseCalendarEntry? {
         guard let series, let name = series.title else { return nil }
@@ -267,7 +270,7 @@ private struct SonarrEpisode: Decodable {
             tmdbID: series.tmdbId, imdbID: series.imdbId, episodeBadge: badge,
             posterURL: series.images?.releaseArtwork(.poster), backdropURL: series.images?.releaseArtwork(.fanart),
             stillURL: images?.releaseArtwork(.screenshot),
-            providerHasFile: hasFile == true)
+            providerHasFile: hasFile == true, monitored: monitored != false && series.monitored != false)
     }
 
     private var badge: ReleaseCalendarEpisodeBadge? {
@@ -294,6 +297,7 @@ private struct RadarrFilm: Decodable {
     let physicalRelease: String?
     let images: [ReleaseCalendarArt]?
     let hasFile: Bool?
+    let monitored: Bool?
     let moonfinItemId: String?
     let moonfinLibraryIds: [String]?
 
@@ -308,7 +312,7 @@ private struct RadarrFilm: Decodable {
                 hasTime: false, release: release, overview: overview, libraryIDs: moonfinLibraryIds ?? [],
                 itemID: moonfinItemId, playableID: hasFile == true ? moonfinItemId : nil, tmdbID: tmdb, imdbID: imdbId,
                 posterURL: images?.releaseArtwork(.poster), backdropURL: images?.releaseArtwork(.fanart),
-                providerHasFile: hasFile == true)
+                providerHasFile: hasFile == true, monitored: monitored != false)
         }
     }
 }

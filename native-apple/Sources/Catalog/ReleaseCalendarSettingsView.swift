@@ -2,6 +2,9 @@ import SwiftUI
 
 struct ReleaseCalendarSettingsView: View {
     let accountID: String
+    var seerrClient: SeerrClient? = nil
+    @Environment(\.kidsModePolicy) private var kidsModePolicy
+    @State private var allowsSeerrRequests = false
     @AppStorage("calendarDisplay") private var display = ReleaseCalendarDisplay.agenda
     @AppStorage(ReleaseCalendarPreferences.storageKey) private var preferenceData = Data()
 
@@ -35,8 +38,24 @@ struct ReleaseCalendarSettingsView: View {
                 ReleaseCalendarSourceSettings(accountID: accountID)
                 Toggle("Include Specials", isOn: preference(\.showsSpecials))
             }
+            Section("Actions") {
+                Picker("Selecting a Release", selection: preference(\.selectionAction)) {
+                    Text("Open Details").tag(ReleaseCalendarSelectionAction.details)
+                    Text("Play").tag(ReleaseCalendarSelectionAction.play)
+                }
+                .accessibilityIdentifier("calendar.preferences.selection")
+                if allowsSeerrRequests && kidsModePolicy.allows(.requests) {
+                    Toggle("Show Seerr Request Button", isOn: preference(\.offersRequests))
+                }
+            }
         }
         .navigationTitle("Calendar Settings")
+        .task(id: kidsModePolicy.enabled) {
+            guard kidsModePolicy.allows(.requests), let seerrClient else { return }
+            let status = try? await seerrClient.establishAccount()
+            guard !Task.isCancelled else { return }
+            allowsSeerrRequests = status?.enabled == true && status?.authenticated == true
+        }
     }
 
     private func preference<Value>(_ keyPath: WritableKeyPath<ReleaseCalendarPreferences.Options, Value>) -> Binding<Value> {
