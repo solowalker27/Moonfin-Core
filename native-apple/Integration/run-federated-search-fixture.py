@@ -27,12 +27,19 @@ class FixtureHandler(BaseHTTPRequestHandler):
     personal_rating = False
     search_games = False
     seasonal_home = False
+    seasonal_suggestions = False
+    seasonal_seerr_authorized = False
+    seasonal_seerr_details = []
+    seasonal_movie_requests = []
     rating = None
 
     def do_GET(self):
         if self.path == "/release-people":
             self.people_ready.set()
             self.reply({})
+            return
+        if self.seasonal_suggestions and self.path == "/seasonal-fixture/state":
+            self.reply({"details": self.seasonal_seerr_details, "requests": self.seasonal_movie_requests})
             return
         if self.home_genre_artwork and self.path == "/genre-artwork-requests":
             with self.genre_artwork_lock:
@@ -63,7 +70,13 @@ class FixtureHandler(BaseHTTPRequestHandler):
                      "ProviderIds": {"Tmdb": "91"}, "UserData": {"Played": True}},
                     {"Id": "owned-seasonal", "Name": "Duplicate Seasonal Film", "Type": "Movie"},
                     {"Name": "Malformed Seasonal Film", "Type": "Movie"}
-                ], "suggestions": [{"id": 91, "name": "Wrong External Title", "providerIds": {"Tmdb": "91"}}]})
+                ], "suggestions": ([{"id": 91, "name": "Wrong External Title", "providerIds": {"Tmdb": "91"}},
+                    {"id": 901, "name": "Seasonal Request Film", "productionYear": 2004, "officialRating": "PG",
+                     "providerIds": {"Tmdb": "730", "Imdb": "tt730"}},
+                    {"name": "IMDb Only", "providerIds": {"Imdb": "tt123"}}
+                ] if self.seasonal_suggestions else [
+                    {"id": 91, "name": "Wrong External Title", "providerIds": {"Tmdb": "91"}}
+                ])})
             elif query == {"country": ["CA"]}:
                 self.reply({"holiday": None, "country": "CA", "items": []})
             else:
@@ -71,6 +84,12 @@ class FixtureHandler(BaseHTTPRequestHandler):
         elif self.seasonal_home and server == "scope" and path == "/Users/fixture/Items/owned-seasonal":
             self.reply({"Id": "owned-seasonal", "Name": "Scope Seasonal Film", "Type": "Movie", "OfficialRating": "PG",
                         "Overview": "Exact Seasonal Library Details", "ProviderIds": {"Tmdb": "91"}})
+        elif self.seasonal_suggestions and server == "scope" and path == "/Moonfin/Seerr/Status":
+            self.reply({"enabled": True, "authenticated": self.seasonal_seerr_authorized, "seerrUserId": 13})
+        elif self.seasonal_suggestions and server == "scope" and path.startswith("/Moonfin/Seerr/Api/"):
+            self.seasonal_seerr_api(path.removeprefix("/Moonfin/Seerr/Api/"))
+        elif self.seasonal_suggestions and server == "scope" and path == "/Users/fixture/Items/Latest":
+            self.page([{"Id": "regular-home", "Name": "Regular Home Film", "Type": "Movie"}])
         elif server == "seerr" and path == "/Moonfin/Seerr/Status":
             self.reply({"enabled": True, "authenticated": True, "displayName": "Fixture Viewer", "seerrUserId": 13})
         elif server == "seerr" and path == "/Moonfin/Ping":
@@ -292,6 +311,11 @@ class FixtureHandler(BaseHTTPRequestHandler):
             self.page([])
 
     def do_POST(self):
+        if self.seasonal_suggestions and self.path == "/seasonal-fixture/access":
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+            type(self).seasonal_seerr_authorized = body.get("authenticated") is True
+            self.reply({"authenticated": self.seasonal_seerr_authorized})
+            return
         target = self.target()
         if target is None:
             return
@@ -308,7 +332,15 @@ class FixtureHandler(BaseHTTPRequestHandler):
             else:
                 self.send_error(401)
         elif self.authorized(server):
-            if server == "alpha" and path == "/Moonfin/Pin/Verify":
+            if self.seasonal_suggestions and server == "scope" and path == "/Moonfin/Seerr/Api/request":
+                if not self.seasonal_seerr_authorized:
+                    self.send_error(401)
+                elif body == {"mediaId": 730, "mediaType": "movie", "is4k": False} and not self.seasonal_movie_requests:
+                    self.seasonal_movie_requests.append(body["mediaId"])
+                    self.reply({"id": 55, "status": 1})
+                else:
+                    self.send_error(422)
+            elif server == "alpha" and path == "/Moonfin/Pin/Verify":
                 self.reply({"valid": body.get("pin") == "4821"})
             elif self.personal_rating and server == "scope" and path == "/UserItems/shared/Rating":
                 if query == {"Likes": ["true"]} and not body:
@@ -352,6 +384,28 @@ class FixtureHandler(BaseHTTPRequestHandler):
             return True
         self.send_error(401)
         return False
+
+    def seasonal_seerr_api(self, route):
+        parts = route.split("/")
+        if len(parts) == 2 and parts[0] in ("movie", "tv"):
+            self.seasonal_seerr_details.append(parts[1])
+        if not self.seasonal_seerr_authorized:
+            self.send_error(401)
+            return
+        if route == "movie/730":
+            self.reply({"id": 730, "title": "Seasonal Request Film", "mediaType": "movie",
+                        "overview": "Exact Seasonal Seerr Details",
+                        "mediaInfo": {"status": 2 if self.seasonal_movie_requests else 1}})
+        elif route == "auth/me":
+            self.reply({"id": 13, "displayName": "Viewer", "permissions": 262144})
+        elif route == "settings/public":
+            self.reply({"movie4kEnabled": False})
+        elif route == "user/13/quota":
+            self.reply({"movie": {"limit": 1, "remaining": 0 if self.seasonal_movie_requests else 1}})
+        elif route.endswith(("/recommendations", "/similar")):
+            self.reply({"page": 1, "totalPages": 1, "results": []})
+        else:
+            self.reply({"sections": [], "results": []})
 
     def recent_release_items(self, server, query):
         parent = query.get("ParentId", [""])[0]
@@ -444,6 +498,7 @@ if __name__ == "__main__":
     parser.add_argument("--personal-rating", action="store_true")
     parser.add_argument("--search-games", action="store_true")
     parser.add_argument("--seasonal-home", action="store_true")
+    parser.add_argument("--seasonal-suggestions", action="store_true")
     args = parser.parse_args()
     FixtureHandler.latest_paging = args.latest_paging
     FixtureHandler.home_genres = args.home_genres or args.home_genre_artwork
@@ -454,7 +509,8 @@ if __name__ == "__main__":
     FixtureHandler.trailer_fallback = args.trailer_fallback
     FixtureHandler.personal_rating = args.personal_rating
     FixtureHandler.search_games = args.search_games
-    FixtureHandler.seasonal_home = args.seasonal_home
+    FixtureHandler.seasonal_home = args.seasonal_home or args.seasonal_suggestions
+    FixtureHandler.seasonal_suggestions = args.seasonal_suggestions
     with ThreadingHTTPServer(("127.0.0.1", args.port), FixtureHandler) as server:
         print(f"MOONFIN_FEDERATED_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

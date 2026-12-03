@@ -73,7 +73,7 @@ final class SeasonalHomeTests: XCTestCase {
             #"{"holiday":"","items":[{"Id":"x","Name":"Film","Type":"Movie"}]}"#,
             #"{"holiday":"halloween","items":[]}"#,
             #"{"holiday":"halloween","items":[{"Id":"","Name":"Empty ID","Type":"Movie"}]}"#,
-            #"{"holiday":"halloween","items":[],"suggestions":[{"id":10719,"name":"External Film"}]}"#
+            #"{"holiday":"halloween","items":[],"suggestions":[{"name":"External Film","providerIds":{"Imdb":"tt1234"}}]}"#
         ] {
             XCTAssertNil(try SeasonalHomeClient.decode(Data(body.utf8), kind: .jellyfin))
         }
@@ -130,6 +130,62 @@ final class SeasonalHomeTests: XCTestCase {
             enabled: true, preferences: settings, deviceRegion: "US", revision: 1))
         XCTAssertNil(SeasonalHomeQuery(context: context, active: active, availability: ready, allowsRows: true,
             enabled: false, preferences: settings, deviceRegion: "US", revision: 1))
+    }
+
+    // test/ui/screens/home/seasonal_row_mapping_test.dart
+    func testSeasonalSuggestionsUseExactMovieIdentifiersAndTheExistingDiscoveryPolicy() throws {
+        let data = Data(#"""
+        {"holiday":"christmas","items":[
+            {"Id":"owned","Name":"My Holiday Film","Type":"Movie","ProviderIds":{"TMDB":"91","IMDb":"tt100"}}
+        ],"suggestions":[
+            {"id":91,"name":"Already Owned by TMDB"},
+            {"id":92,"name":"Already Owned by IMDb","providerIds":{"Imdb":"tt100"}},
+            {"id":850,"name":"Exact Snow Film","providerIds":{"Tmdb":"730","Imdb":"tt730"},
+             "officialRating":"PG","productionYear":2004,"overview":"A close-knit family.", "posterUrl":"/snow.jpg"},
+            {"id":"730","name":"Duplicate"},
+            {"id":740,"name":"Alternate provider format","posterUrl":"https://image.tmdb.org/t/p/w500/ice.webp"},
+            {"id":741,"name":"Unsafe Poster","posterUrl":"https://elsewhere.example.test/t/p/w500/no.jpg"},
+            {"id":750,"name":"Adult Fixture","adult":true},
+            {"id":751,"name":"Blocked Fixture","mediaInfo":{"status":6}},
+            {"id":752,"name":"Wrong Type","type":"tv"},
+            {"name":"Unresolved IMDb-only","providerIds":{"Imdb":"tt752"}},
+            {"id":753,"name":"Invalid Explicit TMDB","providerIds":{"Tmdb":"tt753"}}
+        ]}
+        """#.utf8)
+        let owner = session(.jellyfin)
+        let row = try XCTUnwrap(SeasonalHomeClient.decode(data, kind: .jellyfin))
+        XCTAssertEqual(row.items.map(\.id), ["owned"])
+        let visible = row.visibleSuggestions(owner: owner, authorized: owner, policy: .init(hidesAdultContent: true))
+        XCTAssertEqual(visible.map(\.id), [730, 740, 741])
+        XCTAssertEqual(visible.first?.title.name, "Exact Snow Film")
+        XCTAssertEqual(visible.first?.title.overview, "A close-knit family.")
+        XCTAssertEqual(visible.first?.rating, "PG")
+        XCTAssertEqual(visible.first?.year, 2004)
+        XCTAssertEqual(visible[0].artwork?.absoluteString, "https://image.tmdb.org/t/p/w500/snow.jpg")
+        XCTAssertEqual(visible[1].artwork?.absoluteString, "https://image.tmdb.org/t/p/w500/ice.webp")
+        XCTAssertNil(visible[2].artwork)
+        XCTAssertEqual(row.visibleSuggestions(owner: owner, authorized: owner, policy: .init(hidesAdultContent: false))
+            .map(\.id), [730, 740, 741, 750])
+    }
+
+    func testSuggestionOnlyHolidayRequiresCurrentSameProfileEntitlementWhileOwnedMoviesStaySeparate() throws {
+        let data = Data(#"{"holiday":"pride","items":[],"suggestions":[{"id":"70","name":"Seasonal Film"}]}"#.utf8)
+        let row = try XCTUnwrap(SeasonalHomeClient.decode(data, kind: .jellyfin))
+        let owner = session(.jellyfin)
+        let policy = SeerrDiscoverContentPolicy(hidesAdultContent: true)
+        XCTAssertTrue(row.items.isEmpty)
+        XCTAssertTrue(row.visibleSuggestions(owner: owner, authorized: nil, policy: policy).isEmpty)
+        XCTAssertTrue(row.visibleSuggestions(owner: owner, authorized: session(.emby), policy: policy).isEmpty)
+        XCTAssertEqual(row.visibleSuggestions(owner: owner, authorized: owner, policy: policy).map(\.id), [70])
+        XCTAssertNil(row.visible(hiding: ["pride"]))
+
+        let granted = SeerrAccountStatus(enabled: true, authenticated: true, displayName: nil, seerrUserId: 5)
+        let denied = SeerrAccountStatus(enabled: true, authenticated: false, displayName: nil, seerrUserId: nil)
+        XCTAssertTrue(SeasonalHomeSuggestion.canOpen(status: granted, owner: owner, active: owner, allowsRequests: true))
+        XCTAssertFalse(SeasonalHomeSuggestion.canOpen(status: denied, owner: owner, active: owner, allowsRequests: true))
+        XCTAssertFalse(SeasonalHomeSuggestion.canOpen(status: nil, owner: owner, active: owner, allowsRequests: true))
+        XCTAssertFalse(SeasonalHomeSuggestion.canOpen(status: granted, owner: owner, active: session(.emby), allowsRequests: true))
+        XCTAssertFalse(SeasonalHomeSuggestion.canOpen(status: granted, owner: owner, active: owner, allowsRequests: false))
     }
 
     private func session(_ kind: ServerKind) -> ServerSession {

@@ -69,11 +69,84 @@ struct SeasonalHomeQuery: Equatable, Sendable {
 struct SeasonalHomeRow: Sendable {
     let holiday: String
     let items: [MediaItem]
+    let suggestions: [SeasonalHomeSuggestion]
 
     var title: String { SeasonalHoliday(rawValue: holiday)?.title ?? String(localized: "Seasonal Row") }
 
     func visible(hiding holidays: Set<String>) -> Self? {
         holidays.contains(holiday) ? nil : self
+    }
+
+    func visibleSuggestions(owner: ServerSession, authorized: ServerSession?, policy: SeerrDiscoverContentPolicy) -> [SeasonalHomeSuggestion] {
+        guard owner == authorized else { return [] }
+        var represented = Set(items.flatMap(\.chartLibraryProviderKeys))
+        return suggestions.filter { suggestion in
+            let keys = suggestion.presentationItem.chartLibraryProviderKeys
+            guard represented.isDisjoint(with: keys), !policy.visible([suggestion.title]).isEmpty else { return false }
+            represented.formUnion(keys)
+            return true
+        }
+    }
+}
+
+struct SeasonalHomeSuggestion: Identifiable, Sendable {
+    let title: SeerrTitle
+    let artwork: URL?
+    let year: Int?
+    let rating: String?
+    private let imdbID: String?
+
+    var id: Int { title.tmdbID }
+
+    var presentationItem: MediaItem {
+        var providers = ["Tmdb": String(id)]
+        providers["Imdb"] = imdbID
+        return MediaItem(id: "seasonal-seerr:\(id)", name: title.name, type: "Movie", overview: title.overview,
+                         productionYear: year, officialRating: rating, providerIDs: providers)
+    }
+
+    static func canOpen(status: SeerrAccountStatus?, owner: ServerSession, active: ServerSession?, allowsRequests: Bool) -> Bool {
+        allowsRequests && owner == active && status?.enabled == true && status?.authenticated == true
+    }
+
+    fileprivate init?(_ decoder: any Decoder) {
+        guard let fields = try? ExternalChartWire(decoder), let name = fields.text("name"),
+              (fields.text("type") ?? "movie").caseInsensitiveCompare("movie") == .orderedSame else { return nil }
+
+        let providers = fields.value("providerIds", as: ProviderIDs.self)
+        let rawID = fields.value("id", as: Int.self).map(String.init) ?? fields.text("id")
+        // Moonbase supplies either the explicit TMDB movie ID or a numeric suggestion ID.
+        // IMDb-only suggestions cannot enter a title search in place of that ID.
+        guard let candidate = providers?.tmdb ?? rawID, let tmdbID = Int(candidate), tmdbID > 0 else { return nil }
+        title = SeerrTitle(tmdbID: tmdbID, kind: .movie, name: name, overview: fields.text("overview"),
+                           adult: fields.value("adult", as: Bool.self) == true,
+                           mediaInfo: fields.value("mediaInfo", as: SeerrTitle.MediaInfo.self))
+        imdbID = providers?.imdb
+        year = fields.value("productionYear", as: Int.self)
+        rating = fields.text("officialRating")
+        artwork = Self.tmdbArtwork(fields.text("posterUrl"))
+    }
+
+    private static func tmdbArtwork(_ source: String?) -> URL? {
+        guard let source else { return nil }
+        if source.hasPrefix("/") { return seerrArtworkURL(source, size: "w500") }
+        guard let address = URLComponents(string: source), address.scheme?.lowercased() == "https",
+              address.host?.lowercased() == "image.tmdb.org",
+              address.user == nil, address.password == nil, address.port == nil else { return nil }
+        let parts = address.path.split(separator: "/")
+        guard parts.count == 4, parts[0] == "t", parts[1] == "p" else { return nil }
+        return seerrArtworkURL("/" + String(parts[3]), size: "w500")
+    }
+
+    private struct ProviderIDs: Decodable {
+        let tmdb: String?
+        let imdb: String?
+
+        init(from decoder: any Decoder) throws {
+            let fields = try ExternalChartWire(decoder)
+            tmdb = fields.value("tmdb", as: Int.self).map(String.init) ?? fields.text("tmdb")
+            imdb = fields.text("imdb")
+        }
     }
 }
 
@@ -101,15 +174,33 @@ struct SeasonalHomeClient: Sendable {
         let payload = try JSONDecoder().decode(Payload.self, from: data)
         guard let holiday = payload.holiday?.trimmingCharacters(in: .whitespacesAndNewlines), !holiday.isEmpty else { return nil }
         var seen = Set<String>()
-        let items = (payload.items ?? []).compactMap { kind == .plex ? $0.plex : $0.media }.filter { item in
+        let items = payload.items.compactMap { kind == .plex ? $0.plex : $0.media }.filter { item in
             item.type == "Movie" && !item.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && seen.insert(item.id).inserted
         }
-        return items.isEmpty ? nil : SeasonalHomeRow(holiday: holiday, items: items)
+        let suggestions = payload.suggestions.compactMap(\.value)
+        guard !items.isEmpty || !suggestions.isEmpty else { return nil }
+        return SeasonalHomeRow(holiday: holiday, items: items, suggestions: suggestions)
     }
 
     private struct Payload: Decodable {
         let holiday: String?
-        let items: [OwnedItem]?
+        let items: [OwnedItem]
+        let suggestions: [DecodedSuggestion]
+
+        enum CodingKeys: String, CodingKey { case holiday, items, suggestions }
+
+        init(from decoder: any Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            holiday = try values.decodeIfPresent(String.self, forKey: .holiday)
+            items = (try? values.decode([OwnedItem].self, forKey: .items)) ?? []
+            suggestions = (try? values.decode([DecodedSuggestion].self, forKey: .suggestions)) ?? []
+        }
+    }
+
+    private struct DecodedSuggestion: Decodable {
+        let value: SeasonalHomeSuggestion?
+
+        init(from decoder: any Decoder) throws { value = SeasonalHomeSuggestion(decoder) }
     }
 
     private struct OwnedItem: Decodable {

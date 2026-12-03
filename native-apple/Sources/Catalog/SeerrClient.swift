@@ -88,21 +88,22 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
         case watchlistTMDbID = "tmdbId", watchlistMedia = "media"
     }
 
-    init(tmdbID: Int, kind: SeerrKind, name: String) {
+    init(tmdbID: Int, kind: SeerrKind, name: String, overview: String? = nil, adult: Bool = false,
+         mediaInfo: MediaInfo? = nil) {
         self.tmdbID = tmdbID
         mediaType = kind.rawValue
         title = kind == .movie ? name : nil
         seriesName = kind == .tv ? name : nil
-        overview = nil
+        self.overview = overview
         releaseDate = nil
         firstAirDate = nil
         posterPath = nil
-        mediaInfo = nil
+        self.mediaInfo = mediaInfo
         seasons = nil
         numberOfSeasons = nil
         seriesState = nil
         onUserWatchlist = nil
-        adult = false
+        self.adult = adult
         externalTVDBID = nil
     }
 

@@ -212,6 +212,92 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
+    func testSeasonalSuggestionsRecheckAccessAndRequestTheExactMovie() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_SEASONAL_SUGGESTIONS_FIXTURE"] == "1" else {
+            throw XCTSkip("Run this test with the Seasonal suggestion fixture enabled.")
+        }
+        let fixture = try fixtureURL()
+        let app = launchChooser()
+        signIn(on: fixture.appendingPathComponent("scope"), with: app, password: nil)
+        openSeasonalSettings(in: app)
+        chooseSeasonalCountry("Canada", in: app)
+        setRecentShelfSwitch("home.seasonal.all-year", in: app)
+        backToHomeEditor(in: app)
+        setRecentShelfSwitch("home.row.builtin:seasonal", in: app)
+        tap(app.buttons["Done"])
+
+        let owned = app.buttons["catalog.item.owned-seasonal"]
+        let suggestion = app.buttons["home.seasonal.suggestion.730"]
+        scrollTo(owned, in: app)
+        XCTAssertTrue(owned.isHittable, app.debugDescription)
+        XCTAssertFalse(suggestion.exists)
+        let initial = try await seasonalFixtureState(at: fixture)
+        XCTAssertTrue(initial.details.isEmpty)
+        XCTAssertTrue(initial.requests.isEmpty)
+
+        try await setSeasonalFixtureSeerrAccess(true, at: fixture)
+        relaunchSeasonalHome(in: app)
+        scrollTo(suggestion, in: app)
+        XCTAssertTrue(suggestion.isHittable, app.debugDescription)
+        XCTAssertFalse(app.buttons["Wrong External Title"].exists)
+        XCTAssertFalse(app.buttons["IMDb Only"].exists)
+
+        try await setSeasonalFixtureSeerrAccess(false, at: fixture)
+        tap(suggestion)
+        XCTAssertTrue(app.staticTexts["Seerr Access Required"].waitForExistence(timeout: 10), app.debugDescription)
+        let revoked = try await seasonalFixtureState(at: fixture)
+        XCTAssertTrue(revoked.details.isEmpty)
+        XCTAssertTrue(revoked.requests.isEmpty)
+        tap(app.navigationBars["Seasonal Request Film"].buttons.firstMatch)
+        XCTAssertTrue(suggestion.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(owned.exists, app.debugDescription)
+
+        try await setSeasonalFixtureSeerrAccess(true, at: fixture)
+        relaunchSeasonalHome(in: app)
+        scrollTo(suggestion, in: app)
+        tap(suggestion)
+        XCTAssertTrue(app.staticTexts["Exact Seasonal Seerr Details"].waitForExistence(timeout: 10), app.debugDescription)
+        let request = app.buttons["seerr.request.hd"]
+        scrollTo(request, in: app)
+        tap(request)
+        let send = app.buttons["seerr.request.send"]
+        XCTAssertTrue(send.waitForExistence(timeout: 10), app.debugDescription)
+        tap(send)
+        XCTAssertTrue(app.descendants(matching: .any)["seerr.request.sent"].firstMatch.waitForExistence(timeout: 8),
+                      app.debugDescription)
+        let posted = try await seasonalFixtureState(at: fixture)
+        XCTAssertEqual(Set(posted.details), ["730"])
+        XCTAssertEqual(posted.requests, [730])
+    }
+
+    private struct SeasonalFixtureState: Decodable {
+        let details: [String]
+        let requests: [Int]
+    }
+
+    private func seasonalFixtureState(at fixture: URL) async throws -> SeasonalFixtureState {
+        let (data, _) = try await URLSession.shared.data(from: fixture.appendingPathComponent("seasonal-fixture/state"))
+        return try JSONDecoder().decode(SeasonalFixtureState.self, from: data)
+    }
+
+    private func setSeasonalFixtureSeerrAccess(_ allowed: Bool, at fixture: URL) async throws {
+        var request = URLRequest(url: fixture.appendingPathComponent("seasonal-fixture/access"))
+        request.httpMethod = "POST"
+        request.httpBody = try JSONEncoder().encode(["authenticated": allowed])
+        let (_, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+    }
+
+    @MainActor
+    private func relaunchSeasonalHome(in app: XCUIApplication) {
+        app.terminate()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "lastUsed",
+                               "-alwaysAuthenticateSavedProfiles", "NO"]
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 12), app.debugDescription)
+    }
+
+    @MainActor
     func testSeasonalHomeUsesCalendarCountryAndOpensAnExactOwnedTitle() throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_SEASONAL_HOME_FIXTURE"] == "1" else {
             throw XCTSkip("Run this test with the Seasonal Home fixture enabled.")

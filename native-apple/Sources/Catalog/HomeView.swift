@@ -53,6 +53,11 @@ struct HomeView: View {
         let hidesSpoilers: Bool
     }
 
+    private struct SeasonalSeerrDenial: Equatable {
+        let context: MoonbaseFeatureContext
+        let id = UUID()
+    }
+
     private struct GameLoad: Equatable {
         let context: MoonbaseFeatureContext
         let shelves: [HomeGameShelf]
@@ -66,6 +71,7 @@ struct HomeView: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
 
+    @AppStorage(SeerrDiscoveryPreferences.storageKey) private var seerrDiscoveryData = Data()
     @AppStorage("hiddenHomeTitles") private var hiddenTitles = Data()
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
     @AppStorage(NativeHomeRowsStyle.storageKey) private var rowStyle = NativeHomeRowsStyle.classic
@@ -83,6 +89,7 @@ struct HomeView: View {
     @State private var seerrHome = SeerrManagedHome()
     @State private var externalCharts = ExternalChartHome()
     @State private var seasonalResult: (SeasonalHomeQuery, SeasonalHomeRow)?
+    @State private var seasonalSeerrDenial: SeasonalSeerrDenial?
     @State private var gamesHome = HomeGameShelves()
     @State private var releaseAvailability: (MoonbaseFeatureContext, ReleaseCalendarAvailability)?
     @State private var releaseResult: (ReleaseLoad, [ReleaseCalendarEntry], [String: ReleaseCalendarSeriesProgress])?
@@ -226,6 +233,33 @@ struct HomeView: View {
     private var visibleSeasonalRow: SeasonalHomeRow? {
         guard let seasonalResult, seasonalResult.0 == seasonalQuery else { return nil }
         return seasonalResult.1.visible(hiding: seasonalPreferences.hiddenHolidays)
+    }
+
+    private var seasonalSeerrNavigation: SeerrTitleNavigation? {
+        guard let context = discoverContext, context.session == accounts.active,
+              context == seerrHome.context, context != seasonalSeerrDenial?.context else { return nil }
+        return seerrHome.navigation
+    }
+
+    private func seasonalSuggestions(in row: SeasonalHomeRow, navigation: SeerrTitleNavigation?) -> [SeasonalHomeSuggestion] {
+        guard let owner = discoverContext?.session else { return [] }
+        let policy = SeerrDiscoveryPreferences(data: seerrDiscoveryData).contentPolicy(accountID: owner.accountID)
+        return row.visibleSuggestions(owner: owner, authorized: navigation?.client.server.session, policy: policy)
+    }
+
+    @ViewBuilder
+    private func seasonalShelf(_ row: SeasonalHomeRow, suggestions: [SeasonalHomeSuggestion], navigation: SeerrTitleNavigation?) -> some View {
+        if let navigation, !suggestions.isEmpty {
+            SeasonalHomeShelf(row: row, suggestions: suggestions, navigation: navigation, catalog: catalog,
+                             accounts: accounts, denied: {
+                guard let context = discoverContext, context.session == navigation.client.server.session,
+                      context.companion == navigation.client.companion else { return }
+                seasonalSeerrDenial = SeasonalSeerrDenial(context: context)
+            }, open: open, rowStyle: rowStyle)
+        } else {
+            let shelf = CatalogModel.Shelf(title: row.title, items: row.items.map(catalog.resolved), stableID: HomeLayout.seasonal)
+            MediaShelf(catalog: catalog, shelf: shelf, open: open, rowStyle: rowStyle)
+        }
     }
 
     private var chartOptions: [ExternalChart] {
@@ -381,10 +415,6 @@ struct HomeView: View {
                 }
             }
         }
-        if let row = visibleSeasonalRow {
-            shelves[HomeLayout.seasonal] = CatalogModel.Shelf(title: row.title, items: row.items.map(catalog.resolved),
-                                                            stableID: HomeLayout.seasonal)
-        }
         if rewatchLoad.enabled, !rewatchItems.isEmpty {
             shelves[HomeLayout.rewatch] = CatalogModel.Shelf(title: "Rewatch", items: rewatchItems, stableID: HomeLayout.rewatch)
         }
@@ -438,7 +468,11 @@ struct HomeView: View {
         let genreRows = genres.map { !$0.cards.isEmpty || $0.canLoadMore } == true ? [HomeLayout.genres] : []
         let releases = currentRecentShelves(for: .released) ?? []
         let releaseRows = releases.isEmpty ? [] : [HomeLayout.recentlyReleased]
-        let additionalRows = Set(activity.keys).union(latest.keys).union(genreRows).union(releaseRows)
+        let seasonal = visibleSeasonalRow
+        let seasonalNavigation = seasonalSeerrNavigation
+        let suggested = seasonal.map { seasonalSuggestions(in: $0, navigation: seasonalNavigation) } ?? []
+        let seasonalRows = seasonal.map { !$0.items.isEmpty || !suggested.isEmpty } == true ? [HomeLayout.seasonal] : []
+        let additionalRows = Set(activity.keys).union(latest.keys).union(genreRows).union(releaseRows).union(seasonalRows)
         let rows = visibleRows(shelves: shelves, additionalRows: additionalRows)
         Group {
             if catalog.loadingHome && catalog.shelves.isEmpty {
@@ -494,6 +528,8 @@ struct HomeView: View {
                             } else if row == HomeLayout.genres, let genres {
                                 HomeGenresShelf(snapshot: genres, accounts: accounts, shared: !federatedActivitySources.isEmpty,
                                                 loading: genrePage != nil, loadMore: loadMoreGenres)
+                            } else if row == HomeLayout.seasonal, let seasonal {
+                                seasonalShelf(seasonal, suggestions: suggested, navigation: seasonalNavigation)
                             } else if let shelf = shelves[row] {
                                 MediaShelf(catalog: catalog, shelf: shelf, open: open,
                                            hideFromContinueWatching: row == HomeLayout.resume && !kidsModePolicy.enabled ? hide : nil,
@@ -625,7 +661,12 @@ struct HomeView: View {
     private func loadSeerrHome(_ context: MoonbaseFeatureContext?) async {
         let server = catalog.server
         let allowed = context != nil && context?.session == server?.session
+        let existingDenial = seasonalSeerrDenial
         await seerrHome.load(server: server, companion: context?.companion, allowed: allowed)
+        if !Task.isCancelled, context == discoverContext, context == seerrHome.context, seerrHome.navigation != nil,
+           seasonalSeerrDenial == existingDenial {
+            seasonalSeerrDenial = nil
+        }
     }
 
     private func checkCalendarAvailability(_ context: MoonbaseFeatureContext?) async {
