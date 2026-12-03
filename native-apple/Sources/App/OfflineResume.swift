@@ -1,5 +1,6 @@
 #if os(iOS)
 import Foundation
+import Network
 
 struct OfflineResumeBookmark: Equatable {
     let ticks: Int64
@@ -7,7 +8,21 @@ struct OfflineResumeBookmark: Equatable {
     let updatedAt: Date?
 }
 
+struct OfflineProgressUpdate: Equatable {
+    let itemID: String
+    let mediaSourceID: String?
+    let runtimeTicks: Int64?
+    let ticks: Int64
+    let completed: Bool
+}
+
 enum OfflineResumePolicy {
+    static func preferredServerProgress(remote: OfflineResumeBookmark?, local: OfflineResumeBookmark) -> OfflineResumeBookmark? {
+        guard let remote else { return nil }
+        if remote.completed { return OfflineResumeBookmark(ticks: 0, completed: true, updatedAt: remote.updatedAt) }
+        return !local.completed && remote.ticks >= local.ticks ? remote : nil
+    }
+
     static func imported(remote: OfflineResumeBookmark, local: OfflineResumeBookmark) -> OfflineResumeBookmark? {
         // LastPlayedDate describes playback, so an undated response cannot replace a local bookmark.
         guard let remoteDate = remote.updatedAt, remote.completed || remote.ticks > 0 else { return nil }
@@ -63,6 +78,33 @@ struct OfflineResumeReader {
         ])
         let data = try await server.send(request)
         return try JSONDecoder().decode(OfflineResumeResponse.self, from: data).bookmark
+    }
+
+    func upload(_ update: OfflineProgressUpdate) async throws {
+        _ = try await server.send(uploadRequest(update))
+    }
+
+    func uploadRequest(_ update: OfflineProgressUpdate) throws -> URLRequest {
+        if update.completed { return try server.request(for: .played(update.itemID, enabled: true)) }
+        var payload: [String: Any] = [
+            "ItemId": update.itemID,
+            "MediaSourceId": update.mediaSourceID ?? update.itemID,
+            "PositionTicks": update.ticks
+        ]
+        payload["RunTimeTicks"] = update.runtimeTicks
+        return try server.request(path: ["Sessions", "Playing", "Stopped"], method: "POST",
+                                  body: JSONSerialization.data(withJSONObject: payload))
+    }
+}
+
+enum OfflineDownloadConnection {
+    static func changes() -> AsyncStream<Bool> {
+        let monitor = NWPathMonitor()
+        let (stream, continuation) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        monitor.pathUpdateHandler = { path in continuation.yield(path.status == .satisfied) }
+        continuation.onTermination = { _ in monitor.cancel() }
+        monitor.start(queue: DispatchQueue(label: "org.moonfin.native.download-connectivity"))
+        return stream
     }
 }
 #endif

@@ -32,9 +32,15 @@ struct MoonfinLibraryShell: View {
                 if enabled { playback = nil }
             }
             #if os(iOS)
-            .task(id: scenePhase) {
-                if kidsModePolicy.allows(.downloads), scenePhase == .active, let session {
-                    await downloads.refreshSmartDownloads(session: session)
+            .task(id: scenePhase == .active && kidsModePolicy.allows(.downloads)) {
+                guard kidsModePolicy.allows(.downloads), scenePhase == .active, let session else { return }
+                var wasConnected = false
+                for await connected in OfflineDownloadConnection.changes() {
+                    if connected && !wasConnected {
+                        await downloads.refreshOfflinePlaybackProgress(session: session, includeSynced: false)
+                        await downloads.refreshSmartDownloads(session: session)
+                    }
+                    wasConnected = connected
                 }
             }
             .alert("Downloads", isPresented: Binding(
@@ -242,7 +248,9 @@ struct MoonfinLibraryShell: View {
             catalog.updateLocalProgress(itemID: request.itemID, ticks: 0, finished: true)
         }
         #if os(iOS)
-        if kidsModePolicy.allows(.downloads), let session, !request.isLive {
+        if let saved = downloads.items(for: accountID).first(where: { downloads.file(for: $0) == request.localURL }) {
+            downloads.finishOfflinePlayback(for: saved)
+        } else if kidsModePolicy.allows(.downloads), let session, !request.isLive {
             Task { await downloads.refreshSmartDownloads(session: session, recentlyFinishedItemID: request.itemID) }
         }
         #endif
@@ -264,7 +272,12 @@ struct MoonfinLibraryShell: View {
         #if os(iOS)
         downloads.setSmartDownloadPlayback(itemID: nil, accountID: accountID)
         if kidsModePolicy.allows(.downloads), let session {
-            Task { await downloads.refreshSmartDownloads(session: session) }
+            Task {
+                await downloads.refreshOfflinePlaybackProgress(session: session, includeSynced: false)
+                await downloads.refreshSmartDownloads(session: session)
+                await catalog.loadHome(force: true)
+            }
+            return
         }
         #endif
         Task { await catalog.loadHome(force: true) }

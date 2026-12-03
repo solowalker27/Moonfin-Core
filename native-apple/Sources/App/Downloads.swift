@@ -31,6 +31,8 @@ struct DownloadedMedia: Codable, Identifiable {
     var finishedAt: Date? = nil
     var bookmarkUpdatedAt: Date? = nil
     var bookmarkCompleted: Bool? = nil
+    var bookmarkPendingSync: Bool? = nil
+    var mediaSourceID: String? = nil
     var episodeMetadata: DownloadEpisodeMetadata? = nil
 
     var isBook: Bool { mediaType == "Book" }
@@ -94,6 +96,7 @@ final class DownloadLibrary {
     private var subscriptions: [SmartDownloadSubscription] = []
     private var failedDownloads: [FailedDownload] = []
     private var refreshingAccounts: Set<String> = []
+    private var syncingProgressAccounts: Set<String> = []
     private var repeatedRefreshAccounts: Set<String> = []
     private var playingItems: [String: String] = [:]
     private var recentWatches: [String: [String: Date]] = [:]
@@ -311,7 +314,7 @@ final class DownloadLibrary {
             id: transfer.id, title: transfer.title, fileName: fileName, accountID: transfer.accountID,
             itemID: transfer.itemID, runtimeTicks: transfer.runtimeTicks, mediaType: transfer.mediaType,
             seriesID: transfer.seriesID, automaticallyDownloaded: transfer.automatic, downloadedAt: .now,
-            episodeMetadata: transfer.episodeMetadata
+            mediaSourceID: transfer.mediaSourceID, episodeMetadata: transfer.episodeMetadata
         )
         let destination = file(for: item)
         if let source {
@@ -387,11 +390,21 @@ final class DownloadLibrary {
         updated[index].positionTicks = position
         updated[index].bookmarkUpdatedAt = .now
         updated[index].bookmarkCompleted = false
+        updated[index].bookmarkPendingSync = position > 0 && updated[index].itemID != nil
+        updated[index].finishedAt = nil
         do {
             try setItems(updated)
+            if let accountID = item.accountID, let itemID = item.itemID {
+                recentWatches[accountID]?[itemID] = nil
+            }
         } catch {
             self.error = error.localizedDescription
         }
+    }
+
+    func finishOfflinePlayback(for item: DownloadedMedia) {
+        guard let accountID = item.accountID, let itemID = item.itemID else { return }
+        noteWatch(itemID: itemID, accountID: accountID, pendingSync: true)
     }
 
     func cancel(_ id: String) {
@@ -445,41 +458,78 @@ final class DownloadLibrary {
         playingItems[accountID] = itemID
     }
 
-    func refreshOfflinePlaybackProgress(session: ServerSession) async {
+    func refreshOfflinePlaybackProgress(session: ServerSession, includeSynced: Bool = true) async {
         guard session.kind == .jellyfin || session.kind == .emby else { return }
-        let reader = OfflineResumeReader(server: MediaServer(session: session))
-        await refreshOfflinePlaybackProgress(accountID: session.accountID, fetch: reader.bookmark)
+        let client = OfflineResumeReader(server: MediaServer(session: session))
+        await reconcileOfflinePlayback(accountID: session.accountID, includeSynced: includeSynced,
+                                       fetch: client.bookmark, push: client.upload)
     }
 
     func refreshOfflinePlaybackProgress(
         accountID: String, fetch: (String) async throws -> OfflineResumeBookmark?
     ) async {
-        for item in items(for: accountID) where !item.isBook {
+        await reconcileOfflinePlayback(accountID: accountID, includeSynced: true, fetch: fetch, push: nil)
+    }
+
+    func reconcileOfflinePlayback(
+        accountID: String, includeSynced: Bool,
+        fetch: (String) async throws -> OfflineResumeBookmark?,
+        push: ((OfflineProgressUpdate) async throws -> Void)?
+    ) async {
+        guard syncingProgressAccounts.insert(accountID).inserted else { return }
+        defer { syncingProgressAccounts.remove(accountID) }
+        for item in items(for: accountID) where !item.isBook && (includeSynced || item.bookmarkPendingSync == true) {
             guard !Task.isCancelled else { return }
             guard let itemID = item.itemID, playingItems[accountID] != itemID else { continue }
             do {
-                guard let remote = try await fetch(itemID) else { continue }
+                let remote = try await fetch(itemID)
                 try Task.checkCancellation()
-                guard playingItems[accountID] != itemID,
-                      let index = items.firstIndex(where: { $0.id == item.id && $0.fileName == item.fileName }) else { continue }
-                let local = items[index]
-                let bookmark = OfflineResumeBookmark(
-                    ticks: local.positionTicks ?? 0, completed: local.bookmarkCompleted == true,
-                    updatedAt: local.bookmarkUpdatedAt
-                )
-                guard let imported = OfflineResumePolicy.imported(remote: remote, local: bookmark) else { continue }
-                var updated = items
-                updated[index].positionTicks = imported.ticks
-                updated[index].bookmarkCompleted = imported.completed
-                updated[index].bookmarkUpdatedAt = imported.updatedAt
-                if !imported.completed { updated[index].finishedAt = nil }
-                try setItems(updated)
-                if !imported.completed { recentWatches[accountID]?[itemID] = nil }
+                guard playingItems[accountID] != itemID, let current = currentDownload(matching: item) else { continue }
+                let record = items[current]
+                let local = OfflineResumeBookmark(ticks: record.positionTicks ?? 0, completed: record.bookmarkCompleted == true,
+                                                  updatedAt: record.bookmarkUpdatedAt)
+                if record.bookmarkPendingSync == true {
+                    if let preferred = OfflineResumePolicy.preferredServerProgress(remote: remote, local: local) {
+                        try applyRemoteBookmark(preferred, at: current, replacing: local)
+                    } else if let push {
+                        let update = OfflineProgressUpdate(itemID: itemID, mediaSourceID: record.mediaSourceID,
+                                                           runtimeTicks: record.runtimeTicks, ticks: local.ticks,
+                                                           completed: local.completed)
+                        try await push(update)
+                        try Task.checkCancellation()
+                        guard playingItems[accountID] != itemID, let latest = currentDownload(matching: record),
+                              items[latest].bookmarkUpdatedAt == local.updatedAt,
+                              (items[latest].positionTicks ?? 0) == local.ticks,
+                              (items[latest].bookmarkCompleted == true) == local.completed else { continue }
+                        var updated = items
+                        updated[latest].bookmarkPendingSync = false
+                        try setItems(updated)
+                    }
+                } else if let remote, let imported = OfflineResumePolicy.imported(remote: remote, local: local) {
+                    try applyRemoteBookmark(imported, at: current, replacing: local)
+                }
             } catch where Task.isCancelled {
                 return
             } catch {
                 continue
             }
+        }
+    }
+
+    private func currentDownload(matching item: DownloadedMedia) -> Int? {
+        items.firstIndex { $0.id == item.id && $0.fileName == item.fileName }
+    }
+
+    private func applyRemoteBookmark(_ remote: OfflineResumeBookmark, at index: Int, replacing local: OfflineResumeBookmark) throws {
+        var updated = items
+        updated[index].positionTicks = remote.ticks
+        updated[index].bookmarkCompleted = remote.completed
+        updated[index].bookmarkUpdatedAt = remote.updatedAt ?? local.updatedAt
+        updated[index].bookmarkPendingSync = false
+        if !remote.completed { updated[index].finishedAt = nil }
+        try setItems(updated)
+        if !remote.completed, let accountID = updated[index].accountID, let itemID = updated[index].itemID {
+            recentWatches[accountID]?[itemID] = nil
         }
     }
 
@@ -575,7 +625,7 @@ final class DownloadLibrary {
         )
         smartErrors[accountID]?[seriesID] = nil
         let removable = Set(plan.toRemove)
-        for file in files where file.itemID.map(removable.contains) == true {
+        for file in files where file.bookmarkPendingSync != true && file.itemID.map(removable.contains) == true {
             removeFile(file)
         }
         for episode in plan.toQueue {
@@ -592,7 +642,7 @@ final class DownloadLibrary {
         }
     }
 
-    private func noteWatch(itemID: String, accountID: String) {
+    private func noteWatch(itemID: String, accountID: String, pendingSync: Bool = false) {
         let date = Date.now
         recentWatches[accountID, default: [:]][itemID] = date
         guard let index = items.firstIndex(where: { $0.accountID == accountID && $0.itemID == itemID }) else { return }
@@ -600,6 +650,7 @@ final class DownloadLibrary {
         updated[index].finishedAt = date
         updated[index].bookmarkUpdatedAt = date
         updated[index].bookmarkCompleted = true
+        if pendingSync { updated[index].bookmarkPendingSync = true }
         updated[index].positionTicks = 0
         do {
             try setItems(updated)
