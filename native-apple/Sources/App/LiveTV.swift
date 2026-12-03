@@ -11,11 +11,14 @@ struct LiveTVProgram: Decodable, Identifiable {
     let startDate: String?
     let endDate: String?
     let timerID: String?
+    let seriesTimerID: String?
+    let channelID: String?
+    let isSeries: Bool?
 
     enum CodingKeys: String, CodingKey {
         case id = "Id", name = "Name", episodeTitle = "EpisodeTitle", season = "ParentIndexNumber"
         case episode = "IndexNumber", overview = "Overview", startDate = "StartDate", endDate = "EndDate"
-        case timerID = "TimerId"
+        case timerID = "TimerId", seriesTimerID = "SeriesTimerId", channelID = "ChannelId", isSeries = "IsSeries"
     }
 
     var title: String {
@@ -40,7 +43,7 @@ struct LiveTVProgram: Decodable, Identifiable {
     }
 }
 
-private struct LiveTVItem: Decodable, Identifiable {
+struct LiveTVItem: Decodable, Identifiable {
     let id: String
     let name: String
     let channelNumber: String?
@@ -59,7 +62,7 @@ private struct LiveTVItem: Decodable, Identifiable {
     }
 }
 
-private struct LiveTVClient {
+struct LiveTVClient {
     private struct Response<Item: Decodable>: Decodable {
         let items: [Item]
         enum CodingKeys: String, CodingKey { case items = "Items" }
@@ -84,6 +87,35 @@ private struct LiveTVClient {
         return programs.sorted { ($0.start ?? .distantFuture) < ($1.start ?? .distantFuture) }
     }
 
+    func guide(channelIDs: [String], in window: LiveTVGuideWindow) async throws -> [LiveTVProgram] {
+        guard !channelIDs.isEmpty else { return [] }
+        let request = try guideRequest(channelIDs: channelIDs, in: window)
+        return try await JSONDecoder().decode(Response<LiveTVProgram>.self, from: server.send(request)).items
+    }
+
+    func guideRequest(channelIDs: [String], in window: LiveTVGuideWindow) throws -> URLRequest {
+        let path = ["LiveTv", "Programs"]
+        let channels = channelIDs.joined(separator: ",")
+        let minEnd = window.start.ISO8601Format()
+        let maxStart = window.end.ISO8601Format()
+        if channels.utf8.count > 1800 {
+            let body = try JSONSerialization.data(withJSONObject: [
+                "ChannelIds": channelIDs, "MinEndDate": minEnd, "MaxStartDate": maxStart,
+                "EnableImages": false, "EnableUserData": false, "UserId": session.userID
+            ])
+            return try server.request(path: path, method: "POST", body: body)
+        }
+
+        return try server.request(path: path, query: [
+            URLQueryItem(name: "ChannelIds", value: channels),
+            URLQueryItem(name: "MinEndDate", value: minEnd),
+            URLQueryItem(name: "MaxStartDate", value: maxStart),
+            URLQueryItem(name: "EnableImages", value: "false"),
+            URLQueryItem(name: "EnableUserData", value: "false"),
+            URLQueryItem(name: "UserId", value: session.userID)
+        ])
+    }
+
     func recordings() async throws -> [LiveTVItem] {
         try await items("Recordings")
     }
@@ -92,27 +124,40 @@ private struct LiveTVClient {
         try await items("Timers")
     }
 
-    func record(_ programID: String) async throws {
+    func seriesTimers() async throws -> [LiveTVItem] {
+        try await items("SeriesTimers")
+    }
+
+    func record(_ programID: String, newEpisodesOnly: Bool? = nil) async throws {
         let request = try server.request(path: ["LiveTv", "Timers", "Defaults"], query: [
             URLQueryItem(name: "ProgramId", value: programID)
         ])
-        let data: Data
+        let defaults: [String: Any]
         do {
-            let defaults = try await server.send(request)
-            var values = try JSONSerialization.jsonObject(with: defaults) as? [String: Any] ?? [:]
-            values["ProgramId"] = values["ProgramId"] ?? programID
-            data = try JSONSerialization.data(withJSONObject: values)
+            let data = try await server.send(request)
+            defaults = (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
         } catch {
             try Task.checkCancellation()
-            data = try JSONEncoder().encode(["ProgramId": programID])
+            defaults = [:]
         }
-        let create = try server.request(path: ["LiveTv", "Timers"], method: "POST", body: data)
+        let create = try recordingRequest(programID: programID, defaults: defaults, newEpisodesOnly: newEpisodesOnly)
         _ = try await server.send(create)
     }
 
-    func cancel(_ timerID: String) async throws {
-        let request = try server.request(path: ["LiveTv", "Timers", timerID], method: "DELETE")
-        _ = try await server.send(request)
+    func recordingRequest(programID: String, defaults: [String: Any], newEpisodesOnly: Bool?) throws -> URLRequest {
+        var values = defaults
+        values["ProgramId"] = programID
+        if let newEpisodesOnly { values["RecordNewOnly"] = newEpisodesOnly }
+        let data = try JSONSerialization.data(withJSONObject: values)
+        return try server.request(path: ["LiveTv", newEpisodesOnly == nil ? "Timers" : "SeriesTimers"], method: "POST", body: data)
+    }
+
+    func cancel(_ timerID: String, series: Bool) async throws {
+        _ = try await server.send(cancellationRequest(timerID, series: series))
+    }
+
+    func cancellationRequest(_ timerID: String, series: Bool) throws -> URLRequest {
+        try server.request(path: ["LiveTv", series ? "SeriesTimers" : "Timers", timerID], method: "DELETE")
     }
 
     private func items<T: Decodable>(_ list: String, query: [URLQueryItem] = []) async throws -> [T] {
@@ -130,6 +175,13 @@ struct LiveTVView: View {
 
     var body: some View {
         LiveTVList(title: "Live TV", empty: "No Channels", load: client.channels) {
+            Section("Guide") {
+                NavigationLink {
+                    LiveTVGuideView(client: client, tune: tune)
+                } label: {
+                    Label("Program Guide", systemImage: "rectangle.split.3x3")
+                }
+            }
             Section("DVR") {
                 NavigationLink {
                     LiveTVList(title: "Recordings", empty: "No Recordings", load: client.recordings) {
@@ -150,6 +202,15 @@ struct LiveTVView: View {
                     }
                 } label: {
                     Label("Scheduled Recordings", systemImage: "calendar")
+                }
+                NavigationLink {
+                    LiveTVList(title: "Series Recordings", empty: "No Series Recordings", load: client.seriesTimers) {
+                        EmptyView()
+                    } row: { timer in
+                        RecordingTimerRow(client: client, timer: timer, series: true)
+                    }
+                } label: {
+                    Label("Series Recordings", systemImage: "calendar.badge.clock")
                 }
             }
         } row: { channel in
@@ -242,11 +303,13 @@ private struct ProgramLabel: View {
     }
 }
 
-private struct LiveTVProgramView: View {
+struct LiveTVProgramView: View {
     let client: LiveTVClient
     let program: LiveTVProgram
     let tune: () -> Void
     @State private var scheduled = false
+    @State private var scheduledSeries = false
+    @State private var chooseSeries = false
     @State private var saving = false
     @State private var message: String?
 
@@ -262,33 +325,50 @@ private struct LiveTVProgramView: View {
             if scheduled || program.timerID?.isEmpty == false {
                 Label("Recording Scheduled", systemImage: "checkmark.circle")
             } else if let end = program.end, end > .now {
-                Button("Record", systemImage: "record.circle") {
-                    saving = true
-                    Task {
-                        defer { saving = false }
-                        do {
-                            try await client.record(program.id)
-                            scheduled = true
-                        } catch {
-                            message = error.localizedDescription
-                        }
-                    }
-                }
-                .disabled(saving)
+                Button("Record", systemImage: "record.circle") { record() }
+                    .disabled(saving)
+            }
+            if scheduledSeries || program.seriesTimerID?.isEmpty == false {
+                Label("Series Recording Scheduled", systemImage: "calendar.badge.checkmark")
+            } else if program.isSeries == true, let end = program.end, end > .now {
+                Button("Record Series", systemImage: "calendar.badge.plus") { chooseSeries = true }
+                    .disabled(saving)
             }
         }
         .navigationTitle(program.name)
+        .confirmationDialog("Record Series", isPresented: $chooseSeries, titleVisibility: .visible) {
+            Button("New Episodes") { record(newEpisodesOnly: true) }
+            Button("All Episodes") { record(newEpisodesOnly: false) }
+        }
         .alert("Recording", isPresented: Binding(
             get: { message != nil }, set: { if !$0 { message = nil } }
         )) {
             Button("OK", role: .cancel) { message = nil }
         } message: { Text(message ?? "") }
     }
+
+    private func record(newEpisodesOnly: Bool? = nil) {
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                try await client.record(program.id, newEpisodesOnly: newEpisodesOnly)
+                if newEpisodesOnly == nil {
+                    scheduled = true
+                } else {
+                    scheduledSeries = true
+                }
+            } catch {
+                message = error.localizedDescription
+            }
+        }
+    }
 }
 
 private struct RecordingTimerRow: View {
     let client: LiveTVClient
     let timer: LiveTVItem
+    var series = false
     @State private var confirmation = false
     @State private var cancelled = false
     @State private var saving = false
@@ -298,13 +378,13 @@ private struct RecordingTimerRow: View {
         if !cancelled {
             Button(timer.name, systemImage: "calendar.badge.minus") { confirmation = true }
                 .disabled(saving)
-                .confirmationDialog("Cancel this recording?", isPresented: $confirmation, titleVisibility: .visible) {
+                .confirmationDialog(series ? "Cancel this series recording?" : "Cancel this recording?", isPresented: $confirmation, titleVisibility: .visible) {
                     Button("Cancel Recording", role: .destructive) {
                         saving = true
                         Task {
                             defer { saving = false }
                             do {
-                                try await client.cancel(timer.id)
+                                try await client.cancel(timer.id, series: series)
                                 cancelled = true
                             } catch {
                                 self.error = error.localizedDescription
