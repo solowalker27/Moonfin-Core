@@ -290,6 +290,13 @@ struct SignInView: View {
                     Text("Jellyfin").tag(ServerKind.jellyfin)
                     Text("Emby").tag(ServerKind.emby)
                 }
+                NavigationLink {
+                    SiloConnectionView(address: address, deviceID: accounts.deviceID)
+                } label: {
+                    Label("Connect to Silo", systemImage: "server.rack")
+                }
+                .disabled(operation != nil)
+                .accessibilityIdentifier("login.silo")
             }
             Section("Nearby Servers") {
                 Button("Find Nearby Servers", systemImage: "network", action: discover)

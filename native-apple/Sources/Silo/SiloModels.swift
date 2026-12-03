@@ -1,0 +1,226 @@
+import Foundation
+
+private extension KeyedDecodingContainer {
+    func identifier(forKey key: Key) throws -> String {
+        if let text = try? decode(String.self, forKey: key), !text.isEmpty { return text }
+        if let integer = try? decode(Int.self, forKey: key) { return String(integer) }
+        throw DecodingError.dataCorruptedError(forKey: key, in: self, debugDescription: "Missing Silo identifier.")
+    }
+}
+
+struct SiloAccount: Decodable, Sendable {
+    let id: String
+    let username: String
+    let passwordChangeRequired: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, username
+        case passwordChangeRequired = "password_change_required"
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.identifier(forKey: .id)
+        username = try values.decode(String.self, forKey: .username)
+        passwordChangeRequired = try values.decodeIfPresent(Bool.self, forKey: .passwordChangeRequired) ?? false
+    }
+}
+
+struct SiloProfile: Decodable, Identifiable, Equatable, Sendable {
+    let id: String
+    let name: String
+    let hasPIN: Bool
+    let isPrimary: Bool
+    let isChild: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, name
+        case hasPIN = "has_pin"
+        case isPrimary = "is_primary"
+        case isChild = "is_child"
+    }
+
+    init(id: String, name: String, hasPIN: Bool, isPrimary: Bool, isChild: Bool) {
+        self.id = id
+        self.name = name
+        self.hasPIN = hasPIN
+        self.isPrimary = isPrimary
+        self.isChild = isChild
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.identifier(forKey: .id)
+        name = try values.decode(String.self, forKey: .name)
+        hasPIN = try values.decodeIfPresent(Bool.self, forKey: .hasPIN) ?? false
+        isPrimary = try values.decodeIfPresent(Bool.self, forKey: .isPrimary) ?? false
+        isChild = try values.decodeIfPresent(Bool.self, forKey: .isChild) ?? false
+    }
+}
+
+struct SiloLibrary: Decodable, Identifiable, Equatable, Sendable {
+    let id: String
+    let name: String
+    let type: String
+    var sortOrder: Int? = nil
+    var posterURL: String? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, type
+        case sortOrder = "sort_order"
+        case posterURL = "poster_url"
+    }
+
+    init(id: String, name: String, type: String) {
+        self.id = id
+        self.name = name
+        self.type = type
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.identifier(forKey: .id)
+        name = try values.decode(String.self, forKey: .name)
+        type = try values.decode(String.self, forKey: .type).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        sortOrder = try values.decodeIfPresent(Int.self, forKey: .sortOrder)
+        posterURL = try values.decodeIfPresent(String.self, forKey: .posterURL)
+    }
+
+    var catalogType: String? {
+        switch type {
+        case "movies": "movie"
+        case "series": "series"
+        case "mixed": "video"
+        default: nil
+        }
+    }
+
+    var symbol: String {
+        switch type {
+        case "movies": "film"
+        case "series": "tv"
+        default: "rectangle.stack"
+        }
+    }
+}
+
+struct SiloFileVersion: Decodable, Sendable {
+    let id: String
+    let resolution: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id = "file_id"
+        case resolution
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.identifier(forKey: .id)
+        resolution = try values.decodeIfPresent(String.self, forKey: .resolution)
+    }
+}
+
+struct SiloTitle: Decodable, Identifiable, Sendable {
+    enum Kind: String, Sendable {
+        case movie, series, season, episode, unknown
+
+        var symbol: String {
+            switch self {
+            case .series, .season: "tv"
+            case .episode: "play.rectangle"
+            default: "film"
+            }
+        }
+    }
+
+    let id: String
+    let kind: Kind
+    let title: String
+    let overview: String?
+    let year: Int?
+    let genres: [String]?
+    let rating: String?
+    let seriesTitle: String?
+    let seasonNumber: Int?
+    let episodeNumber: Int?
+    let poster: String?
+    let backdrop: String?
+    let versions: [SiloFileVersion]?
+    let positionSeconds: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case id = "content_id"
+        case kind = "type"
+        case title, overview, year, genres, versions, files
+        case rating = "content_rating"
+        case seriesTitle = "series_title"
+        case seasonNumber = "season_number"
+        case episodeNumber = "episode_number"
+        case poster = "poster_url"
+        case backdrop = "backdrop_url"
+        case still = "still_url"
+        case userState = "user_state"
+    }
+
+    private struct UserState: Decodable {
+        let position: Double?
+        let resumePosition: Double?
+        let played: Bool?
+
+        enum CodingKeys: String, CodingKey {
+            case position = "position_seconds"
+            case resumePosition = "resume_position_seconds"
+            case played
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.identifier(forKey: .id)
+        title = try values.decode(String.self, forKey: .title)
+        overview = try values.decodeIfPresent(String.self, forKey: .overview)
+        year = try values.decodeIfPresent(Int.self, forKey: .year)
+        genres = try values.decodeIfPresent([String].self, forKey: .genres)
+        rating = try values.decodeIfPresent(String.self, forKey: .rating)
+        seriesTitle = try values.decodeIfPresent(String.self, forKey: .seriesTitle)
+        seasonNumber = try values.decodeIfPresent(Int.self, forKey: .seasonNumber)
+        episodeNumber = try values.decodeIfPresent(Int.self, forKey: .episodeNumber)
+        let still = try values.decodeIfPresent(String.self, forKey: .still)
+        poster = try values.decodeIfPresent(String.self, forKey: .poster) ?? still
+        backdrop = try values.decodeIfPresent(String.self, forKey: .backdrop) ?? still
+        versions = try values.decodeIfPresent([SiloFileVersion].self, forKey: .versions)
+            ?? values.decodeIfPresent([SiloFileVersion].self, forKey: .files)
+        let state = try values.decodeIfPresent(UserState.self, forKey: .userState)
+        positionSeconds = state?.played == true ? nil : state?.position ?? state?.resumePosition
+        let type = try values.decodeIfPresent(String.self, forKey: .kind) ?? String(id.prefix(while: { $0 != "-" }))
+        kind = Kind(rawValue: type) ?? .unknown
+    }
+}
+
+struct SiloCatalogPage: Decodable, Sendable {
+    private struct Cursor: Decodable {
+        let hasMore: Bool
+        let nextCursor: String?
+
+        enum CodingKeys: String, CodingKey {
+            case hasMore = "has_more"
+            case nextCursor = "next_cursor"
+        }
+    }
+
+    let items: [SiloTitle]
+    private let page: Cursor?
+    var nextCursor: String? {
+        guard page?.hasMore == true, let cursor = page?.nextCursor, !cursor.isEmpty else { return nil }
+        return cursor
+    }
+
+    init(items: [SiloTitle]) {
+        self.items = items
+        page = nil
+    }
+}
+
+struct SiloItems<Element: Decodable>: Decodable {
+    let items: [Element]
+}

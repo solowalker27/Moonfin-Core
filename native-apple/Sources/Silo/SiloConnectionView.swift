@@ -1,0 +1,479 @@
+import SwiftUI
+
+struct SiloConnectionView: View {
+    let deviceID: String
+    @State private var address: String
+    @State private var username = ""
+    @State private var password = ""
+    @State private var replacement = ""
+    @State private var confirmation = ""
+    @State private var pin = ""
+    @State private var client: SiloClient?
+    @State private var account: SiloAccount?
+    @State private var changingPassword = false
+    @State private var profiles: [SiloProfile]?
+    @State private var lockedProfile: SiloProfile?
+    @State private var activeProfile: SiloProfile?
+    @State private var operation: Task<Void, Never>?
+    @State private var error: String?
+
+    init(address: String, deviceID: String) {
+        self.deviceID = deviceID
+        _address = State(initialValue: address)
+    }
+
+    var body: some View {
+        Group {
+            if let client, let activeProfile {
+                SiloBrowserView(client: client, profile: activeProfile, onSessionError: handleSessionError)
+                    .id(activeProfile.id)
+            } else {
+                Form {
+                    if changingPassword {
+                        changePasswordForm
+                    } else if let lockedProfile {
+                        pinForm(lockedProfile)
+                    } else if account != nil {
+                        profilesForm
+                    } else {
+                        signInForm
+                    }
+                    if operation != nil { ProgressView() }
+                    if let error {
+                        Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.red)
+                    }
+                }
+            }
+        }
+        .navigationTitle(activeProfile.map { "\($0.name) · Silo" } ?? "Silo")
+        .toolbar {
+            if client != nil {
+                ToolbarItem(placement: .primaryAction) {
+                    Menu("Silo Account", systemImage: "person.crop.circle") {
+                        if activeProfile != nil {
+                            Button("Switch Profile", systemImage: "person.2", action: switchProfile)
+                        }
+                        Button("Sign Out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive, action: signOut)
+                    }
+                    .disabled(operation != nil)
+                }
+            }
+        }
+    }
+
+    private var signInForm: some View {
+        Section("Server") {
+            TextField("Silo Server Address", text: $address)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+                .accessibilityIdentifier("silo.address")
+            TextField("Username", text: $username)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .textContentType(.username)
+                .accessibilityIdentifier("silo.username")
+            SecureField("Password", text: $password)
+                .textContentType(.password)
+                .accessibilityIdentifier("silo.password")
+            Button("Sign In", systemImage: "person.crop.circle.badge.checkmark", action: signIn)
+                .disabled(operation != nil || address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                          username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
+                .accessibilityIdentifier("silo.signIn")
+        }
+    }
+
+    private var changePasswordForm: some View {
+        Section("Choose a New Password") {
+            Text("This account uses a temporary password. Change it to open your Silo profiles.")
+            SecureField("Current Password", text: $password).textContentType(.password)
+            SecureField("New Password", text: $replacement).textContentType(.newPassword)
+            SecureField("Confirm New Password", text: $confirmation).textContentType(.newPassword)
+            Button("Change Password", action: changePassword)
+                .disabled(operation != nil || password.isEmpty || replacement.isEmpty || replacement != confirmation)
+        }
+    }
+
+    private var profilesForm: some View {
+        Section("Profiles") {
+            if let profiles {
+                if profiles.isEmpty {
+                    Text("This account has no profiles.").foregroundStyle(.secondary)
+                    Button("Reload Profiles", action: loadProfiles).disabled(operation != nil)
+                }
+                ForEach(profiles) { profile in
+                    Button {
+                        if profile.hasPIN {
+                            error = nil
+                            lockedProfile = profile
+                        } else {
+                            selectProfile(profile)
+                        }
+                    } label: {
+                        Label(profile.name, systemImage: profile.hasPIN ? "lock.circle" : "person.crop.circle")
+                    }
+                    .disabled(operation != nil)
+                    .accessibilityIdentifier("silo.profile.\(profile.id)")
+                }
+            } else if operation == nil {
+                Button("Reload Profiles", action: loadProfiles)
+            }
+        }
+    }
+
+    private func pinForm(_ profile: SiloProfile) -> some View {
+        Section(profile.name) {
+            SecureField("Profile PIN", text: $pin)
+                .keyboardType(.numberPad)
+                .accessibilityIdentifier("silo.pin")
+            Button("Unlock Profile", systemImage: "lock.open") { selectProfile(profile, pin: pin) }
+                .disabled(pin.isEmpty || operation != nil)
+                .accessibilityIdentifier("silo.unlock")
+            Button("Choose Another Profile", role: .cancel) {
+                lockedProfile = nil
+                pin = ""
+                error = nil
+            }
+            .disabled(operation != nil)
+        }
+    }
+
+    private func signIn() {
+        run {
+            let url = try ServerAddress.parse(address)
+            let connection = SiloClient(baseURL: url, deviceID: deviceID)
+            try await connection.checkServer()
+            let result = try await connection.signIn(username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+                                                      password: password)
+            client = connection
+            account = result
+            changingPassword = result.passwordChangeRequired
+            if !changingPassword {
+                password = ""
+                profiles = try await connection.profiles()
+            }
+        }
+    }
+
+    private func changePassword() {
+        guard let client else { return }
+        run {
+            try await client.changePassword(current: password, new: replacement)
+            password = ""
+            replacement = ""
+            confirmation = ""
+            changingPassword = false
+            profiles = try await client.profiles()
+        }
+    }
+
+    private func loadProfiles() {
+        guard let client else { return }
+        run { profiles = try await client.profiles() }
+    }
+
+    private func selectProfile(_ profile: SiloProfile, pin: String? = nil) {
+        guard let client else { return }
+        run {
+            defer { self.pin = "" }
+            try await client.selectProfile(profile, pin: pin)
+            lockedProfile = nil
+            activeProfile = profile
+        }
+    }
+
+    private func switchProfile() {
+        guard let client else { return }
+        run {
+            activeProfile = nil
+            lockedProfile = nil
+            await client.clearProfile()
+            profiles = try await client.profiles()
+        }
+    }
+
+    private func signOut() {
+        guard let client else { return }
+        run {
+            defer { reset() }
+            try await client.signOut()
+        }
+    }
+
+    private func reset() {
+        client = nil
+        account = nil
+        profiles = nil
+        activeProfile = nil
+        lockedProfile = nil
+        changingPassword = false
+        password = ""
+        replacement = ""
+        confirmation = ""
+        pin = ""
+    }
+
+    private func handleSessionError(_ error: any Error) -> Bool {
+        switch error {
+        case SiloClientError.signedOut: reset()
+        case SiloClientError.pinRequired:
+            lockedProfile = activeProfile
+            activeProfile = nil
+        default: return false
+        }
+        self.error = error.localizedDescription
+        return true
+    }
+
+    private func run(_ work: @escaping @MainActor () async throws -> Void) {
+        guard operation == nil else { return }
+        error = nil
+        operation = Task {
+            defer { operation = nil }
+            do {
+                try await work()
+            } catch is CancellationError {
+                return
+            } catch {
+                if !handleSessionError(error) { self.error = error.localizedDescription }
+            }
+        }
+    }
+}
+
+private struct SiloBrowserView: View {
+    let client: SiloClient
+    let profile: SiloProfile
+    let onSessionError: (any Error) -> Bool
+    @State private var libraries: [SiloLibrary]?
+    @State private var search = ""
+    @State private var error: String?
+
+    var body: some View {
+        Group {
+            let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !term.isEmpty {
+                SiloCatalogView(client: client, scope: .search(term), onSessionError: onSessionError)
+                    .id(term)
+            } else {
+                List {
+                    if let libraries {
+                        if libraries.isEmpty {
+                            ContentUnavailableView("No Libraries", systemImage: "rectangle.stack",
+                                                   description: Text("This profile has no movie or TV libraries."))
+                        }
+                        ForEach(libraries) { library in
+                            NavigationLink {
+                                SiloCatalogView(client: client, scope: .library(library), onSessionError: onSessionError)
+                                    .navigationTitle(library.name)
+                            } label: {
+                                Label(library.name, systemImage: library.symbol)
+                            }
+                            .accessibilityIdentifier("silo.library.\(library.id)")
+                        }
+                    } else if let error {
+                        SiloLoadError(message: error) { Task { await loadLibraries() } }
+                    } else {
+                        ProgressView("Loading Libraries…")
+                    }
+                }
+                .refreshable { await loadLibraries() }
+            }
+        }
+        .searchable(text: $search, prompt: "Search Silo")
+        .task(id: profile.id) { await loadLibraries() }
+    }
+
+    private func loadLibraries() async {
+        error = nil
+        do {
+            libraries = try await client.libraries()
+        } catch is CancellationError {
+            return
+        } catch {
+            if !onSessionError(error) { self.error = error.localizedDescription }
+        }
+    }
+}
+
+private struct SiloLoadError: View {
+    let message: String
+    let retry: () -> Void
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("Couldn’t Load Content", systemImage: "exclamationmark.circle")
+        } description: {
+            Text(message)
+        } actions: {
+            Button("Try Again", action: retry)
+        }
+    }
+}
+
+private struct SiloCatalogView: View {
+    enum Scope {
+        case library(SiloLibrary)
+        case search(String)
+    }
+
+    let client: SiloClient
+    let scope: Scope
+    let onSessionError: (any Error) -> Bool
+    @State private var items: [SiloTitle]?
+    @State private var cursor: String?
+    @State private var loading = false
+    @State private var error: String?
+
+    var body: some View {
+        ScrollView {
+            if let items, !items.isEmpty {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 16)], spacing: 18) {
+                    ForEach(items) { title in
+                        NavigationLink {
+                            SiloTitleView(client: client, summary: title, onSessionError: onSessionError)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                SiloArtwork(url: client.artworkURL(title.poster), symbol: title.kind.symbol, aspect: 2 / 3)
+                                Text(title.title).font(.subheadline.weight(.medium)).lineLimit(2)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .accessibilityIdentifier("silo.title.\(title.id)")
+                    }
+                }
+                .padding()
+                if let cursor {
+                    Button("Load More") { Task { await load(cursor: cursor) } }
+                        .disabled(loading)
+                        .padding(.bottom)
+                }
+            } else if let items, items.isEmpty, error == nil {
+                ContentUnavailableView("No Titles", systemImage: "rectangle.stack")
+            }
+            if let error {
+                SiloLoadError(message: error) { Task { await load(cursor: cursor) } }
+            } else if loading || items == nil {
+                ProgressView("Loading Titles…").padding()
+            }
+        }
+        .task {
+            if case .search = scope {
+                do { try await Task.sleep(for: .milliseconds(300)) }
+                catch { return }
+            }
+            if items == nil { await load() }
+        }
+        .refreshable { await load() }
+    }
+
+    private func load(cursor: String? = nil) async {
+        guard !loading else { return }
+        loading = true
+        error = nil
+        defer { loading = false }
+        do {
+            let result: SiloCatalogPage
+            switch scope {
+            case .library(let library): result = try await client.catalog(library: library, cursor: cursor)
+            case .search(let term): result = try await client.catalog(search: term, cursor: cursor)
+            }
+            try Task.checkCancellation()
+            var seen = Set((cursor == nil ? [] : items ?? []).map(\.id))
+            let next = result.items.filter { seen.insert($0.id).inserted }
+            items = (cursor == nil ? [] : items ?? []) + next
+            self.cursor = cursor == result.nextCursor ? nil : result.nextCursor
+        } catch is CancellationError {
+            return
+        } catch {
+            if !onSessionError(error) { self.error = error.localizedDescription }
+        }
+    }
+}
+
+private struct SiloTitleView: View {
+    let client: SiloClient
+    let summary: SiloTitle
+    let onSessionError: (any Error) -> Bool
+    @State private var detail: SiloTitle?
+    @State private var children: [SiloTitle] = []
+    @State private var loading = true
+    @State private var error: String?
+
+    var body: some View {
+        let title = detail ?? summary
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                SiloArtwork(url: client.artworkURL(title.backdrop ?? title.poster), symbol: title.kind.symbol, aspect: 16 / 9)
+                Text(title.title).font(.largeTitle.bold())
+                let metadata = metadata(for: title)
+                if !metadata.isEmpty { Text(metadata).foregroundStyle(.secondary) }
+                if let overview = title.overview, !overview.isEmpty {
+                    Text(overview).textSelection(.enabled)
+                }
+                if !children.isEmpty {
+                    Text(title.kind == .series ? "Seasons" : "Episodes").font(.title2.bold())
+                    ForEach(children) { child in
+                        NavigationLink {
+                            SiloTitleView(client: client, summary: child, onSessionError: onSessionError)
+                        } label: {
+                            Label(child.title, systemImage: child.kind.symbol)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .accessibilityIdentifier("silo.title.\(child.id)")
+                    }
+                }
+                if loading { ProgressView("Loading Details…") }
+                if let error { SiloLoadError(message: error) { Task { await load() } } }
+            }
+            .frame(maxWidth: 840, alignment: .leading)
+            .padding()
+            .frame(maxWidth: .infinity)
+        }
+        .navigationTitle(title.title)
+        .task { await load() }
+        .refreshable { await load() }
+    }
+
+    private func metadata(for title: SiloTitle) -> String {
+        let episode = title.episodeNumber.map { "Episode \($0)" }
+        let year = title.year.map(String.init)
+        return ([episode, year, title.rating].compactMap { $0 } + (title.genres ?? [])).joined(separator: " · ")
+    }
+
+    private func load() async {
+        loading = true
+        error = nil
+        defer { loading = false }
+        do {
+            if summary.kind != .season { detail = try await client.detail(summary) }
+            children = try await client.children(of: detail ?? summary)
+        } catch is CancellationError {
+            return
+        } catch {
+            if !onSessionError(error) { self.error = error.localizedDescription }
+        }
+    }
+}
+
+private struct SiloArtwork: View {
+    let url: URL?
+    let symbol: String
+    let aspect: CGFloat
+
+    var body: some View {
+        Color.secondary.opacity(0.12)
+            .aspectRatio(aspect, contentMode: .fit)
+            .overlay {
+                AsyncImage(url: url) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFill()
+                    } else {
+                        Image(systemName: symbol).font(.largeTitle).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .clipShape(.rect(cornerRadius: 12))
+            .accessibilityHidden(true)
+    }
+}

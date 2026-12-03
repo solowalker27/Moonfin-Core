@@ -1,0 +1,423 @@
+import Foundation
+
+enum SiloClientError: LocalizedError {
+    case invalidResponse, notSilo, unsupportedAPI(Int), signedOut, http(Int)
+    case profileRequired, pinRequired, invalidPIN, pinLocked, searchUnavailable
+    case playbackUnavailable, incompatibleStream
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidResponse: "Moonfin couldn’t read the Silo response."
+        case .notSilo: "This address didn't respond as a Silo server."
+        case .unsupportedAPI(let major): "This Silo server uses API version \(major). Moonfin supports version 2."
+        case .signedOut: "Your Silo session expired. Sign in again."
+        case .http(401): "Silo rejected the credentials. Check your username and password."
+        case .http(403): "This Silo account doesn’t have permission for that action."
+        case .http(422): "Silo couldn’t accept the values entered. Check the form and try again."
+        case .http(let status): "Silo returned HTTP \(status)."
+        case .profileRequired: "Choose a Silo profile first."
+        case .pinRequired: "Enter the PIN for this Silo profile."
+        case .invalidPIN: "That PIN didn’t match."
+        case .pinLocked: "Silo temporarily locked this profile after too many attempts."
+        case .searchUnavailable: "Search is unavailable for this Silo profile."
+        case .playbackUnavailable: "Silo couldn’t prepare this title for playback."
+        case .incompatibleStream: "Silo couldn’t provide a stream this player can open."
+        }
+    }
+}
+
+actor SiloClient {
+    typealias Transport = @Sendable (URLRequest) async throws -> (Data, Int)
+
+    private struct TokenResponse: Decodable {
+        let accessToken: String
+        let refreshToken: String
+        let expiresIn: TimeInterval
+        let user: SiloAccount?
+
+        enum CodingKeys: String, CodingKey {
+            case accessToken = "access_token"
+            case refreshToken = "refresh_token"
+            case expiresIn = "expires_in"
+            case user
+        }
+    }
+
+    private struct Tokens: Sendable {
+        let access: String
+        let refresh: String
+        let refreshAfter: Date
+
+        init(_ response: TokenResponse) throws {
+            guard !response.accessToken.isEmpty, !response.refreshToken.isEmpty else {
+                throw SiloClientError.invalidResponse
+            }
+            access = response.accessToken
+            refresh = response.refreshToken
+            refreshAfter = Date().addingTimeInterval(max(0, response.expiresIn - max(60, response.expiresIn / 5)))
+        }
+    }
+
+    private struct ProfileScope: Equatable, Sendable {
+        let id: String
+        let proof: String?
+        let expires: Date?
+    }
+
+    enum Scope {
+        case anonymous, account, profile
+    }
+
+    let baseURL: URL
+    private let deviceID: String
+    private let transport: Transport
+    private var tokens: Tokens?
+    private var loginGeneration = UUID()
+    private var profile: ProfileScope?
+    private var profileSelection = UUID()
+    private var refreshTask: Task<Tokens, Error>?
+    private var searchCapabilities: (SearchCapabilities, Date)?
+
+    init(baseURL: URL, deviceID: String, transport: @escaping Transport = { request in
+        let (data, response) = try await MediaServer.response(for: request)
+        return (data, response.statusCode)
+    }) {
+        self.baseURL = baseURL
+        self.deviceID = String(decoding: deviceID.utf8.filter {
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || [45, 46, 58, 95].contains($0)
+        }.prefix(128), as: UTF8.self)
+        self.transport = transport
+    }
+
+    func checkServer() async throws {
+        struct SystemInfo: Decodable {
+            let major: Int
+            let version: String
+            enum CodingKeys: String, CodingKey {
+                case major = "api_major"
+                case version = "server_version"
+            }
+        }
+        let result: SystemInfo
+        do {
+            result = try await decoded(["system", "info"], scope: .anonymous)
+        } catch SiloClientError.http(404), SiloClientError.invalidResponse {
+            throw SiloClientError.notSilo
+        }
+        guard result.major == 2 else { throw SiloClientError.unsupportedAPI(result.major) }
+    }
+
+    func signIn(username: String, password: String) async throws -> SiloAccount {
+        resetSession()
+        let generation = loginGeneration
+        let response: TokenResponse = try await decoded(["auth", "login"], method: "POST",
+            body: JSONEncoder().encode(["username": username, "password": password]), scope: .anonymous)
+        guard generation == loginGeneration else { throw CancellationError() }
+        guard let account = response.user else { throw SiloClientError.invalidResponse }
+        tokens = try Tokens(response)
+        return account
+    }
+
+    func changePassword(current: String, new: String) async throws {
+        _ = try await send(["account", "password"], method: "POST",
+            body: JSONEncoder().encode(["current_password": current, "new_password": new]), scope: .account)
+        if let tokens {
+            _ = try await refreshed(after: tokens, generation: loginGeneration, force: true)
+        }
+    }
+
+    func signOut() async throws {
+        defer { resetSession() }
+        guard tokens != nil else { return }
+        _ = try await send(["auth", "logout"], method: "POST", scope: .account)
+    }
+
+    func profiles() async throws -> [SiloProfile] {
+        let result: SiloItems<SiloProfile> = try await decoded(["profiles"], scope: .account)
+        return result.items
+    }
+
+    func selectProfile(_ choice: SiloProfile, pin: String? = nil) async throws {
+        struct Verification: Decodable {
+            let valid: Bool
+            let token: String?
+            let expiresAt: String?
+            enum CodingKeys: String, CodingKey {
+                case valid
+                case token = "profile_token"
+                case expiresAt = "expires_at"
+            }
+        }
+        let generation = loginGeneration
+        let selection = UUID()
+        profileSelection = selection
+        profile = nil
+        searchCapabilities = nil
+        guard tokens != nil else { throw SiloClientError.signedOut }
+        guard choice.hasPIN else {
+            profile = ProfileScope(id: choice.id, proof: nil, expires: nil)
+            return
+        }
+        guard let pin, !pin.isEmpty else { throw SiloClientError.pinRequired }
+        let response: Verification
+        do {
+            response = try await decoded(["profiles", choice.id, "verify-pin"], method: "POST",
+                body: JSONEncoder().encode(["pin": pin]), scope: .account)
+        } catch SiloClientError.http(429) {
+            throw SiloClientError.pinLocked
+        }
+        guard generation == loginGeneration, selection == profileSelection else { throw CancellationError() }
+        guard response.valid, let proof = response.token, !proof.isEmpty else { throw SiloClientError.invalidPIN }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let expires = response.expiresAt.flatMap { iso.date(from: $0) ?? ISO8601DateFormatter().date(from: $0) }
+        profile = ProfileScope(id: choice.id, proof: proof, expires: expires)
+    }
+
+    func clearProfile() {
+        profileSelection = UUID()
+        profile = nil
+        searchCapabilities = nil
+    }
+
+    func libraries() async throws -> [SiloLibrary] {
+        let result: SiloItems<SiloLibrary> = try await decoded(["user", "libraries"])
+        return result.items.enumerated()
+            .filter { $0.element.catalogType != nil }
+            .sorted {
+                let lhs = $0.element.sortOrder ?? Int.max
+                let rhs = $1.element.sortOrder ?? Int.max
+                return lhs == rhs ? $0.offset < $1.offset : lhs < rhs
+            }
+            .map(\.element)
+    }
+
+    func catalog(library: SiloLibrary? = nil, search: String? = nil, cursor: String? = nil) async throws -> SiloCatalogPage {
+        var query = [URLQueryItem(name: "image_size", value: "medium"), URLQueryItem(name: "limit", value: "100")]
+        if let library {
+            guard let type = library.catalogType else { return SiloCatalogPage(items: []) }
+            query += [URLQueryItem(name: "library_id", value: library.id),
+                      URLQueryItem(name: "type", value: type),
+                      URLQueryItem(name: "sort", value: "title")]
+        }
+        if let search {
+            let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !term.isEmpty else { return SiloCatalogPage(items: []) }
+            let capabilities = try await catalogSearchCapabilities()
+            guard capabilities.allowed != false else { throw SiloClientError.searchUnavailable }
+            query += [URLQueryItem(name: "q", value: term),
+                      URLQueryItem(name: "type", value: capabilities.includesEpisodes == true ? "video_with_episodes" : "video")]
+        }
+        if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
+        return try await decoded(["catalog"], query: query)
+    }
+
+    func detail(_ item: SiloTitle) async throws -> SiloTitle {
+        try await decoded(["catalog", "items", item.id], query: [URLQueryItem(name: "image_size", value: "large")])
+    }
+
+    func children(of item: SiloTitle) async throws -> [SiloTitle] {
+        var query = [URLQueryItem(name: "image_size", value: "medium")]
+        let path: [String]
+        switch item.kind {
+        case .series:
+            path = ["catalog", "series", item.id, "seasons"]
+            query.append(URLQueryItem(name: "include_artwork", value: "true"))
+        case .season:
+            path = ["catalog", "items", item.id, "episodes"]
+        default: return []
+        }
+        let result: SiloItems<SiloTitle> = try await decoded(path, query: query)
+        return result.items
+    }
+
+    nonisolated func artworkURL(_ value: String?) -> URL? {
+        guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty,
+              let parsed = URLComponents(string: value), parsed.user == nil, parsed.password == nil else { return nil }
+        if let scheme = parsed.scheme {
+            guard ["https", "http"].contains(scheme.lowercased()), parsed.host?.isEmpty == false else { return nil }
+            return parsed.url
+        }
+        if value.hasPrefix("//") {
+            return URL(string: (baseURL.scheme ?? "https") + ":" + value)
+        }
+        let base = baseURL.absoluteString
+        let relative = value.hasPrefix("/") ? String(value.dropFirst()) : value
+        return URL(string: (base.hasSuffix("/") ? base : base + "/") + relative)
+    }
+
+    var activeProfileID: String? { profile?.id }
+
+    func decoded<Value: Decodable>(_ path: [String], query: [URLQueryItem] = [], method: String = "GET",
+                                   body: Data? = nil, scope: Scope = .profile) async throws -> Value {
+        let data = try await send(path, query: query, method: method, body: body, scope: scope)
+        do {
+            return try JSONDecoder().decode(Value.self, from: data)
+        } catch {
+            throw SiloClientError.invalidResponse
+        }
+    }
+
+    @discardableResult
+    func send(_ path: [String], query: [URLQueryItem] = [], method: String = "GET",
+              body: Data? = nil, scope: Scope = .profile) async throws -> Data {
+        let generation = loginGeneration
+        let selection = profileSelection
+        let selected = scope == .profile ? profile : nil
+        if scope == .profile {
+            guard let selected else { throw SiloClientError.profileRequired }
+            if let expiry = selected.expires, expiry <= Date() { throw SiloClientError.pinRequired }
+        }
+        let auth: Tokens?
+        if scope == .anonymous {
+            auth = nil
+        } else {
+            guard let tokens else { throw SiloClientError.signedOut }
+            auth = try await refreshed(after: tokens, generation: generation, force: false)
+        }
+        func checkContext() throws {
+            try Task.checkCancellation()
+            guard generation == loginGeneration, scope != .profile || selection == profileSelection else {
+                throw CancellationError()
+            }
+        }
+        try checkContext()
+        var needsRefresh = true
+        var token = auth?.access
+        while true {
+            let request = try request(path, query: query, method: method, body: body, access: token, profile: selected)
+            let (data, status) = try await transport(request)
+            try checkContext()
+            if status == 401, needsRefresh, let current = auth {
+                needsRefresh = false
+                token = try await refreshed(after: current, generation: generation, force: true).access
+                try checkContext()
+                continue
+            }
+            guard (200..<300).contains(status) else {
+                if status == 403, scope == .profile {
+                    struct Problem: Decodable { let code: String?; let type: String? }
+                    let problem = try? JSONDecoder().decode(Problem.self, from: data)
+                    if problem?.code == "profile_verification_required" ||
+                        problem?.type?.hasSuffix("/profile_verification_required") == true {
+                        clearProfile()
+                        throw SiloClientError.pinRequired
+                    }
+                }
+                throw SiloClientError.http(status)
+            }
+            return data
+        }
+    }
+
+    private func request(_ path: [String], query: [URLQueryItem], method: String, body: Data?,
+                         access: String?, profile: ProfileScope?) throws -> URLRequest {
+        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
+            throw ConnectionError.invalidAddress
+        }
+        let characters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+        let segments = try (["api", "v2"] + path).map { part in
+            guard !part.isEmpty, part != ".", part != "..", let encoded = part.addingPercentEncoding(withAllowedCharacters: characters) else {
+                throw ConnectionError.invalidAddress
+            }
+            return encoded
+        }
+        if components.percentEncodedPath.hasSuffix("/") { components.percentEncodedPath.removeLast() }
+        components.percentEncodedPath += "/" + segments.joined(separator: "/")
+        if !query.isEmpty {
+            components.queryItems = query
+            components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        }
+        guard let url = components.url else { throw ConnectionError.invalidAddress }
+        var result = URLRequest(url: url)
+        result.httpMethod = method
+        result.httpBody = body
+        result.setValue("application/json", forHTTPHeaderField: "Accept")
+        if body != nil { result.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        if let access { result.setValue("Bearer \(access)", forHTTPHeaderField: "Authorization") }
+        if let profile {
+            result.setValue(profile.id, forHTTPHeaderField: "X-Profile-Id")
+            if let proof = profile.proof { result.setValue(proof, forHTTPHeaderField: "X-Profile-Token") }
+        }
+        if !deviceID.isEmpty { result.setValue(deviceID, forHTTPHeaderField: "X-Silo-Device-Id") }
+        #if os(tvOS)
+        let platform = "tvos"
+        let device = "Apple TV"
+        #else
+        let platform = "ios"
+        let device = "iPhone or iPad"
+        #endif
+        result.setValue(device, forHTTPHeaderField: "X-Silo-Device-Name")
+        result.setValue(platform, forHTTPHeaderField: "X-Silo-Device-Platform")
+        result.setValue("Moonfin", forHTTPHeaderField: "X-Silo-Client")
+        result.setValue(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1",
+                        forHTTPHeaderField: "X-Silo-Client-Version")
+        return result
+    }
+
+    private func resetSession() {
+        loginGeneration = UUID()
+        tokens = nil
+        refreshTask?.cancel()
+        refreshTask = nil
+        clearProfile()
+    }
+
+    private func refreshed(after previous: Tokens, generation: UUID, force: Bool) async throws -> Tokens {
+        guard generation == loginGeneration, let current = tokens else { throw SiloClientError.signedOut }
+        if current.access != previous.access { return current }
+        if !force, current.refreshAfter > Date() { return current }
+        let task: Task<Tokens, Error>
+        if let refreshTask {
+            task = refreshTask
+        } else {
+            let body = try JSONEncoder().encode(["refresh_token": current.refresh])
+            let request = try request(["auth", "refresh"], query: [], method: "POST", body: body, access: nil, profile: nil)
+            let transport = transport
+            task = Task {
+                let (data, status) = try await transport(request)
+                if status == 401 { throw SiloClientError.signedOut }
+                guard (200..<300).contains(status) else { throw SiloClientError.http(status) }
+                return try Tokens(JSONDecoder().decode(TokenResponse.self, from: data))
+            }
+            refreshTask = task
+        }
+
+        do {
+            let replacement = try await task.value
+            guard generation == loginGeneration else { throw CancellationError() }
+            // Only the first waiter replaces the pair and clears this refresh slot.
+            if tokens?.access == current.access {
+                tokens = replacement
+                refreshTask = nil
+            }
+            return replacement
+        } catch {
+            if generation == loginGeneration, tokens?.access == current.access {
+                refreshTask = nil
+                if case SiloClientError.signedOut = error { resetSession() }
+            }
+            throw error
+        }
+    }
+
+    private struct SearchCapabilities: Decodable {
+        let allowed: Bool?
+        let includesEpisodes: Bool?
+        enum CodingKeys: String, CodingKey {
+            case allowed
+            case includesEpisodes = "video_with_episodes_scope"
+        }
+    }
+
+    private func catalogSearchCapabilities() async throws -> SearchCapabilities {
+        if let (capabilities, expires) = searchCapabilities, expires > Date() { return capabilities }
+        do {
+            let capabilities: SearchCapabilities = try await decoded(["catalog", "search", "capabilities"])
+            searchCapabilities = (capabilities, Date().addingTimeInterval(600))
+            return capabilities
+        } catch SiloClientError.http(404), SiloClientError.invalidResponse {
+            return SearchCapabilities(allowed: nil, includesEpisodes: nil)
+        }
+    }
+}
