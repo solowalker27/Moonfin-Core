@@ -175,7 +175,7 @@ final class CatalogModel {
         guard let server else {
             switch item.id {
             case Self.demoSeries.id: return [Self.demoSeason]
-            case Self.demoSeason.id: return [Self.demoEpisode, Self.demoNextEpisode]
+            case Self.demoSeason.id: return Self.demoEpisodes
             case Self.demoAlbum.id: return [Self.demoSong, Self.demoNextSong]
             default: return []
             }
@@ -201,7 +201,7 @@ final class CatalogModel {
             entries = if let server {
                 try await server.page(.episodes(seriesID: container.id, seasonID: nil)).items
             } else {
-                [Self.demoEpisode, Self.demoNextEpisode].filter { $0.seriesID == container.id }
+                Self.demoEpisodes.filter { $0.seriesID == container.id }
             }
         } else if !loadedChildren.isEmpty {
             entries = loadedChildren
@@ -217,7 +217,7 @@ final class CatalogModel {
         let now = Date.now
         guard let server else {
             return EpisodeQueuePlanner.successors(
-                after: episode, in: [Self.demoEpisode, Self.demoNextEpisode], now: now
+                after: episode, in: Self.demoEpisodes, now: now
             ) ?? []
         }
 
@@ -323,6 +323,10 @@ private extension CatalogModel {
     static let demoNextEpisode = MediaItem(id: "harbor-lights-night-watch", name: "Night Watch", type: "Episode",
         runtimeTicks: 180_000_000, indexNumber: 2, parentIndexNumber: 1, seriesName: "Harbor Lights",
         seriesID: demoSeries.id, seasonID: demoSeason.id)
+    static let demoThirdEpisode = MediaItem(id: "harbor-lights-breakwater", name: "The Breakwater", type: "Episode",
+        runtimeTicks: 180_000_000, indexNumber: 3, parentIndexNumber: 1, seriesName: "Harbor Lights",
+        seriesID: demoSeries.id, seasonID: demoSeason.id)
+    static let demoEpisodes = [demoEpisode, demoNextEpisode, demoThirdEpisode]
     static let demoAlbum = MediaItem(id: "soundings", name: "Soundings", type: "MusicAlbum", productionYear: 2025,
         artists: ["Low Atlas"], mediaType: "Audio")
     static let demoSong = MediaItem(id: "outgoing-tide", name: "Outgoing Tide", type: "Audio", runtimeTicks: 180_000_000,
@@ -334,5 +338,5 @@ private extension CatalogModel {
         MediaItem(id: "shows", name: "TV Shows", type: "CollectionFolder", collectionType: "tvshows"),
         MediaItem(id: "music", name: "Music", type: "CollectionFolder", collectionType: "music")
     ]
-    static let demoItems = [demoMovie, demoFilm, demoSeries, demoEpisode, demoNextEpisode, demoAlbum, demoSong, demoNextSong]
+    static let demoItems = [demoMovie, demoFilm, demoSeries] + demoEpisodes + [demoAlbum, demoSong, demoNextSong]
 }

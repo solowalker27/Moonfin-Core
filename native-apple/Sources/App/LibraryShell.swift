@@ -243,7 +243,8 @@ struct MoonfinLibraryShell: View {
             }
             downloads.download(
                 itemID: item.id, title: item.name, accountID: accountID, request: request,
-                runtimeTicks: demo ? 180_000_000 : item.runtimeTicks, mediaType: item.type, seriesID: item.seriesID
+                runtimeTicks: demo ? 180_000_000 : item.runtimeTicks, mediaType: item.type, seriesID: item.seriesID,
+                episodeMetadata: DownloadEpisodeMetadata(item)
             )
         } catch {
             downloads.error = error.localizedDescription

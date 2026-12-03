@@ -18,6 +18,7 @@ struct DownloadedMedia: Codable, Identifiable {
     var finishedAt: Date? = nil
     var bookmarkUpdatedAt: Date? = nil
     var bookmarkCompleted: Bool? = nil
+    var episodeMetadata: DownloadEpisodeMetadata? = nil
 
     var isBook: Bool { mediaType == "Book" }
 
@@ -110,7 +111,8 @@ final class DownloadLibrary {
 
     func download(
         itemID: String, title: String, accountID: String, request: URLRequest,
-        runtimeTicks: Int64?, mediaType: String, seriesID: String? = nil, automatic: Bool = false
+        runtimeTicks: Int64?, mediaType: String, seriesID: String? = nil, automatic: Bool = false,
+        episodeMetadata: DownloadEpisodeMetadata? = nil
     ) {
         let id = "\(accountID)|\(itemID)"
         if let item = items.first(where: { $0.id == id }) {
@@ -156,7 +158,8 @@ final class DownloadLibrary {
                 let item = DownloadedMedia(
                     id: id, title: title, fileName: fileName, accountID: accountID, itemID: itemID,
                     runtimeTicks: runtimeTicks, mediaType: mediaType, seriesID: seriesID,
-                    automaticallyDownloaded: automatic && !promotedDownloads.contains(id), downloadedAt: .now
+                    automaticallyDownloaded: automatic && !promotedDownloads.contains(id), downloadedAt: .now,
+                    episodeMetadata: episodeMetadata
                 )
                 let destination = file(for: item)
                 if isLocal {
@@ -380,7 +383,8 @@ final class DownloadLibrary {
                 let request = try server.downloadRequest(for: episode.id)
                 download(
                     itemID: episode.id, title: episode.title, accountID: accountID, request: request,
-                    runtimeTicks: episode.runtimeTicks, mediaType: "Episode", seriesID: seriesID, automatic: true
+                    runtimeTicks: episode.runtimeTicks, mediaType: "Episode", seriesID: seriesID, automatic: true,
+                    episodeMetadata: DownloadEpisodeMetadata(seriesName: subscription.title, season: episode.season, episode: episode.number)
                 )
             } catch {
                 smartErrors[accountID, default: [:]][seriesID] = error.localizedDescription
@@ -448,6 +452,7 @@ struct DownloadsView: View {
     var session: ServerSession? = nil
     let play: (DownloadedMedia) -> Void
     @State private var reading: DownloadedMedia?
+    @State private var selectedFilter = DownloadCatalog.Filter.all
 
     private var smartSubscriptions: [SmartDownloadSubscription] {
         library.smartSubscriptions(for: accountID)
@@ -458,6 +463,9 @@ struct DownloadsView: View {
     }
 
     var body: some View {
+        let catalog = DownloadCatalog(items: library.items(for: accountID))
+        let filters = catalog.filters
+        let filter = filters.contains(selectedFilter) ? selectedFilter : .all
         List {
             if let session, !smartSubscriptions.isEmpty {
                 Section("Smart Downloads") {
@@ -492,34 +500,36 @@ struct DownloadsView: View {
                     }
                 }
             }
-            ForEach(library.items(for: accountID)) { item in
-                Button {
+            if filter == .all || filter == .shows {
+                ForEach(catalog.series) { series in
+                    NavigationLink {
+                        DownloadSeriesView(library: library, accountID: accountID, series: series, play: play)
+                    } label: {
+                        LabeledContent {
+                            Text("\(series.episodes.count) episodes")
+                        } label: {
+                            Label(series.title, systemImage: "tv")
+                        }
+                    }
+                    .accessibilityIdentifier("downloads.series.\(series.id)")
+                }
+            }
+            ForEach(catalog.standalone(in: filter)) { item in
+                DownloadMediaRow(library: library, item: item, showSeriesName: true) {
                     if item.isBook { reading = item } else { play(item) }
+                }
+            }
+        }
+        .toolbar {
+            if filters.count > 1 {
+                Menu {
+                    Picker("Media Type", selection: Binding(get: { filter }, set: { selectedFilter = $0 })) {
+                        ForEach(filters) { Text($0.rawValue).tag($0) }
+                    }
                 } label: {
-                    HStack {
-                        Label(item.title, systemImage: item.isBook ? "book" : "play.circle")
-                        if item.bookmarkCompleted == true {
-                            Spacer()
-                            Image(systemName: "checkmark.circle")
-                                .foregroundStyle(.secondary)
-                                .accessibilityHidden(true)
-                        }
-                    }
+                    Label("Filter Downloads", systemImage: "line.3.horizontal.decrease")
                 }
-                .accessibilityValue(item.bookmarkCompleted == true ? "Watched" : "")
-                .accessibilityIdentifier("downloads.item.\(item.itemID ?? item.id)")
-                .swipeActions {
-                    Button("Delete", systemImage: "trash", role: .destructive) {
-                        library.remove(item)
-                    }
-                    if item.automaticallyDownloaded == true {
-                        Button(item.kept == true ? "Allow Automatic Removal" : "Keep Download",
-                               systemImage: item.kept == true ? "pin.slash" : "pin") {
-                            library.setKept(item.kept != true, for: item)
-                        }
-                        .tint(.blue)
-                    }
-                }
+                .accessibilityIdentifier("downloads.filter")
             }
         }
         .overlay {
@@ -543,6 +553,71 @@ struct DownloadsView: View {
             if let session {
                 await library.refreshOfflinePlaybackProgress(session: session)
                 await library.refreshSmartDownloads(session: session)
+            }
+        }
+    }
+}
+
+private struct DownloadSeriesView: View {
+    let library: DownloadLibrary
+    let accountID: String
+    let series: DownloadCatalog.Series
+    let play: (DownloadedMedia) -> Void
+
+    var body: some View {
+        let episodes = DownloadCatalog(items: library.items(for: accountID)).series
+            .first { $0.id == series.id }?.episodes ?? []
+        let seasons = Dictionary(grouping: episodes) { $0.episodeMetadata?.season }
+        List {
+            ForEach(seasons.keys.sorted { ($0 ?? Int.max) < ($1 ?? Int.max) }, id: \.self) { season in
+                Section(season.map { $0 == 0 ? "Specials" : "Season \($0)" } ?? "Episodes") {
+                    ForEach(seasons[season] ?? []) { episode in
+                        DownloadMediaRow(library: library, item: episode, showSeriesName: false) { play(episode) }
+                    }
+                }
+            }
+        }
+        .overlay {
+            if episodes.isEmpty { ContentUnavailableView("No Downloaded Episodes", systemImage: "tv") }
+        }
+        .navigationTitle(series.title)
+    }
+}
+
+private struct DownloadMediaRow: View {
+    let library: DownloadLibrary
+    let item: DownloadedMedia
+    let showSeriesName: Bool
+    let open: () -> Void
+
+    private var subtitle: String {
+        let seriesName = showSeriesName ? item.episodeMetadata?.seriesName : nil
+        return [seriesName, item.episodeMetadata?.numbering].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    var body: some View {
+        Button(action: open) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(item.title, systemImage: item.isBook ? "book" : "play.circle")
+                    if !subtitle.isEmpty { Text(subtitle).font(.footnote).foregroundStyle(.secondary) }
+                }
+                if item.bookmarkCompleted == true {
+                    Spacer()
+                    Image(systemName: "checkmark.circle").foregroundStyle(.secondary).accessibilityHidden(true)
+                }
+            }
+        }
+        .accessibilityValue(item.bookmarkCompleted == true ? "Watched" : "")
+        .accessibilityIdentifier("downloads.item.\(item.itemID ?? item.id)")
+        .swipeActions {
+            Button("Delete", systemImage: "trash", role: .destructive) { library.remove(item) }
+            if item.automaticallyDownloaded == true {
+                Button(item.kept == true ? "Allow Automatic Removal" : "Keep Download",
+                       systemImage: item.kept == true ? "pin.slash" : "pin") {
+                    library.setKept(item.kept != true, for: item)
+                }
+                .tint(.blue)
             }
         }
     }

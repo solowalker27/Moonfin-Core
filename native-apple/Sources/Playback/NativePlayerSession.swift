@@ -71,6 +71,7 @@ final class NativePlayerSession {
     @ObservationIgnored private var editsOriginalMute: Bool?
     @ObservationIgnored private var resumeAfterEdit = true
     @ObservationIgnored private var seeking = false
+    @ObservationIgnored private var lastObservedPlaybackTime: Double?
     @ObservationIgnored private var startedReporting = false
     @ObservationIgnored private var lastProgressReport: Date?
     @ObservationIgnored private var lastReportedPause: Bool?
@@ -298,6 +299,7 @@ final class NativePlayerSession {
         selectExternalSubtitle(nil)
         externalSubtitleTracks = []
         seeking = false
+        lastObservedPlaybackTime = nil
         player.pause()
         if canReportPosition { reportPosition(currentTime) }
         canReportPosition = false
@@ -434,9 +436,13 @@ final class NativePlayerSession {
 
     private func timeChanged(afterSeek: Bool = false) {
         guard !seeking, !isFinished, prompt == nil else { return }
-        if afterSeek && !isLoading { onActivity?() }
 
         let current = currentTime
+        // AVPlayer also posts timeline jumps when a new asset begins playback.
+        if afterSeek, !isLoading, let previous = lastObservedPlaybackTime, abs(previous - current) >= 1 {
+            onActivity?()
+        }
+        lastObservedPlaybackTime = current
         let position = timeline.resolve(playerTime: current)
         if position.isFinished {
             finish(at: position.mediaTime)
@@ -486,6 +492,7 @@ final class NativePlayerSession {
             guard generation == attempt, !Task.isCancelled else { return }
             if landed, timeline.policy?.skipTarget(at: currentTime) == nil {
                 seeking = false
+                lastObservedPlaybackTime = currentTime
                 setEditMute(timeline.resolve(playerTime: currentTime).isMuted)
                 updateSubtitleText()
                 if shouldResume { player.playImmediately(atRate: resumeRate) }
