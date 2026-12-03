@@ -27,7 +27,9 @@ struct MoonfinSettingsView: View {
 
     private var gamesClient: MoonbaseGamesClient? {
         guard let account = accounts.active else { return nil }
-        return MoonbaseGamesClient(server: MediaServer(session: account), companion: accounts.plexMoonbaseEndpoint(for: account))
+        let companion = accounts.plexFeatureMoonbaseEndpoint(for: account)
+        guard account.kind != .plex || companion != nil else { return nil }
+        return MoonbaseGamesClient(server: MediaServer(session: account), companion: companion)
     }
 
     var body: some View {
@@ -58,7 +60,7 @@ struct MoonfinSettingsView: View {
                             Button("Use \(account.userName) on Launch") { accounts.setStartupBehavior(.useThisProfile) }
                         }
                     }
-                    if account.kind != .plex || accounts.plexMoonbaseEndpoint(for: account) != nil {
+                    if account.kind != .plex || accounts.plexFeatureMoonbaseEndpoint(for: account) != nil {
                         Toggle("Show Server Messages on Home", isOn: $showServerMessages)
                             .accessibilityIdentifier("settings.serverMessages")
                     }

@@ -36,6 +36,8 @@ final class Accounts {
     private var federatedDestination: (hit: FederatedSearch.Hit, tab: FederatedSearch.DestinationTab)?
     private var authorizedSearchProfiles: [ServerSession] = []
     private(set) var startupBehavior: AccountStartupBehavior
+    private var plexMoonbaseAddresses: [String: String]
+    private var discoveredMoonbase: (ServerSession, PlexMoonbaseEndpoint)?
     private(set) var alwaysAuthenticate: Bool
     private(set) var isRestoring = false
     private(set) var siloStartup: SiloStartupDestination?
@@ -56,6 +58,7 @@ final class Accounts {
         self.pinTransport = pinTransport
         self.reauthenticate = reauthenticate
         self.siloStore = siloStore
+        plexMoonbaseAddresses = defaults.dictionary(forKey: "plexMoonbaseAddresses") as? [String: String] ?? [:]
         self.kidsMode = kidsMode ?? (demo
             ? KidsMode(keychain: AccountPINKeychain(service: "org.moonfin.native.kids-mode.demo.\(UUID().uuidString)"), restore: false)
             : KidsMode())
@@ -274,9 +277,21 @@ final class Accounts {
 
     func plexMoonbaseEndpoint(for account: ServerSession) -> PlexMoonbaseEndpoint? {
         guard let serverID = plexServerID(for: account),
-              let addresses = defaults.dictionary(forKey: "plexMoonbaseAddresses") as? [String: String],
-              let savedAddress = addresses[serverID] else { return nil }
+              let savedAddress = plexMoonbaseAddresses[serverID] else { return nil }
         return try? PlexMoonbaseEndpoint(savedAddress)
+    }
+
+    func plexFeatureMoonbaseEndpoint(for account: ServerSession) -> PlexMoonbaseEndpoint? {
+        if let explicit = plexMoonbaseEndpoint(for: account) { return explicit }
+        guard discoveredMoonbase?.0 == account else { return nil }
+        return discoveredMoonbase?.1
+    }
+
+    func discoverPlexMoonbase(for account: ServerSession, discovery: PlexMoonbaseDiscovery = .init()) async {
+        guard active == account, !kidsMode.isEnabled, plexFeatureMoonbaseEndpoint(for: account) == nil,
+              let endpoint = try? await discovery.find(for: account), !Task.isCancelled,
+              active == account, !kidsMode.isEnabled, plexMoonbaseEndpoint(for: account) == nil else { return }
+        discoveredMoonbase = (account, endpoint)
     }
 
     func setPlexMoonbaseEndpoint(_ endpoint: PlexMoonbaseEndpoint?, for account: ServerSession) throws {
@@ -288,9 +303,8 @@ final class Accounts {
         for profile in saved where plexServerID(for: profile) == serverID {
             guard try !pins.isServerBacked(for: profile) else { throw PlexMoonbaseError.protectedProfiles }
         }
-        var addresses = defaults.dictionary(forKey: "plexMoonbaseAddresses") as? [String: String] ?? [:]
-        addresses[serverID] = endpoint?.baseURL.absoluteString
-        defaults.set(addresses, forKey: "plexMoonbaseAddresses")
+        plexMoonbaseAddresses[serverID] = endpoint?.baseURL.absoluteString
+        defaults.set(plexMoonbaseAddresses, forKey: "plexMoonbaseAddresses")
     }
 
     private func plexServerID(for account: ServerSession) -> String? {

@@ -23,9 +23,11 @@ struct PlexMoonbaseSettingsView: View {
                     .disabled(address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if accounts.plexMoonbaseEndpoint(for: account) != nil {
                     Button("Remove Address", role: .destructive) { store(nil) }
+                } else if let discovered = accounts.plexFeatureMoonbaseEndpoint(for: account) {
+                    LabeledContent("Detected Companion", value: discovered.baseURL.absoluteString)
                 }
             } footer: {
-                Text("Moonfin uses this address for Moonbase profile PINs on this Plex server. Use an HTTPS address when connecting outside your local network.")
+                Text("Moonfin looks for Moonbase beside your local Plex server. Set an address to use profile PINs or connect to a remote companion over HTTPS.")
             }
             if let error {
                 Text(error).foregroundStyle(.red)

@@ -87,7 +87,7 @@ struct PlexMoonbaseCompanion: Sendable {
         guard account.kind == .plex, let cloudToken = account.plexHome?.cloudToken, !cloudToken.isEmpty,
               !account.token.isEmpty, account.token != cloudToken else { return nil }
 
-        let probe = request(["Moonfin", "Ping"], method: "GET", body: nil, account: account)
+        let probe = probeRequest(for: account)
         let (data, response) = try await transport(probe)
         try Task.checkCancellation()
         guard response.url == probe.url else { return nil }
@@ -102,6 +102,10 @@ struct PlexMoonbaseCompanion: Sendable {
         return result.1.url == request.url ? result : nil
     }
 
+    fileprivate func probeRequest(for account: ServerSession) -> URLRequest {
+        request(["Moonfin", "Ping"], method: "GET", body: nil, account: account)
+    }
+
     private func request(_ path: [String], method: String, body: Data?, account: ServerSession) -> URLRequest {
         let url = path.reduce(endpoint.baseURL) { url, segment in url.appendingPathComponent(segment) }
         var request = URLRequest(url: url, timeoutInterval: 3)
@@ -113,7 +117,7 @@ struct PlexMoonbaseCompanion: Sendable {
         return request
     }
 
-    private struct InstallStatus: Decodable {
+    fileprivate struct InstallStatus: Decodable {
         let installed: Bool
         let pinSupported: Bool?
     }
@@ -123,5 +127,23 @@ struct PlexMoonbaseCompanion: Sendable {
                         newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
             completionHandler(nil)
         }
+    }
+}
+
+struct PlexMoonbaseDiscovery: Sendable {
+    var transport: MoonbasePINClient.Transport = PlexMoonbaseCompanion.defaultTransport
+
+    func find(for account: ServerSession) async throws -> PlexMoonbaseEndpoint? {
+        guard account.kind == .plex, let home = account.plexHome, !home.cloudToken.isEmpty,
+              !account.token.isEmpty, account.token != home.cloudToken,
+              let address = PlexMoonbaseEndpoint.suggested(for: account.baseURL),
+              let endpoint = try? PlexMoonbaseEndpoint(address.absoluteString) else { return nil }
+        let probe = PlexMoonbaseCompanion(endpoint: endpoint).probeRequest(for: account)
+        let (data, response) = try await transport(probe)
+        try Task.checkCancellation()
+        guard response.url == probe.url, response.statusCode == 200,
+              let status = try? JSONDecoder().decode(PlexMoonbaseCompanion.InstallStatus.self, from: data),
+              status.installed else { return nil }
+        return endpoint
     }
 }

@@ -1,6 +1,10 @@
 import SwiftUI
 
 struct MoonfinLibraryShell: View {
+    private struct WatchPartySource: Equatable {
+        let session: ServerSession
+        let companion: PlexMoonbaseEndpoint?
+    }
     private enum DestinationTab: Hashable {
         case home, libraries, downloads, settings, search
     }
@@ -45,6 +49,19 @@ struct MoonfinLibraryShell: View {
         receivesRemoteControl && scenePhase == .active && !kidsModePolicy.enabled && remoteClient != nil
     }
 
+    private var moonbaseEndpoint: PlexMoonbaseEndpoint? {
+        session.flatMap { accounts.plexFeatureMoonbaseEndpoint(for: $0) }
+    }
+
+    private var shouldDiscoverMoonbase: Bool {
+        scenePhase == .active && !kidsModePolicy.enabled && session?.kind == .plex && moonbaseEndpoint == nil
+    }
+
+    private var watchPartySource: WatchPartySource? {
+        guard let session, !kidsModePolicy.enabled, session.kind != .plex || moonbaseEndpoint != nil else { return nil }
+        return WatchPartySource(session: session, companion: moonbaseEndpoint)
+    }
+
     init(accounts: Accounts, session: ServerSession?, demo: Bool) {
         self.accounts = accounts
         self.session = session
@@ -56,11 +73,6 @@ struct MoonfinLibraryShell: View {
         let foreignTab: DestinationTab = accounts.federatedDestinationTab == .libraries ? .libraries : .search
         _selectedTab = State(initialValue: item == nil ? .home : foreignTab)
         _syncPlay = State(initialValue: session.flatMap { $0.kind == .jellyfin ? SyncPlayCoordinator(session: $0) : nil })
-        _watchParties = State(initialValue: session.map {
-            MoonbaseWatchPartyCoordinator(client: MoonbaseWatchPartyClient(
-                server: MediaServer(session: $0), companion: accounts.plexMoonbaseEndpoint(for: $0)
-            ))
-        })
     }
 
     var body: some View {
@@ -69,7 +81,7 @@ struct MoonfinLibraryShell: View {
             playbackSurface
         }
             .modifier(ServerMessagesHost(
-                session: session, companion: session.flatMap { accounts.plexMoonbaseEndpoint(for: $0) },
+                session: session, companion: moonbaseEndpoint,
                 allowed: !kidsModePolicy.enabled, playerPresented: playback != nil
             ))
             .environment(\.kidsModePolicy, kidsModePolicy)
@@ -94,8 +106,20 @@ struct MoonfinLibraryShell: View {
             .task(id: syncPlay?.selection) {
                 await presentSyncPlay(syncPlay?.selection)
             }
-            .task(id: kidsModePolicy.enabled) {
-                if !kidsModePolicy.enabled { await watchParties?.checkAvailability() }
+            .task(id: shouldDiscoverMoonbase) {
+                if shouldDiscoverMoonbase, let session { await accounts.discoverPlexMoonbase(for: session) }
+            }
+            .task(id: watchPartySource) {
+                watchParties?.disconnect()
+                guard let source = watchPartySource else {
+                    watchParties = nil
+                    return
+                }
+                let coordinator = MoonbaseWatchPartyCoordinator(client: MoonbaseWatchPartyClient(
+                    server: MediaServer(session: source.session), companion: source.companion
+                ))
+                watchParties = coordinator
+                await coordinator.checkAvailability()
             }
             .task(id: watchParties?.monitorID) {
                 await watchParties?.monitor(watchParties?.monitorID)

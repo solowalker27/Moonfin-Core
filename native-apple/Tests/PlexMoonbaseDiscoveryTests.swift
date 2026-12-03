@@ -38,6 +38,35 @@ final class PlexMoonbaseDiscoveryTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testDiscoveredCompanionAppliesToTheAuthorizedProfileAndManualAddressWins() async throws {
+        let domain = "org.moonfin.native.test.plex-discovery.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        let keychain = AccountKeychain(service: domain)
+        defer {
+            try? keychain.save([])
+            defaults.removePersistentDomain(forName: domain)
+        }
+        let accounts = Accounts(demo: false, keychain: keychain, pins: AccountPINKeychain(service: domain + ".pins"),
+                                defaults: defaults, kidsMode: KidsMode(restore: false))
+        let account = try session("http://localhost:32400")
+        let refreshed = try session("http://localhost:32400", token: "rotated-pms-token")
+        let discovery = PlexMoonbaseDiscovery(transport: { try Self.response(to: $0, body: #"{"installed":true}"#) })
+        await accounts.discoverPlexMoonbase(for: account, discovery: discovery)
+        XCTAssertNil(accounts.plexFeatureMoonbaseEndpoint(for: account))
+
+        try accounts.add(account)
+        await accounts.discoverPlexMoonbase(for: account, discovery: discovery)
+        XCTAssertEqual(accounts.plexFeatureMoonbaseEndpoint(for: account)?.baseURL.absoluteString, "http://localhost:32500")
+        XCTAssertNil(accounts.plexMoonbaseEndpoint(for: account))
+        XCTAssertNil(accounts.plexFeatureMoonbaseEndpoint(for: refreshed))
+
+        let manual = try PlexMoonbaseEndpoint("https://moonbase.example.com/bridge")
+        try accounts.setPlexMoonbaseEndpoint(manual, for: account)
+        XCTAssertEqual(accounts.plexFeatureMoonbaseEndpoint(for: account), manual)
+        XCTAssertEqual(accounts.plexMoonbaseEndpoint(for: account), manual)
+    }
+
     private func session(_ address: String, token: String = "pms-test",
                          home: PlexHomeCredential? = .init(cloudToken: "cloud-test", serverIdentifier: "pms")) throws -> ServerSession {
         ServerSession(baseURL: try ServerAddress.parse(address), serverName: "Plex", kind: .plex,
