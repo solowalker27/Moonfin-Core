@@ -42,3 +42,12 @@ bridge cannot apply source-timed mutes.
 The iOS Xcode project uses the sibling AetherEngine checkout on the
 feat/edl-pcm-mute branch. Keep it next to Moonfin-Core when building this
 work in progress.
+
+Restoring the sibling AetherEngine checkout
+
+The PCM changes and their tests are preserved in
+`aetherengine-edl-pcm-mute.patch`. From a clean AetherEngine checkout at
+revision `34f149ba2dd483f490dca13a5a3027d58a9956f5` with Moonfin-Core beside
+it, run `git apply ../Moonfin-Core/docs/aetherengine-edl-pcm-mute.patch`.
+The revision is on the AetherEngine fork's
+`feat/client-credential-provider-7.62.1` branch.
