@@ -1,6 +1,9 @@
 import Foundation
 import XCTest
 @testable import MoonfinNative
+#if os(iOS)
+import AVFoundation
+#endif
 
 final class PlaybackTests: XCTestCase {
     // Ported from test/playback/edl_playback_policy_test.dart.
@@ -139,6 +142,22 @@ final class PlaybackTests: XCTestCase {
         XCTAssertNil(policy)
     }
 
+    func testSameOriginRedirectPreservesTheSelectedVersionAndAuthorization() throws {
+        let originalURL = server.appending(path: "Plugins/Edl/ByItem").appending(component: itemID)
+            .appending(queryItems: [URLQueryItem(name: "mediaSourceId", value: versionID)])
+        var original = URLRequest(url: originalURL)
+        original.setValue(authorization, forHTTPHeaderField: "Authorization")
+
+        let destination = URL(string: "https://example.test/canonical/jellyfin/Plugins/Edl/ByItem/" + itemID)!
+        let redirect = try XCTUnwrap(PlaybackHTTP.redirectedRequest(from: original, to: URLRequest(url: destination)))
+        XCTAssertEqual(redirect.url?.path, destination.path)
+        XCTAssertEqual(redirect.url?.query, originalURL.query)
+        XCTAssertEqual(redirect.value(forHTTPHeaderField: "Authorization"), authorization)
+
+        let differentOrigin = URLRequest(url: URL(string: "https://another.example.test/edl")!)
+        XCTAssertNil(PlaybackHTTP.redirectedRequest(from: original, to: differentOrigin))
+    }
+
     func testDynamicMediaSourceDoesNotFallBackToTheDefaultExport() async throws {
         let service = service { _ in XCTFail("Should leave plugin untouched for a dynamic source") }
         let policy = try await service.load(itemID: itemID, mediaSourceID: "dynamic-stream")
@@ -211,3 +230,87 @@ final class PlaybackTests: XCTestCase {
         }
     }
 }
+
+#if os(iOS)
+final class NativePlayerTests: XCTestCase {
+    // Player-level translations of startup cuts, mute and failure choices
+    // from test/playback/playback_manager_edl_test.dart using bundled media.
+    @MainActor
+    func testStartupSeeksPastACutAndAppliesTheNextMute() async throws {
+        let session = try NativePlayerSession(request: demoRequest()) { _, _ in
+            try EdlPlaybackPolicy.parse("0 4 cut\n4 8 mute")
+        }
+        defer { session.stop() }
+
+        await session.start()
+
+        XCTAssertNil(session.prompt)
+        XCTAssertNotNil(session.player.currentItem)
+        XCTAssertTrue(session.player.isMuted)
+        XCTAssertEqual(session.player.currentTime().seconds, 4, accuracy: 0.5)
+    }
+
+    @MainActor
+    func testStartupInsideTheFinalCutFinishesWithoutOpeningMedia() async throws {
+        var request = try demoRequest()
+        request.resumeTicks = 160_000_000
+        request.runtimeTicks = 180_000_000
+        let session = NativePlayerSession(request: request) { _, _ in
+            try EdlPlaybackPolicy.parse("15 22 cut")
+        }
+        defer { session.stop() }
+
+        await session.start()
+
+        XCTAssertTrue(session.isFinished)
+        XCTAssertNil(session.player.currentItem)
+    }
+
+    @MainActor
+    func testPlaybackWaitsForExplicitApprovalWhenEditLookupFails() async throws {
+        let session = try NativePlayerSession(request: demoRequest()) { _, _ in
+            throw PlaybackFailure("Edit service unavailable")
+        }
+        defer { session.stop() }
+
+        await session.start()
+
+        XCTAssertEqual(session.prompt, .edit("Edit service unavailable"))
+        XCTAssertNil(session.player.currentItem)
+
+        await session.playWithoutEdits()
+
+        XCTAssertNil(session.prompt)
+        XCTAssertNotNil(session.player.currentItem)
+        XCTAssertFalse(session.player.isMuted)
+    }
+
+    @MainActor
+    func testLocalFileStartsAtSavedPositionAndReportsItOnClose() async throws {
+        var request = try demoRequest()
+        request.resumeTicks = 30_000_000
+        var reported: [Int64] = []
+        let session = NativePlayerSession(request: request, onPosition: { reported.append($0) })
+
+        await session.start()
+        defer { session.stop() }
+
+        XCTAssertNil(session.prompt)
+        XCTAssertEqual(session.player.currentTime().seconds, 3, accuracy: 0.5)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(reported.first), request.resumeTicks)
+
+        session.stop()
+
+        XCTAssertGreaterThanOrEqual(reported.count, 2)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(reported.last), request.resumeTicks)
+    }
+
+    private func demoRequest() throws -> PlaybackRequest {
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "Demo", withExtension: "mp4"))
+        return PlaybackRequest(
+            title: "Demo", itemID: "demo-edl", serverURL: nil, userID: "", authorization: "",
+            accessToken: "", usesJellyfinEDL: true, localURL: url
+        )
+    }
+}
+#endif
