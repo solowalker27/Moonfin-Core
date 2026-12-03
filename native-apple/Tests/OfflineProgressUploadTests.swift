@@ -95,7 +95,7 @@ final class OfflineProgressUploadTests: XCTestCase {
         let completed = OfflineProgressUpdate(itemID: "episode", mediaSourceID: nil,
                                               runtimeTicks: nil, ticks: 0, completed: true)
         let played = try client.uploadRequest(completed)
-        XCTAssertEqual(played.url?.path, "/jellyfin/Users/user/PlayedItems/episode")
+        XCTAssertEqual(played.url?.path, "/jellyfin/UserPlayedItems/episode")
         XCTAssertEqual(played.httpMethod, "POST")
     }
 

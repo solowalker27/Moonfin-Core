@@ -83,6 +83,45 @@ final class LiveSmartDownloadsTests: XCTestCase {
         _ = try await server.send(reset)
     }
 
+    @MainActor
+    func testRealJellyfinAcceptsOfflineResumeAndCompletionFromAReopenedLibrary() async throws {
+        let (server, _, episodes) = try await fixture(requireDisposableServer: true)
+        let session = server.session
+        let episode = try XCTUnwrap(episodes.first { $0.season == 1 && $0.number == 2 })
+        let reset = try server.request(for: .played(episode.id, enabled: false))
+        let reader = OfflineResumeReader(server: server)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let recorded = DownloadedMedia(
+            id: "\(session.accountID)|\(episode.id)", title: episode.title, fileName: "offline.mp4",
+            accountID: session.accountID, itemID: episode.id, runtimeTicks: episode.runtimeTicks, mediaType: "Episode"
+        )
+        try Data([1]).write(to: folder.appendingPathComponent(recorded.fileName))
+        try JSONEncoder().encode([recorded]).write(to: folder.appendingPathComponent("index.json"))
+        do {
+            _ = try await server.send(reset)
+            let ticks: Int64 = 80_000_000
+            DownloadLibrary(folder: folder).savePosition(ticks, for: recorded)
+            let reopened = DownloadLibrary(folder: folder)
+            XCTAssertEqual(reopened.items(for: session.accountID).first?.bookmarkPendingSync, true)
+            await reopened.refreshOfflinePlaybackProgress(session: session, includeSynced: false)
+            let partial = try await reader.bookmark(for: episode.id)
+            XCTAssertEqual(partial?.ticks, ticks)
+            XCTAssertEqual(partial?.completed, false)
+
+            reopened.finishOfflinePlayback(for: recorded)
+            await reopened.refreshOfflinePlaybackProgress(session: session, includeSynced: false)
+            let completed = try await reader.bookmark(for: episode.id)
+            XCTAssertEqual(completed?.completed, true)
+            XCTAssertEqual(reopened.items(for: session.accountID).first?.bookmarkPendingSync, false)
+        } catch {
+            _ = try? await server.send(reset)
+            throw error
+        }
+        _ = try await server.send(reset)
+    }
+
     private func fixture(requireDisposableServer: Bool = false) async throws -> (MediaServer, MediaItem, [SmartDownloadEpisode]) {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_LIVE_JELLYFIN_URL"],
