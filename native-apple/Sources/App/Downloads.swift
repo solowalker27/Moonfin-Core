@@ -58,21 +58,39 @@ struct DownloadedMedia: Codable, Identifiable {
 
 @MainActor @Observable
 final class DownloadLibrary {
+    static let production = DownloadLibrary(demo: false)
     private(set) var items: [DownloadedMedia] = []
     private(set) var transfers: [String: String] = [:]
+    private(set) var transferProgress: [String: Double] = [:]
     var error: String?
     let folder: URL
 
-    private struct Transfer {
+    private struct Transfer: Codable {
         let accountID: String
         let itemID: String
+        let title: String
+        let runtimeTicks: Int64?
+        let mediaType: String
         let seriesID: String?
-        let automatic: Bool
+        var automatic: Bool
+        let episodeMetadata: DownloadEpisodeMetadata?
+        let mediaSourceID: String?
+
+        var id: String { "\(accountID)|\(itemID)" }
     }
 
+    private struct PendingDownload: Codable {
+        let attempt: UUID
+        var transfer: Transfer
+        var fileName: String?
+    }
+
+    private let background: (any BackgroundDownloadTransport)?
     private var tasks: [String: Task<Void, Never>] = [:]
     private var transferDetails: [String: Transfer] = [:]
-    private var promotedDownloads: Set<String> = []
+    private var pending: [UUID: PendingDownload] = [:]
+    private var backgroundAttempts: [String: UUID] = [:]
+    private var restoring: Set<UUID> = []
     private var subscriptions: [SmartDownloadSubscription] = []
     private var failedDownloads: [FailedDownload] = []
     private var refreshingAccounts: Set<String> = []
@@ -83,6 +101,7 @@ final class DownloadLibrary {
     private var index: URL { folder.appendingPathComponent("index.json") }
     private var subscriptionsIndex: URL { folder.appendingPathComponent("smart-downloads.json") }
     private var failedIndex: URL { folder.appendingPathComponent("failed-downloads.json") }
+    private var pendingIndex: URL { folder.appendingPathComponent("pending-downloads.json") }
 
     convenience init(demo: Bool) {
         let fileManager = FileManager.default
@@ -90,11 +109,12 @@ final class DownloadLibrary {
             ? fileManager.temporaryDirectory
             : fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let directory = parent.appendingPathComponent(demo ? "MoonfinDemo-\(UUID())" : "MoonfinDownloads", isDirectory: true)
-        self.init(folder: directory)
+        self.init(folder: directory, background: demo ? nil : BackgroundDownloadSession.shared)
     }
 
-    init(folder: URL) {
+    init(folder: URL, background: (any BackgroundDownloadTransport)? = nil) {
         self.folder = folder
+        self.background = background
         let fileManager = FileManager.default
         do {
             try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -114,9 +134,23 @@ final class DownloadLibrary {
             if fileManager.fileExists(atPath: failedIndex.path) {
                 failedDownloads = try JSONDecoder().decode([FailedDownload].self, from: Data(contentsOf: failedIndex))
             }
+            if background != nil, fileManager.fileExists(atPath: pendingIndex.path) {
+                let records = try JSONDecoder().decode([PendingDownload].self, from: Data(contentsOf: pendingIndex))
+                for record in records where backgroundAttempts[record.transfer.id] == nil {
+                    pending[record.attempt] = record
+                    backgroundAttempts[record.transfer.id] = record.attempt
+                    restoring.insert(record.attempt)
+                    begin(record.transfer)
+                }
+            }
         } catch {
             self.error = error.localizedDescription
         }
+        background?.connect { [weak self] event in self?.receive(event) }
+    }
+
+    func transferIDs(for accountID: String) -> [String] {
+        transferDetails.values.filter { $0.accountID == accountID }.map(\.id).sorted()
     }
 
     func items(for accountID: String) -> [DownloadedMedia] {
@@ -137,20 +171,37 @@ final class DownloadLibrary {
             if !automatic && item.automaticallyDownloaded == true { setKept(true, for: item) }
             return
         }
-        if let transfer = transferDetails[id] {
-            if !automatic && transfer.automatic { promotedDownloads.insert(id) }
+        if var transfer = transferDetails[id] {
+            if !automatic && transfer.automatic {
+                transfer.automatic = false
+                if let attempt = backgroundAttempts[id], var record = pending[attempt] {
+                    record.transfer = transfer
+                    do { try setPending(record) }
+                    catch { self.error = error.localizedDescription; return }
+                }
+                transferDetails[id] = transfer
+            }
             return
         }
-        transfers[id] = title
-        transferDetails[id] = Transfer(accountID: accountID, itemID: itemID, seriesID: seriesID, automatic: automatic)
-        tasks[id] = Task {
-            defer {
-                transfers[id] = nil
-                tasks[id] = nil
-                transferDetails[id] = nil
-                promotedDownloads.remove(id)
+        let transfer = Transfer(accountID: accountID, itemID: itemID, title: title, runtimeTicks: runtimeTicks,
+                                mediaType: mediaType, seriesID: seriesID, automatic: automatic,
+                                episodeMetadata: episodeMetadata, mediaSourceID: mediaSourceID)
+        let isLocal = request.url?.isFileURL == true
+        begin(transfer)
+        if !isLocal, let background {
+            do {
+                let attempt = UUID()
+                try setPending(PendingDownload(attempt: attempt, transfer: transfer))
+                backgroundAttempts[id] = attempt
+                background.start(request, id: attempt)
+            } catch {
+                recordFailure(error, for: transfer)
+                end(transfer)
             }
-            let isLocal = request.url?.isFileURL == true
+            return
+        }
+        tasks[id] = Task {
+            defer { end(transfer) }
             var temporaryURL: URL?
             defer {
                 if let temporaryURL { try? FileManager.default.removeItem(at: temporaryURL) }
@@ -171,45 +222,124 @@ final class DownloadLibrary {
                     suggestedName = response.suggestedFilename
                 }
                 try Task.checkCancellation()
-                let suffix = suggestedName.map { URL(fileURLWithPath: $0).pathExtension } ?? ""
-                let fileName = suffix.isEmpty ? UUID().uuidString : UUID().uuidString + "." + suffix
-                let item = DownloadedMedia(
-                    id: id, title: title, fileName: fileName, accountID: accountID, itemID: itemID,
-                    runtimeTicks: runtimeTicks, mediaType: mediaType, seriesID: seriesID,
-                    automaticallyDownloaded: automatic && !promotedDownloads.contains(id), downloadedAt: .now,
-                    episodeMetadata: episodeMetadata
-                )
-                let destination = file(for: item)
-                if isLocal {
-                    try FileManager.default.copyItem(at: source, to: destination)
-                } else {
-                    try FileManager.default.moveItem(at: source, to: destination)
-                }
-                do {
-                    guard !DownloadedMedia.available([item], in: folder).isEmpty else {
-                        throw URLError(.cannotDecodeContentData)
-                    }
-                    try setItems(items + [item])
-                } catch {
-                    try? FileManager.default.removeItem(at: destination)
-                    throw error
-                }
-                discardFailure(id, accountID: accountID)
+                let current = transferDetails[id] ?? transfer
+                let name = fileName(for: UUID(), suggested: suggestedName)
+                try finishDownload(current, source: source, fileName: name, copy: isLocal)
             } catch where Task.isCancelled {
                 return
             } catch {
-                if automatic, !promotedDownloads.contains(id), let seriesID {
-                    smartErrors[accountID, default: [:]][seriesID] = error.localizedDescription
-                } else {
-                    let reason = (error as? URLError)?.code == .notConnectedToInternet
-                        ? "The server is unreachable. Reconnect and try again." : "The download couldn’t be saved."
-                    self.error = reason
-                    let failure = FailedDownload(id: id, accountID: accountID, itemID: itemID, title: title,
-                        runtimeTicks: runtimeTicks, mediaType: mediaType, seriesID: seriesID, episodeMetadata: episodeMetadata,
-                        mediaSourceID: mediaSourceID, reason: reason)
-                    saveFailures(failedDownloads.filter { $0.id != id } + [failure])
-                }
+                recordFailure(error, for: transferDetails[id] ?? transfer)
             }
+        }
+    }
+
+    private func begin(_ transfer: Transfer) {
+        transfers[transfer.id] = transfer.title
+        transferDetails[transfer.id] = transfer
+    }
+
+    private func end(_ transfer: Transfer) {
+        transfers[transfer.id] = nil
+        transferDetails[transfer.id] = nil
+        transferProgress[transfer.id] = nil
+        tasks[transfer.id] = nil
+    }
+
+    private func receive(_ event: BackgroundDownloadEvent) {
+        switch event {
+        case .recovered(let nativeIDs):
+            for attempt in restoring.subtracting(nativeIDs) {
+                guard let record = pending[attempt] else { continue }
+                do {
+                    guard let name = record.fileName else { throw URLError(.networkConnectionLost) }
+                    try finishDownload(record.transfer, source: nil, fileName: name, copy: false)
+                } catch {
+                    recordFailure(error, for: record.transfer)
+                }
+                endBackground(record)
+            }
+            for id in nativeIDs where pending[id] == nil { background?.cancel(id) }
+            restoring.removeAll()
+        case .progress(let attempt, let received, let expected):
+            guard let record = pending[attempt], backgroundAttempts[record.transfer.id] == attempt else { return }
+            transferProgress[record.transfer.id] = expected > 0 ? Double(max(0, min(received, expected))) / Double(expected) : nil
+        case .completed(let attempt, let source, let suggestedName):
+            guard var record = pending[attempt], backgroundAttempts[record.transfer.id] == attempt else { return }
+            do {
+                let name = fileName(for: attempt, suggested: suggestedName)
+                record.fileName = name
+                try setPending(record)
+                try finishDownload(record.transfer, source: source, fileName: name, copy: false)
+            } catch {
+                recordFailure(error, for: record.transfer)
+            }
+            endBackground(record)
+        case .failed(let attempt, let error):
+            guard let record = pending[attempt], backgroundAttempts[record.transfer.id] == attempt else { return }
+            recordFailure(error, for: record.transfer)
+            endBackground(record)
+        }
+    }
+
+    private func setPending(_ record: PendingDownload, active: Bool = true) throws {
+        var updated = pending
+        updated[record.attempt] = active ? record : nil
+        let data = try JSONEncoder().encode(Array(updated.values))
+        try data.write(to: pendingIndex, options: .atomic)
+        pending = updated
+    }
+
+    private func endBackground(_ record: PendingDownload) {
+        do { try setPending(record, active: false) }
+        catch { self.error = error.localizedDescription }
+        backgroundAttempts[record.transfer.id] = nil
+        end(record.transfer)
+    }
+
+    private func fileName(for id: UUID, suggested: String?) -> String {
+        let suffix = suggested.map { URL(fileURLWithPath: $0).pathExtension } ?? ""
+        let allowed = suffix.utf8.count <= 12 && suffix.utf8.allSatisfy {
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0)
+        }
+        return allowed && !suffix.isEmpty ? id.uuidString + "." + suffix : id.uuidString
+    }
+
+    private func finishDownload(_ transfer: Transfer, source: URL?, fileName: String, copy: Bool) throws {
+        if items.contains(where: { $0.id == transfer.id }) { return }
+        guard fileName == URL(fileURLWithPath: fileName).lastPathComponent else { throw URLError(.cannotCreateFile) }
+        let item = DownloadedMedia(
+            id: transfer.id, title: transfer.title, fileName: fileName, accountID: transfer.accountID,
+            itemID: transfer.itemID, runtimeTicks: transfer.runtimeTicks, mediaType: transfer.mediaType,
+            seriesID: transfer.seriesID, automaticallyDownloaded: transfer.automatic, downloadedAt: .now,
+            episodeMetadata: transfer.episodeMetadata
+        )
+        let destination = file(for: item)
+        if let source {
+            if copy { try FileManager.default.copyItem(at: source, to: destination) }
+            else { try FileManager.default.moveItem(at: source, to: destination) }
+        }
+        do {
+            guard !DownloadedMedia.available([item], in: folder).isEmpty else { throw URLError(.cannotDecodeContentData) }
+            try setItems(items + [item])
+        } catch {
+            try? FileManager.default.removeItem(at: destination)
+            throw error
+        }
+        discardFailure(transfer.id, accountID: transfer.accountID)
+    }
+
+    private func recordFailure(_ error: Error, for transfer: Transfer) {
+        if transfer.automatic, let seriesID = transfer.seriesID {
+            smartErrors[transfer.accountID, default: [:]][seriesID] = "The download couldn’t be saved."
+        } else {
+            let reason = (error as? URLError)?.code == .notConnectedToInternet
+                ? "The server is unreachable. Reconnect and try again." : "The download couldn’t be saved."
+            self.error = reason
+            let failure = FailedDownload(id: transfer.id, accountID: transfer.accountID, itemID: transfer.itemID,
+                title: transfer.title, runtimeTicks: transfer.runtimeTicks, mediaType: transfer.mediaType,
+                seriesID: transfer.seriesID, episodeMetadata: transfer.episodeMetadata,
+                mediaSourceID: transfer.mediaSourceID, reason: reason)
+            saveFailures(failedDownloads.filter { $0.id != transfer.id } + [failure])
         }
     }
 
@@ -269,7 +399,16 @@ final class DownloadLibrary {
             skipEpisode(transfer.itemID, seriesID: seriesID, accountID: transfer.accountID)
         }
         if let transfer = transferDetails[id] { discardFailure(id, accountID: transfer.accountID) }
-        tasks[id]?.cancel()
+        cancelTransfer(id)
+    }
+
+    private func cancelTransfer(_ id: String) {
+        if let attempt = backgroundAttempts[id], let record = pending[attempt] {
+            endBackground(record)
+            background?.cancel(attempt)
+        } else {
+            tasks[id]?.cancel()
+        }
     }
 
     func remove(_ item: DownloadedMedia) {
@@ -363,11 +502,10 @@ final class DownloadLibrary {
         let remaining = subscriptions.filter { $0.accountID != accountID || $0.seriesID != seriesID }
         guard saveSubscriptions(remaining) else { return false }
         smartErrors[accountID]?[seriesID] = nil
-        for (id, transfer) in transferDetails
-        where transfer.accountID == accountID && transfer.seriesID == seriesID &&
-            transfer.automatic && !promotedDownloads.contains(id) {
-            tasks[id]?.cancel()
+        let automatic = transferDetails.values.filter {
+            $0.accountID == accountID && $0.seriesID == seriesID && $0.automatic
         }
+        for transfer in automatic { cancelTransfer(transfer.id) }
         return true
     }
 
@@ -521,7 +659,7 @@ struct DownloadsView: View {
     }
 
     private var transfers: [String] {
-        library.transfers.keys.filter { $0.hasPrefix(accountID + "|") }.sorted()
+        library.transferIDs(for: accountID)
     }
 
     var body: some View {
@@ -553,9 +691,15 @@ struct DownloadsView: View {
                 Section("In Progress") {
                     ForEach(transfers, id: \.self) { id in
                         HStack {
-                            ProgressView()
-                            Text(library.transfers[id, default: "Downloading"])
-                            Spacer()
+                            if let fraction = library.transferProgress[id] {
+                                ProgressView(value: fraction) {
+                                    Text(library.transfers[id, default: "Downloading"])
+                                }
+                            } else {
+                                ProgressView()
+                                Text(library.transfers[id, default: "Downloading"])
+                                Spacer()
+                            }
                             Button("Cancel", systemImage: "xmark.circle") { library.cancel(id) }
                                 .labelStyle(.iconOnly)
                                 .buttonStyle(.borderless)

@@ -4,6 +4,7 @@ import SwiftUI
 struct MoonfinNativeApp: App {
     @State private var accounts: Accounts
     #if os(iOS)
+    @UIApplicationDelegateAdaptor(MoonfinDownloadAppDelegate.self) private var downloadDelegate
     @State private var downloads: DownloadLibrary
     #endif
     @AppStorage("appearance") private var appearance = Appearance.system
@@ -16,7 +17,7 @@ struct MoonfinNativeApp: App {
         fresh = arguments.contains("--fresh")
         _accounts = State(initialValue: Accounts(demo: demo))
         #if os(iOS)
-        _downloads = State(initialValue: DownloadLibrary(demo: demo))
+        _downloads = State(initialValue: demo ? DownloadLibrary(demo: true) : .production)
         #endif
     }
 
