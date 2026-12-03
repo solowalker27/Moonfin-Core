@@ -18,6 +18,10 @@ struct NativeGamePlaybackView: View {
     @State private var savesBusy = false
     @State private var saveMessage: String?
     @State private var showsSaveOptions = false
+    @State private var hasManualCheckpoint = false
+    @State private var freshIntentResolved = false
+    @State private var showsFreshCloseOptions = false
+    @State private var closing = false
     @State private var diskState: NativeGameDiskState?
     @State private var showsDiskOptions = false
     @State private var diskBusy = false
@@ -25,7 +29,7 @@ struct NativeGamePlaybackView: View {
 
     private var playbackSuspended: Bool {
         paused || scenePhase != .active || showsSaveOptions || savesBusy || saveMessage != nil
-            || showsDiskOptions || diskBusy || diskMessage != nil
+            || showsDiskOptions || diskBusy || diskMessage != nil || showsFreshCloseOptions || closing
     }
 
     var body: some View {
@@ -51,7 +55,7 @@ struct NativeGamePlaybackView: View {
                                 .accessibilityIdentifier("games.frame")
                             #if os(iOS)
                             iPhoneGameControls(runner: runner)
-                                .disabled(paused)
+                                .disabled(playbackSuspended)
                                 .padding([.horizontal, .bottom])
                             #endif
                         }
@@ -62,19 +66,18 @@ struct NativeGamePlaybackView: View {
                 .navigationTitle(game.title)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Close", systemImage: "xmark") { dismiss() }
-                            .accessibilityIdentifier("games.close")
+                        closeControl
                     }
                     ToolbarItem(placement: .primaryAction) {
                         Button(paused ? "Resume" : "Pause", systemImage: paused ? "play.fill" : "pause.fill") {
                             paused.toggle()
                         }
-                        .disabled(frame == nil)
+                        .disabled(frame == nil || closing)
                         .accessibilityIdentifier("games.pause")
                     }
                     ToolbarItem(placement: .primaryAction) {
                         Button("Game Saves", systemImage: "tray.full") { showsSaveOptions = true }
-                            .disabled(frame == nil || savesBusy)
+                            .disabled(frame == nil || savesBusy || closing)
                             .accessibilityIdentifier("games.saves")
                     }
                     ToolbarItem(placement: .primaryAction) {
@@ -84,6 +87,11 @@ struct NativeGamePlaybackView: View {
                 .confirmationDialog("Game Saves", isPresented: $showsSaveOptions) {
                     Button("Save State", systemImage: "square.and.arrow.down") { Task { await saveState() } }
                     Button("Load State", systemImage: "arrow.counterclockwise") { Task { await loadState() } }
+                    if hasManualCheckpoint {
+                        Button("Load Manual Checkpoint", systemImage: "clock.arrow.circlepath") {
+                            Task { await loadState(checkpoint: true) }
+                        }
+                    }
                 }
                 .alert("Game Saves", isPresented: Binding(get: { saveMessage != nil }, set: { if !$0 { saveMessage = nil } })) {
                     Button("OK", role: .cancel) { saveMessage = nil }
@@ -98,11 +106,24 @@ struct NativeGamePlaybackView: View {
         }
     }
 
+    private var closeControl: some View {
+        Button("Close", systemImage: "xmark") { requestClose() }
+            .disabled(closing || savesBusy || diskBusy)
+            .accessibilityIdentifier("games.close")
+            .confirmationDialog("Close Game?", isPresented: $showsFreshCloseOptions, titleVisibility: .visible) {
+                Button("Save and Close") { Task { await closeGame(.saveAndClose) } }
+                Button("Close Without Saving", role: .destructive) { Task { await closeGame(.closeWithoutSaving) } }
+                Button("Keep Playing", role: .cancel) {}
+            } message: {
+                Text("Save this session’s progress or keep your earlier save.")
+            }
+    }
+
     @ViewBuilder
     private var diskControls: some View {
         if let diskState, diskState.discs.count > 1 {
             Button("Discs", systemImage: "opticaldisc") { showsDiskOptions = true }
-                .disabled(frame == nil || diskBusy || savesBusy)
+                .disabled(frame == nil || diskBusy || savesBusy || closing)
                 .accessibilityIdentifier("games.discs")
                 .confirmationDialog("Discs", isPresented: $showsDiskOptions, titleVisibility: .visible) {
                     if diskState.ejected {
@@ -136,6 +157,8 @@ struct NativeGamePlaybackView: View {
         paused = false
         saveStore = nil
         saveMessage = nil
+        hasManualCheckpoint = false
+        freshIntentResolved = false
         diskState = nil
         diskMessage = nil
         let staging = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
@@ -153,6 +176,7 @@ struct NativeGamePlaybackView: View {
                 systemDirectory: content.systemDirectory, initialState: initialState)
             batteryStore = store
             saveStore = store
+            hasManualCheckpoint = (try? await store.manualCheckpoint()) != nil
             diskState = await runner.diskState()
             await runner.setPaused(playbackSuspended)
             while !Task.isCancelled {
@@ -169,6 +193,34 @@ struct NativeGamePlaybackView: View {
         if let batteryStore {
             // Leaving the view cancels play(), but the core has just flushed its battery save.
             Task { _ = try? await batteryStore.synchronize(.sram) }
+        }
+    }
+
+    private func requestClose() {
+        guard frame != nil, failure == nil, saveStore != nil else {
+            dismiss()
+            return
+        }
+        if launchMode == .fresh, !freshIntentResolved {
+            showsFreshCloseOptions = true
+        } else {
+            Task { await closeGame(.close) }
+        }
+    }
+
+    private func closeGame(_ action: NativeGameCloseAction) async {
+        guard let saveStore, !closing else { return }
+        closing = true
+        defer { closing = false }
+        let runner = runner
+        switch await action.persist(using: saveStore, capture: { try await runner.saveState() }) {
+        case .leave:
+            dismiss()
+        case .saved:
+            Task { _ = try? await saveStore.synchronize(.state, preserveRemoteCheckpoint: true) }
+            dismiss()
+        case .stay:
+            saveMessage = "Moonfin couldn’t save this game state. Still playing."
         }
     }
 
@@ -190,7 +242,9 @@ struct NativeGamePlaybackView: View {
         defer { savesBusy = false }
         do {
             let state = try await runner.saveState()
-            try await saveStore.storeState(state)
+            try await saveStore.storeManualState(state)
+            hasManualCheckpoint = true
+            freshIntentResolved = true
         } catch {
             saveMessage = "Moonfin couldn’t save this game state."
             return
@@ -206,18 +260,20 @@ struct NativeGamePlaybackView: View {
         }
     }
 
-    private func loadState() async {
+    private func loadState(checkpoint: Bool = false) async {
         guard let saveStore, !savesBusy else { return }
         savesBusy = true
         defer { savesBusy = false }
         do {
-            guard let state = try await saveStore.stateForRestoring() else {
+            let state = try await (checkpoint ? saveStore.manualCheckpoint() : saveStore.stateForRestoring())
+            guard let state else {
                 saveMessage = "There’s no saved state for this game yet."
                 return
             }
             try await runner.restoreState(state)
             diskState = await runner.diskState()
-            saveMessage = "Game state loaded."
+            freshIntentResolved = true
+            saveMessage = checkpoint ? "Manual checkpoint loaded." : "Game state loaded."
         } catch {
             saveMessage = "Moonfin couldn’t load this game state."
         }

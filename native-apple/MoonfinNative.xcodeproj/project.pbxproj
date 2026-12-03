@@ -218,6 +218,7 @@
 		5A34981B1A64CED56268CC5E /* SeerrDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = F88B3C7E3D5F362937902B72 /* SeerrDiscovery.swift */; };
 		5A70F141D0CECAA77E089013 /* MediaArtwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10B64C5848B37375E1AE9C3E /* MediaArtwork.swift */; };
 		5AD7B2AFB6DE0ACFED0BDF36 /* HomeLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5616AD028205FDE53CEFF81 /* HomeLayoutTests.swift */; };
+		5AEF61AD331BB6ED6CF13A84 /* NativeGameAutosaveTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70C2026A4E6E5ADF11F18B9A /* NativeGameAutosaveTests.swift */; };
 		5B7201ABEA1D3014FBCD410C /* SeerrTitleDetails.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B6643392A1A449269DDFFF9 /* SeerrTitleDetails.swift */; };
 		5B94AEA972EC912C6AE56A60 /* MoonbaseMessageEvents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 689FC3506F36FD704965B573 /* MoonbaseMessageEvents.swift */; };
 		5C5FE9D47E2CF84D2233D3DB /* HomeSupplement.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFDE95C0C608362F76326B64 /* HomeSupplement.swift */; };
@@ -786,6 +787,7 @@
 		6FAB5D7F1E08748D1FE5392D /* RemoteReceiverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteReceiverTests.swift; sourceTree = "<group>"; };
 		6FB79EC4EB9D461E54C30715 /* ReaderHighlightTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderHighlightTests.swift; sourceTree = "<group>"; };
 		6FBAEDD113AD42CB21ACACBA /* ReaderAppearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderAppearance.swift; sourceTree = "<group>"; };
+		70C2026A4E6E5ADF11F18B9A /* NativeGameAutosaveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeGameAutosaveTests.swift; sourceTree = "<group>"; };
 		71979DA120125F3D0352029D /* SyncPlayViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncPlayViews.swift; sourceTree = "<group>"; };
 		71F0EC9AD42806B91396626E /* MoonbaseWatchPartyProviderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoonbaseWatchPartyProviderTests.swift; sourceTree = "<group>"; };
 		74270617C5336D0841FB865E /* MoonbaseWatchPartyClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoonbaseWatchPartyClient.swift; sourceTree = "<group>"; };
@@ -1125,6 +1127,7 @@
 				EFA0D9686FBDA0722D2AEA01 /* MoonbaseWatchPartyTests.swift */,
 				42142A70F864F089802D15CD /* MoonbaseWatchPartyTransportTests.swift */,
 				DD2A28AB347D064333114AEC /* MoonbaseWatchPartyVotingTests.swift */,
+				70C2026A4E6E5ADF11F18B9A /* NativeGameAutosaveTests.swift */,
 				CAD04A3E32F6DF6D909CDAC9 /* NativeGameContentTests.swift */,
 				600D0A54BBC48E4BBBDCB5FD /* NativeGameDiskTests.swift */,
 				5E93722968F9D8BD47A57AB8 /* NativeGamePlaybackTests.swift */,
@@ -2335,6 +2338,7 @@
 				ED804712C05F000B97A19553 /* MoonbaseWatchPartyTests.swift in Sources */,
 				75A8400695535A4B4558117B /* MoonbaseWatchPartyTransportTests.swift in Sources */,
 				27FDAA7CF80CB46D1FC17FC0 /* MoonbaseWatchPartyVotingTests.swift in Sources */,
+				5AEF61AD331BB6ED6CF13A84 /* NativeGameAutosaveTests.swift in Sources */,
 				E6AA2EC0B505E24D7D4C827A /* NativeGameContentTests.swift in Sources */,
 				37A49ACDDF2E008EB78F792B /* NativeGameDiskTests.swift in Sources */,
 				57CB464C44BC99CE7AEB8F92 /* NativeGamePlaybackTests.swift in Sources */,

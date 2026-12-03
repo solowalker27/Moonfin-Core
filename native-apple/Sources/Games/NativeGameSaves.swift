@@ -33,6 +33,7 @@ struct NativeGameSaveLocation: Sendable {
     let batteryKey: MoonbaseGameSaveKey
     let legacyStateKey: MoonbaseGameSaveKey
     let stateFile: URL
+    let checkpointFile: URL
     let batteryFile: URL
 
     init(applicationSupportFor profileID: String, libraryID: String, gameID: String, core: String) throws {
@@ -50,6 +51,7 @@ struct NativeGameSaveLocation: Sendable {
         batteryKey = .battery(gameID: gameID)
         let saves = directory.appending(path: "saves", directoryHint: .isDirectory)
         stateFile = saves.appending(path: "\(Self.fileIdentifier([libraryID, gameID, core])).state", directoryHint: .notDirectory)
+        checkpointFile = stateFile.appendingPathExtension("manual")
         batteryFile = saves.appending(path: "\(gameIdentifier).srm", directoryHint: .notDirectory)
     }
 
@@ -85,6 +87,25 @@ enum NativeGameLaunchMode: String, Identifiable, Sendable {
     }
 }
 
+enum NativeGameCloseAction: Equatable, Sendable {
+    case close, closeWithoutSaving, saveAndClose
+
+    func persist(using store: NativeGameSaveStore, capture: @Sendable () async throws -> Data) async -> NativeGameCloseResult {
+        guard self != .closeWithoutSaving else { return .leave }
+        do {
+            let state = try await capture()
+            try await store.storeAutosave(state)
+            return .saved
+        } catch {
+            return self == .saveAndClose ? .stay : .leave
+        }
+    }
+}
+
+enum NativeGameCloseResult: Equatable {
+    case leave, saved, stay
+}
+
 enum NativeGameSaveResult: Equatable {
     case empty
     case synchronized
@@ -103,6 +124,7 @@ actor NativeGameSaveStore {
     }
 
     func localState() throws -> Data? { try read(location.stateFile) }
+    func manualCheckpoint() throws -> Data? { try read(location.checkpointFile) }
 
     func hasRestorableState() async throws -> Bool {
         if try localState() != nil { return true }
@@ -120,9 +142,23 @@ actor NativeGameSaveStore {
         try write(data, to: location.stateFile)
     }
 
+    func storeManualState(_ data: Data) throws {
+        try validate(data)
+        try write(data, to: location.checkpointFile)
+        try write(data, to: location.stateFile)
+    }
+
+    func storeAutosave(_ data: Data) throws {
+        try validate(data)
+        if try manualCheckpoint() == nil, let previous = try localState(), previous != data {
+            try write(previous, to: location.checkpointFile)
+        }
+        try write(data, to: location.stateFile)
+    }
+
     func stateForRestoring() async throws -> Data? {
         do {
-            let result = try await synchronize(.state)
+            let result = try await synchronize(.state, preserveRemoteCheckpoint: true)
             if let local = try localState() { return local }
             guard result == .empty,
                   let legacy = try await remote.read(location.legacyStateKey) else { return nil }
@@ -135,7 +171,7 @@ actor NativeGameSaveStore {
         }
     }
 
-    func synchronize(_ kind: MoonbaseGameSaveKind) async throws -> NativeGameSaveResult {
+    func synchronize(_ kind: MoonbaseGameSaveKind, preserveRemoteCheckpoint: Bool = false) async throws -> NativeGameSaveResult {
         guard syncing.insert(kind).inserted else { return .deviceOnly }
         defer { syncing.remove(kind) }
 
@@ -162,7 +198,19 @@ actor NativeGameSaveStore {
             return .synchronized
         }
 
-        guard let local, remoteBytes.map(digest) == previous else { return .conflict }
+        guard let local else { return .conflict }
+        if kind == .state, preserveRemoteCheckpoint, try manualCheckpoint() == nil {
+            if let remoteBytes, digest(remoteBytes) != previous {
+                try write(remoteBytes, to: location.checkpointFile)
+            } else if remoteBytes == nil, previous == nil,
+                      let legacy = try await remote.read(location.legacyStateKey) {
+                try Task.checkCancellation()
+                guard try localState() == local else { return .deviceOnly }
+                try validate(legacy)
+                if try manualCheckpoint() == nil { try write(legacy, to: location.checkpointFile) }
+            }
+        }
+        guard remoteBytes.map(digest) == previous else { return .conflict }
         try validate(local)
         try await remote.write(key, local)
         try write(digest(local), to: marker)

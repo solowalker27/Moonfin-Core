@@ -44,6 +44,11 @@ final class MoonbaseGamesUITests: XCTestCase {
         play.tap()
         let frame = app.images["games.frame"]
         XCTAssertTrue(frame.waitForExistence(timeout: 15), app.debugDescription)
+        tap(app.buttons["games.close"])
+        XCTAssertTrue(frame.waitForNonExistence(timeout: 10))
+        let continueGame = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", "games.play", "Continue")).firstMatch
+        tap(continueGame)
+        XCTAssertTrue(frame.waitForExistence(timeout: 15), app.debugDescription)
         tap(app.buttons["games.pause"])
         XCTAssertEqual(app.buttons["games.pause"].label, "Resume")
         tap(app.buttons["games.pause"])
@@ -75,9 +80,12 @@ final class MoonbaseGamesUITests: XCTestCase {
         tap(app.alerts.buttons["OK"].firstMatch)
         tap(app.buttons["games.close"])
         XCTAssertTrue(frame.waitForNonExistence(timeout: 10))
-        let continueGame = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", "games.play", "Continue")).firstMatch
         tap(continueGame)
         XCTAssertTrue(frame.waitForExistence(timeout: 15), app.debugDescription)
+        tap(app.descendants(matching: .any)["games.saves"].firstMatch)
+        tap(app.sheets.buttons["Load Manual Checkpoint"].firstMatch)
+        XCTAssertTrue(app.alerts.staticTexts["Manual checkpoint loaded."].waitForExistence(timeout: 10))
+        tap(app.alerts.buttons["OK"].firstMatch)
         tap(app.buttons["games.close"])
         XCTAssertTrue(frame.waitForNonExistence(timeout: 10))
 
@@ -85,6 +93,7 @@ final class MoonbaseGamesUITests: XCTestCase {
         tap(fresh)
         XCTAssertTrue(frame.waitForExistence(timeout: 15), app.debugDescription)
         tap(app.buttons["games.close"])
+        tap(app.sheets.buttons["Close Without Saving"].firstMatch)
         XCTAssertTrue(frame.waitForNonExistence(timeout: 10))
         XCTAssertTrue(continueGame.waitForExistence(timeout: 10))
     }
