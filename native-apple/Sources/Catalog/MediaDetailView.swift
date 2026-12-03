@@ -34,6 +34,7 @@ struct MediaDetailView: View {
     @AppStorage(TrailerPlaybackPreferences.storageKey) private var trailerPreferencesData = Data()
     @AppStorage(NativeDetailStylePreferences.storageKey) private var detailStyleData = Data()
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.locale) private var locale
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     #if os(iOS)
@@ -92,15 +93,7 @@ struct MediaDetailView: View {
     var body: some View {
         Group {
             if kidsModePolicy.allows(current) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 24) {
-                        header.padding(.horizontal, CatalogLayout.inset)
-                        if current.hasChildren { childSection }
-                        if detailStyle == .minimalist { minimalistDetails }
-                        else { additionalSections }
-                    }
-                    .padding(.vertical, CatalogLayout.inset)
-                }
+                detailScroll
             } else {
                 ContentUnavailableView("Unavailable in Kids Mode", systemImage: "lock")
             }
@@ -171,9 +164,65 @@ struct MediaDetailView: View {
         download?(selected, quality)
     }
 
-    private var header: some View {
+    @ViewBuilder private var detailScroll: some View {
+        switch detailStyle {
+        case .classic:
+            GeometryReader { geometry in
+                let stacks = geometry.size.width < 700 || dynamicTypeSize.isAccessibilitySize
+                detailScroll(classicStacks: stacks)
+            }
+        case .premiere:
+            GeometryReader { geometry in
+                #if os(tvOS)
+                let fillsViewport = true
+                #else
+                let fillsViewport = geometry.size.width > geometry.size.height
+                #endif
+                detailScroll(premiereHeight: NativeDetailStyle.premiereHeroHeight(for: geometry.size, fillsViewport: fillsViewport))
+            }
+        case .nouveau, .minimalist, .stage:
+            detailScroll()
+        }
+    }
+
+    private func detailScroll(classicStacks: Bool = true, premiereHeight: CGFloat? = nil) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                header(classicStacks: classicStacks, premiereHeight: premiereHeight)
+                    .padding(.horizontal, premiereHeight == nil ? CatalogLayout.inset : 0)
+                if premiereHeight != nil {
+                    VStack(alignment: .leading, spacing: 15) {
+                        additionalActions
+                        overview
+                    }
+                    .padding(.horizontal, CatalogLayout.inset)
+                }
+                if current.hasChildren { childSection }
+                if detailStyle == .minimalist { minimalistDetails }
+                else { additionalSections }
+            }
+            .padding(.top, premiereHeight == nil ? CatalogLayout.inset : 0)
+            .padding(.bottom, CatalogLayout.inset)
+        }
+    }
+
+    private func header(classicStacks: Bool, premiereHeight: CGFloat?) -> some View {
         Group {
             switch detailStyle {
+            case .classic:
+                NativeTitleClassic(posterWidth: detailPosterWidth, summaryMinimum: 270, prefersStacked: classicStacks,
+                    poster: poster, summary: VStack(alignment: classicStacks ? .center : .leading, spacing: 15) {
+                        title
+                        titleMetadata
+                        playbackStatus
+                        overview
+                    }
+                    .frame(maxWidth: .infinity, alignment: classicStacks ? .center : .leading)
+                    .multilineTextAlignment(classicStacks ? .center : .leading),
+                    actions: VStack(spacing: 14) {
+                        actions
+                        additionalActions
+                    })
             case .nouveau:
                 VStack(alignment: .leading, spacing: 15) {
                     backdrop
@@ -192,7 +241,7 @@ struct MediaDetailView: View {
                     primaryPlaybackAction
                 }
             case .stage:
-                NativeTitleStage(posterWidth: stagePosterWidth, summaryMinimum: 270, poster: poster,
+                NativeTitleStage(posterWidth: detailPosterWidth, summaryMinimum: 270, poster: poster,
                     primary: primaryPlaybackAction, summary: VStack(alignment: .leading, spacing: 15) {
                         title
                         titleMetadata
@@ -201,6 +250,16 @@ struct MediaDetailView: View {
                         additionalActions
                         overview
                     })
+            case .premiere:
+                NativeTitlePremiere(minimumHeight: premiereHeight ?? 360, inset: CatalogLayout.inset,
+                    artwork: MediaArtwork(catalog: catalog, item: current, wide: true, prominent: true),
+                    information: VStack(spacing: 10) {
+                        title
+                        titleMetadata
+                        playbackStatus
+                    }, actions: actions)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("detail.premiere.hero")
             }
         }
         #if os(tvOS)
@@ -331,7 +390,7 @@ struct MediaDetailView: View {
         }
     }
 
-    private var stagePosterWidth: CGFloat {
+    private var detailPosterWidth: CGFloat {
         #if os(tvOS)
         320
         #else

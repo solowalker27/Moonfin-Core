@@ -28,6 +28,57 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
+    func testClassicAndPremiereKeepAuthenticatedPersonalRatingAvailable() throws {
+        let fixture = try fixtureURL()
+        let app = launchChooser()
+        signIn(on: fixture.appendingPathComponent("scope"), with: app, password: nil)
+
+        for (style, name) in [("classic", "Classic"), ("premiere", "Premiere")] {
+            let settings = app.tabBars.buttons["Settings"]
+            for _ in 0..<4 where !settings.isHittable { app.swipeDown() }
+            tap(settings)
+            let choice = app.buttons["settings.detailStyle.style.\(style)"]
+            if !choice.exists {
+                let setting = app.descendants(matching: .any)["settings.detailStyle"].firstMatch
+                for _ in 0..<8 where !setting.isHittable { app.swipeUp() }
+                tap(setting)
+            }
+            tap(choice)
+
+            tap(app.tabBars.buttons["Search"])
+            let detail = app.descendants(matching: .any)["detail.style.\(style)"].firstMatch
+            let field = app.searchFields.firstMatch
+            tap(field)
+            if (field.value as? String) != "Alien" { field.typeText("Alien") }
+            tap(app.buttons["Scope Alien"])
+            XCTAssertTrue(detail.waitForExistence(timeout: 10), name)
+            let rating = app.buttons["detail.personal-rating"]
+            for _ in 0..<5 where !rating.isHittable { app.swipeUp() }
+            if style == "classic" {
+                tap(rating)
+                tap(app.buttons["Like"])
+                XCTAssertEqual(rating.value as? String, "Liked")
+            } else {
+                XCTAssertEqual(rating.value as? String, "Liked")
+                tap(rating)
+                tap(app.buttons["Clear Rating"])
+                XCTAssertEqual(rating.value as? String, "Unrated")
+            }
+            XCTAssertEqual(app.buttons["detail.favorite"].label, "Remove from Favorites")
+            if style == "classic" {
+                tap(app.navigationBars["Details"].buttons.firstMatch)
+                let keyboard = app.keyboards.firstMatch
+                if keyboard.exists {
+                    let cancelSearch = app.buttons["Cancel"].firstMatch
+                    if cancelSearch.isHittable { cancelSearch.tap() }
+                    else { tap(keyboard.buttons["Search"]) }
+                    XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5), app.debugDescription)
+                }
+            }
+        }
+    }
+
+    @MainActor
     func testPersonalRatingKeepsFavoritesAndRollsBackARejectedChange() throws {
         let fixture = try fixtureURL()
         let app = launchChooser()

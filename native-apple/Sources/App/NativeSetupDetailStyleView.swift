@@ -76,11 +76,18 @@ struct NativeDetailStyleChoices: View {
 private struct NativeDetailStylePreview: View {
     let style: NativeDetailStyle
     @State private var catalog = CatalogModel.demo()
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let item = catalog.featured {
                 switch style {
+                case .classic:
+                    let stacks = sizeClass == .compact || dynamicTypeSize.isAccessibilitySize
+                    NativeTitleClassic(posterWidth: 96, summaryMinimum: 126, prefersStacked: stacks,
+                                       poster: artwork(item, wide: false), summary: information(item, centered: stacks),
+                                       actions: playLabel)
                 case .stage:
                     NativeTitleStage(posterWidth: 96, summaryMinimum: 126, poster: artwork(item, wide: false),
                                      primary: playLabel, summary: information(item))
@@ -92,6 +99,13 @@ private struct NativeDetailStylePreview: View {
                     artwork(item, wide: true)
                     information(item)
                     playLabel
+                case .premiere:
+                    NativeTitlePremiere(minimumHeight: 220, inset: 12, artwork: MediaArtwork(catalog: catalog, item: item, wide: true),
+                        information: VStack(spacing: 6) {
+                            Text(item.name).font(.headline)
+                            Text(item.metadata).font(.caption).foregroundStyle(.secondary)
+                        }, actions: playLabel)
+                        .clipShape(.rect(cornerRadius: 12))
                 }
             }
         }
@@ -111,14 +125,15 @@ private struct NativeDetailStylePreview: View {
             .clipShape(.rect(cornerRadius: 12))
     }
 
-    private func information(_ item: MediaItem) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+    private func information(_ item: MediaItem, centered: Bool = false) -> some View {
+        VStack(alignment: centered ? .center : .leading, spacing: 6) {
             Text(item.name).font(.headline)
             Text(item.metadata).font(.caption).foregroundStyle(.secondary)
             if let overview = item.overview {
                 Text(overview).font(.caption).foregroundStyle(.secondary).lineLimit(3)
             }
         }
+        .multilineTextAlignment(centered ? .center : .leading)
     }
 
     private var playLabel: some View {

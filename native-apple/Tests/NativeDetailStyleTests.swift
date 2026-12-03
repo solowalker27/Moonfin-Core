@@ -4,13 +4,23 @@ import XCTest
 
 final class NativeDetailStyleTests: XCTestCase {
     func testSupportedFlutterStylesDriveDistinctVideoPresentation() {
-        XCTAssertEqual(NativeDetailStyle.allCases.map(\.rawValue), ["nouveau", "minimalist", "stage"])
+        XCTAssertEqual(NativeDetailStyle.allCases.map(\.rawValue), ["classic", "nouveau", "minimalist", "stage", "premiere"])
+        XCTAssertEqual(NativeDetailStyle.classic.effective(for: "Movie"), .classic)
+        XCTAssertEqual(NativeDetailStyle.premiere.effective(for: "Series"), .premiere)
         XCTAssertEqual(NativeDetailStyle.nouveau.effective(for: "Movie"), .nouveau)
         XCTAssertEqual(NativeDetailStyle.stage.effective(for: "Series"), .stage)
         XCTAssertEqual(NativeDetailStyle.minimalist.effective(for: "Episode"), .minimalist)
         XCTAssertEqual(NativeDetailStyle.stage.effective(for: "Book"), .nouveau)
         XCTAssertEqual(NativeDetailStyle.minimalist.effective(for: "Photo"), .nouveau)
         XCTAssertEqual(NativeDetailStyle.stage.effective(for: "MusicAlbum"), .nouveau)
+        XCTAssertEqual(NativeDetailStyle.premiere.effective(for: "Photo"), .nouveau)
+    }
+
+    func testPremiereFitsTheFirstScreenOnLandscapeAndUsesAProportionalPortraitBackdrop() {
+        XCTAssertEqual(NativeDetailStyle.premiereHeroHeight(for: CGSize(width: 390, height: 780), fillsViewport: false), 483.6, accuracy: 0.01)
+        XCTAssertEqual(NativeDetailStyle.premiereHeroHeight(for: CGSize(width: 1_024, height: 1_280), fillsViewport: false), 640)
+        XCTAssertEqual(NativeDetailStyle.premiereHeroHeight(for: CGSize(width: 1_180, height: 820), fillsViewport: true), 820)
+        XCTAssertEqual(NativeDetailStyle.premiereHeroHeight(for: CGSize(width: 310, height: 520), fillsViewport: false), 360)
     }
 
     func testOnlyTheFirstAuthorizedProfileReceivesThePendingSetupChoice() {

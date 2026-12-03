@@ -1,25 +1,31 @@
 import SwiftUI
 
 enum NativeDetailStyle: String, CaseIterable, Codable, Identifiable {
+    case classic
     case nouveau
     case minimalist
     case stage
+    case premiere
 
     var id: String { rawValue }
 
     var title: Text {
         switch self {
+        case .classic: Text("Classic")
         case .nouveau: Text("Nouveau")
         case .minimalist: Text("Minimalist")
         case .stage: Text("Stage")
+        case .premiere: Text("Premiere")
         }
     }
 
     var hint: Text {
         switch self {
+        case .classic: Text("A poster above the title on narrow screens and beside it on wider screens.")
         case .nouveau: Text("Wide artwork with sections stacked below.")
         case .minimalist: Text("Artwork, Play, and episodes up front.")
         case .stage: Text("A poster and Play alongside title information on wider screens.")
+        case .premiere: Text("Edge-to-edge artwork with the title and actions centered below.")
         }
     }
 
@@ -28,6 +34,10 @@ enum NativeDetailStyle: String, CaseIterable, Codable, Identifiable {
         case "Movie", "Series", "Season", "Episode", "Video", "MusicVideo", "Recording", "Trailer": self
         default: .nouveau
         }
+    }
+
+    static func premiereHeroHeight(for size: CGSize, fillsViewport: Bool) -> CGFloat {
+        fillsViewport ? size.height : min(640, max(360, size.height * 0.62))
     }
 }
 
@@ -69,8 +79,8 @@ struct NativeTitleStage<Poster: View, Primary: View, Summary: View>: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        TitleStageLayout(posterWidth: posterWidth, summaryMinimum: summaryMinimum,
-                         stacksForAccessibility: dynamicTypeSize.isAccessibilitySize) {
+        TitlePosterLayout(posterWidth: posterWidth, summaryMinimum: summaryMinimum,
+                          stacks: dynamicTypeSize.isAccessibilitySize) {
             VStack(spacing: 12) {
                 poster
                 primary
@@ -80,10 +90,32 @@ struct NativeTitleStage<Poster: View, Primary: View, Summary: View>: View {
     }
 }
 
-private struct TitleStageLayout: Layout {
+struct NativeTitleClassic<Poster: View, Summary: View, Actions: View>: View {
     let posterWidth: CGFloat
     let summaryMinimum: CGFloat
-    let stacksForAccessibility: Bool
+    let prefersStacked: Bool
+    let poster: Poster
+    let summary: Summary
+    let actions: Actions
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        VStack(spacing: 18) {
+            TitlePosterLayout(posterWidth: posterWidth, summaryMinimum: summaryMinimum,
+                              stacks: prefersStacked || dynamicTypeSize.isAccessibilitySize, posterOnTrailingSide: true) {
+                poster
+                summary
+            }
+            actions
+        }
+    }
+}
+
+private struct TitlePosterLayout: Layout {
+    let posterWidth: CGFloat
+    let summaryMinimum: CGFloat
+    let stacks: Bool
+    var posterOnTrailingSide = false
     private let columnSpacing: CGFloat = 22
     private let rowSpacing: CGFloat = 18
 
@@ -101,7 +133,10 @@ private struct TitleStageLayout: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         let columns = usesColumns(in: bounds.width)
         let (poster, summary) = proposals(in: bounds.width, columns: columns)
-        if columns {
+        if columns && posterOnTrailingSide {
+            subviews[0].place(at: CGPoint(x: bounds.maxX, y: bounds.maxY), anchor: .bottomTrailing, proposal: poster)
+            subviews[1].place(at: CGPoint(x: bounds.minX, y: bounds.maxY), anchor: .bottomLeading, proposal: summary)
+        } else if columns {
             subviews[0].place(at: bounds.origin, anchor: .topLeading, proposal: poster)
             subviews[1].place(at: CGPoint(x: bounds.minX + posterWidth + columnSpacing, y: bounds.minY),
                              anchor: .topLeading, proposal: summary)
@@ -116,7 +151,7 @@ private struct TitleStageLayout: Layout {
     private var minimumColumnWidth: CGFloat { posterWidth + columnSpacing + summaryMinimum }
 
     private func usesColumns(in width: CGFloat) -> Bool {
-        !stacksForAccessibility && width >= minimumColumnWidth
+        !stacks && width >= minimumColumnWidth
     }
 
     private func proposals(in width: CGFloat, columns: Bool) -> (ProposedViewSize, ProposedViewSize) {

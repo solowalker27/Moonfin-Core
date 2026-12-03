@@ -204,6 +204,121 @@ final class MoonfinUITests: XCTestCase {
         finish.tap()
     }
 
+    func testClassicAndPremierePreviewAndUseTheSamePlaybackAndFavorites() {
+        let app = launchDemo(extraArguments: ["--fresh"])
+        for id in ["setup.continue", "setup.appearance.continue", "setup.homeRows.continue"] {
+            let next = app.buttons[id]
+            XCTAssertTrue(next.waitForExistence(timeout: timeout))
+            next.tap()
+        }
+        let preview = element("setup.detailStyle.preview", in: app)
+        let choices = app.scrollViews["setup.detailStyle.content"]
+        XCTAssertTrue(preview.waitForExistence(timeout: timeout))
+        for (id, name) in [("premiere", "Premiere"), ("classic", "Classic")] {
+            let option = app.buttons["setup.detailStyle.style.\(id)"]
+            for _ in 0..<4 where !option.isHittable {
+                if id == "premiere" { choices.swipeUp() } else { choices.swipeDown() }
+            }
+            XCTAssertTrue(option.isHittable)
+            option.tap()
+            XCTAssertEqual(preview.value as? String, name)
+        }
+        finishDetailSetup(in: app)
+        let featured = app.buttons["catalog.featured"]
+        XCTAssertTrue(featured.waitForExistence(timeout: timeout))
+        featured.tap()
+        let classic = element("detail.style.classic", in: app)
+        XCTAssertTrue(classic.waitForExistence(timeout: timeout))
+        if app.frame.width >= 700 {
+            XCTAssertLessThan(classic.frame.midX, app.frame.midX)
+        } else {
+            XCTAssertEqual(classic.frame.midX, app.frame.midX, accuracy: 20)
+        }
+        let classicPlay = app.buttons["detail.play"]
+        for _ in 0..<4 where !classicPlay.isHittable { app.swipeUp() }
+        XCTAssertTrue(classicPlay.isHittable)
+        XCTAssertLessThan(classic.frame.maxY, classicPlay.frame.minY)
+        openAndCloseNativePlayback(in: app, play: classicPlay)
+        let favorite = app.buttons["detail.favorite"]
+        for _ in 0..<4 where !favorite.isHittable { app.swipeUp() }
+        XCTAssertTrue(favorite.isHittable)
+        if favorite.label == "Add to Favorites" { favorite.tap() }
+        XCTAssertEqual(favorite.label, "Remove from Favorites")
+
+        destination("Settings", in: app).tap()
+        let preference = element("settings.detailStyle", in: app)
+        for _ in 0..<7 where !preference.isHittable { app.swipeUp() }
+        XCTAssertTrue(preference.isHittable)
+        XCTAssertEqual(preference.value as? String, "Classic")
+        preference.tap()
+        let premiereChoice = app.buttons["settings.detailStyle.style.premiere"]
+        XCTAssertTrue(premiereChoice.waitForExistence(timeout: timeout))
+        premiereChoice.tap()
+
+        destination("Home", in: app).tap()
+        if featured.isHittable { featured.tap() }
+        let premiere = element("detail.style.premiere", in: app)
+        XCTAssertTrue(premiere.waitForExistence(timeout: timeout))
+        let hero = element("detail.premiere.hero", in: app)
+        XCTAssertTrue(hero.exists)
+        XCTAssertEqual(premiere.frame.midX, hero.frame.midX, accuracy: 15)
+        XCTAssertGreaterThan(hero.frame.width, app.frame.width - 50)
+        XCTAssertGreaterThanOrEqual(hero.frame.height, app.frame.width >= 700 ? 520 : 360)
+        XCTAssertGreaterThan(premiere.frame.midY, hero.frame.midY)
+        let premierePlay = app.buttons["detail.play"]
+        for _ in 0..<4 where !premierePlay.isHittable { app.swipeUp() }
+        XCTAssertTrue(premierePlay.isHittable)
+        XCTAssertEqual(favorite.label, "Remove from Favorites")
+        openAndCloseNativePlayback(in: app, play: premierePlay)
+
+        destination("Settings", in: app).tap()
+        let restore = app.buttons["settings.detailStyle.style.nouveau"]
+        if !restore.exists { preference.tap() }
+        XCTAssertTrue(restore.waitForExistence(timeout: timeout))
+        restore.tap()
+    }
+
+    private func openAndCloseNativePlayback(in app: XCUIApplication, play: XCUIElement) {
+        play.tap()
+        let close = element("playback-close", in: app)
+        XCTAssertTrue(close.waitForExistence(timeout: timeout))
+        XCTAssertTrue(app.buttons["playback.timeline.open"].waitForExistence(timeout: timeout))
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: timeout))
+        XCTAssertTrue(play.waitForExistence(timeout: timeout))
+    }
+
+    func testPremiereCanBePreviewedAndSkippedAtTheLargestTextSize() {
+        let app = launchDemo(extraArguments: ["--fresh", "-UIPreferredContentSizeCategoryName",
+                                               "UICTContentSizeCategoryAccessibilityXXXL"])
+        for id in ["setup.continue", "setup.appearance.continue", "setup.homeRows.continue"] {
+            let next = app.buttons[id]
+            XCTAssertTrue(next.waitForExistence(timeout: timeout))
+            next.tap()
+        }
+        let preview = element("setup.detailStyle.preview", in: app)
+        XCTAssertTrue(preview.waitForExistence(timeout: timeout))
+        let initial = preview.value as? String
+        let selector = app.buttons["setup.detailStyle.style.menu"]
+        XCTAssertTrue(selector.isHittable)
+        selector.tap()
+        let target = initial == "Premiere" ? "Classic" : "Premiere"
+        let choice = app.buttons[target].firstMatch
+        XCTAssertTrue(choice.waitForExistence(timeout: timeout))
+        choice.tap()
+        XCTAssertEqual(preview.value as? String, target)
+        let skip = element("setup.detailStyle.skip", in: app)
+        XCTAssertTrue(skip.waitForExistence(timeout: timeout))
+        XCTAssertTrue(skip.isHittable)
+        skip.tap()
+
+        destination("Settings", in: app).tap()
+        let preference = element("settings.detailStyle", in: app)
+        for _ in 0..<8 where !preference.isHittable { app.swipeUp() }
+        XCTAssertTrue(preference.exists)
+        XCTAssertEqual(preference.value as? String, initial)
+    }
+
     func testFirstRunThemeStepKeepsBackAndSkipAvailableAtAccessibilityTextSize() {
         let app = launchDemo(extraArguments: ["--fresh", "-UIPreferredContentSizeCategoryName",
                                                "UICTContentSizeCategoryAccessibilityXXXL"])
