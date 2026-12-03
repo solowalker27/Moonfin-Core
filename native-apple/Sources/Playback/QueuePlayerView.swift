@@ -7,6 +7,7 @@ struct QueuePlayerView: View {
     @State private var secondsRemaining = 0
 
     let autoplay: Bool
+    let allowRepeats: Bool
     let loadUpcoming: @MainActor () async -> [PlaybackRequest]
     let onFinish: (PlaybackRequest) -> Void
     let onPosition: (PlaybackRequest, Int64) -> Void
@@ -16,12 +17,14 @@ struct QueuePlayerView: View {
     init(
         request: PlaybackRequest,
         autoplay: Bool,
+        allowRepeats: Bool = false,
         loadUpcoming: @escaping @MainActor () async -> [PlaybackRequest] = { [] },
         onFinish: @escaping (PlaybackRequest) -> Void,
         onPosition: @escaping (PlaybackRequest, Int64) -> Void
     ) {
         _queue = State(initialValue: PlaybackQueue(request: request))
         self.autoplay = autoplay
+        self.allowRepeats = allowRepeats
         self.loadUpcoming = loadUpcoming
         self.onFinish = onFinish
         self.onPosition = onPosition
@@ -41,7 +44,7 @@ struct QueuePlayerView: View {
         .id(playbackID)
         .overlay(alignment: .topTrailing) { queueButton }
         .overlay(alignment: .bottomTrailing) {
-            if let nextUp = queue.nextUp, let candidate = queue.upcoming.first {
+            if let nextUp = queue.nextUp, let candidate = queue.upcoming.first, !advancesWithoutCountdown {
                 nextUpCard(nextUp, title: candidate.title)
                     .padding()
             }
@@ -51,16 +54,22 @@ struct QueuePlayerView: View {
         .task {
             let upcoming = await loadUpcoming()
             guard !Task.isCancelled else { return }
-            queue.append(upcoming)
+            queue.append(upcoming, allowRepeats: allowRepeats)
         }
         .task(id: countdown) {
             guard let countdown else { return }
-            await runCountdown(for: countdown)
+            if advancesWithoutCountdown {
+                queue.advance(countdown)
+            } else {
+                await runCountdown(for: countdown)
+            }
         }
     }
 
+    private var advancesWithoutCountdown: Bool { autoplay && queue.current.isAudio }
+
     private var countdownPrompt: PlaybackQueue.NextUp? {
-        guard autoplay, scenePhase == .active, !showsQueue else { return nil }
+        guard autoplay, !showsQueue, advancesWithoutCountdown || scenePhase == .active else { return nil }
         return queue.nextUp
     }
 
@@ -100,11 +109,11 @@ struct QueuePlayerView: View {
                     if queue.upcoming.isEmpty {
                         Text("No upcoming titles").foregroundStyle(.secondary)
                     }
-                    ForEach(Array(queue.upcoming.enumerated()), id: \.element.id) { offset, entry in
+                    ForEach(Array(queue.upcoming.enumerated()), id: \.offset) { offset, entry in
                         Button(entry.title) {
                             if queue.playUpcoming(at: offset) { showsQueue = false }
                         }
-                        .accessibilityIdentifier("playback.queue.episode.\(entry.itemID)")
+                        .accessibilityIdentifier("playback.queue.item.\(entry.itemID)")
                     }
                     #if os(iOS)
                     .onDelete { queue.removeUpcoming(at: $0) }

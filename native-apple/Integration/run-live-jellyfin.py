@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import plistlib
 import secrets
+import shutil
 import subprocess
 import tempfile
 import time
@@ -15,7 +16,9 @@ from urllib.request import Request, urlopen
 
 
 NATIVE = Path(__file__).resolve().parents[1]
-SUITE = "MoonfinNativeTests/LiveJellyfinPlaybackTests"
+EDL_SUITE = "MoonfinNativeTests/LiveJellyfinPlaybackTests"
+SMART_SUITE = "MoonfinNativeTests/LiveSmartDownloadsTests"
+SMART_SERIES = "Moonfin Smart Fixture"
 EDL_TITLE = "Moonfin EDL Fixture"
 PLAIN_TITLE = "Moonfin Plain Fixture"
 EDL = "0 4 0\n4 8 1\n12 14 3\n"
@@ -25,9 +28,10 @@ def run(*parts, capture=False):
     return subprocess.run(parts, check=True, text=True, stdout=subprocess.PIPE if capture else None).stdout
 
 
-def fixture_media(folder):
+def fixture_media(folder, include_smart):
+    movies = folder / "movies"
     for title in [EDL_TITLE, PLAIN_TITLE]:
-        directory = folder / f"{title} (2025)"
+        directory = movies / f"{title} (2025)"
         directory.mkdir(parents=True)
         stem = directory / directory.name
         run(
@@ -42,6 +46,20 @@ def fixture_media(folder):
             sidecars = directory / "edl"
             sidecars.mkdir()
             (sidecars / f"{directory.name}.edl").write_text(EDL)
+
+    if include_smart:
+        series = folder / "television" / f"{SMART_SERIES} (2025)"
+        season = series / "Season 01"
+        season.mkdir(parents=True)
+        (series / "tvshow.nfo").write_text(f"<tvshow><title>{SMART_SERIES}</title><year>2025</year></tvshow>\n")
+        template = movies / f"{PLAIN_TITLE} (2025)" / f"{PLAIN_TITLE} (2025).mp4"
+        for episode in (1, 2):
+            stem = season / f"{SMART_SERIES} S01E{episode:02d}"
+            shutil.copyfile(template, stem.with_suffix(".mp4"))
+            stem.with_suffix(".nfo").write_text(
+                f"<episodedetails><title>Fixture Episode {episode}</title><season>1</season>"
+                f"<episode>{episode}</episode><aired>2025-01-0{episode}</aired></episodedetails>\n"
+            )
 
 
 class Jellyfin:
@@ -63,7 +81,7 @@ class Jellyfin:
         except HTTPError as error:
             raise RuntimeError(f"{method} {route.split('?')[0]} returned HTTP {error.code}") from None
 
-    def setup(self):
+    def setup(self, include_smart):
         for _ in range(40):
             try:
                 self.request("/health")
@@ -94,14 +112,9 @@ class Jellyfin:
         configuration["MinResumeDurationSeconds"] = 0
         self.request("/System/Configuration", "POST", configuration)
 
-        library_query = urlencode({"name": "Moonfin Fixtures", "collectionType": "movies", "refreshLibrary": "true"})
-        self.request("/Library/VirtualFolders?" + library_query, "POST", {
-            "LibraryOptions": {
-                "PathInfos": [{"Path": "/media"}],
-                "EnableInternetProviders": False,
-                "EnableRealtimeMonitor": False,
-            },
-        })
+        self.add_library("Moonfin Fixtures", "movies", "/media/movies")
+        if include_smart:
+            self.add_library("Moonfin Smart TV", "tvshows", "/media/television")
         # The startup scan can already be running when the library is added.
         time.sleep(2)
         self.request("/Library/Refresh", "POST")
@@ -122,20 +135,49 @@ class Jellyfin:
         if exported.decode().splitlines() != EDL.splitlines():
             raise RuntimeError("The installed plugin did not return the expected EDL fixture")
         print(f"Verified Jellyfin {info['Version']} and the plugin export on {self.address}", flush=True)
-        return {
+        environment = {
             "MOONFIN_LIVE_JELLYFIN_URL": self.address,
             "MOONFIN_LIVE_JELLYFIN_USER": username,
             "MOONFIN_LIVE_JELLYFIN_PASSWORD": password,
         }
+        if include_smart:
+            self.wait_for_smart_series(user)
+            environment["MOONFIN_LIVE_SMART_SERIES"] = SMART_SERIES
+        return environment
+
+    def add_library(self, name, kind, path):
+        query = urlencode({"name": name, "collectionType": kind, "refreshLibrary": "false"})
+        self.request("/Library/VirtualFolders?" + query, "POST", {
+            "LibraryOptions": {
+                "PathInfos": [{"Path": path}],
+                "EnableInternetProviders": False,
+                "EnableRealtimeMonitor": False,
+            },
+        })
+
+    def wait_for_smart_series(self, user):
+        search = urlencode({"Recursive": "true", "IncludeItemTypes": "Series", "SearchTerm": SMART_SERIES})
+        for _ in range(45):
+            results = self.request(f"/Users/{user}/Items?{search}")["Items"]
+            series = next((item for item in results if item["Name"] == SMART_SERIES), None)
+            if series:
+                episodes = self.request(f"/Shows/{series['Id']}/Episodes?UserId={user}")["Items"]
+                if {1, 2} <= {item.get("IndexNumber") for item in episodes}:
+                    return
+            time.sleep(1)
+        raise RuntimeError("The generated Smart Downloads episodes did not appear in the Jellyfin library")
 
 
 def test_run(device, work, result, environment):
     destination = "id=" + device
     derived_data = work / "DerivedData"
+    suites = [f"-only-testing:{EDL_SUITE}"]
+    if "MOONFIN_LIVE_SMART_SERIES" in environment:
+        suites.append(f"-only-testing:{SMART_SUITE}")
     run(
         "xcodebuild", "build-for-testing", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
         "-scheme", "MoonfinNative", "-destination", destination, "-derivedDataPath", str(derived_data),
-        f"-only-testing:{SUITE}", "CODE_SIGNING_ALLOWED=NO",
+        *suites, "CODE_SIGNING_ALLOWED=NO",
     )
     products = derived_data / "Build/Products"
     template = next(products.glob("MoonfinNative_*.xctestrun"))
@@ -151,7 +193,7 @@ def test_run(device, work, result, environment):
         plistlib.dump(config, out)
     run(
         "xcodebuild", "test-without-building", "-xctestrun", str(test_file), "-destination", destination,
-        "-parallel-testing-enabled", "NO", f"-only-testing:{SUITE}", "-resultBundlePath", str(result),
+        "-parallel-testing-enabled", "NO", *suites, "-resultBundlePath", str(result),
     )
 
 
@@ -160,6 +202,7 @@ def main():
     arguments.add_argument("device", help="iPhone Simulator identifier from xcrun simctl list devices")
     arguments.add_argument("--plugin-source", type=Path, default=NATIVE.parents[1] / "jellyfin-edl")
     arguments.add_argument("--result-bundle", type=Path, help="Destination for the .xcresult test report")
+    arguments.add_argument("--smart-downloads", action="store_true", help="Also verify Smart Downloads using synthetic episodes")
     options = arguments.parse_args()
     source = options.plugin_source.resolve()
     if not (source / "src/Jellyfin.Plugin.Edl/Jellyfin.Plugin.Edl.csproj").is_file():
@@ -174,7 +217,7 @@ def main():
         cache = root / "cache"
         cache.mkdir()
         media = root / "media"
-        fixture_media(media)
+        fixture_media(media, options.smart_downloads)
         run(
             "docker", "run", "--rm", "--mount", f"type=bind,source={source},target=/source,readonly",
             "--mount", f"type=bind,source={plugin},target=/out",
@@ -191,7 +234,7 @@ def main():
         ).strip()
         try:
             address = run("docker", "port", container, "8096/tcp", capture=True).strip()
-            credentials = Jellyfin(f"http://{address}").setup()
+            credentials = Jellyfin(f"http://{address}").setup(options.smart_downloads)
             test_run(options.device, root, result.absolute(), credentials)
         finally:
             run("docker", "stop", container, capture=True)

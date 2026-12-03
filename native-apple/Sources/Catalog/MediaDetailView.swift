@@ -6,6 +6,7 @@ struct MediaDetailView: View {
     let play: (MediaItem) -> Void
     let open: (MediaItem) -> Void
     var download: ((MediaItem) -> Void)? = nil
+    var playContainer: ((ContainerPlaybackPlan) -> Void)? = nil
 
     @State private var fetched: MediaItem?
     @State private var children: [MediaItem] = []
@@ -16,6 +17,8 @@ struct MediaDetailView: View {
     @State private var message: String?
     @State private var loadingChildren = false
     @State private var updating = false
+    @State private var playbackPreparation: Task<Void, Never>?
+    @AppStorage("resumePlayback") private var resumePlayback = true
     @Environment(\.horizontalSizeClass) private var sizeClass
     #if os(iOS)
     @Environment(DownloadLibrary.self) private var downloads
@@ -41,6 +44,7 @@ struct MediaDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .task(id: item.id) { await load() }
+        .onDisappear { playbackPreparation?.cancel() }
         .alert("Media Details", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("OK", role: .cancel) { message = nil }
         } message: {
@@ -118,6 +122,19 @@ struct MediaDetailView: View {
             }
             .buttonStyle(.borderedProminent)
             .accessibilityIdentifier("detail.play")
+        } else if let playContainer, let kind = ContainerPlaybackPlan.Kind(current) {
+            Button {
+                prepareContainerPlayback(onReady: playContainer)
+            } label: {
+                if playbackPreparation != nil {
+                    ProgressView("Preparing Playback")
+                } else {
+                    Label(containerPlayTitle(kind), systemImage: "play.fill")
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(playbackPreparation != nil)
+            .accessibilityIdentifier("detail.play-container")
         }
         let favorite = current.userData?.isFavorite == true
         Button {
@@ -188,7 +205,13 @@ struct MediaDetailView: View {
                 Text(heading).font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 ForEach(children) { track in
                     Button {
-                        play(catalog.resolved(track))
+                        if let playContainer, let plan = ContainerPlaybackPlanner.plan(
+                            for: current, entries: children.map(catalog.resolved), resume: false, startingAt: track.id
+                        ) {
+                            playContainer(plan)
+                        } else {
+                            play(catalog.resolved(track))
+                        }
                     } label: {
                         HStack {
                             if let number = track.indexNumber { Text(String(number)).monospacedDigit().foregroundStyle(.secondary) }
@@ -213,6 +236,36 @@ struct MediaDetailView: View {
         episode.seasonContextID = current.id
         episode.seasonContextNumber = season
         return episode
+    }
+
+    private func containerPlayTitle(_ kind: ContainerPlaybackPlan.Kind) -> LocalizedStringKey {
+        guard kind == .episodic else { return "Play All" }
+        let canResume = children.contains { $0.userData?.played != true && ($0.userData?.positionTicks ?? 0) > 0 }
+        return resumePlayback && canResume ? "Resume" : "Play"
+    }
+
+    private func prepareContainerPlayback(onReady: @escaping (ContainerPlaybackPlan) -> Void) {
+        guard playbackPreparation == nil else { return }
+        let container = current
+        let loadedChildren = children
+        playbackPreparation = Task {
+            defer { playbackPreparation = nil }
+            do {
+                let plan = try await catalog.containerPlayback(
+                    for: container, resume: resumePlayback, loadedChildren: loadedChildren
+                )
+                try Task.checkCancellation()
+                if let plan {
+                    onReady(plan)
+                } else {
+                    message = "There are no playable titles here."
+                }
+            } catch where Task.isCancelled {
+                return
+            } catch {
+                message = error.localizedDescription
+            }
+        }
     }
 
     private func personShelf(_ people: [MediaItem.Person]) -> some View {

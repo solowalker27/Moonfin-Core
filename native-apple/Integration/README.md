@@ -12,4 +12,14 @@ Use `xcrun simctl list devices available` to find the iPhone simulator identifie
 
 The suite verifies authenticated catalog search and detail loading, direct playback with a real version-specific plugin export, cut and mute behavior in AVPlayer, a stop position persisted by Jellyfin, forced HLS transcoding, and ordinary playback for a title without an EDL. The server's minimum resume duration is lowered for the synthetic clips so Jellyfin persists their positions.
 
-The standard test scheme skips the live suite unless the environment is configured. The runner configures a separate test launch, keeps the generated credentials in a private temporary file, and prints the XCTest result bundle path.
+Pass `--smart-downloads` to add a synthetic two-episode TV series. Its tests verify episode replacement and read-only import of a newer server bookmark.
+
+The standard test scheme skips the live suites unless the environment is configured. The runner configures a separate test launch, keeps the generated credentials in a private temporary file, and prints the XCTest result bundle path.
+
+## Live Plex playback
+
+Use a disposable, unclaimed Plex Media Server with a local Movies library named `Moonfin Plex Fixtures`. Put a generated H.264/AAC MP4 three minutes long in that library, titled `Moonfin Plex Fixture`. The test uses a loopback URL and reads the server without an account token. A fresh server may need to download its official codecs before it can produce HLS.
+
+Set `MOONFIN_LIVE_PLEX_URL` to that fixture's loopback address in the Xcode test environment and run `LivePlexPlaybackTests`. The suite checks libraries, item details and search, direct playback at a resume position, timeline persistence, and universal HLS playback. Plex cloud PIN and authenticated server discovery use separate fixture tests.
+
+The direct-play and universal HLS tests passed on an iPhone 18 Pro simulator against unclaimed ARM64 Plex Media Server 1.43.6.11212.

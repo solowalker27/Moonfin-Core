@@ -25,7 +25,11 @@ struct PlaybackQueue {
         return NextUp(playbackID: playbackID, itemID: candidate.itemID)
     }
 
-    mutating func append(_ requests: [PlaybackRequest]) {
+    mutating func append(_ requests: [PlaybackRequest], allowRepeats: Bool = false) {
+        if allowRepeats {
+            items.append(contentsOf: requests)
+            return
+        }
         var known = Set(items.map(\.id))
         items.append(contentsOf: requests.filter { known.insert($0.id).inserted })
     }

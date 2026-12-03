@@ -23,7 +23,10 @@ final class ContainerPlaybackUITests: XCTestCase {
     func testAlbumPlayAllQueuesItsTracksInOrder() {
         continueAfterFailure = false
         let app = launchDemo()
-        app.tabBars.buttons["Search"].firstMatch.tap()
+        let searchTab = app.tabBars.buttons["Search"].firstMatch
+        let searchDestination = searchTab.exists ? searchTab : app.buttons["Search"].firstMatch
+        XCTAssertTrue(searchDestination.waitForExistence(timeout: 8))
+        searchDestination.tap()
         let search = app.searchFields.firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 8))
         search.tap()
@@ -39,7 +42,7 @@ final class ContainerPlaybackUITests: XCTestCase {
         XCTAssertTrue(queue.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertEqual(queue.value as? String, "Outgoing Tide")
         queue.tap()
-        let next = app.buttons["playback.queue.episode.return-current"]
+        let next = app.buttons["playback.queue.item.return-current"]
         XCTAssertTrue(next.waitForExistence(timeout: 8), app.debugDescription)
         next.tap()
         let advanced = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Return Current"), object: queue)

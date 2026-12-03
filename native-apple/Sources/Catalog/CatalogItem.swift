@@ -86,7 +86,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
     var isPlayable: Bool {
         switch type {
         case "Movie", "Episode", "Audio", "AudioBook", "Audiobook", "Video", "MusicVideo", "Trailer", "TvChannel": true
-        default: mediaType == "Video" || mediaType == "Audio"
+        default: !hasChildren && (mediaType == "Video" || mediaType == "Audio")
         }
     }
 

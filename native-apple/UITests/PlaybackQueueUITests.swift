@@ -26,7 +26,7 @@ final class PlaybackQueueUITests: XCTestCase {
         let queue = app.buttons["playback.queue"]
         XCTAssertTrue(queue.waitForExistence(timeout: 8), app.debugDescription)
         queue.tap()
-        let next = app.buttons["playback.queue.episode.harbor-lights-night-watch"]
+        let next = app.buttons["playback.queue.item.harbor-lights-night-watch"]
         XCTAssertTrue(next.waitForExistence(timeout: 8))
         next.tap()
         let advanced = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Night Watch"), object: queue)

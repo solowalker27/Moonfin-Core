@@ -1,0 +1,73 @@
+import Foundation
+
+struct ContainerPlaybackPlan {
+    enum Kind: Equatable {
+        case episodic, album, playlist
+
+        init?(_ item: MediaItem) {
+            switch item.type {
+            case "Series", "Season": self = .episodic
+            case "MusicAlbum": self = .album
+            case "Playlist": self = .playlist
+            default: return nil
+            }
+        }
+    }
+
+    let kind: Kind
+    let first: MediaItem
+    let upcoming: [MediaItem]
+    let resumeTicks: Int64
+}
+
+enum ContainerPlaybackPlanner {
+    static func plan(
+        for container: MediaItem, entries: [MediaItem], resume: Bool,
+        startingAt itemID: String? = nil, now: Date = .now
+    ) -> ContainerPlaybackPlan? {
+        guard let kind = ContainerPlaybackPlan.Kind(container) else { return nil }
+        let playable: [MediaItem]
+        switch kind {
+        case .episodic:
+            let episodes = entries.filter { EpisodeQueuePlanner.isEligible($0, now: now) }
+            let regularEpisodes = episodes.filter { $0.parentIndexNumber != 0 }
+            playable = EpisodeQueuePlanner.ordered(
+                container.type == "Series" && !regularEpisodes.isEmpty ? regularEpisodes : episodes
+            )
+        case .album:
+            playable = entries.filter { $0.type == "Audio" }.sorted {
+                ($0.parentIndexNumber ?? 1, $0.indexNumber ?? Int.max) <
+                ($1.parentIndexNumber ?? 1, $1.indexNumber ?? Int.max)
+            }
+        case .playlist:
+            playable = entries.filter {
+                $0.isPlayable && ($0.type != "Episode" || EpisodeQueuePlanner.isEligible($0, now: now))
+            }
+        }
+        guard !playable.isEmpty else { return nil }
+
+        let index: Int
+        if let itemID {
+            guard let selected = playable.firstIndex(where: { $0.id == itemID }) else { return nil }
+            index = selected
+        } else if resume, let inProgress = playable.firstIndex(where: {
+            $0.userData?.played != true && ($0.userData?.positionTicks ?? 0) > 0
+        }) {
+            index = inProgress
+        } else {
+            index = kind == .album ? 0 : playable.firstIndex { $0.userData?.played != true } ?? 0
+        }
+
+        var first = playable[index]
+        if container.type == "Season", let number = container.indexNumber, number > 0, first.parentIndexNumber == 0 {
+            first.seasonContextID = container.id
+            first.seasonContextNumber = number
+        }
+        let resumeTicks = resume && kind != .album && first.userData?.played != true
+            ? max(0, first.userData?.positionTicks ?? 0)
+            : 0
+        return ContainerPlaybackPlan(
+            kind: kind, first: first, upcoming: Array(playable.dropFirst(index + 1)), resumeTicks: resumeTicks
+        )
+    }
+}

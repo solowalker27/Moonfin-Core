@@ -142,7 +142,7 @@ final class CatalogModel {
             switch item.id {
             case Self.demoSeries.id: return [Self.demoSeason]
             case Self.demoSeason.id: return [Self.demoEpisode, Self.demoNextEpisode]
-            case Self.demoAlbum.id: return [Self.demoSong]
+            case Self.demoAlbum.id: return [Self.demoSong, Self.demoNextSong]
             default: return []
             }
         }
@@ -157,6 +157,24 @@ final class CatalogModel {
         default: route = .items(parentID: item.id, startIndex: 0, sort: .title, filter: .all)
         }
         return try await server.page(route).items
+    }
+
+    func containerPlayback(
+        for container: MediaItem, resume: Bool, loadedChildren: [MediaItem]
+    ) async throws -> ContainerPlaybackPlan? {
+        let entries: [MediaItem]
+        if container.type == "Series" {
+            entries = if let server {
+                try await server.page(.episodes(seriesID: container.id, seasonID: nil)).items
+            } else {
+                [Self.demoEpisode, Self.demoNextEpisode].filter { $0.seriesID == container.id }
+            }
+        } else if !loadedChildren.isEmpty {
+            entries = loadedChildren
+        } else {
+            entries = try await children(of: container)
+        }
+        return ContainerPlaybackPlanner.plan(for: container, entries: entries.map(resolved), resume: resume)
     }
 
     func episodeQueue(after episode: MediaItem) async -> [MediaItem] {
@@ -272,13 +290,15 @@ private extension CatalogModel {
         runtimeTicks: 180_000_000, indexNumber: 2, parentIndexNumber: 1, seriesName: "Harbor Lights",
         seriesID: demoSeries.id, seasonID: demoSeason.id)
     static let demoAlbum = MediaItem(id: "soundings", name: "Soundings", type: "MusicAlbum", productionYear: 2025,
-        artists: ["Low Atlas"])
+        artists: ["Low Atlas"], mediaType: "Audio")
     static let demoSong = MediaItem(id: "outgoing-tide", name: "Outgoing Tide", type: "Audio", runtimeTicks: 180_000_000,
         indexNumber: 1, album: "Soundings", artists: ["Low Atlas"])
+    static let demoNextSong = MediaItem(id: "return-current", name: "Return Current", type: "Audio", runtimeTicks: 180_000_000,
+        indexNumber: 2, album: "Soundings", artists: ["Low Atlas"])
     static let demoLibraries = [
         MediaItem(id: "movies", name: "Movies", type: "CollectionFolder", collectionType: "movies"),
         MediaItem(id: "shows", name: "TV Shows", type: "CollectionFolder", collectionType: "tvshows"),
         MediaItem(id: "music", name: "Music", type: "CollectionFolder", collectionType: "music")
     ]
-    static let demoItems = [demoMovie, demoFilm, demoSeries, demoEpisode, demoNextEpisode, demoAlbum, demoSong]
+    static let demoItems = [demoMovie, demoFilm, demoSeries, demoEpisode, demoNextEpisode, demoAlbum, demoSong, demoNextSong]
 }

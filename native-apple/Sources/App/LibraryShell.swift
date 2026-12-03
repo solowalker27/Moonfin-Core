@@ -26,12 +26,22 @@ struct MoonfinLibraryShell: View {
     var body: some View {
         tabs
             .fullScreenCover(item: $playback, onDismiss: playbackDismissed) { playback in
-                QueuePlayerView(request: playback.request, autoplay: autoplayNextEpisode, loadUpcoming: {
-                    guard let episode = playback.episode else { return [] }
-                    return await catalog.episodeQueue(after: episode).map {
-                        makeRequest(for: $0, startAtBeginning: true)
-                    }
-                }, onFinish: playbackFinished, onPosition: playbackPositionChanged)
+                QueuePlayerView(
+                    request: playback.request,
+                    autoplay: playback.continuousPlayback || autoplayNextEpisode,
+                    allowRepeats: playback.containerKind == .playlist,
+                    loadUpcoming: {
+                        let episodes: [MediaItem] = if let episode = playback.episode {
+                            await catalog.episodeQueue(after: episode)
+                        } else {
+                            []
+                        }
+                        return (episodes.isEmpty ? playback.plannedUpcoming : episodes).map {
+                            makeRequest(for: $0, startAtBeginning: true)
+                        }
+                    },
+                    onFinish: playbackFinished, onPosition: playbackPositionChanged
+                )
             }
             #if os(iOS)
             .task(id: scenePhase) {
@@ -118,15 +128,23 @@ struct MoonfinLibraryShell: View {
         } else {
             #if os(iOS)
             MediaDetailView(catalog: catalog, item: item, play: play, open: open,
-                            download: session?.kind == .plex ? nil : download)
+                            download: session?.kind == .plex ? nil : download, playContainer: play)
             #else
-            MediaDetailView(catalog: catalog, item: item, play: play, open: open)
+            MediaDetailView(catalog: catalog, item: item, play: play, open: open, playContainer: play)
             #endif
         }
     }
 
     private func play(_ item: MediaItem) {
         presentPlayback(makeRequest(for: item), episode: item.type == "Episode" ? item : nil)
+    }
+
+    private func play(_ plan: ContainerPlaybackPlan) {
+        presentPlayback(
+            makeRequest(for: plan.first, startAtBeginning: plan.resumeTicks == 0),
+            episode: plan.kind == .episodic ? plan.first : nil,
+            plannedUpcoming: plan.upcoming, containerKind: plan.kind
+        )
     }
 
     private func makeRequest(for item: MediaItem, startAtBeginning: Bool = false) -> PlaybackRequest {
@@ -164,11 +182,16 @@ struct MoonfinLibraryShell: View {
         )
     }
 
-    private func presentPlayback(_ request: PlaybackRequest, episode: MediaItem? = nil) {
+    private func presentPlayback(
+        _ request: PlaybackRequest, episode: MediaItem? = nil,
+        plannedUpcoming: [MediaItem] = [], containerKind: ContainerPlaybackPlan.Kind? = nil
+    ) {
         #if os(iOS)
         downloads.setSmartDownloadPlayback(itemID: request.itemID, accountID: accountID)
         #endif
-        playback = PresentedPlayback(request: request, episode: episode)
+        playback = PresentedPlayback(
+            request: request, episode: episode, plannedUpcoming: plannedUpcoming, containerKind: containerKind
+        )
     }
 
     private func playbackFinished(_ request: PlaybackRequest) {
@@ -239,8 +262,11 @@ struct MoonfinLibraryShell: View {
 private struct PresentedPlayback: Identifiable {
     let request: PlaybackRequest
     let episode: MediaItem?
+    let plannedUpcoming: [MediaItem]
+    let containerKind: ContainerPlaybackPlan.Kind?
 
     var id: String { request.id }
+    var continuousPlayback: Bool { containerKind == .album || containerKind == .playlist }
 }
 
 private struct CatalogNavigation<Content: View, Detail: View>: View {

@@ -16,8 +16,11 @@ struct DownloadedMedia: Codable, Identifiable {
     var downloadedAt: Date? = nil
     var kept: Bool? = nil
     var finishedAt: Date? = nil
+    var bookmarkUpdatedAt: Date? = nil
+    var bookmarkCompleted: Bool? = nil
 
     var resumeTicks: Int64 {
+        if bookmarkCompleted == true { return 0 }
         let position = max(0, positionTicks ?? 0)
         if let runtimeTicks, runtimeTicks > 0, Double(position) / Double(runtimeTicks) >= 0.95 { return 0 }
         return position
@@ -177,10 +180,13 @@ final class DownloadLibrary {
     }
 
     func savePosition(_ ticks: Int64, for item: DownloadedMedia) {
+        let position = max(0, ticks)
         guard let index = items.firstIndex(where: { $0.id == item.id }),
-              items[index].positionTicks != ticks else { return }
+              (items[index].positionTicks ?? 0) != position else { return }
         var updated = items
-        updated[index].positionTicks = ticks
+        updated[index].positionTicks = position
+        updated[index].bookmarkUpdatedAt = .now
+        updated[index].bookmarkCompleted = false
         do {
             try setItems(updated)
         } catch {
@@ -227,6 +233,44 @@ final class DownloadLibrary {
 
     func setSmartDownloadPlayback(itemID: String?, accountID: String) {
         playingItems[accountID] = itemID
+    }
+
+    func refreshOfflinePlaybackProgress(session: ServerSession) async {
+        guard session.kind == .jellyfin || session.kind == .emby else { return }
+        let reader = OfflineResumeReader(server: MediaServer(session: session))
+        await refreshOfflinePlaybackProgress(accountID: session.accountID, fetch: reader.bookmark)
+    }
+
+    func refreshOfflinePlaybackProgress(
+        accountID: String, fetch: (String) async throws -> OfflineResumeBookmark?
+    ) async {
+        for item in items(for: accountID) {
+            guard !Task.isCancelled else { return }
+            guard let itemID = item.itemID, playingItems[accountID] != itemID else { continue }
+            do {
+                guard let remote = try await fetch(itemID) else { continue }
+                try Task.checkCancellation()
+                guard playingItems[accountID] != itemID,
+                      let index = items.firstIndex(where: { $0.id == item.id && $0.fileName == item.fileName }) else { continue }
+                let local = items[index]
+                let bookmark = OfflineResumeBookmark(
+                    ticks: local.positionTicks ?? 0, completed: local.bookmarkCompleted == true,
+                    updatedAt: local.bookmarkUpdatedAt
+                )
+                guard let imported = OfflineResumePolicy.imported(remote: remote, local: bookmark) else { continue }
+                var updated = items
+                updated[index].positionTicks = imported.ticks
+                updated[index].bookmarkCompleted = imported.completed
+                updated[index].bookmarkUpdatedAt = imported.updatedAt
+                if !imported.completed { updated[index].finishedAt = nil }
+                try setItems(updated)
+                if !imported.completed { recentWatches[accountID]?[itemID] = nil }
+            } catch where Task.isCancelled {
+                return
+            } catch {
+                continue
+            }
+        }
     }
 
     func configureSmartDownloads(
@@ -344,6 +388,9 @@ final class DownloadLibrary {
         guard let index = items.firstIndex(where: { $0.accountID == accountID && $0.itemID == itemID }) else { return }
         var updated = items
         updated[index].finishedAt = date
+        updated[index].bookmarkUpdatedAt = date
+        updated[index].bookmarkCompleted = true
+        updated[index].positionTicks = 0
         do {
             try setItems(updated)
         } catch {
@@ -440,8 +487,17 @@ struct DownloadsView: View {
             }
             ForEach(library.items(for: accountID)) { item in
                 Button { play(item) } label: {
-                    Label(item.title, systemImage: "play.circle")
+                    HStack {
+                        Label(item.title, systemImage: "play.circle")
+                        if item.bookmarkCompleted == true {
+                            Spacer()
+                            Image(systemName: "checkmark.circle")
+                                .foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
+                        }
+                    }
                 }
+                .accessibilityValue(item.bookmarkCompleted == true ? "Watched" : "")
                 .accessibilityIdentifier("downloads.item.\(item.itemID ?? item.id)")
                 .swipeActions {
                     Button("Delete", systemImage: "trash", role: .destructive) {
@@ -467,8 +523,14 @@ struct DownloadsView: View {
             }
         }
         .navigationTitle("Downloads")
+        .task(id: session?.accountID) {
+            if let session { await library.refreshOfflinePlaybackProgress(session: session) }
+        }
         .refreshable {
-            if let session { await library.refreshSmartDownloads(session: session) }
+            if let session {
+                await library.refreshOfflinePlaybackProgress(session: session)
+                await library.refreshSmartDownloads(session: session)
+            }
         }
     }
 }
