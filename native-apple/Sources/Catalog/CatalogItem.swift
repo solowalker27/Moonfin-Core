@@ -107,6 +107,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
     var userData: UserData?
     var isFolder: Bool?
     var mediaType: String?
+    var status: String?
     var mediaSources: [Source]?
     var preferredMediaSourceID: String?
     var playlistEntryID: String?
@@ -136,7 +137,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
         case tags = "Tags", studios = "Studios"
         case people = "People", childCount = "ChildCount", imageTags = "ImageTags", backdropImageTags = "BackdropImageTags"
         case parentBackdropItemID = "ParentBackdropItemId", parentBackdropImageTags = "ParentBackdropImageTags"
-        case userData = "UserData", isFolder = "IsFolder", mediaType = "MediaType", mediaSources = "MediaSources"
+        case userData = "UserData", isFolder = "IsFolder", mediaType = "MediaType", status = "Status", mediaSources = "MediaSources"
     }
 
     var isTrailer: Bool { type.caseInsensitiveCompare("Trailer") == .orderedSame || extraKind?.isTrailer == true }

@@ -15,6 +15,7 @@ struct MoonfinSettingsView: View {
     @AppStorage("resumePlayback") private var resume = true
     @AppStorage(PlaybackRewindPreferences.resumeStorageKey) private var resumeRewindData = Data()
     @AppStorage(PlaybackRewindPreferences.unpauseStorageKey) private var unpauseRewindData = Data()
+    @AppStorage(CinemaModePreferences.storageKey) private var cinemaModeData = Data()
     private var playbackSkips = PlaybackSkipPreferences()
     @AppStorage(TrailerPlaybackPreferences.storageKey) private var trailerPreferencesData = Data()
     @AppStorage(PersonalRatingPreferences.storageKey) private var ratingPreferencesData = Data()
@@ -66,6 +67,23 @@ struct MoonfinSettingsView: View {
             var preferences = PlaybackRewindPreferences(data: storage.wrappedValue)
             preferences.set(interval, for: accountID)
             storage.wrappedValue = preferences.data
+        })
+    }
+
+    private var cinemaMode: CinemaModeOptions {
+        CinemaModePreferences(data: cinemaModeData).options(for: accounts.active?.accountID ?? "demo")
+    }
+
+    private func cinemaPreference(_ option: WritableKeyPath<CinemaModeOptions, Bool>) -> Binding<Bool> {
+        let accountID = accounts.active?.accountID ?? "demo"
+        return Binding(get: {
+            CinemaModePreferences(data: cinemaModeData).options(for: accountID)[keyPath: option]
+        }, set: { enabled in
+            var preferences = CinemaModePreferences(data: cinemaModeData)
+            var options = preferences.options(for: accountID)
+            options[keyPath: option] = enabled
+            preferences.set(options, for: accountID)
+            cinemaModeData = preferences.data
         })
     }
 
@@ -295,6 +313,16 @@ struct MoonfinSettingsView: View {
                         Label("SyncPlay", systemImage: "person.2.wave.2")
                     }
                     .accessibilityIdentifier("syncPlay.settings")
+                }
+                if demo || CinemaModePlan.supports(accounts.active?.kind) {
+                    Toggle("Cinema Mode", isOn: cinemaPreference(\.enabled))
+                        .accessibilityIdentifier("settings.playback.cinema.enabled")
+                    Toggle("Cinema Mode for episodes", isOn: cinemaPreference(\.episodes))
+                        .accessibilityIdentifier("settings.playback.cinema.episodes")
+                    if cinemaMode.enabled || cinemaMode.episodes {
+                        Toggle("Cinema Mode Skip Button", isOn: cinemaPreference(\.skipButton))
+                            .accessibilityIdentifier("settings.playback.cinema.skip")
+                    }
                 }
                 Toggle("Resume from Last Position", isOn: $resume)
                 Picker("Resume Rewind", selection: rewindPreference($resumeRewindData)) {

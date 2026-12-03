@@ -156,6 +156,8 @@ enum PlexCatalog {
             return try route(metadata(id), ("includeExtras", "1"))
         case .localTrailers(let id):
             return try route(metadata(id), ("includeExtras", "1"))
+        case .cinemaPrerolls:
+            throw MediaServerError.invalidURL
         case .favorite(let id, let enabled):
             guard id.isPlexNumber else { throw MediaServerError.invalidURL }
             var result = route("/:/rate", ("key", id), ("identifier", "com.plexapp.plugins.library"), ("rating", enabled ? "10" : "-1"))

@@ -116,6 +116,7 @@ struct MediaServer: Sendable {
         case recommendationCandidates(HomeRecommendationOptions.Scope, genres: [String])
         case specialFeatures(String)
         case localTrailers(String)
+        case cinemaPrerolls(String)
         case artistItems(String)
         case albumTracks(String)
         case favorite(String, enabled: Bool)
@@ -328,6 +329,8 @@ struct MediaServer: Sendable {
             return try get(["Items", id, "SpecialFeatures"], ("UserId", session.userID))
         case .localTrailers(let id):
             return try get(items + [id, "LocalTrailers"])
+        case .cinemaPrerolls(let id):
+            return try get(items + [id, "Intros"])
         case .artistItems(let id):
             return try get(items, ("ArtistIds", id), ("IncludeItemTypes", "MusicAlbum"), ("Recursive", "true"),
                 ("SortBy", "PremiereDate,SortName"), ("SortOrder", "Descending"), ("Fields", cardFields))

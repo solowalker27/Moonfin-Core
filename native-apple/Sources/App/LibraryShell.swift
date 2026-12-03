@@ -43,6 +43,7 @@ struct MoonfinLibraryShell: View {
     @AppStorage("resumePlayback") private var resume = true
     @AppStorage(PlaybackRewindPreferences.resumeStorageKey) private var resumeRewindData = Data()
     @AppStorage(PlaybackRewindPreferences.unpauseStorageKey) private var unpauseRewindData = Data()
+    @AppStorage(CinemaModePreferences.storageKey) private var cinemaModeData = Data()
     @AppStorage("applyEDL") private var applyEDL = true
     @AppStorage("maximumBitrate") private var maximumBitrate = 0
     @AppStorage(NativeDetailStylePreferences.storageKey) private var detailStyleData = Data()
@@ -352,25 +353,35 @@ struct MoonfinLibraryShell: View {
                 playbackPositionChanged(playback.request, ticks)
             }, onClose: onClose, watchParty: watchParty)
         } else {
-            QueuePlayerView(
-                request: playback.request,
-                autoplay: playback.continuousPlayback || autoplayNextEpisode,
-                allowRepeats: playback.containerKind == .playlist,
-                loadUpcoming: {
-                    let episodes: [MediaItem] = if let episode = playback.episode {
-                        await catalog.episodeQueue(after: episode)
-                    } else {
-                        []
-                    }
-                    return kidsModePolicy.visibleItems(episodes.isEmpty ? playback.plannedUpcoming : episodes).map {
-                        makeRequest(for: $0, startAtBeginning: true)
-                    }
-                },
-                onFinish: playbackFinished, onPosition: playbackPositionChanged, onClose: onClose,
-                remoteSignal: remoteSignal, screensaverCatalog: catalog, liveTVSession: session
-            )
-            .environment(remoteVolume)
+            queuePlayer(for: playback, onClose: onClose)
         }
+    }
+
+    private func queuePlayer(for playback: PresentedPlayback, onClose: (() -> Void)?) -> some View {
+        QueuePlayerView(
+            request: playback.request,
+            autoplay: playback.continuousPlayback || autoplayNextEpisode,
+            allowRepeats: playback.containerKind == .playlist,
+            loadUpcoming: {
+                let episodes: [MediaItem] = if let episode = playback.episode {
+                    await catalog.episodeQueue(after: episode)
+                } else {
+                    []
+                }
+                return kidsModePolicy.visibleItems(episodes.isEmpty ? playback.plannedUpcoming : episodes).map {
+                    makeRequest(for: $0, startAtBeginning: true)
+                }
+            },
+            onFinish: playbackFinished, onPosition: playbackPositionChanged, onClose: onClose,
+            remoteSignal: remoteSignal, screensaverCatalog: catalog, liveTVSession: session,
+            loadCinemaPrerolls: cinemaPrerollLoader(for: playback)
+        )
+        .environment(remoteVolume)
+    }
+
+    private func cinemaPrerollLoader(for playback: PresentedPlayback) -> (@MainActor () async -> [PlaybackRequest])? {
+        guard playback.cinemaMode != nil else { return nil }
+        return { await loadCinemaPrerolls(for: playback) }
     }
 
     #if os(tvOS)
@@ -526,7 +537,9 @@ struct MoonfinLibraryShell: View {
                 await syncPlay.startQueue([item.id] + upcoming.map(\.id), position: SyncPlayTime.seconds(request.resumeTicks))
             }
         } else {
-            presentPlayback(request, episode: item.type == "Episode" ? item : nil)
+            let start = resume ? (item.userData?.positionTicks ?? 0) : 0
+            presentPlayback(request, episode: item.type == "Episode" ? item : nil,
+                            cinemaMode: cinemaMode(for: item, request: request, openingTicks: start))
         }
     }
 
@@ -544,8 +557,23 @@ struct MoonfinLibraryShell: View {
         presentPlayback(
             request,
             episode: plan.kind == .episodic ? plan.first : nil,
-            plannedUpcoming: kidsModePolicy.visibleItems(plan.upcoming), containerKind: plan.kind
+            plannedUpcoming: kidsModePolicy.visibleItems(plan.upcoming), containerKind: plan.kind,
+            cinemaMode: cinemaMode(for: plan.first, request: request, openingTicks: plan.resumeTicks)
         )
+    }
+
+    private func cinemaMode(for item: MediaItem, request: PlaybackRequest, openingTicks: Int64) -> CinemaModeOptions? {
+        let options = CinemaModePreferences(data: cinemaModeData).options(for: accountID)
+        return CinemaModePlan.applies(to: item, request: request, openingTicks: openingTicks, options: options,
+                                     kidsMode: kidsModePolicy) ? options : nil
+    }
+
+    private func loadCinemaPrerolls(for playback: PresentedPlayback) async -> [PlaybackRequest] {
+        guard let options = playback.cinemaMode, let session, accounts.active?.accountID == session.accountID,
+              !kidsModePolicy.enabled,
+              let result = try? await MediaServer(session: session).page(.cinemaPrerolls(playback.request.itemID)),
+              !Task.isCancelled, accounts.active?.accountID == session.accountID, !kidsModePolicy.enabled else { return [] }
+        return CinemaModePlan.requests(from: result.items, before: playback.request, skipButton: options.skipButton)
     }
 
     private func makeRequest(for item: MediaItem, startAtBeginning: Bool = false, synchronized: Bool = false) -> PlaybackRequest {
@@ -594,7 +622,7 @@ struct MoonfinLibraryShell: View {
     private func presentPlayback(
         _ request: PlaybackRequest, episode: MediaItem? = nil,
         plannedUpcoming: [MediaItem] = [], containerKind: ContainerPlaybackPlan.Kind? = nil,
-        syncPlay: SyncPlayPlayback? = nil, watchParty: MoonbaseWatchPartyPlayer? = nil
+        cinemaMode: CinemaModeOptions? = nil, syncPlay: SyncPlayPlayback? = nil, watchParty: MoonbaseWatchPartyPlayer? = nil
     ) {
         guard !request.isLive || kidsModePolicy.allows(.liveTV) else { return }
         #if os(iOS)
@@ -602,7 +630,7 @@ struct MoonfinLibraryShell: View {
         #endif
         playback = PresentedPlayback(
             request: request, episode: episode, plannedUpcoming: plannedUpcoming, containerKind: containerKind,
-            syncPlay: syncPlay, watchParty: watchParty
+            cinemaMode: cinemaMode, syncPlay: syncPlay, watchParty: watchParty
         )
     }
 
@@ -896,6 +924,7 @@ private struct PresentedPlayback: Identifiable {
     let episode: MediaItem?
     let plannedUpcoming: [MediaItem]
     let containerKind: ContainerPlaybackPlan.Kind?
+    let cinemaMode: CinemaModeOptions?
     let syncPlay: SyncPlayPlayback?
     let watchParty: MoonbaseWatchPartyPlayer?
 

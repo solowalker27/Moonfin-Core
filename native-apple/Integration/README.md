@@ -24,6 +24,10 @@ Pass `--aether-compatibility` to prepare the opt-in signed iPhone build and add 
 
 The standard test scheme skips the live suites unless the environment is configured. The runner passes the generated credentials to a separate test launch and prints the XCTest result bundle path.
 
+## Cinema Mode
+
+Run `python3 native-apple/Integration/run-cinema-mode-fixture.py jellyfin` for Jellyfin or substitute `emby` for Emby. Pass its printed loopback address to `CinemaModeUITests` as `TEST_RUNNER_MOONFIN_CINEMA_FIXTURE_URL`. Set `TEST_RUNNER_MOONFIN_CINEMA_FIXTURE_PROVIDER=emby` for the Emby login flow. The signed iPhone cases check the authenticated intros route, independent pre-roll and feature reports, the selected media version, and bypassing Cinema Mode when resuming a bookmark.
+
 ## Live Plex playback
 
 Use a disposable, unclaimed Plex Media Server with a local Movies library named `Moonfin Plex Fixtures`. Put a generated H.264/AAC MP4 three minutes long in that library, titled `Moonfin Plex Fixture`. The test uses a loopback URL and reads the server without an account token. A fresh server may need to download its official codecs before it can produce HLS.

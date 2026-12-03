@@ -12,6 +12,8 @@ struct QueuePlayerView: View {
     @State private var secondsRemaining = 0
     @State private var transportSignal: RemotePlaybackSignal?
     @State private var transportPlayerID: UUID?
+    @State private var preparingCinema: Bool
+    @State private var lastCinemaSkip: ContinuousClock.Instant?
 
     let autoplay: Bool
     let allowRepeats: Bool
@@ -22,6 +24,7 @@ struct QueuePlayerView: View {
     let remoteSignal: RemotePlaybackSignal?
     let screensaverCatalog: CatalogModel?
     let liveTVSession: ServerSession?
+    let loadCinemaPrerolls: (@MainActor () async -> [PlaybackRequest])?
 
     private let autoplayDelay = 7
 
@@ -35,9 +38,11 @@ struct QueuePlayerView: View {
         onClose: (() -> Void)? = nil,
         remoteSignal: RemotePlaybackSignal? = nil,
         screensaverCatalog: CatalogModel? = nil,
-        liveTVSession: ServerSession? = nil
+        liveTVSession: ServerSession? = nil,
+        loadCinemaPrerolls: (@MainActor () async -> [PlaybackRequest])? = nil
     ) {
         _queue = State(initialValue: PlaybackQueue(request: request))
+        _preparingCinema = State(initialValue: loadCinemaPrerolls != nil)
         self.autoplay = autoplay
         self.allowRepeats = allowRepeats
         self.loadUpcoming = loadUpcoming
@@ -47,11 +52,14 @@ struct QueuePlayerView: View {
         self.remoteSignal = remoteSignal
         self.screensaverCatalog = screensaverCatalog
         self.liveTVSession = liveTVSession
+        self.loadCinemaPrerolls = loadCinemaPrerolls
     }
 
     var body: some View {
         let context: ScreensaverContext = queue.current.isAudio ? .audio : .video
-        if let screensaverCatalog, context.isEligible(allowDuringAudio: showsScreensaverDuringAudio,
+        if preparingCinema {
+            cinemaPreparation
+        } else if let screensaverCatalog, context.isEligible(allowDuringAudio: showsScreensaverDuringAudio,
                                                       kidsMode: kidsModePolicy.enabled) {
             ScreensaverHost(catalog: screensaverCatalog, available: true, previewRequest: nil) {
                 playerSurface
@@ -61,17 +69,43 @@ struct QueuePlayerView: View {
         }
     }
 
+    private var cinemaPreparation: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            ProgressView("Preparing \(queue.current.title)…")
+        }
+        .overlay(alignment: .topTrailing) {
+            Button("Close Player", systemImage: "xmark", action: close)
+                .labelStyle(.iconOnly)
+                .buttonStyle(.glass)
+                .accessibilityIdentifier("playback-close")
+                .padding()
+        }
+        .preferredColorScheme(.dark)
+        #if os(tvOS)
+        .onExitCommand(perform: close)
+        #endif
+        .task {
+            let prerolls = await loadCinemaPrerolls?() ?? []
+            guard !Task.isCancelled else { return }
+            queue = PlaybackQueue(request: queue.current, prerolls: prerolls)
+            preparingCinema = false
+        }
+    }
+
     @ViewBuilder private var playerSurface: some View {
         let request = queue.current
         let playbackID = queue.playbackID
         let countdown = countdownPrompt
         NativePlayerView(request: request, onFinish: {
-            if queue.finish(playbackID: playbackID) {
+            if request.cinemaPreroll != nil {
+                queue.advanceCinemaPreroll(playbackID: playbackID)
+            } else if queue.finish(playbackID: playbackID) {
                 stillWatching.recordCompletion(isEpisode: request.isEpisode)
                 onFinish(request)
             }
         }, onPosition: { ticks in
-            onPosition(request, ticks)
+            if request.cinemaPreroll == nil { onPosition(request, ticks) }
         }, onReplay: {
             if queue.playbackID == playbackID {
                 stillWatching.noteActivity()
@@ -91,6 +125,12 @@ struct QueuePlayerView: View {
             let changed = action == .next ? queue.playUpcoming(at: 0) : queue.playPrevious()
             if changed { stillWatching.noteActivity() }
             return changed
+        }, reserveCinemaSkip: {
+            guard queue.playbackID == playbackID, queue.current.cinemaPreroll == .skippable else { return false }
+            let now = ContinuousClock.now
+            guard CinemaSkipWindow.canSkip(after: lastCinemaSkip, now: now) else { return false }
+            lastCinemaSkip = now
+            return true
         })
         .id(playbackID)
         .overlay(alignment: .topTrailing) { queueButton }

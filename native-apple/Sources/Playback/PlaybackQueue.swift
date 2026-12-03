@@ -12,8 +12,8 @@ struct PlaybackQueue {
     private var isFinished = false
     private var nextUpDismissed = false
 
-    init(request: PlaybackRequest) {
-        items = [request]
+    init(request: PlaybackRequest, prerolls: [PlaybackRequest] = []) {
+        items = prerolls + [request]
     }
 
     var current: PlaybackRequest { items[position] }
@@ -39,6 +39,12 @@ struct PlaybackQueue {
         guard self.playbackID == playbackID, !isFinished else { return false }
         isFinished = true
         return true
+    }
+
+    @discardableResult
+    mutating func advanceCinemaPreroll(playbackID: UUID) -> Bool {
+        guard self.playbackID == playbackID, current.cinemaPreroll != nil else { return false }
+        return playUpcoming(at: 0)
     }
 
     mutating func dismissNextUp() {

@@ -22,6 +22,9 @@ struct NativePlayerView: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @FocusState private var playerKeyboardFocused: Bool
     #endif
+    @State private var cinemaSkipHidden = false
+    @State private var cinemaSkipReveal = UUID()
+    @State private var cinemaAdvance: Task<Void, Never>?
     let onFinish: () -> Void
     let onReplay: (() -> Void)?
     let onClose: (() -> Void)?
@@ -52,6 +55,7 @@ struct NativePlayerView: View {
     let allowsKeyboardInput: Bool
     let hasNextAudioItem: Bool
     let onQueueStep: ((PlaybackKeyboardAction) -> Bool)?
+    let reserveCinemaSkip: (() -> Bool)?
 
     init(
         request: PlaybackRequest,
@@ -67,7 +71,8 @@ struct NativePlayerView: View {
         onLiveChannelSelected: ((PlaybackRequest) -> Void)? = nil,
         allowsKeyboardInput: Bool = true,
         hasNextAudioItem: Bool = false,
-        onQueueStep: ((PlaybackKeyboardAction) -> Bool)? = nil
+        onQueueStep: ((PlaybackKeyboardAction) -> Bool)? = nil,
+        reserveCinemaSkip: (() -> Bool)? = nil
     ) {
         _session = State(initialValue: NativePlayerSession(
             request: request, onPosition: onPosition, onActivity: onActivity, startsPaused: syncPlay != nil || watchParty != nil
@@ -83,13 +88,35 @@ struct NativePlayerView: View {
         self.allowsKeyboardInput = allowsKeyboardInput
         self.hasNextAudioItem = hasNextAudioItem
         self.onQueueStep = onQueueStep
+        self.reserveCinemaSkip = reserveCinemaSkip
     }
 
     var body: some View {
+        playerBody
+            .simultaneousGesture(TapGesture().onEnded { revealCinemaSkip() },
+                                 including: session.request.cinemaPreroll == .skippable ? .all : .none)
+            .task(id: showsCinemaSkip && session.isCinemaPrerollPlaying ? cinemaSkipReveal : nil) {
+                guard showsCinemaSkip, session.isCinemaPrerollPlaying else { return }
+                do {
+                    try await Task.sleep(for: CinemaSkipWindow.duration)
+                    cinemaSkipHidden = true
+                } catch {}
+            }
+            .onChange(of: session.isFinished) { _, finished in
+                guard finished else { return }
+                if session.request.cinemaPreroll != nil { advanceCinemaPreroll() }
+                else { onFinish() }
+            }
+            .onChange(of: session.prompt) { _, prompt in
+                if prompt != nil, session.request.cinemaPreroll != nil { advanceCinemaPreroll() }
+            }
+    }
+
+    private var playerBody: some View {
         let offersNavigation = !synchronized && session.offersNavigation
         let hasPlaybackInformation = session.playbackInformation != nil
         let showsNowPlaying = canUseAudiobookControls && !session.request.isLive
-        ZStack {
+        return ZStack {
             Color.black.ignoresSafeArea()
             playbackSurface
                 .ignoresSafeArea()
@@ -226,16 +253,7 @@ struct NativePlayerView: View {
             }
             .padding()
         }
-        .overlay(alignment: .bottomTrailing) {
-            if let marker = session.marker, !synchronized {
-                Button(marker.title, systemImage: "forward.end") {
-                    Task { await session.skipMarker() }
-                }
-                .buttonStyle(.glass)
-                .padding(.horizontal)
-                .padding(.bottom, 64)
-            }
-        }
+        .overlay(alignment: .bottomTrailing) { playbackMarkerOverlay }
         .overlay(alignment: .bottom) {
             if let syncPlay {
                 SyncPlayControls(playback: syncPlay, player: session)
@@ -355,12 +373,10 @@ struct NativePlayerView: View {
             }
         }
         .onDisappear {
+            cinemaAdvance?.cancel()
             pendingLiveChannel = nil
             channelSwitch?.cancel()
             session.stop()
-        }
-        .onChange(of: session.isFinished) { _, finished in
-            if finished { onFinish() }
         }
         .alert("SyncPlay", isPresented: Binding(
             get: { syncPlay?.coordinator.error != nil },
@@ -388,7 +404,7 @@ struct NativePlayerView: View {
         }
         .alert(
             session.prompt?.title ?? "",
-            isPresented: Binding(get: { session.prompt != nil }, set: { _ in }),
+            isPresented: Binding(get: { session.request.cinemaPreroll == nil && session.prompt != nil }, set: { _ in }),
             presenting: session.prompt
         ) { prompt in
             switch prompt {
@@ -579,6 +595,45 @@ struct NativePlayerView: View {
             } catch {
                 channelError = (error as? PlaybackFailure)?.message ?? error.localizedDescription
             }
+        }
+    }
+
+
+    @ViewBuilder private var playbackMarkerOverlay: some View {
+        if showsCinemaSkip {
+            Button("Skip", systemImage: "forward.end") {
+                if reserveCinemaSkip?() == true { advanceCinemaPreroll() }
+            }
+            .buttonStyle(.glass)
+            .accessibilityIdentifier("playback.cinema.skip")
+            .padding(.horizontal)
+            .padding(.bottom, 64)
+        } else if let marker = session.marker, !synchronized {
+            Button(marker.title, systemImage: "forward.end") {
+                Task { await session.skipMarker() }
+            }
+            .buttonStyle(.glass)
+            .padding(.horizontal)
+            .padding(.bottom, 64)
+        }
+    }
+
+    private var showsCinemaSkip: Bool {
+        !cinemaSkipHidden && cinemaAdvance == nil && !session.isLoading && !session.isFinished && session.prompt == nil
+            && CinemaSkipWindow.offersButton(preroll: session.request.cinemaPreroll, duration: session.navigationDuration)
+    }
+
+    private func revealCinemaSkip() {
+        cinemaSkipHidden = false
+        cinemaSkipReveal = UUID()
+    }
+
+    private func advanceCinemaPreroll() {
+        guard cinemaAdvance == nil else { return }
+        cinemaAdvance = Task {
+            await session.stopAndWaitForReporting()
+            guard !Task.isCancelled else { return }
+            onFinish()
         }
     }
 

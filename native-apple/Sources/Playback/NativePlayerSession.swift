@@ -72,6 +72,7 @@ final class NativePlayerSession {
     #endif
 
     private(set) var isFinished = false
+    private(set) var isCinemaPrerollPlaying = false
     private(set) var prompt: Prompt?
     private(set) var marker: PlaybackServer.Segment?
     private(set) var navigation = PlaybackNavigationMetadata()
@@ -989,6 +990,11 @@ final class NativePlayerSession {
         lastReportedPause = nil
     }
 
+    func stopAndWaitForReporting() async {
+        stop()
+        _ = await reportTask?.value
+    }
+
     private var canTranscode: Bool {
         !forceTranscoding && request.serverURL != nil && request.localURL == nil && stream?.method != "Transcode"
     }
@@ -1418,6 +1424,9 @@ final class NativePlayerSession {
         transportObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in
                 guard let self, self.generation == attempt else { return }
+                if self.request.cinemaPreroll == .skippable {
+                    self.isCinemaPrerollPlaying = self.player.timeControlStatus == .playing
+                }
                 self.timeChanged()
             }
         }
