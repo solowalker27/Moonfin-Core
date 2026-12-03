@@ -7,21 +7,8 @@ import XCTest
 final class LiveSmartDownloadsTests: XCTestCase {
     @MainActor
     func testRealJellyfinFillsSubscriptionAndReplacesACompletedDownload() async throws {
-        let environment = ProcessInfo.processInfo.environment
-        guard let address = environment["MOONFIN_LIVE_JELLYFIN_URL"],
-              let seriesName = environment["MOONFIN_LIVE_SMART_SERIES"] else {
-            throw XCTSkip("Set MOONFIN_LIVE_SMART_SERIES and the live Jellyfin credentials to run this test.")
-        }
-        let session = try await MediaServer.signIn(
-            baseURL: try XCTUnwrap(URL(string: address)), kind: .jellyfin,
-            username: try XCTUnwrap(environment["MOONFIN_LIVE_JELLYFIN_USER"]),
-            password: try XCTUnwrap(environment["MOONFIN_LIVE_JELLYFIN_PASSWORD"]),
-            deviceID: "smart-download-fixture-\(UUID())"
-        )
-        let server = MediaServer(session: session)
-        let results = try await server.page(.search(seriesName))
-        let series = try XCTUnwrap(results.items.first { $0.type == "Series" && $0.name == seriesName })
-        let episodes = try await SmartDownloadClient(server: server).episodes(for: series.id)
+        let (server, series, episodes) = try await fixture()
+        let session = server.session
         let first = try XCTUnwrap(episodes.first { $0.season == 1 && $0.number == 1 })
         let second = try XCTUnwrap(episodes.first { $0.season == 1 && $0.number == 2 })
         XCTAssertNotEqual(first.id, second.id)
@@ -51,6 +38,73 @@ final class LiveSmartDownloadsTests: XCTestCase {
         _ = try await waitForDownload(second.id, library: library, session: session, series: series)
         XCTAssertEqual(library.items(for: session.accountID).map(\.itemID), [second.id])
         XCTAssertFalse(FileManager.default.fileExists(atPath: oldFile.path))
+    }
+
+    @MainActor
+    func testRealJellyfinCompletionImportsWithoutEditingServerProgress() async throws {
+        let (server, _, episodes) = try await fixture(requireDisposableServer: true)
+        let session = server.session
+        let episode = try XCTUnwrap(episodes.first { $0.season == 1 && $0.number == 2 })
+        let markWatched = try server.request(for: .played(episode.id, enabled: true))
+        let reset = try server.request(for: .played(episode.id, enabled: false))
+        do {
+            _ = try await server.send(markWatched)
+            let reader = OfflineResumeReader(server: server)
+            let seeded = try await reader.bookmark(for: episode.id)
+            let remoteCompletion = try XCTUnwrap(seeded)
+            XCTAssertTrue(remoteCompletion.completed)
+            let playedAt = try XCTUnwrap(remoteCompletion.updatedAt)
+
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let recorded = DownloadedMedia(
+                id: "\(session.accountID)|\(episode.id)", title: episode.title, fileName: "offline.mp4",
+                accountID: session.accountID, itemID: episode.id, positionTicks: 25_000_000,
+                bookmarkUpdatedAt: playedAt.addingTimeInterval(-60)
+            )
+            try Data([0x01]).write(to: folder.appendingPathComponent(recorded.fileName))
+            try JSONEncoder().encode([recorded]).write(to: folder.appendingPathComponent("index.json"))
+            let library = DownloadLibrary(folder: folder)
+            await library.refreshOfflinePlaybackProgress(session: session)
+
+            let saved = try XCTUnwrap(library.items(for: session.accountID).first)
+            XCTAssertEqual(saved.bookmarkCompleted, true)
+            XCTAssertEqual(saved.bookmarkUpdatedAt, playedAt)
+            XCTAssertEqual(saved.resumeTicks, 0)
+            let remoteAfterImport = try await reader.bookmark(for: episode.id)
+            XCTAssertEqual(remoteAfterImport, remoteCompletion)
+        } catch {
+            _ = try? await server.send(reset)
+            throw error
+        }
+        _ = try await server.send(reset)
+    }
+
+    private func fixture(requireDisposableServer: Bool = false) async throws -> (MediaServer, MediaItem, [SmartDownloadEpisode]) {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_LIVE_JELLYFIN_URL"],
+              let seriesName = environment["MOONFIN_LIVE_SMART_SERIES"] else {
+            throw XCTSkip("Set MOONFIN_LIVE_SMART_SERIES and the live Jellyfin credentials to run this test.")
+        }
+        let url = try XCTUnwrap(URL(string: address))
+        let user = try XCTUnwrap(environment["MOONFIN_LIVE_JELLYFIN_USER"])
+        if requireDisposableServer {
+            guard url.scheme == "http", url.host == "127.0.0.1", url.user == nil, url.password == nil,
+                  user == "moonfin-test", ["Moonfin Smart Fixture", "Smart Fixture Show"].contains(seriesName) else {
+                throw XCTSkip("Playback seeding requires the generated loopback Jellyfin fixture and account.")
+            }
+        }
+        let session = try await MediaServer.signIn(
+            baseURL: url, kind: .jellyfin, username: user,
+            password: try XCTUnwrap(environment["MOONFIN_LIVE_JELLYFIN_PASSWORD"]),
+            deviceID: "smart-download-fixture-\(UUID())"
+        )
+        let server = MediaServer(session: session)
+        let results = try await server.page(.search(seriesName))
+        let series = try XCTUnwrap(results.items.first { $0.type == "Series" && $0.name == seriesName })
+        let episodes = try await SmartDownloadClient(server: server).episodes(for: series.id)
+        return (server, series, episodes)
     }
 
     @MainActor
