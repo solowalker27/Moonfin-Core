@@ -57,7 +57,7 @@ final class ReleaseCalendarCountdownTests: XCTestCase {
             baseURL: URL(string: "https://example.test/proxy")!, serverName: "Test", kind: .jellyfin,
             userID: "viewer", userName: "Viewer", token: "fixture-token", deviceID: "phone"
         )))
-        let settings = try client.request(.countdownConfiguration)
+        let settings = try client.request(.availability)
         XCTAssertEqual(settings.url?.path, "/proxy/Moonfin/Ping")
         XCTAssertTrue(settings.value(forHTTPHeaderField: "Authorization")?.contains("fixture-token") == true)
         let query = try client.request(.calendar(source: .sonarr, window: window, includeUnmonitored: false))

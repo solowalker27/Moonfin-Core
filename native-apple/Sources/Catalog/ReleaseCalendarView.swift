@@ -3,13 +3,13 @@ import SwiftUI
 struct ReleaseCalendarView: View {
     let client: ReleaseCalendarClient
     let libraries: [MediaItem]
+    let availability: ReleaseCalendarAvailability
     @Environment(\.calendar) private var userCalendar
     @State private var month = Date.now
     @State private var entries: [ReleaseCalendarEntry] = []
     @State private var filter = ReleaseCalendarFilter()
     @State private var selectedDay: Date?
     @AppStorage("calendarDisplay") private var display = ReleaseCalendarDisplay.agenda
-    @State private var countdownConfiguration: ReleaseCalendarCountdownConfiguration?
     @State private var loading = false
     @State private var error: String?
     @State private var retry = 0
@@ -46,10 +46,9 @@ struct ReleaseCalendarView: View {
         Dictionary(grouping: visibleEntries) { calendar.startOfDay(for: $0.date) }
     }
 
-    private var query: Query? {
+    private var query: Query {
         guard display == .countdown else { return Query(window: window, unmonitored: includeUnmonitored, retry: retry) }
-        guard let countdownConfiguration else { return nil }
-        return Query(window: .countdown(containing: .now, calendar: calendar, configuration: countdownConfiguration),
+        return Query(window: .countdown(containing: .now, calendar: calendar, configuration: availability.countdown),
                      unmonitored: includeUnmonitored, retry: retry)
     }
     private var progressQuery: ProgressQuery { ProgressQuery(enabled: effectiveFilter.requiresProgress, revision: entriesRevision) }
@@ -114,11 +113,6 @@ struct ReleaseCalendarView: View {
             }
             .accessibilityIdentifier("calendar.options")
         }
-        .task(id: display == .countdown) {
-            guard display == .countdown, countdownConfiguration == nil else { return }
-            let settings = await client.countdownConfiguration()
-            if !Task.isCancelled { countdownConfiguration = settings }
-        }
         .task(id: query) { await load() }
         .task(id: progressQuery) { await loadProgress() }
         #if os(iOS)
@@ -132,7 +126,7 @@ struct ReleaseCalendarView: View {
             if display != .countdown {
                 monthNavigation(byDay: byDay)
             }
-            if loading || query == nil {
+            if loading {
                 ProgressView("Loading Releases")
             } else if let error {
                 ContentUnavailableView {
@@ -227,7 +221,8 @@ struct ReleaseCalendarView: View {
     private func releaseLink(_ entry: ReleaseCalendarEntry) -> some View {
         let presentation = entry.presentation(hidingSpoilers: effectiveFilter.hidesSpoilers(entry, progress: progress))
         return NavigationLink {
-            ReleaseEntryView(client: client, entry: entry, presentation: presentation)
+            ReleaseEntryView(client: client, entry: entry, presentation: presentation,
+                             supportsReminders: availability.supportsReminders)
         } label: {
             releaseRow(entry, presentation: presentation)
         }
@@ -310,7 +305,7 @@ struct ReleaseCalendarView: View {
     }
 
     private func load() async {
-        guard let query else { return }
+        let query = query
         let request = UUID()
         loadRequest = request
         loading = true
@@ -341,6 +336,7 @@ private struct ReleaseEntryView: View {
     let client: ReleaseCalendarClient
     let entry: ReleaseCalendarEntry
     let presentation: ReleaseCalendarPresentation
+    let supportsReminders: Bool
 
     @Environment(\.calendar) private var calendar
     @State private var media: MediaItem?
@@ -381,7 +377,8 @@ private struct ReleaseEntryView: View {
         }
         .navigationTitle(entry.title)
         .task {
-            if let key = entry.reminderKey, let reminders = try? await client.reminderKeys() {
+            if supportsReminders, entry.playableID == nil, let key = entry.reminderKey,
+               let reminders = try? await client.reminderKeys() {
                 reminder = reminders.contains(key)
             }
         }

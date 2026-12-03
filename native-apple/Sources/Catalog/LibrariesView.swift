@@ -7,7 +7,8 @@ struct LibrariesView: View {
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
     @AppStorage("mergeOpenServerLibraries") private var mergeOpenServerLibraries = false
-    @State private var seerr: SeerrAccountStatus?
+    @State private var seerr: (ServerSession, SeerrAccountStatus)?
+    @State private var calendar: (ServerSession, ReleaseCalendarAvailability)?
     @State private var merged: FederatedLibrary.Discovery?
     @State private var loadedSources: [ServerSession] = []
 
@@ -19,6 +20,10 @@ struct LibrariesView: View {
 
     var body: some View {
         let discovery = mergeSources.isEmpty || loadedSources != mergeSources ? nil : merged
+        let seerr = self.seerr?.0 == catalog.server?.session ? self.seerr?.1 : nil
+        let calendar = self.calendar?.0 == catalog.server?.session ? self.calendar?.1 : nil
+        let showsDiscover = kidsModePolicy.allows(.requests) && seerr?.enabled == true
+        let showsCalendar = kidsModePolicy.allows(.calendar) && calendar?.isAvailable == true
         Group {
             if !kidsModePolicy.allows(.libraries) {
                 ContentUnavailableView("Open Libraries from My Media", systemImage: "rectangle.stack")
@@ -95,17 +100,20 @@ struct LibrariesView: View {
                             }
                         }
                     }
-                    if kidsModePolicy.allows(.requests), let server = catalog.server, let seerr, seerr.enabled == true {
+                    if let server = catalog.server, showsDiscover || showsCalendar {
                         Section {
-                            NavigationLink {
-                                SeerrView(client: SeerrClient(server: server), status: seerr)
-                            } label: {
-                                Label("Discover and Request", systemImage: "sparkle.magnifyingglass")
-                            }
-                            .accessibilityIdentifier("catalog.seerr")
-                            if kidsModePolicy.allows(.calendar) {
+                            if showsDiscover, let seerr {
                                 NavigationLink {
-                                    ReleaseCalendarView(client: ReleaseCalendarClient(server: server), libraries: catalog.libraries)
+                                    SeerrView(client: SeerrClient(server: server), status: seerr)
+                                } label: {
+                                    Label("Discover and Request", systemImage: "sparkle.magnifyingglass")
+                                }
+                                .accessibilityIdentifier("catalog.seerr")
+                            }
+                            if showsCalendar, let calendar {
+                                NavigationLink {
+                                    ReleaseCalendarView(client: ReleaseCalendarClient(server: server),
+                                                        libraries: catalog.libraries, availability: calendar)
                                 } label: {
                                     Label("Release Calendar", systemImage: "calendar")
                                 }
@@ -125,6 +133,9 @@ struct LibrariesView: View {
         .task(id: mergeSources) { await loadMergedLibraries(mergeSources) }
         .task(id: catalog.server?.session) {
             await loadSeerrStatus()
+        }
+        .task(id: catalog.server?.session) {
+            await loadCalendarAvailability()
         }
         .navigationTitle("Libraries")
         .toolbar {
@@ -154,8 +165,15 @@ struct LibrariesView: View {
 
     private func loadSeerrStatus() async {
         guard kidsModePolicy.allows(.requests), let server = catalog.server, server.session.kind != .plex else { return }
-        let status = try? await SeerrClient(server: server).send(.status, as: SeerrAccountStatus.self)
-        if !Task.isCancelled { seerr = status }
+        if let status = try? await SeerrClient(server: server).send(.status, as: SeerrAccountStatus.self),
+           !Task.isCancelled { seerr = (server.session, status) }
+    }
+
+    private func loadCalendarAvailability() async {
+        guard kidsModePolicy.allows(.calendar), let server = catalog.server,
+              server.session.kind == .jellyfin || server.session.kind == .emby else { return }
+        if let availability = try? await ReleaseCalendarClient(server: server).availability(),
+           !Task.isCancelled { calendar = (server.session, availability) }
     }
 }
 

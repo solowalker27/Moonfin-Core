@@ -116,7 +116,7 @@ struct ReleaseCalendarClient: Sendable {
     enum Source: String, Sendable { case sonarr = "Sonarr", radarr = "Radarr" }
     enum Endpoint {
         case calendar(source: Source, window: ReleaseCalendarWindow, includeUnmonitored: Bool)
-        case countdownConfiguration
+        case availability
         case reminders
         case seriesProgress(ids: [String])
         case createReminder(entry: ReleaseCalendarEntry)
@@ -135,7 +135,7 @@ struct ReleaseCalendarClient: Sendable {
                          URLQueryItem(name: "end", value: window.dateParameter(end))]
             if unmonitored { query.append(URLQueryItem(name: "unmonitored", value: "true")) }
             return try server.request(path: ["Moonfin", "Seerr", source.rawValue, "Calendar"], query: query)
-        case .countdownConfiguration:
+        case .availability:
             var request = try server.request(path: ["Moonfin", "Ping"])
             if let authorization = request.value(forHTTPHeaderField: "Authorization"), authorization.hasPrefix("Emby ") {
                 request.setValue("MediaBrowser " + authorization.dropFirst("Emby ".count), forHTTPHeaderField: "Authorization")
@@ -158,6 +158,11 @@ struct ReleaseCalendarClient: Sendable {
         case .removeReminder(let key):
             return try server.request(path: reminders + [key], method: "DELETE")
         }
+    }
+
+    func availability() async throws -> ReleaseCalendarAvailability {
+        let data = try await server.send(request(.availability))
+        return try JSONDecoder().decode(ReleaseCalendarAvailability.self, from: data)
     }
 
     func load(window: ReleaseCalendarWindow, includeUnmonitored: Bool) async throws -> [ReleaseCalendarEntry] {

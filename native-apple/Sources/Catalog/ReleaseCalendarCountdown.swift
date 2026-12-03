@@ -71,17 +71,6 @@ extension ReleaseCalendarWindow {
     }
 }
 
-extension ReleaseCalendarClient {
-    func countdownConfiguration() async -> ReleaseCalendarCountdownConfiguration {
-        guard let request = try? request(.countdownConfiguration),
-              let data = try? await server.send(request),
-              let result = try? JSONDecoder().decode(ReleaseCalendarCountdownConfiguration.self, from: data) else {
-            return ReleaseCalendarCountdownConfiguration()
-        }
-        return result
-    }
-}
-
 extension ReleaseCalendarEntry {
     func precedes(_ other: Self, calendar: Calendar) -> Bool {
         let day = calendar.startOfDay(for: date)
