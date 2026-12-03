@@ -1,6 +1,6 @@
 import Foundation
 
-struct MoonbaseFeatureContext: Equatable {
+struct MoonbaseFeatureContext: Equatable, Sendable {
     let session: ServerSession
     let companion: PlexMoonbaseEndpoint?
 

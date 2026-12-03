@@ -3,6 +3,31 @@ import XCTest
 #if os(iOS)
 final class FederatedSearchUITests: XCTestCase {
     @MainActor
+    func testGamesCategoryUsesTheActiveAccountDuringFederatedSearch() throws {
+        let app = try launchWithTwoOpenServers()
+        openSearch(in: app)
+        tap(app.buttons["catalog.search.scope"])
+        tap(app.buttons["All Open Servers"])
+        let field = app.searchFields.firstMatch
+        tap(field)
+        field.typeText("Arcade Needle")
+        XCTAssertTrue(app.buttons["Alpha Arcade Film"].waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(app.buttons["Beta Arcade Film"].exists)
+
+        let game = app.buttons["catalog.search.game.beta-arcade.shared"]
+        XCTAssertTrue(game.waitForExistence(timeout: 12), app.debugDescription)
+        let categories = app.descendants(matching: .any)["catalog.search.category"].firstMatch
+        tap(categories)
+        tap(app.buttons["Games"])
+        XCTAssertTrue(game.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertFalse(app.buttons["catalog.search.game.alpha-arcade.shared"].exists)
+        XCTAssertFalse(app.buttons["Alpha Arcade Film"].exists)
+        tap(game)
+        XCTAssertTrue(app.staticTexts["Beta authenticated game detail"].waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["Alpha game detail"].exists)
+    }
+
+    @MainActor
     func testPersonalRatingKeepsFavoritesAndRollsBackARejectedChange() throws {
         let fixture = try fixtureURL()
         let app = launchChooser()

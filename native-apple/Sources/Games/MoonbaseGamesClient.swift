@@ -21,7 +21,7 @@ struct MoonbaseGamesClient: Sendable {
         case libraries
         case account(RommAccountAction)
         case systems(String)
-        case games(libraryID: String, systemID: String)
+        case games(libraryID: String, systemID: String?)
         case recent(libraryID: String, sort: MoonbaseRecentGameSort)
         case game(libraryID: String, gameID: String)
         case artwork(libraryID: String, gameID: String)
@@ -30,7 +30,7 @@ struct MoonbaseGamesClient: Sendable {
         case save(MoonbaseGameSaveKey, body: Data?)
     }
 
-    struct Identity: Equatable {
+    struct Identity: Equatable, Sendable {
         let account: ServerSession
         let companion: PlexMoonbaseEndpoint?
     }
@@ -72,7 +72,7 @@ struct MoonbaseGamesClient: Sendable {
             path = prefix + [library, "Systems"]
         case .games(let library, let system):
             path = prefix + [library, "Games"]
-            query = [URLQueryItem(name: "system", value: system)]
+            if let system, !system.isEmpty { query = [URLQueryItem(name: "system", value: system)] }
         case .recent(let library, let sort):
             path = prefix + [library, "Recent"]
             query = [URLQueryItem(name: "sort", value: sort.rawValue), URLQueryItem(name: "limit", value: String(Self.recentLimit))]
@@ -126,7 +126,7 @@ struct MoonbaseGamesClient: Sendable {
         try await collection(.systems(libraryID))
     }
 
-    func games(in libraryID: String, systemID: String) async throws -> [MoonbaseGame] {
+    func games(in libraryID: String, systemID: String? = nil) async throws -> [MoonbaseGame] {
         try await collection(.games(libraryID: libraryID, systemID: systemID))
     }
 

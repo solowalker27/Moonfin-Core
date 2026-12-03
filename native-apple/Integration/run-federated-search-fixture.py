@@ -16,6 +16,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
     year_facets = False
     trailer_fallback = False
     personal_rating = False
+    search_games = False
     rating = None
 
     def do_GET(self):
@@ -53,6 +54,15 @@ class FixtureHandler(BaseHTTPRequestHandler):
                 self.send_error(422)
                 return
             self.reply({"trailerUrl": "https://www.youtube.com/watch?v=JtqIas3bYhg"})
+        elif self.search_games and server in ("alpha", "beta") and path == "/Moonfin/Games/Libraries":
+            self.reply([{"id": f"{server}-arcade", "name": f"{server.title()} Arcade"}])
+        elif self.search_games and server in ("alpha", "beta") and path == f"/Moonfin/Games/{server}-arcade/Games":
+            if query:
+                self.send_error(422)
+                return
+            self.reply([self.arcade_game(server)])
+        elif self.search_games and server in ("alpha", "beta") and path == f"/Moonfin/Games/{server}-arcade/Games/shared":
+            self.reply(self.arcade_game(server))
         elif path == "/Users/fixture/Views":
             views = [{"Id": "movies", "Name": f"{server.title()} Movies", "Type": "CollectionFolder", "CollectionType": "movies"},
                      {"Id": "books", "Name": f"{server.title()} Reading Room", "Type": "CollectionFolder", "CollectionType": "books"}]
@@ -122,7 +132,9 @@ class FixtureHandler(BaseHTTPRequestHandler):
         elif path == "/Users/fixture/Items" and "SearchTerm" in query:
             term = query["SearchTerm"][0].casefold()
             item = self.movie(server, "Alien")
-            if self.trailer_fallback and server == "scope" and term == "linked":
+            if self.search_games and server in ("alpha", "beta") and term == "arcade needle":
+                self.page([self.movie(server, "Arcade Film")])
+            elif self.trailer_fallback and server == "scope" and term == "linked":
                 self.page([{"Id": "linked", "Name": "Linked Feature", "Type": "Movie"}])
             elif term == "alice":
                 self.page([{"Id": "alice-film", "Name": "Alice Film", "Type": "Movie"},
@@ -272,6 +284,12 @@ class FixtureHandler(BaseHTTPRequestHandler):
         return False
 
     @staticmethod
+    def arcade_game(server):
+        return {"id": "shared", "title": "Moon Pilot" if server == "beta" else "Unrelated Cabinet",
+                "fileName": "Arcadé Needle.nes", "system": "NES",
+                "overview": "Beta authenticated game detail" if server == "beta" else "Alpha game detail"}
+
+    @staticmethod
     def movie(server, suffix):
         return {"Id": "shared", "Name": f"{server.title()} {suffix}", "Type": "Movie"}
 
@@ -296,6 +314,7 @@ if __name__ == "__main__":
     parser.add_argument("--year-facets", action="store_true")
     parser.add_argument("--trailer-fallback", action="store_true")
     parser.add_argument("--personal-rating", action="store_true")
+    parser.add_argument("--search-games", action="store_true")
     args = parser.parse_args()
     FixtureHandler.latest_paging = args.latest_paging
     FixtureHandler.home_genres = args.home_genres
@@ -303,6 +322,7 @@ if __name__ == "__main__":
     FixtureHandler.year_facets = args.year_facets
     FixtureHandler.trailer_fallback = args.trailer_fallback
     FixtureHandler.personal_rating = args.personal_rating
+    FixtureHandler.search_games = args.search_games
     with ThreadingHTTPServer(("127.0.0.1", args.port), FixtureHandler) as server:
         print(f"MOONFIN_FEDERATED_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

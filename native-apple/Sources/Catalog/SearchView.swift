@@ -20,6 +20,8 @@ struct SearchView: View {
     @State private var answeredTerm: String?
     @State private var seerrAccount: (context: MoonbaseFeatureContext, status: SeerrAccountStatus?)?
     @State private var seerrResults: (query: NativeSeerrSearch.Query, titles: [SeerrTitle])?
+    @State private var gameInventory = NativeGameSearchInventory()
+    @State private var gameResults: (query: NativeGameSearch.Query, results: [NativeGameSearch.Result])?
     @AppStorage(NativeSearchHistory.storageKey) private var savedSearches = Data()
     @AppStorage("searchOtherOpenServers") private var searchOtherOpenServers = false
 
@@ -49,6 +51,17 @@ struct SearchView: View {
                                        allowsRequests: kidsModePolicy.allows(.requests), scopedToLibrary: scopedLibrary != nil)
     }
 
+    private var gameContext: MoonbaseFeatureContext? {
+        guard !kidsModePolicy.enabled, scopedLibrary == nil, let session = catalog.server?.session,
+              accounts.active == session else { return nil }
+        return accounts.featureMoonbaseContext(for: session)
+    }
+
+    private var gameQuery: NativeGameSearch.Query? {
+        NativeGameSearch.Query(term: term, context: gameContext, active: accounts.active,
+                               scopedToLibrary: scopedLibrary != nil, kidsMode: kidsModePolicy.enabled)
+    }
+
     private var canSearchOtherServers: Bool { !kidsModePolicy.enabled && accounts.federatedSearchSources.count > 1 }
     private var searchQuery: SearchQuery {
         let library = scopedLibrary
@@ -70,13 +83,14 @@ struct SearchView: View {
     }
 
     private enum ResultCategory: Hashable {
-        case all, catalog(NativeSearchSections.Category), requests
+        case all, catalog(NativeSearchSections.Category), requests, games
 
         var title: String {
             switch self {
             case .all: "All Results"
             case .catalog(let category): category.rawValue
             case .requests: "Requests"
+            case .games: "Games"
             }
         }
     }
@@ -95,10 +109,14 @@ struct SearchView: View {
         let requests = seerrQuery
         let ordinary = requests == seerrResults?.query ? seerrResults?.titles ?? [] : []
         let suggested = requests == nil ? [] : NativeSeerrSearch.titles(supplemented?.seerr ?? [], excluding: Set(ordinary.map(\.id)))
+        let gameRequest = gameQuery
+        let games = gameRequest == gameResults?.query ? gameResults?.results ?? [] : []
+        let searchingGames = gameRequest != nil && gameResults?.query != gameRequest
         let checkingSeerr = seerrContext != nil && seerrAccount?.context != seerrContext && scopedLibrary == nil
             && NativeSeerrSearch.Query.supports(term)
         let searchingSeerr = requests != nil && seerrResults?.query != requests
-        let loading = loadedQuery != searchQuery || !pending.isEmpty || checkingSeerr || searchingSeerr
+        let loading = loadedQuery != searchQuery || !pending.isEmpty || checkingSeerr || searchingSeerr || searchingGames
+        let noResults = relevant.isEmpty && groups.isEmpty && ordinary.isEmpty && suggested.isEmpty && games.isEmpty
         let unavailable = (current[.titles]?.failedServerCount ?? 0) > 0
         Group {
             if term.isEmpty {
@@ -107,12 +125,11 @@ struct SearchView: View {
                 } else {
                     recentSearches
                 }
-            } else if relevant.isEmpty && groups.isEmpty && ordinary.isEmpty && suggested.isEmpty && loading {
+            } else if noResults && loading {
                 ProgressView("Searching")
-            } else if relevant.isEmpty && groups.isEmpty && ordinary.isEmpty && suggested.isEmpty,
-                      loadedQuery == searchQuery, let error {
+            } else if noResults, loadedQuery == searchQuery, let error {
                 ContentUnavailableView("Search Unavailable", systemImage: "wifi.exclamationmark", description: Text(error))
-            } else if relevant.isEmpty && groups.isEmpty && ordinary.isEmpty && suggested.isEmpty {
+            } else if noResults {
                 VStack {
                     if unavailable { unavailableServers }
                     ContentUnavailableView.search(text: term)
@@ -123,13 +140,14 @@ struct SearchView: View {
                     VStack(alignment: .leading, spacing: 24) {
                         if selectedCategory == .all, !relevant.isEmpty { grid(relevant, title: "Smart Search") }
                         if unavailable { unavailableServers }
-                        if !groups.isEmpty || !ordinary.isEmpty {
+                        if !groups.isEmpty || !ordinary.isEmpty || !games.isEmpty {
                             Picker("Result Category", selection: $selectedCategory) {
                                 Text("All Results").tag(ResultCategory.all)
                                 ForEach(groups) { group in
                                     Text(group.category.rawValue).tag(ResultCategory.catalog(group.category))
                                 }
                                 if !ordinary.isEmpty { Text("Requests").tag(ResultCategory.requests) }
+                                if !games.isEmpty { Text("Games").tag(ResultCategory.games) }
                             }
                             #if os(iOS)
                             .pickerStyle(.menu)
@@ -145,6 +163,9 @@ struct SearchView: View {
                         }
                         if let requests, !suggested.isEmpty, selectedCategory == .all {
                             requestResults(suggested, client: requests.client, heading: "Smart Search on Seerr")
+                        }
+                        if let gameRequest, !games.isEmpty, selectedCategory == .all || selectedCategory == .games {
+                            GameSearchResultsGrid(results: games, client: gameRequest.client)
                         }
                     }
                     .padding(CatalogLayout.inset)
@@ -187,6 +208,11 @@ struct SearchView: View {
         .task(id: SmartQuery(term: term, allowed: smartAllowed)) { await smartSearch(term) }
         .task(id: seerrContext) { await checkSeerrAccount(seerrContext) }
         .task(id: seerrQuery) { await searchSeerr(seerrQuery) }
+        .task(id: gameContext) {
+            let identity = gameContext.map { MoonbaseGamesClient.Identity(account: $0.session, companion: $0.companion) }
+            await gameInventory.retain(identity)
+        }
+        .task(id: gameQuery) { await searchGames(gameQuery) }
         .onSubmit(of: .search) { remember(term) }
     }
 
@@ -339,6 +365,15 @@ struct SearchView: View {
         let page = try? await request.client.send(.search(request.term, page: 1), as: SeerrPage.self)
         guard !Task.isCancelled, request == seerrQuery else { return }
         seerrResults = (request, NativeSeerrSearch.titles(page?.media ?? []))
+    }
+
+    private func searchGames(_ request: NativeGameSearch.Query?) async {
+        guard !Task.isCancelled, request == gameQuery else { return }
+        guard let request else { gameResults = nil; return }
+        do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+        let games = (try? await gameInventory.matches(request)) ?? []
+        guard !Task.isCancelled, request == gameQuery else { return }
+        gameResults = (request, games)
     }
 
     private func smartSearch(_ query: String) async {
