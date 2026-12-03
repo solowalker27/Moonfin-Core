@@ -12,6 +12,7 @@ struct HomeLayout {
         var order: [String] = []
         var hidden: Set<String> = []
         var pinned: Set<String> = []
+        var explicitlyEnabled: Set<String>?
     }
 
     private var accounts: [String: AccountLayout]
@@ -38,11 +39,18 @@ struct HomeLayout {
     }
 
     func isEnabled(row: String, accountID: String) -> Bool {
-        accounts[accountID]?.hidden.contains(row) != true
+        if HomeSupplement.allCases.contains(where: { $0.id == row }) {
+            return accounts[accountID]?.explicitlyEnabled?.contains(row) == true
+        }
+        return accounts[accountID]?.hidden.contains(row) != true
     }
 
     mutating func setEnabled(_ enabled: Bool, row: String, accountID: String) {
-        if enabled {
+        if HomeSupplement.allCases.contains(where: { $0.id == row }) {
+            var current = accounts[accountID, default: AccountLayout()].explicitlyEnabled ?? []
+            if enabled { current.insert(row) } else { current.remove(row) }
+            accounts[accountID, default: AccountLayout()].explicitlyEnabled = current
+        } else if enabled {
             accounts[accountID, default: AccountLayout()].hidden.remove(row)
         } else {
             accounts[accountID, default: AccountLayout()].hidden.insert(row)

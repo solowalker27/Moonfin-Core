@@ -10,6 +10,7 @@ struct HomeView: View {
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
     @State private var demoVisibility = HomeVisibility()
     @State private var editingLayout = false
+    @State private var supplements: [HomeSupplement: [MediaItem]] = [:]
 
     private var accountID: String { catalog.server?.session.accountID ?? "demo" }
     private var visibility: HomeVisibility { catalog.isDemo ? demoVisibility : HomeVisibility(data: hiddenTitles) }
@@ -27,7 +28,17 @@ struct HomeView: View {
         let libraries = catalog.libraries.map { library in
             HomeLayoutEditor.Row(id: HomeLayout.latestInLibrary(library.id), title: "Latest in \(library.name)")
         }
-        return builtins + libraries
+        let optional = if catalog.server != nil {
+            HomeSupplement.allCases.map { HomeLayoutEditor.Row(id: $0.id, title: $0.title) }
+        } else {
+            [HomeLayoutEditor.Row]()
+        }
+        return builtins + libraries + optional
+    }
+
+    private var enabledSupplements: Set<HomeSupplement> {
+        guard !kidsModePolicy.enabled else { return [] }
+        return Set(HomeSupplement.allCases.filter { layout.isEnabled(row: $0.id, accountID: accountID) })
     }
 
     private var visibleShelves: [String: CatalogModel.Shelf] {
@@ -37,6 +48,14 @@ struct HomeView: View {
                 ? visibility.continueWatching(shelf.items, accountID: accountID) : shelf.items)
             if !titles.isEmpty {
                 shelves[shelf.id] = CatalogModel.Shelf(title: shelf.title, items: titles, wide: shelf.wide, stableID: shelf.id)
+            }
+        }
+        for section in enabledSupplements {
+            let items = (supplements[section] ?? []).map(catalog.resolved).filter { item in
+                section == .playlists || section == .collections || item.userData?.isFavorite != false
+            }
+            if !items.isEmpty {
+                shelves[section.id] = CatalogModel.Shelf(title: section.title, items: items, stableID: section.id)
             }
         }
         if kidsModePolicy.enabled {
@@ -74,7 +93,7 @@ struct HomeView: View {
             if catalog.loadingHome && catalog.shelves.isEmpty {
                 ProgressView("Loading Home")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let error = catalog.homeError, catalog.shelves.isEmpty {
+            } else if let error = catalog.homeError, rows.isEmpty {
                 ContentUnavailableView {
                     Label("Home Unavailable", systemImage: "wifi.exclamationmark")
                 } description: {
@@ -117,7 +136,10 @@ struct HomeView: View {
                     .padding(.vertical, 8)
                 }
                 #if os(iOS)
-                .refreshable { await catalog.loadHome(force: true) }
+                .refreshable {
+                    await catalog.loadHome(force: true)
+                    await loadSupplements(enabledSupplements)
+                }
                 #endif
             }
         }
@@ -133,6 +155,20 @@ struct HomeView: View {
             HomeLayoutEditor(accountID: accountID, rows: availableRows)
         }
         .task { await catalog.loadHome() }
+        .task(id: enabledSupplements) { await loadSupplements(enabledSupplements) }
+    }
+
+    private func loadSupplements(_ sections: Set<HomeSupplement>) async {
+        guard let server = catalog.server else { return }
+        let results = await withTaskGroup(of: (HomeSupplement, [MediaItem]).self) { group in
+            for section in sections {
+                group.addTask { (section, (try? await section.load(server: server)) ?? []) }
+            }
+            var result: [HomeSupplement: [MediaItem]] = [:]
+            for await (section, items) in group { result[section] = items }
+            return result
+        }
+        if !Task.isCancelled, sections == enabledSupplements { supplements = results }
     }
 
     private var homeOptions: some View {

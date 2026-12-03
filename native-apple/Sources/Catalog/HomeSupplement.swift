@@ -1,0 +1,71 @@
+import Foundation
+
+enum HomeSupplement: String, CaseIterable, Hashable, Identifiable, Sendable {
+    case favoriteMovies, favoriteShows, favoriteAlbums, favoriteSongs, playlists, collections
+
+    var id: String { "supplement:" + rawValue }
+
+    var title: String {
+        switch self {
+        case .favoriteMovies: "Favorite Movies"
+        case .favoriteShows: "Favorite Shows"
+        case .favoriteAlbums: "Favorite Albums"
+        case .favoriteSongs: "Favorite Songs"
+        case .playlists: "Playlists"
+        case .collections: "Collections"
+        }
+    }
+
+    var mediaType: String {
+        switch self {
+        case .favoriteMovies: "Movie"
+        case .favoriteShows: "Series"
+        case .favoriteAlbums: "MusicAlbum"
+        case .favoriteSongs: "Audio"
+        case .playlists: "Playlist"
+        case .collections: "BoxSet"
+        }
+    }
+
+    func load(server: MediaServer) async throws -> [MediaItem] {
+        if self == .playlists || self == .collections {
+            return Array(try await LibraryListsClient(server: server).lists(self == .playlists ? .playlist : .collection).prefix(18))
+        }
+        let request = try favoriteRequest(server: server)
+        let data = try await server.send(request)
+        if server.session.kind == .plex {
+            let page = try PlexCatalog.decodePage(data, endpoint: .items(parentID: nil, startIndex: 0, sort: .title, filter: .favorite))
+            return Array(page.items.prefix(18))
+        }
+        let page = try JSONDecoder().decode(MediaPage.self, from: data)
+        return Array(page.items.prefix(18))
+    }
+
+    func favoriteRequest(server: MediaServer) throws -> URLRequest {
+        guard self != .playlists && self != .collections else { throw MediaServerError.invalidURL }
+        if server.session.kind == .plex {
+            let plexType = switch self {
+            case .favoriteMovies: "1"
+            case .favoriteShows: "2"
+            case .favoriteAlbums: "9"
+            default: "10"
+            }
+            let base = try PlexCatalog.route(for: .items(parentID: nil, startIndex: 0, sort: .title, filter: .favorite))
+            let query = base.query.filter { !["type", "X-Plex-Container-Size"].contains($0.name) } + [
+                URLQueryItem(name: "type", value: plexType),
+                URLQueryItem(name: "X-Plex-Container-Size", value: "18")
+            ]
+            var request = URLRequest(url: try PlexCatalog.url(base: server.session.baseURL, path: base.path, query: query))
+            server.authorize(&request)
+            return request
+        }
+        return try server.request(path: ["Users", server.session.userID, "Items"], query: [
+            URLQueryItem(name: "IncludeItemTypes", value: mediaType),
+            URLQueryItem(name: "Recursive", value: "true"),
+            URLQueryItem(name: "Filters", value: "IsFavorite"),
+            URLQueryItem(name: "SortBy", value: "SortName"),
+            URLQueryItem(name: "Limit", value: "18"),
+            URLQueryItem(name: "Fields", value: "Overview,Genres")
+        ])
+    }
+}
