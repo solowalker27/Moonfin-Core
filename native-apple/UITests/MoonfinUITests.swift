@@ -146,15 +146,28 @@ final class MoonfinUITests: XCTestCase {
         return code
     }
     #elseif os(tvOS)
-    // test/ui/library_browse_grid_focus_test.dart and test/ui/widgets/focus/dpad_list_tile_test.dart
-    func testAppleTVHomeOffersRemoteFocus() {
+    // test/ui/library_browse_grid_focus_test.dart and test/ui/navigation/playback_launcher_test.dart
+    func testAppleTVRemoteOpensAndClosesFeaturedPlayback() {
         let app = launchDemo()
         XCTAssertTrue(app.staticTexts["Continue Watching"].waitForExistence(timeout: timeout))
-        let focused = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "hasFocus == true")).firstMatch
-        XCTAssertTrue(focused.waitForExistence(timeout: timeout))
-        XCUIRemote.shared.press(.down)
-        XCTAssertTrue(focused.exists)
+        let remote = XCUIRemote.shared
+        let featured = element("catalog.featured", in: app)
+        XCTAssertTrue(featured.waitForExistence(timeout: timeout))
+        if !featured.hasFocus { remote.press(.down) }
+        XCTAssertTrue(featured.hasFocus)
+        remote.press(.select)
+
+        let play = element("detail.play", in: app)
+        XCTAssertTrue(play.waitForExistence(timeout: timeout))
+        if !play.hasFocus { remote.press(.down) }
+        XCTAssertTrue(play.hasFocus)
+        remote.press(.select)
+
+        let close = element("playback-close", in: app)
+        XCTAssertTrue(close.waitForExistence(timeout: timeout))
+        remote.press(.menu)
+        XCTAssertTrue(close.waitForNonExistence(timeout: timeout))
+        XCTAssertTrue(play.waitForExistence(timeout: timeout))
     }
     #endif
 
