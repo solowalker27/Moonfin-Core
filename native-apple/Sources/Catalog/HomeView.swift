@@ -323,7 +323,7 @@ struct HomeView: View {
     }
 }
 
-private struct HomeLayoutEditor: View {
+struct HomeLayoutEditor: View {
     struct Row: Identifiable {
         let id: String
         let title: String
@@ -331,13 +331,14 @@ private struct HomeLayoutEditor: View {
 
     let accountID: String
     let rows: [Row]
+    var includesRecommendations = true
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
     @Environment(\.dismiss) private var dismiss
 
     private var layout: HomeLayout { HomeLayout(data: layoutData) }
 
     var body: some View {
-        let options = layout.recommendations(accountID: accountID)
+        let options = includesRecommendations ? layout.recommendations(accountID: accountID) : HomeRecommendationOptions()
         let allRows = rows + options.rowIDs.enumerated().map { index, id in
             Row(id: id, title: "Recommendation Row \(index + 1)")
         }
@@ -373,33 +374,8 @@ private struct HomeLayoutEditor: View {
                         }
                     }
                 }
-                Section("Rewatch") {
-                    Toggle("Include Movies", isOn: rewatchBinding(\.movies))
-                    Toggle("Include TV Shows", isOn: rewatchBinding(\.shows))
-                    Toggle("Include Collections", isOn: rewatchBinding(\.collections))
-                    Picker("Sort", selection: rewatchBinding(\.sort)) {
-                        ForEach(RewatchOptions.Sort.allCases) { Text($0.title).tag($0) }
-                    }
-                }
-                Section("Since You Watched") {
-                    Picker("Recommendation Rows", selection: recommendationBinding(\.rows)) {
-                        Text("Off").tag(0)
-                        ForEach(1...5, id: \.self) { count in Text(count.formatted()).tag(count) }
-                    }
-                    .accessibilityIdentifier("home.recommendations.count")
-                    if options.rows > 0 {
-                        Picker("Media", selection: recommendationBinding(\.scope)) {
-                            ForEach(HomeRecommendationOptions.Scope.allCases) { Text($0.title).tag($0) }
-                        }
-                        Picker("Based On", selection: recommendationBinding(\.seed)) {
-                            ForEach(HomeRecommendationOptions.Seed.allCases) { Text($0.title).tag($0) }
-                        }
-                        Picker("Recommendations From", selection: recommendationBinding(\.provider)) {
-                            ForEach(HomeRecommendationOptions.Provider.allCases) { Text($0.title).tag($0) }
-                        }
-                        Toggle("Include Watched Titles", isOn: recommendationBinding(\.includeWatched))
-                        Toggle("Limit to Anchor’s Age Rating", isOn: recommendationBinding(\.limitRating))
-                    }
+                if includesRecommendations {
+                    recommendations(options)
                 }
                 Section {
                     Button("Restore Default Home", systemImage: "arrow.counterclockwise") {
@@ -414,6 +390,37 @@ private struct HomeLayoutEditor: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder private func recommendations(_ options: HomeRecommendationOptions) -> some View {
+        Section("Rewatch") {
+        Toggle("Include Movies", isOn: rewatchBinding(\.movies))
+        Toggle("Include TV Shows", isOn: rewatchBinding(\.shows))
+        Toggle("Include Collections", isOn: rewatchBinding(\.collections))
+        Picker("Sort", selection: rewatchBinding(\.sort)) {
+            ForEach(RewatchOptions.Sort.allCases) { Text($0.title).tag($0) }
+        }
+    }
+    Section("Since You Watched") {
+        Picker("Recommendation Rows", selection: recommendationBinding(\.rows)) {
+            Text("Off").tag(0)
+            ForEach(1...5, id: \.self) { count in Text(count.formatted()).tag(count) }
+        }
+        .accessibilityIdentifier("home.recommendations.count")
+        if options.rows > 0 {
+            Picker("Media", selection: recommendationBinding(\.scope)) {
+                ForEach(HomeRecommendationOptions.Scope.allCases) { Text($0.title).tag($0) }
+            }
+            Picker("Based On", selection: recommendationBinding(\.seed)) {
+                ForEach(HomeRecommendationOptions.Seed.allCases) { Text($0.title).tag($0) }
+            }
+            Picker("Recommendations From", selection: recommendationBinding(\.provider)) {
+                ForEach(HomeRecommendationOptions.Provider.allCases) { Text($0.title).tag($0) }
+            }
+            Toggle("Include Watched Titles", isOn: recommendationBinding(\.includeWatched))
+            Toggle("Limit to Anchor’s Age Rating", isOn: recommendationBinding(\.limitRating))
+        }
+    }
     }
 
     private func rewatchBinding<Value>(_ key: WritableKeyPath<RewatchOptions, Value>) -> Binding<Value> {

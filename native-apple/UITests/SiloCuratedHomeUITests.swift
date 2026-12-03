@@ -26,7 +26,10 @@ final class SiloCuratedHomeUITests: XCTestCase {
         editHome.tap()
         let hiddenGems = app.switches["Hidden Gems"]
         XCTAssertTrue(hiddenGems.waitForExistence(timeout: 10), app.debugDescription)
-        hiddenGems.tap()
+        let control = hiddenGems.switches.firstMatch
+        if control.exists { control.tap() }
+        else { hiddenGems.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap() }
+        XCTAssertEqual((control.exists ? control : hiddenGems).value as? String, "1", app.debugDescription)
         tap(app.buttons["Done"])
         tap(app.buttons["Fixture Movie"])
         XCTAssertTrue(app.staticTexts["A short native playback fixture."].waitForExistence(timeout: 10))

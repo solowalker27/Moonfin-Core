@@ -40,6 +40,8 @@ Run `python3 native-apple/Integration/run-live-hls-fixture.py` to serve generate
 
 Run `python3 native-apple/Integration/run-silo-fixture.py` to serve the local account and MP4 playback fixture. Set `TEST_RUNNER_MOONFIN_SILO_FIXTURE_URL` to the printed address when running `MoonfinNativeUITests/SiloPlaybackUITests`. The scenarios cover password and household PIN sign-in, device approval, byte-range playback, progress reporting, and switching quality at the current source position.
 
+Run `MoonfinNativeUITests/SiloCuratedHomeUITests` with the same fixture to verify discovering and enabling a server-curated section for the signed-in profile.
+
 ## Plex original-file contract fixture
 
 Run `python3 native-apple/Integration/run-plex-download-fixture.py` to serve a permission-granted Plex response and a bundled MP4 on loopback. Set `TEST_RUNNER_MOONFIN_PLEX_DOWNLOAD_FIXTURE_URL` to the printed address for `LivePlexPlaybackTests/testPermittedLoopbackPlexProfileDownloadsAndPlaysTheSelectedVersion`. The fixture serves the selected edition only when the authenticated request includes Plex’s download flag.

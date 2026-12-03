@@ -1,8 +1,35 @@
 import Foundation
 
 struct SiloHomeRows: Sendable {
+    struct Section: Identifiable, Decodable, Sendable {
+        let id: String
+        let type: String
+        let name: String?
+
+        enum CodingKeys: String, CodingKey {
+            case id
+            case type = "section_type"
+            case name = "title"
+        }
+
+        var title: String {
+            if let name, !name.isEmpty { return name }
+            return type.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+        var rowID: String { SiloHomeRows.curatedRowID(id) }
+    }
+
     let resume: [SiloTitle]
     let nextUp: [SiloTitle]
+    var curated: [Section] = []
+
+    static func scope(baseURL: URL, accountID: String, profileID: String) -> String {
+        "silo:" + [baseURL.absoluteString, accountID, profileID].map { "\($0.utf8.count):\($0)" }.joined()
+    }
+
+    static let curatedPrefix = "silo:curated:"
+
+    static func curatedRowID(_ id: String) -> String { curatedPrefix + id }
 }
 
 extension SiloClient {
@@ -16,11 +43,9 @@ extension SiloClient {
         }
         var watch: [SiloTitle] = []
         var next: [SiloTitle] = []
-        for section in layout.sections {
-            guard ["continue_watching", "next_up"].contains(section.type) else { continue }
-            let response: SiloItems<SiloTitle> = try await decoded(["home", "sections", section.id, "items"],
-                query: [URLQueryItem(name: "image_size", value: "medium")], forProfile: profile)
-            for item in response.items {
+        let builtIn = Set(["continue_watching", "next_up"])
+        for section in layout.sections where builtIn.contains(section.type) {
+            for item in try await homeItems(sectionID: section.id, profile: profile) {
                 if section.type == "continue_watching" && item.source != "next_up" {
                     if [.movie, .episode].contains(item.kind) { watch.append(item) }
                 } else if item.kind == .episode && (item.positionSeconds ?? 0) <= 0 {
@@ -31,7 +56,24 @@ extension SiloClient {
         if !layout.sections.contains(where: { $0.type == "continue_watching" }) {
             watch = try await resumePoints(for: profile)
         }
-        return SiloHomeRows(resume: unique(watch), nextUp: unique(next))
+        return SiloHomeRows(resume: unique(watch), nextUp: unique(next),
+                            curated: layout.sections.filter { !builtIn.contains($0.type) })
+    }
+
+    func curatedHomeItems(sectionID: String) async throws -> [SiloTitle] {
+        guard let profile = activeProfile else { throw SiloClientError.profileRequired }
+        do {
+            let items = try await homeItems(sectionID: sectionID, profile: profile)
+            return unique(items.filter { $0.kind != .unknown })
+        } catch SiloClientError.http(404) {
+            return []
+        }
+    }
+
+    private func homeItems(sectionID: String, profile: ProfileIdentity) async throws -> [SiloTitle] {
+        let response: SiloItems<OptionalHomeEntry<SiloTitle>> = try await decoded(["home", "sections", sectionID, "items"],
+            query: [URLQueryItem(name: "image_size", value: "medium")], forProfile: profile)
+        return response.items.compactMap(\.value)
     }
 
     private func resumePoints(for profile: ProfileIdentity) async throws -> [SiloTitle] {
@@ -59,16 +101,24 @@ extension SiloClient {
 }
 
 private struct SiloHomeLayout: Decodable {
-    struct Section: Decodable {
-        let id: String
-        let type: String
-        enum CodingKeys: String, CodingKey {
-            case id
-            case type = "section_type"
+    let sections: [SiloHomeRows.Section]
+
+    enum CodingKeys: String, CodingKey { case sections }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let entries = try values.decode([OptionalHomeEntry<SiloHomeRows.Section>].self, forKey: .sections)
+        var seen = Set<String>()
+        sections = entries.compactMap(\.value).filter { section in
+            !["", ".", ".."].contains(section.id) && !section.type.isEmpty && seen.insert(section.id).inserted
         }
     }
+}
 
-    let sections: [Section]
+private struct OptionalHomeEntry<Value: Decodable>: Decodable {
+    let value: Value?
+
+    init(from decoder: Decoder) throws { value = try? Value(from: decoder) }
 }
 
 private struct SiloResumePoint: Decodable {

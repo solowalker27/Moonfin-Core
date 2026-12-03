@@ -78,6 +78,15 @@ class Fixture(BaseHTTPRequestHandler):
             ]})
         elif path == "/api/v2/user/libraries" and self.has_profile():
             self.json({"items": [{"id": "1", "name": "Movies", "type": "movies"}]})
+        elif path == "/api/v2/home/layout" and self.has_profile():
+            self.json({"sections": [
+                {"id": "watch", "section_type": "continue_watching", "title": "Continue Watching"},
+                {"id": "gems", "section_type": "hidden_gems", "title": "Hidden Gems"},
+            ]})
+        elif path == "/api/v2/home/sections/watch/items" and self.has_profile():
+            self.json({"items": []})
+        elif path == "/api/v2/home/sections/gems/items" and self.has_profile() and parse_qs(target.query) == {"image_size": ["medium"]}:
+            self.json({"items": [TITLE]})
         elif path == "/api/v2/catalog" and self.has_profile():
             self.json({"items": [TITLE], "page": {"has_more": False}})
         elif path == "/api/v2/catalog/items/movie-fixture" and self.has_profile():

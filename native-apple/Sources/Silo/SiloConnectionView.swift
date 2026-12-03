@@ -52,9 +52,10 @@ struct SiloConnectionView: View {
         Group {
             if accounts.kidsMode.isEnabled {
                 ContentUnavailableView("Kids Mode Is On", systemImage: "lock")
-            } else if let client, let activeProfile {
-                SiloBrowserView(client: client, profile: activeProfile, onSessionError: handleSessionError)
-                    .id(activeProfile.id)
+            } else if let client, let activeProfile, let account {
+                let scope = SiloHomeRows.scope(baseURL: client.baseURL, accountID: account.id, profileID: activeProfile.id)
+                SiloBrowserView(client: client, accountScope: scope, onSessionError: handleSessionError)
+                    .id(scope)
             } else {
                 Form {
                     if let pendingDevice {
@@ -455,13 +456,39 @@ struct SiloConnectionView: View {
 }
 
 private struct SiloBrowserView: View {
+    private struct CuratedLoad: Equatable {
+        let sectionIDs: Set<String>
+        let revision: Int
+    }
+
     let client: SiloClient
-    let profile: SiloProfile
+    let accountScope: String
     let onSessionError: (any Error) -> Bool
+    @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
     @State private var libraries: [SiloLibrary]?
     @State private var home: SiloHomeRows?
+    @State private var curatedItems: [String: [SiloTitle]] = [:]
+    @State private var revision = 0
+    @State private var editingHome = false
     @State private var search = ""
     @State private var error: String?
+
+    private var homeRows: [HomeLayoutEditor.Row] {
+        [HomeLayoutEditor.Row(id: HomeLayout.resume, title: "Continue Watching"),
+         HomeLayoutEditor.Row(id: HomeLayout.nextUp, title: "Next Up")] + (home?.curated ?? []).map {
+            HomeLayoutEditor.Row(id: $0.rowID, title: $0.title)
+        }
+    }
+
+    private var visibleRows: [String] {
+        HomeLayout(data: layoutData).enabledRows(defaults: homeRows.map(\.id), accountID: accountScope)
+    }
+
+    private var curatedLoad: CuratedLoad {
+        let visible = Set(visibleRows)
+        let ids = (home?.curated ?? []).filter { visible.contains($0.rowID) }.map(\.id)
+        return CuratedLoad(sectionIDs: Set(ids), revision: revision)
+    }
 
     var body: some View {
         Group {
@@ -472,8 +499,20 @@ private struct SiloBrowserView: View {
             } else {
                 List {
                     if let home {
-                        homeSection("Continue Watching", titles: home.resume)
-                        homeSection("Next Up", titles: home.nextUp)
+                        ForEach(visibleRows, id: \.self) { row in
+                            switch row {
+                            case HomeLayout.resume: homeSection("Continue Watching", titles: home.resume)
+                            case HomeLayout.nextUp: homeSection("Next Up", titles: home.nextUp)
+                            default:
+                                if let section = home.curated.first(where: { $0.rowID == row }) {
+                                    homeSection(section.title, titles: curatedItems[section.id] ?? [])
+                                }
+                            }
+                        }
+                        Section {
+                            Button("Edit Home", systemImage: "rectangle.grid.1x2") { editingHome = true }
+                                .accessibilityIdentifier("silo.editHome")
+                        }
                     }
                     Section {
                         NavigationLink {
@@ -509,7 +548,11 @@ private struct SiloBrowserView: View {
             }
         }
         .searchable(text: $search, prompt: "Search Silo")
-        .task(id: profile.id) { await loadHome() }
+        .sheet(isPresented: $editingHome) {
+            HomeLayoutEditor(accountID: accountScope, rows: homeRows, includesRecommendations: false)
+        }
+        .task { await loadHome() }
+        .task(id: curatedLoad) { await loadCurated(curatedLoad) }
     }
 
     @ViewBuilder
@@ -535,11 +578,35 @@ private struct SiloBrowserView: View {
 
     private func loadHomeRows() async {
         do {
-            home = try await client.homeRows()
+            let updated = try await client.homeRows()
+            guard !Task.isCancelled else { return }
+            home = updated
+            revision += 1
         } catch is CancellationError {
             return
         } catch {
             _ = onSessionError(error)
+        }
+    }
+
+    private func loadCurated(_ load: CuratedLoad) async {
+        let client = self.client
+        curatedItems = curatedItems.filter { load.sectionIDs.contains($0.key) }
+        await withTaskGroup(of: (String, Result<[SiloTitle], any Error>).self) { group in
+            for id in load.sectionIDs {
+                group.addTask {
+                    do { return (id, .success(try await client.curatedHomeItems(sectionID: id))) }
+                    catch { return (id, .failure(error)) }
+                }
+            }
+            for await (id, result) in group {
+                guard !Task.isCancelled, load == curatedLoad else { return }
+                switch result {
+                case .success(let items): curatedItems[id] = items
+                case .failure(let error):
+                    if !(error is CancellationError) && onSessionError(error) { return }
+                }
+            }
         }
     }
 

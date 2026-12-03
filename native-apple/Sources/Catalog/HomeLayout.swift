@@ -58,14 +58,14 @@ struct HomeLayout {
     }
 
     func isEnabled(row: String, accountID: String) -> Bool {
-        if HomeSupplement.allCases.contains(where: { $0.id == row }) {
+        if requiresOptIn(row) {
             return accounts[accountID]?.explicitlyEnabled?.contains(row) == true
         }
         return accounts[accountID]?.hidden.contains(row) != true
     }
 
     mutating func setEnabled(_ enabled: Bool, row: String, accountID: String) {
-        if HomeSupplement.allCases.contains(where: { $0.id == row }) {
+        if requiresOptIn(row) {
             var current = accounts[accountID, default: AccountLayout()].explicitlyEnabled ?? []
             if enabled { current.insert(row) } else { current.remove(row) }
             accounts[accountID, default: AccountLayout()].explicitlyEnabled = current
@@ -74,6 +74,10 @@ struct HomeLayout {
         } else {
             accounts[accountID, default: AccountLayout()].hidden.insert(row)
         }
+    }
+
+    private func requiresOptIn(_ row: String) -> Bool {
+        row.hasPrefix(SiloHomeRows.curatedPrefix) || HomeSupplement.allCases.contains { $0.id == row }
     }
 
     mutating func move(row: String, aheadOf other: String?, defaults: [String], accountID: String) {
