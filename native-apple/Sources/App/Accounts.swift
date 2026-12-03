@@ -1,5 +1,19 @@
 import SwiftUI
 
+enum AccountStartupBehavior: String, CaseIterable, Identifiable {
+    case chooseEveryTime, lastUsed, useThisProfile
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .chooseEveryTime: "Choose Every Time"
+        case .lastUsed: "Last Used Profile"
+        case .useThisProfile: "Use This Profile"
+        }
+    }
+}
+
 @MainActor @Observable
 final class Accounts {
     private let keychain: AccountKeychain
@@ -8,6 +22,10 @@ final class Accounts {
     let pins: AccountPINKeychain
     private(set) var saved: [ServerSession] = []
     private(set) var active: ServerSession?
+    private(set) var startupBehavior: AccountStartupBehavior
+    private(set) var isRestoring = false
+    private var preferredStartupAccountID: String?
+    private var startupAccount: ServerSession?
     var error: String?
     let deviceID: String
 
@@ -18,6 +36,8 @@ final class Accounts {
         self.pins = pins
         self.defaults = defaults
         self.pinTransport = pinTransport
+        startupBehavior = defaults.string(forKey: "startupAccountBehavior").flatMap(AccountStartupBehavior.init(rawValue:)) ?? .lastUsed
+        preferredStartupAccountID = defaults.string(forKey: "preferredStartupAccount")
         if demo {
             deviceID = "moonfin-demo"
             return
@@ -28,10 +48,43 @@ final class Accounts {
         self.deviceID = deviceID
         do {
             saved = try keychain.load()
-            if let selected = saved.first(where: { $0.accountID == defaults.string(forKey: "activeAccount") }),
-               try !pins.hasPIN(for: selected) {
-                active = selected
+            let accountID: String? = switch startupBehavior {
+            case .chooseEveryTime: nil
+            case .lastUsed: defaults.string(forKey: "activeAccount")
+            case .useThisProfile: preferredStartupAccountID
             }
+            startupAccount = saved.first { $0.accountID == accountID }
+            isRestoring = startupAccount != nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    var startupProfileName: String? {
+        guard startupBehavior == .useThisProfile else { return nil }
+        return saved.first { $0.accountID == preferredStartupAccountID }?.userName
+    }
+
+    var usesActiveProfileAtStartup: Bool {
+        guard let active, startupBehavior == .useThisProfile else { return false }
+        return active.accountID == preferredStartupAccountID
+    }
+
+    func setStartupBehavior(_ behavior: AccountStartupBehavior) {
+        preferredStartupAccountID = behavior == .useThisProfile ? active?.accountID : nil
+        defaults.set(preferredStartupAccountID, forKey: "preferredStartupAccount")
+        defaults.set(behavior.rawValue, forKey: "startupAccountBehavior")
+        startupBehavior = behavior
+    }
+
+    func restoreStartupAccount() async {
+        guard let account = startupAccount else { return }
+        startupAccount = nil
+        defer { isRestoring = false }
+        do {
+            _ = try await unlockSaved(account)
+        } catch where Task.isCancelled || error is CancellationError {
+            return
         } catch {
             self.error = error.localizedDescription
         }

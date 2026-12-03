@@ -46,15 +46,18 @@ private struct MoonfinRootView: View {
                 } else {
                     MoonfinLibraryShell(accounts: accounts, session: nil, demo: true)
                 }
+            } else if accounts.isRestoring {
+                ProgressView("Opening Profile…")
             } else if let session = accounts.active {
                 MoonfinLibraryShell(accounts: accounts, session: session, demo: false)
                     .id(session.accountID)
-            } else if finishedWelcome {
+            } else if finishedWelcome || !accounts.saved.isEmpty {
                 NavigationStack { SignInView(accounts: accounts) }
             } else {
                 WelcomeView(skip: nil) { finishedWelcome = true }
             }
         }
+        .task { await accounts.restoreStartupAccount() }
         .alert("Saved Accounts", isPresented: Binding(
             get: { accounts.error != nil },
             set: { if !$0 { accounts.error = nil } }

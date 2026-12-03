@@ -22,6 +22,19 @@ struct MoonfinSettingsView: View {
                     LabeledContent("Server", value: account.serverName)
                     LabeledContent("Signed In As", value: account.userName)
                     Button("Switch or Add Account", systemImage: "person.2") { showAccounts = true }
+                    Picker("On Launch", selection: Binding(get: { accounts.startupBehavior }, set: accounts.setStartupBehavior)) {
+                        ForEach(AccountStartupBehavior.allCases) { behavior in
+                            Text(behavior.title).tag(behavior)
+                        }
+                    }
+                    if accounts.startupBehavior == .useThisProfile {
+                        if let name = accounts.startupProfileName {
+                            LabeledContent("Startup Profile", value: name)
+                        }
+                        if !accounts.usesActiveProfileAtStartup {
+                            Button("Use \(account.userName) on Launch") { accounts.setStartupBehavior(.useThisProfile) }
+                        }
+                    }
                     if account.kind != .plex {
                         NavigationLink {
                             AccountPINSettingsView(account: account, pins: accounts.pins)
