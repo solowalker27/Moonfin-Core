@@ -1,11 +1,17 @@
 import SwiftUI
 
 struct MoonfinLibraryShell: View {
+    private enum DestinationTab: Hashable {
+        case home, libraries, downloads, settings, search
+    }
+
     let accounts: Accounts
     let session: ServerSession?
     let demo: Bool
 
     @State private var catalog: CatalogModel
+    @State private var selectedTab: DestinationTab
+    @State private var initialSearchItem: MediaItem?
     #if os(iOS)
     @Environment(DownloadLibrary.self) private var downloads
     @Environment(\.scenePhase) private var scenePhase
@@ -26,6 +32,10 @@ struct MoonfinLibraryShell: View {
         self.session = session
         self.demo = demo
         _catalog = State(initialValue: session.map(CatalogModel.init(session:)) ?? CatalogModel.demo())
+        let hit = accounts.federatedSearchDestination
+        let item = hit?.session.accountID == session?.accountID ? hit?.item : nil
+        _initialSearchItem = State(initialValue: item)
+        _selectedTab = State(initialValue: item == nil ? .home : .search)
         _syncPlay = State(initialValue: session.flatMap { $0.kind == .jellyfin ? SyncPlayCoordinator(session: $0) : nil })
     }
 
@@ -36,6 +46,8 @@ struct MoonfinLibraryShell: View {
         }
             .environment(\.kidsModePolicy, kidsModePolicy)
             .onChange(of: kidsModePolicy.enabled) { _, enabled in
+                initialSearchItem = nil
+                selectedTab = .home
                 if enabled {
                     playback = nil
                     syncPlay?.closeConnection()
@@ -43,6 +55,9 @@ struct MoonfinLibraryShell: View {
             }
             .onChange(of: accounts.active?.accountID) {
                 if accounts.active?.accountID != session?.accountID { syncPlay?.closeConnection() }
+            }
+            .task {
+                if let session { accounts.clearFederatedSearchDestination(for: session.accountID) }
             }
             .task(id: syncPlay?.selection) {
                 await presentSyncPlay(syncPlay?.selection)
@@ -148,8 +163,8 @@ struct MoonfinLibraryShell: View {
     #endif
 
     private var tabs: some View {
-        TabView {
-            Tab("Home", systemImage: "house") {
+        TabView(selection: $selectedTab) {
+            Tab("Home", systemImage: "house", value: DestinationTab.home) {
                 CatalogNavigation(detail: detail) { open in
                     HomeView(catalog: catalog, open: open)
                         .toolbar {
@@ -167,7 +182,7 @@ struct MoonfinLibraryShell: View {
                 }
             }
             if kidsModePolicy.allows(.libraries) {
-                Tab("Libraries", systemImage: "rectangle.stack") {
+                Tab("Libraries", systemImage: "rectangle.stack", value: DestinationTab.libraries) {
                     CatalogNavigation(detail: detail) { open in
                         LibrariesView(catalog: catalog, open: open)
                             .toolbar {
@@ -189,14 +204,14 @@ struct MoonfinLibraryShell: View {
             }
             #if os(iOS)
             if kidsModePolicy.allows(.downloads), showDownloads {
-                Tab("Downloads", systemImage: "arrow.down.circle") {
+                Tab("Downloads", systemImage: "arrow.down.circle", value: DestinationTab.downloads) {
                     NavigationStack {
                         DownloadsView(library: downloads, accountID: accountID, session: session, play: playDownload)
                     }
                 }
             }
             #endif
-            Tab("Settings", systemImage: "gearshape") {
+            Tab("Settings", systemImage: "gearshape", value: DestinationTab.settings) {
                 NavigationStack {
                     MoonfinSettingsView(accounts: accounts, demo: demo, syncPlay: syncPlay) {
                         screensaverPreviewRequest = UUID()
@@ -204,16 +219,18 @@ struct MoonfinLibraryShell: View {
                 }
             }
             #if os(iOS)
-            Tab(role: .search) {
-                CatalogNavigation(detail: detail) { open in
-                    SearchView(catalog: catalog, open: open)
+            Tab(value: DestinationTab.search, role: .search) {
+                CatalogNavigation(initialItem: initialSearchItem, detail: detail) { open in
+                    SearchView(catalog: catalog, accounts: accounts, open: open)
                 }
+                .task { initialSearchItem = nil }
             }
             #else
-            Tab("Search", systemImage: "magnifyingglass") {
-                CatalogNavigation(detail: detail) { open in
-                    SearchView(catalog: catalog, open: open)
+            Tab("Search", systemImage: "magnifyingglass", value: DestinationTab.search) {
+                CatalogNavigation(initialItem: initialSearchItem, detail: detail) { open in
+                    SearchView(catalog: catalog, accounts: accounts, open: open)
                 }
+                .task { initialSearchItem = nil }
             }
             #endif
         }
@@ -464,9 +481,18 @@ private struct PresentedPlayback: Identifiable {
 
 private struct CatalogNavigation<Content: View, Detail: View>: View {
     @Environment(\.kidsModePolicy) private var kidsModePolicy
-    @State private var path = NavigationPath()
+    @State private var path: NavigationPath
     let detail: (MediaItem, @escaping (MediaItem) -> Void) -> Detail
     let content: (@escaping (MediaItem) -> Void) -> Content
+
+    init(initialItem: MediaItem? = nil, detail: @escaping (MediaItem, @escaping (MediaItem) -> Void) -> Detail,
+         content: @escaping (@escaping (MediaItem) -> Void) -> Content) {
+        self.detail = detail
+        self.content = content
+        var path = NavigationPath()
+        if let initialItem { path.append(initialItem) }
+        _path = State(initialValue: path)
+    }
 
     var body: some View {
         NavigationStack(path: $path) {

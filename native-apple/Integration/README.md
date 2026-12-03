@@ -43,3 +43,7 @@ Run `python3 native-apple/Integration/run-silo-fixture.py` to serve the local ac
 ## Plex original-file contract fixture
 
 Run `python3 native-apple/Integration/run-plex-download-fixture.py` to serve a permission-granted Plex response and a bundled MP4 on loopback. Set `TEST_RUNNER_MOONFIN_PLEX_DOWNLOAD_FIXTURE_URL` to the printed address for `LivePlexPlaybackTests/testPermittedLoopbackPlexProfileDownloadsAndPlaysTheSelectedVersion`. The fixture serves the selected edition only when the authenticated request includes Plex’s download flag.
+
+## Multi-server search fixture
+
+Run `python3 native-apple/Integration/run-federated-search-fixture.py` and set `TEST_RUNNER_MOONFIN_FEDERATED_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/FederatedSearchUITests`. Two loopback server paths require independent credentials and return the same item ID. The UI test verifies both results and exercises the server-backed PIN before opening the selected title.

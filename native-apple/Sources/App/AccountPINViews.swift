@@ -4,6 +4,7 @@ struct AccountPINUnlockView: View {
     let account: ServerSession
     let accounts: Accounts
     var credentialsAreFresh = false
+    var authorize: ((String) async throws -> AccountPINOutcome)?
     let onUnlock: () -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -44,7 +45,12 @@ struct AccountPINUnlockView: View {
         operation = Task {
             defer { operation = nil }
             do {
-                let outcome = try await accounts.unlockSaved(account, pin: entered, credentialsAreFresh: credentialsAreFresh)
+                let outcome: AccountPINOutcome
+                if let authorize {
+                    outcome = try await authorize(entered)
+                } else {
+                    outcome = try await accounts.unlockSaved(account, pin: entered, credentialsAreFresh: credentialsAreFresh)
+                }
                 message = outcome.message
                 if outcome == .accepted { onUnlock() }
             } catch where Task.isCancelled || error is CancellationError {

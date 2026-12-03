@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Serve two authenticated Jellyfin-compatible search fixtures on loopback."""
+
+import argparse
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+
+class FixtureHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        target = self.target()
+        if target is None:
+            return
+        server, path, query = target
+        if path == "/System/Info/Public":
+            self.reply({"ServerName": f"{server.title()} Fixture"})
+            return
+        if not self.authorized(server):
+            return
+        if path == "/Moonfin/Pin":
+            self.reply({"enabled": server == "alpha"})
+        elif path == "/Users/fixture/Items" and "SearchTerm" in query:
+            term = query["SearchTerm"][0].casefold()
+            item = self.movie(server, "Alien")
+            self.page([item] if term in item["Name"].casefold() else [])
+        elif path == "/Users/fixture/Items/shared":
+            self.reply(self.movie(server, "Feature Details"))
+        elif path == "/Users/Me":
+            self.reply({"Id": "fixture", "Name": "Fixture Viewer", "Policy": {"IsAdministrator": False}})
+        else:
+            self.page([])
+
+    def do_POST(self):
+        target = self.target()
+        if target is None:
+            return
+        server, path, _ = target
+        length = int(self.headers.get("Content-Length", "0"))
+        body = json.loads(self.rfile.read(length) or b"{}")
+        if path == "/Users/AuthenticateByName":
+            expected = {"Username": "fixture-viewer", "Pw": "fixture-password"}
+            if body == expected:
+                self.reply({"AccessToken": f"{server}-fixture-token",
+                            "User": {"Id": "fixture", "Name": "Fixture Viewer"}})
+            else:
+                self.send_error(401)
+        elif self.authorized(server):
+            if server == "alpha" and path == "/Moonfin/Pin/Verify":
+                self.reply({"valid": body.get("pin") == "4821"})
+            else:
+                self.send_error(404)
+
+    def target(self):
+        address = urlsplit(self.path)
+        _, server, *rest = address.path.split("/")
+        if server not in ("alpha", "beta"):
+            self.send_error(404)
+            return None
+        return server, "/" + "/".join(rest), parse_qs(address.query)
+
+    def authorized(self, server):
+        if f'Token="{server}-fixture-token"' in self.headers.get("Authorization", ""):
+            return True
+        self.send_error(401)
+        return False
+
+    @staticmethod
+    def movie(server, suffix):
+        return {"Id": "shared", "Name": f"{server.title()} {suffix}", "Type": "Movie"}
+
+    def page(self, items):
+        self.reply({"Items": items, "TotalRecordCount": len(items)})
+
+    def reply(self, value):
+        data = json.dumps(value).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=0)
+    args = parser.parse_args()
+    with ThreadingHTTPServer(("127.0.0.1", args.port), FixtureHandler) as server:
+        print(f"MOONFIN_FEDERATED_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
+        server.serve_forever()
