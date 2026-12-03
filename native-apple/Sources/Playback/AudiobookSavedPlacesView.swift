@@ -87,6 +87,11 @@ struct AudiobookSavedPlacesView: View {
                 Button("Done", action: close)
                     .accessibilityIdentifier("playback.audio.places.done")
             }
+            #if os(iOS)
+            ToolbarItem(placement: .primaryAction) {
+                exportMenu
+            }
+            #endif
         }
         .task { await synchronize() }
         .sheet(item: $draft, onDismiss: session.resumeAfterNavigation) { note in
@@ -96,6 +101,42 @@ struct AudiobookSavedPlacesView: View {
             }
         }
     }
+
+    #if os(iOS)
+    @ViewBuilder private var exportMenu: some View {
+        let chapters = session.navigation.chapters
+        let bookmarks = store.bookmarks(for: key)
+        let notes = store.notes(for: key)
+        if !chapters.isEmpty || !bookmarks.isEmpty || !notes.isEmpty {
+            Menu {
+                if !bookmarks.isEmpty {
+                    exportLink(.bookmarks, chapters: chapters, bookmarks: bookmarks, notes: notes)
+                }
+                if !notes.isEmpty {
+                    exportLink(.notes, chapters: chapters, bookmarks: bookmarks, notes: notes)
+                }
+                exportLink(.all, chapters: chapters, bookmarks: bookmarks, notes: notes)
+            } label: {
+                Label("Export", systemImage: "square.and.arrow.up")
+            }
+            .accessibilityIdentifier("playback.audio.export.menu")
+        }
+    }
+
+    private func exportLink(_ scope: AudiobookCSVExport.Scope, chapters: [PlaybackChapter],
+                            bookmarks: [AudiobookBookmark], notes: [AudiobookNote]) -> some View {
+        let export = AudiobookCSVExport(scope: scope, title: session.request.title, chapters: chapters,
+                                        bookmarks: bookmarks, notes: notes)
+        return ShareLink(item: export, preview: SharePreview(export.filename)) {
+            switch scope {
+            case .all: Label("Export All", systemImage: "tablecells")
+            case .bookmarks: Label("Export Bookmarks", systemImage: "tablecells")
+            case .notes: Label("Export Notes", systemImage: "tablecells")
+            }
+        }
+        .accessibilityIdentifier("playback.audio.export.\(scope.rawValue)")
+    }
+    #endif
 
     private var currentPosition: Int64 {
         max(0, Int64(exactly: (session.navigationPosition * 1_000).rounded(.down)) ?? 0)
