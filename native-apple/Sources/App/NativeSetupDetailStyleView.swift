@@ -98,6 +98,15 @@ private struct NativeDetailStylePreview: View {
                         Text("Similar")
                     }
                     .font(.caption.weight(.semibold))
+                case .spotlight:
+                    artwork(item, wide: true)
+                    Text(item.name).font(.headline)
+                    playLabel
+                    HStack(spacing: 12) {
+                        Label("Extras", systemImage: "film.stack")
+                        Label("Similar", systemImage: "rectangle.stack")
+                    }
+                    .font(.caption.weight(.semibold))
                 case .stage:
                     NativeTitleStage(posterWidth: 96, summaryMinimum: 126, poster: artwork(item, wide: false),
                                      primary: playLabel, summary: information(item))
@@ -116,6 +125,19 @@ private struct NativeDetailStylePreview: View {
                             Text(item.metadata).font(.caption).foregroundStyle(.secondary)
                         }, actions: playLabel)
                         .clipShape(.rect(cornerRadius: 12))
+                case .quickLook:
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(alignment: .bottom, spacing: 12) {
+                            artwork(item, wide: false).frame(width: 58)
+                            Text(item.name).font(.headline)
+                        }
+                        playLabel
+                        Label("Full Details", systemImage: "arrow.up.right")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+                    .background(.regularMaterial, in: .rect(cornerRadius: 16))
                 case .frost:
                     VStack(spacing: 10) {
                         ZStack(alignment: .bottom) {

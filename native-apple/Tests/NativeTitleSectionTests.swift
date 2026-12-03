@@ -46,4 +46,21 @@ final class NativeTitleSectionTests: XCTestCase {
         XCTAssertEqual(NativeTitleSection.available(for: .modern, itemType: "Movie", loaded: loaded,
             allowsExpandedInformation: false), [])
     }
+
+    func testSpotlightOnlyOffersCardsWithAvailableContentAndRetainsPermittedSeasons() {
+        XCTAssertEqual(NativeTitleSection.available(for: .spotlight, itemType: "Series", loaded: [],
+            allowsExpandedInformation: true), [])
+        let sections: Set<NativeTitleSection> = [.seasons, .cast, .extras, .related]
+        XCTAssertEqual(NativeTitleSection.available(for: .spotlight, itemType: "Series", loaded: sections,
+            allowsExpandedInformation: true), [.seasons, .cast, .extras, .related])
+        XCTAssertEqual(NativeTitleSection.available(for: .spotlight, itemType: "Series", loaded: sections,
+            allowsExpandedInformation: false), [.seasons])
+    }
+
+    func testFullDetailsFromQuickLookKeepCollectionMembersNavigable() {
+        XCTAssertEqual(NativeTitleSection.available(for: .modern, itemType: "BoxSet", loaded: [],
+            allowsExpandedInformation: true), [.items])
+        XCTAssertEqual(NativeTitleSection.available(for: .spotlight, itemType: "BoxSet", loaded: [.items, .cast],
+            allowsExpandedInformation: true), [.items, .cast])
+    }
 }

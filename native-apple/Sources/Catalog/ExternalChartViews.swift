@@ -221,14 +221,16 @@ private struct ExternalChartTitleLink<Label: View>: View {
     @Environment(\.catalogDetailDestination) private var libraryDetails
 
     var body: some View {
-        NavigationLink {
-            if let local, let libraryDetails {
-                libraryDetails(local)
+        Group {
+            if let local, libraryDetails != nil {
+                CatalogMediaDetailLink(item: local, label: label)
             } else {
-                ExternalChartDetails(title: title, client: client, showsUserRatings: showsUserRatings)
+                NavigationLink {
+                    ExternalChartDetails(title: title, client: client, showsUserRatings: showsUserRatings)
+                } label: {
+                    label()
+                }
             }
-        } label: {
-            label()
         }
         .accessibilityIdentifier("external-chart.title.\(title.id)")
     }
@@ -283,10 +285,8 @@ private struct ExternalChartDetails: View {
                     if !title.genres.isEmpty { LabeledContent("Genres", value: title.genres.joined(separator: ", ")) }
                     if let overview = title.overview { Text(overview) }
                 }
-                if let item, let libraryDetails {
-                    NavigationLink {
-                        libraryDetails(item)
-                    } label: {
+                if let item, libraryDetails != nil {
+                    CatalogMediaDetailLink(item: item) {
                         Label("Open in Library", systemImage: "rectangle.stack")
                     }
                     .accessibilityIdentifier("external-chart.open-library")

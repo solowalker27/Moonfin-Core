@@ -23,6 +23,9 @@ struct MoonfinLibraryShell: View {
     @State private var plexDownloadsAllowed = false
     #endif
     @State private var playback: PresentedPlayback?
+    @State private var quickLook: PresentedQuickLook?
+    @State private var quickLookPlacement = NativeQuickLookPlacement.sheet
+    @State private var afterQuickLook: (() -> Void)?
     @State private var screensaverPreviewRequest: UUID?
     @State private var syncPlay: SyncPlayCoordinator?
     @State private var watchParties: MoonbaseWatchPartyCoordinator?
@@ -42,9 +45,13 @@ struct MoonfinLibraryShell: View {
     @AppStorage(PlaybackRewindPreferences.unpauseStorageKey) private var unpauseRewindData = Data()
     @AppStorage("applyEDL") private var applyEDL = true
     @AppStorage("maximumBitrate") private var maximumBitrate = 0
+    @AppStorage(NativeDetailStylePreferences.storageKey) private var detailStyleData = Data()
 
     private var kidsModePolicy: KidsModePolicy { KidsModePolicy(enabled: accounts.kidsMode.isEnabled) }
     private var accountID: String { session?.accountID ?? "demo" }
+    private var preferredDetailStyle: NativeDetailStyle {
+        NativeDetailStylePreferences(data: detailStyleData).style(for: accountID)
+    }
     private var resumeRewind: PlaybackRewindInterval {
         PlaybackRewindPreferences(data: resumeRewindData).interval(for: accountID)
     }
@@ -111,6 +118,8 @@ struct MoonfinLibraryShell: View {
             .onChange(of: kidsModePolicy.enabled) { _, enabled in
                 initialFederatedItem = nil
                 initialFederatedGenre = nil
+                afterQuickLook = nil
+                quickLook = nil
                 selectedTab = .home
                 if enabled {
                     playback = nil
@@ -219,8 +228,7 @@ struct MoonfinLibraryShell: View {
     @ViewBuilder private var playbackSurface: some View {
         #if os(tvOS)
         ZStack {
-            tabs
-                .id(kidsModePolicy.enabled)
+            browsingSurface
                 .disabled(playback != nil)
                 .opacity(playback == nil ? 1 : 0)
                 .accessibilityHidden(playback != nil)
@@ -233,13 +241,99 @@ struct MoonfinLibraryShell: View {
             if previous != nil && current == nil { playbackDismissed() }
         }
         #else
-        tabs
-            .id(kidsModePolicy.enabled)
-            .fullScreenCover(item: $playback, onDismiss: playbackDismissed) { playback in
+        browsingSurface
+            .fullScreenCover(item: browsingPlayback, onDismiss: playbackDismissed) { playback in
                 player(for: playback)
                     .id(playback.id)
             }
         #endif
+    }
+
+    @ViewBuilder private var browsingSurface: some View {
+        let drawerVisible = quickLook?.placement == .drawer
+        let surface = tabs
+            .id(kidsModePolicy.enabled)
+            .environment(\.quickLookRouter, NativeQuickLookRouter(style: preferredDetailStyle, present: presentQuickLook))
+            .allowsHitTesting(!drawerVisible)
+            .accessibilityHidden(drawerVisible)
+            .overlay {
+                if let preview = quickLook, preview.placement == .drawer {
+                    NativeQuickLookDrawer(close: { closeQuickLook() }, content: quickLookDetail(preview))
+                        .allowsHitTesting(playback == nil)
+                        .accessibilityHidden(playback != nil)
+                        .transition(.move(edge: .trailing))
+                }
+            }
+            .onGeometryChange(for: NativeQuickLookPlacement.self) { geometry in
+                #if os(tvOS)
+                .drawer
+                #else
+                NativeQuickLookPlacement.preferred(for: geometry.size)
+                #endif
+            } action: { quickLookPlacement = $0 }
+        #if os(iOS)
+        surface.sheet(item: quickLookSheet, onDismiss: finishQuickLook) { preview in
+            quickLookDetail(preview)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("detail.quickLook.sheet")
+                .allowsHitTesting(playback == nil)
+                .accessibilityHidden(playback != nil)
+                .presentationDetents([.fraction(0.88), .large])
+                .presentationDragIndicator(.visible)
+                .fullScreenCover(item: $playback, onDismiss: playbackDismissed) { playback in
+                    player(for: playback).id(playback.id)
+                }
+        }
+        #else
+        surface
+        #endif
+    }
+
+    #if os(iOS)
+    private var browsingPlayback: Binding<PresentedPlayback?> {
+        Binding(get: { quickLook?.placement == .sheet ? nil : playback }, set: { playback = $0 })
+    }
+
+    private var quickLookSheet: Binding<PresentedQuickLook?> {
+        Binding(get: { quickLook?.placement == .sheet ? quickLook : nil }, set: { presented in
+            if quickLook?.placement == .sheet { quickLook = presented }
+        })
+    }
+    #endif
+
+    private func presentQuickLook(_ request: NativeQuickLookRequest) {
+        guard kidsModePolicy.allows(request.item) else { return }
+        #if os(tvOS)
+        let placement = NativeQuickLookPlacement.drawer
+        #else
+        let placement = quickLookPlacement
+        #endif
+        let preview = PresentedQuickLook(request: request, placement: placement)
+        if placement == .drawer { withAnimation(.smooth) { quickLook = preview } }
+        else { quickLook = preview }
+    }
+
+    private func quickLookDetail(_ preview: PresentedQuickLook) -> some View {
+        detail(preview.request.item, open: { item in closeQuickLook { preview.request.openOther(item) } })
+            .environment(\.quickLookActions, NativeQuickLookActions(placement: preview.placement,
+                openFull: { closeQuickLook(then: preview.request.openFull) }, close: { closeQuickLook() }))
+    }
+
+    private func closeQuickLook(then action: (() -> Void)? = nil) {
+        guard let quickLook else { return }
+        if quickLook.placement == .sheet {
+            afterQuickLook = action
+            self.quickLook = nil
+        } else {
+            withAnimation(.smooth) { self.quickLook = nil }
+            action?()
+        }
+    }
+
+    private func finishQuickLook() {
+        let action = afterQuickLook
+        afterQuickLook = nil
+        action?()
     }
 
     @ViewBuilder
@@ -288,6 +382,7 @@ struct MoonfinLibraryShell: View {
             Tab("Home", systemImage: "house", value: DestinationTab.home) {
                 CatalogNavigation(initialItem: selectedTab == .home ? initialFederatedItem : nil,
                                   initialGenre: initialFederatedGenre, genreCatalog: catalog,
+                                  initialDetailStyle: preferredDetailStyle,
                                   detail: detail, remote: homeRemote, remoteEnabled: remoteControlActive) { open in
                     HomeView(catalog: catalog, accounts: accounts, open: open)
                         .toolbar {
@@ -330,6 +425,7 @@ struct MoonfinLibraryShell: View {
             if kidsModePolicy.allows(.libraries) {
                 Tab("Libraries", systemImage: "rectangle.stack", value: DestinationTab.libraries) {
                     CatalogNavigation(initialItem: selectedTab == .libraries ? initialFederatedItem : nil,
+                                      initialDetailStyle: preferredDetailStyle,
                                       detail: detail, remote: librariesRemote, remoteEnabled: remoteControlActive) { open in
                         LibrariesView(catalog: catalog, accounts: accounts, open: open)
                             .toolbar {
@@ -369,6 +465,7 @@ struct MoonfinLibraryShell: View {
             #if os(iOS)
             Tab(value: DestinationTab.search, role: .search) {
                 CatalogNavigation(initialItem: selectedTab == .search ? initialFederatedItem : nil,
+                                  initialDetailStyle: preferredDetailStyle,
                                   detail: detail, remote: searchRemote, remoteEnabled: remoteControlActive) { open in
                     SearchView(catalog: catalog, accounts: accounts, open: open, remoteInput: remoteSearchInput)
                 }
@@ -377,6 +474,7 @@ struct MoonfinLibraryShell: View {
             #else
             Tab("Search", systemImage: "magnifyingglass", value: DestinationTab.search) {
                 CatalogNavigation(initialItem: selectedTab == .search ? initialFederatedItem : nil,
+                                  initialDetailStyle: preferredDetailStyle,
                                   detail: detail, remote: searchRemote, remoteEnabled: remoteControlActive) { open in
                     SearchView(catalog: catalog, accounts: accounts, open: open, remoteInput: remoteSearchInput)
                 }
@@ -805,9 +903,18 @@ private struct PresentedPlayback: Identifiable {
     var continuousPlayback: Bool { containerKind == .album || containerKind == .playlist }
 }
 
+private struct PresentedQuickLook: Identifiable {
+    let request: NativeQuickLookRequest
+    let placement: NativeQuickLookPlacement
+
+    var id: String { request.item.id }
+}
+
 private struct CatalogNavigation<Content: View, Detail: View>: View {
     @Environment(\.kidsModePolicy) private var kidsModePolicy
+    @Environment(\.quickLookRouter) private var quickLookRouter
     @State private var path: NavigationPath
+    @State private var initialQuickLook: MediaItem?
     let genreCatalog: CatalogModel?
     let detail: (MediaItem, @escaping (MediaItem) -> Void) -> Detail
     let remote: RemoteCatalogFocus?
@@ -815,6 +922,7 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
     let content: (@escaping (MediaItem) -> Void) -> Content
 
     init(initialItem: MediaItem? = nil, initialGenre: GenreCategory? = nil, genreCatalog: CatalogModel? = nil,
+         initialDetailStyle: NativeDetailStyle,
          detail: @escaping (MediaItem, @escaping (MediaItem) -> Void) -> Detail,
          remote: RemoteCatalogFocus? = nil, remoteEnabled: Bool = false,
          content: @escaping (@escaping (MediaItem) -> Void) -> Content) {
@@ -824,9 +932,11 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
         self.remoteEnabled = remoteEnabled
         self.content = content
         var path = NavigationPath()
-        if let initialItem { path.append(initialItem) }
+        let preview = initialItem.flatMap { initialDetailStyle.opensQuickLook(for: $0.type) ? $0 : nil }
+        if preview == nil, let initialItem { path.append(initialItem) }
         if let initialGenre { path.append(initialGenre) }
         _path = State(initialValue: path)
+        _initialQuickLook = State(initialValue: preview)
     }
 
     var body: some View {
@@ -842,6 +952,13 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
                 }
         }
         .environment(\.catalogDetailDestination, { item in AnyView(destination(item)) })
+        .environment(\.quickLookLibraryLink, NativeQuickLookLibraryLink(offersPreview: offersQuickLook, open: open))
+        .task {
+            if let item = initialQuickLook {
+                initialQuickLook = nil
+                open(item)
+            }
+        }
         .onAppear {
             remote?.install(reset: { path = NavigationPath() }, pop: {
                 guard !path.isEmpty else { return false }
@@ -862,6 +979,19 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
     }
 
     private func open(_ item: MediaItem) {
+        guard kidsModePolicy.allows(item) else { return }
+        if let quickLookRouter, offersQuickLook(item) {
+            quickLookRouter.present(NativeQuickLookRequest(item: item, openFull: { openPage(item) }, openOther: open))
+        } else {
+            openPage(item)
+        }
+    }
+
+    private func offersQuickLook(_ item: MediaItem) -> Bool {
+        kidsModePolicy.allows(item) && quickLookRouter?.style.opensQuickLook(for: item.type) == true
+    }
+
+    private func openPage(_ item: MediaItem) {
         guard kidsModePolicy.allows(item) else { return }
         path.append(item)
     }

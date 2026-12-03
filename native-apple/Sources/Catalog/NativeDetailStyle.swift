@@ -3,10 +3,12 @@ import SwiftUI
 enum NativeDetailStyle: String, CaseIterable, Codable, Identifiable {
     case classic
     case modern
+    case spotlight
     case nouveau
     case minimalist
     case stage
     case premiere
+    case quickLook
     case frost
 
     var id: String { rawValue }
@@ -15,10 +17,12 @@ enum NativeDetailStyle: String, CaseIterable, Codable, Identifiable {
         switch self {
         case .classic: Text("Classic")
         case .modern: Text("Modern")
+        case .spotlight: Text("Spotlight")
         case .nouveau: Text("Nouveau")
         case .minimalist: Text("Minimalist")
         case .stage: Text("Stage")
         case .premiere: Text("Premiere")
+        case .quickLook: Text("Quick Look")
         case .frost: Text("Frost")
         }
     }
@@ -27,10 +31,12 @@ enum NativeDetailStyle: String, CaseIterable, Codable, Identifiable {
         switch self {
         case .classic: Text("A poster above the title on narrow screens and beside it on wider screens.")
         case .modern: Text("A wide backdrop and tabs for seasons, extras, and related titles.")
+        case .spotlight: Text("Artwork and playback above cards that open their own sections.")
         case .nouveau: Text("Wide artwork with sections stacked below.")
         case .minimalist: Text("Artwork, Play, and episodes up front.")
         case .stage: Text("A poster and Play alongside title information on wider screens.")
         case .premiere: Text("Edge-to-edge artwork with the title and actions centered below.")
+        case .quickLook: Text("Preview a title over your browsing screen, with full details a tap away.")
         case .frost: Text("A translucent detail panel with playback controls along the bottom.")
         }
     }
@@ -38,12 +44,20 @@ enum NativeDetailStyle: String, CaseIterable, Codable, Identifiable {
     func effective(for itemType: String) -> Self {
         switch itemType {
         case "Movie", "Series", "Season", "Episode", "Video", "MusicVideo", "Recording", "Trailer": self
+        case "BoxSet" where self == .modern || self == .spotlight || self == .quickLook: self
         default: .nouveau
         }
     }
 
     static func premiereHeroHeight(for size: CGSize, fillsViewport: Bool) -> CGFloat {
         fillsViewport ? size.height : min(640, max(360, size.height * 0.62))
+    }
+
+    func opensQuickLook(for itemType: String) -> Bool { effective(for: itemType) == .quickLook }
+
+    func fullPage(for itemType: String) -> Self {
+        let style = effective(for: itemType)
+        return style == .quickLook ? .modern : style
     }
 }
 

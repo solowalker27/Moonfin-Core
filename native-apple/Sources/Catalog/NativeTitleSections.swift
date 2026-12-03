@@ -1,13 +1,14 @@
 import SwiftUI
 
 enum NativeTitleSection: String, Identifiable {
-    case overview, seasons, episodes, cast, trailers, extras, related, reviews, details
+    case overview, items, seasons, episodes, cast, trailers, extras, related, reviews, details
 
     var id: String { rawValue }
 
     var title: Text {
         switch self {
         case .overview: Text("Overview")
+        case .items: Text("Titles")
         case .seasons: Text("Seasons")
         case .episodes: Text("Episodes")
         case .cast: Text("Cast")
@@ -21,11 +22,16 @@ enum NativeTitleSection: String, Identifiable {
 
     static func available(for style: NativeDetailStyle, itemType: String, loaded: Set<Self>,
                           allowsExpandedInformation: Bool) -> [Self] {
-        guard style == .modern || style == .frost else { return [] }
+        guard style == .modern || style == .frost || style == .spotlight else { return [] }
         var sections: [Self] = []
         if style == .frost { sections.append(.overview) }
-        if style == .modern && itemType == "Series" { sections.append(.seasons) }
-        if ["Series", "Season", "Episode"].contains(itemType) { sections.append(.episodes) }
+        if style == .spotlight {
+            sections += [Self.items, .seasons, .episodes].filter(loaded.contains)
+        } else {
+            if itemType == "BoxSet" { sections.append(.items) }
+            if style == .modern && itemType == "Series" { sections.append(.seasons) }
+            if ["Series", "Season", "Episode"].contains(itemType) { sections.append(.episodes) }
+        }
         if allowsExpandedInformation {
             sections += [Self.cast, .trailers, .extras, .related, .reviews].filter(loaded.contains)
             if style == .frost || loaded.contains(.details) { sections.append(.details) }

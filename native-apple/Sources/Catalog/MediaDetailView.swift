@@ -31,6 +31,10 @@ struct MediaDetailView: View {
     @State private var playbackPreparation: Task<Void, Never>?
     @State private var showsMinimalistDetails = false
     @State private var titleSectionSelection = NativeTitleSectionSelection()
+    @State private var spotlightSection: NativeTitleSection?
+    @State private var spotlightDestination: MediaItem?
+    @State private var lastSpotlightCard: NativeTitleSection?
+    @FocusState private var focusedSpotlightCard: NativeTitleSection?
     @AppStorage("resumePlayback") private var resumePlayback = true
     @AppStorage(TrailerPlaybackPreferences.storageKey) private var trailerPreferencesData = Data()
     @AppStorage(NativeDetailStylePreferences.storageKey) private var detailStyleData = Data()
@@ -38,6 +42,7 @@ struct MediaDetailView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.locale) private var locale
     @Environment(\.kidsModePolicy) private var kidsModePolicy
+    @Environment(\.quickLookActions) private var quickLookActions
     #if os(iOS)
     @Environment(DownloadLibrary.self) private var downloads
     #endif
@@ -52,7 +57,9 @@ struct MediaDetailView: View {
 
     private var detailStyle: NativeDetailStyle {
         let accountID = catalog.server?.session.accountID ?? NativeDetailStylePreferences.demoAccountID
-        return NativeDetailStylePreferences(data: detailStyleData).style(for: accountID).effective(for: current.type)
+        let preferred = NativeDetailStylePreferences(data: detailStyleData).style(for: accountID)
+        if quickLookActions != nil && preferred.opensQuickLook(for: current.type) { return .quickLook }
+        return preferred.fullPage(for: current.type)
     }
 
     private var trailerLookup: TrailerLookup? {
@@ -124,6 +131,10 @@ struct MediaDetailView: View {
             let result = try? await TitleReviewClient(server: server).reviews(reviewQuery)
             if !Task.isCancelled { reviews = result ?? [] }
         }
+        .sheet(item: $spotlightSection, onDismiss: spotlightDismissed) { section in
+            NativeSpotlightSectionSheet(section: section, close: { spotlightSection = nil },
+                                        content: spotlightContent(section))
+        }
         .sheet(item: $addingToList) { kind in
             if kidsModePolicy.allows(.editLibrary), let server = catalog.server {
                 AddToLibraryListView(client: LibraryListsClient(server: server), kind: kind, item: current)
@@ -188,6 +199,10 @@ struct MediaDetailView: View {
             }
         case .modern:
             modernDetail
+        case .spotlight:
+            spotlightDetail
+        case .quickLook:
+            if let quickLookActions { quickLookDetail(quickLookActions) }
         case .frost:
             frostDetail
         case .nouveau, .minimalist, .stage:
@@ -270,7 +285,7 @@ struct MediaDetailView: View {
                     }, actions: actions)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("detail.premiere.hero")
-            case .modern, .frost:
+            case .modern, .spotlight, .quickLook, .frost:
                 EmptyView()
             }
         }
@@ -299,6 +314,160 @@ struct MediaDetailView: View {
         }
     }
 
+    private var spotlightDetail: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                NativeTitleBackdropHeader(minimumHeight: artHeight + 48, inset: CatalogLayout.inset, alignment: .leading,
+                    artwork: MediaArtwork(catalog: catalog, item: current, wide: true, prominent: true),
+                    information: VStack(alignment: .leading, spacing: 10) {
+                        title
+                        titleMetadata
+                        playbackStatus
+                    }, actions: actions)
+                VStack(alignment: .leading, spacing: 14) {
+                    overview
+                    additionalActions
+                }
+                .padding(.horizontal, CatalogLayout.inset)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: spotlightCardWidth), spacing: 14)], spacing: 16) {
+                    ForEach(visibleTitleSections) { section in
+                        let items = spotlightItems(section)
+                        let artworkItem = items?.first ?? current
+                        NativeSpotlightCard(section: section,
+                            artwork: MediaArtwork(catalog: catalog, item: artworkItem, wide: true),
+                            count: section == .reviews ? reviews.count : items?.count) {
+                            lastSpotlightCard = section
+                            spotlightSection = section
+                        }
+                        .focused($focusedSpotlightCard, equals: section)
+                    }
+                }
+                .padding(.horizontal, CatalogLayout.inset)
+                #if os(tvOS)
+                .focusSection()
+                #endif
+            }
+            .padding(.bottom, CatalogLayout.inset)
+        }
+    }
+
+    private var spotlightCardWidth: CGFloat {
+        #if os(tvOS)
+        260
+        #else
+        dynamicTypeSize.isAccessibilitySize ? 280 : (sizeClass == .regular ? 220 : 150)
+        #endif
+    }
+
+    @ViewBuilder private func spotlightContent(_ section: NativeTitleSection) -> some View {
+        if visibleTitleSections.contains(section) {
+            if let items = spotlightItems(section) {
+                spotlightGrid(items, wide: [.episodes, .trailers, .extras].contains(section))
+            } else if section == .episodes {
+                episodeContent { spotlightGrid($0, wide: true) }
+            } else if section == .details {
+                titleFacts
+            } else if section == .reviews {
+                TitleReviewsShelf(reviews: reviews)
+            }
+        }
+    }
+
+    private func spotlightItems(_ section: NativeTitleSection) -> [MediaItem]? {
+        switch section {
+        case .items, .seasons: children
+        case .episodes where current.type == "Season": children.map(withSeasonContext)
+        case .cast: castItems(current.people ?? [])
+        case .trailers: trailers
+        case .extras: extras
+        case .related: related
+        default: nil
+        }
+    }
+
+    private func spotlightGrid(_ items: [MediaItem], wide: Bool) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: wide ? spotlightCardWidth : CatalogLayout.posterWidth(sizeClass)), spacing: 16)],
+                  spacing: 18) {
+            ForEach(items) { title in
+                MediaTile(catalog: catalog, item: title, wide: wide) { selected in
+                    spotlightDestination = selected
+                    spotlightSection = nil
+                }
+            }
+        }
+        .padding(.horizontal, CatalogLayout.inset)
+    }
+
+    private func spotlightDismissed() {
+        if let item = spotlightDestination {
+            spotlightDestination = nil
+            open(item)
+        } else {
+            focusedSpotlightCard = lastSpotlightCard
+        }
+    }
+
+    private func quickLookDetail(_ controls: NativeQuickLookActions) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                if controls.placement == .drawer {
+                    NativeTitleBackdropHeader(minimumHeight: min(320, artHeight), inset: CatalogLayout.inset, alignment: .leading,
+                        artwork: MediaArtwork(catalog: catalog, item: current, wide: true, prominent: true),
+                        information: quickLookInformation, actions: actions)
+                } else {
+                    VStack(alignment: .leading, spacing: 16) {
+                        if dynamicTypeSize.isAccessibilitySize {
+                            poster.frame(width: 100)
+                            quickLookInformation
+                        } else {
+                            HStack(alignment: .bottom, spacing: 16) {
+                                poster.frame(width: 100)
+                                quickLookInformation
+                            }
+                        }
+                        actions
+                    }
+                    .padding(.horizontal, CatalogLayout.inset)
+                }
+                VStack(alignment: .leading, spacing: 14) {
+                    overview
+                    additionalActions
+                }
+                .padding(.horizontal, CatalogLayout.inset)
+                if current.hasChildren { childSection }
+                if !kidsModePolicy.enabled, let people = current.people, !people.isEmpty { personShelf(people) }
+            }
+            .padding(.bottom, CatalogLayout.inset)
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            Button("Close", systemImage: "xmark", action: controls.close)
+                .labelStyle(.iconOnly)
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("detail.quickLook.close")
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.horizontal, CatalogLayout.inset)
+                .padding(.vertical, 8)
+                .background(.regularMaterial)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            Button("Full Details", systemImage: "arrow.up.right", action: controls.openFull)
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("detail.quickLook.fullDetails")
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.horizontal, CatalogLayout.inset)
+                .padding(.vertical, 12)
+                .background(.regularMaterial)
+        }
+    }
+
+    private var quickLookInformation: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            title
+            titleMetadata
+            playbackStatus
+        }
+    }
+
     private var frostDetail: some View {
         NativeTitleFrost(artwork: MediaArtwork(catalog: catalog, item: current, wide: true, prominent: true),
             panel: VStack(alignment: .leading, spacing: 16) {
@@ -320,6 +489,11 @@ struct MediaDetailView: View {
 
     private var visibleTitleSections: [NativeTitleSection] {
         var sections: Set<NativeTitleSection> = []
+        if current.type == "BoxSet" && !children.isEmpty { sections.insert(.items) }
+        if current.type == "Series" && !children.isEmpty { sections.insert(.seasons) }
+        if current.type == "Season" && !children.isEmpty || current.type == "Episode" && current.seriesID != nil {
+            sections.insert(.episodes)
+        }
         if current.people?.isEmpty == false { sections.insert(.cast) }
         if !trailers.isEmpty && linkedTrailers.isEmpty { sections.insert(.trailers) }
         if !extras.isEmpty { sections.insert(.extras) }
@@ -347,7 +521,7 @@ struct MediaDetailView: View {
                 additionalActions
             }
             .padding(.horizontal, CatalogLayout.inset)
-        case .seasons: childSection
+        case .items, .seasons: childSection
         case .episodes: titleEpisodes
         case .cast:
             if let people = current.people { personShelf(people) }
@@ -364,17 +538,21 @@ struct MediaDetailView: View {
         if current.type == "Season" {
             childSection
         } else {
-            let isSeries = current.type == "Series"
-            if isSeries && detailStyle == .frost { childSection }
-            if let seriesID = isSeries ? current.id : current.seriesID {
-                let seasonID = isSeries ? nil : (current.seasonContextID ?? current.seasonID).flatMap { $0.isEmpty ? nil : $0 }
-                let seasonNumber = isSeries ? nil : (current.seasonContextNumber ?? current.parentIndexNumber)
-                NativeTitleEpisodes(catalog: catalog, seriesID: seriesID, seasonID: seasonID,
-                    seasonNumber: seasonNumber) { episodes in
-                    shelf("Episodes", items: episodes, wide: true)
-                }
-                .id("\(seriesID):\(seasonID ?? ""):\(seasonNumber ?? -1)")
+            if current.type == "Series" && detailStyle == .frost { childSection }
+            episodeContent { episodes in
+                shelf("Episodes", items: episodes, wide: true)
             }
+        }
+    }
+
+    @ViewBuilder private func episodeContent<Content: View>(@ViewBuilder _ content: @escaping ([MediaItem]) -> Content) -> some View {
+        let isSeries = current.type == "Series"
+        if let seriesID = isSeries ? current.id : current.seriesID {
+            let seasonID = isSeries ? nil : (current.seasonContextID ?? current.seasonID).flatMap { $0.isEmpty ? nil : $0 }
+            let seasonNumber = isSeries ? nil : (current.seasonContextNumber ?? current.parentIndexNumber)
+            NativeTitleEpisodes(catalog: catalog, seriesID: seriesID, seasonID: seasonID,
+                seasonNumber: seasonNumber, content: content)
+                .id("\(seriesID):\(seasonID ?? ""):\(seasonNumber ?? -1)")
         }
     }
 
@@ -773,11 +951,14 @@ struct MediaDetailView: View {
     }
 
     private func personShelf(_ people: [MediaItem.Person]) -> some View {
-        let cast = people.prefix(30).map { person in
+        shelf("Cast and Crew", items: castItems(people))
+    }
+
+    private func castItems(_ people: [MediaItem.Person]) -> [MediaItem] {
+        people.prefix(30).map { person in
             MediaItem(id: person.id, name: person.name, type: "Person", artists: (person.role ?? person.type).map { [$0] },
                       imageTags: person.primaryImageTag.map { ["Primary": $0] })
         }
-        return shelf("Cast and Crew", items: cast)
     }
 
     private func shelf(_ title: String, items: [MediaItem], wide: Bool = false) -> some View {

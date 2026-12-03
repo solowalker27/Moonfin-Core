@@ -38,6 +38,11 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
+    func testSpotlightAndQuickLookKeepAuthenticatedRatingsAndFavorites() throws {
+        try verifyAuthenticatedRating(in: [("spotlight", "Spotlight"), ("quickLook", "Quick Look")], showsExtras: true)
+    }
+
+    @MainActor
     private func verifyAuthenticatedRating(in styles: [(id: String, name: String)], showsExtras: Bool) throws {
         let fixture = try fixtureURL()
         let app = launchChooser()
@@ -75,7 +80,13 @@ final class FederatedSearchUITests: XCTestCase {
                 XCTAssertEqual(rating.value as? String, "Unrated")
             }
             XCTAssertEqual(app.buttons["detail.favorite"].label, "Remove from Favorites")
-            if showsExtras {
+            if showsExtras && style == "spotlight" {
+                let extras = app.buttons["detail.spotlight.card.extras"]
+                for _ in 0..<5 where !extras.isHittable { app.swipeUp() }
+                tap(extras)
+                XCTAssertTrue(app.buttons["Authenticated Making Of"].waitForExistence(timeout: 10))
+                tap(app.buttons["detail.spotlight.close"])
+            } else if showsExtras && style != "quickLook" {
                 let extras = app.buttons["detail.tabs.extras"]
                 for _ in 0..<5 where !extras.isHittable { app.swipeUp() }
                 tap(extras)

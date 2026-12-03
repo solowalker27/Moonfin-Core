@@ -278,11 +278,12 @@ final class MoonfinUITests: XCTestCase {
         restore.tap()
     }
 
-    private func openAndCloseNativePlayback(in app: XCUIApplication, play: XCUIElement) {
+    private func openAndCloseNativePlayback(in app: XCUIApplication, play: XCUIElement, inspectPlayback: () -> Void = {}) {
         play.tap()
         let close = element("playback-close", in: app)
         XCTAssertTrue(close.waitForExistence(timeout: timeout))
         XCTAssertTrue(app.buttons["playback.timeline.open"].waitForExistence(timeout: timeout))
+        inspectPlayback()
         close.tap()
         XCTAssertTrue(close.waitForNonExistence(timeout: timeout))
         XCTAssertTrue(play.waitForExistence(timeout: timeout))
@@ -297,20 +298,7 @@ final class MoonfinUITests: XCTestCase {
     }
 
     private func verifyTabbedSeries(style: String, title: String) {
-        let app = launchDemo(extraArguments: ["--fresh"])
-        for id in ["setup.continue", "setup.appearance.continue", "setup.homeRows.continue"] {
-            let next = app.buttons[id]
-            XCTAssertTrue(next.waitForExistence(timeout: timeout))
-            next.tap()
-        }
-        let option = app.buttons["setup.detailStyle.style.\(style)"]
-        let setup = app.scrollViews["setup.detailStyle.content"]
-        for _ in 0..<5 where !option.isHittable { setup.swipeUp() }
-        XCTAssertTrue(option.isHittable)
-        option.tap()
-        XCTAssertEqual(element("setup.detailStyle.preview", in: app).value as? String, title)
-        finishDetailSetup(in: app)
-
+        let app = launchDemoWithDetailStyle(style, title: title)
         let series = app.buttons["catalog.item.harbor-lights"].firstMatch
         for _ in 0..<5 where !series.isHittable { app.swipeUp() }
         XCTAssertTrue(series.isHittable)
@@ -342,6 +330,124 @@ final class MoonfinUITests: XCTestCase {
         for _ in 0..<5 where !play.isHittable { app.swipeUp() }
         XCTAssertTrue(play.isHittable)
         openAndCloseNativePlayback(in: app, play: play)
+    }
+
+    private func launchDemoWithDetailStyle(_ style: String, title: String) -> XCUIApplication {
+        let app = launchDemo(extraArguments: ["--fresh"])
+        for id in ["setup.continue", "setup.appearance.continue", "setup.homeRows.continue"] {
+            let next = app.buttons[id]
+            XCTAssertTrue(next.waitForExistence(timeout: timeout))
+            next.tap()
+        }
+        let option = app.buttons["setup.detailStyle.style.\(style)"]
+        let setup = app.scrollViews["setup.detailStyle.content"]
+        let footer = app.buttons["setup.detailStyle.continue"]
+        for _ in 0..<5 {
+            if option.isHittable && option.frame.midY < footer.frame.minY - 8 { break }
+            setup.swipeUp()
+        }
+        XCTAssertTrue(option.isHittable)
+        option.tap()
+        let preview = element("setup.detailStyle.preview", in: app)
+        let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", title), object: preview)
+        XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: timeout), .completed)
+        finishDetailSetup(in: app)
+        return app
+    }
+
+    // Flutter spotlight_section_modal_test.dart dismisses the section before opening a card's title.
+    func testSpotlightSectionsDismissAndOpenSeasonAndEpisodeTitles() {
+        let app = launchDemoWithDetailStyle("spotlight", title: "Spotlight")
+        let series = app.buttons["catalog.item.harbor-lights"].firstMatch
+        for _ in 0..<5 where !series.isHittable { app.swipeUp() }
+        XCTAssertTrue(series.isHittable)
+        series.tap()
+        let title = element("detail.style.spotlight", in: app)
+        XCTAssertTrue(title.waitForExistence(timeout: timeout))
+        let seasonsCard = app.buttons["detail.spotlight.card.seasons"]
+        for _ in 0..<5 where !seasonsCard.isHittable { app.swipeUp() }
+        XCTAssertTrue(seasonsCard.isHittable)
+        seasonsCard.tap()
+        let section = element("detail.spotlight.section.seasons", in: app)
+        XCTAssertTrue(section.waitForExistence(timeout: timeout))
+        let close = app.buttons["detail.spotlight.close"]
+        XCTAssertTrue(close.isHittable)
+        close.tap()
+        XCTAssertTrue(section.waitForNonExistence(timeout: timeout))
+        XCTAssertTrue(seasonsCard.isHittable)
+        seasonsCard.tap()
+
+        let season = app.buttons["catalog.item.harbor-lights-1"]
+        XCTAssertTrue(season.waitForExistence(timeout: timeout))
+        season.tap()
+        XCTAssertTrue(section.waitForNonExistence(timeout: timeout))
+        let episodeCard = app.buttons["detail.spotlight.card.episodes"]
+        for _ in 0..<5 where !episodeCard.isHittable { app.swipeUp() }
+        XCTAssertTrue(episodeCard.isHittable)
+        XCTAssertEqual(title.label, "Season 1")
+        episodeCard.tap()
+        let episode = app.buttons["catalog.item.harbor-lights-night-watch"]
+        XCTAssertTrue(episode.waitForExistence(timeout: timeout))
+        episode.tap()
+        let episodeSheet = element("detail.spotlight.section.episodes", in: app)
+        XCTAssertTrue(episodeSheet.waitForNonExistence(timeout: timeout))
+        let episodeTitle = app.staticTexts.matching(identifier: "detail.style.spotlight")
+            .matching(NSPredicate(format: "label == %@", "Night Watch")).firstMatch
+        XCTAssertTrue(episodeTitle.waitForExistence(timeout: timeout))
+        let play = app.buttons["detail.play"]
+        XCTAssertTrue(play.isHittable)
+        openAndCloseNativePlayback(in: app, play: play)
+    }
+
+    // Flutter quick_look_detail_content_test.dart covers the drawer and the handoff to full details.
+    func testQuickLookKeepsPlaybackAndReplacesThePreviewWithFullDetails() {
+        let app = launchDemoWithDetailStyle("quickLook", title: "Quick Look")
+        let usesDrawer = app.frame.width >= 700
+        if usesDrawer { XCUIDevice.shared.orientation = .landscapeLeft }
+        defer { if usesDrawer { XCUIDevice.shared.orientation = .portrait } }
+
+        let featured = app.buttons["catalog.featured"]
+        XCTAssertTrue(featured.waitForExistence(timeout: timeout))
+        featured.tap()
+        let preview = element("detail.style.quickLook", in: app)
+        XCTAssertTrue(preview.waitForExistence(timeout: timeout))
+        let presentation = element(usesDrawer ? "detail.quickLook.drawer" : "detail.quickLook.sheet", in: app)
+        XCTAssertTrue(presentation.exists)
+        if usesDrawer {
+            XCTAssertGreaterThan(presentation.frame.minX, app.frame.midX)
+            XCTAssertLessThanOrEqual(presentation.frame.width, 620)
+        }
+
+        let play = app.buttons["detail.play"]
+        XCTAssertTrue(play.isHittable)
+        openAndCloseNativePlayback(in: app, play: play) {
+            if usesDrawer {
+                XCTAssertFalse(play.isHittable)
+            } else {
+                XCTAssertTrue(preview.waitForNonExistence(timeout: timeout))
+            }
+        }
+        XCTAssertTrue(preview.exists)
+        let close = app.buttons["detail.quickLook.close"]
+        XCTAssertTrue(close.isHittable)
+        if usesDrawer {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.55)).tap()
+        } else {
+            close.tap()
+        }
+        XCTAssertTrue(preview.waitForNonExistence(timeout: timeout))
+        XCTAssertTrue(featured.isHittable)
+
+        featured.tap()
+        let full = app.buttons["detail.quickLook.fullDetails"]
+        XCTAssertTrue(full.waitForExistence(timeout: timeout))
+        XCTAssertTrue(full.isHittable)
+        full.tap()
+        XCTAssertTrue(preview.waitForNonExistence(timeout: timeout))
+        XCTAssertTrue(element("detail.style.modern", in: app).waitForExistence(timeout: timeout))
+        app.navigationBars["Details"].buttons.firstMatch.tap()
+        XCTAssertTrue(featured.waitForExistence(timeout: timeout))
+        XCTAssertFalse(preview.exists)
     }
 
     func testPremiereCanBePreviewedAndSkippedAtTheLargestTextSize() {

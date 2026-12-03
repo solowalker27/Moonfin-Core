@@ -507,10 +507,8 @@ struct ReleaseEntryView: View {
                 Button("Play", systemImage: "play.fill", action: play)
                     .accessibilityIdentifier("calendar.action.play")
             }
-            if allowsActions, let media, let details {
-                NavigationLink {
-                    details(media)
-                } label: {
+            if allowsActions, let media, details != nil {
+                CatalogMediaDetailLink(item: media) {
                     Label("Open Details", systemImage: "info.circle")
                 }
                 .accessibilityIdentifier("calendar.action.details")
