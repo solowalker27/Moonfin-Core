@@ -118,6 +118,57 @@ final class SmartDownloadsTests: XCTestCase {
         XCTAssertEqual(plan.toQueue.map(\.id), ["e1", "e2"])
     }
 
+    @MainActor
+    func testSubscriptionsPersistIndependentlyForTwoAccountsWithTheSameSeriesID() throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let library = DownloadLibrary(folder: folder)
+        XCTAssertTrue(library.configureSmartDownloads(
+            seriesID: "series", title: "One", accountID: "first-account", keepReady: 1,
+            removeWatched: true, clearSkipped: false
+        ))
+        XCTAssertTrue(library.configureSmartDownloads(
+            seriesID: "series", title: "Two", accountID: "second-account", keepReady: 4,
+            removeWatched: false, clearSkipped: false
+        ))
+
+        let restored = DownloadLibrary(folder: folder)
+        XCTAssertEqual(restored.smartSubscription(seriesID: "series", accountID: "first-account")?.keepReady, 1)
+        XCTAssertEqual(restored.smartSubscription(seriesID: "series", accountID: "second-account")?.keepReady, 4)
+        XCTAssertTrue(restored.stopSmartDownloads(seriesID: "series", accountID: "first-account"))
+        XCTAssertTrue(restored.smartSubscriptions(for: "first-account").isEmpty)
+        XCTAssertEqual(restored.smartSubscriptions(for: "second-account").map(\.title), ["Two"])
+    }
+
+    @MainActor
+    func testManuallySavingAnAlreadyAutomaticFileProtectsItWithoutTransferringItAgain() throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("episode.mp4")
+        try Data([0x01]).write(to: file)
+        let existing = DownloadedMedia(
+            id: "account|episode", title: "Title", fileName: file.lastPathComponent,
+            accountID: "account", itemID: "episode", seriesID: "series", automaticallyDownloaded: true
+        )
+        try JSONEncoder().encode([existing]).write(to: folder.appendingPathComponent("index.json"))
+        let library = DownloadLibrary(folder: folder)
+
+        library.download(
+            itemID: "episode", title: "Title", accountID: "account", request: URLRequest(url: file),
+            runtimeTicks: nil, mediaType: "Episode", seriesID: "series"
+        )
+
+        XCTAssertTrue(library.transfers.isEmpty)
+        XCTAssertEqual(library.items(for: "account").count, 1)
+        XCTAssertEqual(DownloadLibrary(folder: folder).items(for: "account").first?.kept, true)
+    }
+
+    private func temporaryFolder() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
     private func episode(
         _ id: String, season: Int = 1, number: Int,
         played: Bool = false, playedAt: Date? = nil, extras: [String: Any] = [:]
