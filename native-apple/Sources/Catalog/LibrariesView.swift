@@ -9,6 +9,7 @@ struct LibrariesView: View {
     @AppStorage(ReleaseCalendarPreferences.storageKey) private var calendarPreferencesData = Data()
     @AppStorage("mergeOpenServerLibraries") private var mergeOpenServerLibraries = false
     @State private var seerr: (MoonbaseFeatureContext, SeerrAccountStatus)?
+    @State private var externalCharts = ExternalChartHome()
     @State private var calendar: (MoonbaseFeatureContext, ReleaseCalendarAvailability)?
     @State private var merged: FederatedLibrary.Discovery?
     @State private var loadedSources: [ServerSession] = []
@@ -30,6 +31,7 @@ struct LibrariesView: View {
         let seerr = self.seerr?.0 == discoverContext ? self.seerr?.1 : nil
         let calendar = self.calendar?.0 == calendarContext ? self.calendar?.1 : nil
         let showsDiscover = seerr?.enabled == true
+        let charts = externalCharts.charts(context: discoverContext, kidsMode: kidsModePolicy)
         let calendarPreferences = ReleaseCalendarPreferences(data: calendarPreferencesData).options(accountID: accountID)
         let showsCalendar = calendarPreferences.allowsNavigation(available: calendar?.isAvailable == true,
                                                                   allowed: kidsModePolicy.allows(.calendar))
@@ -93,6 +95,14 @@ struct LibrariesView: View {
                             Label("All Genres", systemImage: "square.grid.2x2")
                         }
                         .accessibilityIdentifier("catalog.genres.all")
+                        if let discoverContext, !charts.isEmpty {
+                            NavigationLink {
+                                ExternalChartDirectory(charts: charts, client: ExternalChartsClient(context: discoverContext))
+                            } label: {
+                                Label("External Charts", systemImage: "chart.bar.xaxis")
+                            }
+                            .accessibilityIdentifier("catalog.external-charts")
+                        }
                         if kidsModePolicy.allows(.externalLinks) { LibriVoxDiscoveryLink() }
                     }
                     Section("Saved Titles") {
@@ -142,6 +152,7 @@ struct LibrariesView: View {
         .task { await catalog.loadLibraries() }
         .task(id: mergeSources) { await loadMergedLibraries(mergeSources) }
         .task(id: discoverContext) { await loadSeerrStatus(discoverContext) }
+        .task(id: discoverContext) { await externalCharts.discover(context: discoverContext) }
         .task(id: calendarContext) { await loadCalendarAvailability(calendarContext) }
         .navigationTitle("Libraries")
         .toolbar {

@@ -800,7 +800,7 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
                 .environment(\.remoteCatalogFocus, remoteEnabled && path.isEmpty ? remote : nil)
                 .navigationDestination(for: MediaItem.self, destination: destination)
         }
-        .environment(\.releaseCalendarDetails, { item in AnyView(destination(item)) })
+        .environment(\.catalogDetailDestination, { item in AnyView(destination(item)) })
         .onAppear {
             remote?.install(reset: { path = NavigationPath() }, pop: {
                 guard !path.isEmpty else { return false }
@@ -824,4 +824,8 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
         guard kidsModePolicy.allows(item) else { return }
         path.append(item)
     }
+}
+
+extension EnvironmentValues {
+    @Entry var catalogDetailDestination: (@MainActor (MediaItem) -> AnyView)? = nil
 }

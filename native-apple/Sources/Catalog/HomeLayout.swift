@@ -109,7 +109,7 @@ struct HomeLayout {
 
     private func requiresOptIn(_ row: String) -> Bool {
         row.hasPrefix(SiloHomeRows.curatedPrefix) || row.hasPrefix(SeerrManagedShelf.homeRowPrefix) ||
-            HomeReleaseSection(rawValue: row) != nil || HomeGameShelf.containsRow(row) || HomeSupplement.allCases.contains { $0.id == row }
+            row.hasPrefix(ExternalChart.homeRowPrefix) || HomeReleaseSection(rawValue: row) != nil || HomeGameShelf.containsRow(row) || HomeSupplement.allCases.contains { $0.id == row }
     }
 
     mutating func move(row: String, aheadOf other: String?, defaults: [String], accountID: String) {

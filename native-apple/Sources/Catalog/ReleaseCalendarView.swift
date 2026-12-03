@@ -453,7 +453,7 @@ struct ReleaseEntryView: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @Environment(\.releaseCalendarPlayback) private var playback
-    @Environment(\.releaseCalendarDetails) private var details
+    @Environment(\.catalogDetailDestination) private var details
     @AppStorage(ReleaseCalendarPreferences.storageKey) private var preferenceData = Data()
     @State private var media: MediaItem?
     @State private var seerrStatus: SeerrAccountStatus?
@@ -605,7 +605,6 @@ struct ReleaseCalendarPlayback {
 
 extension EnvironmentValues {
     @Entry var releaseCalendarPlayback: ReleaseCalendarPlayback? = nil
-    @Entry var releaseCalendarDetails: (@MainActor (MediaItem) -> AnyView)? = nil
 }
 
 struct ReleaseCalendarArtworkView: View {

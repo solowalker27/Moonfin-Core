@@ -37,6 +37,7 @@ struct HomeView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @Environment(\.calendar) private var calendar
+    @Environment(\.locale) private var locale
 
     @AppStorage("hiddenHomeTitles") private var hiddenTitles = Data()
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
@@ -51,6 +52,7 @@ struct HomeView: View {
     @State private var customItems: [String: [MediaItem]] = [:]
     @State private var customGenre: HomeCustomRow?
     @State private var seerrHome = SeerrManagedHome()
+    @State private var externalCharts = ExternalChartHome()
     @State private var gamesHome = HomeGameShelves()
     @State private var releaseAvailability: (MoonbaseFeatureContext, ReleaseCalendarAvailability)?
     @State private var releaseResult: (ReleaseLoad, [ReleaseCalendarEntry], [String: ReleaseCalendarSeriesProgress])?
@@ -103,6 +105,21 @@ struct HomeView: View {
 
     private var calendarContext: MoonbaseFeatureContext? {
         kidsModePolicy.allows(.calendar) ? featureContext : nil
+    }
+
+    private var chartOptions: [ExternalChart] {
+        externalCharts.charts(context: discoverContext, kidsMode: kidsModePolicy)
+    }
+
+    private var chartQuery: ExternalChartHome.Query? {
+        guard let discoverContext else { return nil }
+        let enabled = chartOptions.filter { layout.isEnabled(row: $0.homeRowID, accountID: accountID) }
+        guard !enabled.isEmpty else { return nil }
+        return ExternalChartHome.Query(context: discoverContext, charts: enabled, location: ExternalChartLocation(locale))
+    }
+
+    private func chart(for row: String) -> ExternalChart? {
+        chartOptions.first { $0.homeRowID == row }
     }
 
     private var currentSeerrShelves: [SeerrManagedShelf] {
@@ -189,7 +206,8 @@ struct HomeView: View {
             HomeLayoutEditor.Row(id: $0.id, title: $0.title)
         } : []
         let games = gameShelves.map { HomeLayoutEditor.Row(id: $0.id, title: $0.title) }
-        return builtins + libraries + optional + custom + seerrRows + calendarRows + games
+        let chartRows = chartOptions.map { HomeLayoutEditor.Row(id: $0.homeRowID, title: $0.title) }
+        return builtins + libraries + optional + custom + seerrRows + calendarRows + games + chartRows
     }
 
     private var enabledSupplements: Set<HomeSupplement> {
@@ -260,6 +278,8 @@ struct HomeView: View {
             default:
                 if let section = HomeReleaseSection(rawValue: id) {
                     (!homeReleaseOptions.merge || section == releaseSections.first) && !calendarEntries(in: section).isEmpty
+                } else if let chart = chart(for: id) {
+                    !externalCharts.items(in: chart, matching: chartQuery).isEmpty
                 } else {
                     shelves[id] != nil || seerrShelf(for: id) != nil || !gameItems(for: id).isEmpty
                 }
@@ -317,6 +337,9 @@ struct HomeView: View {
                                            seeAll: customRows.first { $0.id == row }.map(customRowAction))
                             } else if let managed = seerrShelf(for: row), let navigation = seerrHome.navigation {
                                 SeerrManagedHomeShelf(shelf: managed, navigation: navigation)
+                            } else if let chart = chart(for: row), let query = chartQuery {
+                                ExternalChartShelf(chart: chart, entries: externalCharts.items(in: chart, matching: query),
+                                                   client: ExternalChartsClient(context: query.context))
                             } else if let shelf = gameShelves.first(where: { $0.id == row }), let client = gamesClient(for: gamesContext) {
                                 HomeGameShelfView(shelf: shelf, games: gameItems(for: row), client: client)
                             } else if let section = HomeReleaseSection(rawValue: row), let server = catalog.server,
@@ -341,6 +364,8 @@ struct HomeView: View {
                     await catalog.loadHome(force: true)
                     await loadSupplements(enabledSupplements)
                     await loadSeerrHome(discoverContext)
+                    await externalCharts.discover(context: discoverContext)
+                    await externalCharts.load(chartQuery, refresh: true)
                     await checkCalendarAvailability(calendarContext)
                     await loadCalendarReleases(request: releaseLoad)
                     if let client = gamesClient(for: gameLibraryDiscovery) {
@@ -391,6 +416,8 @@ struct HomeView: View {
         .task(id: calendarContext) { await checkCalendarAvailability(calendarContext) }
         .task(id: releaseLoad) { await loadCalendarReleases(request: releaseLoad) }
         .task(id: discoverContext) { await loadSeerrHome(discoverContext) }
+        .task(id: discoverContext) { await externalCharts.discover(context: discoverContext) }
+        .task(id: chartQuery) { await externalCharts.load(chartQuery) }
         .task(id: gameLibraryDiscovery) {
             if let client = gamesClient(for: gameLibraryDiscovery) { await gamesHome.discover(client: client) }
         }
