@@ -222,7 +222,7 @@ final class DownloadLibrary {
                                 coverArtwork: AudiobookArtwork.validated(coverArtwork))
         let isLocal = request.url?.isFileURL == true
         begin(transfer)
-        if !isLocal, useBackgroundTransfer, let background {
+        if !isLocal, useBackgroundTransfer, let background, canUseBackgroundTransfer(for: request) {
             do {
                 let attempt = UUID()
                 try setPending(PendingDownload(attempt: attempt, transfer: transfer))
@@ -265,6 +265,13 @@ final class DownloadLibrary {
                 recordFailure(error, for: transferDetails[id] ?? transfer)
             }
         }
+    }
+
+    private func canUseBackgroundTransfer(for request: URLRequest) -> Bool {
+        guard let url = request.url, let origin = ServerClientCertificateOrigin(url) else { return true }
+        // Background URLSession follows redirects outside the app. Keep the
+        // identity and redirect checks on the scoped foreground transport.
+        return (try? ServerClientCertificateStore.shared.contains(origin)) == false
     }
 
     private func begin(_ transfer: Transfer) {

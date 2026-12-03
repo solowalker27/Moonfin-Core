@@ -95,6 +95,53 @@ final class ServerClientCertificateTests: XCTestCase {
         } catch { }
     }
 
+    #if os(iOS)
+    @MainActor
+    func testProtectedOfflineDownloadUsesTheSameScopedForegroundTransport() async throws {
+        let fixture = try Fixture()
+        let origin = try XCTUnwrap(ServerClientCertificateOrigin(fixture.required))
+        let certificates = ServerClientCertificateStore.shared
+        XCTAssertFalse(try certificates.contains(origin))
+        try certificates.install(fixture.pkcs12, password: Fixture.password, for: origin)
+        defer { try? certificates.remove(for: origin) }
+        let request = URLRequest(url: fixture.required.appending(path: "Peer"))
+        _ = try XCTUnwrap(certificates.transport(for: request) { origin, credential in
+            fixture.session(origin: origin, credential: credential)
+        })
+
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let background = FixtureBackgroundDownloads()
+        let library = DownloadLibrary(folder: folder, background: background)
+        library.download(itemID: "protected", title: "Certificate Fixture", accountID: "synthetic", request: request,
+                         runtimeTicks: nil, mediaType: "Movie")
+        XCTAssertTrue(background.started.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appending(path: "pending-downloads.json").path))
+
+        for _ in 0..<100 where library.items(for: "synthetic").isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let item = try XCTUnwrap(library.items(for: "synthetic").first)
+        let data = try Data(contentsOf: library.file(for: item))
+        XCTAssertTrue(try JSONDecoder().decode(Peer.self, from: data).authenticated)
+        XCTAssertTrue(library.items(for: "other").isEmpty)
+
+        let ordinary = URLRequest(url: fixture.optional.appending(path: "Peer"))
+        library.download(itemID: "ordinary", title: "Other Port", accountID: "synthetic", request: ordinary,
+                         runtimeTicks: nil, mediaType: "Movie")
+        XCTAssertEqual(Array(background.started.values), [ordinary])
+        library.cancel("synthetic|ordinary")
+    }
+
+    @MainActor
+    private final class FixtureBackgroundDownloads: BackgroundDownloadTransport {
+        private(set) var started: [UUID: URLRequest] = [:]
+        func connect(receive: @escaping (BackgroundDownloadEvent) -> Void) {}
+        func start(_ request: URLRequest, id: UUID) { started[id] = request }
+        func cancel(_ id: UUID) {}
+    }
+    #endif
+
     private func origin(_ input: String) throws -> ServerClientCertificateOrigin {
         try XCTUnwrap(ServerClientCertificateOrigin(try XCTUnwrap(URL(string: input))))
     }
