@@ -24,9 +24,14 @@ final class ExternalChartHome {
     private var loadID: UUID?
     private var entries: [ExternalChart: [ExternalChartTitle]] = [:]
 
-    func charts(context: MoonbaseFeatureContext?, kidsMode: KidsModePolicy) -> [ExternalChart] {
-        guard let availability, availability.0 == context else { return [] }
-        return ExternalChart.catalog.filter { $0.isAvailable(availability.1, kidsMode: kidsMode) }
+    func currentAvailability(for context: MoonbaseFeatureContext?) -> ExternalChartsAvailability? {
+        guard let availability, availability.0 == context else { return nil }
+        return availability.1
+    }
+
+    func charts(context: MoonbaseFeatureContext?, kidsMode: KidsModePolicy, custom: [ExternalHomeRow] = []) -> [ExternalChart] {
+        guard let status = currentAvailability(for: context) else { return [] }
+        return (ExternalChart.catalog + custom.map(\.chart)).filter { $0.isAvailable(status, kidsMode: kidsMode) }
     }
 
     func items(in chart: ExternalChart, matching query: Query?) -> [ExternalChartTitle] {

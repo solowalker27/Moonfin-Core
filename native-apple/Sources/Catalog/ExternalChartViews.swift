@@ -76,10 +76,10 @@ struct ExternalChartView: View {
                 if let page, !page.visible.isEmpty {
                     Section {
                         ForEach(page.visible) { title in
-                            ExternalChartTitleLink(title: title, client: client) {
+                            ExternalChartTitleLink(title: title, client: client, showsUserRatings: chart.showsUserRatings) {
                                 HStack(spacing: 12) {
                                     ExternalChartArtwork(title: title).frame(width: 36, height: 52)
-                                    ExternalChartTitleLabel(title: title)
+                                    ExternalChartTitleLabel(title: title, showsUserRatings: chart.showsUserRatings)
                                 }
                             }
                         }
@@ -144,11 +144,11 @@ struct ExternalChartShelf: View {
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: CatalogLayout.spacing) {
                     ForEach(entries.prefix(18)) { title in
-                        ExternalChartTitleLink(title: title, client: client) {
+                        ExternalChartTitleLink(title: title, client: client, showsUserRatings: chart.showsUserRatings) {
                             VStack(alignment: .leading, spacing: 6) {
                                 ExternalChartArtwork(title: title)
                                     .frame(width: width, height: width * 1.5)
-                                ExternalChartTitleLabel(title: title)
+                                ExternalChartTitleLabel(title: title, showsUserRatings: chart.showsUserRatings)
                             }
                             .frame(width: width, alignment: .leading)
                         }
@@ -174,11 +174,12 @@ struct ExternalChartShelf: View {
 private struct ExternalChartTitleLink<Label: View>: View {
     let title: ExternalChartTitle
     let client: ExternalChartsClient
+    let showsUserRatings: Bool
     @ViewBuilder let label: () -> Label
 
     var body: some View {
         NavigationLink {
-            ExternalChartDetails(title: title, client: client)
+            ExternalChartDetails(title: title, client: client, showsUserRatings: showsUserRatings)
         } label: {
             label()
         }
@@ -188,11 +189,17 @@ private struct ExternalChartTitleLink<Label: View>: View {
 
 private struct ExternalChartTitleLabel: View {
     let title: ExternalChartTitle
+    let showsUserRatings: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title.title).font(.subheadline.weight(.semibold)).lineLimit(2)
-            if let year = title.year { Text(year, format: .number.grouping(.never)).font(.caption).foregroundStyle(.secondary) }
+            HStack {
+                if let year = title.year { Text(year, format: .number.grouping(.never)) }
+                if showsUserRatings, let rating = title.userRating { Text(rating) }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
         }
     }
 }
@@ -208,6 +215,7 @@ private struct ExternalChartArtwork: View {
 private struct ExternalChartDetails: View {
     let title: ExternalChartTitle
     let client: ExternalChartsClient
+    let showsUserRatings: Bool
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @Environment(\.catalogDetailDestination) private var libraryDetails
     @State private var item: MediaItem?
@@ -220,6 +228,7 @@ private struct ExternalChartDetails: View {
                     if title.posterURL != nil { ExternalChartArtwork(title: title).frame(width: 112, height: 168) }
                     if let year = title.year { LabeledContent("Year") { Text(year, format: .number.grouping(.never)) } }
                     if let rating = title.rating { LabeledContent("Rating", value: rating) }
+                    if showsUserRatings, let rating = title.userRating { LabeledContent("User Rating", value: rating) }
                     if !title.genres.isEmpty { LabeledContent("Genres", value: title.genres.joined(separator: ", ")) }
                     if let overview = title.overview { Text(overview) }
                 }

@@ -3,6 +3,8 @@ import Foundation
 struct ExternalChart: Identifiable, Hashable, Sendable {
     enum Source: String, Sendable {
         case tmdb = "tmdb_chart"
+        case tmdbList = "tmdb"
+        case letterboxd
         case discover = "tmdb_discover"
         case mdblist
         case justWatch = "justwatch"
@@ -15,6 +17,7 @@ struct ExternalChart: Identifiable, Hashable, Sendable {
         case tmdb = "TMDB"
         case mdblist = "MDBList"
         case justWatch = "JustWatch"
+        case letterboxd = "Letterboxd"
 
         var id: Self { self }
     }
@@ -26,11 +29,15 @@ struct ExternalChart: Identifiable, Hashable, Sendable {
     let type: String
     var params: [String: String] = [:]
     var regional = false
+    var sorting = ExternalHomeRow.Sort.original
+    var order = ExternalHomeRow.Order.descending
+    var showsUserRatings = false
 
     var homeRowID: String { Self.homeRowPrefix + id }
     var group: Group {
         switch source {
-        case .tmdb, .discover: .tmdb
+        case .tmdb, .tmdbList, .discover: .tmdb
+        case .letterboxd: .letterboxd
         case .mdblist: .mdblist
         case .justWatch: .justWatch
         }
@@ -48,9 +55,7 @@ struct ExternalChart: Identifiable, Hashable, Sendable {
     }
 
     func isAvailable(_ status: ExternalChartsAvailability, kidsMode: KidsModePolicy) -> Bool {
-        guard kidsMode.allows(.requests), status.installed != false, status.syncEnabled != false,
-              !source.needsDiscoverCharts || status.discoverCharts else { return false }
-        return source.usesMDBList ? status.mdblist : status.tmdb
+        status.offers(source, kidsMode: kidsMode)
     }
 
     private static func tmdb(_ id: String, _ title: String, _ type: String) -> Self {
@@ -118,6 +123,12 @@ struct ExternalChartsAvailability: Decodable, Sendable {
         discoverCharts = values.value("discoverChartsSupported", as: Bool.self) == true
         tmdb = values.value("tmdbAvailable", as: Bool.self) == true
         mdblist = values.value("mdblistAvailable", as: Bool.self) == true
+    }
+
+    func offers(_ source: ExternalChart.Source, kidsMode: KidsModePolicy) -> Bool {
+        guard kidsMode.allows(.requests), installed != false, syncEnabled != false,
+              !source.needsDiscoverCharts || discoverCharts else { return false }
+        return source.usesMDBList ? mdblist : tmdb
     }
 
     func addingPersonalKeys(_ keys: ExternalChartProfileKeys) -> Self {

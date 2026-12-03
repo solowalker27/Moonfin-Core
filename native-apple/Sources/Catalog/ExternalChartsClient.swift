@@ -47,7 +47,8 @@ struct ExternalChartsClient: Sendable {
 
     func load(chart: ExternalChart, region: String?, language: String?, refresh: Bool = false) async throws -> [ExternalChartTitle] {
         let request = try request(chart: chart, region: region, language: language, refresh: refresh)
-        return try Self.decode(await connection.send(request))
+        let titles = try Self.decode(await connection.send(request))
+        return chart.sorting.apply(to: titles, order: chart.order)
     }
 
     func ownedTitle(_ title: ExternalChartTitle) async throws -> MediaItem? {
@@ -113,6 +114,9 @@ struct ExternalChartTitle: Identifiable, Equatable, Sendable {
     let posterURL: URL?
     let year: Int?
     let rating: String?
+    let userRating: String?
+    let averageRating: Double?
+    let popularity: Double?
     let overview: String?
     let genres: [String]
 
@@ -164,7 +168,9 @@ private struct ExternalChartRecord: Decodable {
         entry = ExternalChartTitle(title: title, kind: kind, tmdbID: tmdbID, imdbID: imdbID, localItemID: localID,
                                    posterURL: Self.poster(row.text("posterUrl") ?? row.text("poster_path")),
                                    year: row.value("productionYear", as: Int.self) ?? row.value("year", as: Int.self),
-                                   rating: row.text("officialRating"), overview: row.text("overview"),
+                                   rating: row.text("officialRating"), userRating: row.text("userRating"),
+                                   averageRating: row.value("rating", as: Double.self), popularity: row.value("popularity", as: Double.self),
+                                   overview: row.text("overview"),
                                    genres: row.value("genres", as: [String].self) ?? [])
     }
 

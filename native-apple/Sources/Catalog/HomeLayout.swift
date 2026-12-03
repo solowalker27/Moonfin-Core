@@ -17,6 +17,7 @@ struct HomeLayout {
         var recommendationOptions: HomeRecommendationOptions?
         var rewatchOptions: RewatchOptions?
         var customRows: [HomeCustomRow]?
+        var externalRows: [ExternalHomeRow]?
         var releaseCalendarOptions: HomeReleaseCalendarOptions?
     }
 
@@ -62,6 +63,32 @@ struct HomeLayout {
         accounts[accountID]?.customRows?.removeAll { $0.id == id }
         accounts[accountID]?.hidden.remove(id)
         accounts[accountID]?.order.removeAll { $0 == id }
+    }
+
+    func externalRows(accountID: String) -> [ExternalHomeRow] {
+        accounts[accountID]?.externalRows ?? []
+    }
+
+    @discardableResult
+    mutating func saveExternalRow(_ row: ExternalHomeRow, replacing original: ExternalHomeRow?, accountID: String) -> Bool {
+        var rows = externalRows(accountID: accountID)
+        if let original {
+            guard row.id == original.id, let index = rows.firstIndex(of: original) else { return false }
+            rows[index] = row
+        } else {
+            guard !rows.contains(where: { $0.id == row.id }) else { return false }
+            rows.append(row)
+            setEnabled(true, row: row.chart.homeRowID, accountID: accountID)
+        }
+        accounts[accountID, default: AccountLayout()].externalRows = rows
+        return true
+    }
+
+    mutating func removeExternalRow(_ id: UUID, accountID: String) {
+        guard let row = externalRows(accountID: accountID).first(where: { $0.id == id }) else { return }
+        accounts[accountID]?.externalRows?.removeAll { $0.id == id }
+        accounts[accountID]?.explicitlyEnabled?.remove(row.chart.homeRowID)
+        accounts[accountID]?.order.removeAll { $0 == row.chart.homeRowID }
     }
 
     func recommendations(accountID: String) -> HomeRecommendationOptions {

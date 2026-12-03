@@ -108,7 +108,13 @@ struct HomeView: View {
     }
 
     private var chartOptions: [ExternalChart] {
-        externalCharts.charts(context: discoverContext, kidsMode: kidsModePolicy)
+        externalCharts.charts(context: discoverContext, kidsMode: kidsModePolicy, custom: layout.externalRows(accountID: accountID))
+    }
+
+    private var externalRowsFeature: ExternalHomeRowsFeature? {
+        guard let discoverContext, let status = externalCharts.currentAvailability(for: discoverContext) else { return nil }
+        let kinds = ExternalHomeRow.Kind.allCases.filter { status.offers($0.source, kidsMode: kidsModePolicy) }
+        return ExternalHomeRowsFeature(client: ExternalChartsClient(context: discoverContext), kinds: kinds)
     }
 
     private var chartQuery: ExternalChartHome.Query? {
@@ -400,7 +406,7 @@ struct HomeView: View {
         }
         .sheet(isPresented: $editingLayout) {
             HomeLayoutEditor(accountID: accountID, rows: availableRows, customCatalog: catalog,
-                             includesReleaseOptions: calendarAvailability != nil)
+                             includesReleaseOptions: calendarAvailability != nil, externalRowsFeature: externalRowsFeature)
         }
         .navigationDestination(item: $customGenre) { row in
             if !kidsModePolicy.enabled, case .genre(let libraryID, let genreID, let scope) = row.source,
@@ -617,6 +623,7 @@ struct HomeLayoutEditor: View {
     var includesRecommendations = true
     var customCatalog: CatalogModel? = nil
     var includesReleaseOptions = false
+    var externalRowsFeature: ExternalHomeRowsFeature? = nil
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
     @Environment(\.dismiss) private var dismiss
 
@@ -624,7 +631,9 @@ struct HomeLayoutEditor: View {
 
     var body: some View {
         let options = includesRecommendations ? layout.recommendations(accountID: accountID) : HomeRecommendationOptions()
-        let allRows = rows + options.rowIDs.enumerated().map { index, id in
+        let externalRows = layout.externalRows(accountID: accountID)
+        let configuredRows = rows.filter { !$0.id.hasPrefix(ExternalChart.homeRowPrefix + "custom:") }
+        let allRows = configuredRows + externalRows.map { Row(id: $0.chart.homeRowID, title: $0.title) } + options.rowIDs.enumerated().map { index, id in
             Row(id: id, title: "Recommendation Row \(index + 1)")
         }
         let defaults = allRows.map(\.id)
@@ -632,6 +641,16 @@ struct HomeLayoutEditor: View {
         let customIDs = Set(layout.customRows(accountID: accountID).map(\.id))
         NavigationStack {
             List {
+                if externalRowsFeature?.kinds.isEmpty == false || !externalRows.isEmpty {
+                    Section {
+                        NavigationLink {
+                            ExternalHomeRowsEditor(accountID: accountID, feature: externalRowsFeature)
+                        } label: {
+                            Label("External Rows", systemImage: "list.bullet.rectangle")
+                        }
+                        .accessibilityIdentifier("home.external-rows.manage")
+                    }
+                }
                 Section("Rows") {
                     ForEach(Array(order.enumerated()), id: \.element) { index, id in
                         if let row = allRows.first(where: { $0.id == id }) {
