@@ -30,11 +30,13 @@ final class Accounts {
     private let reauthenticate: Reauthenticator
     let pins: AccountPINKeychain
     let kidsMode: KidsMode
+    let siloStore: SiloCredentialStore
     private(set) var saved: [ServerSession] = []
     private(set) var active: ServerSession?
     private(set) var startupBehavior: AccountStartupBehavior
     private(set) var alwaysAuthenticate: Bool
     private(set) var isRestoring = false
+    private(set) var siloStartup: SiloStartupDestination?
     private var preferredStartupAccountID: String?
     private var startupAccount: ServerSession?
     var error: String?
@@ -43,13 +45,15 @@ final class Accounts {
     init(demo: Bool, keychain: AccountKeychain = AccountKeychain(), pins: AccountPINKeychain = AccountPINKeychain(),
          defaults: UserDefaults = .standard,
          pinTransport: @escaping MoonbasePINClient.Transport = MoonbasePINClient.defaultTransport,
-         kidsMode: KidsMode? = nil, reauthenticate: @escaping Reauthenticator = Accounts.authenticate) {
+         kidsMode: KidsMode? = nil, reauthenticate: @escaping Reauthenticator = Accounts.authenticate,
+         siloStore: SiloCredentialStore = SiloCredentialStore()) {
         self.keychain = keychain
         self.pins = pins
         self.defaults = defaults
         self.demo = demo
         self.pinTransport = pinTransport
         self.reauthenticate = reauthenticate
+        self.siloStore = siloStore
         self.kidsMode = kidsMode ?? (demo
             ? KidsMode(keychain: AccountPINKeychain(service: "org.moonfin.native.kids-mode.demo.\(UUID().uuidString)"), restore: false)
             : KidsMode())
@@ -74,16 +78,24 @@ final class Accounts {
             let accountID = self.kidsMode.isEnabled ? self.kidsMode.lockedAccountID : preferredAccountID
             startupAccount = saved.first { $0.accountID == accountID && !requiresFreshAuthentication(for: $0) }
             isRestoring = startupAccount != nil
+            if !self.kidsMode.isEnabled, startupAccount == nil, let preferredAccountID,
+               let reference = startupSiloReference(), reference.id == preferredAccountID,
+               let saved = try siloStore.accounts().first(where: { $0.id == reference.savedAccountID }) {
+                siloStartup = SiloStartupDestination(account: saved, reference: reference,
+                                                     requiresFreshAuthentication: alwaysAuthenticate)
+            }
         } catch {
             self.error = error.localizedDescription
         }
     }
 
-    var allowsPersistentSiloAccounts: Bool { !demo }
+    var allowsPersistentSiloAccounts: Bool { !demo && !kidsMode.isEnabled }
 
     var startupProfileName: String? {
         guard startupBehavior == .useThisProfile else { return nil }
-        return saved.first { $0.accountID == preferredStartupAccountID }?.userName
+        if let name = saved.first(where: { $0.accountID == preferredStartupAccountID })?.userName { return name }
+        guard let reference = startupSiloReference(), reference.id == preferredStartupAccountID else { return nil }
+        return reference.profileName
     }
 
     var usesActiveProfileAtStartup: Bool {
@@ -93,10 +105,68 @@ final class Accounts {
 
     func setStartupBehavior(_ behavior: AccountStartupBehavior) {
         guard !kidsMode.isEnabled else { return }
-        preferredStartupAccountID = behavior == .useThisProfile ? active?.accountID : nil
+        defaults.removeObject(forKey: SiloStartupReference.preferredKey)
+        setStartupBehavior(behavior, preferredID: active?.accountID)
+    }
+
+    func setSiloStartupBehavior(_ behavior: AccountStartupBehavior, profile: SiloProfile, on account: SiloSavedAccount) throws {
+        try confirmSavedSiloAccount(account)
+        let reference = SiloStartupReference(account: account, profile: profile)
+        if behavior == .useThisProfile {
+            reference.save(key: SiloStartupReference.preferredKey, to: defaults)
+        } else {
+            defaults.removeObject(forKey: SiloStartupReference.preferredKey)
+        }
+        setStartupBehavior(behavior, preferredID: reference.id)
+    }
+
+    func isSiloStartupProfile(_ profile: SiloProfile, on account: SiloSavedAccount) -> Bool {
+        startupBehavior == .useThisProfile && preferredStartupAccountID == SiloStartupReference(account: account, profile: profile).id
+    }
+
+    func recordSiloProfile(_ profile: SiloProfile, on account: SiloSavedAccount) throws {
+        try confirmSavedSiloAccount(account)
+        let reference = SiloStartupReference(account: account, profile: profile)
+        reference.save(key: SiloStartupReference.lastUsedKey, to: defaults)
+        if preferredStartupAccountID == reference.id {
+            reference.save(key: SiloStartupReference.preferredKey, to: defaults)
+        }
+        defaults.set(reference.id, forKey: "activeAccount")
+    }
+
+    func dismissSiloStartup() { siloStartup = nil }
+
+    func forgetSiloStartupReferences(for account: SiloSavedAccount) {
+        for (referenceKey, accountKey) in [
+            (SiloStartupReference.lastUsedKey, "activeAccount"),
+            (SiloStartupReference.preferredKey, "preferredStartupAccount")
+        ] {
+            guard let reference = SiloStartupReference.load(key: referenceKey, from: defaults),
+                  reference.savedAccountID == account.id else { continue }
+            defaults.removeObject(forKey: referenceKey)
+            if defaults.string(forKey: accountKey) == reference.id { defaults.removeObject(forKey: accountKey) }
+            if preferredStartupAccountID == reference.id { preferredStartupAccountID = nil }
+        }
+    }
+
+    private func confirmSavedSiloAccount(_ account: SiloSavedAccount) throws {
+        guard !kidsMode.isEnabled else { throw ConnectionError.kidsModeLocked }
+        guard !demo, try siloStore.load(account) != nil else { throw ConnectionError.accountUnavailable }
+    }
+
+    private func setStartupBehavior(_ behavior: AccountStartupBehavior, preferredID: String?) {
+        preferredStartupAccountID = behavior == .useThisProfile ? preferredID : nil
         defaults.set(preferredStartupAccountID, forKey: "preferredStartupAccount")
         defaults.set(behavior.rawValue, forKey: "startupAccountBehavior")
         startupBehavior = behavior
+    }
+
+    private func startupSiloReference() -> SiloStartupReference? {
+        switch startupBehavior {
+        case .chooseEveryTime: nil
+        case .lastUsed: SiloStartupReference.load(key: SiloStartupReference.lastUsedKey, from: defaults)
+        case .useThisProfile: SiloStartupReference.load(key: SiloStartupReference.preferredKey, from: defaults)
+        }
     }
 
     func setAlwaysAuthenticate(_ enabled: Bool) {
@@ -107,6 +177,10 @@ final class Accounts {
 
     func requiresFreshAuthentication(for account: ServerSession) -> Bool {
         alwaysAuthenticate && !kidsMode.isEnabled && account.kind != .plex
+    }
+
+    func requiresFreshAuthentication(for account: SiloSavedAccount) -> Bool {
+        alwaysAuthenticate && allowsPersistentSiloAccounts
     }
 
     nonisolated static func authenticate(_ account: ServerSession, _ password: String) async throws -> ServerSession {
@@ -315,7 +389,7 @@ struct SignInView: View {
     @State private var pinRequest: PINRequest?
     @State private var passwordRequest: PINRequest?
     @State private var savedSiloAccounts: [SiloSavedAccount] = []
-    private let siloStore = SiloCredentialStore()
+    private var siloStore: SiloCredentialStore { accounts.siloStore }
 
     var body: some View {
         Form {
@@ -340,7 +414,7 @@ struct SignInView: View {
                     }
                     ForEach(savedSiloAccounts) { saved in
                         NavigationLink {
-                            SiloConnectionView(address: "", deviceID: accounts.deviceID, saved: saved, store: siloStore)
+                            SiloConnectionView(address: "", accounts: accounts, saved: saved, store: siloStore)
                         } label: {
                             VStack(alignment: .leading) {
                                 Text(saved.username)
@@ -364,7 +438,7 @@ struct SignInView: View {
                     Text("Emby").tag(ServerKind.emby)
                 }
                 NavigationLink {
-                    SiloConnectionView(address: address, deviceID: accounts.deviceID,
+                    SiloConnectionView(address: address, accounts: accounts,
                                        store: accounts.allowsPersistentSiloAccounts ? siloStore : nil)
                 } label: {
                     Label("Connect to Silo", systemImage: "server.rack")

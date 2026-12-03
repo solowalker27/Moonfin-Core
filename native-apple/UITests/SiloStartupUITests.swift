@@ -29,6 +29,14 @@ final class SiloStartupUITests: XCTestCase {
         tap(app.buttons["silo.unlock"])
         XCTAssertTrue(app.buttons["silo.library.1"].waitForExistence(timeout: 10))
 
+        launch(app, behavior: "lastUsed")
+        XCTAssertTrue(app.secureTextFields["silo.pin"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.secureTextFields["silo.password"].exists)
+        XCTAssertFalse(app.buttons["silo.library.1"].exists)
+        type("1234", into: app.secureTextFields["silo.pin"])
+        tap(app.buttons["silo.unlock"])
+        XCTAssertTrue(app.buttons["silo.library.1"].waitForExistence(timeout: 10))
+
         launch(app, behavior: "lastUsed", requireFresh: true)
         XCTAssertTrue(app.secureTextFields["silo.password"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.secureTextFields["silo.pin"].exists)

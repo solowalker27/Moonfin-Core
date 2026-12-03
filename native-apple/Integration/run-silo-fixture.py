@@ -50,8 +50,11 @@ class Fixture(BaseHTTPRequestHandler):
         return self.headers.get("Authorization") == "Bearer fixture-access"
 
     def has_profile(self):
-        return (self.has_account() and self.headers.get("X-Profile-Id") == "fixture-family"
-                and self.headers.get("X-Profile-Token") == "fixture-proof")
+        if not self.has_account():
+            return False
+        profile = self.headers.get("X-Profile-Id")
+        proof = self.headers.get("X-Profile-Token")
+        return (profile == "fixture-family" and proof == "fixture-proof") or (profile == "fixture-open" and proof is None)
 
     def do_HEAD(self):
         self.do_GET()
@@ -69,7 +72,10 @@ class Fixture(BaseHTTPRequestHandler):
         elif path == "/api/v2/auth/device/capability" and not self.has_account():
             self.json({"state": "available", "cancel": True})
         elif path == "/api/v2/profiles" and self.has_account():
-            self.json({"items": [{"id": "fixture-family", "name": "Family", "has_pin": True, "is_primary": True}]})
+            self.json({"items": [
+                {"id": "fixture-family", "name": "Family", "has_pin": True, "is_primary": True},
+                {"id": "fixture-open", "name": "Unprotected", "has_pin": False},
+            ]})
         elif path == "/api/v2/user/libraries" and self.has_profile():
             self.json({"items": [{"id": "1", "name": "Movies", "type": "movies"}]})
         elif path == "/api/v2/catalog" and self.has_profile():

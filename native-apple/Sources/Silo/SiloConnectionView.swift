@@ -7,10 +7,14 @@ struct SiloConnectionView: View {
         let opened: Bool
     }
 
-    let deviceID: String
+    let accounts: Accounts
     let saved: SiloSavedAccount?
     let store: SiloCredentialStore?
+    let startup: SiloStartupDestination?
+    let onExit: (() -> Void)?
     @State private var didAttemptRestore = false
+    @State private var didTryStartupProfile = false
+    @State private var savedCredentials: SiloSavedAccount?
     @State private var address: String
     @State private var username = ""
     @State private var password = ""
@@ -28,17 +32,27 @@ struct SiloConnectionView: View {
     @State private var operation: Task<Void, Never>?
     @State private var error: String?
 
-    init(address: String, deviceID: String, saved: SiloSavedAccount? = nil, store: SiloCredentialStore? = nil) {
-        self.deviceID = deviceID
+    init(address: String, accounts: Accounts, saved: SiloSavedAccount? = nil, store: SiloCredentialStore? = nil,
+         startup: SiloStartupDestination? = nil, onExit: (() -> Void)? = nil) {
+        self.accounts = accounts
         self.saved = saved
         self.store = store
+        self.startup = startup
+        self.onExit = onExit
         _address = State(initialValue: saved?.baseURL.absoluteString ?? address)
         _username = State(initialValue: saved?.username ?? "")
     }
 
+    private var requiresFreshCredentials: Bool {
+        if startup?.requiresFreshAuthentication == true { return true }
+        return saved.map { accounts.requiresFreshAuthentication(for: $0) } ?? false
+    }
+
     var body: some View {
         Group {
-            if let client, let activeProfile {
+            if accounts.kidsMode.isEnabled {
+                ContentUnavailableView("Kids Mode Is On", systemImage: "lock")
+            } else if let client, let activeProfile {
                 SiloBrowserView(client: client, profile: activeProfile, onSessionError: handleSessionError)
                     .id(activeProfile.id)
             } else {
@@ -71,18 +85,52 @@ struct SiloConnectionView: View {
             if let client { SiloApproveDeviceView(client: client) }
         }
         .toolbar {
-            if client != nil {
+            if let onExit {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("All Accounts") {
+                        operation?.cancel()
+                        onExit()
+                    }
+                    .accessibilityIdentifier("silo.allAccounts")
+                }
+            }
+            if client != nil && !accounts.kidsMode.isEnabled {
                 ToolbarItem(placement: .primaryAction) {
                     Menu("Silo Account", systemImage: "person.crop.circle") {
                         if activeProfile != nil {
                             Button("Switch Profile", systemImage: "person.2", action: switchProfile)
                         }
+                        if let activeProfile, let savedCredentials {
+                            startupChoices(for: activeProfile, on: savedCredentials)
+                        }
                         Button("Approve Another Device", systemImage: "checkmark.circle") { showsApproval = true }
                         Button("Sign Out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive, action: signOut)
                     }
                     .disabled(operation != nil)
+                    .accessibilityIdentifier("silo.accountMenu")
                 }
             }
+        }
+    }
+
+    private func startupChoices(for profile: SiloProfile, on account: SiloSavedAccount) -> some View {
+        Menu("On Launch", systemImage: "door.left.hand.open") {
+            ForEach(AccountStartupBehavior.allCases) { behavior in
+                let selected = behavior == .useThisProfile
+                    ? accounts.isSiloStartupProfile(profile, on: account)
+                    : accounts.startupBehavior == behavior
+                Button {
+                    do { try accounts.setSiloStartupBehavior(behavior, profile: profile, on: account) }
+                    catch { accounts.error = error.localizedDescription }
+                } label: {
+                    if selected { Label(behavior.title, systemImage: "checkmark") }
+                    else { Text(behavior.title) }
+                }
+            }
+            Toggle("Require Fresh Sign-In", isOn: Binding(
+                get: { accounts.alwaysAuthenticate },
+                set: accounts.setAlwaysAuthenticate
+            ))
         }
     }
 
@@ -93,11 +141,13 @@ struct SiloConnectionView: View {
                 .autocorrectionDisabled()
                 .keyboardType(.URL)
                 .accessibilityIdentifier("silo.address")
+                .disabled(saved != nil)
             TextField("Username", text: $username)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .textContentType(.username)
                 .accessibilityIdentifier("silo.username")
+                .disabled(saved != nil)
             SecureField("Password", text: $password)
                 .textContentType(.password)
                 .accessibilityIdentifier("silo.password")
@@ -168,29 +218,41 @@ struct SiloConnectionView: View {
 
     private func restoreSavedAccount() {
         guard !didAttemptRestore, let saved, let store else { return }
+        if requiresFreshCredentials {
+            didAttemptRestore = true
+            return
+        }
         run {
             defer { didAttemptRestore = true }
-            let connection = SiloClient(baseURL: saved.baseURL, deviceID: deviceID)
+            let connection = SiloClient(baseURL: saved.baseURL, deviceID: accounts.deviceID)
             let account = try await connection.restoreAccount(saved, from: store)
+            try confirmSiloAccess()
             self.account = account
             client = connection
-            profiles = try await connection.profiles()
+            savedCredentials = saved
+            try await loadProfiles(using: connection)
         }
     }
 
-    private func save(_ account: SiloAccount, with client: SiloClient) async {
+    private func save(_ account: SiloAccount, with client: SiloClient) async throws {
+        try confirmSiloAccess()
         guard let store else { return }
         do {
-            _ = try await client.saveAccount(account, to: store)
+            savedCredentials = try await client.saveAccount(account, to: store)
         } catch {
-            self.error = error.localizedDescription
+            accounts.error = error.localizedDescription
         }
+        try confirmSiloAccess()
+    }
+
+    private func confirmSiloAccess() throws {
+        guard !accounts.kidsMode.isEnabled else { throw ConnectionError.kidsModeLocked }
     }
 
     private func signIn() {
         run {
             let url = try ServerAddress.parse(address)
-            let connection = SiloClient(baseURL: url, deviceID: deviceID)
+            let connection = SiloClient(baseURL: url, deviceID: accounts.deviceID)
             try await connection.checkServer()
             let result = try await connection.signIn(username: username.trimmingCharacters(in: .whitespacesAndNewlines),
                                                       password: password)
@@ -201,7 +263,7 @@ struct SiloConnectionView: View {
     private func beginDeviceSignIn() {
         run {
             let url = try ServerAddress.parse(address)
-            let connection = SiloClient(baseURL: url, deviceID: deviceID)
+            let connection = SiloClient(baseURL: url, deviceID: accounts.deviceID)
             try await connection.checkServer()
             let challenge = try await connection.beginDeviceSignIn()
             password = ""
@@ -246,13 +308,18 @@ struct SiloConnectionView: View {
     }
 
     private func completeSignIn(_ result: SiloAccount, connection: SiloClient) async throws {
+        try confirmSiloAccess()
+        if let saved, result.id != saved.accountID || connection.baseURL != saved.baseURL {
+            try? await connection.signOut()
+            throw ConnectionError.differentProfile
+        }
         client = connection
         account = result
         changingPassword = result.passwordChangeRequired
         if !changingPassword {
             password = ""
-            await save(result, with: connection)
-            profiles = try await connection.profiles()
+            try await save(result, with: connection)
+            try await loadProfiles(using: connection)
         }
     }
 
@@ -260,6 +327,7 @@ struct SiloConnectionView: View {
         guard let client else { return }
         run {
             try await client.changePassword(current: password, new: replacement)
+            try confirmSiloAccess()
             password = ""
             replacement = ""
             confirmation = ""
@@ -267,25 +335,56 @@ struct SiloConnectionView: View {
             if let account {
                 let updated = SiloAccount(id: account.id, username: account.username, passwordChangeRequired: false)
                 self.account = updated
-                await save(updated, with: client)
+                try await save(updated, with: client)
             }
-            profiles = try await client.profiles()
+            try await loadProfiles(using: client)
         }
     }
 
     private func loadProfiles() {
         guard let client else { return }
-        run { profiles = try await client.profiles() }
+        run { try await loadProfiles(using: client) }
+    }
+
+    private func loadProfiles(using client: SiloClient) async throws {
+        let listed = try await client.profiles()
+        try confirmSiloAccess()
+        profiles = listed
+        guard let startup, !didTryStartupProfile else { return }
+        didTryStartupProfile = true
+        switch startup.selection(from: listed) {
+        case .chooseProfile:
+            return
+        case .unlock(let profile):
+            lockedProfile = profile
+        case .open(let profile):
+            try await openProfile(profile, using: client, pin: nil)
+        }
     }
 
     private func selectProfile(_ profile: SiloProfile, pin: String? = nil) {
         guard let client else { return }
         run {
             defer { self.pin = "" }
-            try await client.selectProfile(profile, pin: pin)
-            lockedProfile = nil
-            activeProfile = profile
+            try await openProfile(profile, using: client, pin: pin)
         }
+    }
+
+    private func openProfile(_ profile: SiloProfile, using client: SiloClient, pin: String?) async throws {
+        try confirmSiloAccess()
+        try await client.selectProfile(profile, pin: pin)
+        do {
+            try confirmSiloAccess()
+        } catch {
+            await client.clearProfile()
+            throw error
+        }
+        if let savedCredentials {
+            do { try accounts.recordSiloProfile(profile, on: savedCredentials) }
+            catch { accounts.error = error.localizedDescription }
+        }
+        lockedProfile = nil
+        activeProfile = profile
     }
 
     private func switchProfile() {
@@ -294,20 +393,25 @@ struct SiloConnectionView: View {
             activeProfile = nil
             lockedProfile = nil
             await client.clearProfile()
-            profiles = try await client.profiles()
+            try await loadProfiles(using: client)
         }
     }
 
     private func signOut() {
         guard let client else { return }
         run {
-            defer { reset() }
+            defer {
+                if let savedCredentials { accounts.forgetSiloStartupReferences(for: savedCredentials) }
+                reset()
+                onExit?()
+            }
             try await client.signOut()
         }
     }
 
     private func reset() {
         client = nil
+        savedCredentials = nil
         pendingDevice = nil
         showsApproval = false
         account = nil
@@ -339,6 +443,7 @@ struct SiloConnectionView: View {
         operation = Task {
             defer { operation = nil }
             do {
+                try confirmSiloAccess()
                 try await work()
             } catch is CancellationError {
                 return

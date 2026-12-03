@@ -54,6 +54,12 @@ private struct MoonfinRootView: View {
                     .id(session.accountID)
             } else if accounts.kidsMode.isEnabled {
                 KidsModeLockedProfileView(accounts: accounts)
+            } else if let destination = accounts.siloStartup {
+                NavigationStack {
+                    SiloConnectionView(address: "", accounts: accounts, saved: destination.account,
+                                       store: accounts.siloStore, startup: destination, onExit: accounts.dismissSiloStartup)
+                }
+                .id(destination.reference.id)
             } else if finishedWelcome || !accounts.saved.isEmpty {
                 NavigationStack { SignInView(accounts: accounts) }
             } else {
