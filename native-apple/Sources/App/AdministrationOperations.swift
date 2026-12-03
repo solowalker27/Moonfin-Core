@@ -67,7 +67,7 @@ enum AdministrationOperationsError: LocalizedError {
     }
 }
 
-private struct AdministrationRecords<Item: Decodable>: Decodable {
+struct AdministrationRecords<Item: Decodable>: Decodable {
     let items: [Item]
     let totalCount: Int?
 
@@ -291,7 +291,7 @@ struct AdministrationAPIKey: Decodable, Identifiable, Sendable {
     }
 }
 
-private struct AdministrationString: Decodable {
+struct AdministrationString: Decodable {
     let value: String
 
     init(from decoder: Decoder) throws {

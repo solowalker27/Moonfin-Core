@@ -16,12 +16,14 @@ struct ServerAdministrationClient: Sendable {
     }
 
     var isEmby: Bool { server.session.kind == .emby }
+    var currentDeviceID: String { server.session.deviceID }
 
     func administrationRequest(
-        path: [String], query: [URLQueryItem] = [], method: String = "GET", accept: String = "application/json"
+        path: [String], query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil,
+        accept: String = "application/json"
     ) async throws -> Data {
         guard try await isAdministrator() else { throw MediaServerError.http(403) }
-        var request = try server.request(path: path, query: query, method: method)
+        var request = try server.request(path: path, query: query, method: method, body: body)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue(accept, forHTTPHeaderField: "Accept")
         return try await send(request)
@@ -325,6 +327,11 @@ struct ServerAdministrationView: View {
                         AdministrationAPIKeysView(client: client)
                     } label: {
                         Label("API Keys", systemImage: "key")
+                    }
+                    NavigationLink {
+                        AdministrationDevicesView(client: client)
+                    } label: {
+                        Label("Devices", systemImage: "laptopcomputer.and.iphone")
                     }
                 }
                 section("Active Sessions", entries: summary.sessions, empty: "No recent sessions.") { session in
