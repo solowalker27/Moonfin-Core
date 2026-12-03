@@ -123,42 +123,79 @@ struct ReaderArchive: Sendable {
 
     func contents(at path: String) throws -> Data {
         guard let entry = entries[path] else { throw ReaderError.missingResource }
-        let bytes: Data
         if entry.method == 0 {
-            bytes = data[entry.bytes]
-        } else {
-            bytes = try data[entry.bytes].withUnsafeBytes { source in
-                // One extra byte lets zlib distinguish a correct stream from one
-                // whose output exceeds its advertised uncompressed length.
-                var output = Data(count: entry.expandedSize + 1)
-                try output.withUnsafeMutableBytes { destination in
-                    var stream = z_stream()
-                    guard inflateInit2_(&stream, -MAX_WBITS, ZLIB_VERSION,
-                                        Int32(MemoryLayout<z_stream>.size)) == Z_OK else {
-                        throw ReaderError.invalidArchive
-                    }
-                    defer { inflateEnd(&stream) }
+            let bytes = data[entry.bytes]
+            guard let expectedCRC = entry.crc else { return bytes }
+            let actualCRC = bytes.withUnsafeBytes {
+                crc32(0, $0.bindMemory(to: Bytef.self).baseAddress, UInt32($0.count))
+            }
+            guard actualCRC == expectedCRC else { throw ReaderError.invalidArchive }
+            return bytes
+        }
+        var output = Data()
+        output.reserveCapacity(entry.expandedSize)
+        try streamContents(of: entry) { output.append($0) }
+        return output
+    }
 
-                    stream.next_in = UnsafeMutablePointer(mutating: source.bindMemory(to: Bytef.self).baseAddress)
-                    stream.avail_in = UInt32(source.count)
-                    stream.next_out = destination.bindMemory(to: Bytef.self).baseAddress
-                    stream.avail_out = UInt32(destination.count)
+    func uncompressedSize(at path: String) -> Int? { entries[path]?.expandedSize }
 
-                    guard inflate(&stream, Z_FINISH) == Z_STREAM_END, stream.avail_in == 0,
-                          stream.total_out == entry.expandedSize else {
-                        throw ReaderError.invalidArchive
-                    }
+    func writeContents(at path: String, to destination: URL) throws {
+        guard let entry = entries[path] else { throw ReaderError.missingResource }
+        try Data().write(to: destination, options: .withoutOverwriting)
+        var completed = false
+        defer { if !completed { try? FileManager.default.removeItem(at: destination) } }
+        let output = try FileHandle(forWritingTo: destination)
+        defer { try? output.close() }
+        try streamContents(of: entry) { try output.write(contentsOf: $0) }
+        completed = true
+    }
+
+    private func streamContents(of entry: Entry, consume: (Data) throws -> Void) throws {
+        let blockSize = 128 * 1024
+        var crc = crc32(0, nil, 0)
+        var written = 0
+        func emit(_ block: Data) throws {
+            try Task.checkCancellation()
+            guard block.count <= entry.expandedSize - written else { throw ReaderError.invalidArchive }
+            if entry.crc != nil {
+                crc = block.withUnsafeBytes {
+                    crc32(crc, $0.bindMemory(to: Bytef.self).baseAddress, UInt32($0.count))
                 }
-                output.removeLast()
-                return output
+            }
+            try consume(block)
+            written += block.count
+        }
+
+        if entry.method == 0 {
+            for offset in stride(from: entry.bytes.lowerBound, to: entry.bytes.upperBound, by: blockSize) {
+                try emit(data[offset..<min(offset + blockSize, entry.bytes.upperBound)])
+            }
+        } else {
+            try data[entry.bytes].withUnsafeBytes { input in
+                var stream = z_stream()
+                guard inflateInit2_(&stream, -MAX_WBITS, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else {
+                    throw ReaderError.invalidArchive
+                }
+                defer { inflateEnd(&stream) }
+                stream.next_in = UnsafeMutablePointer(mutating: input.bindMemory(to: Bytef.self).baseAddress)
+                stream.avail_in = UInt32(input.count)
+                var block = Data(count: blockSize)
+                var status = Z_OK
+                while status == Z_OK {
+                    status = block.withUnsafeMutableBytes { buffer in
+                        stream.next_out = buffer.bindMemory(to: Bytef.self).baseAddress
+                        stream.avail_out = UInt32(buffer.count)
+                        return inflate(&stream, Z_NO_FLUSH)
+                    }
+                    guard status == Z_OK || status == Z_STREAM_END else { throw ReaderError.invalidArchive }
+                    let count = block.count - Int(stream.avail_out)
+                    if count > 0 { try emit(block.prefix(count)) }
+                }
+                guard stream.avail_in == 0 else { throw ReaderError.invalidArchive }
             }
         }
-        guard let expectedCRC = entry.crc else { return bytes }
-        let actualCRC = bytes.withUnsafeBytes {
-            crc32(0, $0.bindMemory(to: Bytef.self).baseAddress, UInt32($0.count))
-        }
-        guard actualCRC == expectedCRC else { throw ReaderError.invalidArchive }
-        return bytes
+        guard written == entry.expandedSize, entry.crc.map({ $0 == crc }) ?? true else { throw ReaderError.invalidArchive }
     }
 
     private static func directoryEnd(in data: Data) throws -> Int {

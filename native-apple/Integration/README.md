@@ -98,3 +98,5 @@ The tests cover authenticated ROM downloads, redirect rejection, frame and contr
 For an iPhone device build, populate `ios/game_host/cores` with `ios/game_host/build_cores.sh`. The native tvOS target uses the frameworks in `tvos/Frameworks/Cores`. Xcode embeds the available supported cores with their matching notices from `assets/licenses/cores`. Games remain browsable when their core is unavailable.
 
 Moonbase saves use a read-before-upload comparison against the last synchronized data. The server currently accepts writes without version preconditions, so simultaneous writes from two devices can still race.
+
+The gameplay fixture also serves synthetic firmware and ZIP-delivered disc tracks. Moonfin stages BIOS files in the Libretro system directory and prepares archived PlayStation CUE tracks and M3U playlists for launch.

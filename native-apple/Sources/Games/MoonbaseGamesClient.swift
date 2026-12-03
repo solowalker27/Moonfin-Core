@@ -20,6 +20,7 @@ struct MoonbaseGamesClient: Sendable {
         case game(libraryID: String, gameID: String)
         case artwork(libraryID: String, gameID: String)
         case rom(libraryID: String, gameID: String)
+        case bios(libraryID: String, biosID: String)
         case save(MoonbaseGameSaveKey, body: Data?)
     }
 
@@ -73,6 +74,8 @@ struct MoonbaseGamesClient: Sendable {
             query = [URLQueryItem(name: "type", value: "boxart"), URLQueryItem(name: "artVersion", value: "2")]
         case .rom(let library, let id):
             path = prefix + [library, "Rom", id]
+        case .bios(let library, let id):
+            path = prefix + [library, "Bios", id]
         case .save(let key, let payload):
             path = prefix + ["Saves", key.id]
             query = [URLQueryItem(name: "kind", value: key.kind.rawValue)]
@@ -95,10 +98,12 @@ struct MoonbaseGamesClient: Sendable {
         }
         var request = try destination.request(path: path, query: query, method: method, body: body)
         if case .artwork = route { request.setValue("image/*", forHTTPHeaderField: "Accept") }
-        if case .rom = route { request.setValue("application/octet-stream", forHTTPHeaderField: "Accept") }
-        if case .save = route {
+        switch route {
+        case .rom, .bios, .save:
             request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
             if body != nil { request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type") }
+        default:
+            break
         }
         if account.kind == .plex, case .probe = route { request.timeoutInterval = 5 }
         return request
@@ -129,7 +134,20 @@ struct MoonbaseGamesClient: Sendable {
     }
 
     func downloadROM(in libraryID: String, gameID: String, to destination: URL) async throws {
-        let request = try request(.rom(libraryID: libraryID, gameID: gameID))
+        try await download(.rom(libraryID: libraryID, gameID: gameID), to: destination, maximumBytes: 2_000_000_000)
+    }
+
+    func downloadBIOS(in libraryID: String, biosID: String, expectedSize: Int, to destination: URL) async throws {
+        do {
+            try await download(.bios(libraryID: libraryID, biosID: biosID), to: destination,
+                maximumBytes: NativeGameContent.maximumBIOSBytes, expectedSize: expectedSize)
+        } catch NativeGameError.invalidDownload {
+            throw NativeGameContentError.invalidFirmware
+        }
+    }
+
+    private func download(_ route: Route, to destination: URL, maximumBytes: Int, expectedSize: Int = 0) async throws {
+        let request = try request(route)
         try await verifyCompanion()
         try Task.checkCancellation()
         let (file, response) = try await Self.downloads.download(for: request)
@@ -142,7 +160,7 @@ struct MoonbaseGamesClient: Sendable {
         let mime = response.mimeType?.lowercased() ?? ""
         let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         guard !mime.hasPrefix("text/"), mime != "application/json", !mime.hasSuffix("+json"),
-              (1...2_000_000_000).contains(size) else {
+              (1...maximumBytes).contains(size), expectedSize == 0 || expectedSize == size else {
             throw NativeGameError.invalidDownload
         }
         try FileManager.default.moveItem(at: file, to: destination)

@@ -73,7 +73,8 @@ final class NativeGameContentTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: first.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: second.path))
         XCTAssertEqual(try Data(contentsOf: discs.appending(path: "Disc 1/track.bin")), Data("generated first track".utf8))
-        XCTAssertEqual(try Data(contentsOf: discs.appending(path: "Disc 2/track.bin")), Data("generated second track".utf8))
+        XCTAssertEqual(try Data(contentsOf: discs.appending(path: "Disc 2/track.bin")),
+            Data(String(repeating: "generated second track", count: 20_000).utf8))
         XCTAssertEqual(try Data(contentsOf: prepared.systemDirectory.appending(path: "scph5501.bin")), Data("synthetic BIOS".utf8))
 
         let unsafe = try await client.game(in: "retro", id: "bad-disc")

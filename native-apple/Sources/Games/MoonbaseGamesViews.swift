@@ -179,6 +179,9 @@ private struct MoonbaseGameDetailView: View {
                             LabeledContent("Rating", value: rating.formatted(.number.precision(.fractionLength(0...1))))
                         }
                         metadata("File", game.fileName)
+                        if !game.bios.isEmpty {
+                            LabeledContent("BIOS", value: game.bios.map(\.fileName).joined(separator: ", "))
+                        }
                         if let size = game.sizeBytes, size > 0 {
                             LabeledContent("Size", value: ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
                         }

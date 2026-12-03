@@ -28,6 +28,21 @@ struct MoonbaseGameSystem: Decodable, Identifiable, Hashable, Sendable {
     }
 }
 
+struct MoonbaseGameFirmware: Decodable, Hashable, Sendable {
+    let id: String
+    let fileName: String
+    let sizeBytes: Int
+
+    private enum CodingKeys: String, CodingKey { case id, fileName, sizeBytes }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(String.self, forKey: .id)
+        fileName = try fields.decode(String.self, forKey: .fileName)
+        sizeBytes = try fields.decodeIfPresent(Int.self, forKey: .sizeBytes) ?? 0
+    }
+}
+
 struct MoonbaseGame: Decodable, Identifiable, Hashable, Sendable {
     let id: String
     let title: String
@@ -35,6 +50,7 @@ struct MoonbaseGame: Decodable, Identifiable, Hashable, Sendable {
     let core: String?
     let fileName: String?
     let sizeBytes: Int64?
+    let bios: [MoonbaseGameFirmware]
     let genre: String?
     let developer: String?
     let publisher: String?
@@ -47,7 +63,7 @@ struct MoonbaseGame: Decodable, Identifiable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, title, system, core, fileName, sizeBytes, genre, developer, publisher, franchise, region
-        case year, players, overview, rating
+        case year, players, overview, rating, bios
     }
 
     init(from decoder: Decoder) throws {
@@ -58,6 +74,7 @@ struct MoonbaseGame: Decodable, Identifiable, Hashable, Sendable {
         core = try? fields.decode(String.self, forKey: .core)
         fileName = try? fields.decode(String.self, forKey: .fileName)
         sizeBytes = try? fields.decode(Int64.self, forKey: .sizeBytes)
+        bios = try fields.decodeIfPresent([MoonbaseGameFirmware].self, forKey: .bios) ?? []
         genre = try? fields.decode(String.self, forKey: .genre)
         developer = try? fields.decode(String.self, forKey: .developer)
         publisher = try? fields.decode(String.self, forKey: .publisher)

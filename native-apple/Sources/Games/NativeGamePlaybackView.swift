@@ -95,11 +95,11 @@ struct NativeGamePlaybackView: View {
         paused = false
         saveStore = nil
         saveMessage = nil
-        let rom = temporaryROM()
-        defer { try? FileManager.default.removeItem(at: rom) }
+        let staging = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: staging) }
         var batteryStore: NativeGameSaveStore?
         do {
-            try await client.downloadROM(in: libraryID, gameID: game.id, to: rom)
+            let content = try await NativeGameContent.prepare(client: client, libraryID: libraryID, game: game, in: staging)
             let account = client.identity.account
             let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                 appropriateFor: nil, create: true)
@@ -107,7 +107,8 @@ struct NativeGamePlaybackView: View {
                 profileID: account.accountID, libraryID: libraryID, gameID: game.id, core: game.core ?? core.lastPathComponent)
             let store = NativeGameSaveStore(location: location, remote: client.saveRemote)
             _ = try? await store.synchronize(.sram)
-            try await runner.open(core: core, rom: rom, directory: location.directory, gameID: location.gameIdentifier)
+            try await runner.open(core: core, rom: content.rom, directory: location.directory, gameID: location.gameIdentifier,
+                systemDirectory: content.systemDirectory)
             batteryStore = store
             saveStore = store
             await runner.setPaused(playbackSuspended)
@@ -126,12 +127,6 @@ struct NativeGamePlaybackView: View {
             // Leaving the view cancels play(), but the core has just flushed its battery save.
             Task { _ = try? await batteryStore.synchronize(.sram) }
         }
-    }
-
-    private func temporaryROM() -> URL {
-        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .notDirectory)
-        guard let suffix = NativeGameRunner.romExtension(for: game.fileName) else { return file }
-        return file.appendingPathExtension(suffix)
     }
 
     private func saveState() async {

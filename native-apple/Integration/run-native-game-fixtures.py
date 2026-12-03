@@ -60,6 +60,7 @@ def main():
                 "-derivedDataPath", str(directory / "DerivedData"), "-resultBundlePath", str(result),
                 "-only-testing:MoonfinNativeTests/NativeGamePlaybackTests",
                 "-only-testing:MoonfinNativeTests/NativeGameSaveTests",
+                "-only-testing:MoonfinNativeTests/NativeGameContentTests",
                 "-only-testing:MoonfinNativeUITests/MoonbaseGamesUITests/testPlaysAndClosesAGameWithTheBundledFixtureCore",
                 f"MOONFIN_GAME_TEST_FRAMEWORKS={directory}", "test",
             ], check=True, cwd=ROOT, env=environment)

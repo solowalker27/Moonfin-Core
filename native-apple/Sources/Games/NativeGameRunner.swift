@@ -57,10 +57,10 @@ actor NativeGameRunner {
         return suffix
     }
 
-    func open(core: URL, rom: URL, directory: URL, gameID: String, audio: Bool = true) throws {
+    func open(core: URL, rom: URL, directory: URL, gameID: String, systemDirectory: URL? = nil, audio: Bool = true) throws {
         guard session == nil else { throw NativeGameError.alreadyRunning }
         try Task.checkCancellation()
-        let system = directory.appending(path: "system", directoryHint: .isDirectory)
+        let system = systemDirectory ?? directory.appending(path: "system", directoryHint: .isDirectory)
         let saves = directory.appending(path: "saves", directoryHint: .isDirectory)
         for folder in [system, saves] {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

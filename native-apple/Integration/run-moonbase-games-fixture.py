@@ -2,13 +2,17 @@
 """Serve a synthetic Jellyfin, Moonbase Games and RomM flow on loopback."""
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 import json
 from threading import Lock
 from urllib.parse import parse_qs, unquote, urlsplit
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 
 TOKEN = "fixture-games-token"
 PENDING_CODE = "ABCD1234"
+FIRMWARE = b"synthetic BIOS"
+BIOS = {"id": "fixture-bios", "fileName": "scph5501.bin", "sizeBytes": len(FIRMWARE)}
 GAME = {
     "id": "fox",
     "title": "Forest Fox",
@@ -21,7 +25,30 @@ GAME = {
     "developer": "Fixture Studio",
     "sizeBytes": 32768,
     "overview": "A short adventure through the woods.",
+    "bios": [BIOS],
 }
+DISC = {"id": "earth", "title": "Planet Earth", "system": "PlayStation", "core": "psx", "fileName": "Earth.m3u", "bios": [BIOS]}
+BAD_DISC = {"id": "bad-disc", "title": "Incomplete Disc", "system": "PlayStation", "core": "psx", "fileName": "Bad.cue"}
+
+
+class StreamingBuffer(BytesIO):
+    def seek(self, *_):
+        raise OSError("This archive is streamed")
+
+
+def disc_archive(unsafe=False):
+    stream = StreamingBuffer()
+    with ZipFile(stream, "w", compression=ZIP_STORED) as archive:
+        if unsafe:
+            archive.writestr("Bad.cue", 'FILE "../unsafe.bin" BINARY\n  TRACK 01 MODE2/2352\n')
+            archive.writestr("track.bin", b"generated track")
+        else:
+            archive.writestr("Earth.m3u", "#EXTM3U\nDisc 1/main.cue\nDisc 2/main.cue\n")
+            for disc in (1, 2):
+                archive.writestr(f"Disc {disc}/main.cue", 'FILE "track.bin" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n')
+            archive.writestr("Disc 1/track.bin", b"generated first track")
+            archive.writestr("Disc 2/track.bin", b"generated second track" * 20_000, compress_type=ZIP_DEFLATED)
+    return stream.getvalue()
 
 
 class GameFixture(BaseHTTPRequestHandler):
@@ -40,8 +67,18 @@ class GameFixture(BaseHTTPRequestHandler):
             self.respond(200, [GAME, {"id": "owl", "title": "Night Owl", "system": "nes", "core": "fceumm"}])
         elif url.path == "/Moonfin/Games/retro/Games/fox" and self.authorized():
             self.respond(200, GAME)
+        elif url.path == "/Moonfin/Games/retro/Games/earth" and self.authorized():
+            self.respond(200, DISC)
+        elif url.path == "/Moonfin/Games/retro/Games/bad-disc" and self.authorized():
+            self.respond(200, BAD_DISC)
         elif url.path == "/Moonfin/Games/retro/Rom/fox" and self.authorized():
             self.respond_bytes(b"repository game fixture", "application/octet-stream")
+        elif url.path == "/Moonfin/Games/retro/Rom/earth" and self.authorized():
+            self.respond_bytes(disc_archive(), "application/zip")
+        elif url.path == "/Moonfin/Games/retro/Rom/bad-disc" and self.authorized():
+            self.respond_bytes(disc_archive(unsafe=True), "application/zip")
+        elif url.path == "/Moonfin/Games/retro/Bios/fixture-bios" and self.authorized():
+            self.respond_bytes(FIRMWARE, "application/octet-stream")
         elif url.path == "/Moonfin/Games/retro/Rom/redirect" and self.authorized():
             self.send_response(302)
             self.send_header("Location", "/Moonfin/Games/retro/Rom/fox")
