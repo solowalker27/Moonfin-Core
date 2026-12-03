@@ -47,6 +47,8 @@ def fixture_media(folder, include_smart):
             sidecars = directory / "edl"
             sidecars.mkdir()
             (sidecars / f"{directory.name}.edl").write_text(EDL)
+        if title == PLAIN_TITLE:
+            Path(str(stem) + ".en.srt").write_text("1\n00:00:01,500 --> 00:00:09,000\nLive subtitle cue\n")
 
     if include_smart:
         series = folder / "television" / f"{SMART_SERIES} (2025)"

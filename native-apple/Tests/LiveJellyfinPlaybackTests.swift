@@ -80,6 +80,27 @@ final class LiveJellyfinPlaybackTests: XCTestCase {
         try await waitForPlayback(playback) { $0 > 0.15 && $0 < 3 && !playback.player.isMuted }
     }
 
+    @MainActor
+    func testLiveJellyfinDirectPlayRendersExternalTextSubtitles() async throws {
+        let (server, media) = try await fixture(named: "Moonfin Plain Fixture")
+        let request = request(for: media, on: server)
+        let transport = PlaybackServer(request: request, baseURL: server.session.baseURL)
+        let stream = try await transport.resolve()
+        XCTAssertEqual(stream.method, "DirectPlay")
+        let expectedTrack = try XCTUnwrap(stream.externalSubtitles.first)
+
+        let playback = NativePlayerSession(request: request)
+        defer { playback.stop() }
+        await playback.start()
+        let track = try XCTUnwrap(playback.externalSubtitleTracks.first(where: { $0.id == expectedTrack.id }))
+        playback.selectExternalSubtitle(track.id)
+        try await waitForPlayback(playback) { time in
+            (1.5..<9).contains(time) && playback.subtitleText == "Live subtitle cue"
+        }
+        await playback.seekFromNavigation(to: 10)
+        XCTAssertNil(playback.subtitleText)
+    }
+
     private func fixture(named name: String) async throws -> (MediaServer, MediaItem) {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_LIVE_JELLYFIN_URL"] else {
@@ -103,7 +124,7 @@ final class LiveJellyfinPlaybackTests: XCTestCase {
             title: media.name, itemID: media.id, serverURL: server.session.baseURL,
             userID: server.session.userID, authorization: server.session.authorization,
             accessToken: server.session.token, usesJellyfinEDL: true, runtimeTicks: media.runtimeTicks,
-            deviceID: server.session.deviceID
+            deviceID: server.session.deviceID, serverKind: .jellyfin
         )
     }
 

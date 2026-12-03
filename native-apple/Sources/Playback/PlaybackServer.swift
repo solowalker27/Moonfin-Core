@@ -275,8 +275,10 @@ struct PlaybackServer {
             ]
         ],
         "SubtitleProfiles": [
-            ["Format": "vtt", "Method": "Hls"],
-            ["Format": "srt", "Method": "Hls"],
+            ["Format": "vtt", "Method": "External"],
+            ["Format": "webvtt", "Method": "External"],
+            ["Format": "srt", "Method": "External"],
+            ["Format": "subrip", "Method": "External"],
             ["Format": "mov_text", "Method": "Embed"],
             ["Format": "pgs", "Method": "Encode"],
             ["Format": "dvdsub", "Method": "Encode"],
