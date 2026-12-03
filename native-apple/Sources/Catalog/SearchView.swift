@@ -9,7 +9,7 @@ struct SearchView: View {
     @State private var query = ""
     @State private var responses: [NativeSearchSections.Phase: NativeSearchSections.Response] = [:]
     @State private var loadedQuery: SearchQuery?
-    @State private var selectedCategory: NativeSearchSections.Category?
+    @State private var selectedCategory = ResultCategory.all
     @State private var selectedLibraryID: String?
     @State private var channelLineups = SearchChannelLineups()
     @State private var error: String?
@@ -18,7 +18,8 @@ struct SearchView: View {
     @State private var smartAvailability: NativeSmartSearch.Availability?
     @State private var smartResults: NativeSmartSearchResult?
     @State private var answeredTerm: String?
-    @State private var seerrStatus: SeerrAccountStatus?
+    @State private var seerrAccount: (context: MoonbaseFeatureContext, status: SeerrAccountStatus?)?
+    @State private var seerrResults: (query: NativeSeerrSearch.Query, titles: [SeerrTitle])?
     @AppStorage(NativeSearchHistory.storageKey) private var savedSearches = Data()
     @AppStorage("searchOtherOpenServers") private var searchOtherOpenServers = false
 
@@ -35,6 +36,18 @@ struct SearchView: View {
     }
 
     private var scopedLibrary: CatalogSearchLibrary? { libraryScopes.first { $0.id == selectedLibraryID } }
+
+    private var seerrContext: MoonbaseFeatureContext? {
+        guard kidsModePolicy.allows(.requests), let session = catalog.server?.session, accounts.active == session else { return nil }
+        return accounts.featureMoonbaseContext(for: session)
+    }
+
+    private var seerrQuery: NativeSeerrSearch.Query? {
+        let context = seerrContext
+        let status = seerrAccount?.context == context ? seerrAccount?.status : nil
+        return NativeSeerrSearch.Query(term: term, context: context, status: status,
+                                       allowsRequests: kidsModePolicy.allows(.requests), scopedToLibrary: scopedLibrary != nil)
+    }
 
     private var canSearchOtherServers: Bool { !kidsModePolicy.enabled && accounts.federatedSearchSources.count > 1 }
     private var searchQuery: SearchQuery {
@@ -56,6 +69,18 @@ struct SearchView: View {
         let allowed: Bool
     }
 
+    private enum ResultCategory: Hashable {
+        case all, catalog(NativeSearchSections.Category), requests
+
+        var title: String {
+            switch self {
+            case .all: "All Results"
+            case .catalog(let category): category.rawValue
+            case .requests: "Requests"
+            }
+        }
+    }
+
     var body: some View {
         let supplemented = answeredTerm == term && smartAllowed ? smartResults : nil
         let relevant = kidsModePolicy.visibleItems(supplemented?.items ?? [])
@@ -66,10 +91,15 @@ struct SearchView: View {
             people: visible(current[.people]?.matches ?? [], excluding: relevantIDs),
             channels: searchQuery.channelSearchAllowed ? visible(current[.channels]?.matches ?? [], excluding: relevantIDs) : []
         )
-        let selectedGroups = groups.filter { selectedCategory == nil || selectedCategory == $0.category }
-        let loading = loadedQuery != searchQuery || !pending.isEmpty
+        let selectedGroups = groups.filter { selectedCategory == .all || selectedCategory == .catalog($0.category) }
+        let requests = seerrQuery
+        let ordinary = requests == seerrResults?.query ? seerrResults?.titles ?? [] : []
+        let suggested = requests == nil ? [] : NativeSeerrSearch.titles(supplemented?.seerr ?? [], excluding: Set(ordinary.map(\.id)))
+        let checkingSeerr = seerrContext != nil && seerrAccount?.context != seerrContext && scopedLibrary == nil
+            && NativeSeerrSearch.Query.supports(term)
+        let searchingSeerr = requests != nil && seerrResults?.query != requests
+        let loading = loadedQuery != searchQuery || !pending.isEmpty || checkingSeerr || searchingSeerr
         let unavailable = (current[.titles]?.failedServerCount ?? 0) > 0
-        let seerrResults = seerrStatus?.authenticated == true && !kidsModePolicy.enabled ? supplemented?.seerr ?? [] : []
         Group {
             if term.isEmpty {
                 if history.isEmpty {
@@ -77,12 +107,12 @@ struct SearchView: View {
                 } else {
                     recentSearches
                 }
-            } else if relevant.isEmpty && groups.isEmpty && seerrResults.isEmpty && loading {
+            } else if relevant.isEmpty && groups.isEmpty && ordinary.isEmpty && suggested.isEmpty && loading {
                 ProgressView("Searching")
-            } else if relevant.isEmpty && groups.isEmpty && seerrResults.isEmpty,
+            } else if relevant.isEmpty && groups.isEmpty && ordinary.isEmpty && suggested.isEmpty,
                       loadedQuery == searchQuery, let error {
                 ContentUnavailableView("Search Unavailable", systemImage: "wifi.exclamationmark", description: Text(error))
-            } else if relevant.isEmpty && groups.isEmpty && seerrResults.isEmpty {
+            } else if relevant.isEmpty && groups.isEmpty && ordinary.isEmpty && suggested.isEmpty {
                 VStack {
                     if unavailable { unavailableServers }
                     ContentUnavailableView.search(text: term)
@@ -91,35 +121,30 @@ struct SearchView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
-                        if !relevant.isEmpty { grid(relevant, title: "Smart Search") }
+                        if selectedCategory == .all, !relevant.isEmpty { grid(relevant, title: "Smart Search") }
                         if unavailable { unavailableServers }
-                        if !groups.isEmpty {
+                        if !groups.isEmpty || !ordinary.isEmpty {
                             Picker("Result Category", selection: $selectedCategory) {
-                                Text("All Results").tag(nil as NativeSearchSections.Category?)
+                                Text("All Results").tag(ResultCategory.all)
                                 ForEach(groups) { group in
-                                    Text(group.category.rawValue).tag(Optional(group.category))
+                                    Text(group.category.rawValue).tag(ResultCategory.catalog(group.category))
                                 }
+                                if !ordinary.isEmpty { Text("Requests").tag(ResultCategory.requests) }
                             }
                             #if os(iOS)
                             .pickerStyle(.menu)
                             #endif
-                            .accessibilityValue(selectedCategory?.rawValue ?? "All Results")
+                            .accessibilityValue(selectedCategory.title)
                             .accessibilityIdentifier("catalog.search.category")
                         }
                         ForEach(selectedGroups) { group in
                             resultGroup(group)
                         }
-                        if let server = catalog.server, !seerrResults.isEmpty {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("Smart Search on Seerr").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                                ForEach(seerrResults) { title in
-                                    NavigationLink {
-                                        SeerrTitleView(client: SeerrClient(server: server), initial: title)
-                                    } label: {
-                                        Label(title.name, systemImage: title.kind == .tv ? "tv" : "film")
-                                    }
-                                }
-                            }
+                        if let requests, !ordinary.isEmpty, selectedCategory == .all || selectedCategory == .requests {
+                            requestResults(ordinary, client: requests.client, heading: "Requests")
+                        }
+                        if let requests, !suggested.isEmpty, selectedCategory == .all {
+                            requestResults(suggested, client: requests.client, heading: "Smart Search on Seerr")
                         }
                     }
                     .padding(CatalogLayout.inset)
@@ -153,13 +178,15 @@ struct SearchView: View {
         .onChange(of: remoteInput?.updateID, initial: true) { _, _ in
             if let remoteInput { query = remoteInput.text }
         }
-        .onChange(of: searchQuery) { selectedCategory = nil }
+        .onChange(of: searchQuery) { selectedCategory = .all }
         .task {
             if kidsModePolicy.allows(.libraries) { await catalog.loadLibraries() }
         }
         .task(id: searchQuery) { await search(searchQuery) }
         .task(id: kidsModePolicy.enabled) { await checkSmartSearch() }
         .task(id: SmartQuery(term: term, allowed: smartAllowed)) { await smartSearch(term) }
+        .task(id: seerrContext) { await checkSeerrAccount(seerrContext) }
+        .task(id: seerrQuery) { await searchSeerr(seerrQuery) }
         .onSubmit(of: .search) { remember(term) }
     }
 
@@ -265,6 +292,20 @@ struct SearchView: View {
         }
     }
 
+    private func requestResults(_ titles: [SeerrTitle], client: SeerrClient, heading: LocalizedStringKey) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(heading).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            ForEach(titles) { title in
+                NavigationLink {
+                    SeerrTitleView(client: client, initial: title)
+                } label: {
+                    SeerrTitleRow(item: title)
+                }
+                .accessibilityIdentifier("catalog.search.seerr.\(title.id)")
+            }
+        }
+    }
+
     private func remember(_ term: String) {
         guard !kidsModePolicy.enabled else { return }
         var saved = NativeSearchHistory(data: savedSearches)
@@ -275,16 +316,29 @@ struct SearchView: View {
     private func checkSmartSearch() async {
         guard !kidsModePolicy.enabled, let server = catalog.server else {
             smartAvailability = nil
-            seerrStatus = nil
             return
         }
         let availability = await NativeSmartSearch(server: server).availability()
         guard !Task.isCancelled else { return }
         smartAvailability = availability
-        if availability?.seerrEnabled == true {
-            let status = try? await SeerrClient(server: server).send(.status, as: SeerrAccountStatus.self)
-            if !Task.isCancelled { seerrStatus = status }
-        }
+    }
+
+    private func checkSeerrAccount(_ context: MoonbaseFeatureContext?) async {
+        guard !Task.isCancelled, context == seerrContext else { return }
+        guard let context else { seerrAccount = nil; return }
+        let client = SeerrClient(server: MediaServer(session: context.session), companion: context.companion)
+        let status = try? await client.establishAccount()
+        guard !Task.isCancelled, context == seerrContext else { return }
+        seerrAccount = (context, status)
+    }
+
+    private func searchSeerr(_ request: NativeSeerrSearch.Query?) async {
+        guard !Task.isCancelled, request == seerrQuery else { return }
+        guard let request else { seerrResults = nil; return }
+        do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+        let page = try? await request.client.send(.search(request.term, page: 1), as: SeerrPage.self)
+        guard !Task.isCancelled, request == seerrQuery else { return }
+        seerrResults = (request, NativeSeerrSearch.titles(page?.media ?? []))
     }
 
     private func smartSearch(_ query: String) async {

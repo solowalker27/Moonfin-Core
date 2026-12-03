@@ -27,6 +27,20 @@ class FixtureHandler(BaseHTTPRequestHandler):
             return
         if path == "/Moonfin/Pin":
             self.reply({"enabled": server == "alpha"})
+        elif server == "seerr" and path == "/Moonfin/Seerr/Status":
+            self.reply({"enabled": True, "authenticated": True, "displayName": "Fixture Viewer", "seerrUserId": 13})
+        elif server == "seerr" and path == "/Moonfin/Ping":
+            self.reply({"installed": True, "smartSearchEnabled": False})
+        elif server == "seerr" and path == "/Moonfin/Seerr/Api/search":
+            if query != {"query": ["Arrival"], "page": ["1"]}:
+                self.reply({"page": 1, "results": []})
+                return
+            self.reply({"page": 1, "results": [
+                {"id": 4242, "mediaType": "movie", "title": "Arrival Request"},
+                {"id": 4243, "mediaType": "movie", "title": "Arrival Blocklisted", "mediaInfo": {"status": 6}}
+            ]})
+        elif server == "seerr" and path == "/Moonfin/Seerr/Api/movie/4242":
+            self.reply({"id": 4242, "title": "Arrival Request", "overview": "Authenticated request details"})
         elif path == "/Users/fixture/Views":
             self.page([{"Id": "movies", "Name": f"{server.title()} Movies", "Type": "CollectionFolder",
                         "CollectionType": "movies"},
@@ -38,11 +52,14 @@ class FixtureHandler(BaseHTTPRequestHandler):
                 self.page([{"Id": "alice-person", "Name": "Alice Actor"}])
             elif query.get("SearchTerm", [""])[0].casefold() == "orion":
                 self.page([{"Id": "orion-person", "Name": "Orion Person"}])
+            elif query.get("SearchTerm", [""])[0].casefold() == "arrival":
+                self.page([{"Id": "arrival-person", "Name": "Arrival Actor"}])
             else:
                 self.page([])
         elif path == "/LiveTv/Channels":
             self.page([{"Id": "fixture-channel", "Name": "Télé Culture", "ChannelNumber": "7"},
-                       {"Id": "orion-channel", "Name": "Orion Broadcast", "ChannelNumber": "8"}])
+                       {"Id": "orion-channel", "Name": "Orion Broadcast", "ChannelNumber": "8"},
+                       {"Id": "arrival-channel", "Name": "Arrival Channel", "ChannelNumber": "9"}])
         elif path == "/Users/fixture/Items" and "SearchTerm" in query:
             term = query["SearchTerm"][0].casefold()
             item = self.movie(server, "Alien")
@@ -58,6 +75,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
                 self.page([{"Id": f"orion-{media_type}", "Name": books[media_type], "Type": media_type}])
             elif term == "orion" and "ParentId" not in query:
                 self.page([{"Id": "orion-film", "Name": "Orion Global Film", "Type": "Movie"}])
+            elif term == "arrival" and "ParentId" not in query:
+                self.page([{"Id": "arrival-film", "Name": "Arrival Library Film", "Type": "Movie"}])
             else:
                 self.page([item] if term in item["Name"].casefold() else [])
         elif path == "/Users/fixture/Items" and query.get("ParentId") == ["movies"]:
@@ -78,7 +97,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(length) or b"{}")
         if path == "/Users/AuthenticateByName":
             expected = [{"Username": "fixture-viewer", "Pw": "fixture-password"}]
-            if server == "scope":
+            if server in ("scope", "seerr"):
                 expected.append({"Username": "fixture-viewer", "Pw": ""})
             if body in expected:
                 self.reply({"AccessToken": f"{server}-fixture-token",
@@ -94,7 +113,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
     def target(self):
         address = urlsplit(self.path)
         _, server, *rest = address.path.split("/")
-        if server not in ("alpha", "beta", "scope"):
+        if server not in ("alpha", "beta", "scope", "seerr"):
             self.send_error(404)
             return None
         return server, "/" + "/".join(rest), parse_qs(address.query)

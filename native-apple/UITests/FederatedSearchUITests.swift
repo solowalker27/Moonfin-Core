@@ -3,6 +3,31 @@ import XCTest
 #if os(iOS)
 final class FederatedSearchUITests: XCTestCase {
     @MainActor
+    func testOrdinarySingleWordSearchSeparatesRequestsAndOpensTheAuthenticatedSeerrTitle() throws {
+        let url = try fixtureURL()
+        let app = launchChooser()
+        signIn(on: url.appendingPathComponent("seerr"), with: app, password: nil)
+        tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)
+        XCTAssertTrue(app.buttons["catalog.library.books"].waitForExistence(timeout: 8), app.debugDescription)
+        openSearch(in: app)
+
+        let field = app.searchFields.firstMatch
+        tap(field)
+        field.typeText("Arrival")
+        XCTAssertTrue(app.buttons["Arrival Library Film"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Arrival Actor"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Arrival Channel"].waitForExistence(timeout: 10))
+        let categories = app.descendants(matching: .any)["catalog.search.category"].firstMatch
+        tap(categories)
+        tap(app.buttons["Requests"])
+        XCTAssertFalse(app.buttons["Arrival Library Film"].exists)
+        XCTAssertFalse(app.buttons["Arrival Blocklisted"].exists)
+        let result = app.buttons["catalog.search.seerr.movie:4242"]
+        tap(result)
+        XCTAssertTrue(app.staticTexts["Authenticated request details"].waitForExistence(timeout: 10), app.debugDescription)
+    }
+
+    @MainActor
     func testReadingRoomSearchScopesBothBookTypesAndRestoresGlobalPeopleAndChannels() throws {
         let url = try fixtureURL()
         let app = launchChooser()
