@@ -17,6 +17,7 @@ struct PlaybackRequest: Identifiable {
     var deviceID: String? = nil
     var maxStreamingBitrate: Int? = nil
     var supportsMediaSegments = false
+    var serverKind: ServerKind? = nil
 
     var id: String { (serverURL?.absoluteString ?? "") + "#" + itemID }
 }

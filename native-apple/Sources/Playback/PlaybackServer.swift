@@ -34,7 +34,13 @@ struct PlaybackServer {
     let request: PlaybackRequest
     let baseURL: URL
 
+    private var plex: PlexStreamClient? {
+        guard request.serverKind == .plex, let deviceID = request.deviceID else { return nil }
+        return PlexStreamClient(baseURL: baseURL, deviceID: deviceID, token: request.accessToken)
+    }
+
     func resolve(forceTranscoding: Bool = false) async throws -> Stream {
+        if let plex { return try await plex.resolve(request, forceTranscoding: forceTranscoding) }
         var payload: [String: Any] = [
             "UserId": request.userID,
             "EnableDirectPlay": !forceTranscoding && !request.isLive,
@@ -119,6 +125,10 @@ struct PlaybackServer {
     }
 
     func report(_ event: PlaybackEvent, stream: Stream, seconds: Double, paused: Bool, muted: Bool) async {
+        if let plex {
+            await plex.report(event, playback: request, stream: stream, seconds: seconds, paused: paused)
+            return
+        }
         let ticks = Int64(exactly: (seconds * 10_000_000).rounded()) ?? 0
         var payload: [String: Any] = [
             "ItemId": request.itemID,
@@ -138,6 +148,10 @@ struct PlaybackServer {
     }
 
     func release(_ stream: Stream) async {
+        if let plex {
+            await plex.release(stream, isAudio: request.isAudio)
+            return
+        }
         if let liveStreamID = stream.liveStreamID {
             let url = baseURL.appending(path: "LiveStreams/Close")
                 .appending(queryItems: [URLQueryItem(name: "LiveStreamId", value: liveStreamID)])

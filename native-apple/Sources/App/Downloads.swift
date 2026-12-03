@@ -11,6 +11,11 @@ struct DownloadedMedia: Codable, Identifiable {
     var positionTicks: Int64? = nil
     var runtimeTicks: Int64? = nil
     var mediaType: String? = nil
+    var seriesID: String? = nil
+    var automaticallyDownloaded: Bool? = nil
+    var downloadedAt: Date? = nil
+    var kept: Bool? = nil
+    var finishedAt: Date? = nil
 
     var resumeTicks: Int64 {
         let position = max(0, positionTicks ?? 0)
@@ -35,25 +40,51 @@ final class DownloadLibrary {
     var error: String?
     let folder: URL
 
-    private var tasks: [String: Task<Void, Never>] = [:]
-    private var index: URL { folder.appendingPathComponent("index.json") }
+    private struct Transfer {
+        let accountID: String
+        let itemID: String
+        let seriesID: String?
+        let automatic: Bool
+    }
 
-    init(demo: Bool) {
+    private var tasks: [String: Task<Void, Never>] = [:]
+    private var transferDetails: [String: Transfer] = [:]
+    private var promotedDownloads: Set<String> = []
+    private var subscriptions: [SmartDownloadSubscription] = []
+    private var refreshingAccounts: Set<String> = []
+    private var repeatedRefreshAccounts: Set<String> = []
+    private var playingItems: [String: String] = [:]
+    private var recentWatches: [String: [String: Date]] = [:]
+    private var smartErrors: [String: [String: String]] = [:]
+    private var index: URL { folder.appendingPathComponent("index.json") }
+    private var subscriptionsIndex: URL { folder.appendingPathComponent("smart-downloads.json") }
+
+    convenience init(demo: Bool) {
         let fileManager = FileManager.default
         let parent = demo
             ? fileManager.temporaryDirectory
             : fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let directory = parent.appendingPathComponent(demo ? "MoonfinDemo-\(UUID())" : "MoonfinDownloads", isDirectory: true)
-        folder = directory
+        self.init(folder: directory)
+    }
+
+    init(folder: URL) {
+        self.folder = folder
+        let fileManager = FileManager.default
         do {
             try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
-            var excluded = directory
+            var excluded = folder
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             try excluded.setResourceValues(values)
             if fileManager.fileExists(atPath: index.path) {
                 let records = try JSONDecoder().decode([DownloadedMedia].self, from: Data(contentsOf: index))
                 items = DownloadedMedia.available(records, in: folder)
+            }
+            if fileManager.fileExists(atPath: subscriptionsIndex.path) {
+                subscriptions = try JSONDecoder().decode(
+                    [SmartDownloadSubscription].self, from: Data(contentsOf: subscriptionsIndex)
+                )
             }
         } catch {
             self.error = error.localizedDescription
@@ -70,26 +101,41 @@ final class DownloadLibrary {
 
     func download(
         itemID: String, title: String, accountID: String, request: URLRequest,
-        runtimeTicks: Int64?, mediaType: String
+        runtimeTicks: Int64?, mediaType: String, seriesID: String? = nil, automatic: Bool = false
     ) {
         let id = "\(accountID)|\(itemID)"
-        guard tasks[id] == nil, !items.contains(where: { $0.id == id }) else { return }
+        if let item = items.first(where: { $0.id == id }) {
+            if !automatic && item.automaticallyDownloaded == true { setKept(true, for: item) }
+            return
+        }
+        if let transfer = transferDetails[id] {
+            if !automatic && transfer.automatic { promotedDownloads.insert(id) }
+            return
+        }
         transfers[id] = title
+        transferDetails[id] = Transfer(accountID: accountID, itemID: itemID, seriesID: seriesID, automatic: automatic)
         tasks[id] = Task {
             defer {
                 transfers[id] = nil
                 tasks[id] = nil
+                transferDetails[id] = nil
+                promotedDownloads.remove(id)
+            }
+            let isLocal = request.url?.isFileURL == true
+            var temporaryURL: URL?
+            defer {
+                if let temporaryURL { try? FileManager.default.removeItem(at: temporaryURL) }
             }
             do {
                 let source: URL
                 let suggestedName: String?
-                let isLocal = request.url?.isFileURL == true
                 if isLocal, let url = request.url {
                     source = url
                     suggestedName = url.lastPathComponent
                 } else {
                     let (temporary, response) = try await MediaServer.download(request)
                     source = temporary
+                    temporaryURL = temporary
                     guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else {
                         throw URLError(.badServerResponse)
                     }
@@ -100,7 +146,8 @@ final class DownloadLibrary {
                 let fileName = suffix.isEmpty ? UUID().uuidString : UUID().uuidString + "." + suffix
                 let item = DownloadedMedia(
                     id: id, title: title, fileName: fileName, accountID: accountID, itemID: itemID,
-                    runtimeTicks: runtimeTicks, mediaType: mediaType
+                    runtimeTicks: runtimeTicks, mediaType: mediaType, seriesID: seriesID,
+                    automaticallyDownloaded: automatic && !promotedDownloads.contains(id), downloadedAt: .now
                 )
                 let destination = file(for: item)
                 if isLocal {
@@ -120,7 +167,11 @@ final class DownloadLibrary {
             } catch where Task.isCancelled {
                 return
             } catch {
-                self.error = error.localizedDescription
+                if automatic, !promotedDownloads.contains(id), let seriesID {
+                    smartErrors[accountID, default: [:]][seriesID] = error.localizedDescription
+                } else {
+                    self.error = error.localizedDescription
+                }
             }
         }
     }
@@ -138,10 +189,191 @@ final class DownloadLibrary {
     }
 
     func cancel(_ id: String) {
+        if let transfer = transferDetails[id], let seriesID = transfer.seriesID {
+            skipEpisode(transfer.itemID, seriesID: seriesID, accountID: transfer.accountID)
+        }
         tasks[id]?.cancel()
     }
 
     func remove(_ item: DownloadedMedia) {
+        if let itemID = item.itemID, let seriesID = item.seriesID, let accountID = item.accountID {
+            skipEpisode(itemID, seriesID: seriesID, accountID: accountID)
+        }
+        removeFile(item)
+    }
+
+    func setKept(_ kept: Bool, for item: DownloadedMedia) {
+        guard let index = items.firstIndex(where: { $0.id == item.id }) else { return }
+        var updated = items
+        updated[index].kept = kept
+        do {
+            try setItems(updated)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func smartSubscriptions(for accountID: String) -> [SmartDownloadSubscription] {
+        subscriptions.filter { $0.accountID == accountID }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+
+    func smartSubscription(seriesID: String, accountID: String) -> SmartDownloadSubscription? {
+        subscriptions.first { $0.accountID == accountID && $0.seriesID == seriesID }
+    }
+
+    func smartError(seriesID: String, accountID: String) -> String? {
+        smartErrors[accountID]?[seriesID]
+    }
+
+    func setSmartDownloadPlayback(itemID: String?, accountID: String) {
+        playingItems[accountID] = itemID
+    }
+
+    func configureSmartDownloads(
+        seriesID: String, title: String, accountID: String,
+        keepReady: Int, removeWatched: Bool, clearSkipped: Bool
+    ) -> Bool {
+        var subscription = smartSubscription(seriesID: seriesID, accountID: accountID) ?? SmartDownloadSubscription(
+            accountID: accountID, seriesID: seriesID, title: title, enabledAt: .now,
+            keepReady: keepReady, removeWatched: removeWatched
+        )
+        subscription.title = title
+        subscription.keepReady = keepReady
+        subscription.removeWatched = removeWatched
+        if clearSkipped { subscription.skippedIDs.removeAll() }
+        return saveSubscriptions(replacing: subscription)
+    }
+
+    func stopSmartDownloads(seriesID: String, accountID: String) -> Bool {
+        let remaining = subscriptions.filter { $0.accountID != accountID || $0.seriesID != seriesID }
+        guard saveSubscriptions(remaining) else { return false }
+        smartErrors[accountID]?[seriesID] = nil
+        for (id, transfer) in transferDetails
+        where transfer.accountID == accountID && transfer.seriesID == seriesID &&
+            transfer.automatic && !promotedDownloads.contains(id) {
+            tasks[id]?.cancel()
+        }
+        return true
+    }
+
+    func refreshSmartDownloads(
+        session: ServerSession, playingItemID: String? = nil, recentlyFinishedItemID: String? = nil
+    ) async {
+        guard session.kind == .jellyfin || session.kind == .emby else { return }
+        let accountID = session.accountID
+        if let recentlyFinishedItemID {
+            noteWatch(itemID: recentlyFinishedItemID, accountID: accountID)
+        }
+        guard !Task.isCancelled, !smartSubscriptions(for: accountID).isEmpty else { return }
+        guard refreshingAccounts.insert(accountID).inserted else {
+            repeatedRefreshAccounts.insert(accountID)
+            return
+        }
+        defer {
+            refreshingAccounts.remove(accountID)
+            repeatedRefreshAccounts.remove(accountID)
+        }
+        let client = SmartDownloadClient(server: MediaServer(session: session))
+        repeat {
+            repeatedRefreshAccounts.remove(accountID)
+            for subscription in smartSubscriptions(for: accountID) {
+                guard !Task.isCancelled else { return }
+                do {
+                    let episodes = try await client.episodes(for: subscription.seriesID)
+                    try Task.checkCancellation()
+                    updateSmartDownloads(
+                        seriesID: subscription.seriesID, accountID: accountID, episodes: episodes,
+                        server: client.server, playingItemID: playingItemID
+                    )
+                } catch where Task.isCancelled {
+                    return
+                } catch {
+                    smartErrors[accountID, default: [:]][subscription.seriesID] = error.localizedDescription
+                }
+            }
+        } while repeatedRefreshAccounts.contains(accountID)
+    }
+
+    private func updateSmartDownloads(
+        seriesID: String, accountID: String, episodes: [SmartDownloadEpisode],
+        server: MediaServer, playingItemID: String?
+    ) {
+        guard let subscription = smartSubscription(seriesID: seriesID, accountID: accountID) else { return }
+        let files = items(for: accountID)
+        let records = files.compactMap { item -> SmartDownloadRecord? in
+            guard let id = item.itemID else { return nil }
+            return SmartDownloadRecord(
+                id: id, downloadedAt: item.downloadedAt,
+                automatic: item.automaticallyDownloaded == true && item.seriesID == seriesID, kept: item.kept == true
+            )
+        }
+        var watched = recentWatches[accountID, default: [:]]
+        for file in files {
+            if let itemID = file.itemID, let finishedAt = file.finishedAt {
+                watched[itemID] = max(watched[itemID] ?? .distantPast, finishedAt)
+            }
+        }
+        let inFlight = Set(transferDetails.values.filter { $0.accountID == accountID }.map(\.itemID))
+        let plan = SmartDownloadPlanner.plan(
+            episodes: episodes, records: records, inFlightIDs: inFlight, skippedIDs: subscription.skippedIDs,
+            keepReady: subscription.keepReady, removeWatched: subscription.removeWatched,
+            enabledAt: subscription.enabledAt, playingItemID: playingItems[accountID] ?? playingItemID,
+            finishedAt: watched, now: .now
+        )
+        smartErrors[accountID]?[seriesID] = nil
+        let removable = Set(plan.toRemove)
+        for file in files where file.itemID.map(removable.contains) == true {
+            removeFile(file)
+        }
+        for episode in plan.toQueue {
+            do {
+                let request = try server.downloadRequest(for: episode.id)
+                download(
+                    itemID: episode.id, title: episode.title, accountID: accountID, request: request,
+                    runtimeTicks: episode.runtimeTicks, mediaType: "Episode", seriesID: seriesID, automatic: true
+                )
+            } catch {
+                smartErrors[accountID, default: [:]][seriesID] = error.localizedDescription
+            }
+        }
+    }
+
+    private func noteWatch(itemID: String, accountID: String) {
+        let date = Date.now
+        recentWatches[accountID, default: [:]][itemID] = date
+        guard let index = items.firstIndex(where: { $0.accountID == accountID && $0.itemID == itemID }) else { return }
+        var updated = items
+        updated[index].finishedAt = date
+        do {
+            try setItems(updated)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func skipEpisode(_ itemID: String, seriesID: String, accountID: String) {
+        guard var subscription = smartSubscription(seriesID: seriesID, accountID: accountID),
+              subscription.skippedIDs.insert(itemID).inserted else { return }
+        _ = saveSubscriptions(replacing: subscription)
+    }
+
+    private func saveSubscriptions(replacing subscription: SmartDownloadSubscription) -> Bool {
+        let remaining = subscriptions.filter { $0.accountID != subscription.accountID || $0.seriesID != subscription.seriesID }
+        return saveSubscriptions(remaining + [subscription])
+    }
+
+    private func saveSubscriptions(_ updated: [SmartDownloadSubscription]) -> Bool {
+        do {
+            try JSONEncoder().encode(updated).write(to: subscriptionsIndex, options: .atomic)
+            subscriptions = updated
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
+    private func removeFile(_ item: DownloadedMedia) {
         do {
             try FileManager.default.removeItem(at: file(for: item))
             try setItems(items.filter { $0.id != item.id })
@@ -160,7 +392,12 @@ final class DownloadLibrary {
 struct DownloadsView: View {
     let library: DownloadLibrary
     let accountID: String
+    var session: ServerSession? = nil
     let play: (DownloadedMedia) -> Void
+
+    private var smartSubscriptions: [SmartDownloadSubscription] {
+        library.smartSubscriptions(for: accountID)
+    }
 
     private var transfers: [String] {
         library.transfers.keys.filter { $0.hasPrefix(accountID + "|") }.sorted()
@@ -168,6 +405,25 @@ struct DownloadsView: View {
 
     var body: some View {
         List {
+            if let session, !smartSubscriptions.isEmpty {
+                Section("Smart Downloads") {
+                    ForEach(smartSubscriptions) { subscription in
+                        NavigationLink {
+                            SmartDownloadSettings(
+                                library: library, session: session, seriesID: subscription.seriesID, title: subscription.title
+                            )
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(subscription.title)
+                                if let error = library.smartError(seriesID: subscription.seriesID, accountID: accountID) {
+                                    Text(error).font(.footnote).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .accessibilityIdentifier("downloads.smart.\(subscription.seriesID)")
+                    }
+                }
+            }
             if !transfers.isEmpty {
                 Section("In Progress") {
                     ForEach(transfers, id: \.self) { id in
@@ -191,11 +447,18 @@ struct DownloadsView: View {
                     Button("Delete", systemImage: "trash", role: .destructive) {
                         library.remove(item)
                     }
+                    if item.automaticallyDownloaded == true {
+                        Button(item.kept == true ? "Allow Automatic Removal" : "Keep Download",
+                               systemImage: item.kept == true ? "pin.slash" : "pin") {
+                            library.setKept(item.kept != true, for: item)
+                        }
+                        .tint(.blue)
+                    }
                 }
             }
         }
         .overlay {
-            if transfers.isEmpty && library.items(for: accountID).isEmpty {
+            if transfers.isEmpty && library.items(for: accountID).isEmpty && smartSubscriptions.isEmpty {
                 ContentUnavailableView(
                     "No Downloads", systemImage: "arrow.down.circle",
                     description: Text("Download a title to watch without an internet connection.")
@@ -204,6 +467,9 @@ struct DownloadsView: View {
             }
         }
         .navigationTitle("Downloads")
+        .refreshable {
+            if let session { await library.refreshSmartDownloads(session: session) }
+        }
     }
 }
 #endif

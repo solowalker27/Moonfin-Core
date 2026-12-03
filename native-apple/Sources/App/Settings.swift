@@ -5,6 +5,7 @@ struct MoonfinSettingsView: View {
     let demo: Bool
     @AppStorage("appearance") private var appearance = Appearance.system
     @AppStorage("resumePlayback") private var resume = true
+    @AppStorage("autoplayNextEpisode") private var autoplayNextEpisode = true
     @AppStorage("applyEDL") private var applyEDL = true
     @AppStorage("maximumBitrate") private var maximumBitrate = 0
     @State private var showAccounts = false
@@ -49,7 +50,11 @@ struct MoonfinSettingsView: View {
             }
             Section("Playback") {
                 Toggle("Resume from Last Position", isOn: $resume)
-                Toggle("Apply Jellyfin Edit Decision Lists", isOn: $applyEDL)
+                Toggle("Autoplay Next Episode", isOn: $autoplayNextEpisode)
+                    .accessibilityIdentifier("settings.autoplayNextEpisode")
+                if demo || accounts.active?.kind == .jellyfin {
+                    Toggle("Apply Jellyfin Edit Decision Lists", isOn: $applyEDL)
+                }
                 Picker("Maximum Streaming Quality", selection: $maximumBitrate) {
                     Text("Automatic").tag(0)
                     Text("4 Mbps").tag(4_000_000)
@@ -67,7 +72,7 @@ struct MoonfinSettingsView: View {
         .task(id: accounts.active) {
             let account = accounts.active
             administrationAccount = nil
-            if let account, await ServerAdministrationClient(session: account).hasAccess(), !Task.isCancelled {
+            if let account, account.kind != .plex, await ServerAdministrationClient(session: account).hasAccess(), !Task.isCancelled {
                 administrationAccount = account
             }
         }

@@ -17,6 +17,9 @@ struct MediaDetailView: View {
     @State private var loadingChildren = false
     @State private var updating = false
     @Environment(\.horizontalSizeClass) private var sizeClass
+    #if os(iOS)
+    @Environment(DownloadLibrary.self) private var downloads
+    #endif
 
     private var current: MediaItem { catalog.resolved(fetched ?? item) }
 
@@ -64,8 +67,12 @@ struct MediaDetailView: View {
             }
             actions
             #if os(iOS)
-            if let server = catalog.server, ["Book", "Photo"].contains(current.type) {
-                DocumentPreviewButton(server: server, item: current)
+            if let server = catalog.server, server.session.kind != .plex {
+                if ["Book", "Photo"].contains(current.type) {
+                    DocumentPreviewButton(server: server, item: current)
+                } else if current.type == "Series" {
+                    SmartDownloadControl(library: downloads, session: server.session, series: current)
+                }
             }
             #endif
             if let sources = current.mediaSources, sources.count > 1 {
@@ -195,8 +202,17 @@ struct MediaDetailView: View {
             }
             .padding(.horizontal, CatalogLayout.inset)
         } else {
-            shelf(heading, items: children, wide: current.type == "Season")
+            shelf(heading, items: children.map(withSeasonContext), wide: current.type == "Season")
         }
+    }
+
+    private func withSeasonContext(_ child: MediaItem) -> MediaItem {
+        guard current.type == "Season", let season = current.indexNumber, season > 0,
+              child.type == "Episode", child.parentIndexNumber == 0 else { return child }
+        var episode = child
+        episode.seasonContextID = current.id
+        episode.seasonContextNumber = season
+        return episode
     }
 
     private func personShelf(_ people: [MediaItem.Person]) -> some View {
@@ -239,8 +255,10 @@ struct MediaDetailView: View {
         async let bonus = catalog.extras(for: item)
         async let previews = catalog.trailers(for: item)
         do {
-            let loaded = try await catalog.details(for: item)
+            var loaded = try await catalog.details(for: item)
             try Task.checkCancellation()
+            loaded.seasonContextID = item.seasonContextID
+            loaded.seasonContextNumber = item.seasonContextNumber
             fetched = loaded
         } catch where Task.isCancelled {
             return

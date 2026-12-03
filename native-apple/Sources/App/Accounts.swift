@@ -144,6 +144,14 @@ struct SignInView: View {
                         .accessibilityIdentifier("login.quickConnect")
                 }
             }
+            Section("Plex") {
+                NavigationLink {
+                    PlexSignInView(accounts: accounts) { cancel?() }
+                } label: {
+                    Label("Link a Plex Account", systemImage: "link")
+                }
+                .disabled(operation != nil)
+            }
             if let challenge {
                 Section("Quick Connect") {
                     Text(challenge.code)

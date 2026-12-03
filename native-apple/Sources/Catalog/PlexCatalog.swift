@@ -1,0 +1,344 @@
+import Foundation
+
+enum PlexCatalog {
+    private static let sectionPrefix = "plex-section:"
+    private static let personPrefix = "plex-person:"
+    private static let supportedItems = "1,2,3,4,8,9,10,15,18"
+
+    struct Route {
+        let path: String
+        var query: [URLQueryItem] = []
+        var method = "GET"
+    }
+
+    struct Playable {
+        let sourceID: String?
+        let partKey: String
+        let runtime: Double?
+        let mediaIndex: Int
+    }
+
+    static func route(for endpoint: MediaServer.Endpoint) throws -> Route {
+        func route(_ path: String, _ parameters: (String, String)...) -> Route {
+            Route(path: path, query: parameters.map { URLQueryItem(name: $0.0, value: $0.1) })
+        }
+        func metadata(_ id: String, suffix: String = "") throws -> String {
+            guard id.isPlexNumber else { throw MediaServerError.invalidURL }
+            return "/library/metadata/\(id)\(suffix)"
+        }
+        func paged(_ input: Route, offset: Int = 0, limit: Int = MediaServer.pageSize) -> Route {
+            var result = input
+            result.query += [
+                URLQueryItem(name: "X-Plex-Container-Start", value: String(max(0, offset))),
+                URLQueryItem(name: "X-Plex-Container-Size", value: String(limit))
+            ]
+            return result
+        }
+        switch endpoint {
+        case .libraries:
+            return route("/library/sections")
+        case .items(let parentID, let offset, let sort, let filter):
+            let path: String
+            var parameters: [URLQueryItem] = []
+            if let parentID, parentID.hasPrefix(sectionPrefix) {
+                let section = String(parentID.dropFirst(sectionPrefix.count))
+                guard section.isPlexNumber else { throw MediaServerError.invalidURL }
+                path = "/library/sections/\(section)/all"
+            } else if let parentID {
+                path = try metadata(parentID, suffix: "/children")
+            } else {
+                path = "/library/all"
+                parameters.append(URLQueryItem(name: "type", value: supportedItems))
+            }
+            let order = switch sort {
+            case .title: "titleSort"
+            case .newest: "addedAt:desc"
+            case .released: "originallyAvailableAt:desc"
+            case .rating: "audienceRating:desc"
+            }
+            if path.hasSuffix("/all") {
+                parameters.append(URLQueryItem(name: "sort", value: order))
+            }
+            switch filter {
+            case .all: break
+            case .favorite: parameters.append(URLQueryItem(name: "userRating", value: "10"))
+            case .played: parameters.append(URLQueryItem(name: "unwatched", value: "0"))
+            case .unplayed: parameters.append(URLQueryItem(name: "unwatched", value: "1"))
+            }
+            return paged(Route(path: path, query: parameters), offset: offset)
+        case .search(let term):
+            return route("/hubs/search", ("query", term), ("includeCollections", "1"), ("limit", "60"))
+        case .detail(let id):
+            if id.hasPrefix(personPrefix) {
+                let person = String(id.dropFirst(personPrefix.count))
+                guard person.isPlexNumber else { throw MediaServerError.invalidURL }
+                return route("/library/people/\(person)/media")
+            }
+            return try route(metadata(id))
+        case .resume(let offset), .nextUp(let offset):
+            return paged(route("/hubs/continueWatching/items"), offset: offset ?? 0, limit: 18)
+        case .latest(let parentID):
+            guard let parentID else {
+                return paged(route("/library/recentlyAdded"), limit: 18)
+            }
+            guard parentID.hasPrefix(sectionPrefix) else { throw MediaServerError.invalidURL }
+            let key = String(parentID.dropFirst(sectionPrefix.count))
+            guard key.isPlexNumber else { throw MediaServerError.invalidURL }
+            return paged(route("/library/sections/\(key)/recentlyAdded"), limit: 18)
+        case .seasons(let id), .artistItems(let id), .albumTracks(let id):
+            return try route(metadata(id, suffix: "/children"))
+        case .episodes(let seriesID, let seasonID):
+            return try route(metadata(seasonID ?? seriesID, suffix: seasonID == nil ? "/allLeaves" : "/children"))
+        case .similar(let id):
+            return try paged(route(metadata(id, suffix: "/similar")), limit: 12)
+        case .specialFeatures(let id):
+            return try route(metadata(id), ("includeExtras", "1"))
+        case .localTrailers(let id):
+            return try route(metadata(id), ("includeExtras", "1"))
+        case .favorite(let id, let enabled):
+            guard id.isPlexNumber else { throw MediaServerError.invalidURL }
+            var result = route("/:/rate", ("key", id), ("identifier", "com.plexapp.plugins.library"), ("rating", enabled ? "10" : "-1"))
+            result.method = "PUT"
+            return result
+        case .played(let id, let enabled):
+            guard id.isPlexNumber else { throw MediaServerError.invalidURL }
+            return route(enabled ? "/:/scrobble" : "/:/unscrobble", ("key", id), ("identifier", "com.plexapp.plugins.library"))
+        case .playlist(let id):
+            guard id.isPlexNumber else { throw MediaServerError.invalidURL }
+            return route("/playlists/\(id)/items")
+        case .person(let id):
+            let key = id.hasPrefix(personPrefix) ? String(id.dropFirst(personPrefix.count)) : id
+            guard key.isPlexNumber else { throw MediaServerError.invalidURL }
+            return route("/library/people/\(key)/media")
+        }
+    }
+
+    static func decodePage(_ data: Data, endpoint: MediaServer.Endpoint) throws -> MediaPage {
+        let container = try JSONDecoder().decode(Response.self, from: data).container
+        guard let container else { throw MediaServerError.invalidResponse }
+        if case .libraries = endpoint {
+            let items = (container.directories ?? []).compactMap { $0.library }
+            return MediaPage(items: items, total: items.count)
+        }
+        let entries: [Entry]
+        let metadata = container.metadata ?? []
+        switch endpoint {
+        case .search:
+            entries = (container.hubs ?? []).flatMap { $0.metadata ?? [] }.filter { $0.reason == nil }
+        case .specialFeatures:
+            entries = metadata.flatMap { $0.extras?.metadata ?? [] }.filter { !$0.isTrailer }
+        case .localTrailers:
+            entries = metadata.flatMap { $0.extras?.metadata ?? [] }.filter(\.isTrailer)
+        case .resume:
+            entries = metadata.filter { ($0.viewOffset ?? 0) > 0 }
+        case .nextUp:
+            entries = metadata.filter { ($0.viewOffset ?? 0) == 0 }
+        default:
+            entries = metadata
+        }
+        var seen = Set<String>()
+        let items = entries.compactMap(\.mediaItem).filter { seen.insert($0.id).inserted }
+        return MediaPage(items: items, total: container.totalSize)
+    }
+
+    static func decodePlayback(_ data: Data, preferredID: String?) throws -> Playable {
+        guard let item = try JSONDecoder().decode(Response.self, from: data).container?.metadata?.first,
+              let versions = item.media, !versions.isEmpty else { throw MediaServerError.invalidResponse }
+        let index: Int
+        if let preferredID {
+            guard let selected = versions.firstIndex(where: { $0.id.map(String.init) == preferredID }) else {
+                throw MediaServerError.invalidResponse
+            }
+            index = selected
+        } else {
+            index = 0
+        }
+        let source = versions[index]
+        guard let part = source.parts?.first,
+              source.parts?.count == 1 else { throw MediaServerError.invalidResponse }
+        let runtime = (source.duration ?? item.duration).map { Double($0) / 1_000 }
+        return Playable(sourceID: source.id.map(String.init), partKey: part.key, runtime: runtime, mediaIndex: index)
+    }
+
+    static func url(base: URL, path: String, query: [URLQueryItem] = [], token: String? = nil) throws -> URL {
+        guard path.hasPrefix("/"), !path.hasPrefix("//"), !path.contains("\\"),
+              let address = URLComponents(string: path),
+              address.host == nil, address.scheme == nil, address.fragment == nil,
+              let decoded = address.percentEncodedPath.removingPercentEncoding,
+              !decoded.contains("\\"), !decoded.hasPrefix("//"),
+              !decoded.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }),
+              var result = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
+            throw MediaServerError.invalidURL
+        }
+        let basePath = result.percentEncodedPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        result.percentEncodedPath = basePath.isEmpty ? address.percentEncodedPath : "/" + basePath + address.percentEncodedPath
+        var fields = (address.queryItems ?? []) + query
+        fields.removeAll { $0.name.caseInsensitiveCompare("X-Plex-Token") == .orderedSame }
+        if let token, !token.isEmpty { fields.append(URLQueryItem(name: "X-Plex-Token", value: token)) }
+        result.queryItems = fields.isEmpty ? nil : fields
+        result.percentEncodedQuery = result.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        guard let url = result.url else { throw MediaServerError.invalidURL }
+        return url
+    }
+
+    static func timeline(itemID: String, state: String, seconds: Double, runtime: Double?, sessionID: String?) -> [URLQueryItem] {
+        func milliseconds(_ seconds: Double) -> Int64 {
+            Int64(exactly: (max(0, seconds) * 1_000).rounded(.down)) ?? 0
+        }
+        let limit = runtime.map(milliseconds)
+        let position = milliseconds(seconds)
+        let values = [
+            ("ratingKey", itemID), ("key", "/library/metadata/\(itemID)"), ("state", state),
+            ("time", String(min(position, limit ?? position))), ("duration", limit.map(String.init)),
+            ("X-Plex-Session-Identifier", sessionID)
+        ]
+        return values.compactMap { name, value in value.map { URLQueryItem(name: name, value: $0) } }
+    }
+
+    private struct Response: Decodable {
+        let container: Container?
+        enum CodingKeys: String, CodingKey { case container = "MediaContainer" }
+    }
+
+    private struct Container: Decodable {
+        let metadata: [Entry]?
+        let directories: [Directory]?
+        let hubs: [Container]?
+        let totalSize: Int?
+        enum CodingKeys: String, CodingKey {
+            case metadata = "Metadata", directories = "Directory", hubs = "Hub", totalSize
+        }
+    }
+
+    private struct Directory: Decodable {
+        let key: String?
+        let title: String?
+        let type: String?
+        var library: MediaItem? {
+            guard let key, key.isPlexNumber, let title else { return nil }
+            let collection = switch type {
+            case "movie": "movies"
+            case "show": "tvshows"
+            case "artist": "music"
+            case "photo": "photos"
+            default: "folders"
+            }
+            return MediaItem(id: PlexCatalog.sectionPrefix + key, name: title, type: "CollectionFolder", collectionType: collection)
+        }
+    }
+
+    private struct Entry: Decodable {
+        let ratingKey: String?
+        let title: String?
+        let type: String?
+        let summary: String?
+        let reason: String?
+        let thumb: String?
+        let art: String?
+        let parentThumb: String?
+        let grandparentArt: String?
+        let year: Int?
+        let contentRating: String?
+        let audienceRating: Double?
+        let rating: Double?
+        let userRating: Double?
+        let duration: Int64?
+        let viewOffset: Int64?
+        let viewCount: Int?
+        let index: Int?
+        let parentIndex: Int?
+        let grandparentTitle: String?
+        let grandparentRatingKey: String?
+        let parentRatingKey: String?
+        let originallyAvailableAt: String?
+        let parentTitle: String?
+        let childCount: Int?
+        let subtype: String?
+        let extraType: Int?
+        let media: [Version]?
+        let extras: Extras?
+        let genre: [Tag]?
+        let role: [Tag]?
+
+        enum CodingKeys: String, CodingKey {
+            case ratingKey, title, type, summary, reason, thumb, art, parentThumb, grandparentArt, year
+            case contentRating, audienceRating, rating, userRating, duration, viewOffset, viewCount, index, parentIndex
+            case grandparentTitle, grandparentRatingKey, parentRatingKey, originallyAvailableAt, parentTitle, childCount, subtype, extraType
+            case media = "Media", extras = "Extras", genre = "Genre", role = "Role"
+        }
+
+        var isTrailer: Bool { subtype == "trailer" || extraType == 1 }
+
+        var mediaItem: MediaItem? {
+            guard let id = ratingKey, id.isPlexNumber, let title else { return nil }
+            let itemType = switch type {
+            case "movie": "Movie"
+            case "show": "Series"
+            case "season": "Season"
+            case "episode": "Episode"
+            case "artist": "MusicArtist"
+            case "album": "MusicAlbum"
+            case "track": "Audio"
+            case "playlist": "Playlist"
+            case "collection": "BoxSet"
+            case "clip": isTrailer ? "Trailer" : "Video"
+            case "photo": "Photo"
+            case "photoalbum", "folder": "Folder"
+            default: "Video"
+            }
+            let cover = thumb ?? parentThumb
+            let backdrop = art ?? grandparentArt
+            let cast = role?.compactMap { person -> MediaItem.Person? in
+                guard let id = person.id, let name = person.tag else { return nil }
+                return MediaItem.Person(id: PlexCatalog.personPrefix + String(id), name: name, role: person.role,
+                                        type: "Actor", primaryImageTag: person.thumb)
+            }
+            return MediaItem(id: id, name: title, type: itemType, overview: summary, productionYear: year,
+                officialRating: contentRating, communityRating: audienceRating ?? rating, runtimeTicks: ticks(duration),
+                indexNumber: index, parentIndexNumber: parentIndex, seriesName: itemType == "Episode" ? grandparentTitle : nil,
+                seriesID: grandparentRatingKey, seasonID: itemType == "Episode" ? parentRatingKey : nil,
+                premiereDate: originallyAvailableAt, album: itemType == "Audio" ? parentTitle : nil,
+                artists: (itemType == "Audio" ? grandparentTitle : itemType == "MusicAlbum" ? parentTitle : nil).map { [$0] },
+                genres: genre?.compactMap(\.tag), people: cast, childCount: childCount,
+                imageTags: cover.map { ["Primary": $0] }, backdropImageTags: backdrop.map { [$0] },
+                userData: MediaItem.UserData(positionTicks: ticks(viewOffset), isFavorite: userRating == 10,
+                                             played: (viewCount ?? 0) > 0, rating: userRating),
+                mediaSources: media?.compactMap { source in
+                    source.id.map { MediaItem.Source(id: String($0), name: source.videoResolution, container: source.container,
+                                                     runtimeTicks: ticks(source.duration)) }
+                })
+        }
+
+        private func ticks(_ value: Int64?) -> Int64? {
+            guard let value, (0...Int64.max / 10_000).contains(value) else { return nil }
+            return value * 10_000
+        }
+    }
+
+    private struct Extras: Decodable {
+        let metadata: [Entry]?
+        enum CodingKeys: String, CodingKey { case metadata = "Metadata" }
+    }
+
+    private struct Version: Decodable {
+        let id: Int?
+        let duration: Int64?
+        let container: String?
+        let videoResolution: String?
+        let parts: [Part]?
+        enum CodingKeys: String, CodingKey { case id, duration, container, videoResolution, parts = "Part" }
+    }
+
+    private struct Part: Decodable { let key: String }
+
+    private struct Tag: Decodable {
+        let id: Int?
+        let tag: String?
+        let role: String?
+        let thumb: String?
+    }
+}
+
+private extension String {
+    var isPlexNumber: Bool { !isEmpty && utf8.allSatisfy { (48...57).contains($0) } }
+}

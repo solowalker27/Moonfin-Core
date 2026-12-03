@@ -28,8 +28,11 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
         let id: String
         let name: String?
         let container: String?
+        var runtimeTicks: Int64?
 
-        enum CodingKeys: String, CodingKey { case id = "Id", name = "Name", container = "Container" }
+        enum CodingKeys: String, CodingKey {
+            case id = "Id", name = "Name", container = "Container", runtimeTicks = "RunTimeTicks"
+        }
     }
 
     let id: String
@@ -45,6 +48,14 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
     var parentIndexNumber: Int?
     var seriesName: String?
     var seriesID: String?
+    var seasonID: String?
+    var seasonContextID: String?
+    var seasonContextNumber: Int?
+    var premiereDate: String?
+    var locationType: String?
+    var isVirtualItem: Bool?
+    var isMissing: Bool?
+    var isPlaceholder: Bool?
     var album: String?
     var artists: [String]?
     var genres: [String]?
@@ -65,6 +76,8 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
         case productionYear = "ProductionYear", officialRating = "OfficialRating", communityRating = "CommunityRating"
         case runtimeTicks = "RunTimeTicks", indexNumber = "IndexNumber", parentIndexNumber = "ParentIndexNumber"
         case seriesName = "SeriesName", seriesID = "SeriesId", album = "Album", artists = "Artists", genres = "Genres"
+        case seasonID = "SeasonId", premiereDate = "PremiereDate", locationType = "LocationType"
+        case isVirtualItem = "IsVirtualItem", isMissing = "IsMissing", isPlaceholder = "IsPlaceholder"
         case people = "People", childCount = "ChildCount", imageTags = "ImageTags", backdropImageTags = "BackdropImageTags"
         case parentBackdropItemID = "ParentBackdropItemId", parentBackdropImageTags = "ParentBackdropImageTags"
         case userData = "UserData", isFolder = "IsFolder", mediaType = "MediaType", mediaSources = "MediaSources"

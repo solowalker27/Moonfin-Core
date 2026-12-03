@@ -8,7 +8,7 @@ final class PlaybackQueueUITests: XCTestCase {
         continueAfterFailure = false
         let app = launchEpisode(autoplay: true)
         let queue = app.buttons["playback.queue"]
-        XCTAssertTrue(queue.waitForExistence(timeout: 8))
+        XCTAssertTrue(queue.waitForExistence(timeout: 8), app.debugDescription)
         let nextUp = app.buttons["playback.next-up.play"]
         XCTAssertTrue(nextUp.waitForExistence(timeout: 25))
         let advanced = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Night Watch"), object: queue)
@@ -24,7 +24,7 @@ final class PlaybackQueueUITests: XCTestCase {
         continueAfterFailure = false
         let app = launchEpisode(autoplay: false)
         let queue = app.buttons["playback.queue"]
-        XCTAssertTrue(queue.waitForExistence(timeout: 8))
+        XCTAssertTrue(queue.waitForExistence(timeout: 8), app.debugDescription)
         queue.tap()
         let next = app.buttons["playback.queue.episode.harbor-lights-night-watch"]
         XCTAssertTrue(next.waitForExistence(timeout: 8))

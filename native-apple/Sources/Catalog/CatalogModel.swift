@@ -133,7 +133,7 @@ final class CatalogModel {
     }
 
     func details(for item: MediaItem) async throws -> MediaItem {
-        guard let server else { return resolved(item) }
+        guard let server, !(server.session.kind == .plex && item.type == "Person") else { return resolved(item) }
         return resolved(try await server.item(item.id))
     }
 
@@ -141,7 +141,7 @@ final class CatalogModel {
         guard let server else {
             switch item.id {
             case Self.demoSeries.id: return [Self.demoSeason]
-            case Self.demoSeason.id: return [Self.demoEpisode]
+            case Self.demoSeason.id: return [Self.demoEpisode, Self.demoNextEpisode]
             case Self.demoAlbum.id: return [Self.demoSong]
             default: return []
             }
@@ -157,6 +157,47 @@ final class CatalogModel {
         default: route = .items(parentID: item.id, startIndex: 0, sort: .title, filter: .all)
         }
         return try await server.page(route).items
+    }
+
+    func episodeQueue(after episode: MediaItem) async -> [MediaItem] {
+        guard episode.type == "Episode", let seriesID = episode.seriesID, !seriesID.isEmpty,
+              let seasonNumber = episode.seasonContextNumber ?? episode.parentIndexNumber else { return [] }
+        let now = Date.now
+        guard let server else {
+            return EpisodeQueuePlanner.successors(
+                after: episode, in: [Self.demoEpisode, Self.demoNextEpisode], now: now
+            ) ?? []
+        }
+
+        async let seasonIndex = optionalPage(server, .seasons(seriesID))
+        let seasonID: String?
+        if let id = episode.seasonContextID ?? episode.seasonID, !id.isEmpty {
+            seasonID = id
+        } else {
+            seasonID = await seasonIndex?.first { $0.indexNumber == seasonNumber }?.id
+        }
+        guard let seasonID, !Task.isCancelled,
+              let episodes = await optionalPage(server, .episodes(seriesID: seriesID, seasonID: seasonID)),
+              var upcoming = EpisodeQueuePlanner.successors(after: episode, in: episodes, now: now) else { return [] }
+
+        let seasons = await seasonIndex ?? []
+        var cursor = seasonNumber
+        // Preload the next two seasons so ordinary season finales can play
+        // through without waiting for a server round trip at the end.
+        for _ in 0..<2 {
+            guard !Task.isCancelled,
+                  let next = EpisodeQueuePlanner.nextSeason(after: cursor, in: seasons),
+                  let number = next.indexNumber,
+                  let episodes = await optionalPage(server, .episodes(seriesID: seriesID, seasonID: next.id)) else { break }
+            let available = EpisodeQueuePlanner.ordered(episodes.filter {
+                $0.seriesID == seriesID && EpisodeQueuePlanner.isEligible($0, now: now)
+            })
+            guard !available.isEmpty else { break }
+            upcoming.append(contentsOf: available)
+            cursor = number
+        }
+        guard !Task.isCancelled else { return [] }
+        return upcoming.map(resolved)
     }
 
     func related(to item: MediaItem) async -> [MediaItem] {
@@ -225,8 +266,11 @@ private extension CatalogModel {
         officialRating: "TV-PG", genres: ["Drama"])
     static let demoSeason = MediaItem(id: "harbor-lights-1", name: "Season 1", type: "Season", seriesName: "Harbor Lights", seriesID: demoSeries.id)
     static let demoEpisode = MediaItem(id: "harbor-lights-pilot", name: "Landfall", type: "Episode", runtimeTicks: 180_000_000,
-        indexNumber: 1, parentIndexNumber: 1, seriesName: "Harbor Lights", seriesID: demoSeries.id,
+        indexNumber: 1, parentIndexNumber: 1, seriesName: "Harbor Lights", seriesID: demoSeries.id, seasonID: demoSeason.id,
         userData: MediaItem.UserData(positionTicks: 40_000_000))
+    static let demoNextEpisode = MediaItem(id: "harbor-lights-night-watch", name: "Night Watch", type: "Episode",
+        runtimeTicks: 180_000_000, indexNumber: 2, parentIndexNumber: 1, seriesName: "Harbor Lights",
+        seriesID: demoSeries.id, seasonID: demoSeason.id)
     static let demoAlbum = MediaItem(id: "soundings", name: "Soundings", type: "MusicAlbum", productionYear: 2025,
         artists: ["Low Atlas"])
     static let demoSong = MediaItem(id: "outgoing-tide", name: "Outgoing Tide", type: "Audio", runtimeTicks: 180_000_000,
@@ -236,5 +280,5 @@ private extension CatalogModel {
         MediaItem(id: "shows", name: "TV Shows", type: "CollectionFolder", collectionType: "tvshows"),
         MediaItem(id: "music", name: "Music", type: "CollectionFolder", collectionType: "music")
     ]
-    static let demoItems = [demoMovie, demoFilm, demoSeries, demoEpisode, demoAlbum, demoSong]
+    static let demoItems = [demoMovie, demoFilm, demoSeries, demoEpisode, demoNextEpisode, demoAlbum, demoSong]
 }

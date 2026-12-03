@@ -5,14 +5,17 @@ struct NativePlayerView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var session: NativePlayerSession
     let onFinish: () -> Void
+    let onReplay: (() -> Void)?
 
     init(
         request: PlaybackRequest,
         onFinish: @escaping () -> Void = {},
-        onPosition: ((Int64) -> Void)? = nil
+        onPosition: ((Int64) -> Void)? = nil,
+        onReplay: (() -> Void)? = nil
     ) {
         _session = State(initialValue: NativePlayerSession(request: request, onPosition: onPosition))
         self.onFinish = onFinish
+        self.onReplay = onReplay
     }
 
     var body: some View {
@@ -31,7 +34,11 @@ struct NativePlayerView: View {
                 VStack(spacing: 16) {
                     Text(session.request.title).font(.headline)
                     Button("Play Again", systemImage: "arrow.counterclockwise") {
-                        Task { await session.replay() }
+                        if let onReplay {
+                            onReplay()
+                        } else {
+                            Task { await session.replay() }
+                        }
                     }
                     .buttonStyle(.borderedProminent)
                 }

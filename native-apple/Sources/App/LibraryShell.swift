@@ -8,8 +8,10 @@ struct MoonfinLibraryShell: View {
     @State private var catalog: CatalogModel
     #if os(iOS)
     @Environment(DownloadLibrary.self) private var downloads
+    @Environment(\.scenePhase) private var scenePhase
     #endif
-    @State private var playback: PlaybackRequest?
+    @State private var playback: PresentedPlayback?
+    @AppStorage("autoplayNextEpisode") private var autoplayNextEpisode = true
     @AppStorage("resumePlayback") private var resume = true
     @AppStorage("applyEDL") private var applyEDL = true
     @AppStorage("maximumBitrate") private var maximumBitrate = 0
@@ -23,27 +25,20 @@ struct MoonfinLibraryShell: View {
 
     var body: some View {
         tabs
-            .fullScreenCover(item: $playback, onDismiss: {
-                Task { await catalog.loadHome(force: true) }
-            }) { request in
-                NativePlayerView(request: request, onFinish: {
-                    if request.localURL == nil && !request.isLive {
-                        catalog.updateLocalProgress(itemID: request.itemID, ticks: 0, finished: true)
+            .fullScreenCover(item: $playback, onDismiss: playbackDismissed) { playback in
+                QueuePlayerView(request: playback.request, autoplay: autoplayNextEpisode, loadUpcoming: {
+                    guard let episode = playback.episode else { return [] }
+                    return await catalog.episodeQueue(after: episode).map {
+                        makeRequest(for: $0, startAtBeginning: true)
                     }
-                }, onPosition: { ticks in
-                    if request.localURL == nil && !request.isLive {
-                        catalog.updateLocalProgress(itemID: request.itemID, ticks: ticks, finished: false)
-                    }
-                    #if os(iOS)
-                    if let saved = downloads.items(for: accountID).first(where: {
-                        downloads.file(for: $0) == request.localURL
-                    }) {
-                        downloads.savePosition(ticks, for: saved)
-                    }
-                    #endif
-                })
+                }, onFinish: playbackFinished, onPosition: playbackPositionChanged)
             }
             #if os(iOS)
+            .task(id: scenePhase) {
+                if scenePhase == .active, let session {
+                    await downloads.refreshSmartDownloads(session: session)
+                }
+            }
             .alert("Downloads", isPresented: Binding(
                 get: { downloads.error != nil },
                 set: { if !$0 { downloads.error = nil } }
@@ -66,7 +61,7 @@ struct MoonfinLibraryShell: View {
                 CatalogNavigation(detail: detail) { _ in
                     LibrariesView(catalog: catalog)
                         .toolbar {
-                            if let session {
+                            if let session, session.kind != .plex {
                                 ToolbarItem {
                                     NavigationLink {
                                         LiveTVView(session: session) { id, title, runtime, live in
@@ -81,9 +76,11 @@ struct MoonfinLibraryShell: View {
                 }
             }
             #if os(iOS)
-            Tab("Downloads", systemImage: "arrow.down.circle") {
-                NavigationStack {
-                    DownloadsView(library: downloads, accountID: accountID, play: playDownload)
+            if session?.kind != .plex {
+                Tab("Downloads", systemImage: "arrow.down.circle") {
+                    NavigationStack {
+                        DownloadsView(library: downloads, accountID: accountID, session: session, play: playDownload)
+                    }
                 }
             }
             #endif
@@ -120,7 +117,8 @@ struct MoonfinLibraryShell: View {
                              initialFilter: favorites ? .favorite : .all, open: open)
         } else {
             #if os(iOS)
-            MediaDetailView(catalog: catalog, item: item, play: play, open: open, download: download)
+            MediaDetailView(catalog: catalog, item: item, play: play, open: open,
+                            download: session?.kind == .plex ? nil : download)
             #else
             MediaDetailView(catalog: catalog, item: item, play: play, open: open)
             #endif
@@ -128,27 +126,82 @@ struct MoonfinLibraryShell: View {
     }
 
     private func play(_ item: MediaItem) {
-        play(
-            itemID: item.id, title: item.name, resumeTicks: demo ? 0 : item.userData?.positionTicks ?? 0,
-            runtimeTicks: demo ? 180_000_000 : item.runtimeTicks, isAudio: ["Audio", "AudioBook", "Audiobook"].contains(item.type) || item.mediaType == "Audio",
+        presentPlayback(makeRequest(for: item), episode: item.type == "Episode" ? item : nil)
+    }
+
+    private func makeRequest(for item: MediaItem, startAtBeginning: Bool = false) -> PlaybackRequest {
+        makeRequest(
+            itemID: item.id, title: item.name,
+            resumeTicks: !demo && !startAtBeginning ? item.userData?.positionTicks ?? 0 : 0,
+            runtimeTicks: demo ? 180_000_000 : item.runtimeTicks,
+            isAudio: ["Audio", "AudioBook", "Audiobook"].contains(item.type) || item.mediaType == "Audio",
             isLive: item.type == "TvChannel", mediaSourceID: item.preferredMediaSourceID
         )
     }
 
     private func play(
         itemID: String, title: String, resumeTicks: Int64 = 0, runtimeTicks: Int64? = nil,
-        localURL: URL? = nil, isAudio: Bool = false, isLive: Bool = false, mediaSourceID: String? = nil
+        localURL: URL? = nil, isAudio: Bool = false, isLive: Bool = false
     ) {
+        presentPlayback(makeRequest(itemID: itemID, title: title, resumeTicks: resumeTicks, runtimeTicks: runtimeTicks,
+                                    localURL: localURL, isAudio: isAudio, isLive: isLive))
+    }
+
+    private func makeRequest(
+        itemID: String, title: String, resumeTicks: Int64 = 0, runtimeTicks: Int64? = nil,
+        localURL: URL? = nil, isAudio: Bool = false, isLive: Bool = false, mediaSourceID: String? = nil
+    ) -> PlaybackRequest {
         let local = localURL ?? (demo ? Bundle.main.url(forResource: "Demo", withExtension: "mp4") : nil)
-        playback = PlaybackRequest(
+        return PlaybackRequest(
             title: title, itemID: itemID, serverURL: local == nil ? session?.baseURL : nil,
             userID: session?.userID ?? "", authorization: session?.authorization ?? "",
             accessToken: session?.token ?? "", usesJellyfinEDL: applyEDL && session?.kind == .jellyfin && local == nil,
             resumeTicks: resume ? resumeTicks : 0, mediaSourceID: mediaSourceID, runtimeTicks: runtimeTicks,
             localURL: local, isAudio: isAudio, isLive: isLive, deviceID: session?.deviceID,
             maxStreamingBitrate: maximumBitrate > 0 ? maximumBitrate : nil,
-            supportsMediaSegments: local == nil && session?.kind == .jellyfin && !isLive && !isAudio
+            supportsMediaSegments: local == nil && session?.kind == .jellyfin && !isLive && !isAudio,
+            serverKind: session?.kind
         )
+    }
+
+    private func presentPlayback(_ request: PlaybackRequest, episode: MediaItem? = nil) {
+        #if os(iOS)
+        downloads.setSmartDownloadPlayback(itemID: request.itemID, accountID: accountID)
+        #endif
+        playback = PresentedPlayback(request: request, episode: episode)
+    }
+
+    private func playbackFinished(_ request: PlaybackRequest) {
+        if request.localURL == nil && !request.isLive {
+            catalog.updateLocalProgress(itemID: request.itemID, ticks: 0, finished: true)
+        }
+        #if os(iOS)
+        if let session, !request.isLive {
+            Task { await downloads.refreshSmartDownloads(session: session, recentlyFinishedItemID: request.itemID) }
+        }
+        #endif
+    }
+
+    private func playbackPositionChanged(_ request: PlaybackRequest, _ ticks: Int64) {
+        if request.localURL == nil && !request.isLive {
+            catalog.updateLocalProgress(itemID: request.itemID, ticks: ticks, finished: false)
+        }
+        #if os(iOS)
+        downloads.setSmartDownloadPlayback(itemID: request.itemID, accountID: accountID)
+        if let saved = downloads.items(for: accountID).first(where: { downloads.file(for: $0) == request.localURL }) {
+            downloads.savePosition(ticks, for: saved)
+        }
+        #endif
+    }
+
+    private func playbackDismissed() {
+        #if os(iOS)
+        downloads.setSmartDownloadPlayback(itemID: nil, accountID: accountID)
+        if let session {
+            Task { await downloads.refreshSmartDownloads(session: session) }
+        }
+        #endif
+        Task { await catalog.loadHome(force: true) }
     }
 
     #if os(iOS)
@@ -166,7 +219,7 @@ struct MoonfinLibraryShell: View {
             }
             downloads.download(
                 itemID: item.id, title: item.name, accountID: accountID, request: request,
-                runtimeTicks: demo ? 180_000_000 : item.runtimeTicks, mediaType: item.type
+                runtimeTicks: demo ? 180_000_000 : item.runtimeTicks, mediaType: item.type, seriesID: item.seriesID
             )
         } catch {
             downloads.error = error.localizedDescription
@@ -181,6 +234,13 @@ struct MoonfinLibraryShell: View {
         )
     }
     #endif
+}
+
+private struct PresentedPlayback: Identifiable {
+    let request: PlaybackRequest
+    let episode: MediaItem?
+
+    var id: String { request.id }
 }
 
 private struct CatalogNavigation<Content: View, Detail: View>: View {

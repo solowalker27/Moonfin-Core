@@ -5,12 +5,13 @@ import FoundationNetworking
 #endif
 
 enum ServerKind: String, Codable, Sendable, CaseIterable {
-    case jellyfin, emby
+    case jellyfin, emby, plex
 
     var name: String {
         switch self {
         case .jellyfin: "Jellyfin"
         case .emby: "Emby"
+        case .plex: "Plex"
         }
     }
 
@@ -27,6 +28,7 @@ struct ServerSession: Codable, Equatable, Sendable {
     let deviceID: String
 
     var authorization: String {
+        guard kind != .plex else { return "" }
         let scheme = kind == .jellyfin ? "MediaBrowser" : "Emby"
         #if os(tvOS)
         let device = "Apple TV"
@@ -121,6 +123,7 @@ struct MediaServer: Sendable {
     }()
 
     static func signIn(baseURL: URL, kind: ServerKind, username: String, password: String, deviceID: String) async throws -> ServerSession {
+        guard kind != .plex else { throw MediaServerError.invalidResponse }
         struct PublicInfo: Decodable {
             let serverName: String
             enum CodingKeys: String, CodingKey { case serverName = "ServerName" }
@@ -163,19 +166,38 @@ struct MediaServer: Sendable {
         request.httpMethod = method
         request.httpBody = body
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue(session.authorization, forHTTPHeaderField: "Authorization")
+        authorize(&request)
         if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
         return request
     }
 
     func send(_ request: URLRequest) async throws -> Data {
-        let (data, response) = try await Self.transport.data(for: request)
+        try await Self.sendRequest(request)
+    }
+
+    static func sendRequest(_ request: URLRequest) async throws -> Data {
+        let (data, response) = try await transport.data(for: request)
         guard let response = response as? HTTPURLResponse else { throw MediaServerError.invalidResponse }
         guard (200..<300).contains(response.statusCode) else { throw MediaServerError.http(response.statusCode) }
         return data
     }
 
+    func authorize(_ request: inout URLRequest) {
+        if session.kind == .plex {
+            PlexLinkClient.configure(&request, deviceID: session.deviceID, token: session.token)
+        } else {
+            request.setValue(session.authorization, forHTTPHeaderField: "Authorization")
+        }
+    }
+
     func request(for endpoint: Endpoint) throws -> URLRequest {
+        if session.kind == .plex {
+            let route = try PlexCatalog.route(for: endpoint)
+            var request = URLRequest(url: try PlexCatalog.url(base: session.baseURL, path: route.path, query: route.query))
+            request.httpMethod = route.method
+            authorize(&request)
+            return request
+        }
         let user = ["Users", session.userID]
         let items = user + ["Items"]
         let isEmby = session.kind == .emby
@@ -234,6 +256,7 @@ struct MediaServer: Sendable {
 
     func page(_ endpoint: Endpoint) async throws -> MediaPage {
         let data = try await send(request(for: endpoint))
+        if session.kind == .plex { return try PlexCatalog.decodePage(data, endpoint: endpoint) }
         let decoder = JSONDecoder()
         if let items = try? decoder.decode([MediaItem].self, from: data) {
             return MediaPage(items: items, total: items.count)
@@ -242,7 +265,13 @@ struct MediaServer: Sendable {
     }
 
     func item(_ id: String) async throws -> MediaItem {
-        let data = try await send(request(for: .detail(id)))
+        let route = Endpoint.detail(id)
+        if session.kind == .plex {
+            guard !id.hasPrefix("plex-person:") else { throw MediaServerError.invalidResponse }
+            guard let item = try await page(route).items.first else { throw MediaServerError.invalidResponse }
+            return item
+        }
+        let data = try await send(request(for: route))
         return try JSONDecoder().decode(MediaItem.self, from: data)
     }
 
@@ -257,6 +286,13 @@ struct MediaServer: Sendable {
     }
 
     func artwork(for item: MediaItem, wide: Bool) -> URL? {
+        if session.kind == .plex {
+            guard let path = (wide ? item.backdropImageTags?.first : nil) ?? item.imageTags?["Primary"] else { return nil }
+            if let url = URL(string: path), url.scheme == "https" {
+                return url
+            }
+            return try? PlexCatalog.url(base: session.baseURL, path: path, token: session.token)
+        }
         let path: [String]
         let tag: String?
         if wide, let backdrop = item.backdropImageTags?.first {
