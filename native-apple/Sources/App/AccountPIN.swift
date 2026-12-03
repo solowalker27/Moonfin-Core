@@ -4,6 +4,7 @@ import Security
 
 enum AccountPINOutcome: Equatable {
     case accepted, required, rejected, invalidFormat, locked(until: Date)
+    case serverUnavailable, authorizationFailed
 
     var message: String? {
         switch self {
@@ -12,6 +13,8 @@ enum AccountPINOutcome: Equatable {
         case .rejected: "That PIN is incorrect."
         case .invalidFormat: "Use four digits from 0 to 9."
         case .locked(let until): "Too many incorrect PINs. Try again after \(until.formatted(date: .omitted, time: .standard))."
+        case .serverUnavailable: "Moonfin couldn’t reach the server to check or change this PIN."
+        case .authorizationFailed: "The server rejected this saved sign-in. Sign in again to use this PIN."
         }
     }
 }
@@ -20,10 +23,11 @@ struct AccountPINKeychain {
     var service = "org.moonfin.native.profile-pin"
 
     private struct Record: Codable {
-        let salt: Data
-        let verifier: Data
+        var salt: Data?
+        var verifier: Data?
         var failures = 0
         var lockedUntil: Date?
+        var serverBacked: Bool?
     }
 
     static func isValid(_ pin: String) -> Bool {
@@ -34,16 +38,34 @@ struct AccountPINKeychain {
         try load(for: account) != nil
     }
 
+    func isServerBacked(for account: ServerSession) throws -> Bool {
+        try load(for: account)?.serverBacked == true
+    }
+
+    func markServerBacked(for account: ServerSession) throws {
+        var record = try load(for: account) ?? Record()
+        guard record.serverBacked != true else { return }
+        record.serverBacked = true
+        try save(record, for: account)
+    }
+
+    func cacheLockout(until: Date, for account: ServerSession) throws {
+        guard var record = try load(for: account) else { return }
+        record.lockedUntil = max(record.lockedUntil ?? .distantPast, until)
+        try save(record, for: account)
+    }
+
     func verify(_ pin: String?, for account: ServerSession, now: Date = .now) throws -> AccountPINOutcome {
         guard var record = try load(for: account) else { return .accepted }
         guard let pin else { return .required }
         if let until = record.lockedUntil, until > now { return .locked(until: until) }
         guard Self.isValid(pin) else { return .invalidFormat }
+        guard let salt = record.salt, let verifier = record.verifier else { return .serverUnavailable }
 
-        let candidate = try Self.derivePIN(pin, salt: record.salt)
-        let difference = zip(record.verifier, candidate).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) }
+        let candidate = try Self.derivePIN(pin, salt: salt)
+        let difference = zip(verifier, candidate).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) }
         if difference == 0 {
-            if record.failures > 0 {
+            if record.failures > 0 || record.lockedUntil != nil {
                 record.failures = 0
                 record.lockedUntil = nil
                 try save(record, for: account)
@@ -64,12 +86,20 @@ struct AccountPINKeychain {
         guard newPIN.map(Self.isValid) ?? true else { return .invalidFormat }
         let result = try verify(currentPIN, for: account, now: now)
         guard result == .accepted else { return result }
-        guard let newPIN else {
-            let status = SecItemDelete(query(for: account) as CFDictionary)
-            guard status == errSecSuccess || status == errSecItemNotFound else { throw ConnectionError.keychain(status) }
-            return .accepted
+        if let newPIN {
+            try remember(newPIN, for: account, serverBacked: false)
+        } else {
+            try clear(for: account)
         }
+        return .accepted
+    }
 
+    func clear(for account: ServerSession) throws {
+        let status = SecItemDelete(query(for: account) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw ConnectionError.keychain(status) }
+    }
+
+    func remember(_ newPIN: String, for account: ServerSession, serverBacked: Bool) throws {
         var salt = Data(count: 16)
         let count = salt.count
         let status = salt.withUnsafeMutableBytes { bytes in
@@ -77,8 +107,7 @@ struct AccountPINKeychain {
         }
         guard status == errSecSuccess else { throw ConnectionError.keychain(status) }
         let verifier = try Self.derivePIN(newPIN, salt: salt)
-        try save(Record(salt: salt, verifier: verifier), for: account)
-        return .accepted
+        try save(Record(salt: salt, verifier: verifier, serverBacked: serverBacked), for: account)
     }
 
     private func query(for account: ServerSession) -> [String: Any] {
@@ -97,7 +126,9 @@ struct AccountPINKeychain {
         guard status == errSecSuccess else { throw ConnectionError.keychain(status) }
         guard let data = item as? Data else { throw ConnectionError.unrecognizedResponse }
         let record = try JSONDecoder().decode(Record.self, from: data)
-        guard record.salt.count == 16, record.verifier.count == 32, (0...35).contains(record.failures) else {
+        let hasVerifier = record.salt?.count == 16 && record.verifier?.count == 32
+        let serverOnly = record.serverBacked == true && record.salt == nil && record.verifier == nil
+        guard hasVerifier || serverOnly, (0...35).contains(record.failures) else {
             throw ConnectionError.unrecognizedResponse
         }
         return record

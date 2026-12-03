@@ -4,6 +4,7 @@ import SwiftUI
 final class Accounts {
     private let keychain: AccountKeychain
     private let defaults: UserDefaults
+    private let pinTransport: MoonbasePINClient.Transport
     let pins: AccountPINKeychain
     private(set) var saved: [ServerSession] = []
     private(set) var active: ServerSession?
@@ -11,10 +12,12 @@ final class Accounts {
     let deviceID: String
 
     init(demo: Bool, keychain: AccountKeychain = AccountKeychain(), pins: AccountPINKeychain = AccountPINKeychain(),
-         defaults: UserDefaults = .standard) {
+         defaults: UserDefaults = .standard,
+         pinTransport: @escaping MoonbasePINClient.Transport = MoonbasePINClient.defaultTransport) {
         self.keychain = keychain
         self.pins = pins
         self.defaults = defaults
+        self.pinTransport = pinTransport
         if demo {
             deviceID = "moonfin-demo"
             return
@@ -39,9 +42,9 @@ final class Accounts {
         activate(session)
     }
 
-    func addPasswordlessSession(_ session: ServerSession) throws -> AccountPINOutcome {
+    func addPasswordlessSession(_ session: ServerSession) async throws -> AccountPINOutcome {
         try save(session)
-        return try unlockSaved(session)
+        return try await unlockSaved(session)
     }
 
     private func save(_ session: ServerSession) throws {
@@ -51,13 +54,27 @@ final class Accounts {
         saved = updated
     }
 
-    func unlockSaved(_ session: ServerSession, pin: String? = nil) throws -> AccountPINOutcome {
+    func unlockSaved(_ session: ServerSession, pin: String? = nil) async throws -> AccountPINOutcome {
+        let stored = try savedSession(matching: session)
+        let gate = MoonbaseAccountPIN(client: MoonbasePINClient(account: stored, transport: pinTransport), pins: pins)
+        let outcome: AccountPINOutcome
+        if let pin {
+            outcome = try await gate.verify(pin)
+        } else {
+            outcome = try await gate.isRequired() ? .required : .accepted
+        }
+        try Task.checkCancellation()
+        // The saved token could have changed while the server answered.
+        guard try savedSession(matching: session) == stored else { throw ConnectionError.accountUnavailable }
+        if outcome == .accepted { activate(stored) }
+        return outcome
+    }
+
+    private func savedSession(matching session: ServerSession) throws -> ServerSession {
         guard let stored = saved.first(where: { $0.accountID == session.accountID }) else {
             throw ConnectionError.accountUnavailable
         }
-        let outcome = try pins.verify(pin, for: stored)
-        if outcome == .accepted { activate(stored) }
-        return outcome
+        return stored
     }
 
     private func activate(_ session: ServerSession) {
@@ -147,12 +164,14 @@ struct SignInView: View {
                             } label: {
                                 savedAccountLabel(account)
                             }
+                                .disabled(operation != nil)
                         } else {
                             Button {
                                 unlockSaved(account)
                             } label: {
                                 savedAccountLabel(account)
                             }
+                            .disabled(operation != nil)
                         }
                     }
                 }
@@ -295,14 +314,21 @@ struct SignInView: View {
     }
 
     private func unlockSaved(_ account: ServerSession) {
-        do {
-            if try accounts.unlockSaved(account) == .accepted {
-                cancel?()
-            } else {
-                pinRequest = PINRequest(account: account)
+        guard operation == nil else { return }
+        error = nil
+        operation = Task {
+            defer { operation = nil }
+            do {
+                if try await accounts.unlockSaved(account) == .accepted {
+                    cancel?()
+                } else {
+                    pinRequest = PINRequest(account: account)
+                }
+            } catch where Task.isCancelled || error is CancellationError {
+                return
+            } catch {
+                self.error = error.localizedDescription
             }
-        } catch {
-            self.error = error.localizedDescription
         }
     }
 
@@ -414,7 +440,7 @@ struct SignInView: View {
                 try Task.checkCancellation()
                 password = ""
                 if requiresSavedPIN {
-                    if try accounts.addPasswordlessSession(session) == .accepted {
+                    if try await accounts.addPasswordlessSession(session) == .accepted {
                         cancel?()
                     } else {
                         pinRequest = PINRequest(account: session)

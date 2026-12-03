@@ -8,6 +8,7 @@ struct AccountPINUnlockView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var pin = ""
     @State private var message: String?
+    @State private var operation: Task<Void, Never>?
 
     var body: some View {
         NavigationStack {
@@ -17,8 +18,9 @@ struct AccountPINUnlockView: View {
                         .keyboardType(.numberPad)
                         .accessibilityIdentifier("profilePIN.verify")
                     Button("Unlock", systemImage: "lock.open", action: unlock)
-                        .disabled(!AccountPINKeychain.isValid(pin))
+                        .disabled(!AccountPINKeychain.isValid(pin) || operation != nil)
                 }
+                if operation != nil { ProgressView("Checking PIN…") }
                 if let message {
                     Text(message).foregroundStyle(.red)
                 }
@@ -30,16 +32,25 @@ struct AccountPINUnlockView: View {
                 }
             }
         }
+        .onDisappear { operation?.cancel() }
     }
 
     private func unlock() {
-        defer { pin = "" }
-        do {
-            let outcome = try accounts.unlockSaved(account, pin: pin)
-            message = outcome.message
-            if outcome == .accepted { onUnlock() }
-        } catch {
-            message = error.localizedDescription
+        guard operation == nil else { return }
+        let entered = pin
+        pin = ""
+        message = nil
+        operation = Task {
+            defer { operation = nil }
+            do {
+                let outcome = try await accounts.unlockSaved(account, pin: entered)
+                message = outcome.message
+                if outcome == .accepted { onUnlock() }
+            } catch where Task.isCancelled || error is CancellationError {
+                return
+            } catch {
+                message = error.localizedDescription
+            }
         }
     }
 }
@@ -53,6 +64,9 @@ struct AccountPINSettingsView: View {
     @State private var next = ""
     @State private var confirmation = ""
     @State private var message: String?
+    @State private var operation: Task<Void, Never>?
+
+    private var gate: MoonbaseAccountPIN { MoonbaseAccountPIN(client: MoonbasePINClient(account: account), pins: pins) }
 
     var body: some View {
         Form {
@@ -74,20 +88,25 @@ struct AccountPINSettingsView: View {
                             .disabled(!AccountPINKeychain.isValid(current))
                     }
                 } footer: {
-                    Text("Require a four-digit PIN to open this saved profile on this device.")
+                    Text("Require a four-digit PIN to open this saved profile. Moonbase keeps the PIN in sync across devices when it’s available.")
                 }
+                .disabled(operation != nil)
             }
+            if operation != nil || (enabled == nil && message == nil) { ProgressView("Checking PIN…") }
             if let message {
                 Text(message).foregroundStyle(.red)
             }
         }
         .navigationTitle("Profile PIN")
-        .onAppear(perform: refresh)
+        .task(id: account) { await refresh() }
+        .onDisappear { operation?.cancel() }
     }
 
-    private func refresh() {
+    private func refresh() async {
         do {
-            enabled = try pins.hasPIN(for: account)
+            enabled = try await gate.isRequired()
+        } catch where Task.isCancelled || error is CancellationError {
+            return
         } catch {
             enabled = nil
             message = error.localizedDescription
@@ -95,17 +114,25 @@ struct AccountPINSettingsView: View {
     }
 
     private func save(_ pin: String?) {
-        do {
-            let outcome = try pins.update(pin, currentPIN: enabled == true ? current : nil, for: account)
-            message = outcome.message
-            current = ""
-            if outcome == .accepted {
-                next = ""
-                confirmation = ""
-                refresh()
+        guard operation == nil else { return }
+        let currentPIN = enabled == true ? current : nil
+        current = ""
+        message = nil
+        operation = Task {
+            defer { operation = nil }
+            do {
+                let outcome = try await gate.update(pin, currentPIN: currentPIN)
+                message = outcome.message
+                if outcome == .accepted {
+                    enabled = pin != nil
+                    next = ""
+                    confirmation = ""
+                }
+            } catch where Task.isCancelled || error is CancellationError {
+                return
+            } catch {
+                message = error.localizedDescription
             }
-        } catch {
-            message = error.localizedDescription
         }
     }
 }

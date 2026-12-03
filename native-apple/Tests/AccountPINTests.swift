@@ -46,7 +46,7 @@ final class AccountPINTests: XCTestCase {
     }
 
     @MainActor
-    func testProtectedSavedAccountNeedsPINAtLaunchAndWhenSwitchingBack() throws {
+    func testProtectedSavedAccountNeedsPINAtLaunchAndWhenSwitchingBack() async throws {
         let testDomain = "org.moonfin.native.test.accounts.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: testDomain))
         let saved = AccountKeychain(service: testDomain)
@@ -62,25 +62,33 @@ final class AccountPINTests: XCTestCase {
             defaults.removePersistentDomain(forName: testDomain)
         }
 
-        let accounts = Accounts(demo: false, keychain: saved, pins: pins, defaults: defaults)
+        let accounts = Accounts(demo: false, keychain: saved, pins: pins, defaults: defaults,
+                                pinTransport: { _ in throw URLError(.notConnectedToInternet) })
         XCTAssertEqual(accounts.saved, [protected, unprotected])
         XCTAssertNil(accounts.active)
-        XCTAssertEqual(try accounts.unlockSaved(protected), .required)
-        XCTAssertEqual(try accounts.unlockSaved(protected, pin: "1234"), .rejected)
+        let requiredAtLaunch = try await accounts.unlockSaved(protected)
+        let incorrect = try await accounts.unlockSaved(protected, pin: "1234")
+        XCTAssertEqual(requiredAtLaunch, .required)
+        XCTAssertEqual(incorrect, .rejected)
         XCTAssertNil(accounts.active)
-        XCTAssertEqual(try accounts.unlockSaved(protected, pin: "4821"), .accepted)
+        let correct = try await accounts.unlockSaved(protected, pin: "4821")
+        XCTAssertEqual(correct, .accepted)
         XCTAssertEqual(accounts.active, protected)
-        XCTAssertEqual(try accounts.unlockSaved(unprotected), .accepted)
-        XCTAssertEqual(try accounts.unlockSaved(protected), .required)
+        let direct = try await accounts.unlockSaved(unprotected)
+        let requiredOnSwitch = try await accounts.unlockSaved(protected)
+        XCTAssertEqual(direct, .accepted)
+        XCTAssertEqual(requiredOnSwitch, .required)
         XCTAssertEqual(accounts.active, unprotected)
         XCTAssertEqual(Accounts(demo: false, keychain: saved, pins: pins, defaults: defaults).active, unprotected)
 
         let renewed = ServerSession(baseURL: protected.baseURL, serverName: protected.serverName, kind: protected.kind,
                                     userID: protected.userID, userName: protected.userName, token: "new-token",
                                     deviceID: protected.deviceID)
-        XCTAssertEqual(try accounts.addPasswordlessSession(renewed), .required)
+        let requiredAfterSignIn = try await accounts.addPasswordlessSession(renewed)
+        XCTAssertEqual(requiredAfterSignIn, .required)
         XCTAssertEqual(accounts.active, unprotected)
-        XCTAssertEqual(try accounts.unlockSaved(protected, pin: "4821"), .accepted)
+        let unlockedRenewed = try await accounts.unlockSaved(protected, pin: "4821")
+        XCTAssertEqual(unlockedRenewed, .accepted)
         XCTAssertEqual(accounts.active?.token, "new-token")
     }
 
