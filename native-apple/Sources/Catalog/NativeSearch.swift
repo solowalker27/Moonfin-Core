@@ -61,8 +61,8 @@ struct NativeSmartSearch: Sendable {
     let server: MediaServer
 
     static func shouldSearch(_ value: String) -> Bool {
-        let query = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !query.lowercased().hasPrefix("studio:") && query.split(whereSeparator: \.isWhitespace).count >= 2
+        guard case .title(let query)? = CatalogSearchTerm(value) else { return false }
+        return query.split(whereSeparator: \.isWhitespace).count >= 2
     }
 
     func availability() async -> Availability? {

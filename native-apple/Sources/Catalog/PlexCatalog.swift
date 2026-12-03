@@ -91,12 +91,19 @@ enum PlexCatalog {
             case .unplayed: parameters.append(URLQueryItem(name: "unwatched", value: "1"))
             }
             return paged(Route(path: path, query: parameters), offset: offset)
-        case .search(let term):
-            return route("/hubs/search", ("query", term), ("includeCollections", "1"), ("limit", "60"))
-        case .librarySearch(let term, let scope, let itemTypes):
-            guard let section = sectionKey(scope.id) else { throw MediaServerError.invalidURL }
+        case .search(let raw):
+            guard let term = CatalogSearchTerm(raw) else { throw MediaServerError.invalidURL }
+            switch term {
+            case .title(let name):
+                return route("/hubs/search", ("query", name), ("includeCollections", "1"), ("limit", "60"))
+            case .studio(let name):
+                let types = MediaServer.searchItemTypes.compactMap { typeNumbers[$0] }.joined(separator: ",")
+                return paged(route("/library/all", ("type", types), ("studio", name)))
+            }
+        case .librarySearch(let raw, let scope, let itemTypes):
+            guard let section = sectionKey(scope.id), let term = CatalogSearchTerm(raw) else { throw MediaServerError.invalidURL }
             let types = itemTypes.compactMap { typeNumbers[$0] }
-            return paged(route("/library/sections/\(section)/all", ("title", term),
+            return paged(route("/library/sections/\(section)/all", term.parameter(title: "title", studio: "studio"),
                                ("type", types.isEmpty ? nil : types.joined(separator: ","))), limit: scope.limit)
         case .peopleSearch(let term):
             return route("/hubs/search", ("query", term), ("limit", "24"))
@@ -174,7 +181,7 @@ enum PlexCatalog {
         let entries: [Entry]
         let metadata = container.metadata ?? []
         switch endpoint {
-        case .search:
+        case .search(let raw) where CatalogSearchTerm(raw)?.isTitleSearch == true:
             entries = (container.hubs ?? []).flatMap { $0.metadata ?? [] }.filter { $0.reason == nil }
         case .specialFeatures:
             entries = metadata.flatMap { $0.extras?.metadata ?? [] }.filter { !$0.isTrailer }

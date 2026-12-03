@@ -92,8 +92,7 @@ struct NativeSearchSections: Sendable {
     }
 
     static func channelMatches(_ term: String, in lineup: [Match]) -> [Match] {
-        let word = term.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !word.isEmpty, !word.lowercased().hasPrefix("studio:") else { return [] }
+        guard case .title(let word)? = CatalogSearchTerm(term) else { return [] }
         return lineup.filter {
             Category(type: $0.item.type) == .channels && $0.item.name.localizedStandardContains(word)
         }

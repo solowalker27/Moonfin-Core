@@ -366,11 +366,11 @@ struct SearchView: View {
         let lineups = channelLineups
         await lineups.retain(channelSources)
         guard !Task.isCancelled, request == searchQuery else { return }
-        guard !request.term.isEmpty else {
+        guard let term = CatalogSearchTerm(request.term) else {
             pending = []
             return
         }
-        let canSearchExtras = request.library == nil && !request.term.lowercased().hasPrefix("studio:")
+        let canSearchExtras = request.library == nil && term.isTitleSearch
         var phases: [NativeSearchSections.Phase] = [.titles]
         if canSearchExtras, !sources.isEmpty { phases.append(.people) }
         if canSearchExtras, !channelSources.isEmpty { phases.append(.channels) }

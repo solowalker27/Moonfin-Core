@@ -60,6 +60,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
             self.page([{"Id": "fixture-channel", "Name": "Télé Culture", "ChannelNumber": "7"},
                        {"Id": "orion-channel", "Name": "Orion Broadcast", "ChannelNumber": "8"},
                        {"Id": "arrival-channel", "Name": "Arrival Channel", "ChannelNumber": "9"}])
+        elif path == "/Users/fixture/Items" and query.get("Studios") == ["Moonfin Studio"] and "SearchTerm" not in query:
+            self.page([{"Id": "studio-film", "Name": "Movie by Moonfin Studio", "Type": "Movie"}])
         elif path == "/Users/fixture/Items" and "SearchTerm" in query:
             term = query["SearchTerm"][0].casefold()
             item = self.movie(server, "Alien")

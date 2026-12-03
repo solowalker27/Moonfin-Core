@@ -15,7 +15,7 @@ enum NativeSeerrSearch {
         }
 
         static func supports(_ term: String) -> Bool {
-            !term.isEmpty && !term.lowercased().hasPrefix("studio:")
+            CatalogSearchTerm(term)?.isTitleSearch == true
         }
 
         var client: SeerrClient {

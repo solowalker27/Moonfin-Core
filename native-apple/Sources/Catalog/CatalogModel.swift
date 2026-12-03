@@ -115,7 +115,15 @@ final class CatalogModel {
 
     func search(_ term: String) async throws -> [MediaItem] {
         if let server { return try await server.page(.search(term)).items }
-        return Self.demoItems.filter { $0.name.localizedStandardContains(term) }
+        guard let query = CatalogSearchTerm(term) else { return [] }
+        switch query {
+        case .title(let name):
+            return Self.demoItems.filter { $0.name.localizedStandardContains(name) }
+        case .studio(let name):
+            return Self.demoItems.filter { item in
+                item.studios?.contains { $0.name.caseInsensitiveCompare(name) == .orderedSame } == true
+            }
+        }
     }
 
     func genres(parent: MediaItem?, scope: GenreScope) async throws -> [GenreCategory] {

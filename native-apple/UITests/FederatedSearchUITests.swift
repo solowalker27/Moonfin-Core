@@ -3,6 +3,24 @@ import XCTest
 #if os(iOS)
 final class FederatedSearchUITests: XCTestCase {
     @MainActor
+    func testStudioPrefixSearchUsesTheAuthenticatedCatalogStudioFilter() throws {
+        let url = try fixtureURL()
+        let app = launchChooser()
+        signIn(on: url.appendingPathComponent("seerr"), with: app, password: nil)
+        tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)
+        XCTAssertTrue(app.buttons["catalog.library.books"].waitForExistence(timeout: 8), app.debugDescription)
+        openSearch(in: app)
+
+        let field = app.searchFields.firstMatch
+        tap(field)
+        field.typeText("STUDIO:Moonfin Studio")
+        XCTAssertTrue(app.buttons["Movie by Moonfin Studio"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["Requests"].exists)
+        XCTAssertFalse(app.staticTexts["People"].exists)
+        XCTAssertFalse(app.staticTexts["Channels"].exists)
+    }
+
+    @MainActor
     func testOrdinarySingleWordSearchSeparatesRequestsAndOpensTheAuthenticatedSeerrTitle() throws {
         let url = try fixtureURL()
         let app = launchChooser()

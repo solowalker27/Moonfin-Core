@@ -235,11 +235,14 @@ struct MediaServer: Sendable {
                 ("StartIndex", String(offset)), ("Limit", String(Self.pageSize)), ("SortBy", sort.rawValue),
                 ("SortOrder", sort == .title ? "Ascending" : "Descending"), ("Fields", cardFields),
                 ("Filters", filter == .all ? nil : filter.rawValue), ("EnableTotalRecordCount", "true"))
-        case .search(let term):
-            return try get(items, ("SearchTerm", term), ("Recursive", "true"), ("Limit", "60"), ("Fields", cardFields),
+        case .search(let raw):
+            guard let term = CatalogSearchTerm(raw) else { throw MediaServerError.invalidURL }
+            return try get(items, term.parameter(title: "SearchTerm", studio: "Studios"),
+                ("Recursive", "true"), ("Limit", "60"), ("Fields", cardFields),
                 ("IncludeItemTypes", Self.searchItemTypes.joined(separator: ",")))
-        case .librarySearch(let term, let scope, let itemTypes):
-            return try get(items, ("SearchTerm", term), ("ParentId", scope.id), ("Recursive", "true"),
+        case .librarySearch(let raw, let scope, let itemTypes):
+            guard let term = CatalogSearchTerm(raw) else { throw MediaServerError.invalidURL }
+            return try get(items, term.parameter(title: "SearchTerm", studio: "Studios"), ("ParentId", scope.id), ("Recursive", "true"),
                            ("Limit", String(scope.limit)), ("Fields", cardFields), ("IncludeItemTypes", itemTypes.joined(separator: ",")))
         case .peopleSearch(let term):
             return try get(["Persons"], ("UserId", session.userID), ("SearchTerm", term), ("Limit", "24"),
