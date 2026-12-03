@@ -10,6 +10,7 @@ struct SearchView: View {
     @State private var responses: [NativeSearchSections.Phase: NativeSearchSections.Response] = [:]
     @State private var loadedQuery: SearchQuery?
     @State private var selectedCategory: NativeSearchSections.Category?
+    @State private var selectedLibraryID: String?
     @State private var channelLineups = SearchChannelLineups()
     @State private var error: String?
     @State private var foreignSelection: FederatedSearch.Hit?
@@ -26,17 +27,27 @@ struct SearchView: View {
     private var history: [String] {
         kidsModePolicy.enabled ? [] : NativeSearchHistory(data: savedSearches).recent(for: accountID)
     }
-    private var smartAllowed: Bool { !kidsModePolicy.enabled && smartAvailability?.enabled == true }
+    private var smartAllowed: Bool { scopedLibrary == nil && !kidsModePolicy.enabled && smartAvailability?.enabled == true }
+
+    private var libraryScopes: [CatalogSearchLibrary] {
+        guard kidsModePolicy.allows(.libraries), let server = catalog.server else { return [] }
+        return CatalogSearchLibrary.options(libraries: catalog.libraries, session: server.session)
+    }
+
+    private var scopedLibrary: CatalogSearchLibrary? { libraryScopes.first { $0.id == selectedLibraryID } }
 
     private var canSearchOtherServers: Bool { !kidsModePolicy.enabled && accounts.federatedSearchSources.count > 1 }
     private var searchQuery: SearchQuery {
-        SearchQuery(term: term, sources: canSearchOtherServers && searchOtherOpenServers ? accounts.federatedSearchSources : [],
-                    channelSearchAllowed: kidsModePolicy.allows(.liveTV))
+        let library = scopedLibrary
+        let sources = library == nil && canSearchOtherServers && searchOtherOpenServers ? accounts.federatedSearchSources : []
+        return SearchQuery(term: term, sources: sources, library: library,
+                           channelSearchAllowed: library == nil && kidsModePolicy.allows(.liveTV))
     }
 
     private struct SearchQuery: Equatable, Sendable {
         let term: String
         let sources: [ServerSession]
+        let library: CatalogSearchLibrary?
         let channelSearchAllowed: Bool
     }
 
@@ -122,8 +133,11 @@ struct SearchView: View {
         #else
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Movies, shows, artists")
         #endif
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if !libraryScopes.isEmpty { libraryScopeMenu }
+        }
         .toolbar {
-            if canSearchOtherServers {
+            if canSearchOtherServers && scopedLibrary == nil {
                 ToolbarItem {
                     Menu("Search Scope", systemImage: "server.rack") {
                         Picker("Search Scope", selection: $searchOtherOpenServers) {
@@ -140,10 +154,41 @@ struct SearchView: View {
             if let remoteInput { query = remoteInput.text }
         }
         .onChange(of: searchQuery) { selectedCategory = nil }
+        .task {
+            if kidsModePolicy.allows(.libraries) { await catalog.loadLibraries() }
+        }
         .task(id: searchQuery) { await search(searchQuery) }
         .task(id: kidsModePolicy.enabled) { await checkSmartSearch() }
         .task(id: SmartQuery(term: term, allowed: smartAllowed)) { await smartSearch(term) }
         .onSubmit(of: .search) { remember(term) }
+    }
+
+    private var libraryScopeMenu: some View {
+        HStack {
+            Menu {
+                Picker("Search Library", selection: $selectedLibraryID) {
+                    Text("All Libraries").tag(nil as String?)
+                    ForEach(libraryScopes) { library in
+                        Text(library.title).tag(Optional(library.id))
+                    }
+                }
+            } label: {
+                Label {
+                    if let scopedLibrary { Text(scopedLibrary.title) } else { Text("All Libraries") }
+                } icon: {
+                    Image(systemName: "books.vertical")
+                }
+            }
+            .accessibilityIdentifier("catalog.search.library-scope")
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, CatalogLayout.inset)
+        .padding(.vertical, 8)
+        #if os(iOS)
+        .background(.bar)
+        #else
+        .background(.regularMaterial)
+        #endif
     }
 
     private var recentSearches: some View {
@@ -271,7 +316,7 @@ struct SearchView: View {
             pending = []
             return
         }
-        let canSearchExtras = !request.term.lowercased().hasPrefix("studio:")
+        let canSearchExtras = request.library == nil && !request.term.lowercased().hasPrefix("studio:")
         var phases: [NativeSearchSections.Phase] = [.titles]
         if canSearchExtras, !sources.isEmpty { phases.append(.people) }
         if canSearchExtras, !channelSources.isEmpty { phases.append(.channels) }
@@ -283,6 +328,10 @@ struct SearchView: View {
         }
 
         await NativeSearchSections().run(phases: phases) { phase in
+            if let library = request.library, let source = sources.first {
+                let items = try await library.search(request.term, on: MediaServer(session: source))
+                return .init(matches: items.map { .init(item: $0, session: source) })
+            }
             if sources.isEmpty {
                 let items = try await localCatalog.search(request.term)
                 return .init(matches: items.map { .init(item: $0, session: nil) })

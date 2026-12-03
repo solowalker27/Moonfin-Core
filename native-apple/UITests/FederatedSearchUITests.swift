@@ -3,6 +3,35 @@ import XCTest
 #if os(iOS)
 final class FederatedSearchUITests: XCTestCase {
     @MainActor
+    func testReadingRoomSearchScopesBothBookTypesAndRestoresGlobalPeopleAndChannels() throws {
+        let url = try fixtureURL()
+        let app = launchChooser()
+        signIn(on: url.appendingPathComponent("scope"), with: app, password: nil)
+        tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)
+        XCTAssertTrue(app.buttons["catalog.library.books"].waitForExistence(timeout: 8), app.debugDescription)
+        openSearch(in: app)
+        let libraryScope = app.buttons["catalog.search.library-scope"]
+        tap(libraryScope)
+        tap(app.buttons["Scope Reading Room"])
+
+        let field = app.searchFields.firstMatch
+        tap(field)
+        field.typeText("Orion")
+        XCTAssertTrue(app.buttons["Orion Local Book"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Orion Local Audiobook"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["Orion Global Film"].exists)
+        XCTAssertFalse(app.buttons["Orion Person"].exists)
+        XCTAssertFalse(app.buttons["Orion Broadcast"].exists)
+
+        tap(libraryScope)
+        tap(app.buttons["All Libraries"])
+        XCTAssertTrue(app.buttons["Orion Global Film"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Orion Person"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Orion Broadcast"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["Orion Local Book"].exists)
+    }
+
+    @MainActor
     func testSearchesTwoOpenServersAndUsesTheForeignProfilesPINBeforeShowingItsTitle() throws {
         let app = try launchWithTwoOpenServers()
         tap(app.tabBars.buttons["Search"])
@@ -109,31 +138,45 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
-    private func signIn(on address: URL, with app: XCUIApplication) {
+    private func signIn(on address: URL, with app: XCUIApplication, password: String? = "fixture-password") {
         let addressField = app.textFields["login.address"]
         let username = app.textFields["login.username"]
-        let password = app.secureTextFields["login.password"]
         scrollTo(addressField, in: app)
         tap(addressField)
         addressField.typeText(address.absoluteString)
         scrollTo(username, in: app)
         tap(username)
         username.typeText("fixture-viewer")
-        scrollTo(password, in: app)
-        tap(password)
-        password.typeText("fixture-password")
+        if let password {
+            let field = app.secureTextFields["login.password"]
+            scrollTo(field, in: app)
+            tap(field)
+            field.typeText(password)
+        }
         let signIn = app.buttons["login.signIn"]
         scrollTo(signIn, in: app)
         tap(signIn)
         XCTAssertTrue(addressField.waitForNonExistence(timeout: 12))
-        let postponePasswordSave = app.sheets["Save Password?"].buttons["Not Now"]
-        if postponePasswordSave.waitForExistence(timeout: 3) { postponePasswordSave.tap() }
+        if password != nil {
+            let postponePasswordSave = app.sheets["Save Password?"].buttons["Not Now"]
+            if postponePasswordSave.waitForExistence(timeout: 3) { postponePasswordSave.tap() }
+        }
         XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 12))
     }
 
     @MainActor
+    private func openSearch(in app: XCUIApplication) {
+        let tab = app.buttons.matching(identifier: "magnifyingglass").firstMatch
+        XCTAssertTrue(tab.waitForExistence(timeout: 8), app.debugDescription)
+        if !tab.isHittable { app.swipeDown() }
+        XCTAssertTrue(tab.isHittable, app.debugDescription)
+        tab.tap()
+        XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+    }
+
+    @MainActor
     private func scrollTo(_ element: XCUIElement, in app: XCUIApplication) {
-        for _ in 0..<5 where !element.isHittable { app.swipeUp() }
+        for _ in 0..<12 where !element.isHittable { app.swipeUp() }
     }
 
     @MainActor

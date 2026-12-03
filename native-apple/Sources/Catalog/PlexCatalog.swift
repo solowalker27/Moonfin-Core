@@ -4,6 +4,14 @@ enum PlexCatalog {
     private static let sectionPrefix = "plex-section:"
     private static let personPrefix = "plex-person:"
     private static let supportedItems = "1,2,3,4,8,9,10,15,18"
+    private static let typeNumbers = ["Movie": "1", "Series": "2", "Season": "3", "Episode": "4",
+                                      "MusicArtist": "8", "MusicAlbum": "9", "Audio": "10", "BoxSet": "18"]
+
+    static func sectionKey(_ id: String) -> String? {
+        guard id.hasPrefix(sectionPrefix) else { return nil }
+        let key = String(id.dropFirst(sectionPrefix.count))
+        return key.isPlexNumber ? key : nil
+    }
 
     struct Route {
         let path: String
@@ -85,6 +93,11 @@ enum PlexCatalog {
             return paged(Route(path: path, query: parameters), offset: offset)
         case .search(let term):
             return route("/hubs/search", ("query", term), ("includeCollections", "1"), ("limit", "60"))
+        case .librarySearch(let term, let scope, let itemTypes):
+            guard let section = sectionKey(scope.id) else { throw MediaServerError.invalidURL }
+            let types = itemTypes.compactMap { typeNumbers[$0] }
+            return paged(route("/library/sections/\(section)/all", ("title", term),
+                               ("type", types.isEmpty ? nil : types.joined(separator: ","))), limit: scope.limit)
         case .peopleSearch(let term):
             return route("/hubs/search", ("query", term), ("limit", "24"))
         case .detail(let id):

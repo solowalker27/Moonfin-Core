@@ -97,6 +97,7 @@ struct MediaServer: Sendable {
         case libraries
         case items(parentID: String?, startIndex: Int, sort: LibrarySort, filter: LibraryFilter)
         case search(String)
+        case librarySearch(String, scope: CatalogSearchLibrary, itemTypes: [String])
         case peopleSearch(String)
         case detail(String)
         case resume(startIndex: Int?)
@@ -118,6 +119,8 @@ struct MediaServer: Sendable {
     }
 
     static let pageSize = 60
+    static let searchItemTypes = ["Movie", "Series", "Season", "Episode", "Video", "MusicAlbum", "MusicArtist", "MusicVideo",
+                                  "Audio", "AudioBook", "Book", "BoxSet", "Trailer", "Program", "Playlist", "Photo", "PhotoAlbum", "Folder"]
     let session: ServerSession
 
     private static let transport: URLSession = {
@@ -206,6 +209,10 @@ struct MediaServer: Sendable {
     }
 
     func request(for endpoint: Endpoint) throws -> URLRequest {
+        if case .librarySearch(_, let scope, let itemTypes) = endpoint {
+            guard scope.accountID == session.accountID, !session.token.isEmpty else { throw MediaServerError.http(401) }
+            guard scope.itemTypeBatches.contains(itemTypes) else { throw MediaServerError.invalidURL }
+        }
         if session.kind == .plex {
             let route = try PlexCatalog.route(for: endpoint)
             var request = URLRequest(url: try PlexCatalog.url(base: session.baseURL, path: route.path, query: route.query))
@@ -230,7 +237,10 @@ struct MediaServer: Sendable {
                 ("Filters", filter == .all ? nil : filter.rawValue), ("EnableTotalRecordCount", "true"))
         case .search(let term):
             return try get(items, ("SearchTerm", term), ("Recursive", "true"), ("Limit", "60"), ("Fields", cardFields),
-                ("IncludeItemTypes", "Movie,Series,Season,Episode,Video,MusicAlbum,MusicArtist,MusicVideo,Audio,AudioBook,Book,BoxSet,Trailer,Program,Playlist,Photo,PhotoAlbum,Folder"))
+                ("IncludeItemTypes", Self.searchItemTypes.joined(separator: ",")))
+        case .librarySearch(let term, let scope, let itemTypes):
+            return try get(items, ("SearchTerm", term), ("ParentId", scope.id), ("Recursive", "true"),
+                           ("Limit", String(scope.limit)), ("Fields", cardFields), ("IncludeItemTypes", itemTypes.joined(separator: ",")))
         case .peopleSearch(let term):
             return try get(["Persons"], ("UserId", session.userID), ("SearchTerm", term), ("Limit", "24"),
                            ("EnableImageTypes", "Primary"))

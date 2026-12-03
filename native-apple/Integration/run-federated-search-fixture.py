@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serve two authenticated Jellyfin-compatible search fixtures on loopback."""
+"""Serve authenticated Jellyfin-compatible federated and library search fixtures."""
 
 import argparse
 import json
@@ -29,21 +29,35 @@ class FixtureHandler(BaseHTTPRequestHandler):
             self.reply({"enabled": server == "alpha"})
         elif path == "/Users/fixture/Views":
             self.page([{"Id": "movies", "Name": f"{server.title()} Movies", "Type": "CollectionFolder",
-                        "CollectionType": "movies"}])
+                        "CollectionType": "movies"},
+                       {"Id": "books", "Name": f"{server.title()} Reading Room", "Type": "CollectionFolder",
+                        "CollectionType": "books"}])
         elif path == "/Persons":
             if query.get("SearchTerm", [""])[0].casefold() == "alice":
                 self.people_ready.wait(timeout=30)
                 self.page([{"Id": "alice-person", "Name": "Alice Actor"}])
+            elif query.get("SearchTerm", [""])[0].casefold() == "orion":
+                self.page([{"Id": "orion-person", "Name": "Orion Person"}])
             else:
                 self.page([])
         elif path == "/LiveTv/Channels":
-            self.page([{"Id": "fixture-channel", "Name": "Télé Culture", "ChannelNumber": "7"}])
+            self.page([{"Id": "fixture-channel", "Name": "Télé Culture", "ChannelNumber": "7"},
+                       {"Id": "orion-channel", "Name": "Orion Broadcast", "ChannelNumber": "8"}])
         elif path == "/Users/fixture/Items" and "SearchTerm" in query:
             term = query["SearchTerm"][0].casefold()
             item = self.movie(server, "Alien")
             if term == "alice":
                 self.page([{"Id": "alice-film", "Name": "Alice Film", "Type": "Movie"},
                            {"Id": "alice-show", "Name": "Alice Show", "Type": "Series"}])
+            elif term == "orion" and query.get("ParentId") == ["books"]:
+                media_type = query.get("IncludeItemTypes", [None])[0]
+                books = {"Book": "Orion Local Book", "AudioBook": "Orion Local Audiobook"}
+                if media_type not in books or query.get("Recursive") != ["true"] or query.get("Limit") != ["24"]:
+                    self.send_error(422)
+                    return
+                self.page([{"Id": f"orion-{media_type}", "Name": books[media_type], "Type": media_type}])
+            elif term == "orion" and "ParentId" not in query:
+                self.page([{"Id": "orion-film", "Name": "Orion Global Film", "Type": "Movie"}])
             else:
                 self.page([item] if term in item["Name"].casefold() else [])
         elif path == "/Users/fixture/Items" and query.get("ParentId") == ["movies"]:
@@ -63,8 +77,10 @@ class FixtureHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         body = json.loads(self.rfile.read(length) or b"{}")
         if path == "/Users/AuthenticateByName":
-            expected = {"Username": "fixture-viewer", "Pw": "fixture-password"}
-            if body == expected:
+            expected = [{"Username": "fixture-viewer", "Pw": "fixture-password"}]
+            if server == "scope":
+                expected.append({"Username": "fixture-viewer", "Pw": ""})
+            if body in expected:
                 self.reply({"AccessToken": f"{server}-fixture-token",
                             "User": {"Id": "fixture", "Name": "Fixture Viewer"}})
             else:
@@ -78,7 +94,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
     def target(self):
         address = urlsplit(self.path)
         _, server, *rest = address.path.split("/")
-        if server not in ("alpha", "beta"):
+        if server not in ("alpha", "beta", "scope"):
             self.send_error(404)
             return None
         return server, "/" + "/".join(rest), parse_qs(address.query)
