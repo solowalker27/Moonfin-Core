@@ -18,6 +18,7 @@ struct HomeLayout {
         var rewatchOptions: RewatchOptions?
         var customRows: [HomeCustomRow]?
         var externalRows: [ExternalHomeRow]?
+        var hiddenMoonbaseExternalRows: Set<String>?
         var releaseCalendarOptions: HomeReleaseCalendarOptions?
     }
 
@@ -74,7 +75,9 @@ struct HomeLayout {
         var rows = externalRows(accountID: accountID)
         if let original {
             guard row.id == original.id, let index = rows.firstIndex(of: original) else { return false }
-            rows[index] = row
+            var edited = row
+            edited.linkedMoonbaseSectionID = original.linkedMoonbaseSectionID
+            rows[index] = edited
         } else {
             guard !rows.contains(where: { $0.id == row.id }) else { return false }
             rows.append(row)
@@ -86,9 +89,31 @@ struct HomeLayout {
 
     mutating func removeExternalRow(_ id: UUID, accountID: String) {
         guard let row = externalRows(accountID: accountID).first(where: { $0.id == id }) else { return }
+        var hidden = accounts[accountID]?.hiddenMoonbaseExternalRows ?? []
+        hidden.insert(row.moonbaseSectionID.lowercased())
+        accounts[accountID, default: AccountLayout()].hiddenMoonbaseExternalRows = hidden
         accounts[accountID]?.externalRows?.removeAll { $0.id == id }
         accounts[accountID]?.explicitlyEnabled?.remove(row.chart.homeRowID)
         accounts[accountID]?.order.removeAll { $0 == row.chart.homeRowID }
+    }
+
+    mutating func importMoonbaseRows(_ incoming: [MoonbaseHomeSections.ImportedRow], accountID: String) -> Int {
+        var local = externalRows(accountID: accountID)
+        let hidden = accounts[accountID]?.hiddenMoonbaseExternalRows ?? []
+        var imported = 0
+        for entry in incoming {
+            let remote = entry.row.moonbaseSectionID
+            guard !hidden.contains(remote.lowercased()) else { continue }
+            if let index = local.firstIndex(where: { $0.moonbaseSectionID.caseInsensitiveCompare(remote) == .orderedSame }) {
+                local[index].linkedMoonbaseSectionID = remote
+            } else {
+                local.append(entry.row)
+                setEnabled(entry.enabled, row: entry.row.chart.homeRowID, accountID: accountID)
+                imported += 1
+            }
+        }
+        if !local.isEmpty { accounts[accountID, default: AccountLayout()].externalRows = local }
+        return imported
     }
 
     func recommendations(accountID: String) -> HomeRecommendationOptions {

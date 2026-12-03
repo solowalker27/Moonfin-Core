@@ -114,7 +114,8 @@ struct HomeView: View {
     private var externalRowsFeature: ExternalHomeRowsFeature? {
         guard let discoverContext, let status = externalCharts.currentAvailability(for: discoverContext) else { return nil }
         let kinds = ExternalHomeRow.Kind.allCases.filter { status.offers($0.source, kidsMode: kidsModePolicy) }
-        return ExternalHomeRowsFeature(client: ExternalChartsClient(context: discoverContext), kinds: kinds)
+        return ExternalHomeRowsFeature(client: ExternalChartsClient(context: discoverContext), kinds: kinds,
+                                       supportsSettingsSync: status.installed != false && status.syncEnabled != false)
     }
 
     private var chartQuery: ExternalChartHome.Query? {

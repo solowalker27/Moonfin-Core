@@ -1,0 +1,254 @@
+import Foundation
+
+enum MoonbaseHomeDeviceProfile: String {
+    case mobile, tv
+
+    static var current: Self {
+        #if os(tvOS)
+        .tv
+        #else
+        .mobile
+        #endif
+    }
+}
+
+struct MoonbaseHomeLayoutSnapshot {
+    let profile: MoonbaseHomeDeviceProfile
+    let revision: Int64?
+    let sections: MoonbaseHomeSections?
+
+    init(envelope: Data, profile: MoonbaseHomeDeviceProfile) throws {
+        self.profile = profile
+        let settings = try MoonbaseHomeJSON.object(envelope)
+        revision = MoonbaseHomeJSON.value("lastUpdated", in: settings) as? Int64
+        let device = MoonbaseHomeJSON.value(profile.rawValue, in: settings) as? [String: Any]
+        sections = try device.flatMap { try MoonbaseHomeSections.fromProfile($0) }
+    }
+
+    func matchesRevision(of current: Self) -> Bool {
+        guard let revision, revision > 0, let sections else { return false }
+        return profile == current.profile && revision == current.revision && sections == current.sections
+    }
+}
+
+struct MoonbaseHomeSections: Equatable, Sendable {
+    struct ImportedRow {
+        let row: ExternalHomeRow
+        let enabled: Bool
+    }
+
+    struct Append {
+        let layout: MoonbaseHomeSections
+        let added: [String]
+    }
+
+    private let bytes: Data
+
+    private init(_ sections: [[String: Any]]) throws {
+        bytes = try JSONSerialization.data(withJSONObject: sections, options: [.sortedKeys])
+    }
+
+    fileprivate static func fromProfile(_ profile: [String: Any]) throws -> Self? {
+        let raw = MoonbaseHomeJSON.value("homeSections", in: profile)
+        guard let items = raw as? [[String: Any]] else { return nil }
+        return try Self(items)
+    }
+
+    fileprivate func items() throws -> [[String: Any]] {
+        guard let items = try JSONSerialization.jsonObject(with: bytes) as? [[String: Any]] else {
+            throw MediaServerError.invalidResponse
+        }
+        return items
+    }
+
+    func importedRows() throws -> [ImportedRow] {
+        try items().enumerated().sorted { left, right in
+            let a = MoonbaseHomeJSON.value("order", in: left.element) as? Int ?? left.offset
+            let b = MoonbaseHomeJSON.value("order", in: right.element) as? Int ?? right.offset
+            return a == b ? left.offset < right.offset : a < b
+        }.compactMap { Self.imported($0.element) }
+    }
+
+    func appending(_ rows: [ExternalHomeRow], enabled: (ExternalHomeRow) -> Bool) throws -> Append? {
+        var all = try items()
+        var ids = Set(all.compactMap(Self.sectionID).map { $0.lowercased() })
+        var order = max(all.count - 1, all.compactMap { MoonbaseHomeJSON.value("order", in: $0) as? Int }.max() ?? -1)
+        var added: [String] = []
+        for row in rows where row.linkedMoonbaseSectionID == nil {
+            let id = row.moonbaseSectionID
+            guard ids.insert(id.lowercased()).inserted else { continue }
+            guard order < Int.max else { throw MediaServerError.invalidResponse }
+            order += 1
+            all.append(try Self.section(row, enabled: enabled(row), order: order))
+            added.append(id)
+        }
+        guard !added.isEmpty else { return nil }
+        return try Append(layout: Self(all), added: added)
+    }
+
+    fileprivate func contains(_ ids: [String]) throws -> Bool {
+        let present = Set(try items().compactMap(Self.sectionID).map { $0.lowercased() })
+        return ids.allSatisfy { present.contains($0.lowercased()) }
+    }
+
+    private static func sectionID(_ section: [String: Any]) -> String? {
+        guard MoonbaseHomeJSON.text("kind", in: section)?.lowercased() == "plugindynamic",
+              MoonbaseHomeJSON.text("pluginSource", in: section)?.lowercased() == "custom" else { return nil }
+        return MoonbaseHomeJSON.text("pluginSection", in: section)
+    }
+
+    private static func section(_ row: ExternalHomeRow, enabled: Bool, order: Int) throws -> [String: Any] {
+        let definition: [String: Any] = [
+            "source": row.kind.source.rawValue,
+            "type": row.kind.requestType,
+            "params": row.parameters,
+            "sort_by": row.sort == .original ? "none" : row.sort.rawValue,
+            "sort_order": row.order == .ascending ? "asc" : "desc",
+            "show_user_ratings": row.showsUserRatings
+        ]
+        let bytes = try JSONSerialization.data(withJSONObject: definition, options: [.sortedKeys])
+        return [
+            "kind": "pluginDynamic", "type": "none", "pluginSource": "custom", "serverId": "custom",
+            "pluginSection": row.moonbaseSectionID, "pluginDisplayText": row.title,
+            "pluginAdditionalData": String(decoding: bytes, as: UTF8.self), "enabled": enabled, "order": order
+        ]
+    }
+
+    private static func imported(_ section: [String: Any]) -> ImportedRow? {
+        guard let id = sectionID(section),
+              let title = MoonbaseHomeJSON.text("pluginDisplayText", in: section),
+              let additional = MoonbaseHomeJSON.text("pluginAdditionalData", in: section),
+              let definition = try? MoonbaseHomeJSON.object(Data(additional.utf8)),
+              let source = MoonbaseHomeJSON.text("source", in: definition),
+              let type = MoonbaseHomeJSON.text("type", in: definition),
+              let kind = ExternalHomeRow.Kind.allCases.first(where: { $0.source.rawValue == source && $0.requestType == type }),
+              let parameters = MoonbaseHomeJSON.value("params", in: definition) as? [String: String] else { return nil }
+        let sort = MoonbaseHomeJSON.text("sort_by", in: definition).flatMap(ExternalHomeRow.Sort.init(rawValue:)) ?? .original
+        let order: ExternalHomeRow.Order = MoonbaseHomeJSON.text("sort_order", in: definition) == "asc" ? .ascending : .descending
+        let raw = ExternalHomeRow(id: UUID(), title: title, kind: kind, parameters: parameters, sort: sort, order: order,
+                                  showsUserRatings: MoonbaseHomeJSON.value("show_user_ratings", in: definition) as? Bool == true)
+        // Reapply the same provider-domain and identifier validation used by
+        // the editor before accepting settings authored on another client.
+        guard var validated = try? ExternalHomeRow.Draft(raw).row(id: raw.id) else { return nil }
+        validated.linkedMoonbaseSectionID = id
+        return ImportedRow(row: validated, enabled: MoonbaseHomeJSON.value("enabled", in: section) as? Bool ?? true)
+    }
+}
+
+struct MoonbaseHomeSettingsClient {
+    enum Endpoint {
+        case settings, resolved(MoonbaseHomeDeviceProfile), publish(MoonbaseHomeDeviceProfile, MoonbaseHomeSections)
+    }
+
+    struct Receipt {
+        let incoming: [MoonbaseHomeSections.ImportedRow]
+        let published: Int
+        var deferred = false
+    }
+
+    let server: MediaServer
+    var companion: PlexMoonbaseEndpoint? = nil
+
+    private var connection: MoonbaseFeatureConnection { .init(server: server, companion: companion) }
+
+    func request(_ endpoint: Endpoint) throws -> URLRequest {
+        guard !server.session.token.isEmpty else { throw MediaServerError.http(401) }
+        var request: URLRequest
+        switch endpoint {
+        case .settings:
+            request = try connection.request(path: ["Moonfin", "Settings"])
+        case .resolved(let profile):
+            request = try connection.request(path: ["Moonfin", "Settings", "Resolved", profile.rawValue])
+        case .publish(let profile, let sections):
+            let body = try JSONSerialization.data(withJSONObject: [
+                "profile": ["homeSections": sections.items()],
+                "clientId": "moonfin-native-apple"
+            ])
+            request = try connection.request(path: ["Moonfin", "Settings", "Profile", profile.rawValue],
+                                             method: "POST", body: body)
+        }
+        if let authorization = request.value(forHTTPHeaderField: "Authorization"), authorization.hasPrefix("Emby ") {
+            request.setValue("MediaBrowser " + authorization.dropFirst("Emby ".count), forHTTPHeaderField: "Authorization")
+        }
+        return request
+    }
+
+    func synchronize(profile: MoonbaseHomeDeviceProfile = .current, layout: HomeLayout) async throws -> Receipt {
+        let accountID = server.session.accountID
+        let rows = layout.externalRows(accountID: accountID)
+        let unlinked = rows.filter { $0.linkedMoonbaseSectionID == nil }
+        guard !unlinked.isEmpty else { return try await Receipt(incoming: resolved(profile), published: 0) }
+        guard let initial = try await snapshot(profile), let revision = initial.revision, revision > 0,
+              let remote = initial.sections else {
+            return try await Receipt(incoming: resolved(profile), published: 0, deferred: true)
+        }
+
+        let orderedIDs = layout.rows(defaults: unlinked.map { $0.chart.homeRowID }, accountID: accountID)
+        let ordered = orderedIDs.compactMap { id in unlinked.first { $0.chart.homeRowID == id } }
+        guard let append = try remote.appending(ordered, enabled: {
+            layout.isEnabled(row: $0.chart.homeRowID, accountID: accountID)
+        }) else {
+            return try await Receipt(incoming: resolved(profile), published: 0)
+        }
+
+        // Moonbase merges fields but replaces this array. The envelope
+        // revision is metadata, so recheck the complete layout before POST.
+        guard let current = try await snapshot(profile), initial.matchesRevision(of: current) else {
+            throw MoonbaseHomeSyncError.changed
+        }
+        try Task.checkCancellation()
+        let response = try MoonbaseHomeJSON.object(await connection.send(request(.publish(profile, append.layout))))
+        guard MoonbaseHomeJSON.value("success", in: response) as? Bool == true else { throw MediaServerError.invalidResponse }
+        guard let written = try await snapshot(profile)?.sections, try written.contains(append.added) else {
+            throw MoonbaseHomeSyncError.unconfirmed
+        }
+        return try Receipt(incoming: written.importedRows(), published: append.added.count)
+    }
+
+    private func snapshot(_ profile: MoonbaseHomeDeviceProfile) async throws -> MoonbaseHomeLayoutSnapshot? {
+        do {
+            return try MoonbaseHomeLayoutSnapshot(envelope: await connection.send(request(.settings)), profile: profile)
+        } catch MediaServerError.http(404) {
+            return nil
+        }
+    }
+
+    private func resolved(_ profile: MoonbaseHomeDeviceProfile) async throws -> [MoonbaseHomeSections.ImportedRow] {
+        do {
+            let raw = try MoonbaseHomeJSON.object(await connection.send(request(.resolved(profile))))
+            return try MoonbaseHomeSections.fromProfile(raw)?.importedRows() ?? []
+        } catch MediaServerError.http(404) {
+            return []
+        }
+    }
+}
+
+private enum MoonbaseHomeSyncError: LocalizedError {
+    case changed, unconfirmed
+
+    var errorDescription: String? {
+        switch self {
+        case .changed: "The server’s Home layout changed during sync. Try again to use its latest layout."
+        case .unconfirmed: "Moonbase couldn’t confirm the new rows. Sync again to check its current layout."
+        }
+    }
+}
+
+private enum MoonbaseHomeJSON {
+    static func object(_ data: Data) throws -> [String: Any] {
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw MediaServerError.invalidResponse
+        }
+        return object
+    }
+
+    static func value(_ key: String, in object: [String: Any]) -> Any? {
+        object[key] ?? object.first { $0.key.caseInsensitiveCompare(key) == .orderedSame }?.value
+    }
+
+    static func text(_ key: String, in object: [String: Any]) -> String? {
+        guard let token = value(key, in: object) as? String else { return nil }
+        let stripped = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        return stripped.isEmpty ? nil : stripped
+    }
+}

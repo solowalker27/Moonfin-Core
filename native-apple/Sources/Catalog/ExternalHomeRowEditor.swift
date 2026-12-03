@@ -3,6 +3,7 @@ import SwiftUI
 struct ExternalHomeRowsFeature {
     let client: ExternalChartsClient
     let kinds: [ExternalHomeRow.Kind]
+    let supportsSettingsSync: Bool
 }
 
 struct ExternalHomeRowsEditor: View {
@@ -10,6 +11,9 @@ struct ExternalHomeRowsEditor: View {
     let feature: ExternalHomeRowsFeature?
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
+    @State private var syncTask: Task<Void, Never>?
+    @State private var syncResult: String?
+    @State private var syncError: String?
 
     private var rows: [ExternalHomeRow] { HomeLayout(data: layoutData).externalRows(accountID: accountID) }
 
@@ -24,6 +28,19 @@ struct ExternalHomeRowsEditor: View {
                             Label("Add External Row", systemImage: "plus")
                         }
                         .accessibilityIdentifier("home.external-rows.add")
+                    }
+                }
+                if let feature, feature.supportsSettingsSync {
+                    Section {
+                        Button("Sync With Moonbase", systemImage: "arrow.triangle.2.circlepath") {
+                            syncTask = Task { await synchronize(using: feature.client) }
+                        }
+                        .accessibilityIdentifier("home.external-rows.sync")
+                        if syncTask != nil {
+                            ProgressView("Syncing External Rows")
+                        } else if let syncResult {
+                            Text(syncResult).font(.footnote).foregroundStyle(.secondary)
+                        }
                     }
                 }
                 if !rows.isEmpty {
@@ -43,7 +60,42 @@ struct ExternalHomeRowsEditor: View {
                 }
             }
         }
+        .disabled(syncTask != nil)
         .navigationTitle("External Rows")
+        .onDisappear { syncTask?.cancel() }
+        .alert("Couldn’t Sync External Rows", isPresented: Binding(get: { syncError != nil }, set: { if !$0 { syncError = nil } })) {
+            Button("OK", role: .cancel) { syncError = nil }
+        } message: {
+            Text(syncError ?? "")
+        }
+    }
+
+    private func synchronize(using charts: ExternalChartsClient) async {
+        defer { syncTask = nil }
+        guard kidsModePolicy.allows(.requests), charts.server.session.accountID == accountID else { return }
+        syncResult = nil
+        let client = MoonbaseHomeSettingsClient(server: charts.server, companion: charts.companion)
+        do {
+            let result = try await client.synchronize(layout: HomeLayout(data: layoutData))
+            guard !Task.isCancelled else { return }
+            var layout = HomeLayout(data: layoutData)
+            let imported = layout.importMoonbaseRows(result.incoming, accountID: accountID)
+            layoutData = layout.data
+            var messages: [String] = []
+            if imported > 0 {
+                messages.append(imported == 1 ? String(localized: "Imported 1 row.") : String(localized: "Imported \(imported) rows."))
+            }
+            if result.published > 0 {
+                messages.append(result.published == 1 ? String(localized: "Published 1 new row.") :
+                                String(localized: "Published \(result.published) new rows."))
+            }
+            if result.deferred {
+                messages.append(String(localized: "Publishing needs an existing Moonbase layout for this device profile."))
+            }
+            syncResult = messages.isEmpty ? String(localized: "External rows are up to date.") : messages.joined(separator: " ")
+        } catch where !Task.isCancelled {
+            syncError = error.localizedDescription
+        } catch {}
     }
 }
 

@@ -98,6 +98,11 @@ struct ExternalHomeRow: Codable, Hashable, Identifiable, Sendable {
     let sort: Sort
     let order: Order
     let showsUserRatings: Bool
+    var linkedMoonbaseSectionID: String?
+
+    var moonbaseSectionID: String {
+        linkedMoonbaseSectionID ?? "custom_row_" + id.uuidString.lowercased()
+    }
 
     var chart: ExternalChart {
         ExternalChart(id: "custom:" + id.uuidString.lowercased(), title: title, source: kind.source,
