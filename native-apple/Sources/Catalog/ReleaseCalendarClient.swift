@@ -60,6 +60,8 @@ struct ReleaseCalendarEntry: Identifiable, Sendable {
     var tmdbID: Int?
     var imdbID: String?
     var badge: String?
+    var posterURL: URL?
+    var stillURL: URL?
 
     var reminderKey: String? {
         if release == .airing {
@@ -86,10 +88,22 @@ struct ReleaseCalendarFilter {
     var showSpecials = false
     var releases = Set(ReleaseCalendarEntry.Release.allCases)
     var libraryIDs: Set<String> = []
+    var scope = ReleaseCalendarScope.everything
+    var spoilerSafe = false
 
-    func allows(_ entry: ReleaseCalendarEntry) -> Bool {
-        releases.contains(entry.release) && (showSpecials || entry.season != 0) &&
-            (libraryIDs.isEmpty || !libraryIDs.isDisjoint(with: entry.libraryIDs))
+    var requiresProgress: Bool { scope == .myShows || spoilerSafe }
+
+    func allows(_ entry: ReleaseCalendarEntry) -> Bool { allows(entry, progress: [:]) }
+
+    func allows(_ entry: ReleaseCalendarEntry, progress: [String: ReleaseCalendarSeriesProgress]) -> Bool {
+        guard releases.contains(entry.release), showSpecials || entry.season != 0,
+              libraryIDs.isEmpty || !libraryIDs.isDisjoint(with: entry.libraryIDs) else { return false }
+        guard scope == .myShows, entry.isEpisode else { return true }
+        return entry.itemID.flatMap { progress[$0]?.followed } == true
+    }
+
+    func hidesSpoilers(_ entry: ReleaseCalendarEntry, progress: [String: ReleaseCalendarSeriesProgress]) -> Bool {
+        spoilerSafe && entry.isEpisode && entry.itemID.flatMap { progress[$0]?.behind } == true
     }
 }
 
@@ -98,6 +112,7 @@ struct ReleaseCalendarClient: Sendable {
     enum Endpoint {
         case calendar(source: Source, window: ReleaseCalendarWindow, includeUnmonitored: Bool)
         case reminders
+        case seriesProgress(ids: [String])
         case createReminder(entry: ReleaseCalendarEntry)
         case removeReminder(key: String)
     }
@@ -116,6 +131,13 @@ struct ReleaseCalendarClient: Sendable {
             return try server.request(path: ["Moonfin", "Seerr", source.rawValue, "Calendar"], query: query)
         case .reminders:
             return try server.request(path: reminders)
+        case .seriesProgress(let ids):
+            guard !ids.isEmpty else { throw MediaServerError.invalidURL }
+            return try server.request(path: ["Users", server.session.userID, "Items"], query: [
+                URLQueryItem(name: "Ids", value: ids.joined(separator: ",")),
+                URLQueryItem(name: "Fields", value: "RecursiveItemCount"),
+                URLQueryItem(name: "EnableTotalRecordCount", value: "false")
+            ])
         case .createReminder(let entry):
             guard entry.reminderKey != nil else { throw MediaServerError.invalidResponse }
             let data = try JSONSerialization.data(withJSONObject: entry.reminderPayload)
@@ -191,6 +213,7 @@ private struct SonarrEpisode: Decodable {
         let tvdbId: Int?
         let tmdbId: Int?
         let imdbId: String?
+        let images: [ReleaseCalendarArt]?
     }
 
     let series: Series?
@@ -202,6 +225,7 @@ private struct SonarrEpisode: Decodable {
     let airDate: String?
     let airDateUtc: String?
     let finaleType: String?
+    let images: [ReleaseCalendarArt]?
     let moonfinItemId: String?
     let moonfinEpisodeId: String?
     let moonfinLibraryIds: [String]?
@@ -218,7 +242,8 @@ private struct SonarrEpisode: Decodable {
             hasTime: instant != nil, release: .airing, subtitle: title == "TBA" ? nil : title, overview: overview,
             season: seasonNumber, episode: episodeNumber, libraryIDs: moonfinLibraryIds ?? [], itemID: moonfinItemId,
             playableID: moonfinEpisodeId, tvdbID: series.tvdbId.flatMap { $0 > 0 ? $0 : nil },
-            tmdbID: series.tmdbId, imdbID: series.imdbId, badge: badge)
+            tmdbID: series.tmdbId, imdbID: series.imdbId, badge: badge,
+            posterURL: series.images?.releaseArtwork(.poster), stillURL: images?.releaseArtwork(.screenshot))
     }
 
     private var badge: String? {
@@ -243,6 +268,7 @@ private struct RadarrFilm: Decodable {
     let inCinemas: String?
     let digitalRelease: String?
     let physicalRelease: String?
+    let images: [ReleaseCalendarArt]?
     let hasFile: Bool?
     let moonfinItemId: String?
     let moonfinLibraryIds: [String]?
@@ -256,7 +282,38 @@ private struct RadarrFilm: Decodable {
             guard let date = window.day(value), window.includes(date) else { return nil }
             return ReleaseCalendarEntry(id: "radarr:\(identity):\(release.rawValue)", title: title, date: date,
                 hasTime: false, release: release, overview: overview, libraryIDs: moonfinLibraryIds ?? [],
-                itemID: moonfinItemId, playableID: hasFile == true ? moonfinItemId : nil, tmdbID: tmdb, imdbID: imdbId)
+                itemID: moonfinItemId, playableID: hasFile == true ? moonfinItemId : nil, tmdbID: tmdb, imdbID: imdbId,
+                posterURL: images?.releaseArtwork(.poster))
         }
+    }
+}
+
+private struct ReleaseCalendarArt: Decodable {
+    enum Kind: String {
+        case poster, screenshot
+
+        var size: String { self == .poster ? "w500" : "w780" }
+    }
+
+    let coverType: String?
+    let remoteUrl: String?
+    let url: String?
+
+    func remoteImage(for kind: Kind) -> URL? {
+        guard coverType == kind.rawValue, let source = remoteUrl ?? url,
+              var components = URLComponents(string: source),
+              let scheme = components.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let host = components.host, !host.isEmpty, components.user == nil, components.password == nil else { return nil }
+        if host.lowercased() == "image.tmdb.org", components.percentEncodedPath.hasPrefix("/t/p/original/") {
+            let filename = components.percentEncodedPath.dropFirst("/t/p/original/".count)
+            components.percentEncodedPath = "/t/p/\(kind.size)/" + String(filename)
+        }
+        return components.url
+    }
+}
+
+private extension Array where Element == ReleaseCalendarArt {
+    func releaseArtwork(_ kind: ReleaseCalendarArt.Kind) -> URL? {
+        reversed().lazy.compactMap { $0.remoteImage(for: kind) }.first
     }
 }

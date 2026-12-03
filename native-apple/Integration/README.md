@@ -64,6 +64,10 @@ Run `python3 native-apple/Integration/run-seerr-details-fixture.py` and set `TES
 
 Run `python3 native-apple/Integration/run-seerr-shelves-fixture.py` and set `TEST_RUNNER_MOONFIN_SEERR_SHELVES_FIXTURE_URL` when running `MoonfinNativeUITests/SeerrManagedShelvesUITests`. The test browses an administrator-defined shelf over two pages, verifies the blocklist, and pins the shelf to Home.
 
+## Release calendar progress fixture
+
+Run `python3 native-apple/Integration/run-release-calendar-fixture.py` and set `TEST_RUNNER_MOONFIN_RELEASE_CALENDAR_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/ReleaseCalendarProgressUITests`. The signed-in fixture exercises My Shows and verifies that Spoiler Safe hides title and plot in both the agenda and episode details.
+
 ## Moonbase server messages fixture
 
 Run `python3 native-apple/Integration/run-server-messages-fixture.py` and set `TEST_RUNNER_MOONFIN_SERVER_MESSAGES_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/ServerMessagesUITests`. The fixture authenticates a Jellyfin profile, serves a popup and an inbox-only message, and sends a new broadcast over the settings event stream after the app relaunches.

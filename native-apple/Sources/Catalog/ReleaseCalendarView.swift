@@ -12,6 +12,12 @@ struct ReleaseCalendarView: View {
     @State private var loading = false
     @State private var error: String?
     @State private var retry = 0
+    @State private var loadRequest: UUID?
+    @State private var entriesRevision = 0
+    @State private var completedProgressRevision: Int?
+    @State private var progress: [String: ReleaseCalendarSeriesProgress] = [:]
+    @AppStorage("calendarScope") private var scope = ReleaseCalendarScope.everything
+    @AppStorage("calendarSpoilerSafe") private var spoilerSafe = false
     @AppStorage("calendarIncludeUnmonitored") private var includeUnmonitored = false
 
     private var calendar: Calendar {
@@ -22,8 +28,25 @@ struct ReleaseCalendarView: View {
     }
 
     private var window: ReleaseCalendarWindow { ReleaseCalendarWindow(monthContaining: month, calendar: calendar) }
+    private var effectiveFilter: ReleaseCalendarFilter {
+        var current = filter
+        current.scope = scope
+        current.spoilerSafe = spoilerSafe
+        return current
+    }
+
     private var byDay: [Date: [ReleaseCalendarEntry]] {
-        Dictionary(grouping: entries.filter(filter.allows)) { calendar.startOfDay(for: $0.date) }
+        let current = effectiveFilter
+        return Dictionary(grouping: entries.filter { current.allows($0, progress: progress) }) {
+            calendar.startOfDay(for: $0.date)
+        }
+    }
+
+    private var query: Query { Query(window: window, unmonitored: includeUnmonitored, retry: retry) }
+    private var progressQuery: ProgressQuery { ProgressQuery(enabled: effectiveFilter.requiresProgress, revision: entriesRevision) }
+
+    private var waitingForProgress: Bool {
+        progressQuery.enabled && !entries.isEmpty && completedProgressRevision != entriesRevision
     }
 
     var body: some View {
@@ -58,6 +81,8 @@ struct ReleaseCalendarView: View {
                 } actions: {
                     Button("Try Again") { retry += 1 }
                 }
+            } else if waitingForProgress {
+                ProgressView("Loading Watch Progress")
             } else {
                 let days = showingMonth ? selectedDay.map { [$0] } ?? [] : byDay.keys.sorted()
                 if days.isEmpty || days.allSatisfy({ byDay[$0]?.isEmpty ?? true }) {
@@ -67,11 +92,13 @@ struct ReleaseCalendarView: View {
                     ForEach(days, id: \.self) { day in
                         Section(day.formatted(.dateTime.weekday(.wide).month().day())) {
                             ForEach(byDay[day] ?? []) { entry in
+                                let presentation = entry.presentation(hidingSpoilers: effectiveFilter.hidesSpoilers(entry, progress: progress))
                                 NavigationLink {
-                                    ReleaseEntryView(client: client, entry: entry)
+                                    ReleaseEntryView(client: client, entry: entry, presentation: presentation)
                                 } label: {
-                                    releaseRow(entry)
+                                    releaseRow(entry, presentation: presentation)
                                 }
+                                .accessibilityIdentifier("calendar.release.\(entry.id)")
                             }
                         }
                     }
@@ -86,6 +113,11 @@ struct ReleaseCalendarView: View {
                     selectedDay = calendar.startOfDay(for: .now)
                 }
                 Toggle("Month Grid", isOn: $showingMonth)
+                Toggle("My Shows Only", isOn: Binding(
+                    get: { scope == .myShows },
+                    set: { scope = $0 ? .myShows : .everything }
+                ))
+                Toggle("Spoiler Safe", isOn: $spoilerSafe)
                 Toggle("Include Specials", isOn: $filter.showSpecials)
                 Toggle("Include Unmonitored", isOn: $includeUnmonitored)
                 Menu("Release Types") {
@@ -101,16 +133,25 @@ struct ReleaseCalendarView: View {
                     }
                 }
             }
+            .accessibilityIdentifier("calendar.options")
         }
-        .task(id: Query(window: window, unmonitored: includeUnmonitored, retry: retry)) {
-            await load()
-        }
+        .task(id: query) { await load() }
+        .task(id: progressQuery) { await loadProgress() }
         #if os(iOS)
         .refreshable { await load() }
         #endif
     }
 
-    private struct Query: Equatable { let window: ReleaseCalendarWindow; let unmonitored: Bool; let retry: Int }
+    private struct Query: Equatable {
+        let window: ReleaseCalendarWindow
+        let unmonitored: Bool
+        let retry: Int
+    }
+
+    private struct ProgressQuery: Equatable {
+        let enabled: Bool
+        let revision: Int
+    }
 
     private func monthGrid(byDay: [Date: [ReleaseCalendarEntry]]) -> some View {
         let start = window.interval.start
@@ -142,18 +183,25 @@ struct ReleaseCalendarView: View {
         }
     }
 
-    private func releaseRow(_ entry: ReleaseCalendarEntry) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(entry.title).font(.headline)
-            if let subtitle = entry.subtitle { Text(subtitle) }
-            HStack {
-                Text(entry.release.title)
-                if entry.hasTime { Text(entry.date, format: .dateTime.hour().minute()) }
-                if let badge = entry.badge { Text(badge) }
-                if entry.playableID != nil { Text("Available") }
+    private func releaseRow(_ entry: ReleaseCalendarEntry, presentation: ReleaseCalendarPresentation) -> some View {
+        HStack(spacing: 12) {
+            if let image = presentation.imageURL {
+                ReleaseCalendarArtworkView(url: image, width: 42, height: 58)
             }
-            .font(.footnote)
-            .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(entry.title).font(.headline)
+                if let subtitle = presentation.subtitle { Text(subtitle) }
+                HStack {
+                    Text(entry.release.title)
+                    if entry.hasTime { Text(entry.date, format: .dateTime.hour().minute()) }
+                    if let badge = entry.badge { Text(badge) }
+                    TimelineView(.periodic(from: .now, by: 60)) { context in
+                        Text(entry.availability(at: context.date, calendar: calendar).title)
+                    }
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -170,23 +218,39 @@ struct ReleaseCalendarView: View {
     }
 
     private func load() async {
+        let query = self.query
+        let request = UUID()
+        loadRequest = request
         loading = true
         error = nil
-        defer { if !Task.isCancelled { loading = false } }
+        defer { if loadRequest == request, !Task.isCancelled { loading = false } }
         do {
-            let result = try await client.load(window: window, includeUnmonitored: includeUnmonitored)
+            let result = try await client.load(window: query.window, includeUnmonitored: query.unmonitored)
             try Task.checkCancellation()
+            guard loadRequest == request else { return }
             entries = result
-        } catch where !Task.isCancelled {
+            entriesRevision += 1
+        } catch where !Task.isCancelled && loadRequest == request {
             self.error = error.localizedDescription
         } catch {}
+    }
+
+    private func loadProgress() async {
+        let query = progressQuery
+        guard query.enabled else { return }
+        let progress = await client.seriesProgress(for: entries)
+        guard !Task.isCancelled, query == progressQuery else { return }
+        self.progress = progress
+        completedProgressRevision = query.revision
     }
 }
 
 private struct ReleaseEntryView: View {
     let client: ReleaseCalendarClient
     let entry: ReleaseCalendarEntry
+    let presentation: ReleaseCalendarPresentation
 
+    @Environment(\.calendar) private var calendar
     @State private var media: MediaItem?
     @State private var reminder: Bool?
     @State private var saving = false
@@ -195,15 +259,23 @@ private struct ReleaseEntryView: View {
     var body: some View {
         Form {
             Section {
-                if let subtitle = entry.subtitle { Text(subtitle).font(.headline) }
+                if let image = presentation.imageURL {
+                    ReleaseCalendarArtworkView(url: image, width: 112, height: 152)
+                }
+                if let subtitle = presentation.subtitle { Text(subtitle).font(.headline) }
                 if let season = entry.season, let episode = entry.episode {
                     LabeledContent("Episode", value: "S\(season) E\(episode)")
                 }
                 LabeledContent(entry.release.title) {
                     Text(entry.date, format: entry.hasTime ? .dateTime.month().day().hour().minute() : .dateTime.month().day())
                 }
+                LabeledContent("Status") {
+                    TimelineView(.periodic(from: .now, by: 60)) { context in
+                        Text(entry.availability(at: context.date, calendar: calendar).title)
+                    }
+                }
                 if let badge = entry.badge { Text(badge) }
-                if let overview = entry.overview { Text(overview) }
+                if let overview = presentation.overview { Text(overview) }
             }
             if let media {
                 NavigationLink(value: media) { Label("Open in Library", systemImage: "play.circle") }
@@ -239,5 +311,26 @@ private struct ReleaseEntryView: View {
             try await client.setReminder(enabled, entry: entry)
             reminder = enabled
         } catch { message = error.localizedDescription }
+    }
+}
+
+private struct ReleaseCalendarArtworkView: View {
+    let url: URL
+    let width: CGFloat
+    let height: CGFloat
+
+    var body: some View {
+        AsyncImage(url: url) { phase in
+            if let image = phase.image {
+                image.resizable().scaledToFill()
+            } else {
+                Image(systemName: "film")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: width, height: height)
+        .background(.quaternary)
+        .clipShape(.rect(cornerRadius: 8))
+        .accessibilityHidden(true)
     }
 }
