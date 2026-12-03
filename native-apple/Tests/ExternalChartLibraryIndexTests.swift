@@ -21,6 +21,61 @@ final class ExternalChartLibraryIndexTests: XCTestCase {
         XCTAssertEqual(calls, [0, 2, 4, 6])
     }
 
+    func testBulkCatalogCandidatesShareOneReadAcrossVisibleHomeRows() async throws {
+        let movie = try title(tmdb: 51)
+        let show = try title(kind: "Series", tmdb: 51)
+        let index = ExternalChartLibraryIndex()
+        let pages = Pages([
+            0: [try item("movie-1", tmdb: 51), try item("series-1", type: "Series", tmdb: 51)],
+            2: [try item("movie-2", tmdb: 51)]
+        ])
+        let owner = session()
+        async let movies = index.candidates(for: [movie], session: owner, fetch: pages.fetch)
+        async let shows = index.candidates(for: [show], session: owner, fetch: pages.fetch)
+        let (movieIDs, showIDs) = try await (movies, shows)
+        XCTAssertEqual(movieIDs[movie.id], ["movie-1", "movie-2"])
+        XCTAssertEqual(showIDs[show.id], ["series-1"])
+        let calls = await pages.calls
+        XCTAssertEqual(calls, [0, 2, 3])
+    }
+
+    func testArtworkLookupsBatchProviderKeysAndHydrateOnlyRequestedUserItemIDs() throws {
+        let movie = try title(tmdb: 51, imdb: "tt5100")
+        let show = try title(kind: "Series", tmdb: 51)
+        let emby = ExternalChartsClient(server: MediaServer(session: session(kind: .emby)))
+        let requests = try emby.embyProviderMatchRequests(for: [movie, show])
+        let embyMatch = try XCTUnwrap(requests.first)
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(embyMatch.url?.path, "/library/Users/viewer/Items")
+        let embyQuery = try query(embyMatch)
+        XCTAssertEqual(embyQuery["AnyProviderIdEquals"], "tmdb.51,imdb.tt5100")
+        XCTAssertEqual(embyQuery["IncludeItemTypes"], "Movie,Series")
+        XCTAssertEqual(embyQuery["Limit"], "4")
+
+        let jellyfin = ExternalChartsClient(server: MediaServer(session: session()))
+        let hydrate = try jellyfin.libraryHydrationRequest(ids: ["stale", "correct"])
+        XCTAssertEqual(hydrate.url?.path, "/library/Users/viewer/Items")
+        XCTAssertEqual(try query(hydrate)["Ids"], "stale,correct")
+        XCTAssertEqual(try query(hydrate)["EnableImageTypes"], "Primary")
+        XCTAssertTrue(hydrate.value(forHTTPHeaderField: "Authorization")?.contains("Token=\"viewer-token\"") == true)
+        XCTAssertThrowsError(try jellyfin.libraryHydrationRequest(ids: []))
+    }
+
+    func testLibraryArtRequiresExactTypedMatchesIncludingWhenAnIdIsReplaced() throws {
+        let movie = try title(tmdb: 51, imdb: "tt5100")
+        let missing = try title(tmdb: 66)
+        let items = [
+            try item("wrong-type", type: "Series", tmdb: 51),
+            try item("virtual", tmdb: 51, virtual: true),
+            try item("stale", tmdb: 99),
+            try item("imdb", imdb: "tt5100"),
+            try item("confirmed", tmdb: 51)
+        ]
+        let matches = ExternalChartsClient.libraryCopies(for: [movie, missing], candidates: items)
+        XCTAssertEqual(matches[movie.id]?.id, "confirmed")
+        XCTAssertNil(matches[missing.id])
+    }
+
     func testProviderCandidatesAreBoundedAcrossAnAccountsLibrary() async throws {
         let title = try title(tmdb: 51, imdb: "tt5100")
         let duplicates = try (0..<8).map { try item("tmdb-\($0)", tmdb: 51) }

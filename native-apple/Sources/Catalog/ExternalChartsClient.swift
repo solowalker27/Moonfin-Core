@@ -53,6 +53,85 @@ struct ExternalChartsClient: Sendable {
         return chart.sorting.apply(to: titles, order: chart.order)
     }
 
+    func ownedTitles(_ titles: [ExternalChartTitle]) async throws -> [String: MediaItem] {
+        guard !titles.isEmpty else { return [:] }
+        let candidates: [MediaItem]
+        switch server.session.kind {
+        case .plex:
+            return [:]
+        case .emby:
+            candidates = try await readLibraryBatches(embyProviderMatchRequests(for: titles))
+        case .jellyfin:
+            let index = libraryIndex ?? ExternalChartLibraryIndex()
+            let indexed = try await index.candidates(for: titles, session: server.session) { offset in
+                try await libraryPage(libraryProviderPageRequest(at: offset))
+            }
+            var seen = Set<String>()
+            let ids = titles.flatMap { indexed[$0.id] ?? [] }
+                .filter { !$0.isEmpty && !$0.contains(",") && seen.insert($0).inserted }
+            let hydrated = try await readLibraryBatches(Self.batches(ids).map(libraryHydrationRequest))
+            let byID = Dictionary(hydrated.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            candidates = ids.compactMap { byID[$0] }
+        }
+        return Self.libraryCopies(for: titles, candidates: candidates)
+    }
+
+    static func libraryCopies(for titles: [ExternalChartTitle], candidates: [MediaItem]) -> [String: MediaItem] {
+        var byProvider: [String: MediaItem] = [:]
+        for item in candidates {
+            for key in item.chartLibraryProviderKeys where byProvider[key] == nil { byProvider[key] = item }
+        }
+        var found: [String: MediaItem] = [:]
+        for title in titles {
+            if let item = title.libraryProviderKeys.lazy.compactMap({ byProvider[$0] }).first {
+                found[title.id] = item
+            }
+        }
+        return found
+    }
+
+    private static func batches(_ values: [String]) -> [[String]] {
+        stride(from: 0, to: values.count, by: 100).map { start in
+            Array(values[start..<min(start + 100, values.count)])
+        }
+    }
+
+    private func readLibraryBatches(_ requests: [URLRequest]) async throws -> [MediaItem] {
+        let pages = await withTaskGroup(of: (Int, [MediaItem]).self) { tasks in
+            for (index, request) in requests.enumerated() {
+                tasks.addTask { (index, (try? await libraryPage(request).items) ?? []) }
+            }
+            var results = Array(repeating: [MediaItem](), count: requests.count)
+            for await (index, items) in tasks { results[index] = items }
+            return results
+        }
+        try Task.checkCancellation()
+        return pages.flatMap { $0 }
+    }
+
+    func libraryHydrationRequest(ids: [String]) throws -> URLRequest {
+        guard server.session.kind == .jellyfin, (1...100).contains(ids.count),
+              ids.allSatisfy({ !$0.isEmpty && !$0.contains(",") }) else { throw MediaServerError.invalidURL }
+        return try libraryRequest(types: "Movie,Series", limit: ids.count, filters: [
+            .init(name: "Ids", value: ids.joined(separator: ",")),
+            .init(name: "EnableImageTypes", value: "Primary"),
+            .init(name: "ImageTypeLimit", value: "1")
+        ])
+    }
+
+    func embyProviderMatchRequests(for titles: [ExternalChartTitle]) throws -> [URLRequest] {
+        guard server.session.kind == .emby else { return [] }
+        var seen = Set<String>()
+        let ids = titles.flatMap(embyProviderIDs).filter { seen.insert($0).inserted }
+        return try Self.batches(ids).map { batch in
+            try libraryRequest(types: "Movie,Series", limit: batch.count * 2, filters: [
+                .init(name: "AnyProviderIdEquals", value: batch.joined(separator: ",")),
+                .init(name: "EnableImageTypes", value: "Primary"),
+                .init(name: "ImageTypeLimit", value: "1")
+            ])
+        }
+    }
+
     func ownedTitle(_ title: ExternalChartTitle) async throws -> MediaItem? {
         try Task.checkCancellation()
         let session = server.session
@@ -94,10 +173,14 @@ struct ExternalChartsClient: Sendable {
 
     func embyProviderMatchRequest(for title: ExternalChartTitle) throws -> URLRequest? {
         guard server.session.kind == .emby else { return nil }
-        let ids = [title.tmdbID.map { "tmdb.\($0)" }, title.imdbID.map { "imdb.\($0)" }].compactMap { $0 }
+        let ids = embyProviderIDs(for: title)
         guard !ids.isEmpty else { return nil }
         let filter = URLQueryItem(name: "AnyProviderIdEquals", value: ids.joined(separator: ","))
         return try libraryRequest(types: title.libraryType, limit: ids.count * 2, filters: [filter])
+    }
+
+    private func embyProviderIDs(for title: ExternalChartTitle) -> [String] {
+        [title.tmdbID.map { "tmdb.\($0)" }, title.imdbID.map { "imdb.\($0)" }].compactMap { $0 }
     }
 
     private func libraryRequest(types: String, limit: Int, filters: [URLQueryItem]) throws -> URLRequest {

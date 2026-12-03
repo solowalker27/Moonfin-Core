@@ -50,17 +50,23 @@ final class ExternalChartsUITests: XCTestCase {
 
         let first = app.buttons["external-chart.title.movie:tmdb:501"]
         XCTAssertTrue(first.waitForExistence(timeout: 10), app.debugDescription)
+        let renamed = NSPredicate(format: "label CONTAINS %@", "The Renamed Library Copy")
+        expectation(for: renamed, evaluatedWith: first)
+        waitForExpectations(timeout: 12)
         let pin = app.switches["external-chart.pin"]
         XCTAssertTrue(pin.waitForExistence(timeout: 5), app.debugDescription)
         let pinControl = pin.switches.firstMatch.exists ? pin.switches.firstMatch : pin
         pinControl.tap()
         first.tap()
-        let owned = app.buttons["external-chart.open-library"]
-        XCTAssertTrue(owned.waitForExistence(timeout: 8), app.debugDescription)
-        owned.tap()
-        XCTAssertTrue(app.staticTexts["The Renamed Library Copy"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.navigationBars["Details"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["The Renamed Library Copy"].exists, app.debugDescription)
         back(from: "Details")
-        back(from: "Chart Movie 1")
+
+        let outside = app.buttons["external-chart.title.movie:tmdb:502"]
+        reveal(outside)
+        outside.tap()
+        XCTAssertTrue(app.navigationBars["Chart Movie 2"].waitForExistence(timeout: 8), app.debugDescription)
+        back(from: "Chart Movie 2")
 
         let nextPage = app.buttons["external-chart.load-more"]
         reveal(nextPage)
@@ -77,6 +83,13 @@ final class ExternalChartsUITests: XCTestCase {
         home.tap()
         XCTAssertTrue(app.buttons["home.external-chart.tmdb_popular_movies"].waitForExistence(timeout: 12),
                       app.debugDescription)
+        let homeCopy = app.buttons["external-chart.title.movie:tmdb:501"]
+        reveal(homeCopy)
+        expectation(for: renamed, evaluatedWith: homeCopy)
+        waitForExpectations(timeout: 12)
+        homeCopy.tap()
+        XCTAssertTrue(app.navigationBars["Details"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["The Renamed Library Copy"].exists, app.debugDescription)
     }
 }
 #endif

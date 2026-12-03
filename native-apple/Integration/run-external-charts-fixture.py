@@ -2,6 +2,7 @@
 """Serve the authenticated Moonbase chart snapshot and an authorized library match."""
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import base64
 import json
 from urllib.parse import parse_qs, urlsplit
 
@@ -33,11 +34,22 @@ class Fixture(BaseHTTPRequestHandler):
         if path == "/System/Info/Public":
             self.respond({"ServerName": "Native Chart Router"})
             return
+        query = parse_qs(target.query)
+        if path == "/Items/correct/Images/Primary":
+            if query.get("ApiKey") != [TOKEN] or query.get("tag") != ["chart-library-image"]:
+                self.respond({}, 401)
+                return
+            image = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jO9sAAAAASUVORK5CYII=")
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(image)))
+            self.end_headers()
+            self.wfile.write(image)
+            return
         if f'Token="{TOKEN}"' not in self.headers.get("Authorization", ""):
             self.respond({}, 401)
             return
 
-        query = parse_qs(target.query)
         if path == "/Moonfin/Ping":
             self.respond({"installed": True, "settingsSyncEnabled": True, "tmdbAvailable": True,
                           "mdblistAvailable": False, "discoverChartsSupported": False, "seerrEnabled": False})
@@ -74,16 +86,26 @@ class Fixture(BaseHTTPRequestHandler):
                 self.respond({}, 422)
                 return
             self.respond({"Items": pages[index], "TotalRecordCount": 0})
+        elif path == "/Users/viewer/Items" and "Ids" in query:
+            ids = query["Ids"][0].split(",")
+            if ids != ["stale", "correct"] or query.get("EnableImageTypes") != ["Primary"]:
+                self.respond({}, 422)
+                return
+            self.respond({"Items": [self.library_item("stale", "A Different Film", "599"), self.correct_item()]})
         elif path == "/Users/viewer/Items/stale":
-            self.respond(self.library_item("stale", "A Different Film", "502"))
+            self.respond(self.library_item("stale", "A Different Film", "599"))
         elif path == "/Users/viewer/Items/correct":
-            self.respond(self.library_item("correct", "The Renamed Library Copy", "501"))
+            self.respond(self.correct_item())
         elif path == "/Users/viewer/Items/Latest":
             self.respond([])
         elif path.startswith(("/Items", "/Shows", "/UserItems/Resume", "/Users/viewer/Items", "/Users/viewer/Views")):
             self.respond({"Items": [], "TotalRecordCount": 0})
         else:
             self.respond({}, 404)
+
+    def correct_item(self):
+        return {**self.library_item("correct", "The Renamed Library Copy", "501"),
+                "ImageTags": {"Primary": "chart-library-image"}}
 
     @staticmethod
     def library_item(item_id, title, tmdb):
