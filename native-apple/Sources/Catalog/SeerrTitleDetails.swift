@@ -130,7 +130,7 @@ struct SeerrPersonCredits: Decodable, Sendable {
     }
 }
 
-private extension SeerrTitle {
+extension SeerrTitle {
     var isVisibleInSeerrDiscovery: Bool { kind != nil && tmdbID > 0 && mediaInfo?.status != 6 }
 }
 
