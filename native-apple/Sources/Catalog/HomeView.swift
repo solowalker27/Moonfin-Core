@@ -74,8 +74,15 @@ struct HomeView: View {
             } else if catalog.shelves.isEmpty && catalog.featured == nil && pinnedLibraries.isEmpty {
                 ContentUnavailableView("Your Library Is Empty", systemImage: "film", description: Text("Add media to your server to see it here."))
             } else if rows.isEmpty {
+                #if os(tvOS)
+                VStack {
+                    ContentUnavailableView("No Titles on Home", systemImage: "eye.slash")
+                    homeOptions
+                }
+                #else
                 ContentUnavailableView("No Titles on Home", systemImage: "eye.slash",
                                        description: Text("Choose the rows to show in Home Options."))
+                #endif
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 24) {
@@ -89,6 +96,10 @@ struct HomeView: View {
                                            hideFromContinueWatching: row == HomeLayout.resume ? hide : nil)
                             }
                         }
+                        #if os(tvOS)
+                        homeOptions
+                            .padding(.horizontal, CatalogLayout.inset)
+                        #endif
                     }
                     .padding(.vertical, 8)
                 }
@@ -98,25 +109,31 @@ struct HomeView: View {
             }
         }
         .navigationTitle("Home")
+        #if os(iOS)
         .toolbar {
             ToolbarItem {
-                Menu("Home Options", systemImage: "ellipsis.circle") {
-                    Button("Edit Home", systemImage: "rectangle.grid.1x2") { editingLayout = true }
-                    if visibility.hasHidden(accountID: accountID) {
-                        Button("Restore Hidden Titles", systemImage: "eye") {
-                            var updated = visibility
-                            updated.restore(accountID: accountID)
-                            saveVisibility(updated)
-                        }
-                    }
-                }
-                .accessibilityIdentifier("home.options")
+                homeOptions
             }
         }
+        #endif
         .sheet(isPresented: $editingLayout) {
             HomeLayoutEditor(accountID: accountID, rows: availableRows)
         }
         .task { await catalog.loadHome() }
+    }
+
+    private var homeOptions: some View {
+        Menu("Home Options", systemImage: "ellipsis.circle") {
+            Button("Edit Home", systemImage: "rectangle.grid.1x2") { editingLayout = true }
+            if visibility.hasHidden(accountID: accountID) {
+                Button("Restore Hidden Titles", systemImage: "eye") {
+                    var updated = visibility
+                    updated.restore(accountID: accountID)
+                    saveVisibility(updated)
+                }
+            }
+        }
+        .accessibilityIdentifier("home.options")
     }
 
     private var pinnedShelf: some View {

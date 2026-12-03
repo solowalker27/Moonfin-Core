@@ -78,6 +78,9 @@ struct NativePlayerView: View {
                     .accessibilityIdentifier("playback.externalSubtitles")
                 }
                 if session.request.isAudio {
+                    if let client = PlaybackLyricsClient(playback: session.request) {
+                        PlaybackLyricsButton(client: client, session: session)
+                    }
                     Text(session.request.title)
                         .font(.headline)
                 }
@@ -118,6 +121,9 @@ struct NativePlayerView: View {
             }
         }
         .preferredColorScheme(.dark)
+        #if os(tvOS)
+        .onExitCommand(perform: close)
+        #endif
         .sheet(isPresented: $showsNavigation, onDismiss: session.resumeAfterNavigation) {
             PlaybackNavigationView(session: session)
         }
