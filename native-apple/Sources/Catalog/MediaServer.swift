@@ -108,6 +108,7 @@ struct MediaServer: Sendable {
         case seriesPlaybackHistory([String])
         case latest(parentID: String?)
         case latestForHome(parentID: String, limit: Int, includeProviderIDs: Bool)
+        case recentlyReleasedForHome(HomeRecentlyReleasedQuery)
         case seasons(String)
         case episodes(seriesID: String, seasonID: String?)
         case similar(String, limit: Int = 12, bypassPlugin: Bool = false)
@@ -295,6 +296,16 @@ struct MediaServer: Sendable {
             let details = "Overview,Genres,UserData,DateCreated,SeriesId,SeriesName,SeriesPrimaryImageTag,ChildCount,ParentBackdropItemId,ParentBackdropImageTags"
             let fields = includeProviderIDs ? details + ",ProviderIds" : details
             return try get(items + ["Latest"], ("ParentId", parentID), ("Limit", String(limit)), ("Fields", fields),
+                           ("EnableImageTypes", "Primary,Backdrop,Thumb,Banner,Logo"), ("ImageTypeLimit", "1"))
+        case .recentlyReleasedForHome(let query):
+            let types = query.itemTypes
+            let details = query.compactFields ? "UserData,SeriesId,SeriesName,SeriesPrimaryImageTag,ChildCount"
+                : "Overview,Genres,UserData,SeriesId,SeriesName,SeriesPrimaryImageTag,ChildCount,ParentBackdropItemId,ParentBackdropImageTags"
+            let fields = query.includesProviderIDs ? details + ",ProviderIds" : details
+            return try get(items, ("ParentId", query.library.id), ("Recursive", types == nil ? nil : "true"),
+                           ("IncludeItemTypes", types?.joined(separator: ",")), ("Filters", query.hidesWatched ? "IsUnplayed" : nil),
+                           ("Limit", String(query.limit)), ("Fields", fields), ("SortBy", "PremiereDate"), ("SortOrder", "Descending"),
+                           ("MaxPremiereDate", query.before.ISO8601Format()),
                            ("EnableImageTypes", "Primary,Backdrop,Thumb,Banner,Logo"), ("ImageTypeLimit", "1"))
         case .seasons(let series):
             return try get(["Shows", series, "Seasons"], ("UserId", session.userID), ("Fields", "ChildCount"))

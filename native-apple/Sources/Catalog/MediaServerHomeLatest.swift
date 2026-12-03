@@ -1,5 +1,48 @@
 import Foundation
 
+enum RecentlyReleasedSeriesType: String, Codable, CaseIterable, Identifiable, Sendable {
+    case series, season, episode
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .series: "Series"
+        case .season: "Seasons"
+        case .episode: "Episodes"
+        }
+    }
+
+    var itemType: String {
+        switch self {
+        case .series: "Series"
+        case .season: "Season"
+        case .episode: "Episode"
+        }
+    }
+}
+
+struct HomeRecentlyReleasedQuery: Sendable {
+    let library: MediaItem
+    let seriesType: RecentlyReleasedSeriesType
+    let limit: Int
+    let hidesWatched: Bool
+    let includesProviderIDs: Bool
+    let before: Date
+    var compactFields = false
+
+    var itemTypes: [String]? {
+        switch library.collectionType?.lowercased() {
+        case "tvshows", "shows": [seriesType.itemType]
+        case "movies": ["Movie"]
+        case "music": ["MusicAlbum"]
+        case "books": ["Book", "AudioBook"]
+        case "audiobooks": ["AudioBook", "Audio"]
+        default: nil
+        }
+    }
+}
+
 extension MediaServer {
     struct LatestConfiguration: Decodable, Sendable {
         private struct Profile: Decodable {
@@ -34,6 +77,16 @@ extension MediaServer {
     func latestConfiguration() async throws -> LatestConfiguration {
         guard let request = try latestConfigurationRequest() else { return .init() }
         return try LatestConfiguration.decode(await send(request))
+    }
+
+    func recentlyReleasedHomeItems(_ query: HomeRecentlyReleasedQuery) async throws -> [MediaItem] {
+        do {
+            return try await page(.recentlyReleasedForHome(query)).items
+        } catch MediaServerError.http(let status) where status >= 500 && session.kind != .plex {
+            var fallback = query
+            fallback.compactFields = true
+            return try await page(.recentlyReleasedForHome(fallback)).items
+        }
     }
 
     func latestHomeAccess() async throws -> FederatedHomeLatest.Access {

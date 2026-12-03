@@ -131,6 +131,13 @@ enum PlexCatalog {
         case .latestForHome(let parentID, let limit, let includeProviderIDs):
             guard let key = sectionKey(parentID) else { throw MediaServerError.invalidURL }
             return paged(route("/library/sections/\(key)/recentlyAdded", ("includeGuids", includeProviderIDs ? "1" : nil)), limit: limit)
+        case .recentlyReleasedForHome(let query):
+            guard let section = sectionKey(query.library.id) else { throw MediaServerError.invalidURL }
+            let types = query.itemTypes?.compactMap { typeNumbers[$0] } ?? []
+            return paged(route("/library/sections/\(section)/all",
+                               ("type", types.isEmpty ? nil : types.joined(separator: ",")),
+                               ("sort", "originallyAvailableAt:desc"), ("unwatched", query.hidesWatched ? "1" : nil),
+                               ("includeGuids", query.includesProviderIDs ? "1" : nil)), limit: query.limit)
         case .seasons(let id), .artistItems(let id), .albumTracks(let id):
             return try route(metadata(id, suffix: "/children"))
         case .episodes(let seriesID, let seasonID):

@@ -7,6 +7,7 @@ struct HomeLayout {
     static let resume = "builtin:resume"
     static let nextUp = "builtin:next"
     static let latest = "builtin:latest"
+    static let recentlyReleased = "builtin:recentlyReleased"
     static let genres = "builtin:genres"
     static let rewatch = "builtin:rewatch"
 
@@ -22,6 +23,7 @@ struct HomeLayout {
         var hiddenMoonbaseExternalRows: Set<String>?
         var releaseCalendarOptions: HomeReleaseCalendarOptions?
         var latestOptions: FederatedHomeLatest.Options?
+        var recentlyReleasedSeriesType: RecentlyReleasedSeriesType?
         var genreOptions: FederatedHomeGenres.Options?
     }
 
@@ -47,6 +49,14 @@ struct HomeLayout {
 
     mutating func setLatestOptions(_ options: FederatedHomeLatest.Options, accountID: String) {
         accounts[accountID, default: AccountLayout()].latestOptions = options
+    }
+
+    func recentlyReleasedSeriesType(accountID: String) -> RecentlyReleasedSeriesType {
+        accounts[accountID]?.recentlyReleasedSeriesType ?? .series
+    }
+
+    mutating func setRecentlyReleasedSeriesType(_ type: RecentlyReleasedSeriesType, accountID: String) {
+        accounts[accountID, default: AccountLayout()].recentlyReleasedSeriesType = type
     }
 
     func genreOptions(accountID: String) -> FederatedHomeGenres.Options {
@@ -181,7 +191,7 @@ struct HomeLayout {
     }
 
     private func requiresOptIn(_ row: String) -> Bool {
-        row == Self.genres || row.hasPrefix(SiloHomeRows.curatedPrefix) || row.hasPrefix(SeerrManagedShelf.homeRowPrefix) ||
+        row == Self.genres || row == Self.recentlyReleased || row.hasPrefix(SiloHomeRows.curatedPrefix) || row.hasPrefix(SeerrManagedShelf.homeRowPrefix) ||
             row.hasPrefix(ExternalChart.homeRowPrefix) || HomeReleaseSection(rawValue: row) != nil || HomeGameShelf.containsRow(row) || HomeSupplement.allCases.contains { $0.id == row }
     }
 

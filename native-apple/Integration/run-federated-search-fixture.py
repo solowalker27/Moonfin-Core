@@ -4,6 +4,7 @@
 import argparse
 import base64
 import json
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Event, Lock
 from urllib.parse import parse_qs, urlsplit
@@ -13,6 +14,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
     people_ready = Event()
     latest_paging = False
     home_genres = False
+    recently_released = False
     home_genre_artwork = False
     genre_artwork_requests = set()
     genre_artwork_lock = Lock()
@@ -80,9 +82,14 @@ class FixtureHandler(BaseHTTPRequestHandler):
         elif path == "/Users/fixture/Views":
             views = [{"Id": "movies", "Name": f"{server.title()} Movies", "Type": "CollectionFolder", "CollectionType": "movies"},
                      {"Id": "books", "Name": f"{server.title()} Reading Room", "Type": "CollectionFolder", "CollectionType": "books"}]
-            if server == "alpha":
+            if server == "alpha" or self.recently_released and server == "scope":
                 views.append({"Id": "excluded", "Name": "Excluded Shelf", "Type": "CollectionFolder", "CollectionType": "movies"})
+            if self.recently_released and server == "scope":
+                views += [{"Id": "premiere", "Name": "Premiere Cinema", "Type": "CollectionFolder", "CollectionType": "movies"},
+                          {"Id": "series", "Name": "New Shows", "Type": "CollectionFolder", "CollectionType": "tvshows"}]
             self.page(views)
+        elif self.recently_released and path == "/Users/fixture/Items" and query.get("SortBy") == ["PremiereDate"]:
+            self.recent_release_items(server, query)
         elif self.year_facets and path == "/Items/Filters" and server in ("alpha", "beta"):
             if query.get("UserId") != ["fixture"] or query.get("ParentId") != ["movies"] or query.get("IncludeItemTypes") != ["Movie"]:
                 self.send_error(422)
@@ -259,7 +266,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
             self.reply({"Id": "alpha-latest", "Name": "Alpha Latest Details", "Type": "Movie"})
         elif path == "/Users/Me":
             self.reply({"Id": "fixture", "Name": "Fixture Viewer", "Policy": {"IsAdministrator": False},
-                        "Configuration": {"LatestItemsExcludes": ["excluded"] if server == "alpha" else []}})
+                        "Configuration": {"LatestItemsExcludes": ["excluded"]
+                                          if server == "alpha" or self.recently_released and server == "scope" else []}})
         else:
             self.page([])
 
@@ -325,6 +333,39 @@ class FixtureHandler(BaseHTTPRequestHandler):
         self.send_error(401)
         return False
 
+    def recent_release_items(self, server, query):
+        parent = query.get("ParentId", [""])[0]
+        if server != "scope" or parent not in ("movies", "books", "premiere", "series"):
+            self.send_error(422)
+            return
+        try:
+            cutoff = datetime.fromisoformat(query["MaxPremiereDate"][0].replace("Z", "+00:00"))
+            fresh = abs((datetime.now(timezone.utc) - cutoff).total_seconds()) < 180
+        except (KeyError, ValueError):
+            fresh = False
+        item_type = {"movies": "Movie", "premiere": "Movie", "books": "Book,AudioBook", "series": "Episode"}[parent]
+        if (not fresh or query.get("Recursive") != ["true"] or query.get("IncludeItemTypes") != [item_type]
+                or query.get("SortOrder") != ["Descending"]):
+            self.send_error(422)
+            return
+        if parent == "series":
+            self.page([{"Id": "new-episode", "Name": "Episode Date", "Type": "Episode",
+                        "SeriesName": "Scope Show With New Episode", "SeriesId": "new-show",
+                        "PremiereDate": "2026-11-05T00:00:00Z"}])
+            return
+        if parent == "books":
+            self.page([])
+            return
+        item = [{"Id": "watched-release", "Name": "Scope Watched Premiere", "Type": "Movie",
+                 "PremiereDate": "2026-11-09T00:00:00Z", "UserData": {"Played": True}},
+                {"Id": "november", "Name": "Scope November Premiere", "Type": "Movie",
+                 "PremiereDate": "2026-11-07T00:00:00Z", "DateCreated": "2026-10-01T00:00:00Z"}] if parent == "premiere" else [
+                {"Id": "archive", "Name": "Scope Older Release", "Type": "Movie",
+                 "PremiereDate": "2026-10-05T00:00:00Z", "DateCreated": "2026-11-20T00:00:00Z"}]
+        if query.get("Filters") == ["IsUnplayed"]:
+            item = [entry for entry in item if not entry.get("UserData", {}).get("Played")]
+        self.page(item)
+
     def serve_genre_artwork(self, server, path, query):
         expected = {
             ("alpha", "/Items/representative/Images/Primary"): "alpha-sample",
@@ -375,6 +416,7 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--latest-paging", action="store_true")
     parser.add_argument("--home-genres", action="store_true")
+    parser.add_argument("--recently-released", action="store_true")
     parser.add_argument("--home-genre-artwork", action="store_true")
     parser.add_argument("--library-filters", action="store_true")
     parser.add_argument("--year-facets", action="store_true")
@@ -385,6 +427,7 @@ if __name__ == "__main__":
     FixtureHandler.latest_paging = args.latest_paging
     FixtureHandler.home_genres = args.home_genres or args.home_genre_artwork
     FixtureHandler.home_genre_artwork = args.home_genre_artwork
+    FixtureHandler.recently_released = args.recently_released
     FixtureHandler.library_filters = args.library_filters
     FixtureHandler.year_facets = args.year_facets
     FixtureHandler.trailer_fallback = args.trailer_fallback

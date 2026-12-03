@@ -23,8 +23,10 @@ struct FederatedHomeLatestShelf: View {
                                 .accessibilityLabel("Load more in \(source.library.name)")
                         }
                     }
-                    Button("See All", systemImage: "chevron.forward", action: browse)
-                        .accessibilityLabel("See All in \(source.library.name)")
+                    if source.showsLibraryLink {
+                        Button("See All", systemImage: "chevron.forward", action: browse)
+                            .accessibilityLabel("See All in \(source.library.name)")
+                    }
                 }
             }
             .padding(.horizontal, CatalogLayout.inset)

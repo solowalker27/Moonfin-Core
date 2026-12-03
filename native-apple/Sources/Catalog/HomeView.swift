@@ -23,13 +23,19 @@ struct HomeView: View {
         let revision: Int
     }
 
+    private enum RecentHomeSection: Hashable {
+        case added, released
+    }
+
     private struct FederatedLatestLoad: Equatable {
         let activity: FederatedActivityLoad
         let options: FederatedHomeLatest.Options
+        let kind: FederatedHomeLatest.Kind
     }
 
     private struct FederatedLatestPage {
         let id: UUID
+        let section: RecentHomeSection
         let task: Task<Void, Never>
     }
 
@@ -81,7 +87,7 @@ struct HomeView: View {
     @State private var releaseResult: (ReleaseLoad, [ReleaseCalendarEntry], [String: ReleaseCalendarSeriesProgress])?
     @State private var federatedResume: (sources: [ServerSession], snapshot: FederatedHomeActivity.Snapshot)?
     @State private var federatedNextUp: (sources: [ServerSession], snapshot: FederatedHomeActivity.Snapshot)?
-    @State private var federatedLatest: (request: FederatedLatestLoad, rows: [FederatedHomeLatest.Row])?
+    @State private var recentShelves: [RecentHomeSection: (request: FederatedLatestLoad, rows: [FederatedHomeLatest.Row])] = [:]
     @State private var federatedLatestPages: [String: FederatedLatestPage] = [:]
     @State private var foreignActivitySelection: FederatedSearch.Hit?
     @State private var genreResult: (GenreLoad, FederatedHomeGenres.Snapshot)?
@@ -117,17 +123,29 @@ struct HomeView: View {
         return federatedNextUp.snapshot.visible(to: sources, excluding: Set(continuing.map(\.id)))
     }
 
-    private var federatedLatestLoad: FederatedLatestLoad? {
-        guard let activity = federatedActivityLoad(for: HomeLayout.latest) else { return nil }
-        return FederatedLatestLoad(activity: activity, options: layout.latestOptions(accountID: accountID))
+    private func recentLoad(for section: RecentHomeSection) -> FederatedLatestLoad? {
+        guard !kidsModePolicy.enabled, let active = catalog.server?.session, accounts.active == active else { return nil }
+        let options = layout.latestOptions(accountID: accountID)
+        let row = section == .added ? HomeLayout.latest : HomeLayout.recentlyReleased
+        guard layout.isEnabled(row: row, accountID: accountID) else { return nil }
+
+        let sharedSources = federatedActivitySources
+        if section == .added && sharedSources.isEmpty && options == .init() { return nil }
+        let sources = sharedSources.isEmpty ? [active] : sharedSources
+        let activity = FederatedActivityLoad(sources: sources, revision: max(1, catalog.homeRevision))
+        let kind: FederatedHomeLatest.Kind = section == .added ? .added
+            : .recentlyReleased(layout.recentlyReleasedSeriesType(accountID: accountID))
+        return .init(activity: activity, options: options, kind: kind)
     }
 
-    private var sharedLatestRows: [FederatedHomeLatest.Row]? {
-        guard let current = federatedLatestLoad, let federatedLatest,
-              federatedLatest.request.activity.sources == current.activity.sources,
-              federatedLatest.request.options == current.options else { return nil }
-        return federatedLatest.rows
+    private func currentRecentShelves(for section: RecentHomeSection) -> [FederatedHomeLatest.Row]? {
+        guard let current = recentLoad(for: section), let loaded = recentShelves[section],
+              loaded.request.activity.sources == current.activity.sources,
+              loaded.request.options == current.options, loaded.request.kind == current.kind else { return nil }
+        return loaded.rows
     }
+
+    private var sharedLatestRows: [FederatedHomeLatest.Row]? { currentRecentShelves(for: .added) }
 
     private var genreLoad: GenreLoad? {
         guard !kidsModePolicy.enabled, layout.isEnabled(row: HomeLayout.genres, accountID: accountID),
@@ -271,14 +289,17 @@ struct HomeView: View {
     }
 
     private var availableRows: [HomeLayoutEditor.Row] {
-        let builtins = [
+        var builtins = [
             HomeLayoutEditor.Row(id: HomeLayout.featured, title: "Featured"),
             HomeLayoutEditor.Row(id: HomeLayout.pinnedLibraries, title: "Pinned Libraries"),
             HomeLayoutEditor.Row(id: HomeLayout.resume, title: "Continue Watching"),
             HomeLayoutEditor.Row(id: HomeLayout.nextUp, title: "Next Up"),
-            HomeLayoutEditor.Row(id: HomeLayout.latest, title: "Recently Added"),
-            HomeLayoutEditor.Row(id: HomeLayout.rewatch, title: "Rewatch")
+            HomeLayoutEditor.Row(id: HomeLayout.latest, title: "Recently Added")
         ]
+        if catalog.server != nil {
+            builtins.append(.init(id: HomeLayout.recentlyReleased, title: "Recently Released"))
+        }
+        builtins.append(.init(id: HomeLayout.rewatch, title: "Rewatch"))
         let libraries = if let latest = sharedLatestRows {
             latest.map { HomeLayoutEditor.Row(id: $0.id, title: $0.title) }
         } else {
@@ -387,7 +408,10 @@ struct HomeView: View {
         let latest = Dictionary(uniqueKeysWithValues: (sharedLatestRows ?? []).map { ($0.id, $0) })
         let genres = genreSnapshot
         let genreRows = genres.map { !$0.cards.isEmpty || $0.canLoadMore } == true ? [HomeLayout.genres] : []
-        let rows = visibleRows(shelves: shelves, additionalRows: Set(activity.keys).union(latest.keys).union(genreRows))
+        let releases = currentRecentShelves(for: .released) ?? []
+        let releaseRows = releases.isEmpty ? [] : [HomeLayout.recentlyReleased]
+        let additionalRows = Set(activity.keys).union(latest.keys).union(genreRows).union(releaseRows)
+        let rows = visibleRows(shelves: shelves, additionalRows: additionalRows)
         Group {
             if catalog.loadingHome && catalog.shelves.isEmpty {
                 ProgressView("Loading Home")
@@ -436,9 +460,9 @@ struct HomeView: View {
                                                            hits: hits, catalog: catalog, open: openFederatedHomeHit,
                                                            hide: isResume ? hide : nil, rowStyle: rowStyle)
                             } else if let shelf = latest[row] {
-                                FederatedHomeLatestShelf(row: shelf, catalog: catalog, loading: federatedLatestPages[shelf.id] != nil,
-                                                         open: openFederatedHomeHit, browse: { browseLatestLibrary(shelf) },
-                                                         loadMore: { loadMoreLatest(shelf) }, rowStyle: rowStyle)
+                                recentShelf(shelf, section: .added)
+                            } else if row == HomeLayout.recentlyReleased {
+                                ForEach(releases) { recentShelf($0, section: .released) }
                             } else if row == HomeLayout.genres, let genres {
                                 HomeGenresShelf(snapshot: genres, accounts: accounts, shared: !federatedActivitySources.isEmpty,
                                                 loading: genrePage != nil, loadMore: loadMoreGenres)
@@ -513,7 +537,7 @@ struct HomeView: View {
         .sheet(isPresented: $editingLayout) {
             HomeLayoutEditor(accountID: accountID, rows: availableRows, customCatalog: catalog,
                              includesReleaseOptions: calendarAvailability != nil, externalRowsFeature: externalRowsFeature,
-                             includesLatestOptions: !federatedActivitySources.isEmpty)
+                             includesLatestOptions: catalog.server != nil)
         }
         .navigationDestination(item: $customGenre) { row in
             if !kidsModePolicy.enabled, case .genre(let libraryID, let genreID, let scope) = row.source,
@@ -532,7 +556,8 @@ struct HomeView: View {
         .task(id: federatedActivityLoad(for: HomeLayout.nextUp)) {
             await loadFederatedActivity(federatedActivityLoad(for: HomeLayout.nextUp), row: HomeLayout.nextUp)
         }
-        .task(id: federatedLatestLoad) { await loadFederatedLatest(federatedLatestLoad) }
+        .task(id: recentLoad(for: .added)) { await loadRecentShelves(.added) }
+        .task(id: recentLoad(for: .released)) { await loadRecentShelves(.released) }
         .task(id: genreLoad) { await loadGenres(genreLoad) }
         .onDisappear {
             cancelLatestPages()
@@ -712,17 +737,23 @@ struct HomeView: View {
         if isResume { federatedResume = (request.sources, snapshot) } else { federatedNextUp = (request.sources, snapshot) }
     }
 
-    private func loadFederatedLatest(_ request: FederatedLatestLoad?) async {
-        guard !Task.isCancelled, request == federatedLatestLoad else { return }
-        cancelLatestPages()
-        guard let request else { federatedLatest = nil; return }
-        let rows = try? await FederatedHomeLatest().rows(sources: request.activity.sources, options: request.options)
-        guard !Task.isCancelled, request == federatedLatestLoad, let rows else { return }
-        federatedLatest = (request, rows)
+    private func recentShelf(_ shelf: FederatedHomeLatest.Row, section: RecentHomeSection) -> some View {
+        FederatedHomeLatestShelf(row: shelf, catalog: catalog, loading: federatedLatestPages[shelf.id] != nil,
+                                 open: openFederatedHomeHit, browse: { browseLatestLibrary(shelf) },
+                                 loadMore: { loadMoreRecentShelf(shelf, section: section) }, rowStyle: rowStyle)
     }
 
-    private func loadMoreLatest(_ row: FederatedHomeLatest.Row) {
-        guard let request = federatedLatestLoad, federatedLatest?.request == request,
+    private func loadRecentShelves(_ section: RecentHomeSection) async {
+        guard !Task.isCancelled else { return }
+        cancelLatestPages(in: section)
+        guard let request = recentLoad(for: section) else { recentShelves[section] = nil; return }
+        let rows = try? await FederatedHomeLatest().rows(sources: request.activity.sources, options: request.options, kind: request.kind)
+        guard !Task.isCancelled, request == recentLoad(for: section), let rows else { return }
+        recentShelves[section] = (request, rows)
+    }
+
+    private func loadMoreRecentShelf(_ row: FederatedHomeLatest.Row, section: RecentHomeSection) {
+        guard let request = recentLoad(for: section), recentShelves[section]?.request == request,
               let source = row.continuation, source.canLoadMore,
               request.activity.sources.contains(source.session), federatedLatestPages[row.id] == nil else { return }
 
@@ -732,31 +763,33 @@ struct HomeView: View {
                 if federatedLatestPages[row.id]?.id == id { federatedLatestPages[row.id] = nil }
             }
             guard !Task.isCancelled, let updated = try? await FederatedHomeLatest().extend(row, authorized: request.activity.sources),
-                  !Task.isCancelled, request == federatedLatestLoad, var latest = federatedLatest, latest.request == request,
-                  let index = latest.rows.firstIndex(where: { $0.id == row.id && $0.continuation == source }) else { return }
-            latest.rows[index] = updated
-            federatedLatest = latest
+                  !Task.isCancelled, request == recentLoad(for: section), var shelves = recentShelves[section], shelves.request == request,
+                  let index = shelves.rows.firstIndex(where: { $0.id == row.id && $0.continuation == source }) else { return }
+            shelves.rows[index] = updated
+            recentShelves[section] = shelves
         }
-        federatedLatestPages[row.id] = FederatedLatestPage(id: id, task: task)
+        federatedLatestPages[row.id] = FederatedLatestPage(id: id, section: section, task: task)
     }
 
-    private func cancelLatestPages() {
-        for page in federatedLatestPages.values { page.task.cancel() }
-        federatedLatestPages = [:]
+    private func cancelLatestPages(in section: RecentHomeSection? = nil) {
+        for (id, page) in federatedLatestPages where section == nil || page.section == section {
+            page.task.cancel()
+            federatedLatestPages[id] = nil
+        }
     }
 
     private func browseLatestLibrary(_ row: FederatedHomeLatest.Row) {
-        guard let source = row.continuation, federatedLatestLoad?.activity.sources.contains(source.session) == true else { return }
+        guard let source = row.continuation, source.showsLibraryLink,
+              recentLoad(for: .added)?.activity.sources.contains(source.session) == true else { return }
         let library = source.library.type == "CollectionFolder" ? source.library
             : MediaItem(id: source.library.id, name: source.library.name, type: "CollectionFolder", collectionType: source.library.collectionType)
         openFederatedHomeHit(.init(session: source.session, item: library))
     }
 
     private func openFederatedHomeHit(_ hit: FederatedSearch.Hit) {
-        guard federatedActivitySources.contains(hit.session) else { return }
-        if hit.session == catalog.server?.session {
+        if !kidsModePolicy.enabled, hit.session == catalog.server?.session, hit.session == accounts.active {
             open(catalog.resolved(hit.item))
-        } else {
+        } else if federatedActivitySources.contains(hit.session) {
             foreignActivitySelection = hit
         }
     }
@@ -855,11 +888,16 @@ struct HomeLayoutEditor: View {
                     }
                 }
                 if includesLatestOptions {
-                    Section("Latest Shelves") {
-                        Toggle("Group Latest by Media Type", isOn: latestBinding(\.groupByType))
+                    Section("Recent Shelves") {
+                        Toggle("Group by Media Type", isOn: latestBinding(\.groupByType))
                             .accessibilityIdentifier("home.federated-latest.group")
-                        Toggle("Hide Watched in Latest", isOn: latestBinding(\.hidesWatched))
+                        Toggle("Hide Watched", isOn: latestBinding(\.hidesWatched))
                             .accessibilityIdentifier("home.federated-latest.hide-watched")
+                        Picker("TV Releases", selection: recentlyReleasedSeriesType) {
+                            ForEach(RecentlyReleasedSeriesType.allCases) { Text($0.title).tag($0) }
+                        }
+                        .pickerStyle(.menu)
+                        .accessibilityIdentifier("home.recently-released.series-type")
                     }
                 }
                 if externalRowsFeature?.kinds.isEmpty == false || !externalRows.isEmpty {
@@ -961,6 +999,12 @@ struct HomeLayoutEditor: View {
                 options[keyPath: keyPath] = value
                 layout.setGenreOptions(options, accountID: accountID)
             }
+        })
+    }
+
+    private var recentlyReleasedSeriesType: Binding<RecentlyReleasedSeriesType> {
+        Binding(get: { layout.recentlyReleasedSeriesType(accountID: accountID) }, set: { type in
+            update { $0.setRecentlyReleasedSeriesType(type, accountID: accountID) }
         })
     }
 

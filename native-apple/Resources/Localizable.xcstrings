@@ -37768,6 +37768,23 @@
         }
       }
     },
+    "Hide Watched": {
+      "extractionState": "manual",
+      "localizations": {
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Piilota katsotut"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İzlenenleri Gizle"
+          }
+        }
+      }
+    },
     "Hide from Continue Watching": {
       "extractionState": "manual",
       "localizations": {

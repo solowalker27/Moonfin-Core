@@ -201,6 +201,64 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
+    func testRecentlyReleasedShelvesAreOptInAndGroupByPremiereDate() throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_RECENTLY_RELEASED_FIXTURE"] == "1" else {
+            throw XCTSkip("Run this test with the Recently Released fixture enabled.")
+        }
+        let fixture = try fixtureURL()
+        let app = launchChooser()
+        signIn(on: fixture.appendingPathComponent("scope"), with: app, password: nil)
+        XCTAssertFalse(app.staticTexts["Recently Released in Scope Movies"].exists)
+
+        tap(app.buttons["home.options"])
+        tap(app.buttons["Edit Home"])
+        let seriesType = app.buttons["home.recently-released.series-type"]
+        scrollTo(seriesType, in: app)
+        tap(seriesType)
+        tap(app.buttons["Episodes"])
+        setRecentShelfSwitch("home.row.builtin:recentlyReleased", in: app)
+        tap(app.buttons["Done"])
+
+        let perLibrary = app.staticTexts["Recently Released in Premiere Cinema"]
+        scrollTo(perLibrary, in: app)
+        XCTAssertTrue(perLibrary.exists, app.debugDescription)
+        XCTAssertTrue(app.buttons["Scope Watched Premiere"].exists, app.debugDescription)
+        let television = app.buttons["Scope Show With New Episode"]
+        scrollTo(television, in: app)
+        XCTAssertTrue(television.exists, app.debugDescription)
+        XCTAssertFalse(app.buttons["Episode Date"].exists)
+
+        tap(app.buttons["home.options"])
+        tap(app.buttons["Edit Home"])
+        setRecentShelfSwitch("home.federated-latest.group", in: app)
+        setRecentShelfSwitch("home.federated-latest.hide-watched", in: app)
+        tap(app.buttons["Done"])
+
+        let grouped = app.staticTexts["Recently Released in Movies"]
+        if !grouped.isHittable { app.swipeDown() }
+        scrollTo(grouped, in: app)
+        XCTAssertTrue(grouped.exists, app.debugDescription)
+        XCTAssertFalse(perLibrary.exists)
+        XCTAssertFalse(app.buttons["Scope Watched Premiere"].exists)
+        let newer = app.buttons["Scope November Premiere"]
+        let older = app.buttons["Scope Older Release"]
+        XCTAssertTrue(newer.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(older.exists, app.debugDescription)
+        XCTAssertLessThan(newer.frame.minX, older.frame.minX)
+    }
+
+    @MainActor
+    private func setRecentShelfSwitch(_ identifier: String, in app: XCUIApplication) {
+        let toggle = app.switches[identifier].firstMatch
+        scrollTo(toggle, in: app)
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8), app.debugDescription)
+        if toggle.value as? String == "0" {
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        }
+        XCTAssertEqual(toggle.value as? String, "1", app.debugDescription)
+    }
+
+    @MainActor
     func testHomeGenreArtworkUsesStoredAndRepresentativeImagesFromTheRightServers() async throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_HOME_GENRE_ARTWORK_FIXTURE"] == "1" else {
             throw XCTSkip("Run this test with the Home genre artwork fixture enabled.")

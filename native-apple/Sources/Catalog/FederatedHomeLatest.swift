@@ -1,6 +1,20 @@
 import Foundation
 
 struct FederatedHomeLatest: Sendable {
+    enum Kind: Equatable, Sendable {
+        case added
+        case recentlyReleased(RecentlyReleasedSeriesType)
+
+        fileprivate var isReleased: Bool {
+            if case .recentlyReleased = self { return true }
+            return false
+        }
+
+        fileprivate func title(_ name: String) -> String {
+            isReleased ? String(localized: "Recently Released in \(name)") : "Latest in \(name)"
+        }
+    }
+
     struct Options: Codable, Equatable, Sendable {
         var groupByType = false
         var hidesWatched = false
@@ -23,9 +37,12 @@ struct FederatedHomeLatest: Sendable {
         let library: MediaItem
         fileprivate let collection: String
         fileprivate let hidesWatched: Bool
+        fileprivate let kind: Kind
         fileprivate var visibleLimit: Int
         fileprivate var requestedLimit: Int
         fileprivate(set) var canLoadMore: Bool
+
+        var showsLibraryLink: Bool { !kind.isReleased }
     }
 
     private struct LibraryItems: Sendable {
@@ -38,6 +55,7 @@ struct FederatedHomeLatest: Sendable {
 
     typealias AccessLoader = @Sendable (ServerSession) async throws -> Access
     typealias LatestLoader = @Sendable (ServerSession, MediaItem, Int, Bool) async throws -> [MediaItem]
+    typealias RecentlyReleasedLoader = @Sendable (ServerSession, HomeRecentlyReleasedQuery) async throws -> [MediaItem]
 
     var access: AccessLoader = { try await MediaServer(session: $0).latestHomeAccess() }
     var fetch: LatestLoader = { source, library, limit, providerIDs in
@@ -45,10 +63,15 @@ struct FederatedHomeLatest: Sendable {
                                                                   includeProviderIDs: providerIDs)).items
     }
 
-    func rows(sources: [ServerSession], options: Options) async throws -> [Row] {
+    var fetchReleased: RecentlyReleasedLoader = { source, query in
+        try await MediaServer(session: source).recentlyReleasedHomeItems(query)
+    }
+
+    func rows(sources: [ServerSession], options: Options, kind: Kind = .added) async throws -> [Row] {
+        let before = Date.now
         let batches = await withTaskGroup(of: (Int, [LibraryItems]?).self) { tasks in
             for (index, session) in sources.enumerated() {
-                tasks.addTask { (index, try? await readLibraries(of: session, options: options)) }
+                tasks.addTask { (index, try? await readLibraries(of: session, options: options, kind: kind, before: before)) }
             }
             var ordered = Array<[LibraryItems]?>(repeating: nil, count: sources.count)
             for await (index, items) in tasks { ordered[index] = items }
@@ -57,19 +80,24 @@ struct FederatedHomeLatest: Sendable {
         try Task.checkCancellation()
         guard sources.isEmpty || !batches.isEmpty else { throw MediaServerError.invalidResponse }
         let libraries = batches.flatMap { $0 }
-        if options.groupByType { return groupedRows(libraries, options: options) }
+        if options.groupByType { return groupedRows(libraries, options: options, kind: kind) }
 
         return libraries.compactMap { library in
             let hits = normalized(library.items.map { FederatedSearch.Hit(session: library.session, item: $0) },
                                   collection: library.collection, hidesWatched: options.hidesWatched)
             guard !hits.isEmpty else { return nil }
-            let id = library.session == sources.first
-                ? HomeLayout.latestInLibrary(library.library.id) : "federated-latest:\(library.session.accountID):\(library.library.id)"
+            let id: String
+            if kind.isReleased {
+                id = "recently-released:\(library.session.accountID):\(library.library.id)"
+            } else {
+                id = library.session == sources.first
+                    ? HomeLayout.latestInLibrary(library.library.id) : "federated-latest:\(library.session.accountID):\(library.library.id)"
+            }
             let name = sources.count > 1 ? "\(library.library.name) (\(library.session.serverName))" : library.library.name
             let source = Continuation(session: library.session, library: library.library, collection: library.collection,
-                                      hidesWatched: options.hidesWatched, visibleLimit: 15, requestedLimit: library.requestedLimit,
+                                      hidesWatched: options.hidesWatched, kind: kind, visibleLimit: 15, requestedLimit: library.requestedLimit,
                                       canLoadMore: hits.count > 15 || (library.items.count == library.requestedLimit && library.requestedLimit < 100))
-            return Row(id: id, title: "Latest in \(name)", cards: hits.prefix(15).map(FederatedLibrary.Card.init), continuation: source)
+            return Row(id: id, title: kind.title(name), cards: hits.prefix(15).map(FederatedLibrary.Card.init), continuation: source)
         }
     }
 
@@ -84,9 +112,11 @@ struct FederatedHomeLatest: Sendable {
         }
         try Task.checkCancellation()
         let visibleLimit = min(100, source.visibleLimit + 15)
-        let watchedWindow = source.hidesWatched ? visibleLimit * 4 : visibleLimit
-        let fetchLimit = min(100, max(source.requestedLimit + 15, watchedWindow))
-        let raw = try await fetch(source.session, library, fetchLimit, false)
+        let expanded = source.hidesWatched || (source.kind.isReleased && source.collection == "tvshows")
+        let window = expanded ? visibleLimit * 4 : visibleLimit
+        let fetchLimit = min(100, max(source.requestedLimit + 15, window))
+        let raw = try await fetchItems(of: source.session, library: library, limit: fetchLimit,
+                                       options: .init(hidesWatched: source.hidesWatched), kind: source.kind, before: .now)
         try Task.checkCancellation()
         let items = raw.prefix(fetchLimit).map { FederatedSearch.Hit(session: source.session, item: $0) }
         let hits = normalized(items, collection: source.collection, hidesWatched: source.hidesWatched)
@@ -103,7 +133,20 @@ struct FederatedHomeLatest: Sendable {
         return updated
     }
 
-    private func readLibraries(of source: ServerSession, options: Options) async throws -> [LibraryItems] {
+    private func fetchItems(of source: ServerSession, library: MediaItem, limit: Int,
+                            options: Options, kind: Kind, before: Date) async throws -> [MediaItem] {
+        switch kind {
+        case .added:
+            return try await fetch(source, library, limit, options.groupByType)
+        case .recentlyReleased(let seriesType):
+            return try await fetchReleased(source, HomeRecentlyReleasedQuery(
+                library: library, seriesType: seriesType, limit: limit, hidesWatched: options.hidesWatched,
+                includesProviderIDs: options.groupByType, before: before
+            ))
+        }
+    }
+
+    private func readLibraries(of source: ServerSession, options: Options, kind: Kind, before: Date) async throws -> [LibraryItems] {
         let available = try await access(source)
         var rows: [LibraryItems] = []
         var seen = Set<String>()
@@ -115,12 +158,15 @@ struct FederatedHomeLatest: Sendable {
             guard !["playlists", "boxsets", "livetv"].contains(rawType) else { continue }
             let collection = rawType == "shows" ? "tvshows" : rawType
             let limit = collection == "tvshows" || options.hidesWatched ? 60 : 15
-            guard let first = try? await fetch(source, library, limit, options.groupByType) else { continue }
+            guard let first = try? await fetchItems(of: source, library: library, limit: limit,
+                                                    options: options, kind: kind, before: before) else { continue }
             var items = Array(first.prefix(limit))
             var requestedLimit = limit
-            if options.hidesWatched, first.count >= limit,
-               normalized(items.map { FederatedSearch.Hit(session: source, item: $0) }, collection: collection, hidesWatched: true).count < 15,
-               let expanded = try? await fetch(source, library, 100, options.groupByType) {
+            if options.hidesWatched || (kind.isReleased && collection == "tvshows"), first.count >= limit,
+               normalized(items.map { FederatedSearch.Hit(session: source, item: $0) }, collection: collection,
+                          hidesWatched: options.hidesWatched).count < 15,
+               let expanded = try? await fetchItems(of: source, library: library, limit: 100, options: options,
+                                                    kind: kind, before: before) {
                 items = Array(expanded.prefix(100))
                 requestedLimit = 100
             }
@@ -131,7 +177,7 @@ struct FederatedHomeLatest: Sendable {
         return rows
     }
 
-    private func groupedRows(_ libraries: [LibraryItems], options: Options) -> [Row] {
+    private func groupedRows(_ libraries: [LibraryItems], options: Options, kind: Kind) -> [Row] {
         var order: [String] = []
         var groups: [String: [FederatedSearch.Hit]] = [:]
         for library in libraries {
@@ -141,7 +187,9 @@ struct FederatedHomeLatest: Sendable {
             })
         }
         return order.compactMap { collection in
-            let dated = (groups[collection] ?? []).map { (hit: $0, date: Self.date($0.item.dateCreated)) }
+            let dated = (groups[collection] ?? []).map {
+                (hit: $0, date: Self.date(kind.isReleased ? $0.item.premiereDate : $0.item.dateCreated))
+            }
             let hits = dated.enumerated().sorted { left, right in
                 left.element.date == right.element.date ? left.offset < right.offset : left.element.date > right.element.date
             }.map(\.element.hit)
@@ -150,7 +198,8 @@ struct FederatedHomeLatest: Sendable {
                 copies.insert(hit)
             }
             guard !copies.cards.isEmpty else { return nil }
-            return Row(id: "federated-latest-group:\(collection)", title: "Latest in \(Self.descriptor(collection))",
+            let rowID = kind.isReleased ? "recently-released-group:\(collection)" : "federated-latest-group:\(collection)"
+            return Row(id: rowID, title: kind.title(Self.descriptor(collection)),
                        cards: Array(copies.cards.prefix(15)))
         }
     }
@@ -165,7 +214,7 @@ struct FederatedHomeLatest: Sendable {
                let name = item.seriesName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
                 let backdrop = item.parentBackdropItemID == id ? item.parentBackdropImageTags : nil
                 let poster = item.seriesPrimaryImageTag.map { ["Primary": $0] }
-                let series = MediaItem(id: id, name: name, type: "Series", imageTags: poster,
+                let series = MediaItem(id: id, name: name, type: "Series", premiereDate: item.premiereDate, imageTags: poster,
                                        backdropImageTags: backdrop, dateCreated: item.dateCreated)
                 projected = FederatedSearch.Hit(session: hit.session, item: series)
             }
@@ -181,6 +230,10 @@ struct FederatedHomeLatest: Sendable {
 
     private static func date(_ value: String?) -> Date {
         guard let value else { return .distantPast }
+        if value.count == 10 {
+            let day = Date.ISO8601FormatStyle().year().month().day().dateSeparator(.dash)
+            return (try? day.parse(value)) ?? .distantPast
+        }
         return (try? Date.ISO8601FormatStyle(includingFractionalSeconds: value.contains(".")).parse(value)) ?? .distantPast
     }
 
