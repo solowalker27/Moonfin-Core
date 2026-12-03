@@ -101,6 +101,22 @@ final class CatalogTests: XCTestCase {
         XCTAssertTrue(item.isPlayable)
     }
 
+    // Music items in test/data/services/row_query_fields_test.dart and server Items APIs.
+    func testArtistQueriesItsCatalogAndAlbumTracksKeepDiscOrder() throws {
+        let mediaServer = try server()
+        let artist = try XCTUnwrap(mediaServer.request(for: .artistItems("artist-id")).url)
+        XCTAssertEqual(queryItems(in: artist)["ArtistIds"], "artist-id")
+        XCTAssertEqual(queryItems(in: artist)["Recursive"], "true")
+        let tracks = try XCTUnwrap(mediaServer.request(for: .albumTracks("album-id")).url)
+        XCTAssertEqual(queryItems(in: tracks)["ParentId"], "album-id")
+        XCTAssertEqual(queryItems(in: tracks)["SortBy"], "ParentIndexNumber,IndexNumber,SortName")
+    }
+
+    func testServerLocalTrailersUseUserScopedRoute() throws {
+        let url = try XCTUnwrap(server().request(for: .localTrailers("movie-id")).url)
+        XCTAssertEqual(url.path, "/jellyfin/Users/viewer/Items/movie-id/LocalTrailers")
+    }
+
     private func queryItems(in url: URL) -> [String: String] {
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         return Dictionary(uniqueKeysWithValues: items.compactMap { item in
