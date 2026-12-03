@@ -202,7 +202,9 @@ private struct PublicationReader: View {
     @State private var scrollFraction: Double
     @State private var fragment: String?
     @State private var showContents = false
-    @State private var direction: ComicDirection = .book
+    @AppStorage("moonfin.reader.appearance.v1") private var storedAppearance = Data()
+    @AppStorage("moonfin.reader.comicDirection") private var direction: ComicDirection = .book
+    @State private var showAppearance = false
 
     private let bookmarks = ReaderBookmarkStore()
 
@@ -217,6 +219,7 @@ private struct PublicationReader: View {
         _scrollFraction = State(initialValue: section == nil ? 0 : saved?.scrollFraction ?? 0)
     }
 
+    private var appearance: ReaderAppearance { ReaderAppearance(data: storedAppearance) }
     private var section: ReaderSection { publication.sections[index] }
     private var isComic: Bool { publication.format == .comic }
     private var rightToLeft: Bool {
@@ -235,11 +238,12 @@ private struct PublicationReader: View {
             } else {
                 NativeEPUBPage(
                     publication: publication, section: section, initialOffset: scrollFraction, fragment: fragment,
-                    onLink: openLink,
+                    appearance: appearance, onLink: openLink,
                     onScroll: { fraction in
                         scrollFraction = (fraction * 1000).rounded() / 1000
                     }
                 )
+                .id(appearance)
             }
         }
         .id(section.id)
@@ -248,6 +252,12 @@ private struct PublicationReader: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Contents", systemImage: "list.bullet") { showContents = true }
                     .accessibilityIdentifier("bookReader.contents")
+            }
+            if !isComic {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Reading Appearance", systemImage: "textformat.size") { showAppearance = true }
+                        .accessibilityIdentifier("bookReader.appearance")
+                }
             }
             if isComic {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -260,6 +270,11 @@ private struct PublicationReader: View {
             }
         }
         .sheet(isPresented: $showContents) { contents }
+        .sheet(isPresented: $showAppearance) {
+            ReaderAppearanceSheet(appearance: appearance) { options in
+                storedAppearance = options.data
+            }
+        }
         .task(id: scrollFraction) {
             do {
                 try await Task.sleep(for: .milliseconds(350))

@@ -7,6 +7,7 @@ struct NativeEPUBPage: View {
     let section: ReaderSection
     let initialOffset: Double
     let fragment: String?
+    let appearance: ReaderAppearance
     let onLink: (String, String?) -> Void
     let onScroll: (Double) -> Void
 
@@ -55,7 +56,7 @@ struct NativeEPUBPage: View {
                   let url = EPUBResources.url(for: section.path, fragment: fragment) else {
                 throw ReaderError.invalidPublication
             }
-            configuration.urlSchemeHandlers = [scheme: EPUBResources(publication: publication)]
+            configuration.urlSchemeHandlers = [scheme: EPUBResources(publication: publication, appearance: appearance)]
             let page = WebPage(
                 configuration: configuration,
                 navigationDecider: EPUBNavigation(path: section.path, onLink: onLink)
@@ -131,6 +132,7 @@ private struct EPUBResources: URLSchemeHandler {
     """
 
     let publication: ReaderPublication
+    let appearance: ReaderAppearance
 
     func reply(for request: URLRequest) -> AsyncThrowingStream<URLSchemeTaskResult, any Error> {
         AsyncThrowingStream { continuation in
@@ -138,7 +140,10 @@ private struct EPUBResources: URLSchemeHandler {
                 do {
                     guard let url = request.url, let path = Self.path(for: url),
                           let mime = Self.mediaType(path) else { throw ReaderError.missingResource }
-                    let bytes = try publication.data(for: path)
+                    let original = try publication.data(for: path)
+                    let bytes = mime == "application/xhtml+xml" || mime.hasPrefix("text/html")
+                        ? appearance.apply(to: original)
+                        : original
                     try Task.checkCancellation()
                     guard let response = HTTPURLResponse(
                         url: url, statusCode: 200, httpVersion: nil,
