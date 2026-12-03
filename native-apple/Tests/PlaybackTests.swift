@@ -237,9 +237,9 @@ final class NativePlayerTests: XCTestCase {
     // from test/playback/playback_manager_edl_test.dart using bundled media.
     @MainActor
     func testStartupSeeksPastACutAndAppliesTheNextMute() async throws {
-        let session = try NativePlayerSession(request: demoRequest()) { _, _ in
+        let session = try NativePlayerSession(request: demoRequest(), editLoader: { _, _ in
             try EdlPlaybackPolicy.parse("0 4 cut\n4 8 mute")
-        }
+        })
         defer { session.stop() }
 
         await session.start()
@@ -255,9 +255,9 @@ final class NativePlayerTests: XCTestCase {
         var request = try demoRequest()
         request.resumeTicks = 160_000_000
         request.runtimeTicks = 180_000_000
-        let session = NativePlayerSession(request: request) { _, _ in
+        let session = NativePlayerSession(request: request, editLoader: { _, _ in
             try EdlPlaybackPolicy.parse("15 22 cut")
-        }
+        })
         defer { session.stop() }
 
         await session.start()
@@ -268,9 +268,9 @@ final class NativePlayerTests: XCTestCase {
 
     @MainActor
     func testPlaybackWaitsForExplicitApprovalWhenEditLookupFails() async throws {
-        let session = try NativePlayerSession(request: demoRequest()) { _, _ in
+        let session = try NativePlayerSession(request: demoRequest(), editLoader: { _, _ in
             throw PlaybackFailure("Edit service unavailable")
-        }
+        })
         defer { session.stop() }
 
         await session.start()

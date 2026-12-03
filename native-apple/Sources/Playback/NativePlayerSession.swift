@@ -57,7 +57,6 @@ final class NativePlayerSession {
     @ObservationIgnored private var segments: [PlaybackServer.Segment] = []
     @ObservationIgnored private var forceTranscoding = false
     @ObservationIgnored private var fallbackPosition: Double?
-    @ObservationIgnored private var activatedAudio = false
 
     init(
         request: PlaybackRequest,
@@ -177,7 +176,6 @@ final class NativePlayerSession {
         transportObservation = nil
         setEditMute(false)
         player.replaceCurrentItem(with: nil)
-        deactivateAudio()
         stream = nil
         server = nil
         marker = nil
@@ -210,7 +208,7 @@ final class NativePlayerSession {
             return
         }
         let item = AVPlayerItem(url: stream.url)
-        activateAudio()
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: request.isAudio ? .default : .moviePlayback)
         player.replaceCurrentItem(with: item)
         observe(item: item)
 
@@ -354,23 +352,6 @@ final class NativePlayerSession {
         }
     }
 
-    private func activateAudio() {
-        let audioSession = AVAudioSession.sharedInstance()
-        do {
-            try audioSession.setCategory(.playback, mode: request.isAudio ? .default : .moviePlayback)
-            try audioSession.setActive(true)
-            activatedAudio = true
-        } catch {
-            // AVPlayer can still provide video if the audio route has become unavailable.
-        }
-    }
-
-    private func deactivateAudio() {
-        guard activatedAudio else { return }
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        activatedAudio = false
-    }
-
     private func loadMarkers(attempt: Int) {
         guard request.supportsMediaSegments, !request.isLive, !request.isAudio, let server else { return }
         markerTask = Task {
@@ -407,7 +388,6 @@ final class NativePlayerSession {
         reportPosition(time)
         canReportPosition = false
         setEditMute(false)
-        deactivateAudio()
         isLoading = false
         isFinished = true
         marker = nil
