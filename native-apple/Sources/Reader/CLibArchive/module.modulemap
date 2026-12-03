@@ -1,0 +1,5 @@
+module MoonfinLibArchive [system] {
+    header "ArchiveAPI.h"
+    link "archive"
+    export *
+}

@@ -168,7 +168,8 @@ private extension NativeBookReader {
                 defer { try? file.close() }
                 let prefix = try file.read(upToCount: 512) ?? Data()
                 if PDFPageState.hasPDFHeader(prefix) { return Document.pdf(url, nil) }
-                if detected != nil || prefix.starts(with: [0x50, 0x4b, 0x03, 0x04]) || ReaderArchive.hasTarHeader(prefix) {
+                if detected != nil || prefix.starts(with: [0x50, 0x4b, 0x03, 0x04]) || ReaderArchive.hasTarHeader(prefix) ||
+                    ReaderCompressedComicArchive.recognizes(prefix) {
                     let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
                     guard size <= ReaderArchive.Limits().maximumArchiveBytes else { throw ReaderError.archiveTooLarge }
                     let data = try Data(contentsOf: url, options: .mappedIfSafe)

@@ -11,7 +11,7 @@ enum ReaderError: LocalizedError {
         case .unsupportedArchive: "The book uses archive compression, encryption, or links that Moonfin can’t open."
         case .invalidPublication: "Moonfin couldn’t find readable chapters or pages in this book."
         case .missingResource: "The book doesn’t contain this page or resource."
-        case .unsupportedFormat: "Choose an EPUB, CBZ, CBT, PDF, image, or plain-text file."
+        case .unsupportedFormat: "Choose an EPUB, CBZ, CBT, CBR, CB7, PDF, image, or plain-text file."
         }
     }
 }

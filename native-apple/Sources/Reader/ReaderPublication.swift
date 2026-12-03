@@ -4,17 +4,22 @@ enum ReaderFormat: Equatable, Sendable {
     case epub
     case comic
 
+    private static let comicMediaTypes: Set<String> = [
+        "application/vnd.comicbook+zip", "application/x-cbz", "application/x-tar", "application/vnd.comicbook+tar",
+        "application/x-cbr", "application/vnd.comicbook-rar", "application/vnd.comicbook+rar", "application/x-rar-compressed",
+        "application/vnd.rar", "application/x-cb7", "application/x-7z-compressed", "application/vnd.comicbook+7z",
+    ]
+
     static func identify(fileName: String?, mimeType: String?) -> Self? {
         let mime = mimeType?.split(separator: ";").first?.trimmingCharacters(in: .whitespaces).lowercased()
         if mime == "application/epub+zip" { return .epub }
-        if mime == "application/vnd.comicbook+zip" || mime == "application/x-cbz" || mime == "application/x-tar" ||
-            mime == "application/vnd.comicbook+tar" { return .comic }
+        if let mime, comicMediaTypes.contains(mime) { return .comic }
         guard let fileName else { return nil }
         let name = fileName.replacingOccurrences(of: "\\", with: "/")
             .split(separator: "/").last.map(String.init) ?? ""
         switch (name as NSString).pathExtension.lowercased() {
         case "epub": return .epub
-        case "cbz", "zip", "cbt", "tar": return .comic
+        case "cbz", "zip", "cbt", "tar", "cbr", "rar", "cb7", "7z": return .comic
         default: return nil
         }
     }
@@ -32,12 +37,37 @@ struct ReaderPublication: Sendable {
     let format: ReaderFormat
     let sections: [ReaderSection]
     let rightToLeft: Bool
-    private let archive: ReaderArchive
+    private let archive: Archive
+
+    private enum Archive: Sendable {
+        case standard(ReaderArchive)
+        case compressedComic(ReaderCompressedComicArchive)
+
+        var paths: [String] {
+            switch self {
+            case .standard(let archive): archive.paths
+            case .compressedComic(let archive): archive.paths
+            }
+        }
+
+        func contents(at path: String) throws -> Data {
+            switch self {
+            case .standard(let archive): try archive.contents(at: path)
+            case .compressedComic(let archive): try archive.contents(at: path)
+            }
+        }
+    }
 
     init(data: Data, format: ReaderFormat? = nil) throws {
-        let archive = try ReaderArchive(data: data)
+        let archive: Archive
+        if ReaderCompressedComicArchive.recognizes(data) {
+            guard format != .epub else { throw ReaderError.invalidPublication }
+            archive = .compressedComic(try ReaderCompressedComicArchive(data: data))
+        } else {
+            archive = .standard(try ReaderArchive(data: data))
+        }
         let paths = Set(archive.paths)
-        if paths.contains("META-INF/container.xml") || format == .epub {
+        if case .standard(let archive) = archive, paths.contains("META-INF/container.xml") || format == .epub {
             let xml = ReaderMetadata()
             try xml.parse(archive.contents(at: "META-INF/container.xml"))
             guard let package = xml.rootFile,
