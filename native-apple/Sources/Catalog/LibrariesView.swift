@@ -64,6 +64,11 @@ struct LibrariesView: View {
                                 Label("Discover and Request", systemImage: "sparkle.magnifyingglass")
                             }
                             .accessibilityIdentifier("catalog.seerr")
+                            NavigationLink {
+                                ReleaseCalendarView(client: ReleaseCalendarClient(server: server), libraries: catalog.libraries)
+                            } label: {
+                                Label("Release Calendar", systemImage: "calendar")
+                            }
                         }
                     }
                 }

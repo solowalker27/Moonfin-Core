@@ -1,0 +1,262 @@
+import Foundation
+
+struct ReleaseCalendarWindow: Equatable, Sendable {
+    let interval: DateInterval
+    let calendar: Calendar
+
+    init(monthContaining date: Date, calendar: Calendar = .current) {
+        self.calendar = calendar
+        interval = calendar.dateInterval(of: .month, for: date) ?? DateInterval(start: date, duration: 0)
+    }
+
+    func includes(_ date: Date) -> Bool { date >= interval.start && date < interval.end }
+
+    func addingDays(_ count: Int, to date: Date) -> Date {
+        calendar.date(byAdding: .day, value: count, to: date) ?? date
+    }
+
+    func day(_ text: String?) -> Date? {
+        guard let text else { return nil }
+        let parts = text.prefix(10).split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3, let date = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])),
+              calendar.component(.day, from: date) == parts[2] else { return nil }
+        return date
+    }
+
+    func dateParameter(_ date: Date) -> String {
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
+    }
+}
+
+struct ReleaseCalendarEntry: Identifiable, Sendable {
+    enum Release: String, CaseIterable, Identifiable, Sendable {
+        case airing, cinema, digital, physical
+        var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .airing: "Airing"
+            case .cinema: "In Cinemas"
+            case .digital: "Digital Release"
+            case .physical: "Physical Release"
+            }
+        }
+    }
+
+    let id: String
+    let title: String
+    let date: Date
+    let hasTime: Bool
+    let release: Release
+    var subtitle: String?
+    var overview: String?
+    var season: Int?
+    var episode: Int?
+    var libraryIDs: [String] = []
+    var itemID: String?
+    var playableID: String?
+    var tvdbID: Int?
+    var tmdbID: Int?
+    var imdbID: String?
+    var badge: String?
+
+    var reminderKey: String? {
+        if release == .airing {
+            guard let tvdbID, let season, let episode else { return nil }
+            return "episode:\(tvdbID):\(season):\(episode)"
+        }
+        if let tmdbID { return "movie:\(tmdbID)" }
+        return imdbID.map { "movie:imdb:\($0)" }
+    }
+
+    fileprivate var reminderPayload: [String: Any] {
+        var fields: [String: Any] = ["kind": release == .airing ? "episode" : "movie", "title": title]
+        fields["subtitle"] = subtitle
+        fields["seasonNumber"] = season
+        fields["episodeNumber"] = episode
+        fields["tvdbId"] = tvdbID
+        fields["tmdbId"] = tmdbID
+        fields["imdbId"] = imdbID
+        return fields
+    }
+}
+
+struct ReleaseCalendarFilter {
+    var showSpecials = false
+    var releases = Set(ReleaseCalendarEntry.Release.allCases)
+    var libraryIDs: Set<String> = []
+
+    func allows(_ entry: ReleaseCalendarEntry) -> Bool {
+        releases.contains(entry.release) && (showSpecials || entry.season != 0) &&
+            (libraryIDs.isEmpty || !libraryIDs.isDisjoint(with: entry.libraryIDs))
+    }
+}
+
+struct ReleaseCalendarClient: Sendable {
+    enum Source: String, Sendable { case sonarr = "Sonarr", radarr = "Radarr" }
+    enum Endpoint {
+        case calendar(source: Source, window: ReleaseCalendarWindow, includeUnmonitored: Bool)
+        case reminders
+        case createReminder(entry: ReleaseCalendarEntry)
+        case removeReminder(key: String)
+    }
+
+    let server: MediaServer
+
+    func request(_ endpoint: Endpoint) throws -> URLRequest {
+        let reminders = ["Moonfin", "Calendar", "Reminders"]
+        switch endpoint {
+        case .calendar(let source, let window, let unmonitored):
+            let start = window.addingDays(-1, to: window.interval.start)
+            let end = window.addingDays(1, to: window.interval.end)
+            var query = [URLQueryItem(name: "start", value: window.dateParameter(start)),
+                         URLQueryItem(name: "end", value: window.dateParameter(end))]
+            if unmonitored { query.append(URLQueryItem(name: "unmonitored", value: "true")) }
+            return try server.request(path: ["Moonfin", "Seerr", source.rawValue, "Calendar"], query: query)
+        case .reminders:
+            return try server.request(path: reminders)
+        case .createReminder(let entry):
+            guard entry.reminderKey != nil else { throw MediaServerError.invalidResponse }
+            let data = try JSONSerialization.data(withJSONObject: entry.reminderPayload)
+            return try server.request(path: reminders, method: "POST", body: data)
+        case .removeReminder(let key):
+            return try server.request(path: reminders + [key], method: "DELETE")
+        }
+    }
+
+    func load(window: ReleaseCalendarWindow, includeUnmonitored: Bool) async throws -> [ReleaseCalendarEntry] {
+        async let sonarr = load(.sonarr, window: window, includeUnmonitored: includeUnmonitored)
+        async let radarr = load(.radarr, window: window, includeUnmonitored: includeUnmonitored)
+        let sources = await [sonarr, radarr]
+        try Task.checkCancellation()
+        let successful = sources.compactMap { try? $0.get() }
+        if successful.isEmpty { _ = try sources[0].get() }
+
+        var seen = Set<String>()
+        return successful.flatMap { $0 }.filter { seen.insert($0.id).inserted }.sorted { first, second in
+            let firstDay = window.calendar.startOfDay(for: first.date)
+            let secondDay = window.calendar.startOfDay(for: second.date)
+            if firstDay != secondDay { return firstDay < secondDay }
+            if first.hasTime != second.hasTime { return first.hasTime }
+            if first.date != second.date { return first.date < second.date }
+            return first.title.localizedStandardCompare(second.title) == .orderedAscending
+        }
+    }
+
+    func reminderKeys() async throws -> Set<String> {
+        let data = try await server.send(request(.reminders))
+        let response = try JSONDecoder().decode(ReminderResponse.self, from: data)
+        return Set((response.reminders ?? response.pascalCaseReminders ?? []).compactMap { $0.key ?? $0.pascalCaseKey })
+    }
+
+    func setReminder(_ enabled: Bool, entry: ReleaseCalendarEntry) async throws {
+        guard let key = entry.reminderKey else { throw MediaServerError.invalidResponse }
+        _ = try await server.send(request(enabled ? .createReminder(entry: entry) : .removeReminder(key: key)))
+    }
+
+    static func decode(_ data: Data, source: Source, window: ReleaseCalendarWindow) throws -> [ReleaseCalendarEntry] {
+        let decoder = JSONDecoder()
+        switch source {
+        case .sonarr:
+            return try decoder.decode([SonarrEpisode].self, from: data).compactMap { $0.entry(window: window) }
+        case .radarr:
+            return try decoder.decode([RadarrFilm].self, from: data).flatMap { $0.entries(window: window) }
+        }
+    }
+
+    private func load(_ source: Source, window: ReleaseCalendarWindow,
+                      includeUnmonitored: Bool) async -> Result<[ReleaseCalendarEntry], Error> {
+        do {
+            let data = try await server.send(request(.calendar(source: source, window: window, includeUnmonitored: includeUnmonitored)))
+            return .success(try Self.decode(data, source: source, window: window))
+        } catch { return .failure(error) }
+    }
+
+    private struct ReminderResponse: Decodable {
+        struct Reminder: Decodable {
+            let key: String?
+            let pascalCaseKey: String?
+            enum CodingKeys: String, CodingKey { case key, pascalCaseKey = "Key" }
+        }
+        let reminders: [Reminder]?
+        let pascalCaseReminders: [Reminder]?
+        enum CodingKeys: String, CodingKey { case reminders, pascalCaseReminders = "Reminders" }
+    }
+}
+
+private struct SonarrEpisode: Decodable {
+    struct Series: Decodable {
+        let title: String?
+        let tvdbId: Int?
+        let tmdbId: Int?
+        let imdbId: String?
+    }
+
+    let series: Series?
+    let id: Int?
+    let title: String?
+    let overview: String?
+    let seasonNumber: Int?
+    let episodeNumber: Int?
+    let airDate: String?
+    let airDateUtc: String?
+    let finaleType: String?
+    let moonfinItemId: String?
+    let moonfinEpisodeId: String?
+    let moonfinLibraryIds: [String]?
+
+    func entry(window: ReleaseCalendarWindow) -> ReleaseCalendarEntry? {
+        guard let series, let name = series.title else { return nil }
+        let instant = airDateUtc.flatMap {
+            (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse($0))
+                ?? (try? Date.ISO8601FormatStyle().parse($0))
+        }
+        guard let date = instant ?? window.day(airDate), window.includes(date) else { return nil }
+        let fallback = [series.tvdbId, seasonNumber, episodeNumber].compactMap { $0.map(String.init) }.joined(separator: ":")
+        return ReleaseCalendarEntry(id: "sonarr:" + (id.map(String.init) ?? fallback), title: name, date: date,
+            hasTime: instant != nil, release: .airing, subtitle: title == "TBA" ? nil : title, overview: overview,
+            season: seasonNumber, episode: episodeNumber, libraryIDs: moonfinLibraryIds ?? [], itemID: moonfinItemId,
+            playableID: moonfinEpisodeId, tvdbID: series.tvdbId.flatMap { $0 > 0 ? $0 : nil },
+            tmdbID: series.tmdbId, imdbID: series.imdbId, badge: badge)
+    }
+
+    private var badge: String? {
+        switch finaleType {
+        case "series": "Series Finale"
+        case "season": "Season Finale"
+        case "midseason": "Midseason Finale"
+        default:
+            if episodeNumber == 1, let seasonNumber, seasonNumber > 0 {
+                seasonNumber == 1 ? "Series Premiere" : "Season Premiere"
+            } else { nil }
+        }
+    }
+}
+
+private struct RadarrFilm: Decodable {
+    let id: Int?
+    let title: String?
+    let overview: String?
+    let tmdbId: Int?
+    let imdbId: String?
+    let inCinemas: String?
+    let digitalRelease: String?
+    let physicalRelease: String?
+    let hasFile: Bool?
+    let moonfinItemId: String?
+    let moonfinLibraryIds: [String]?
+
+    func entries(window: ReleaseCalendarWindow) -> [ReleaseCalendarEntry] {
+        guard let title else { return [] }
+        let tmdb = tmdbId.flatMap { $0 > 0 ? $0 : nil }
+        let identity = (tmdb ?? id).map(String.init) ?? title
+        let dates: [(ReleaseCalendarEntry.Release, String?)] = [(.cinema, inCinemas), (.digital, digitalRelease), (.physical, physicalRelease)]
+        return dates.compactMap { release, value in
+            guard let date = window.day(value), window.includes(date) else { return nil }
+            return ReleaseCalendarEntry(id: "radarr:\(identity):\(release.rawValue)", title: title, date: date,
+                hasTime: false, release: release, overview: overview, libraryIDs: moonfinLibraryIds ?? [],
+                itemID: moonfinItemId, playableID: hasFile == true ? moonfinItemId : nil, tmdbID: tmdb, imdbID: imdbId)
+        }
+    }
+}
