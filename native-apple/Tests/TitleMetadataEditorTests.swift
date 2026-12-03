@@ -11,9 +11,11 @@ final class TitleMetadataEditorTests: XCTestCase {
         XCTAssertEqual(draft[.title], "Alien")
         XCTAssertEqual(draft[.sortTitle], "")
         XCTAssertEqual(draft[.premiereDate], "1979-05-25")
+        XCTAssertEqual(draft.providers.map(\.id), ["Imdb", "Tmdb"])
         draft[.title] = "Alien (1979)"
         draft[.communityRating] = ""
         draft[.originalLanguage] = "fr"
+        draft[.tagline] = "A new tagline"
         draft.providerIDs["Imdb"] = "tt1"
 
         await fixture.changeOnServer("Overview", value: "Changed elsewhere")
@@ -29,6 +31,7 @@ final class TitleMetadataEditorTests: XCTestCase {
         XCTAssertEqual(body["ProviderIds"] as? [String: String], ["Imdb": "tt1", "Tmdb": "348", "PluginX": "updated"])
         XCTAssertEqual(body["PremiereDate"] as? String, "1979-05-25T04:00:00.0000000Z")
         XCTAssertEqual(body["People"] as? [[String: String]], [["Name": "Sigourney Weaver", "Id": "p1"]])
+        XCTAssertEqual(body["Taglines"] as? [String], ["A new tagline", "Second tagline"])
         XCTAssertNil(body["SortName"])
         XCTAssertNil(body["ForcedSortName"])
         XCTAssertNil(body["UserData"])
@@ -114,6 +117,7 @@ private actor MetadataFixture {
     private var item: [String: Any] = [
         "Id": "m1", "Name": "Alien", "Type": "Movie", "SortName": "alien", "OriginalLanguage": "en",
         "ProductionYear": 1979, "CommunityRating": 8.5, "Overview": "A crew answers a distress call.",
+        "Taglines": ["First tagline", "Second tagline"],
         "PremiereDate": "1979-05-25T04:00:00.0000000Z",
         "ProviderIds": ["Imdb": "tt0078748", "Tmdb": "348", "PluginX": "abc"],
         "People": [["Name": "Sigourney Weaver", "Id": "p1"]], "UserData": ["Played": true],
@@ -135,7 +139,7 @@ private actor MetadataFixture {
             if kind == .emby { response["TagItems"] = [["Name": "Space", "Id": "9"]] }
             return try JSONSerialization.data(withJSONObject: response)
         case ("GET", "/media/Items/m1/MetadataEditor"):
-            return Data(#"{"ExternalIdInfos":[{"Key":"Imdb","Name":"IMDb"},{"Key":"Tmdb","Name":"TMDB"}]}"#.utf8)
+            return Data(#"{"ExternalIdInfos":[{"Key":"Imdb","Name":"IMDb"},{"Key":"Tmdb","Name":"TMDB"},{"Name":"Informational Link"}]}"#.utf8)
         case ("POST", "/media/Items/m1"):
             updates.append(try XCTUnwrap(request.httpBody))
             return Data()

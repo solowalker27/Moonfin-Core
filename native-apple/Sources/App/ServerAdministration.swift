@@ -18,6 +18,8 @@ struct ServerAdministrationClient: Sendable {
     var isEmby: Bool { server.session.kind == .emby }
     var currentDeviceID: String { server.session.deviceID }
     var currentUserID: String { server.session.userID }
+    var currentAccountID: String { server.session.accountID }
+    var providerKind: ServerKind { server.session.kind }
 
     func administrationRequest(
         path: [String], query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil,

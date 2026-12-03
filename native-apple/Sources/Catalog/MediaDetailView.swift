@@ -22,6 +22,8 @@ struct MediaDetailView: View {
     @State private var choosingDownloadQuality = false
     @State private var addingToList: LibraryListKind?
     @State private var editingList = false
+    @State private var editingMetadata = false
+    @State private var metadataAccountID: String?
     @State private var playbackPreparation: Task<Void, Never>?
     @AppStorage("resumePlayback") private var resumePlayback = true
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -35,6 +37,16 @@ struct MediaDetailView: View {
     private var linkedTrailers: [TrailerChoice] {
         guard kidsModePolicy.allows(.externalLinks) else { return [] }
         return TrailerChoice.make(local: [], remote: current.remoteTrailers ?? [])
+    }
+
+    private var metadataSession: ServerSession? {
+        guard let session = catalog.server?.session,
+              TitleMetadataDraft.canEdit(kind: session.kind, itemType: current.type, kidsMode: kidsModePolicy.enabled) else { return nil }
+        return session
+    }
+
+    private var canEditMetadata: Bool {
+        metadataAccountID != nil && metadataAccountID == metadataSession?.accountID
     }
 
     private var reviewQuery: TitleReviewQuery? {
@@ -69,6 +81,13 @@ struct MediaDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .task(id: item.id) { await load() }
+        .task(id: metadataSession) {
+            metadataAccountID = nil
+            guard let session = metadataSession,
+                  await ServerAdministrationClient(session: session).hasAccess(),
+                  !Task.isCancelled, metadataSession == session else { return }
+            metadataAccountID = session.accountID
+        }
         .task(id: reviewQuery) {
             reviews = []
             guard let reviewQuery, let server = catalog.server else { return }
@@ -85,6 +104,13 @@ struct MediaDetailView: View {
         }) {
             if kidsModePolicy.allows(.editLibrary), let server = catalog.server, let kind = LibraryListKind(item: current) {
                 EditLibraryListView(client: LibraryListsClient(server: server), list: current, kind: kind)
+            }
+        }
+        .sheet(isPresented: $editingMetadata) {
+            if let session = metadataSession, canEditMetadata {
+                TitleMetadataEditorView(client: ServerAdministrationClient(session: session), itemID: current.id) {
+                    Task { await load() }
+                }
             }
         }
         .onDisappear { playbackPreparation?.cancel() }
@@ -239,7 +265,8 @@ struct MediaDetailView: View {
             .accessibilityLabel("Download")
             .accessibilityIdentifier("detail.download")
         }
-        if kidsModePolicy.allows(.editLibrary), current.isPlayable || catalog.server != nil && CatalogListActions.canManage(current) {
+        if kidsModePolicy.allows(.editLibrary),
+           current.isPlayable || canEditMetadata || catalog.server != nil && CatalogListActions.canManage(current) {
             let played = current.userData?.played == true
             Menu {
                 if kidsModePolicy.allows(.markWatched), current.isPlayable {
@@ -260,6 +287,9 @@ struct MediaDetailView: View {
                         Task { await syncPlay.perform(.enqueue([current.id], mode: .append)) }
                     }
                 }
+                if canEditMetadata {
+                    Button("Edit Metadata", systemImage: "square.and.pencil") { editingMetadata = true }
+                }
                 if catalog.server != nil {
                     if let kind = LibraryListKind(item: current) {
                         Button("Edit \(kind.singular)", systemImage: "square.and.pencil") { editingList = true }
@@ -273,6 +303,7 @@ struct MediaDetailView: View {
                     .labelStyle(.iconOnly)
             }
             .buttonStyle(.bordered)
+            .accessibilityIdentifier("detail.moreActions")
         }
     }
 
