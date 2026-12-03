@@ -52,15 +52,17 @@ struct PlaybackNavigationView: View {
 
                 if !session.navigation.chapters.isEmpty {
                     Section("Chapters") {
-                        HStack {
-                            if let previous = session.navigation.previousChapter(at: position) {
-                                Button("Previous", systemImage: "backward.end") { position = previous.start }
+                        if !session.request.isAudio {
+                            HStack {
+                                if let previous = session.navigation.previousChapter(at: position) {
+                                    Button("Previous", systemImage: "backward.end") { position = previous.start }
+                                }
+                                if let next = session.navigation.nextChapter(after: position) {
+                                    Button("Next", systemImage: "forward.end") { position = next.start }
+                                }
                             }
-                            if let next = session.navigation.nextChapter(after: position) {
-                                Button("Next", systemImage: "forward.end") { position = next.start }
-                            }
+                            .buttonStyle(.borderless)
                         }
-                        .buttonStyle(.borderless)
                         ForEach(Array(session.navigation.chapters.enumerated()), id: \.element.id) { index, chapter in
                             Button {
                                 jump(to: chapter.start)
@@ -78,7 +80,7 @@ struct PlaybackNavigationView: View {
                 }
             }
             .disabled(isJumping)
-            .navigationTitle("Playback Timeline")
+            .navigationTitle(session.request.isAudio ? Text("Chapters") : Text("Playback Timeline"))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { dismiss() }

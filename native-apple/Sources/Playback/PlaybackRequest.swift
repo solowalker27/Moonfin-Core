@@ -20,6 +20,7 @@ struct PlaybackRequest: Identifiable {
     var supportsMediaSegments = false
     var serverKind: ServerKind? = nil
     var offlineSubtitles: [PlaybackSubtitleTrack] = []
+    var offlineChapters: [PlaybackChapter] = []
 
     var id: String { (serverURL?.absoluteString ?? "") + "#" + itemID }
 }

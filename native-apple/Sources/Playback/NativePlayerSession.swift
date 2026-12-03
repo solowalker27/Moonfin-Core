@@ -33,6 +33,7 @@ final class NativePlayerSession {
     private(set) var prompt: Prompt?
     private(set) var marker: PlaybackServer.Segment?
     private(set) var navigation = PlaybackNavigationMetadata()
+    private(set) var currentAudioChapter: PlaybackChapter?
     private(set) var playbackInformation: PlaybackInformation?
     private(set) var hasMultipleParts = false
     private(set) var liveTVTimeShift: LiveTVTimeShiftState?
@@ -64,6 +65,10 @@ final class NativePlayerSession {
     var offersNavigation: Bool {
         !request.isLive && !isLoading && !isFinished && prompt == nil
             && (hasMultipleParts || !navigation.chapters.isEmpty || navigation.previewManifest != nil || offersLocalPreviews)
+    }
+
+    var hasNextAudioChapter: Bool {
+        currentAudioChapter.flatMap { navigation.nextAudioChapter(after: $0.start) } != nil
     }
 
     let request: PlaybackRequest
@@ -298,6 +303,16 @@ final class NativePlayerSession {
             }
         }
         await seek(to: target)
+    }
+
+    @discardableResult
+    func skipAudioChapter(forward: Bool) async -> Bool {
+        guard request.isAudio, offersNavigation, !seeking, player.currentItem != nil else { return false }
+        let position = navigationPosition
+        let chapter = forward ? navigation.nextAudioChapter(after: position) : navigation.previousAudioChapter(at: position)
+        guard let chapter else { return false }
+        await seekFromNavigation(to: chapter.start)
+        return true
     }
 
     func seekLiveTV(_ action: LiveTVSeekAction) async {
@@ -557,6 +572,7 @@ final class NativePlayerSession {
         navigationImageGenerator = nil
         navigationResumeRate = nil
         navigation = PlaybackNavigationMetadata()
+        currentAudioChapter = nil
         resetExternalSubtitles()
         seeking = false
         lastObservedPlaybackTime = nil
@@ -818,6 +834,7 @@ final class NativePlayerSession {
         }
 
         setEditMute(position.isMuted)
+        updateAudioChapter(at: position.mediaTime)
         if afterSeek { updateSubtitleText() }
         let activeMarker = segments.first { $0.range.contains(position.mediaTime) }
         if marker != activeMarker { marker = activeMarker }
@@ -851,6 +868,7 @@ final class NativePlayerSession {
                 seeking = false
                 lastObservedPlaybackTime = currentTime
                 setEditMute(timeline.resolve(playerTime: currentTime).isMuted)
+                updateAudioChapter(at: currentMediaTime)
                 updateSubtitleText()
                 if shouldResume { player.playImmediately(atRate: resumeRate) }
                 if canReportPosition { reportPosition(currentMediaTime) }
@@ -889,6 +907,13 @@ final class NativePlayerSession {
 
     private func loadNavigation(for asset: AVAsset, stream: PlaybackServer.Stream, attempt: Int) {
         guard !request.isLive else { return }
+        if request.localURL != nil, !request.offlineChapters.isEmpty {
+            let saved = PlaybackNavigationMetadata(chapters: request.offlineChapters, runtime: navigationDuration)
+            if !saved.chapters.isEmpty {
+                setNavigation(saved)
+                return
+            }
+        }
         let client: PlaybackNavigationClient?
         if let baseURL = server?.baseURL,
            let kind = request.serverKind, kind == .jellyfin || kind == .emby {
@@ -904,13 +929,24 @@ final class NativePlayerSession {
             let metadata = await client?.load(runtime: stream.runtime, includePreviews: !request.isAudio)
                 ?? PlaybackNavigationMetadata()
             guard generation == attempt, !Task.isCancelled else { return }
-            navigation = metadata
+            setNavigation(metadata)
             guard metadata.chapters.isEmpty, request.localURL != nil else { return }
             let chapters = await PlaybackNavigationImages.localChapters(for: asset)
             guard generation == attempt, !Task.isCancelled else { return }
-            navigation = PlaybackNavigationMetadata(chapters: chapters, previewManifest: metadata.previewManifest,
-                                                    runtime: navigationDuration)
+            setNavigation(PlaybackNavigationMetadata(chapters: chapters, previewManifest: metadata.previewManifest,
+                                                     runtime: navigationDuration))
         }
+    }
+
+    private func setNavigation(_ metadata: PlaybackNavigationMetadata) {
+        navigation = metadata
+        updateAudioChapter(at: navigationPosition)
+    }
+
+    private func updateAudioChapter(at position: Double) {
+        guard request.isAudio else { return }
+        let chapter = navigation.audioChapter(at: position)
+        if currentAudioChapter != chapter { currentAudioChapter = chapter }
     }
 
     private func removeBoundaryObserver() {

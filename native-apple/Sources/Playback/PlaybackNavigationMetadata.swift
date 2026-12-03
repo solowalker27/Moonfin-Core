@@ -1,6 +1,6 @@
 import Foundation
 
-struct PlaybackChapter: Identifiable, Equatable {
+struct PlaybackChapter: Identifiable, Equatable, Codable, Sendable {
     let title: String
     let start: Double
     var id: Double { start }
@@ -35,6 +35,26 @@ struct PlaybackNavigationMetadata {
 
     func previousChapter(at position: Double) -> PlaybackChapter? {
         chapters.last { $0.start <= position - 3 }
+    }
+
+    func audioChapter(at position: Double) -> PlaybackChapter? {
+        audioChapterIndex(at: position).map { chapters[$0] }
+    }
+
+    func previousAudioChapter(at position: Double) -> PlaybackChapter? {
+        guard let current = audioChapterIndex(at: position) else { return nil }
+        if current == 0 || position - chapters[current].start > 3 { return chapters[current] }
+        return chapters[current - 1]
+    }
+
+    func nextAudioChapter(after position: Double) -> PlaybackChapter? {
+        guard let current = audioChapterIndex(at: position), current + 1 < chapters.endIndex else { return nil }
+        return chapters[current + 1]
+    }
+
+    private func audioChapterIndex(at position: Double) -> Int? {
+        guard position.isFinite, !chapters.isEmpty else { return nil }
+        return chapters.lastIndex { $0.start <= position } ?? chapters.startIndex
     }
 
     func preview(at position: Double) -> PlaybackPreview? {

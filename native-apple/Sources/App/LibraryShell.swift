@@ -682,6 +682,10 @@ struct MoonfinLibraryShell: View {
             if demo, let url = Bundle.main.url(forResource: "Demo", withExtension: "mp4") {
                 request = URLRequest(url: url)
             } else if let session {
+                if (session.kind == .jellyfin || session.kind == .emby), item.shouldSaveAudiobookChapters {
+                    downloadAudiobook(item, quality: quality, session: session)
+                    return
+                }
                 request = try MediaServer(session: session).downloadRequest(for: item.id, mediaSourceID: item.preferredMediaSourceID,
                                                                             quality: quality)
             } else {
@@ -693,13 +697,35 @@ struct MoonfinLibraryShell: View {
         }
     }
 
+    private func downloadAudiobook(_ item: MediaItem, quality: OfflineDownloadQuality, session: ServerSession) {
+        var item = item
+        item.preferredMediaSourceID = item.preferredMediaSourceID ?? item.mediaSources?.first?.id
+        do {
+            let request = try MediaServer(session: session).downloadRequest(
+                for: item.id, mediaSourceID: item.preferredMediaSourceID, quality: quality
+            )
+            let client = PlaybackNavigationClient(baseURL: session.baseURL, authorization: session.authorization,
+                userID: session.userID, itemID: item.id, sourceID: item.preferredMediaSourceID, serverKind: session.kind)
+            let runtime = item.runtimeTicks.flatMap { $0 > 0 ? Double($0) / 10_000_000 : nil }
+            Task {
+                let metadata = await client.load(runtime: runtime, includePreviews: false)
+                guard !Task.isCancelled, accounts.active?.accountID == session.accountID,
+                      kidsModePolicy.allows(.download), kidsModePolicy.allows(item) else { return }
+                saveDownload(item, request: request, quality: quality, useBackgroundTransfer: true, chapters: metadata.chapters)
+            }
+        } catch {
+            downloads.error = error.localizedDescription
+        }
+    }
+
     private func saveDownload(_ item: MediaItem, request: URLRequest, quality: OfflineDownloadQuality,
-                              useBackgroundTransfer: Bool) {
+                              useBackgroundTransfer: Bool, chapters: [PlaybackChapter] = []) {
         downloads.download(
             itemID: item.id, title: item.name, accountID: accountID, request: request,
-            runtimeTicks: demo ? 180_000_000 : item.runtimeTicks, mediaType: item.type, seriesID: item.seriesID,
+            runtimeTicks: demo ? 180_000_000 : item.runtimeTicks,
+            mediaType: chapters.isEmpty ? item.type : "AudioBook", seriesID: item.seriesID,
             episodeMetadata: DownloadEpisodeMetadata(item), mediaSourceID: item.preferredMediaSourceID,
-            quality: quality, useBackgroundTransfer: useBackgroundTransfer
+            quality: quality, useBackgroundTransfer: useBackgroundTransfer, chapters: chapters
         )
     }
 
@@ -711,6 +737,7 @@ struct MoonfinLibraryShell: View {
             isAudio: ["Audio", "AudioBook", "Audiobook"].contains(item.mediaType ?? "")
         )
         request.offlineSubtitles = downloads.offlineSubtitles(for: item)
+        request.offlineChapters = item.chapters ?? []
         presentPlayback(request)
     }
     #endif

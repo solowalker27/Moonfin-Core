@@ -60,6 +60,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
     let name: String
     let type: String
     var collectionType: String?
+    var parentCollectionType: String?
     var overview: String?
     var productionYear: Int?
     var officialRating: String?
@@ -103,6 +104,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id = "Id", name = "Name", type = "Type", collectionType = "CollectionType", overview = "Overview"
+        case parentCollectionType = "ParentCollectionType"
         case productionYear = "ProductionYear", officialRating = "OfficialRating", communityRating = "CommunityRating"
         case runtimeTicks = "RunTimeTicks", indexNumber = "IndexNumber", parentIndexNumber = "ParentIndexNumber"
         case seriesName = "SeriesName", seriesID = "SeriesId", album = "Album", artists = "Artists", genres = "Genres"
@@ -122,6 +124,15 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
         case "Movie", "Episode", "Audio", "AudioBook", "Audiobook", "Video", "MusicVideo", "Trailer", "TvChannel": true
         default: !hasChildren && (mediaType == "Video" || mediaType == "Audio")
         }
+    }
+
+    var shouldSaveAudiobookChapters: Bool {
+        if type.lowercased() == "audiobook" { return true }
+        guard type.lowercased() == "audio" || mediaType?.lowercased() == "audio" else { return false }
+        let bookLibraries = ["books", "audiobooks"]
+        return bookLibraries.contains(parentCollectionType?.lowercased() ?? "")
+            || bookLibraries.contains(collectionType?.lowercased() ?? "")
+            || (runtimeTicks ?? 0) > 30 * 60 * 10_000_000
     }
 
     var hasChildren: Bool {

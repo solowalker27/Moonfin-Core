@@ -29,7 +29,8 @@ struct NativePlayerView: View {
     let remoteSignal: RemotePlaybackSignal?
     @Environment(RemotePlaybackVolumeControl.self) private var remoteVolume: RemotePlaybackVolumeControl?
     let allowsKeyboardInput: Bool
-    let onKeyboardQueueStep: ((PlaybackKeyboardAction) -> Bool)?
+    let hasNextAudioItem: Bool
+    let onQueueStep: ((PlaybackKeyboardAction) -> Bool)?
 
     init(
         request: PlaybackRequest,
@@ -42,7 +43,8 @@ struct NativePlayerView: View {
         watchParty: MoonbaseWatchPartyPlayer? = nil,
         remoteSignal: RemotePlaybackSignal? = nil,
         allowsKeyboardInput: Bool = true,
-        onKeyboardQueueStep: ((PlaybackKeyboardAction) -> Bool)? = nil
+        hasNextAudioItem: Bool = false,
+        onQueueStep: ((PlaybackKeyboardAction) -> Bool)? = nil
     ) {
         _session = State(initialValue: NativePlayerSession(
             request: request, onPosition: onPosition, onActivity: onActivity, startsPaused: syncPlay != nil || watchParty != nil
@@ -54,7 +56,8 @@ struct NativePlayerView: View {
         self.watchParty = watchParty
         self.remoteSignal = remoteSignal
         self.allowsKeyboardInput = allowsKeyboardInput
-        self.onKeyboardQueueStep = onKeyboardQueueStep
+        self.hasNextAudioItem = hasNextAudioItem
+        self.onQueueStep = onQueueStep
     }
 
     var body: some View {
@@ -96,9 +99,15 @@ struct NativePlayerView: View {
         .overlay(alignment: .topLeading) {
             HStack {
                 if offersNavigation {
-                    Button("Playback Timeline", systemImage: "film.stack") {
+                    Button {
                         session.pauseForNavigation()
                         showsNavigation = true
+                    } label: {
+                        if session.request.isAudio {
+                            Label("Chapters", systemImage: "list.bullet")
+                        } else {
+                            Label("Playback Timeline", systemImage: "film.stack")
+                        }
                     }
                         .labelStyle(.iconOnly)
                         .buttonStyle(.glass)
@@ -130,9 +139,11 @@ struct NativePlayerView: View {
                     }
                     Text(session.request.title)
                         .font(.headline)
+                        .lineLimit(1)
                 }
             }
             .padding()
+            .padding(.trailing, session.request.isAudio ? 56 : 0)
             .padding(.top, usesPictureInPictureSurface ? 44 : 0)
         }
         .overlay(alignment: .topTrailing) {
@@ -152,6 +163,13 @@ struct NativePlayerView: View {
                 .buttonStyle(.glass)
                 .padding(.horizontal)
                 .padding(.bottom, 64)
+            }
+        }
+        .overlay(alignment: .bottomLeading) {
+            if offersNavigation, let chapter = session.currentAudioChapter {
+                audioChapterControls(chapter)
+                    .padding(.horizontal)
+                    .padding(.bottom, 64)
             }
         }
         .overlay(alignment: .bottom) {
@@ -257,6 +275,35 @@ struct NativePlayerView: View {
         }
     }
 
+    private func audioChapterControls(_ chapter: PlaybackChapter) -> some View {
+        HStack(spacing: 12) {
+            Button("Previous chapter", systemImage: "backward.end") {
+                Task { await session.skipAudioChapter(forward: false) }
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.glass)
+            .accessibilityIdentifier("playback.audio.chapter.previous")
+
+            Text(chapter.title)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(2)
+                .accessibilityIdentifier("playback.audio.chapter.current")
+
+            Button("Next chapter", systemImage: "forward.end") {
+                if session.hasNextAudioChapter {
+                    Task { await session.skipAudioChapter(forward: true) }
+                } else {
+                    _ = onQueueStep?(.next)
+                }
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.glass)
+            .disabled(!session.hasNextAudioChapter && !hasNextAudioItem)
+            .accessibilityIdentifier("playback.audio.chapter.next")
+        }
+        .controlSize(.large)
+    }
+
     @ViewBuilder private var playbackSurface: some View {
         #if os(iOS)
         if usesPictureInPictureSurface {
@@ -286,7 +333,7 @@ struct NativePlayerView: View {
             guard session.playbackInformation != nil else { return .ignored }
             showsPlaybackInformation = true
         case .next, .previous:
-            guard onKeyboardQueueStep?(action) == true else { return .ignored }
+            guard onQueueStep?(action) == true else { return .ignored }
         default:
             guard !session.isLoading, !session.isFinished else { return .ignored }
             return handlePlaybackKeyboardAction(action)

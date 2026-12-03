@@ -77,7 +77,8 @@ struct QueuePlayerView: View {
         }, onActivity: {
             if queue.playbackID == playbackID { stillWatching.noteActivity() }
         }, onClose: onClose, remoteSignal: transportPlayerID == playbackID ? transportSignal : nil,
-           allowsKeyboardInput: !showsQueue && stillWatching.pending == nil, onKeyboardQueueStep: { action in
+           allowsKeyboardInput: !showsQueue && stillWatching.pending == nil,
+           hasNextAudioItem: !queue.upcoming.isEmpty, onQueueStep: { action in
             guard queue.playbackID == playbackID else { return false }
             let changed = action == .next ? queue.playUpcoming(at: 0) : queue.playPrevious()
             if changed { stillWatching.noteActivity() }

@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Serve a synthetic chaptered audiobook through Jellyfin or Emby routes."""
+
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
+import json
+import re
+from threading import Lock
+from urllib.parse import parse_qs, urlsplit
+import wave
+
+
+BOOK_ID = "fixture-audiobook"
+TOKEN = "audiobook-fixture-token"
+RUNTIME = 45
+NARRATION = {"Id": "narration", "Container": "wav", "RunTimeTicks": RUNTIME * 10_000_000, "SupportsDirectPlay": True}
+CHAPTERS = [{"Name": name, "StartPositionTicks": seconds * 10_000_000}
+            for name, seconds in [("Opening", 0), ("Night Journey", 12), ("Arrival", 26)]]
+
+
+def media():
+    data = BytesIO()
+    with wave.open(data, "wb") as audio:
+        audio.setnchannels(1)
+        audio.setsampwidth(2)
+        audio.setframerate(8_000)
+        audio.writeframes(b"\0\0" * (8_000 * RUNTIME))
+    return data.getvalue()
+
+
+def book(include_chapters=False):
+    item = {"Id": BOOK_ID, "Name": "The Evening Train", "Type": "AudioBook", "MediaType": "Audio",
+            "RunTimeTicks": NARRATION["RunTimeTicks"], "MediaSources": [dict(NARRATION)]}
+    if include_chapters:
+        item["Chapters"] = [{"Name": "Other Edition Intro", "StartPositionTicks": 0}]
+        item["MediaSources"][0]["Chapters"] = CHAPTERS
+    return item
+
+
+class Fixture(BaseHTTPRequestHandler):
+    def authorized(self):
+        authorization = self.headers.get("Authorization", "")
+        return authorization.startswith(self.server.scheme + " ") and f'Token="{TOKEN}"' in authorization
+
+    def json(self, status, payload):
+        body = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        path = urlsplit(self.path).path
+        body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        if path == "/Users/AuthenticateByName" and body and json.loads(body) == {"Username": "viewer", "Pw": ""}:
+            self.json(200, {"User": {"Id": "viewer", "Name": "viewer"}, "AccessToken": TOKEN})
+        elif not self.authorized():
+            self.json(401, {})
+        elif path == f"/Items/{BOOK_ID}/PlaybackInfo":
+            self.json(200, {"MediaSources": [NARRATION], "PlaySessionId": "audiobook-session"})
+        elif path.startswith(("/Sessions/", "/UserItems/", "/Users/viewer/Items/")):
+            self.json(200, {})
+        else:
+            self.json(404, {})
+
+    def do_GET(self):
+        target = urlsplit(self.path)
+        path = target.path
+        query = parse_qs(target.query)
+        if path == "/System/Info/Public":
+            self.json(200, {"ServerName": "Audiobook Fixture"})
+        elif path == "/_fixture/requests":
+            with self.server.state_lock:
+                counts = dict(self.server.counts)
+            self.json(200, counts)
+        elif path == "/_fixture/offline":
+            with self.server.state_lock:
+                self.server.offline = True
+            self.json(200, {})
+        elif path == f"/Audio/{BOOK_ID}/stream" and query.get("api_key") == [TOKEN]:
+            if self.record("streams"):
+                self.audio()
+        elif not self.authorized():
+            self.json(401, {})
+        elif path == f"/Items/{BOOK_ID}/Download" and query.get("MediaSourceId") == ["narration"]:
+            if self.record("downloads"):
+                self.audio(download=True)
+        elif path == f"/Users/viewer/Items/{BOOK_ID}":
+            fields = query.get("Fields", [""])[0].split(",")
+            if "Chapters" not in fields:
+                self.json(200, book())
+            elif self.record("chapterDetails"):
+                self.json(200, book(include_chapters=True))
+        elif path.endswith("/Latest"):
+            self.json(200, [book()])
+        elif path.startswith(("/Users/", "/Shows/", "/UserItems/")):
+            self.json(200, {"Items": [], "TotalRecordCount": 0})
+        else:
+            self.json(404, {})
+
+    def do_HEAD(self):
+        target = urlsplit(self.path)
+        if target.path == f"/Audio/{BOOK_ID}/stream" and parse_qs(target.query).get("api_key") == [TOKEN]:
+            if self.record("streams"):
+                self.audio()
+        else:
+            self.send_error(404)
+
+    def record(self, key):
+        with self.server.state_lock:
+            self.server.counts[key] = self.server.counts.get(key, 0) + 1
+            offline = self.server.offline
+        if offline:
+            self.json(503, {})
+        return not offline
+
+    def audio(self, download=False):
+        data = self.server.audio_data
+        start, end = 0, len(data) - 1
+        requested = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
+        if requested:
+            start = int(requested[1])
+            end = min(end, int(requested[2])) if requested[2] else end
+            if start > end:
+                self.send_error(416)
+                return
+        self.send_response(206 if requested else 200)
+        self.send_header("Content-Type", "audio/wav")
+        self.send_header("Content-Length", str(end - start + 1))
+        self.send_header("Accept-Ranges", "bytes")
+        if download:
+            self.send_header("Content-Disposition", 'attachment; filename="The Evening Train.wav"')
+        if requested:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data[start:end + 1])
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("provider", choices=("jellyfin", "emby"))
+    args = parser.parse_args()
+    with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
+        server.scheme = "Emby" if args.provider == "emby" else "MediaBrowser"
+        server.state_lock = Lock()
+        server.offline = False
+        server.counts = {}
+        server.audio_data = media()
+        print(f"MOONFIN_AUDIOBOOK_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
+        server.serve_forever()

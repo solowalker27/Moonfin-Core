@@ -33,7 +33,7 @@ final class CompressedComicReaderUITests: XCTestCase {
         }
 
         tap(app.buttons["detail.download"], in: app)
-        tap(app.tabBars.buttons["Downloads"], in: app)
+        tap(app.buttons["Downloads"].firstMatch, in: app)
         let item = app.buttons["downloads.item.fixture-cb7"].firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: 20), app.debugDescription)
         let before = try await downloadCounts(at: url)
