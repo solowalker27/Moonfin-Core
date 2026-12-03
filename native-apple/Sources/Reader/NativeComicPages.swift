@@ -5,8 +5,8 @@ import SwiftUI
 struct NativeComicSpread: View {
     let publication: ReaderPublication
     let sections: [ReaderSection]
-    let left: () -> Void
-    let right: () -> Void
+    let rightToLeft: Bool
+    let onAction: (ComicReadingAction) -> Void
 
     @State private var zoom = 1.0
     @GestureState private var pinch = 1.0
@@ -36,10 +36,19 @@ struct NativeComicSpread: View {
                 DragGesture(minimumDistance: 25).onEnded { value in
                     guard displayZoom == 1, abs(value.translation.width) > abs(value.translation.height),
                           abs(value.translation.width) > 45 else { return }
-                    if value.translation.width < 0 { right() } else { left() }
+                    onAction(.horizontal(left: value.translation.width > 0, rightToLeft: rightToLeft))
                 }
             )
-            .onTapGesture(count: 2) { zoom = zoom > 1 ? 1 : 2 }
+            .contentShape(Rectangle())
+            .simultaneousGesture(
+                SpatialTapGesture(count: 2).exclusively(before: SpatialTapGesture()).onEnded { gesture in
+                    switch gesture {
+                    case .first: zoom = zoom > 1 ? 1 : 2
+                    case .second(let tap):
+                        onAction(.tap(x: tap.location.x, width: size.width, rightToLeft: rightToLeft, zoom: displayZoom))
+                    }
+                }
+            )
             .background(.black)
         }
     }
@@ -49,14 +58,16 @@ struct NativeComicContinuous: View {
     let publication: ReaderPublication
     let index: Int
     let onRead: (Int) -> Void
+    let onToggleControls: () -> Void
 
     @State private var visiblePage: Int?
     @State private var scrolling = false
 
-    init(publication: ReaderPublication, index: Int, onRead: @escaping (Int) -> Void) {
+    init(publication: ReaderPublication, index: Int, onRead: @escaping (Int) -> Void, onToggleControls: @escaping () -> Void) {
         self.publication = publication
         self.index = index
         self.onRead = onRead
+        self.onToggleControls = onToggleControls
         _visiblePage = State(initialValue: index)
     }
 
@@ -72,6 +83,8 @@ struct NativeComicContinuous: View {
             .frame(maxWidth: .infinity)
         }
         .background(.black)
+        .contentShape(Rectangle())
+        .simultaneousGesture(TapGesture().onEnded { onToggleControls() })
         .accessibilityIdentifier("bookReader.comicScroll")
         .scrollPosition(id: $visiblePage, anchor: .top)
         .onScrollPhaseChange { _, phase in

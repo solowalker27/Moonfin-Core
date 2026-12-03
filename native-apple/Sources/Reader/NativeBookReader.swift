@@ -226,9 +226,15 @@ private struct PublicationReader: View {
     @State private var needsTextSelection = false
     @State private var requestedOffset = 0
     @State private var showContents = false
+    @State private var showComicOptions = false
     @AppStorage("moonfin.reader.appearance.v1") private var storedAppearance = Data()
     @AppStorage("moonfin.reader.comicDirection") private var direction: ComicDirection = .book
     @AppStorage("moonfin.reader.comicLayout") private var comicLayout: ComicReadingLayout = .single
+    @AppStorage("moonfin.reader.comicAutoHide") private var autoHideComicControls = true
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    @FocusState private var comicFocused: Bool
+    @State private var comicControls = ComicControlsVisibility()
+    @State private var controlsHovered = false
     @State private var canFitSpread = false
     @State private var showAppearance = false
 
@@ -279,6 +285,12 @@ private struct PublicationReader: View {
         ComicPageSequence(pageCount: publication.sections.count, usesSpreads: comicLayout == .twoPage && canFitSpread)
     }
     private var comicPages: [Int] { comicSequence.visiblePages(at: index, rightToLeft: rightToLeft) }
+    private var showsControls: Bool { !isComic || comicControls.isVisible }
+    private var holdsComicControlsOpen: Bool { showContents || showComicOptions || controlsHovered || voiceOverEnabled }
+    private var comicControlsDeadline: ContinuousClock.Instant? {
+        guard isComic else { return nil }
+        return comicControls.deadline(autoHide: autoHideComicControls, heldOpen: holdsComicControlsOpen)
+    }
     private var positionLabel: String {
         let total = publication.sections.count
         guard isComic else { return "\(index + 1) of \(total)" }
@@ -299,15 +311,26 @@ private struct PublicationReader: View {
     var body: some View {
         Group {
             if isComic {
-                if comicLayout == .continuous {
-                    NativeComicContinuous(publication: publication, index: index, onRead: { select($0) })
-                } else {
-                    NativeComicSpread(
-                        publication: publication, sections: comicPages.map { publication.sections[$0] },
-                        left: { turn(rightToLeft ? 1 : -1) }, right: { turn(rightToLeft ? -1 : 1) }
-                    )
-                    .id(comicPages)
-                }
+                ZStack { comicContent }
+                    .focusable(interactions: .edit)
+                    .focused($comicFocused)
+                    .focusEffectDisabled()
+                    .task {
+                        await Task.yield()
+                        comicFocused = true
+                    }
+                    .onKeyPress(phases: [.down, .repeat]) { key in
+                        guard let action = ComicReadingAction.key(key.key, rightToLeft: rightToLeft,
+                                                                 controlsVisible: comicControls.isVisible) else { return .ignored }
+                        performComicAction(action)
+                        return .handled
+                    }
+                    .onContinuousHover { phase in
+                        if case .active = phase, autoHideComicControls { comicControls.reveal() }
+                    }
+                    .accessibilityAction(named: Text(showsControls ? "Hide Reader Controls" : "Show Reader Controls")) {
+                        performComicAction(.toggleControls)
+                    }
             } else {
                 NativeEPUBPage(
                     publication: publication, section: section, initialOffset: scrollFraction, fragment: fragment,
@@ -328,7 +351,12 @@ private struct PublicationReader: View {
         .onGeometryChange(for: Bool.self) { geometry in
             ComicReadingLayout.twoPage.usesSpreads(width: geometry.size.width, height: geometry.size.height)
         } action: { canFitSpread = $0 }
-        .safeAreaInset(edge: .bottom, spacing: 0) { readingControls }
+        .defaultFocus($comicFocused, true)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if showsControls { readingControls }
+        }
+        .toolbarVisibility(showsControls ? .automatic : .hidden, for: .navigationBar)
+        .statusBarHidden(!showsControls)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Contents", systemImage: "list.bullet") { showContents = true }
@@ -349,23 +377,13 @@ private struct PublicationReader: View {
             }
             if isComic {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Menu("Comic Layout", systemImage: "rectangle.split.2x1") {
-                        Picker("Page Layout", selection: $comicLayout) {
-                            ForEach(ComicReadingLayout.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                        }
-                    }
-                    .accessibilityIdentifier("bookReader.comicLayout")
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu("Reading Direction", systemImage: "arrow.left.and.right") {
-                        Picker("Reading Direction", selection: $direction) {
-                            ForEach(ComicDirection.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                        }
-                    }
+                    Button("Comic Layout", systemImage: "rectangle.split.2x1") { showComicOptions = true }
+                        .accessibilityIdentifier("bookReader.comicLayout")
                 }
             }
         }
         .sheet(isPresented: $showContents) { contents }
+        .sheet(isPresented: $showComicOptions) { comicOptions }
         .alert("Select Text to Highlight", isPresented: $needsTextSelection) { Button("OK", role: .cancel) {} }
         .sheet(isPresented: $showAppearance) {
             ReaderAppearanceSheet(appearance: appearance) { options in
@@ -373,11 +391,47 @@ private struct PublicationReader: View {
             }
         }
         .onAppear {
+            if isComic {
+                comicControls.registerActivity()
+            }
             if let imported = Self.importedLocation(publication: publication, api: api, remote: initialServerProgress,
                                                         replacing: bookmarks.load(for: bookmarkKey)) {
                 bookmarks.save(ReaderBookmark(section: publication.sections[imported.location.index].path,
                     scrollFraction: imported.location.offset, savedAt: imported.progress.updatedAt,
                     reportedTicks: imported.progress.ticks), for: bookmarkKey)
+            }
+        }
+        .onChange(of: showContents) { _, presented in
+            if isComic, !presented {
+                comicControls.registerActivity()
+                comicFocused = true
+            }
+        }
+        .onChange(of: showComicOptions) { _, presented in
+            if !presented {
+                comicControls.registerActivity()
+                comicFocused = true
+            }
+        }
+        .onChange(of: autoHideComicControls) { comicControls.registerActivity() }
+        .onChange(of: comicLayout) { comicControls.registerActivity() }
+        .onChange(of: direction) { comicControls.registerActivity() }
+        .onChange(of: index) {
+            if isComic, !showContents, !showComicOptions { comicFocused = true }
+        }
+        .onChange(of: voiceOverEnabled) { _, enabled in
+            if isComic, enabled { comicControls.reveal() }
+        }
+        .task(id: comicControlsDeadline) {
+            if let deadline = comicControlsDeadline {
+                do {
+                    try await ContinuousClock().sleep(until: deadline)
+                    try Task.checkCancellation()
+                    if comicControls.hideIfIdle(autoHide: autoHideComicControls, heldOpen: holdsComicControlsOpen) {
+                        await Task.yield()
+                        comicFocused = true
+                    }
+                } catch {}
             }
         }
         .task(id: scrollFraction) {
@@ -387,6 +441,51 @@ private struct PublicationReader: View {
             } catch {}
         }
         .onDisappear { saveBookmark() }
+    }
+
+    @ViewBuilder private var comicContent: some View {
+        if comicLayout == .continuous {
+            NativeComicContinuous(publication: publication, index: index, onRead: { select($0) },
+                                  onToggleControls: { performComicAction(.toggleControls) })
+        } else {
+            NativeComicSpread(publication: publication, sections: comicPages.map { publication.sections[$0] },
+                              rightToLeft: rightToLeft, onAction: performComicAction)
+                .id(comicPages)
+        }
+    }
+
+    private func performComicAction(_ action: ComicReadingAction) {
+        switch action {
+        case .previousPage: turn(-1)
+        case .nextPage: turn(1)
+        case .toggleControls:
+            controlsHovered = false
+            comicControls.toggle()
+            comicFocused = true
+        }
+    }
+
+    private var comicOptions: some View {
+        NavigationStack {
+            Form {
+                Picker("Page Layout", selection: $comicLayout) {
+                    ForEach(ComicReadingLayout.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                Picker("Reading Direction", selection: $direction) {
+                    ForEach(ComicDirection.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                Toggle("Hide Controls Automatically", isOn: $autoHideComicControls)
+            }
+            .navigationTitle("Comic Layout")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { showComicOptions = false }
+                        .accessibilityIdentifier("bookReader.comicOptions.done")
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 
     private var readingControls: some View {
@@ -403,6 +502,11 @@ private struct PublicationReader: View {
         .padding(.horizontal, 20)
         .padding(.vertical, 6)
         .background(.bar)
+        .onHover { hovering in
+            guard isComic else { return }
+            controlsHovered = hovering
+            comicControls.registerActivity()
+        }
     }
 
     private var contents: some View {
@@ -426,6 +530,7 @@ private struct PublicationReader: View {
     }
 
     private func toggleBookmark() {
+        if isComic { comicControls.registerActivity() }
         if let saved = savedPlaces.first(where: { $0.section == section.path }) {
             removeBookmark(saved)
         } else {
@@ -482,6 +587,7 @@ private struct PublicationReader: View {
     }
 
     private func turn(_ direction: Int) {
+        if isComic { comicControls.registerActivity() }
         if let destination = page(moving: direction) { select(destination) }
     }
 
