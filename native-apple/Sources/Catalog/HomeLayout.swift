@@ -1,0 +1,85 @@
+import Foundation
+
+struct HomeLayout {
+    static let storageKey = "homeLayoutByAccount"
+    static let featured = "builtin:featured"
+    static let pinnedLibraries = "builtin:pinned"
+    static let resume = "builtin:resume"
+    static let nextUp = "builtin:next"
+    static let latest = "builtin:latest"
+
+    private struct AccountLayout: Codable {
+        var order: [String] = []
+        var hidden: Set<String> = []
+        var pinned: Set<String> = []
+    }
+
+    private var accounts: [String: AccountLayout]
+
+    init(data: Data = Data()) {
+        accounts = (try? JSONDecoder().decode([String: AccountLayout].self, from: data)) ?? [:]
+    }
+
+    var data: Data {
+        (try? JSONEncoder().encode(accounts)) ?? Data()
+    }
+
+    static func latestInLibrary(_ id: String) -> String {
+        "library:" + id
+    }
+
+    func rows(defaults: [String], accountID: String) -> [String] {
+        let available = Set(defaults)
+        return mergedOrder(defaults, accountID: accountID).filter { available.contains($0) }
+    }
+
+    func enabledRows(defaults: [String], accountID: String) -> [String] {
+        rows(defaults: defaults, accountID: accountID).filter { isEnabled(row: $0, accountID: accountID) }
+    }
+
+    func isEnabled(row: String, accountID: String) -> Bool {
+        accounts[accountID]?.hidden.contains(row) != true
+    }
+
+    mutating func setEnabled(_ enabled: Bool, row: String, accountID: String) {
+        if enabled {
+            accounts[accountID, default: AccountLayout()].hidden.remove(row)
+        } else {
+            accounts[accountID, default: AccountLayout()].hidden.insert(row)
+        }
+    }
+
+    mutating func move(row: String, aheadOf other: String?, defaults: [String], accountID: String) {
+        let available = Set(defaults)
+        guard available.contains(row), other != row,
+              other.map({ available.contains($0) }) ?? true else { return }
+        var order = mergedOrder(defaults, accountID: accountID).filter { $0 != row }
+        order.insert(row, at: other.flatMap { order.firstIndex(of: $0) } ?? order.endIndex)
+        accounts[accountID, default: AccountLayout()].order = order
+    }
+
+    func isPinned(libraryID: String, accountID: String) -> Bool {
+        accounts[accountID]?.pinned.contains(libraryID) == true
+    }
+
+    func pinned(in libraries: [MediaItem], accountID: String) -> [MediaItem] {
+        libraries.filter { isPinned(libraryID: $0.id, accountID: accountID) }
+    }
+
+    mutating func setPinned(_ pinned: Bool, libraryID: String, accountID: String) {
+        if pinned {
+            accounts[accountID, default: AccountLayout()].pinned.insert(libraryID)
+        } else {
+            accounts[accountID, default: AccountLayout()].pinned.remove(libraryID)
+        }
+    }
+
+    mutating func reset(accountID: String) {
+        accounts[accountID] = nil
+    }
+
+    private func mergedOrder(_ defaults: [String], accountID: String) -> [String] {
+        var seen = Set<String>()
+        return ((accounts[accountID]?.order ?? []) + defaults).filter { seen.insert($0).inserted }
+    }
+}

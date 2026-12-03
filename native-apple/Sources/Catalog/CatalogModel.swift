@@ -7,7 +7,8 @@ final class CatalogModel {
         let title: String
         let items: [MediaItem]
         var wide = false
-        var id: String { title }
+        var stableID: String?
+        var id: String { stableID ?? title }
     }
 
     let server: MediaServer?
@@ -39,9 +40,9 @@ final class CatalogModel {
         libraries = Self.demoLibraries
         featured = Self.demoMovie
         shelves = [
-            Shelf(title: "Continue Watching", items: [Self.demoEpisode], wide: true),
-            Shelf(title: "Recently Added", items: [Self.demoMovie, Self.demoSeries, Self.demoFilm]),
-            Shelf(title: "New Music", items: [Self.demoAlbum])
+            Shelf(title: "Continue Watching", items: [Self.demoEpisode], wide: true, stableID: HomeLayout.resume),
+            Shelf(title: "Recently Added", items: [Self.demoMovie, Self.demoSeries, Self.demoFilm], stableID: HomeLayout.latest),
+            Shelf(title: "New Music", items: [Self.demoAlbum], stableID: HomeLayout.latestInLibrary("music"))
         ]
         loadedHome = true
         loadedLibraries = true
@@ -78,15 +79,16 @@ final class CatalogModel {
         let nextItems = next?.filter { !resumeIDs.contains($0.id) } ?? []
         let latestItems = recentlyAdded ?? []
         var updated = [
-            Shelf(title: "Continue Watching", items: continuing ?? [], wide: true),
-            Shelf(title: "Next Up", items: nextItems, wide: true),
-            Shelf(title: "Recently Added", items: latestItems)
+            Shelf(title: "Continue Watching", items: continuing ?? [], wide: true, stableID: HomeLayout.resume),
+            Shelf(title: "Next Up", items: nextItems, wide: true, stableID: HomeLayout.nextUp),
+            Shelf(title: "Recently Added", items: latestItems, stableID: HomeLayout.latest)
         ].filter { !$0.items.isEmpty }
         let libraryShelves = await withTaskGroup(of: (Int, Shelf)?.self) { group in
             for (position, library) in libraries.prefix(6).enumerated() {
                 group.addTask {
                     guard let items = try? await server.page(.latest(parentID: library.id)).items, !items.isEmpty else { return nil }
-                    return (position, Shelf(title: "Latest in \(library.name)", items: items))
+                    return (position, Shelf(title: "Latest in \(library.name)", items: items,
+                                            stableID: HomeLayout.latestInLibrary(library.id)))
                 }
             }
             var result: [(Int, Shelf)] = []

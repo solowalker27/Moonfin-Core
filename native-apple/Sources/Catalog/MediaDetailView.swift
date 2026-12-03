@@ -163,7 +163,7 @@ struct MediaDetailView: View {
         .disabled(updating)
         .accessibilityLabel(favorite ? "Remove from Favorites" : "Add to Favorites")
         .accessibilityIdentifier("detail.favorite")
-        if let download, current.isPlayable {
+        if let download, current.isPlayable || current.type == "Book" {
             Button {
                 download(current)
             } label: {

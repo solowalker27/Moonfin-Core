@@ -6,21 +6,59 @@ struct HomeView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     @AppStorage("hiddenHomeTitles") private var hiddenTitles = Data()
+    @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
     @State private var demoVisibility = HomeVisibility()
+    @State private var editingLayout = false
 
     private var accountID: String { catalog.server?.session.accountID ?? "demo" }
     private var visibility: HomeVisibility { catalog.isDemo ? demoVisibility : HomeVisibility(data: hiddenTitles) }
+    private var layout: HomeLayout { HomeLayout(data: layoutData) }
+    private var pinnedLibraries: [MediaItem] { layout.pinned(in: catalog.libraries, accountID: accountID) }
 
-    private var visibleShelves: [CatalogModel.Shelf] {
-        catalog.shelves.compactMap { shelf in
-            guard shelf.title == "Continue Watching" else { return shelf }
+    private var availableRows: [HomeLayoutEditor.Row] {
+        let builtins = [
+            HomeLayoutEditor.Row(id: HomeLayout.featured, title: "Featured"),
+            HomeLayoutEditor.Row(id: HomeLayout.pinnedLibraries, title: "Pinned Libraries"),
+            HomeLayoutEditor.Row(id: HomeLayout.resume, title: "Continue Watching"),
+            HomeLayoutEditor.Row(id: HomeLayout.nextUp, title: "Next Up"),
+            HomeLayoutEditor.Row(id: HomeLayout.latest, title: "Recently Added")
+        ]
+        let libraries = catalog.libraries.map { library in
+            HomeLayoutEditor.Row(id: HomeLayout.latestInLibrary(library.id), title: "Latest in \(library.name)")
+        }
+        return builtins + libraries
+    }
+
+    private var visibleShelves: [String: CatalogModel.Shelf] {
+        var shelves: [String: CatalogModel.Shelf] = [:]
+        for var shelf in catalog.shelves {
+            guard shelf.id == HomeLayout.resume else {
+                shelves[shelf.id] = shelf
+                continue
+            }
             let titles = visibility.continueWatching(shelf.items, accountID: accountID)
-            guard !titles.isEmpty else { return nil }
-            return CatalogModel.Shelf(title: shelf.title, items: titles, wide: shelf.wide)
+            if !titles.isEmpty {
+                shelf = CatalogModel.Shelf(title: shelf.title, items: titles, wide: shelf.wide, stableID: shelf.id)
+                shelves[shelf.id] = shelf
+            }
+        }
+        return shelves
+    }
+
+    private func visibleRows(shelves: [String: CatalogModel.Shelf]) -> [String] {
+        let ids = availableRows.map(\.id) + catalog.shelves.map(\.id)
+        return layout.enabledRows(defaults: ids, accountID: accountID).filter { id in
+            switch id {
+            case HomeLayout.featured: catalog.featured != nil
+            case HomeLayout.pinnedLibraries: !pinnedLibraries.isEmpty
+            default: shelves[id] != nil
+            }
         }
     }
 
     var body: some View {
+        let shelves = visibleShelves
+        let rows = visibleRows(shelves: shelves)
         Group {
             if catalog.loadingHome && catalog.shelves.isEmpty {
                 ProgressView("Loading Home")
@@ -33,18 +71,23 @@ struct HomeView: View {
                 } actions: {
                     Button("Try Again") { Task { await catalog.loadHome(force: true) } }
                 }
-            } else if catalog.shelves.isEmpty && catalog.featured == nil {
+            } else if catalog.shelves.isEmpty && catalog.featured == nil && pinnedLibraries.isEmpty {
                 ContentUnavailableView("Your Library Is Empty", systemImage: "film", description: Text("Add media to your server to see it here."))
-            } else if visibleShelves.isEmpty && catalog.featured == nil {
+            } else if rows.isEmpty {
                 ContentUnavailableView("No Titles on Home", systemImage: "eye.slash",
-                                       description: Text("Restore hidden titles from Home Options."))
+                                       description: Text("Choose the rows to show in Home Options."))
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 24) {
-                        if let featured = catalog.featured { hero(featured) }
-                        ForEach(visibleShelves) { shelf in
-                            MediaShelf(catalog: catalog, shelf: shelf, open: open,
-                                       hideFromContinueWatching: shelf.title == "Continue Watching" ? hide : nil)
+                        ForEach(rows, id: \.self) { row in
+                            if row == HomeLayout.featured, let featured = catalog.featured {
+                                hero(featured)
+                            } else if row == HomeLayout.pinnedLibraries {
+                                pinnedShelf
+                            } else if let shelf = shelves[row] {
+                                MediaShelf(catalog: catalog, shelf: shelf, open: open,
+                                           hideFromContinueWatching: row == HomeLayout.resume ? hide : nil)
+                            }
                         }
                     }
                     .padding(.vertical, 8)
@@ -56,20 +99,44 @@ struct HomeView: View {
         }
         .navigationTitle("Home")
         .toolbar {
-            if visibility.hasHidden(accountID: accountID) {
-                ToolbarItem {
-                    Menu("Home Options", systemImage: "ellipsis.circle") {
+            ToolbarItem {
+                Menu("Home Options", systemImage: "ellipsis.circle") {
+                    Button("Edit Home", systemImage: "rectangle.grid.1x2") { editingLayout = true }
+                    if visibility.hasHidden(accountID: accountID) {
                         Button("Restore Hidden Titles", systemImage: "eye") {
                             var updated = visibility
                             updated.restore(accountID: accountID)
                             saveVisibility(updated)
                         }
                     }
-                    .accessibilityIdentifier("home.options")
+                }
+                .accessibilityIdentifier("home.options")
+            }
+        }
+        .sheet(isPresented: $editingLayout) {
+            HomeLayoutEditor(accountID: accountID, rows: availableRows)
+        }
+        .task { await catalog.loadHome() }
+    }
+
+    private var pinnedShelf: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Pinned Libraries")
+                .font(.title2.bold())
+                .accessibilityAddTraits(.isHeader)
+            ScrollView(.horizontal) {
+                HStack {
+                    ForEach(pinnedLibraries) { library in
+                        Button(library.name, systemImage: library.artworkSymbol) { open(library) }
+                            .buttonStyle(.bordered)
+                    }
                 }
             }
         }
-        .task { await catalog.loadHome() }
+        .padding(.horizontal, CatalogLayout.inset)
+        #if os(tvOS)
+        .focusSection()
+        #endif
     }
 
     private func hide(_ item: MediaItem) {
@@ -128,5 +195,73 @@ struct HomeView: View {
         #else
         return sizeClass == .regular ? 390 : 258
         #endif
+    }
+}
+
+private struct HomeLayoutEditor: View {
+    struct Row: Identifiable {
+        let id: String
+        let title: String
+    }
+
+    let accountID: String
+    let rows: [Row]
+    @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
+    @Environment(\.dismiss) private var dismiss
+
+    private var layout: HomeLayout { HomeLayout(data: layoutData) }
+
+    var body: some View {
+        let defaults = rows.map(\.id)
+        let order = layout.rows(defaults: defaults, accountID: accountID)
+        NavigationStack {
+            List {
+                Section("Rows") {
+                    ForEach(Array(order.enumerated()), id: \.element) { index, id in
+                        if let row = rows.first(where: { $0.id == id }) {
+                            VStack(alignment: .leading) {
+                                Toggle(row.title, isOn: Binding(
+                                    get: { layout.isEnabled(row: id, accountID: accountID) },
+                                    set: { enabled in update { $0.setEnabled(enabled, row: id, accountID: accountID) } }
+                                ))
+                                HStack {
+                                    Button("Move Up", systemImage: "arrow.up") {
+                                        guard index > 0 else { return }
+                                        update { $0.move(row: id, aheadOf: order[index - 1], defaults: defaults, accountID: accountID) }
+                                    }
+                                    .disabled(index == 0)
+                                    Button("Move Down", systemImage: "arrow.down") {
+                                        guard index + 1 < order.count else { return }
+                                        update { $0.move(row: order[index + 1], aheadOf: id, defaults: defaults, accountID: accountID) }
+                                    }
+                                    .disabled(index + 1 == order.count)
+                                }
+                                #if os(iOS)
+                                .buttonStyle(.borderless)
+                                .labelStyle(.iconOnly)
+                                #endif
+                            }
+                        }
+                    }
+                }
+                Section {
+                    Button("Restore Default Home", systemImage: "arrow.counterclockwise") {
+                        update { $0.reset(accountID: accountID) }
+                    }
+                }
+            }
+            .navigationTitle("Edit Home")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func update(_ edit: (inout HomeLayout) -> Void) {
+        var updated = HomeLayout(data: layoutData)
+        edit(&updated)
+        layoutData = updated.data
     }
 }

@@ -1,6 +1,6 @@
 import Foundation
 
-struct ReaderBookmarkKey: Codable {
+struct ReaderBookmarkKey: Codable, Equatable {
     let accountID: String
     let itemID: String
 }

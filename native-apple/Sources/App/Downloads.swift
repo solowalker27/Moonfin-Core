@@ -19,6 +19,12 @@ struct DownloadedMedia: Codable, Identifiable {
     var bookmarkUpdatedAt: Date? = nil
     var bookmarkCompleted: Bool? = nil
 
+    var isBook: Bool { mediaType == "Book" }
+
+    func readerBookmarkKey(accountID: String) -> ReaderBookmarkKey {
+        ReaderBookmarkKey(accountID: self.accountID ?? accountID, itemID: itemID ?? id)
+    }
+
     var resumeTicks: Int64 {
         if bookmarkCompleted == true { return 0 }
         let position = max(0, positionTicks ?? 0)
@@ -244,7 +250,7 @@ final class DownloadLibrary {
     func refreshOfflinePlaybackProgress(
         accountID: String, fetch: (String) async throws -> OfflineResumeBookmark?
     ) async {
-        for item in items(for: accountID) {
+        for item in items(for: accountID) where !item.isBook {
             guard !Task.isCancelled else { return }
             guard let itemID = item.itemID, playingItems[accountID] != itemID else { continue }
             do {
@@ -441,6 +447,7 @@ struct DownloadsView: View {
     let accountID: String
     var session: ServerSession? = nil
     let play: (DownloadedMedia) -> Void
+    @State private var reading: DownloadedMedia?
 
     private var smartSubscriptions: [SmartDownloadSubscription] {
         library.smartSubscriptions(for: accountID)
@@ -486,9 +493,11 @@ struct DownloadsView: View {
                 }
             }
             ForEach(library.items(for: accountID)) { item in
-                Button { play(item) } label: {
+                Button {
+                    if item.isBook { reading = item } else { play(item) }
+                } label: {
                     HStack {
-                        Label(item.title, systemImage: "play.circle")
+                        Label(item.title, systemImage: item.isBook ? "book" : "play.circle")
                         if item.bookmarkCompleted == true {
                             Spacer()
                             Image(systemName: "checkmark.circle")
@@ -517,12 +526,16 @@ struct DownloadsView: View {
             if transfers.isEmpty && library.items(for: accountID).isEmpty && smartSubscriptions.isEmpty {
                 ContentUnavailableView(
                     "No Downloads", systemImage: "arrow.down.circle",
-                    description: Text("Download a title to watch without an internet connection.")
+                    description: Text("Download a title to use without an internet connection.")
                 )
                 .accessibilityIdentifier("downloads.empty")
             }
         }
         .navigationTitle("Downloads")
+        .fullScreenCover(item: $reading) { item in
+            let key = item.readerBookmarkKey(accountID: accountID)
+            NativeBookReader(title: item.title, accountID: key.accountID, itemID: key.itemID, fileURL: library.file(for: item))
+        }
         .task(id: session?.accountID) {
             if let session { await library.refreshOfflinePlaybackProgress(session: session) }
         }

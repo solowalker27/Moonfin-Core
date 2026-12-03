@@ -2,6 +2,9 @@ import SwiftUI
 
 struct LibrariesView: View {
     let catalog: CatalogModel
+    @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
+
+    private var accountID: String { catalog.server?.session.accountID ?? "demo" }
 
     static let favorites = MediaItem(id: "moonfin-favorites", name: "Favorites", type: "CollectionFolder")
 
@@ -26,6 +29,15 @@ struct LibrariesView: View {
                                     Label(library.name, systemImage: library.artworkSymbol)
                                 }
                                 .accessibilityIdentifier("catalog.library.\(library.id)")
+                                .contextMenu {
+                                    let layout = HomeLayout(data: layoutData)
+                                    let isPinned = layout.isPinned(libraryID: library.id, accountID: accountID)
+                                    Button(isPinned ? "Unpin from Home" : "Pin to Home", systemImage: isPinned ? "pin.slash" : "pin") {
+                                        var updated = HomeLayout(data: layoutData)
+                                        updated.setPinned(!isPinned, libraryID: library.id, accountID: accountID)
+                                        layoutData = updated.data
+                                    }
+                                }
                             }
                         }
                     }
