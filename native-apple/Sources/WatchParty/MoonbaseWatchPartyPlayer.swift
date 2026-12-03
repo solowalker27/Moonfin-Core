@@ -231,6 +231,5 @@ struct MoonbaseWatchPartyControls: View {
         .frame(maxWidth: 620)
         .background(.regularMaterial, in: .rect(cornerRadius: 18))
         .padding()
-        .accessibilityIdentifier("watchParty.playerControls")
     }
 }

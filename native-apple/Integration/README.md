@@ -84,6 +84,8 @@ Run `python3 native-apple/Integration/run-watch-party-fixture.py` and set `TEST_
 
 For synchronized Jellyfin playback, run `python3 native-apple/Integration/run-watch-party-playback-fixture.py` and set `TEST_RUNNER_MOONFIN_WATCH_PARTY_PLAYBACK_URL` to the printed URL for the same XCTest class. The fixture sends a timed Play only after the native client attaches its resolved server play session, requests the MP4 stream, and reports ready.
 
+Run `python3 native-apple/Integration/run-watch-party-host-fixture.py` and set `TEST_RUNNER_MOONFIN_WATCH_PARTY_HOST_URL` to the printed URL for `MoonfinNativeUITests/MoonbaseWatchPartyHostUITests`. The fixture verifies Create, Stage, Start and provider-authorized pause from the actual native player.
+
 ## Title metadata editor fixture
 
 Run `python3 native-apple/Integration/run-title-metadata-fixture.py` and set `TEST_RUNNER_MOONFIN_METADATA_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/TitleMetadataEditorUITests`. The signed-in fixture exercises editing a Jellyfin title through Details and confirms that the update preserves other server fields and refetches the title.
