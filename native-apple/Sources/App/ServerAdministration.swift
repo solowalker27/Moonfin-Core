@@ -33,6 +33,25 @@ struct ServerAdministrationClient: Sendable {
         )
     }
 
+    func task(id: String) async throws -> AdministrationTask {
+        guard try await isAdministrator() else { throw MediaServerError.http(403) }
+        return try await read(AdministrationTask.self, path: ["ScheduledTasks", id])
+    }
+
+    func setTaskRunning(_ running: Bool, id: String) async throws {
+        guard try await isAdministrator() else { throw MediaServerError.http(403) }
+        let request = try server.request(path: ["ScheduledTasks", "Running", id], method: running ? "POST" : "DELETE")
+        _ = try await send(request)
+    }
+
+    func updateTaskTriggers(id: String, previous: [AdministrationTaskTrigger], proposed: [AdministrationTaskTrigger]) async throws {
+        let latest = try await task(id: id)
+        guard (latest.triggers ?? []) == previous else { throw AdministrationTaskError.staleSchedule }
+        let request = try server.request(path: ["ScheduledTasks", id, "Triggers"], method: "POST",
+                                         body: JSONEncoder().encode(proposed))
+        _ = try await send(request)
+    }
+
     private func isAdministrator() async throws -> Bool {
         let userID = server.session.kind == .emby ? server.session.userID : "Me"
         let account = try await read(AdministrationAccount.self, path: ["Users", userID])
@@ -216,22 +235,38 @@ struct AdministrationTask: Decodable, Identifiable, Sendable {
     let name: String
     let state: String?
     let progress: Double?
+    let description: String?
+    let triggers: [AdministrationTaskTrigger]?
     private let lastResult: TaskResult?
 
     var lastStatus: String? { lastResult?.status }
+    var lastEnded: Date? { lastResult?.endTime.flatMap(Self.serverDate) }
+
+    private static func serverDate(_ value: String) -> Date? {
+        (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(value)) ?? (try? Date.ISO8601FormatStyle().parse(value))
+    }
 
     enum CodingKeys: String, CodingKey {
         case id = "Id"
         case name = "Name"
         case state = "State"
         case progress = "CurrentProgressPercentage"
+        case description = "Description"
+        case triggers = "Triggers"
         case lastResult = "LastExecutionResult"
     }
 
     private struct TaskResult: Decodable, Sendable {
         let status: String?
-        enum CodingKeys: String, CodingKey { case status = "Status" }
+        let endTime: String?
+        enum CodingKeys: String, CodingKey { case status = "Status", endTime = "EndTimeUtc" }
     }
+}
+
+enum AdministrationTaskError: LocalizedError {
+    case staleSchedule
+
+    var errorDescription: String? { "The server’s schedule changed. Review the latest schedule and try again." }
 }
 
 struct ServerAdministrationView: View {
@@ -292,16 +327,20 @@ struct ServerAdministrationView: View {
                     }
                 }
                 section("Scheduled Tasks", entries: summary.scheduledTasks, empty: "No scheduled tasks.") { task in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(task.name)
-                        if task.state == "Running", let progress = task.progress, progress.isFinite {
-                            ProgressView(value: min(100, max(0, progress)), total: 100) {
-                                Text("Running")
+                    NavigationLink {
+                        AdministrationTaskView(client: ServerAdministrationClient(session: session), initial: task)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(task.name)
+                            if task.state == "Running", let progress = task.progress, progress.isFinite {
+                                ProgressView(value: min(100, max(0, progress)), total: 100) {
+                                    Text("Running")
+                                }
+                            } else if let status = task.lastStatus ?? task.state {
+                                Text(status)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
                             }
-                        } else if let status = task.lastStatus ?? task.state {
-                            Text(status)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
                         }
                     }
                 }
