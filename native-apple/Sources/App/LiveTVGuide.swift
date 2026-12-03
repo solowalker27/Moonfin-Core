@@ -53,6 +53,7 @@ struct LiveTVGuideCell: Identifiable {
 
 struct LiveTVGuideView: View {
     let client: LiveTVClient
+    var currentChannelID: String? = nil
     let tune: (LiveTVItem) -> Void
 
     @State private var window = LiveTVGuideWindow(containing: .now)
@@ -142,6 +143,8 @@ struct LiveTVGuideView: View {
             }
             .buttonStyle(.borderless)
             .accessibilityHint("Watch live")
+            .accessibilityIdentifier("liveGuide.channel." + channel.id)
+            .accessibilityAddTraits(currentChannelID == channel.id ? .isSelected : [])
             .frame(width: labelWidth, height: rowHeight)
             .padding(.trailing, 4)
             .frame(width: labelWidth)
@@ -150,7 +153,8 @@ struct LiveTVGuideView: View {
                 Group {
                     if let program = cell.program {
                         NavigationLink {
-                            LiveTVProgramView(client: client, program: program) { tune(channel) }
+                            LiveTVProgramView(client: client, program: program, tune: { tune(channel) },
+                                              requiresFreshSchedule: currentChannelID != nil)
                         } label: {
                             Text(program.title)
                                 .font(.footnote.weight(.medium))

@@ -83,17 +83,40 @@ class Fixture(DVR["Fixture"]):
                 return self.reply(200, {"Items": rows})
             if route.path == "/LiveTv/Programs":
                 channels = query.get("ChannelIds", [""])[0].split(",")
-                if all(channel in ("alpha", "beta") for channel in channels):
-                    return self.reply(200, {"Items": [self.program(channel) for channel in channels]})
-                return self.reject()
+                if any(channel not in ("alpha", "beta") for channel in channels):
+                    return self.reject()
+                if "EnableTotalRecordCount" in query and (
+                    len(channels) != 1 or query.get("EnableTotalRecordCount") != ["false"]
+                    or query.get("Fields") != ["Overview"]
+                ):
+                    return self.reject()
+                with self.server.lock:
+                    rows = [program for channel in channels for program in self.programs(channel)]
+                return self.reply(200, {"Items": rows})
             return self.reply(200, {"Items": []})
         return super().do_GET()
 
     def program(self, channel):
+        changed = channel == "alpha" and self.server.airing_changed
         return {
-            "Id": channel + "-program", "Name": channel.capitalize() + " Program",
+            "Id": channel + ("-replacement" if changed else "-program"),
+            "Name": channel.capitalize() + (" Replacement" if changed else " Program"),
+            "Overview": "Description for the current program.",
             "ChannelId": channel, "StartDate": self.server.start.isoformat(), "EndDate": self.server.end.isoformat(),
         }
+
+    def programs(self, channel):
+        expired = {
+            "Id": channel + "-expired", "Name": channel.capitalize() + " Expired", "ChannelId": channel,
+            "StartDate": (self.server.start - timedelta(hours=1)).isoformat(),
+            "EndDate": self.server.start.isoformat(),
+        }
+        upcoming = {
+            "Id": channel + "-upcoming", "Name": channel.capitalize() + " Upcoming", "ChannelId": channel,
+            "StartDate": self.server.end.isoformat(), "EndDate": (self.server.end + timedelta(hours=1)).isoformat(),
+            "Overview": "Description for the next program.",
+        }
+        return [expired, self.program(channel), upcoming]
 
     def favorite(self, path, enabled):
         prefix = "/UserFavoriteItems/" if self.server.provider == "jellyfin" else "/Users/viewer/FavoriteItems/"
@@ -113,6 +136,10 @@ class Fixture(DVR["Fixture"]):
     def do_POST(self):
         route = urlsplit(self.path)
         path = route.path
+        if path == "/fixture/change-airing":
+            with self.server.lock:
+                self.server.airing_changed = True
+            return self.reply(204)
         if path == "/Users/AuthenticateByName":
             return super().do_POST()
         if "FavoriteItems" in path:
@@ -125,6 +152,9 @@ class Fixture(DVR["Fixture"]):
         with self.server.lock:
             state = self.server.state
             channel = self.server.active
+            if path in ("/LiveTv/Timers", "/LiveTv/SeriesTimers"):
+                state["recordingWrites"] += 1
+                return self.reply(422)
             if path in ("/Items/alpha/PlaybackInfo", "/Items/beta/PlaybackInfo"):
                 requested = path.split("/")[2]
                 ordered = state["lifecycle"] in ([], ["prepare:alpha", "start:alpha", "stop:alpha", "close:alpha"])
@@ -201,9 +231,11 @@ def main():
             server.active = None
             server.clock = time.monotonic()
             now = datetime.now(timezone.utc)
+            server.airing_changed = False
             server.start = now - timedelta(minutes=5)
             server.end = now + timedelta(hours=1)
-            server.state = dict(lifecycle=[], favoriteChanges=[], invalidRequests=0, media={"alpha": 0, "beta": 0})
+            server.state = dict(lifecycle=[], favoriteChanges=[], invalidRequests=0, recordingWrites=0,
+                                media={"alpha": 0, "beta": 0})
             print(f"http://127.0.0.1:{server.server_port}", flush=True)
             server.serve_forever()
 

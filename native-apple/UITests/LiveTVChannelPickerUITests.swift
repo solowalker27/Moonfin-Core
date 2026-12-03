@@ -86,6 +86,69 @@ final class LiveTVChannelPickerUITests: XCTestCase {
     }
 
     @MainActor
+    func testPlayerGuideShowsCurrentAndNextRejectsAChangedAiringAndRetunes() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_LIVE_PLAYER_GUIDE_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the authenticated rolling HLS guide fixture.")
+        }
+        continueAfterFailure = false
+        let app = launchChannel(provider: "Jellyfin", address: address)
+        let guide = app.buttons["playback.liveGuide"]
+        XCTAssertTrue(guide.waitForExistence(timeout: 12))
+        let beforeGuide = try await state(url)
+        tapAvailableChannelPicker(guide)
+
+        let current = app.buttons["playback.guide.current"]
+        let next = app.buttons["playback.guide.next"]
+        XCTAssertTrue(current.waitForExistence(timeout: 12))
+        XCTAssertTrue(next.waitForExistence(timeout: 12))
+        XCTAssertTrue(current.label.contains("Alpha Program"))
+        XCTAssertTrue(next.label.contains("Alpha Upcoming"))
+
+        tap(current)
+        XCTAssertTrue(app.navigationBars["Alpha Program"].waitForExistence(timeout: 12))
+        var changed = URLRequest(url: url.appending(path: "fixture/change-airing"))
+        changed.httpMethod = "POST"
+        let (_, response) = try await URLSession.shared.data(for: changed)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        tap(app.collectionViews.buttons["Record"])
+        XCTAssertTrue(app.alerts.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "program or recording changed")).firstMatch
+            .waitForExistence(timeout: 12))
+        tap(app.alerts.buttons["OK"])
+        tap(app.navigationBars["Alpha Program"].buttons["BackButton"])
+
+        let beforeTune = try await state(url)
+        XCTAssertEqual(beforeTune.lifecycle, ["prepare:alpha", "start:alpha"])
+        XCTAssertEqual(beforeTune.recordingWrites, 0)
+        XCTAssertGreaterThan(beforeTune.media["alpha"] ?? 0, beforeGuide.media["alpha"] ?? 0)
+
+        tap(app.buttons["playback.guide.close"])
+        tapAvailableChannelPicker(guide)
+        XCTAssertTrue(current.waitForExistence(timeout: 12))
+        XCTAssertTrue(current.label.contains("Alpha Replacement"))
+        tap(app.buttons["liveGuide.channel.beta"])
+        XCTAssertTrue(app.navigationBars["Program Guide"].waitForNonExistence(timeout: 12))
+        tapAvailableChannelPicker(guide)
+        XCTAssertTrue(current.waitForExistence(timeout: 12))
+        XCTAssertTrue(current.label.contains("Beta Program"))
+        tap(app.buttons["playback.guide.close"])
+        tap(app.buttons["playback-close"])
+
+        var final = try await state(url)
+        for _ in 0..<50 where final.lifecycle.last != "close:beta" {
+            try await Task.sleep(for: .milliseconds(100))
+            final = try await state(url)
+        }
+        XCTAssertEqual(final.lifecycle, [
+            "prepare:alpha", "start:alpha", "stop:alpha", "close:alpha",
+            "prepare:beta", "start:beta", "stop:beta", "close:beta",
+        ])
+        XCTAssertGreaterThan(final.media["beta"] ?? 0, 0)
+        XCTAssertEqual(final.recordingWrites, 0)
+        XCTAssertEqual(final.invalidRequests, 0)
+    }
+
+    @MainActor
     private func launchChannel(provider: String, address: String) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
@@ -126,6 +189,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let favoriteChanges: [String]
         let media: [String: Int]
         let invalidRequests: Int
+        let recordingWrites: Int?
     }
 
     private func state(_ url: URL) async throws -> FixtureState {

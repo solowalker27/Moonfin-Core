@@ -212,3 +212,7 @@ Run `python3 native-apple/Integration/run-moonbase-incomplete-recordings-fixture
 Run `python3 native-apple/Integration/run-live-channel-picker-fixture.py jellyfin` and `python3 native-apple/Integration/run-live-channel-picker-fixture.py emby`. Set `TEST_RUNNER_MOONFIN_JELLYFIN_CHANNEL_FIXTURE_URL` and `TEST_RUNNER_MOONFIN_EMBY_CHANNEL_FIXTURE_URL` to their printed addresses for the signed iPhone channel-picker tests. Run a separate Jellyfin fixture with `--reject-close` and set `TEST_RUNNER_MOONFIN_FAILED_CHANNEL_CLOSE_URL` for the tuner refusal case.
 
 The fixtures serve rolling HLS and require authenticated favorite mutations. They check that each successful switch reports stop and closes the old tuner before requesting the next channel, and that a refused tuner closure leaves the next tuner unopened. A stop report identifies the playback session and the separate close request releases the shared tuner exactly once.
+
+## In-player Live TV program guide
+
+Run `python3 native-apple/Integration/run-live-channel-picker-fixture.py jellyfin` and set `TEST_RUNNER_MOONFIN_LIVE_PLAYER_GUIDE_URL` to its printed address for `LiveTVChannelPickerUITests/testPlayerGuideShowsCurrentAndNextRejectsAChangedAiringAndRetunes`. The test shows current and upcoming programs over a rolling stream. The fixture changes the active program after the viewer opens its details and verifies that no old recording is submitted. It then checks the same acknowledged tuner handoff from a guide row.

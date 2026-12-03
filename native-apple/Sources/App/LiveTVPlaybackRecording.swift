@@ -99,6 +99,21 @@ struct LiveTVRecordingAiring: Identifiable {
     }
 }
 
+enum LiveTVGuideRecording {
+    static func validate(_ expected: LiveTVProgram, against programs: [LiveTVProgram], at now: Date, series: Bool) throws {
+        guard !expected.id.isEmpty, let channelID = expected.channelID, !channelID.isEmpty,
+              let expectedStart = expected.start, let latest = programs.first(where: {
+                  $0.id == expected.id && $0.channelID == channelID && $0.start == expectedStart
+              }), let end = latest.end, end > expectedStart, end > now else {
+            throw LiveTVPlaybackRecordingError.airingChanged
+        }
+        let canRecord = series
+            ? latest.isSeries == true && latest.seriesTimerID?.isEmpty != false
+            : now < expectedStart && latest.timerID?.isEmpty != false
+        guard canRecord else { throw LiveTVPlaybackRecordingError.airingChanged }
+    }
+}
+
 enum LiveTVPlaybackRecordingError: LocalizedError {
     case airingChanged
 

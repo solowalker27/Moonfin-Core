@@ -108,6 +108,32 @@ struct LiveTVClient {
         return programs.sorted { ($0.start ?? .distantFuture) < ($1.start ?? .distantFuture) }
     }
 
+    func playerGuideRequest(channelID: String, at date: Date) throws -> URLRequest {
+        guard !channelID.isEmpty else { throw MediaServerError.invalidURL }
+        return try server.request(path: ["LiveTv", "Programs"], query: [
+            URLQueryItem(name: "ChannelIds", value: channelID),
+            URLQueryItem(name: "UserId", value: session.userID),
+            URLQueryItem(name: "MinEndDate", value: date.addingTimeInterval(-1800).ISO8601Format()),
+            URLQueryItem(name: "MaxStartDate", value: date.addingTimeInterval(10_800).ISO8601Format()),
+            URLQueryItem(name: "Fields", value: "Overview"),
+            URLQueryItem(name: "EnableTotalRecordCount", value: "false"),
+        ])
+    }
+
+    func playerGuidePrograms(channelID: String, at date: Date) async throws -> [LiveTVProgram] {
+        let request = try playerGuideRequest(channelID: channelID, at: date)
+        return try await JSONDecoder().decode(Response<LiveTVProgram>.self, from: server.send(request)).items
+    }
+
+    func validateGuideRecording(_ program: LiveTVProgram, series: Bool) async throws {
+        guard let channelID = program.channelID, !channelID.isEmpty, let start = program.start else {
+            throw LiveTVPlaybackRecordingError.airingChanged
+        }
+        let latest = try await playerGuidePrograms(channelID: channelID, at: start)
+        try LiveTVGuideRecording.validate(program, against: latest, at: .now, series: series)
+        try Task.checkCancellation()
+    }
+
     func guide(channelIDs: [String], in window: LiveTVGuideWindow) async throws -> [LiveTVProgram] {
         guard !channelIDs.isEmpty else { return [] }
         let request = try guideRequest(channelIDs: channelIDs, in: window)
@@ -122,7 +148,8 @@ struct LiveTVClient {
         if channels.utf8.count > 1800 {
             let body = try JSONSerialization.data(withJSONObject: [
                 "ChannelIds": channelIDs, "MinEndDate": minEnd, "MaxStartDate": maxStart,
-                "EnableImages": false, "EnableUserData": false, "UserId": session.userID
+                "EnableImages": false, "EnableUserData": false, "UserId": session.userID,
+                "Fields": ["Overview"],
             ])
             return try server.request(path: path, method: "POST", body: body)
         }
@@ -133,6 +160,7 @@ struct LiveTVClient {
             URLQueryItem(name: "MaxStartDate", value: maxStart),
             URLQueryItem(name: "EnableImages", value: "false"),
             URLQueryItem(name: "EnableUserData", value: "false"),
+            URLQueryItem(name: "Fields", value: "Overview"),
             URLQueryItem(name: "UserId", value: session.userID)
         ])
     }
@@ -346,6 +374,7 @@ struct LiveTVProgramView: View {
     let client: LiveTVClient
     let program: LiveTVProgram
     let tune: () -> Void
+    var requiresFreshSchedule = false
     @State private var scheduled = false
     @State private var scheduledSeries = false
     @State private var chooseSeries = false
@@ -407,7 +436,11 @@ struct LiveTVProgramView: View {
         Task {
             defer { saving = false }
             do {
-                try await client.record(program.id, seriesEpisodes: seriesEpisodes)
+                try await client.record(program.id, seriesEpisodes: seriesEpisodes) {
+                    if requiresFreshSchedule {
+                        try await client.validateGuideRecording(program, series: seriesEpisodes != nil)
+                    }
+                }
                 if seriesEpisodes == nil {
                     scheduled = true
                 } else {

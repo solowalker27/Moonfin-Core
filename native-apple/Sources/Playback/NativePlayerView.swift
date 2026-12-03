@@ -12,6 +12,7 @@ struct NativePlayerView: View {
     @State private var showsPlaybackInformation = false
     @State private var showsAudiobookControls = false
     @State private var showsLiveChannels = false
+    @State private var showsLiveGuide = false
     @State private var pendingLiveChannel: LiveTVItem?
     @State private var channelSwitch: Task<Void, Never>?
     @State private var channelError: String?
@@ -163,6 +164,11 @@ struct NativePlayerView: View {
                             .buttonStyle(.glass)
                             .disabled(!session.canSwitchLiveChannel || channelSwitch != nil)
                             .accessibilityIdentifier("playback.liveChannels")
+                        Button("Program Guide", systemImage: "rectangle.split.3x3") { showsLiveGuide = true }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.glass)
+                            .disabled(channelSwitch != nil)
+                            .accessibilityIdentifier("playback.liveGuide")
                     }
                 }
                 if session.audioTracks.count > 1, !session.isFinished, session.prompt == nil {
@@ -280,6 +286,17 @@ struct NativePlayerView: View {
                     pendingLiveChannel = channel
                     showsLiveChannels = false
                 }
+            }
+        }
+        .sheet(isPresented: $showsLiveGuide, onDismiss: switchToSelectedLiveChannel) {
+            if let liveTVSession {
+                LiveTVPlayerGuideView(client: LiveTVClient(session: liveTVSession), channelID: session.request.itemID) { channel in
+                    if channel.id != session.request.itemID { pendingLiveChannel = channel }
+                    showsLiveGuide = false
+                }
+                #if os(iOS)
+                .presentationDetents([.fraction(0.8), .large])
+                #endif
             }
         }
         .alert("Live TV Channel", isPresented: Binding(
@@ -469,7 +486,7 @@ struct NativePlayerView: View {
     #if os(iOS)
     private var keyboardAvailable: Bool {
         allowsKeyboardInput && !voiceOverEnabled && !showsNavigation && !showsPlaybackInformation && !showsAudiobookControls
-            && !showsLiveChannels && channelSwitch == nil && channelError == nil
+            && !showsLiveChannels && !showsLiveGuide && channelSwitch == nil && channelError == nil
             && session.prompt == nil && session.subtitleError == nil && syncPlay?.coordinator.error == nil
     }
 
