@@ -56,9 +56,9 @@ struct GenreBrowser: Sendable {
     }
 
     func items(parentID: String?, genre: GenreCategory, scope: GenreScope, offset: Int,
-               sort: LibrarySort, filter: LibraryFilter) async throws -> MediaPage {
+               sort: LibrarySort, filter: LibraryFilter, browseFilters: LibraryBrowseFilters? = nil) async throws -> MediaPage {
         let data = try await server.send(itemRequest(parentID: parentID, genre: genre, scope: scope,
-                                                     offset: offset, sort: sort, filter: filter))
+                                                     offset: offset, sort: sort, filter: filter, browseFilters: browseFilters))
         if server.session.kind == .plex {
             return try PlexCatalog.decodePage(data, endpoint: .items(parentID: parentID, startIndex: offset, sort: sort, filter: filter))
         }
@@ -96,20 +96,22 @@ struct GenreBrowser: Sendable {
     }
 
     func itemRequest(parentID: String?, genre: GenreCategory, scope: GenreScope, offset: Int,
-                     sort: LibrarySort, filter: LibraryFilter) throws -> URLRequest {
+                     sort: LibrarySort, filter: LibraryFilter, browseFilters: LibraryBrowseFilters? = nil) throws -> URLRequest {
         if server.session.kind == .plex {
-            let browsing = try PlexCatalog.route(for: .items(parentID: parentID, startIndex: offset, sort: sort, filter: filter))
+            let browsing = try PlexCatalog.route(for: .items(parentID: parentID, startIndex: offset, sort: sort, filter: filter,
+                                                              browseFilters: browseFilters))
             let filters = browsing.query.filter { $0.name != "type" }
             let genreValue = parentID == nil ? genre.name : genre.id
             return try plexRequest(browsing.path, query: filters + query([("type", scope.plexTypes), ("genre", genreValue)]))
         }
-        return try server.request(path: ["Users", server.session.userID, "Items"], query: query([
+        let parameters = query([
             ("ParentId", parentID), ("Recursive", "true"), ("IncludeItemTypes", scope.itemTypes),
             ("GenreIds", genre.id), ("StartIndex", String(max(0, offset))), ("Limit", String(MediaServer.pageSize)),
             ("SortBy", sort.rawValue), ("SortOrder", sort == .title ? "Ascending" : "Descending"),
-            ("Fields", "Overview,Genres"), ("Filters", filter == .all ? nil : filter.rawValue),
-            ("EnableTotalRecordCount", "true")
-        ]))
+            ("Fields", "Overview,Genres"), ("EnableTotalRecordCount", "true")
+        ])
+        return try server.request(path: ["Users", server.session.userID, "Items"],
+                                  query: parameters + filter.queryItems(for: server.session.kind, browseFilters: browseFilters))
     }
 
     static func decodeGenres(_ data: Data, kind: ServerKind, scope: GenreScope) throws -> [GenreCategory] {

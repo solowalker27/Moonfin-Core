@@ -127,13 +127,14 @@ struct FederatedLibrary: Sendable {
         private var titles = CardIndex()
 
         init(group: Group, sort: LibrarySort, filter: LibraryFilter, pageSize: Int = MediaServer.pageSize,
-             loadPage: Loader? = nil) {
+             browseFilters: LibraryBrowseFilters? = nil, loadPage: Loader? = nil) {
             self.sort = sort
             self.filter = filter
             self.pageSize = pageSize
             self.loadPage = loadPage ?? { member, offset, sort, filter in
                 try await MediaServer(session: member.session).federatedLibraryItems(
-                    libraryID: member.libraryID, itemType: group.kind.itemType, offset: offset, sort: sort, filter: filter
+                    libraryID: member.libraryID, itemType: group.kind.itemType, offset: offset, sort: sort, filter: filter,
+                    browseFilters: browseFilters
                 )
             }
             cursors = group.members.map { Cursor(member: $0) }

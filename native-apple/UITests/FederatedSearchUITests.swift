@@ -3,6 +3,31 @@ import XCTest
 #if os(iOS)
 final class FederatedSearchUITests: XCTestCase {
     @MainActor
+    func testLibraryFavoriteAndInProgressFiltersCombineAcrossPages() throws {
+        let fixture = try fixtureURL()
+        let app = launchChooser()
+        signIn(on: fixture.appendingPathComponent("scope"), with: app, password: nil)
+        tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)
+        tap(app.buttons["catalog.library.movies"])
+        XCTAssertTrue(app.buttons["Scope Alien"].waitForExistence(timeout: 10), app.debugDescription)
+
+        let options = app.buttons["catalog.view-options"]
+        tap(options)
+        let inProgress = app.buttons["In Progress"].firstMatch
+        if !inProgress.exists { tap(app.buttons["Filter"].firstMatch) }
+        tap(inProgress)
+        XCTAssertTrue(app.buttons["In Progress Only"].waitForExistence(timeout: 10), app.debugDescription)
+
+        tap(options)
+        tap(app.buttons["Favorites Only"].firstMatch)
+        XCTAssertTrue(app.buttons["Favorite in Progress First"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(app.buttons["In Progress Only"].exists)
+        tap(app.buttons["Load More"])
+        XCTAssertTrue(app.buttons["Favorite in Progress Third"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(app.buttons.matching(identifier: "catalog.item.combined-2").count, 1)
+    }
+
+    @MainActor
     func testFederatedGenresKeepSourceCopiesAndGateForeignGenreBeforeBrowsing() throws {
         let app = try launchWithTwoOpenServers()
         tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)

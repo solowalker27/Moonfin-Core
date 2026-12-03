@@ -96,7 +96,8 @@ struct MediaServer: Sendable {
     enum Endpoint {
         case libraries
         case latestLibraries
-        case items(parentID: String?, startIndex: Int, sort: LibrarySort, filter: LibraryFilter)
+        case items(parentID: String?, startIndex: Int, sort: LibrarySort, filter: LibraryFilter,
+                   browseFilters: LibraryBrowseFilters? = nil)
         case search(String)
         case librarySearch(String, scope: CatalogSearchLibrary, itemTypes: [String])
         case peopleSearch(String)
@@ -243,19 +244,20 @@ struct MediaServer: Sendable {
         let items = user + ["Items"]
         let isEmby = session.kind == .emby
         let cardFields = "Overview,Genres"
-        func get(_ path: [String], _ values: (String, String?)...) throws -> URLRequest {
-            try request(path: path, query: values.compactMap { name, value in value.map { URLQueryItem(name: name, value: $0) } })
+        func get(_ path: [String], _ values: (String, String?)..., extra: [URLQueryItem] = []) throws -> URLRequest {
+            let query = values.compactMap { name, value in value.map { URLQueryItem(name: name, value: $0) } }
+            return try request(path: path, query: query + extra)
         }
         switch endpoint {
         case .libraries:
             return try get(user + ["Views"])
         case .latestLibraries:
             return try get(user + ["Views"], ("IncludeHidden", isEmby ? nil : "true"))
-        case .items(let parentID, let offset, let sort, let filter):
+        case .items(let parentID, let offset, let sort, let filter, let browseFilters):
             return try get(items, ("ParentId", parentID), ("Recursive", parentID == nil ? "true" : nil),
                 ("StartIndex", String(offset)), ("Limit", String(Self.pageSize)), ("SortBy", sort.rawValue),
                 ("SortOrder", sort == .title ? "Ascending" : "Descending"), ("Fields", cardFields),
-                ("Filters", filter == .all ? nil : filter.rawValue), ("EnableTotalRecordCount", "true"))
+                ("EnableTotalRecordCount", "true"), extra: filter.queryItems(for: session.kind, browseFilters: browseFilters))
         case .search(let raw):
             guard let term = CatalogSearchTerm(raw) else { throw MediaServerError.invalidURL }
             return try get(items, term.parameter(title: "SearchTerm", studio: "Studios"),
@@ -333,9 +335,9 @@ struct MediaServer: Sendable {
     }
 
     func federatedLibraryItems(libraryID: String, itemType: String, offset: Int,
-                               sort: LibrarySort, filter: LibraryFilter) async throws -> MediaPage {
+                               sort: LibrarySort, filter: LibraryFilter, browseFilters: LibraryBrowseFilters? = nil) async throws -> MediaPage {
         if session.kind == .plex {
-            let endpoint = Endpoint.items(parentID: libraryID, startIndex: offset, sort: sort, filter: filter)
+            let endpoint = Endpoint.items(parentID: libraryID, startIndex: offset, sort: sort, filter: filter, browseFilters: browseFilters)
             let route = try PlexCatalog.route(for: endpoint)
             let query = route.query + [URLQueryItem(name: "includeGuids", value: "1"),
                                        URLQueryItem(name: "type", value: itemType == "Movie" ? "1" : "2")]
@@ -349,10 +351,10 @@ struct MediaServer: Sendable {
             ("ParentId", libraryID), ("Recursive", "true"), ("IncludeItemTypes", itemType), ("Fields", fields),
             ("StartIndex", String(offset)), ("Limit", String(Self.pageSize)), ("EnableTotalRecordCount", "true"),
             ("SortBy", sort.rawValue), ("SortOrder", sort == .title ? "Ascending" : "Descending"),
-            ("Filters", filter == .all ? nil : filter.rawValue),
         ]
         let query = parameters.compactMap { name, value in value.map { URLQueryItem(name: name, value: $0) } }
-        let data = try await send(request(path: ["Users", session.userID, "Items"], query: query))
+        let data = try await send(request(path: ["Users", session.userID, "Items"],
+                                          query: query + filter.queryItems(for: session.kind, browseFilters: browseFilters)))
         return try JSONDecoder().decode(MediaPage.self, from: data)
     }
 

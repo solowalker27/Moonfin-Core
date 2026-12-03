@@ -18,7 +18,7 @@ struct FederatedLibraryBrowseView: View {
     @State private var foreignSelection: FederatedSearch.Hit?
 
     private struct LoadOptions: Equatable {
-        let filter: LibraryFilter
+        let filters: LibraryBrowseFilters
         let sort: LibrarySort
         let retryRequest: Int
     }
@@ -44,7 +44,7 @@ struct FederatedLibraryBrowseView: View {
     }
 
     private var query: Query {
-        Query(allowed: isAuthorized, options: LoadOptions(filter: options.filter, sort: options.sort, retryRequest: retryRequest),
+        Query(allowed: isAuthorized, options: LoadOptions(filters: options.filters, sort: options.sort, retryRequest: retryRequest),
               search: search.trimmingCharacters(in: .whitespacesAndNewlines), pageRequest: pageRequest)
     }
 
@@ -154,9 +154,7 @@ struct FederatedLibraryBrowseView: View {
             Picker("Sort By", selection: preference(\.sort)) {
                 ForEach(LibrarySort.allCases) { Text($0.title).tag($0) }
             }
-            Picker("Filter", selection: preference(\.filter)) {
-                ForEach(LibraryFilter.allCases) { Text($0.title).tag($0) }
-            }
+            LibraryPlayedFilterMenu(filters: preference(\.filters))
         }
         .accessibilityIdentifier("catalog.merged.view-options")
     }
@@ -211,7 +209,8 @@ struct FederatedLibraryBrowseView: View {
             loading = false
             return
         }
-        var nextPager = pager ?? FederatedLibrary.Pager(group: group, sort: request.options.sort, filter: request.options.filter)
+        var nextPager = pager ?? FederatedLibrary.Pager(group: group, sort: request.options.sort, filter: .all,
+                                                        browseFilters: request.options.filters)
         loading = true
         defer { if !Task.isCancelled { loading = false } }
         do {

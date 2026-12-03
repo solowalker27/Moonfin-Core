@@ -18,14 +18,20 @@ struct LibraryBrowsingPreferences {
 
     struct Options: Equatable {
         var sort: LibrarySort
-        var filter: LibraryFilter
+        var filters: LibraryBrowseFilters
         var layout: Layout
+
+        var filter: LibraryFilter {
+            get { filters.legacy }
+            set { filters = LibraryBrowseFilters(legacy: newValue) }
+        }
     }
 
     private struct Saved: Codable {
         let sort: String
         let filter: String
         let layout: Layout
+        let filters: LibraryBrowseFilters?
     }
 
     private var libraryOptions: [String: Saved]
@@ -40,12 +46,15 @@ struct LibraryBrowsingPreferences {
         let saved = key(scope).flatMap { libraryOptions[$0] }
         let sort = saved.flatMap { LibrarySort(rawValue: $0.sort) } ?? .title
         let filter = saved.flatMap { LibraryFilter(rawValue: $0.filter) } ?? initialFilter
-        return Options(sort: sort, filter: filter, layout: saved?.layout ?? .grid)
+        var filters = saved?.filters ?? LibraryBrowseFilters(legacy: filter)
+        if initialFilter == .favorite { filters.favoritesOnly = true }
+        return Options(sort: sort, filters: filters, layout: saved?.layout ?? .grid)
     }
 
     mutating func save(_ options: Options, scope: Scope) {
         guard let name = key(scope) else { return }
-        libraryOptions[name] = Saved(sort: options.sort.rawValue, filter: options.filter.rawValue, layout: options.layout)
+        libraryOptions[name] = Saved(sort: options.sort.rawValue, filter: options.filter.rawValue,
+                                     layout: options.layout, filters: options.filters)
     }
 
     private func key(_ scope: Scope) -> String? {

@@ -141,12 +141,16 @@ final class CatalogModel {
     }
 
     func browse(parent: MediaItem?, offset: Int, sort: LibrarySort, filter: LibraryFilter,
-                genre: GenreCategory? = nil, genreScope: GenreScope? = nil) async throws -> MediaPage {
+                genre: GenreCategory? = nil, genreScope: GenreScope? = nil,
+                browseFilters: LibraryBrowseFilters? = nil) async throws -> MediaPage {
         if let server, let genre, let genreScope {
             return try await GenreBrowser(server: server).items(parentID: parent?.id, genre: genre, scope: genreScope,
-                                                               offset: offset, sort: sort, filter: filter)
+                                                               offset: offset, sort: sort, filter: filter, browseFilters: browseFilters)
         }
-        if let server { return try await server.page(.items(parentID: parent?.id, startIndex: offset, sort: sort, filter: filter)) }
+        if let server {
+            return try await server.page(.items(parentID: parent?.id, startIndex: offset, sort: sort, filter: filter,
+                                                browseFilters: browseFilters))
+        }
         let items: [MediaItem]
         switch (parent?.id, genreScope) {
         case ("music", .songs): items = [Self.demoSong, Self.demoNextSong]
@@ -156,14 +160,9 @@ final class CatalogModel {
         case (nil, .moviesAndShows): items = Self.demoItems.filter { ["Movie", "Series"].contains($0.type) }
         default: items = Self.demoItems
         }
+        let filters = browseFilters ?? .init(legacy: filter)
         let matching = items.map(resolved).filter { item in
-            guard genre.map({ item.genres?.contains($0.name) == true }) ?? true else { return false }
-            return switch filter {
-            case .all: true
-            case .favorite: item.userData?.isFavorite == true
-            case .played: item.userData?.played == true
-            case .unplayed: item.userData?.played != true
-            }
+            (genre.map { item.genres?.contains($0.name) == true } ?? true) && filters.includes(item)
         }
         let sorted = switch sort {
         case .title: matching.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }

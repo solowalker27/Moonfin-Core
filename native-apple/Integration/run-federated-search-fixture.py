@@ -12,6 +12,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
     people_ready = Event()
     latest_paging = False
     home_genres = False
+    library_filters = False
 
     def do_GET(self):
         if self.path == "/release-people":
@@ -123,6 +124,18 @@ class FixtureHandler(BaseHTTPRequestHandler):
             else:
                 self.page([item] if term in item["Name"].casefold() else [])
         elif path == "/Users/fixture/Items" and query.get("ParentId") == ["movies"]:
+            if self.library_filters and server == "scope":
+                if query.get("Filters") == ["IsResumable"] and query.get("IsFavorite") == ["true"]:
+                    first = {"Id": "combined-1", "Name": "Favorite in Progress First", "Type": "Movie"}
+                    second = {"Id": "combined-2", "Name": "Favorite in Progress Second", "Type": "Movie"}
+                    third = {"Id": "combined-3", "Name": "Favorite in Progress Third", "Type": "Movie"}
+                    self.reply({"Items": [second, third] if query.get("StartIndex") == ["2"] else [first, second],
+                                "TotalRecordCount": 3})
+                elif query.get("Filters") == ["IsResumable"]:
+                    self.page([{"Id": "in-progress-only", "Name": "In Progress Only", "Type": "Movie"}])
+                else:
+                    self.page([self.movie(server, "Alien")])
+                return
             if self.latest_paging and server == "alpha":
                 if query.get("SortBy") == ["DateCreated"] and query.get("SortOrder") == ["Descending"] and query.get("Filters") == ["IsUnplayed"]:
                     if query.get("StartIndex") == ["2"]:
@@ -221,9 +234,11 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--latest-paging", action="store_true")
     parser.add_argument("--home-genres", action="store_true")
+    parser.add_argument("--library-filters", action="store_true")
     args = parser.parse_args()
     FixtureHandler.latest_paging = args.latest_paging
     FixtureHandler.home_genres = args.home_genres
+    FixtureHandler.library_filters = args.library_filters
     with ThreadingHTTPServer(("127.0.0.1", args.port), FixtureHandler) as server:
         print(f"MOONFIN_FEDERATED_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

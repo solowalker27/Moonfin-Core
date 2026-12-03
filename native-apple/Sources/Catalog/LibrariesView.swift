@@ -218,7 +218,7 @@ struct LibraryItemsView: View {
 
     private struct Query: Equatable {
         let sort: LibrarySort
-        let filter: LibraryFilter
+        let filters: LibraryBrowseFilters
     }
 
     private var title: String { genre?.name ?? library?.name ?? "Favorites" }
@@ -229,10 +229,10 @@ struct LibraryItemsView: View {
     private var options: LibraryBrowsingPreferences.Options {
         LibraryBrowsingPreferences(data: browsingData).options(scope: preferenceScope, initialFilter: initialFilter)
     }
-    private var query: Query { Query(sort: options.sort, filter: options.filter) }
+    private var query: Query { Query(sort: options.sort, filters: options.filters) }
 
     var body: some View {
-        let visibleItems = kidsModePolicy.visibleItems(items)
+        let visibleItems = loadedQuery == query ? kidsModePolicy.visibleItems(items) : []
         ScrollView {
             if let error, items.isEmpty {
                 ContentUnavailableView {
@@ -252,7 +252,7 @@ struct LibraryItemsView: View {
                 results(visibleItems)
                 if let error { Text(error).font(.footnote).foregroundStyle(.secondary) }
             }
-            if canLoadMore {
+            if canLoadMore, loadedQuery == query {
                 Button("Load More") { loadMore() }
                     .buttonStyle(.bordered)
                     .disabled(loading)
@@ -281,11 +281,7 @@ struct LibraryItemsView: View {
                 Picker("Sort By", selection: option(\.sort)) {
                     ForEach(LibrarySort.allCases) { Text($0.title).tag($0) }
                 }
-                if library != nil || genre != nil {
-                    Picker("Filter", selection: option(\.filter)) {
-                        ForEach(LibraryFilter.allCases) { Text($0.title).tag($0) }
-                    }
-                }
+                LibraryPlayedFilterMenu(filters: option(\.filters), showsFavoriteToggle: initialFilter != .favorite)
             } label: {
                 Label("View Options", systemImage: "line.3.horizontal.decrease")
             }
@@ -376,18 +372,20 @@ struct LibraryItemsView: View {
     }
 
     private func loadMore() {
+        guard loadedQuery == query, !loading else { return }
         queryTask = Task { await loadPage(offset: nextOffset, query: query) }
     }
 
     private func loadPage(offset: Int, query: Query) async {
-        guard library.map(kidsModePolicy.allows) ?? true else { return }
+        guard query == self.query, library.map(kidsModePolicy.allows) ?? true else { return }
         loading = true
         error = nil
         defer { if !Task.isCancelled { loading = false } }
         do {
             let result = try await catalog.browse(parent: library, offset: offset, sort: query.sort,
-                                                  filter: query.filter, genre: genre, genreScope: genreScope)
+                                                  filter: .all, genre: genre, genreScope: genreScope, browseFilters: query.filters)
             try Task.checkCancellation()
+            guard query == self.query else { return }
             let existing = offset == 0 ? [] : items
             var seen = Set(existing.map(\.id))
             items = existing + result.items.filter { seen.insert($0.id).inserted }
@@ -396,7 +394,21 @@ struct LibraryItemsView: View {
             canLoadMore = !result.items.isEmpty && (result.total.map { nextOffset < $0 } ?? (result.items.count >= MediaServer.pageSize))
         } catch where Task.isCancelled {
         } catch {
-            self.error = error.localizedDescription
+            if query == self.query { self.error = error.localizedDescription }
+        }
+    }
+}
+
+struct LibraryPlayedFilterMenu: View {
+    @Binding var filters: LibraryBrowseFilters
+    var showsFavoriteToggle = true
+
+    var body: some View {
+        Picker("Filter", selection: $filters.playedStatus) {
+            ForEach(LibraryBrowseFilters.PlayedStatus.allCases) { Text($0.title).tag($0) }
+        }
+        if showsFavoriteToggle {
+            Toggle("Favorites Only", isOn: $filters.favoritesOnly)
         }
     }
 }

@@ -62,7 +62,7 @@ enum PlexCatalog {
         switch endpoint {
         case .libraries, .latestLibraries:
             return route("/library/sections")
-        case .items(let parentID, let offset, let sort, let filter):
+        case .items(let parentID, let offset, let sort, let filter, let browseFilters):
             let path: String
             var parameters: [URLQueryItem] = []
             if let parentID, parentID.hasPrefix(sectionPrefix) {
@@ -84,12 +84,7 @@ enum PlexCatalog {
             if path.hasSuffix("/all") {
                 parameters.append(URLQueryItem(name: "sort", value: order))
             }
-            switch filter {
-            case .all: break
-            case .favorite: parameters.append(URLQueryItem(name: "userRating", value: "10"))
-            case .played: parameters.append(URLQueryItem(name: "unwatched", value: "0"))
-            case .unplayed: parameters.append(URLQueryItem(name: "unwatched", value: "1"))
-            }
+            parameters += filter.queryItems(for: .plex, browseFilters: browseFilters)
             return paged(Route(path: path, query: parameters), offset: offset)
         case .search(let raw):
             guard let term = CatalogSearchTerm(raw) else { throw MediaServerError.invalidURL }
