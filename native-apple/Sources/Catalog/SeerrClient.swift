@@ -87,6 +87,24 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
         case watchlistTMDbID = "tmdbId", watchlistMedia = "media"
     }
 
+    init(recentMedia media: SeerrRecentMedia, tmdbID: Int, kind: SeerrKind) {
+        self.tmdbID = tmdbID
+        mediaType = kind.rawValue
+        title = kind == .movie ? media.title ?? media.name : nil
+        seriesName = kind == .tv ? media.name ?? media.title : nil
+        overview = media.overview
+        releaseDate = media.releaseDate
+        firstAirDate = media.firstAirDate
+        posterPath = media.posterPath
+        mediaInfo = MediaInfo(id: media.id, status: media.status, status4k: media.status4k, jellyfinMediaId: nil,
+                              tvdbId: media.tvdbId, seasons: nil, requests: nil, downloadStatus: nil, downloadStatus4k: nil)
+        seasons = nil
+        numberOfSeasons = nil
+        seriesState = nil
+        onUserWatchlist = nil
+        externalTVDBID = nil
+    }
+
     init(from decoder: Decoder) throws { try self.init(from: decoder, watchlistRecord: false) }
 
     init(from decoder: Decoder, watchlistRecord: Bool) throws {
@@ -190,6 +208,7 @@ struct SeerrClient: Sendable {
         case login(username: String, password: String, mode: LoginMode)
         case plexLogin(token: String)
         case discover(page: Int)
+        case recentDiscovery(SeerrRecentDiscovery, user: SeerrIssueUser)
         case managedShelves
         case managedShelf(SeerrManagedShelf, page: Int)
         case browse(kind: SeerrKind, options: SeerrBrowseOptions, page: Int)
@@ -245,6 +264,24 @@ struct SeerrClient: Sendable {
             return try post(root + ["Login"], values: ["authType": "plex", "authToken": token])
         case .discover(let page):
             return try read(api + ["discover", "trending"], query: [URLQueryItem(name: "page", value: String(max(1, page)))])
+        case .recentDiscovery(let source, let user):
+            guard user.id > 0 else { throw MediaServerError.invalidURL }
+            let limit = URLQueryItem(name: "take", value: String(SeerrRecentDiscovery.limit))
+            switch source {
+            case .recentlyAdded:
+                guard user.canViewRecentlyAdded else { throw MediaServerError.http(403) }
+                return try read(api + ["media"], query: [
+                    URLQueryItem(name: "filter", value: "allavailable"),
+                    URLQueryItem(name: "sort", value: "mediaAdded"),
+                    limit,
+                ])
+            case .recentRequests:
+                var query = [URLQueryItem(name: "skip", value: "0"), limit]
+                if let owner = user.requestOwnerScope {
+                    query.append(URLQueryItem(name: "requestedBy", value: String(owner)))
+                }
+                return try read(api + ["request"], query: query)
+            }
         case .managedShelves:
             return try read(api + ["settings", "discover"])
         case .managedShelf(let shelf, let page):

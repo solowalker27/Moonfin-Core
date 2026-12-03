@@ -148,12 +148,14 @@ private struct SeerrDiscoveryView: View {
     @State private var requestID: UUID?
 
     private enum Feed: String, CaseIterable, Identifiable {
-        case trending, movies, series, upcomingMovies, upcomingSeries
+        case trending, recentlyAdded, recentRequests, movies, series, upcomingMovies, upcomingSeries
 
         var id: Self { self }
         var title: String {
             switch self {
             case .trending: "Trending"
+            case .recentlyAdded: "Recently Added"
+            case .recentRequests: "Recent Requests"
             case .movies: "Movies"
             case .series: "TV Series"
             case .upcomingMovies: "Upcoming Movies"
@@ -169,9 +171,18 @@ private struct SeerrDiscoveryView: View {
             }
         }
 
-        func endpoint(options: SeerrBrowseOptions, page: Int) -> SeerrClient.Endpoint {
+        var recentSource: SeerrRecentDiscovery? {
+            switch self {
+            case .recentlyAdded: .recentlyAdded
+            case .recentRequests: .recentRequests
+            default: nil
+            }
+        }
+
+        func endpoint(options: SeerrBrowseOptions, page: Int) -> SeerrClient.Endpoint? {
             switch self {
             case .trending: .discover(page: page)
+            case .recentlyAdded, .recentRequests: nil
             case .movies: .browse(kind: .movie, options: options, page: page)
             case .series: .browse(kind: .tv, options: options, page: page)
             case .upcomingMovies: .upcoming(kind: .movie, page: page)
@@ -186,8 +197,18 @@ private struct SeerrDiscoveryView: View {
         let feed: Feed
         let options: SeerrBrowseOptions
 
-        func endpoint(page: Int) -> SeerrClient.Endpoint {
+        func endpoint(page: Int) -> SeerrClient.Endpoint? {
             term.isEmpty ? feed.endpoint(options: options, page: page) : .search(term, page: page)
+        }
+    }
+
+    private var availableFeeds: [Feed] {
+        Feed.allCases.filter { source in
+            switch source {
+            case .recentlyAdded: issueUser?.canViewRecentlyAdded == true
+            case .recentRequests: (issueUser?.id ?? 0) > 0
+            default: true
+            }
         }
     }
 
@@ -236,6 +257,9 @@ private struct SeerrDiscoveryView: View {
         }
         .searchable(text: $term, prompt: "Movies and TV")
         .onSubmit(of: .search) { submittedSearch.toggle() }
+        .onChange(of: availableFeeds) { _, available in
+            if !available.contains(feed) { feed = .trending }
+        }
         .task(id: query) {
             moreTask?.cancel()
             let current = query
@@ -267,7 +291,7 @@ private struct SeerrDiscoveryView: View {
     private var discoverControls: some View {
         Section {
             Picker("Browse", selection: $feed) {
-                ForEach(Feed.allCases) { source in Text(source.title).tag(source) }
+                ForEach(availableFeeds) { source in Text(source.title).tag(source) }
             }
             .accessibilityIdentifier("seerr.discovery.feed")
             if feed == .trending {
@@ -300,7 +324,16 @@ private struct SeerrDiscoveryView: View {
         error = nil
         defer { if requestID == id, current == query { loading = false } }
         do {
-            let result = try await client.send(current.endpoint(page: page), as: SeerrPage.self)
+            if current.term.isEmpty, let source = current.feed.recentSource {
+                guard let user = issueUser else { throw MediaServerError.http(403) }
+                let recent = try await client.recentDiscovery(source, user: user)
+                guard !Task.isCancelled, requestID == id, current == query, issueUser?.id == user.id else { return }
+                items = recent
+                nextPage = nil
+                return
+            }
+            guard let endpoint = current.endpoint(page: page) else { return }
+            let result = try await client.send(endpoint, as: SeerrPage.self)
             guard !Task.isCancelled, requestID == id, current == query else { return }
             let existing = page == 1 ? [] : items
             var seen = Set(existing.map(\.id))
