@@ -312,6 +312,10 @@ enum PlexCatalog {
         let grandparentRatingKey: String?
         let parentRatingKey: String?
         let originallyAvailableAt: String?
+        let addedAt: Int64?
+        let titleSort: String?
+        let originalTitle: String?
+        let guid: [Guid]?
         let parentTitle: String?
         let childCount: Int?
         let subtype: String?
@@ -330,6 +334,7 @@ enum PlexCatalog {
             case playlistItemID, librarySectionID, lastViewedAt, leafCount, viewedLeafCount
             case contentRating, audienceRating, rating, userRating, duration, viewOffset, viewCount, index, parentIndex
             case grandparentTitle, grandparentRatingKey, parentRatingKey, originallyAvailableAt, parentTitle, childCount, subtype, extraType
+            case addedAt, titleSort, originalTitle, guid = "Guid"
             case media = "Media", extras = "Extras", genre = "Genre", role = "Role"
             case director = "Director", writer = "Writer", label = "Label", studio
         }
@@ -377,8 +382,24 @@ enum PlexCatalog {
                 mediaSources: media?.compactMap { source in
                     source.id.map { MediaItem.Source(id: String($0), name: source.videoResolution, container: source.container,
                                                      runtimeTicks: ticks(source.duration)) }
-                }, playlistEntryID: playlistItemID?.value, parentID: parentRatingKey)
+                }, playlistEntryID: playlistItemID?.value, parentID: parentRatingKey,
+                providerIDs: providerIDs, sortName: titleSort, originalTitle: originalTitle,
+                dateCreated: addedAt.map { Date(timeIntervalSince1970: Double($0)).ISO8601Format() })
         }
+
+        private var providerIDs: [String: String]? {
+            guard let guid else { return nil }
+            var result: [String: String] = [:]
+            for identifier in guid {
+                guard let id = identifier.id, let delimiter = id.range(of: "://") else { continue }
+                let provider = String(id[..<delimiter.lowerBound])
+                let value = String(id[delimiter.upperBound...])
+                if !value.isEmpty { result[provider] = value }
+            }
+            return result.isEmpty ? nil : result
+        }
+
+        struct Guid: Decodable { let id: String? }
 
         private func people(_ tags: [Tag]?, kind: String) -> [MediaItem.Person] {
             (tags ?? []).compactMap { person in

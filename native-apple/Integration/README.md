@@ -48,4 +48,4 @@ Run `python3 native-apple/Integration/run-plex-download-fixture.py` to serve a p
 
 ## Multi-server search fixture
 
-Run `python3 native-apple/Integration/run-federated-search-fixture.py` and set `TEST_RUNNER_MOONFIN_FEDERATED_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/FederatedSearchUITests`. Two loopback server paths require independent credentials and return the same item ID. The UI test verifies both results and exercises the server-backed PIN before opening the selected title.
+Run `python3 native-apple/Integration/run-federated-search-fixture.py` and set `TEST_RUNNER_MOONFIN_FEDERATED_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/FederatedSearchUITests`. Two loopback server paths require independent credentials and return the same item ID. The UI tests verify both results in Search and merged Movies, then exercise the server-backed PIN before opening the selected title.

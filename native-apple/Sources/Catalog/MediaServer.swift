@@ -273,6 +273,30 @@ struct MediaServer: Sendable {
         }
     }
 
+    func federatedLibraryItems(libraryID: String, itemType: String, offset: Int,
+                               sort: LibrarySort, filter: LibraryFilter) async throws -> MediaPage {
+        if session.kind == .plex {
+            let endpoint = Endpoint.items(parentID: libraryID, startIndex: offset, sort: sort, filter: filter)
+            let route = try PlexCatalog.route(for: endpoint)
+            let query = route.query + [URLQueryItem(name: "includeGuids", value: "1"),
+                                       URLQueryItem(name: "type", value: itemType == "Movie" ? "1" : "2")]
+            var request = URLRequest(url: try PlexCatalog.url(base: session.baseURL, path: route.path, query: query))
+            authorize(&request)
+            let data = try await send(request)
+            return try PlexCatalog.decodePage(data, endpoint: endpoint)
+        }
+        let fields = "Overview,Genres,ProviderIds,SortName,OriginalTitle,DateCreated"
+        let parameters: [(String, String?)] = [
+            ("ParentId", libraryID), ("Recursive", "true"), ("IncludeItemTypes", itemType), ("Fields", fields),
+            ("StartIndex", String(offset)), ("Limit", String(Self.pageSize)), ("EnableTotalRecordCount", "true"),
+            ("SortBy", sort.rawValue), ("SortOrder", sort == .title ? "Ascending" : "Descending"),
+            ("Filters", filter == .all ? nil : filter.rawValue),
+        ]
+        let query = parameters.compactMap { name, value in value.map { URLQueryItem(name: name, value: $0) } }
+        let data = try await send(request(path: ["Users", session.userID, "Items"], query: query))
+        return try JSONDecoder().decode(MediaPage.self, from: data)
+    }
+
     func page(_ endpoint: Endpoint) async throws -> MediaPage {
         let data = try await send(request(for: endpoint))
         if session.kind == .plex { return try PlexCatalog.decodePage(data, endpoint: endpoint) }

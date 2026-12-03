@@ -4,6 +4,33 @@ import XCTest
 final class FederatedSearchUITests: XCTestCase {
     @MainActor
     func testSearchesTwoOpenServersAndUsesTheForeignProfilesPINBeforeShowingItsTitle() throws {
+        let app = try launchWithTwoOpenServers()
+        tap(app.tabBars.buttons["Search"])
+        tap(app.buttons["catalog.search.scope"])
+        tap(app.buttons["All Open Servers"])
+
+        let field = app.searchFields.firstMatch
+        tap(field)
+        field.typeText("Alien")
+        openAlphaTitle(in: app)
+    }
+
+    @MainActor
+    func testMergedMovieLibraryUsesBothServersAndKeepsTheLibrariesTabWhenOpeningATitle() throws {
+        let app = try launchWithTwoOpenServers()
+        tap(app.tabBars.buttons["Libraries"])
+        let merged = app.descendants(matching: .any)["catalog.merged-library.movies"].firstMatch
+        if !merged.waitForExistence(timeout: 3) {
+            tap(app.buttons["catalog.libraries.scope"])
+            tap(app.descendants(matching: .any)["Merge Movie and TV Libraries"].firstMatch)
+        }
+        tap(merged)
+        openAlphaTitle(in: app)
+        XCTAssertTrue(app.tabBars.buttons["Libraries"].isSelected)
+    }
+
+    @MainActor
+    private func launchWithTwoOpenServers() throws -> XCUIApplication {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_FEDERATED_FIXTURE_URL"],
               let url = URL(string: address), url.host == "127.0.0.1" else {
             throw XCTSkip("Run this opt-in test with the local multi-server search fixture.")
@@ -19,14 +46,11 @@ final class FederatedSearchUITests: XCTestCase {
         tap(app.tabBars.buttons["Settings"])
         tap(app.buttons["Switch or Add Account"])
         signIn(on: url.appendingPathComponent("beta"), with: app)
+        return app
+    }
 
-        tap(app.tabBars.buttons["Search"])
-        tap(app.buttons["catalog.search.scope"])
-        tap(app.buttons["All Open Servers"])
-
-        let field = app.searchFields.firstMatch
-        tap(field)
-        field.typeText("Alien")
+    @MainActor
+    private func openAlphaTitle(in app: XCUIApplication) {
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == %@", "Beta Alien")).firstMatch
             .waitForExistence(timeout: 12))
         let alpha = app.buttons.matching(NSPredicate(format: "label == %@", "Alpha Alien")).firstMatch

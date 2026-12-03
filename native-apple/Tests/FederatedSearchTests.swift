@@ -11,9 +11,9 @@ final class FederatedSearchTests: XCTestCase {
         let service = FederatedSearch { session, term in
             XCTAssertEqual(term, "Alien")
             if session == active {
-                return [self.movie("shared"), self.movie("alpha-only"), self.movie("shared")]
+                return [Self.movie("shared"), Self.movie("alpha-only"), Self.movie("shared")]
             }
-            return [self.movie("shared"), self.movie("beta-only")]
+            return [Self.movie("shared"), Self.movie("beta-only")]
         }
         let response = try await service.search("Alien", sources: [active, other])
 
@@ -28,7 +28,7 @@ final class FederatedSearchTests: XCTestCase {
         let other = profile("beta", "viewer")
         let service = FederatedSearch { session, _ in
             if session == active { throw URLError(.cannotConnectToHost) }
-            return [self.movie("beta-only")]
+            return [Self.movie("beta-only")]
         }
         let response = try await service.search("Alien", sources: [active, other])
 
@@ -103,7 +103,7 @@ final class FederatedSearchTests: XCTestCase {
         let accounts = fixture.makeAccounts()
         try accounts.add(beta)
         try accounts.add(alpha)
-        let hit = FederatedSearch.Hit(session: beta, item: movie("alien"))
+        let hit = FederatedSearch.Hit(session: beta, item: Self.movie("alien"))
         XCTAssertEqual(try fixture.pins.update("4821", for: beta), .accepted)
 
         let locked = try await accounts.openFederatedSearchHit(hit)
@@ -126,7 +126,7 @@ final class FederatedSearchTests: XCTestCase {
                       userID: user, userName: user, token: "token-\(user)", deviceID: "test")
     }
 
-    nonisolated private func movie(_ id: String) -> MediaItem {
+    nonisolated private static func movie(_ id: String) -> MediaItem {
         MediaItem(id: id, name: "Alien", type: "Movie")
     }
 

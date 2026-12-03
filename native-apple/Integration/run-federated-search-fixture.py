@@ -20,10 +20,15 @@ class FixtureHandler(BaseHTTPRequestHandler):
             return
         if path == "/Moonfin/Pin":
             self.reply({"enabled": server == "alpha"})
+        elif path == "/Users/fixture/Views":
+            self.page([{"Id": "movies", "Name": f"{server.title()} Movies", "Type": "CollectionFolder",
+                        "CollectionType": "movies"}])
         elif path == "/Users/fixture/Items" and "SearchTerm" in query:
             term = query["SearchTerm"][0].casefold()
             item = self.movie(server, "Alien")
             self.page([item] if term in item["Name"].casefold() else [])
+        elif path == "/Users/fixture/Items" and query.get("ParentId") == ["movies"]:
+            self.page([self.movie(server, "Alien")])
         elif path == "/Users/fixture/Items/shared":
             self.reply(self.movie(server, "Feature Details"))
         elif path == "/Users/Me":

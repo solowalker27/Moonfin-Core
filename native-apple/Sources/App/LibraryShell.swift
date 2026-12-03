@@ -11,7 +11,7 @@ struct MoonfinLibraryShell: View {
 
     @State private var catalog: CatalogModel
     @State private var selectedTab: DestinationTab
-    @State private var initialSearchItem: MediaItem?
+    @State private var initialFederatedItem: MediaItem?
     #if os(iOS)
     @Environment(DownloadLibrary.self) private var downloads
     @Environment(\.scenePhase) private var scenePhase
@@ -34,8 +34,9 @@ struct MoonfinLibraryShell: View {
         _catalog = State(initialValue: session.map(CatalogModel.init(session:)) ?? CatalogModel.demo())
         let hit = accounts.federatedSearchDestination
         let item = hit?.session.accountID == session?.accountID ? hit?.item : nil
-        _initialSearchItem = State(initialValue: item)
-        _selectedTab = State(initialValue: item == nil ? .home : .search)
+        _initialFederatedItem = State(initialValue: item)
+        let foreignTab: DestinationTab = accounts.federatedDestinationTab == .libraries ? .libraries : .search
+        _selectedTab = State(initialValue: item == nil ? .home : foreignTab)
         _syncPlay = State(initialValue: session.flatMap { $0.kind == .jellyfin ? SyncPlayCoordinator(session: $0) : nil })
     }
 
@@ -46,7 +47,7 @@ struct MoonfinLibraryShell: View {
         }
             .environment(\.kidsModePolicy, kidsModePolicy)
             .onChange(of: kidsModePolicy.enabled) { _, enabled in
-                initialSearchItem = nil
+                initialFederatedItem = nil
                 selectedTab = .home
                 if enabled {
                     playback = nil
@@ -183,8 +184,8 @@ struct MoonfinLibraryShell: View {
             }
             if kidsModePolicy.allows(.libraries) {
                 Tab("Libraries", systemImage: "rectangle.stack", value: DestinationTab.libraries) {
-                    CatalogNavigation(detail: detail) { open in
-                        LibrariesView(catalog: catalog, open: open)
+                    CatalogNavigation(initialItem: selectedTab == .libraries ? initialFederatedItem : nil, detail: detail) { open in
+                        LibrariesView(catalog: catalog, accounts: accounts, open: open)
                             .toolbar {
                                 if kidsModePolicy.allows(.liveTV), let session, session.kind != .plex {
                                     ToolbarItem {
@@ -200,6 +201,7 @@ struct MoonfinLibraryShell: View {
                                 }
                             }
                     }
+                    .task { if selectedTab == .libraries { initialFederatedItem = nil } }
                 }
             }
             #if os(iOS)
@@ -220,17 +222,17 @@ struct MoonfinLibraryShell: View {
             }
             #if os(iOS)
             Tab(value: DestinationTab.search, role: .search) {
-                CatalogNavigation(initialItem: initialSearchItem, detail: detail) { open in
+                CatalogNavigation(initialItem: selectedTab == .search ? initialFederatedItem : nil, detail: detail) { open in
                     SearchView(catalog: catalog, accounts: accounts, open: open)
                 }
-                .task { initialSearchItem = nil }
+                .task { if selectedTab == .search { initialFederatedItem = nil } }
             }
             #else
             Tab("Search", systemImage: "magnifyingglass", value: DestinationTab.search) {
-                CatalogNavigation(initialItem: initialSearchItem, detail: detail) { open in
+                CatalogNavigation(initialItem: selectedTab == .search ? initialFederatedItem : nil, detail: detail) { open in
                     SearchView(catalog: catalog, accounts: accounts, open: open)
                 }
-                .task { initialSearchItem = nil }
+                .task { if selectedTab == .search { initialFederatedItem = nil } }
             }
             #endif
         }

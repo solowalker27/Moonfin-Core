@@ -2,22 +2,29 @@ import SwiftUI
 
 struct LibrariesView: View {
     let catalog: CatalogModel
+    let accounts: Accounts
     let open: (MediaItem) -> Void
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
+    @AppStorage("mergeOpenServerLibraries") private var mergeOpenServerLibraries = false
     @State private var seerr: SeerrAccountStatus?
+    @State private var merged: FederatedLibrary.Discovery?
+    @State private var loadedSources: [ServerSession] = []
 
     private var accountID: String { catalog.server?.session.accountID ?? "demo" }
+    private var mergeAllowed: Bool { !kidsModePolicy.enabled && accounts.federatedSearchSources.count > 1 }
+    private var mergeSources: [ServerSession] { mergeAllowed && mergeOpenServerLibraries ? accounts.federatedSearchSources : [] }
 
     static let favorites = MediaItem(id: "moonfin-favorites", name: "Favorites", type: "CollectionFolder")
 
     var body: some View {
+        let discovery = mergeSources.isEmpty || loadedSources != mergeSources ? nil : merged
         Group {
             if !kidsModePolicy.allows(.libraries) {
                 ContentUnavailableView("Open Libraries from My Media", systemImage: "rectangle.stack")
             } else if catalog.loadingLibraries && catalog.libraries.isEmpty {
                 ProgressView("Loading Libraries")
-            } else if let error = catalog.libraryError, catalog.libraries.isEmpty {
+            } else if let error = catalog.libraryError, catalog.libraries.isEmpty, discovery?.groups.isEmpty != false {
                 ContentUnavailableView {
                     Label("Libraries Unavailable", systemImage: "wifi.exclamationmark")
                 } description: {
@@ -27,6 +34,25 @@ struct LibrariesView: View {
                 }
             } else {
                 List {
+                    if let discovery {
+                        Section("Open Servers") {
+                            ForEach(discovery.groups) { group in
+                                NavigationLink {
+                                    FederatedLibraryBrowseView(group: group, catalog: catalog, accounts: accounts, open: open)
+                                } label: {
+                                    Label(group.kind.title, systemImage: group.kind.icon)
+                                }
+                                .accessibilityIdentifier("catalog.merged-library.\(group.kind.rawValue)")
+                            }
+                            if discovery.failedServerCount > 0 {
+                                Label("Some servers couldn’t be reached.", systemImage: "wifi.exclamationmark")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            } else if discovery.groups.isEmpty {
+                                Text("Open servers don’t share any movie or TV show libraries.")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                     if !catalog.libraries.isEmpty {
                         Section("Media Libraries") {
                             ForEach(catalog.libraries) { library in
@@ -88,16 +114,42 @@ struct LibrariesView: View {
                     }
                 }
                 #if os(iOS)
-                .refreshable { await catalog.loadLibraries(force: true) }
+                .refreshable {
+                    await catalog.loadLibraries(force: true)
+                    await loadMergedLibraries(mergeSources)
+                }
                 #endif
             }
         }
         .task { await catalog.loadLibraries() }
+        .task(id: mergeSources) { await loadMergedLibraries(mergeSources) }
         .task(id: catalog.server?.session) {
             await loadSeerrStatus()
         }
         .navigationTitle("Libraries")
+        .toolbar {
+            if mergeAllowed {
+                ToolbarItem {
+                    Menu("Library Scope", systemImage: "server.rack") {
+                        Toggle("Merge Movie and TV Libraries", isOn: $mergeOpenServerLibraries)
+                    }
+                    .accessibilityIdentifier("catalog.libraries.scope")
+                }
+            }
+        }
         .navigationDestination(for: LibriVoxRoute.self) { LibriVoxDestinationView(route: $0) }
+    }
+
+    private func loadMergedLibraries(_ sources: [ServerSession]) async {
+        guard !sources.isEmpty else {
+            merged = nil
+            loadedSources = []
+            return
+        }
+        let discovery = try? await FederatedLibrary().discover(sources)
+        guard !Task.isCancelled, sources == mergeSources else { return }
+        loadedSources = sources
+        merged = discovery
     }
 
     private func loadSeerrStatus() async {

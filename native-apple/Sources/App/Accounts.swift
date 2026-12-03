@@ -33,7 +33,7 @@ final class Accounts {
     let siloStore: SiloCredentialStore
     private(set) var saved: [ServerSession] = []
     private(set) var active: ServerSession?
-    private(set) var federatedSearchDestination: FederatedSearch.Hit?
+    private var federatedDestination: (hit: FederatedSearch.Hit, tab: FederatedSearch.DestinationTab)?
     private var authorizedSearchProfiles: [ServerSession] = []
     private(set) var startupBehavior: AccountStartupBehavior
     private(set) var alwaysAuthenticate: Bool
@@ -96,15 +96,19 @@ final class Accounts {
                                 includeOthers: !demo && !kidsMode.isEnabled && !alwaysAuthenticate)
     }
 
-    func openFederatedSearchHit(_ hit: FederatedSearch.Hit, pin: String? = nil) async throws -> AccountPINOutcome {
+    var federatedSearchDestination: FederatedSearch.Hit? { federatedDestination?.hit }
+    var federatedDestinationTab: FederatedSearch.DestinationTab? { federatedDestination?.tab }
+
+    func openFederatedSearchHit(_ hit: FederatedSearch.Hit, pin: String? = nil,
+                                tab: FederatedSearch.DestinationTab = .search) async throws -> AccountPINOutcome {
         guard hit.session != active, federatedSearchSources.contains(hit.session) else {
             throw ConnectionError.accountUnavailable
         }
-        return try await authorizeSaved(hit.session, pin: pin, opening: hit)
+        return try await authorizeSaved(hit.session, pin: pin, opening: (hit, tab))
     }
 
     func clearFederatedSearchDestination(for accountID: String) {
-        if federatedSearchDestination?.session.accountID == accountID { federatedSearchDestination = nil }
+        if federatedSearchDestination?.session.accountID == accountID { federatedDestination = nil }
     }
 
     var allowsPersistentSiloAccounts: Bool { !demo && !kidsMode.isEnabled }
@@ -193,7 +197,7 @@ final class Accounts {
         alwaysAuthenticate = enabled
         if enabled {
             authorizedSearchProfiles = []
-            federatedSearchDestination = nil
+            federatedDestination = nil
         }
     }
 
@@ -242,7 +246,7 @@ final class Accounts {
         }
         try kidsMode.enable(for: accountID, pin: pin)
         authorizedSearchProfiles = []
-        federatedSearchDestination = nil
+        federatedDestination = nil
     }
 
     func restoreStartupAccount() async {
@@ -312,7 +316,7 @@ final class Accounts {
     }
 
     private func authorizeSaved(_ session: ServerSession, pin: String?, credentialsAreFresh: Bool = false,
-                                opening searchHit: FederatedSearch.Hit? = nil) async throws -> AccountPINOutcome {
+                                opening destination: (hit: FederatedSearch.Hit, tab: FederatedSearch.DestinationTab)? = nil) async throws -> AccountPINOutcome {
         guard kidsMode.permitsAccount(session.accountID) else { throw ConnectionError.kidsModeLocked }
         let sourceAccount = active
         let stored = try savedSession(matching: session)
@@ -323,10 +327,10 @@ final class Accounts {
         try Task.checkCancellation()
         guard kidsMode.permitsAccount(stored.accountID) else { throw ConnectionError.kidsModeLocked }
         guard try savedSession(matching: session) == stored else { throw ConnectionError.accountUnavailable }
-        if let searchHit, active != sourceAccount || !federatedSearchSources.contains(searchHit.session) {
+        if let destination, active != sourceAccount || !federatedSearchSources.contains(destination.hit.session) {
             throw ConnectionError.accountUnavailable
         }
-        if outcome == .accepted { activate(stored, opening: searchHit) }
+        if outcome == .accepted { activate(stored, opening: destination) }
         return outcome
     }
 
@@ -343,12 +347,13 @@ final class Accounts {
         return stored
     }
 
-    private func activate(_ session: ServerSession, opening searchHit: FederatedSearch.Hit? = nil) {
+    private func activate(_ session: ServerSession,
+                          opening destination: (hit: FederatedSearch.Hit, tab: FederatedSearch.DestinationTab)? = nil) {
         authorizedSearchProfiles.removeAll { $0.accountID == session.accountID }
         if !alwaysAuthenticate, !kidsMode.isEnabled, !session.requiresPlexHomeSwitch {
             authorizedSearchProfiles.insert(session, at: 0)
         }
-        federatedSearchDestination = searchHit
+        federatedDestination = destination
         active = session
         defaults.set(session.accountID, forKey: "activeAccount")
     }

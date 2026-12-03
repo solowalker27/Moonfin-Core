@@ -30,7 +30,7 @@ final class FederatedLibraryTests: XCTestCase {
             "movies-b": [movie("same-local-id", "Bravo"), movie("b2", "Charlie", tmdb: "42"), movie("b3", "Foxtrot", tmdb: "0")],
         ])
         var pager = FederatedLibrary.Pager(group: group, sort: .title, filter: .favorite, pageSize: 2,
-                                           loadPage: source.page)
+                                           loadPage: source.loader)
 
         let first = try await pager.next(limit: 2)
         XCTAssertEqual(first.cards.map(\.primary.item.name), ["Alpha", "Bravo"])
@@ -57,7 +57,7 @@ final class FederatedLibraryTests: XCTestCase {
         ])
         let source = PageFixture(items: ["shows-b": [MediaItem(id: "local", name: "The Epic", type: "Series")]])
         var pager = FederatedLibrary.Pager(group: group, sort: .title, filter: .all, pageSize: 2,
-                                           loadPage: source.page)
+                                           loadPage: source.loader)
 
         let result = try await pager.next(limit: 2)
         XCTAssertEqual(result.cards.map(\.primary.item.name), ["The Epic"])
@@ -76,7 +76,7 @@ final class FederatedLibraryTests: XCTestCase {
             "b": [movie("b1", "Ringu", tmdb: "3", rating: 8), movie("b2", "Before", rating: 5)],
         ])
         var pager = FederatedLibrary.Pager(group: group, sort: .rating, filter: .all, pageSize: 2,
-                                           loadPage: source.page)
+                                           loadPage: source.loader)
 
         let result = try await pager.next(limit: 10)
         XCTAssertEqual(result.cards.map(\.primary.item.name), ["The Ring", "After", "Before"])
@@ -148,7 +148,11 @@ private actor PageFixture {
 
     init(items: [String: [MediaItem]]) { self.items = items }
 
-    func page(_ member: FederatedLibrary.Member, _ offset: Int, _ sort: LibrarySort,
+    nonisolated var loader: FederatedLibrary.Pager.Loader {
+        { try await self.page($0, $1, $2, $3) }
+    }
+
+    private func page(_ member: FederatedLibrary.Member, _ offset: Int, _ sort: LibrarySort,
               _ filter: LibraryFilter) async throws -> MediaPage {
         requests.append(Request(library: member.libraryID, offset: offset, filter: filter))
         guard let items = items[member.libraryID] else { throw URLError(.notConnectedToInternet) }

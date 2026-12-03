@@ -10,10 +10,6 @@ struct SearchView: View {
     @State private var error: String?
     @State private var mergedResults: FederatedSearch.Response?
     @State private var foreignSelection: FederatedSearch.Hit?
-    @State private var confirmation = false
-    @State private var pinRequest: FederatedSearch.Hit?
-    @State private var openError: String?
-    @State private var opening: Task<Void, Never>?
     @State private var loading = false
     @State private var smartAvailability: NativeSmartSearch.Availability?
     @State private var smartResults: NativeSmartSearchResult?
@@ -116,28 +112,8 @@ struct SearchView: View {
                 }
             }
         }
-        .confirmationDialog("Switch Server", isPresented: $confirmation, titleVisibility: .visible,
-                            presenting: foreignSelection) { hit in
-            Button("Open on \(hit.session.serverName)") { openForeign(hit) }
-        } message: { hit in
-            Text("Open \(hit.item.name) using the profile on \(hit.session.serverName).")
-        }
-        .sheet(item: $pinRequest) { hit in
-            AccountPINUnlockView(account: hit.session, accounts: accounts,
-                                 authorize: { try await accounts.openFederatedSearchHit(hit, pin: $0) }) {
-                pinRequest = nil
-            }
-        }
-        .alert("Couldn’t Open Title", isPresented: Binding(
-            get: { openError != nil },
-            set: { if !$0 { openError = nil } }
-        )) {
-            Button("OK", role: .cancel) { openError = nil }
-        } message: {
-            Text(openError ?? "")
-        }
+        .modifier(FederatedTitleGate(accounts: accounts, tab: .search, selection: $foreignSelection))
         .task(id: searchQuery) { await search(searchQuery) }
-        .onDisappear { opening?.cancel() }
         .task(id: kidsModePolicy.enabled) { await checkSmartSearch() }
         .task(id: SmartQuery(term: term, allowed: smartAllowed)) { await smartSearch(term) }
         .onSubmit(of: .search) { remember(term) }
@@ -191,7 +167,6 @@ struct SearchView: View {
                                 open(item)
                             } else {
                                 foreignSelection = hit
-                                confirmation = true
                             }
                         }
                         .accessibilityHint(hit.session.serverName)
@@ -202,19 +177,6 @@ struct SearchView: View {
                             .accessibilityHidden(true)
                     }
                 }
-            }
-        }
-    }
-
-    private func openForeign(_ hit: FederatedSearch.Hit) {
-        guard opening == nil else { return }
-        opening = Task {
-            defer { opening = nil }
-            do {
-                if try await accounts.openFederatedSearchHit(hit) == .required { pinRequest = hit }
-            } catch where Task.isCancelled {
-            } catch {
-                openError = error.localizedDescription
             }
         }
     }
