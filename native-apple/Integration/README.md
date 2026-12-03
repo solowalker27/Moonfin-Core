@@ -100,6 +100,18 @@ Run `python3 native-apple/Integration/run-watch-party-host-fixture.py` and set `
 
 For voting, run `python3 native-apple/Integration/run-watch-party-voting-fixture.py` and use `TEST_RUNNER_MOONFIN_WATCH_PARTY_VOTING_URL` for the same XCTest class. The signed-in fixture covers adding a suggestion, casting a vote, receiving a live public tally, and withdrawing the private vote.
 
+### Plex synchronized playback fixture
+
+Use a disposable checkout of [Moonbase for Plex at ae1fde4](https://github.com/Moonfin-Client/Plugin/tree/ae1fde43697524b181e25409bd57732f0dff5692/Go) and a Go version that supports its module. Run the fixture from the Moonfin repository root with `moonbase_checkout` set to that checkout’s absolute path.
+
+```sh
+mkdir -p "$moonbase_checkout/Go/cmd/plexfixture"
+cp native-apple/Integration/plex-watch-party-fixture.go "$moonbase_checkout/Go/cmd/plexfixture/main.go"
+go -C "$moonbase_checkout/Go" run ./cmd/plexfixture "$PWD/native-apple/Resources/Demo.mp4"
+```
+
+Set the two printed `TEST_RUNNER_MOONFIN_PLEX_PARTY_*` values in the environment for `MoonfinNativeTests/LivePlexWatchPartyTests`. The fixture runs Moonbase’s Plex authentication and room engine against loopback Plex metadata, media, and timeline responses with distinct per-user credentials. The test verifies that the host and guest attach their actual native Plex playback sessions, report ready, start the same video, and pause together. The fixture requires no Plex account.
+
 ## Title metadata editor fixture
 
 Run `python3 native-apple/Integration/run-title-metadata-fixture.py` and set `TEST_RUNNER_MOONFIN_METADATA_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/TitleMetadataEditorUITests`. The signed-in fixture exercises editing a Jellyfin title through Details and confirms that the update preserves other server fields and refetches the title.

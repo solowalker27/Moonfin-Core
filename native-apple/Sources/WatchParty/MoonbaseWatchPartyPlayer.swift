@@ -147,9 +147,13 @@ final class MoonbaseWatchPartyPlayer {
                 if now.timeIntervalSince(sentReport) >= (room.playbackState == "waiting" ? 0.4 : 1.5) {
                     let current = player.navigationPosition
                     let target = command?.position ?? room.anchorPosition ?? selection.position
-                    let aligned = command?.id == appliedCommand && command != nil && abs(current - target) <= 1
+                    let commandApplied = command.map { $0.playbackState == "waiting" && $0.id == appliedCommand }
+                    // The first event page may provide only the waiting room's anchor.
+                    let atWaitingAnchor = commandApplied ?? fallbackApplied
+                    let aligned = atWaitingAnchor && abs(current - target) <= 1
                     let ready = room.canReportReady(sessionID: actualSession, playerReady: attached, aligned: aligned)
-                    messages.append(.report(sessionID: actualSession, commandID: appliedCommand, position: max(0, current),
+                    let reportCommand = command == nil && ready ? nil : appliedCommand
+                    messages.append(.report(sessionID: actualSession, commandID: reportCommand, position: max(0, current),
                                             paused: player.player.timeControlStatus != .playing, ready: ready,
                                             status: ready ? "ready" : "in_sync"))
                     sentReport = now
