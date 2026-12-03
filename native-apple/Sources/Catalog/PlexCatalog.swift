@@ -303,6 +303,9 @@ enum PlexCatalog {
         let duration: Int64?
         let viewOffset: Int64?
         let viewCount: Int?
+        let lastViewedAt: Int64?
+        let leafCount: Int?
+        let viewedLeafCount: Int?
         let index: Int?
         let parentIndex: Int?
         let grandparentTitle: String?
@@ -324,7 +327,7 @@ enum PlexCatalog {
 
         enum CodingKeys: String, CodingKey {
             case ratingKey, title, type, summary, reason, thumb, art, parentThumb, grandparentArt, year
-            case playlistItemID, librarySectionID
+            case playlistItemID, librarySectionID, lastViewedAt, leafCount, viewedLeafCount
             case contentRating, audienceRating, rating, userRating, duration, viewOffset, viewCount, index, parentIndex
             case grandparentTitle, grandparentRatingKey, parentRatingKey, originallyAvailableAt, parentTitle, childCount, subtype, extraType
             case media = "Media", extras = "Extras", genre = "Genre", role = "Role"
@@ -354,6 +357,12 @@ enum PlexCatalog {
             let cover = thumb ?? parentThumb
             let backdrop = art ?? grandparentArt
             let credits = people(role, kind: "Actor") + people(director, kind: "Director") + people(writer, kind: "Writer")
+            let watched = if itemType == "Series", let leafCount, leafCount > 0, let viewedLeafCount {
+                viewedLeafCount >= leafCount
+            } else {
+                (viewCount ?? 0) > 0
+            }
+            let watchDate = lastViewedAt.map { Date(timeIntervalSince1970: Double($0)).ISO8601Format() }
             return MediaItem(id: id, name: title, type: itemType, overview: summary, productionYear: year,
                 officialRating: contentRating, communityRating: audienceRating ?? rating, runtimeTicks: ticks(duration),
                 indexNumber: index, parentIndexNumber: parentIndex, seriesName: itemType == "Episode" ? grandparentTitle : nil,
@@ -364,7 +373,7 @@ enum PlexCatalog {
                 studios: studio.map { [MediaItem.Studio(name: $0)] }, people: credits.isEmpty ? nil : credits, childCount: childCount,
                 imageTags: cover.map { ["Primary": $0] }, backdropImageTags: backdrop.map { [$0] },
                 userData: MediaItem.UserData(positionTicks: ticks(viewOffset), isFavorite: userRating == 10,
-                                             played: (viewCount ?? 0) > 0, rating: userRating),
+                                             played: watched, rating: userRating, lastPlayedDate: watchDate),
                 mediaSources: media?.compactMap { source in
                     source.id.map { MediaItem.Source(id: String($0), name: source.videoResolution, container: source.container,
                                                      runtimeTicks: ticks(source.duration)) }

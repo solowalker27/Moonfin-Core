@@ -7,6 +7,12 @@ struct HomeView: View {
         let enabled: Bool
     }
 
+    private struct RewatchLoad: Hashable {
+        let options: RewatchOptions
+        let revision: Int
+        let enabled: Bool
+    }
+
     let catalog: CatalogModel
     let open: (MediaItem) -> Void
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -18,6 +24,7 @@ struct HomeView: View {
     @State private var editingLayout = false
     @State private var supplements: [HomeSupplement: [MediaItem]] = [:]
     @State private var recommendations: [HomeRecommendationShelf] = []
+    @State private var rewatchItems: [MediaItem] = []
 
     private var accountID: String { catalog.server?.session.accountID ?? "demo" }
     private var visibility: HomeVisibility { catalog.isDemo ? demoVisibility : HomeVisibility(data: hiddenTitles) }
@@ -31,13 +38,20 @@ struct HomeView: View {
                            enabled: !kidsModePolicy.enabled && (catalog.isDemo || catalog.homeRevision > 0))
     }
 
+    private var rewatchLoad: RewatchLoad {
+        RewatchLoad(options: layout.rewatch(accountID: accountID), revision: catalog.homeRevision,
+                    enabled: !kidsModePolicy.enabled && catalog.homeRevision > 0 &&
+                        layout.isEnabled(row: HomeLayout.rewatch, accountID: accountID))
+    }
+
     private var availableRows: [HomeLayoutEditor.Row] {
         let builtins = [
             HomeLayoutEditor.Row(id: HomeLayout.featured, title: "Featured"),
             HomeLayoutEditor.Row(id: HomeLayout.pinnedLibraries, title: "Pinned Libraries"),
             HomeLayoutEditor.Row(id: HomeLayout.resume, title: "Continue Watching"),
             HomeLayoutEditor.Row(id: HomeLayout.nextUp, title: "Next Up"),
-            HomeLayoutEditor.Row(id: HomeLayout.latest, title: "Recently Added")
+            HomeLayoutEditor.Row(id: HomeLayout.latest, title: "Recently Added"),
+            HomeLayoutEditor.Row(id: HomeLayout.rewatch, title: "Rewatch")
         ]
         let libraries = catalog.libraries.map { library in
             HomeLayoutEditor.Row(id: HomeLayout.latestInLibrary(library.id), title: "Latest in \(library.name)")
@@ -83,6 +97,9 @@ struct HomeView: View {
                     )
                 }
             }
+        }
+        if rewatchLoad.enabled, !rewatchItems.isEmpty {
+            shelves[HomeLayout.rewatch] = CatalogModel.Shelf(title: "Rewatch", items: rewatchItems, stableID: HomeLayout.rewatch)
         }
         if kidsModePolicy.enabled {
             let continuing = kidsModePolicy.continuing(resume: shelves[HomeLayout.resume]?.items ?? [],
@@ -182,6 +199,13 @@ struct HomeView: View {
         }
         .task { await catalog.loadHome() }
         .task(id: enabledSupplements) { await loadSupplements(enabledSupplements) }
+        .task(id: rewatchLoad) {
+            let load = rewatchLoad
+            rewatchItems = []
+            guard load.enabled, let server = catalog.server else { return }
+            let items = await RewatchClient(server: server).items(load.options)
+            if !Task.isCancelled, load == rewatchLoad { rewatchItems = items }
+        }
         .task(id: recommendationLoad) {
             let load = recommendationLoad
             recommendations = []
@@ -348,6 +372,14 @@ private struct HomeLayoutEditor: View {
                         }
                     }
                 }
+                Section("Rewatch") {
+                    Toggle("Include Movies", isOn: rewatchBinding(\.movies))
+                    Toggle("Include TV Shows", isOn: rewatchBinding(\.shows))
+                    Toggle("Include Collections", isOn: rewatchBinding(\.collections))
+                    Picker("Sort", selection: rewatchBinding(\.sort)) {
+                        ForEach(RewatchOptions.Sort.allCases) { Text($0.title).tag($0) }
+                    }
+                }
                 Section("Since You Watched") {
                     Picker("Recommendation Rows", selection: recommendationBinding(\.rows)) {
                         Text("Off").tag(0)
@@ -379,6 +411,18 @@ private struct HomeLayoutEditor: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                 }
+            }
+        }
+    }
+
+    private func rewatchBinding<Value>(_ key: WritableKeyPath<RewatchOptions, Value>) -> Binding<Value> {
+        Binding {
+            layout.rewatch(accountID: accountID)[keyPath: key]
+        } set: { value in
+            update { layout in
+                var options = layout.rewatch(accountID: accountID)
+                options[keyPath: key] = value
+                layout.setRewatch(options, accountID: accountID)
             }
         }
     }

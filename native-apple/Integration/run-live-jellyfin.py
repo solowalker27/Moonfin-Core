@@ -72,13 +72,20 @@ def fixture_media(folder, include_smart):
         season.mkdir(parents=True)
         (series / "tvshow.nfo").write_text(f"<tvshow><title>{SMART_SERIES}</title><year>2025</year></tvshow>\n")
         template = movies / f"{PLAIN_TITLE} (2025)" / f"{PLAIN_TITLE} (2025).mp4"
+        higher_resolution = folder / "smart-higher-resolution.mp4"
+        run(
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(template), "-vf", "scale=960:540",
+            "-c:v", "libx264", "-preset", "fast", "-c:a", "copy", "-movflags", "+faststart",
+            str(higher_resolution),
+        )
         for episode in (1, 2):
             stem = season / f"{SMART_SERIES} S01E{episode:02d}"
-            shutil.copyfile(template, stem.with_suffix(".mp4"))
+            shutil.copyfile(higher_resolution, stem.with_suffix(".mp4"))
             stem.with_suffix(".nfo").write_text(
                 f"<episodedetails><title>Fixture Episode {episode}</title><season>1</season>"
                 f"<episode>{episode}</episode><aired>2025-01-0{episode}</aired></episodedetails>\n"
             )
+        higher_resolution.unlink()
 
 
 class Jellyfin:

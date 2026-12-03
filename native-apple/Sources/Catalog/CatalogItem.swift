@@ -6,9 +6,16 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
         var isFavorite: Bool?
         var played: Bool?
         var rating: Double?
+        var lastPlayedDate: String?
+
+        var lastPlayed: Date? {
+            guard let lastPlayedDate else { return nil }
+            return try? Date.ISO8601FormatStyle(includingFractionalSeconds: lastPlayedDate.contains(".")).parse(lastPlayedDate)
+        }
 
         enum CodingKeys: String, CodingKey {
             case positionTicks = "PlaybackPositionTicks", isFavorite = "IsFavorite", played = "Played", rating = "Rating"
+            case lastPlayedDate = "LastPlayedDate"
         }
     }
 

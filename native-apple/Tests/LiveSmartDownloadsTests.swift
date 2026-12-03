@@ -152,6 +152,35 @@ final class LiveSmartDownloadsTests: XCTestCase {
         XCTAssertLessThanOrEqual(size.width, 640)
     }
 
+    @MainActor
+    func testRewatchOnlyOffersACompletedSeriesAndStartsFromItsFirstEpisode() async throws {
+        let (server, series, episodes) = try await fixture(requireDisposableServer: true)
+        let first = try XCTUnwrap(episodes.first { $0.season == 1 && $0.number == 1 })
+        let second = try XCTUnwrap(episodes.first { $0.season == 1 && $0.number == 2 })
+        let unplayFirst = try server.request(for: .played(first.id, enabled: false))
+        let unplaySecond = try server.request(for: .played(second.id, enabled: false))
+        var options = RewatchOptions()
+        options.movies = false
+        options.collections = false
+        let rewatch = RewatchClient(server: server)
+        do {
+            _ = try await server.send(unplaySecond)
+            _ = try await server.send(server.request(for: .played(first.id, enabled: true)))
+            let unfinished = await rewatch.items(options)
+            XCTAssertFalse(unfinished.contains { $0.seriesID == series.id })
+
+            _ = try await server.send(server.request(for: .played(second.id, enabled: true)))
+            let finished = await rewatch.items(options)
+            XCTAssertEqual(finished.first(where: { $0.seriesID == series.id })?.id, first.id)
+        } catch {
+            _ = try? await server.send(unplayFirst)
+            _ = try? await server.send(unplaySecond)
+            throw error
+        }
+        _ = try await server.send(unplayFirst)
+        _ = try await server.send(unplaySecond)
+    }
+
     private func fixture(requireDisposableServer: Bool = false) async throws -> (MediaServer, MediaItem, [SmartDownloadEpisode]) {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_LIVE_JELLYFIN_URL"],

@@ -7,6 +7,7 @@ struct HomeLayout {
     static let resume = "builtin:resume"
     static let nextUp = "builtin:next"
     static let latest = "builtin:latest"
+    static let rewatch = "builtin:rewatch"
 
     private struct AccountLayout: Codable {
         var order: [String] = []
@@ -14,6 +15,7 @@ struct HomeLayout {
         var pinned: Set<String> = []
         var explicitlyEnabled: Set<String>?
         var recommendationOptions: HomeRecommendationOptions?
+        var rewatchOptions: RewatchOptions?
     }
 
     private var accounts: [String: AccountLayout]
@@ -45,6 +47,14 @@ struct HomeLayout {
 
     mutating func setRecommendations(_ options: HomeRecommendationOptions, accountID: String) {
         accounts[accountID, default: AccountLayout()].recommendationOptions = options
+    }
+
+    func rewatch(accountID: String) -> RewatchOptions {
+        accounts[accountID]?.rewatchOptions ?? RewatchOptions()
+    }
+
+    mutating func setRewatch(_ options: RewatchOptions, accountID: String) {
+        accounts[accountID, default: AccountLayout()].rewatchOptions = options
     }
 
     func isEnabled(row: String, accountID: String) -> Bool {
