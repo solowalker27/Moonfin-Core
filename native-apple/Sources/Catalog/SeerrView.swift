@@ -1,0 +1,325 @@
+import SwiftUI
+
+struct SeerrView: View {
+    let client: SeerrClient
+    let status: SeerrAccountStatus
+
+    @State private var authenticated: Bool?
+    @State private var term = ""
+    @State private var submittedSearch = false
+
+    var body: some View {
+        Group {
+            if authenticated ?? status.authenticated ?? false {
+                SeerrDiscoveryView(client: client, term: $term, submittedSearch: $submittedSearch)
+                    .toolbar {
+                        NavigationLink {
+                            SeerrRequestsView(client: client, requestedBy: status.seerrUserId)
+                        } label: {
+                            Label("Requests", systemImage: "list.bullet")
+                        }
+                    }
+            } else {
+                SeerrSignInView(client: client) { authenticated = true }
+            }
+        }
+        .navigationTitle("Discover")
+    }
+}
+
+private struct SeerrSignInView: View {
+    let client: SeerrClient
+    let completion: () -> Void
+
+    @State private var mode = SeerrClient.LoginMode.local
+    @State private var username = ""
+    @State private var password = ""
+    @State private var waiting = false
+    @State private var error: String?
+
+    var body: some View {
+        Form {
+            Section("Sign In to Seerr") {
+                Picker("Account", selection: $mode) {
+                    ForEach(SeerrClient.LoginMode.allCases) { Text($0.title).tag($0) }
+                }
+                TextField(mode == .local ? "Email" : "Username", text: $username)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .textContentType(.username)
+                SecureField("Password", text: $password)
+                    .textContentType(.password)
+                Button("Sign In", systemImage: "person.crop.circle.badge.checkmark") {
+                    Task { await signIn() }
+                }
+                .disabled(username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty || waiting)
+                if waiting { ProgressView() }
+                if let error { Text(error).foregroundStyle(.red) }
+            }
+        }
+    }
+
+    private func signIn() async {
+        guard !waiting else { return }
+        waiting = true
+        defer { waiting = false }
+        error = nil
+        do {
+            let result = try await client.send(.login(username: username, password: password, mode: mode), as: SeerrSessionResult.self)
+            guard result.success else { throw SeerrServiceError.rejected }
+            password = ""
+            completion()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+private struct SeerrDiscoveryView: View {
+    let client: SeerrClient
+    @Binding var term: String
+    @Binding var submittedSearch: Bool
+
+    @State private var items: [SeerrTitle] = []
+    @State private var nextPage: Int?
+    @State private var error: String?
+    @State private var loading = false
+    @State private var moreTask: Task<Void, Never>?
+
+    private var search: String { term.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        List {
+            Section(search.isEmpty ? "Trending" : "Search Results") {
+                ForEach(items) { item in
+                    NavigationLink {
+                        SeerrTitleView(client: client, initial: item)
+                    } label: {
+                        SeerrTitleRow(item: item)
+                    }
+                }
+            }
+            if loading { ProgressView("Loading Titles") }
+            if let error {
+                Text(error).foregroundStyle(.secondary)
+                Button("Try Again") { reload(page: items.isEmpty ? 1 : nextPage ?? 1) }
+            } else if let nextPage, !loading {
+                Button("Load More") { reload(page: nextPage) }
+            }
+        }
+        .overlay {
+            if items.isEmpty && !loading && error == nil {
+                ContentUnavailableView(search.isEmpty ? "No Titles" : "No Search Results",
+                                       systemImage: search.isEmpty ? "film" : "magnifyingglass")
+            }
+        }
+        .searchable(text: $term, prompt: "Movies and TV")
+        .onSubmit(of: .search) { submittedSearch.toggle() }
+        .task(id: SearchQuery(term: search, submitted: submittedSearch)) {
+            moreTask?.cancel()
+            items = []
+            nextPage = nil
+            error = nil
+            if !search.isEmpty {
+                loading = true
+                do { try await Task.sleep(for: .milliseconds(240)) } catch { return }
+            }
+            await load(page: 1, term: search)
+        }
+        .onDisappear { moreTask?.cancel() }
+    }
+
+    private struct SearchQuery: Equatable { let term: String; let submitted: Bool }
+
+    private func reload(page: Int) {
+        moreTask?.cancel()
+        moreTask = Task { await load(page: page, term: search) }
+    }
+
+    private func load(page: Int, term: String) async {
+        loading = true
+        error = nil
+        defer { if !Task.isCancelled { loading = false } }
+        do {
+            let endpoint: SeerrClient.Endpoint = term.isEmpty ? .discover(page: page) : .search(term, page: page)
+            let result = try await client.send(endpoint, as: SeerrPage.self)
+            try Task.checkCancellation()
+            guard term == search else { return }
+            let existing = page == 1 ? [] : items
+            var seen = Set(existing.map(\.id))
+            items = existing + result.media.filter { seen.insert($0.id).inserted }
+            nextPage = page < (result.totalPages ?? page) ? page + 1 : nil
+        } catch where !Task.isCancelled {
+            self.error = error.localizedDescription
+        } catch {}
+    }
+}
+
+private struct SeerrTitleRow: View {
+    let item: SeerrTitle
+
+    var body: some View {
+        HStack(spacing: 12) {
+            AsyncImage(url: item.posterURL) { image in
+                image.resizable().scaledToFill()
+            } placeholder: {
+                Image(systemName: "film").foregroundStyle(.secondary)
+            }
+            .frame(width: 42, height: 60)
+            .background(.fill.secondary, in: .rect(cornerRadius: 5))
+            .clipShape(.rect(cornerRadius: 5))
+            .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(item.name).font(.headline)
+                Text([item.kind?.title, item.year, item.libraryLabel].compactMap { $0 }.joined(separator: " · "))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+private struct SeerrTitleView: View {
+    let client: SeerrClient
+    let initial: SeerrTitle
+
+    @State private var detail: SeerrTitle?
+    @State private var availableItem: MediaItem?
+    @State private var allSeasons = true
+    @State private var selected: Set<Int> = []
+    @State private var confirming = false
+    @State private var waiting = false
+    @State private var message: String?
+    @State private var requested = false
+
+    private var title: SeerrTitle { detail ?? initial }
+    private var seasons: [SeerrTitle.Season] { (title.seasons ?? []).filter { $0.seasonNumber > 0 } }
+
+    var body: some View {
+        Form {
+            Section {
+                SeerrTitleRow(item: title)
+                if let overview = title.overview, !overview.isEmpty { Text(overview) }
+                if let availableItem {
+                    NavigationLink(value: availableItem) {
+                        Label("Open in Library", systemImage: "play.circle")
+                    }
+                }
+            }
+
+            if title.canRequest && !requested, let kind = initial.kind {
+                Section("Request") {
+                    if kind == .tv, !seasons.isEmpty {
+                        Toggle("All Seasons", isOn: $allSeasons)
+                        if !allSeasons {
+                            ForEach(seasons) { season in
+                                Toggle(season.name ?? "Season \(season.seasonNumber)", isOn: seasonSelected(season.id))
+                            }
+                        }
+                    }
+                    Button(kind == .movie ? "Request Movie" : "Request Series", systemImage: "plus.circle") {
+                        confirming = true
+                    }
+                    .disabled(waiting || !allSeasons && selected.isEmpty)
+                }
+            }
+
+            if waiting { ProgressView() }
+            if requested {
+                Label("Request Sent", systemImage: "checkmark.circle")
+            }
+        }
+        .navigationTitle(title.name)
+        .task { await load() }
+        .confirmationDialog("Request \(title.name)?", isPresented: $confirming, titleVisibility: .visible) {
+            Button("Send Request") { Task { await request() } }
+        }
+        .alert("Media Requests", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+            Button("OK", role: .cancel) { message = nil }
+        } message: {
+            Text(message ?? "")
+        }
+    }
+
+    private func seasonSelected(_ id: Int) -> Binding<Bool> {
+        Binding(get: { selected.contains(id) }, set: { enabled in
+            if enabled { selected.insert(id) } else { selected.remove(id) }
+        })
+    }
+
+    private func load() async {
+        guard let kind = initial.kind else { return }
+        do {
+            let data = try await client.send(.detail(kind: kind, id: initial.tmdbID), as: SeerrTitle.self)
+            try Task.checkCancellation()
+            detail = data
+            if let itemID = data.mediaInfo?.jellyfinMediaId, !itemID.isEmpty {
+                availableItem = try? await client.server.item(itemID)
+            }
+        } catch where !Task.isCancelled {
+            message = error.localizedDescription
+        } catch {}
+    }
+
+    private func request() async {
+        guard let kind = initial.kind, !waiting, !requested else { return }
+        waiting = true
+        defer { waiting = false }
+        do {
+            _ = try await client.send(.create(kind: kind, id: initial.tmdbID, seasons: allSeasons ? nil : Array(selected), ultraHD: false))
+            requested = true
+        } catch { message = error.localizedDescription }
+    }
+}
+
+private struct SeerrRequestsView: View {
+    let client: SeerrClient
+    let requestedBy: Int?
+
+    @State private var entries: [SeerrRequestEntry] = []
+    @State private var next: Int?
+    @State private var loading = false
+    @State private var error: String?
+
+    var body: some View {
+        List {
+            ForEach(entries) { entry in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(entry.media?.title ?? entry.media?.name ?? "\(entry.type.title) Request")
+                        .font(.headline)
+                    Text(entry.state).foregroundStyle(.secondary)
+                }
+            }
+            if loading { ProgressView() }
+            if let error {
+                Text(error).foregroundStyle(.secondary)
+                Button("Try Again") { Task { await load(offset: next ?? 0) } }
+            } else if let next, !loading {
+                Button("Load More") { Task { await load(offset: next) } }
+            }
+        }
+        .overlay {
+            if !loading && entries.isEmpty && error == nil {
+                ContentUnavailableView("No Requests", systemImage: "list.bullet")
+            }
+        }
+        .navigationTitle("Requests")
+        .task { await load(offset: 0) }
+    }
+
+    private func load(offset: Int) async {
+        guard !loading else { return }
+        loading = true
+        error = nil
+        defer { loading = false }
+        do {
+            let page = try await client.send(.requests(offset: offset, requestedBy: requestedBy), as: SeerrRequestPage.self)
+            let items = page.results ?? []
+            let previous = offset == 0 ? [] : entries
+            var seen = Set(previous.map(\.id))
+            entries = previous + items.filter { seen.insert($0.id).inserted }
+            next = items.count == 25 ? offset + items.count : nil
+        } catch where !Task.isCancelled { self.error = error.localizedDescription } catch {}
+    }
+}

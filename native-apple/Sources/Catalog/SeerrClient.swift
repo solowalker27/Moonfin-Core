@@ -1,0 +1,237 @@
+import Foundation
+
+enum SeerrKind: String, Decodable, Sendable {
+    case movie, tv
+
+    var title: String { self == .movie ? "Movie" : "Series" }
+}
+
+struct SeerrAccountStatus: Decodable, Equatable, Sendable {
+    let enabled: Bool?
+    let authenticated: Bool?
+    let displayName: String?
+    let seerrUserId: Int?
+}
+
+struct SeerrSessionResult: Decodable {
+    let success: Bool
+}
+
+struct SeerrPage: Decodable {
+    let page: Int?
+    let totalPages: Int?
+    let media: [SeerrTitle]
+
+    enum CodingKeys: String, CodingKey { case page, totalPages, results }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        page = try values.decodeIfPresent(Int.self, forKey: .page)
+        totalPages = try values.decodeIfPresent(Int.self, forKey: .totalPages)
+        media = try values.decodeIfPresent([SeerrTitle].self, forKey: .results)?.filter { $0.kind != nil } ?? []
+    }
+}
+
+struct SeerrTitle: Decodable, Identifiable, Sendable {
+    struct MediaInfo: Decodable, Sendable {
+        let status: Int?
+        let status4k: Int?
+        let jellyfinMediaId: String?
+    }
+
+    struct Season: Decodable, Identifiable, Sendable {
+        let seasonNumber: Int
+        let name: String?
+        var id: Int { seasonNumber }
+    }
+
+    let tmdbID: Int
+    let mediaType: String?
+    let title: String?
+    let seriesName: String?
+    let overview: String?
+    let releaseDate: String?
+    let firstAirDate: String?
+    let posterPath: String?
+    let mediaInfo: MediaInfo?
+    let seasons: [Season]?
+
+    enum CodingKeys: String, CodingKey {
+        case tmdbID = "id", mediaType, title, seriesName = "name", overview, releaseDate
+        case firstAirDate, posterPath, mediaInfo, seasons
+    }
+
+    var kind: SeerrKind? {
+        if let mediaType { return SeerrKind(rawValue: mediaType) }
+        if title != nil { return .movie }
+        if seriesName != nil { return .tv }
+        return nil
+    }
+
+    var id: String { "\(kind?.rawValue ?? "other"):\(tmdbID)" }
+    var name: String { title ?? seriesName ?? "Untitled" }
+    var year: String? {
+        guard let date = releaseDate ?? firstAirDate, date.count >= 4 else { return nil }
+        return String(date.prefix(4))
+    }
+    var libraryLabel: String? {
+        switch mediaInfo?.status {
+        case 2: "Requested"
+        case 3: "Processing"
+        case 4: "Partially Available"
+        case 5: "Available"
+        case 6: "Blocklisted"
+        default: nil
+        }
+    }
+
+    var canRequest: Bool { ![2, 3, 5, 6].contains(mediaInfo?.status ?? 1) }
+
+    var posterURL: URL? {
+        guard let posterPath, posterPath.hasPrefix("/"), !posterPath.contains("/..") else { return nil }
+        return URL(string: "https://image.tmdb.org/t/p/w342").map {
+            $0.appendingPathComponent(String(posterPath.dropFirst()))
+        }
+    }
+}
+
+struct SeerrRequestPage: Decodable {
+    let results: [SeerrRequestEntry]?
+}
+
+struct SeerrRequestEntry: Decodable, Identifiable {
+    struct Media: Decodable {
+        let tmdbId: Int?
+        let title: String?
+        let name: String?
+    }
+
+    let id: Int
+    let type: SeerrKind
+    let status: Int
+    let media: Media?
+    let is4k: Bool?
+
+    var state: String {
+        switch status {
+        case 1: "Pending"
+        case 2: "Approved"
+        case 3: "Declined"
+        case 4: "Failed"
+        case 5: "Completed"
+        default: "Unknown"
+        }
+    }
+}
+
+struct SeerrClient: Sendable {
+    enum LoginMode: String, CaseIterable, Identifiable, Sendable {
+        case jellyfin, local
+        var id: Self { self }
+        var title: String { self == .jellyfin ? "Media Server" : "Email and Password" }
+    }
+
+    enum Endpoint {
+        case status
+        case login(username: String, password: String, mode: LoginMode)
+        case plexLogin(token: String)
+        case discover(page: Int)
+        case search(String, page: Int)
+        case detail(kind: SeerrKind, id: Int)
+        case requests(offset: Int, requestedBy: Int?)
+        case create(kind: SeerrKind, id: Int, seasons: [Int]?, ultraHD: Bool)
+        case remove(id: Int)
+    }
+
+    let server: MediaServer
+
+    func request(_ endpoint: Endpoint) throws -> URLRequest {
+        let root = ["Moonfin", "Seerr"]
+        let api = root + ["Api"]
+        func read(_ path: [String], query: [URLQueryItem] = []) throws -> URLRequest {
+            try server.request(path: path, query: query)
+        }
+        func post(_ path: [String], values: [String: Any]) throws -> URLRequest {
+            try server.request(path: path, method: "POST", body: JSONSerialization.data(withJSONObject: values))
+        }
+
+        switch endpoint {
+        case .status:
+            return try read(root + ["Status"])
+        case .login(let username, let password, let mode):
+            return try post(root + ["Login"], values: ["username": username, "password": password, "authType": mode.rawValue])
+        case .plexLogin(let token):
+            return try post(root + ["Login"], values: ["authType": "plex", "authToken": token])
+        case .discover(let page):
+            return try read(api + ["discover", "trending"], query: [URLQueryItem(name: "page", value: String(max(1, page)))])
+        case .search(let term, let page):
+            var request = try read(api + ["search"], query: [
+                URLQueryItem(name: "query", value: term), URLQueryItem(name: "page", value: String(max(1, page)))
+            ])
+            guard let url = request.url, var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+                throw MediaServerError.invalidURL
+            }
+            components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "'", with: "%27")
+            request.url = components.url
+            return request
+        case .detail(let kind, let id):
+            guard id > 0 else { throw MediaServerError.invalidURL }
+            return try read(api + [kind.rawValue, String(id)])
+        case .requests(let offset, let requester):
+            var query = [URLQueryItem(name: "skip", value: String(max(0, offset))),
+                         URLQueryItem(name: "take", value: "25")]
+            if let requester { query.append(URLQueryItem(name: "requestedBy", value: String(requester))) }
+            return try read(api + ["request"], query: query)
+        case .create(let kind, let id, let seasons, let ultraHD):
+            guard id > 0 else { throw MediaServerError.invalidURL }
+            var body: [String: Any] = ["mediaId": id, "mediaType": kind.rawValue, "is4k": ultraHD]
+            if kind == .tv {
+                if let seasons {
+                    guard !seasons.isEmpty, seasons.allSatisfy({ $0 > 0 }) else { throw SeerrServiceError.pickSeasons }
+                    body["seasons"] = Set(seasons).sorted()
+                } else {
+                    body["seasons"] = "all"
+                }
+            }
+            return try post(api + ["request"], values: body)
+        case .remove(let id):
+            guard id > 0 else { throw MediaServerError.invalidURL }
+            return try server.request(path: api + ["request", String(id)], method: "DELETE")
+        }
+    }
+
+    func send<Value: Decodable>(_ endpoint: Endpoint, as type: Value.Type) async throws -> Value {
+        let data = try await send(endpoint)
+        return try decode(type, data: data)
+    }
+
+    func send(_ endpoint: Endpoint) async throws -> Data {
+        try await server.send(request(endpoint))
+    }
+
+    func decode<Value: Decodable>(_ type: Value.Type, data: Data) throws -> Value {
+        let decoder = JSONDecoder()
+        if let contents = try? decoder.decode(Envelope.self, from: data).fileContents,
+           let body = Data(base64Encoded: contents) {
+            return try decoder.decode(type, from: body)
+        }
+        return try decoder.decode(type, from: data)
+    }
+
+    private struct Envelope: Decodable {
+        let fileContents: String
+        enum CodingKeys: String, CodingKey { case fileContents = "FileContents" }
+    }
+}
+
+enum SeerrServiceError: LocalizedError {
+    case pickSeasons, rejected, unavailable
+
+    var errorDescription: String? {
+        switch self {
+        case .pickSeasons: "Choose at least one season."
+        case .rejected: "Seerr couldn’t sign in with these credentials."
+        case .unavailable: "Media requests are unavailable on this server."
+        }
+    }
+}

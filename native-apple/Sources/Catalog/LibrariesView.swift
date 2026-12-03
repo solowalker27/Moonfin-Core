@@ -3,6 +3,7 @@ import SwiftUI
 struct LibrariesView: View {
     let catalog: CatalogModel
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
+    @State private var seerr: SeerrAccountStatus?
 
     private var accountID: String { catalog.server?.session.accountID ?? "demo" }
 
@@ -55,6 +56,16 @@ struct LibrariesView: View {
                             }
                         }
                     }
+                    if let server = catalog.server, let seerr, seerr.enabled == true {
+                        Section {
+                            NavigationLink {
+                                SeerrView(client: SeerrClient(server: server), status: seerr)
+                            } label: {
+                                Label("Discover and Request", systemImage: "sparkle.magnifyingglass")
+                            }
+                            .accessibilityIdentifier("catalog.seerr")
+                        }
+                    }
                 }
                 #if os(iOS)
                 .refreshable { await catalog.loadLibraries(force: true) }
@@ -62,7 +73,16 @@ struct LibrariesView: View {
             }
         }
         .task { await catalog.loadLibraries() }
+        .task(id: catalog.server?.session) {
+            await loadSeerrStatus()
+        }
         .navigationTitle("Libraries")
+    }
+
+    private func loadSeerrStatus() async {
+        guard let server = catalog.server, server.session.kind != .plex else { return }
+        let status = try? await SeerrClient(server: server).send(.status, as: SeerrAccountStatus.self)
+        if !Task.isCancelled { seerr = status }
     }
 }
 
