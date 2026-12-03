@@ -2,6 +2,29 @@ import XCTest
 
 #if os(iOS)
 final class PlaybackInformationUITests: XCTestCase {
+    func testHardwareKeyboardOpensPlaybackInformationAndReturnsToTheTitle() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "-resumePlayback", "NO"]
+        app.launch()
+        let featured = app.buttons["The Silent Coast"].firstMatch
+        XCTAssertTrue(featured.waitForExistence(timeout: 10))
+        featured.tap()
+        let play = app.buttons["detail.play"]
+        XCTAssertTrue(play.waitForExistence(timeout: 8))
+        play.tap()
+        XCTAssertTrue(app.buttons["playback.information.open"].waitForExistence(timeout: 8))
+
+        app.typeText("i")
+        let info = app.navigationBars["Playback Info"]
+        XCTAssertTrue(info.waitForExistence(timeout: 8))
+        app.buttons["Done"].tap()
+        XCTAssertTrue(info.waitForNonExistence(timeout: 8))
+
+        app.typeText("h")
+        XCTAssertTrue(play.waitForExistence(timeout: 8))
+    }
+
     func testLocalPlaybackShowsNativeStreamInformation() {
         continueAfterFailure = false
         let app = XCUIApplication()
