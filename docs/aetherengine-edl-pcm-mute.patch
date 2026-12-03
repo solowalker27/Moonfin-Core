@@ -1,0 +1,794 @@
+diff --git a/Sources/AetherEngine/AetherEngine+Loading.swift b/Sources/AetherEngine/AetherEngine+Loading.swift
+index 4c07747..3eabc5d 100644
+--- a/Sources/AetherEngine/AetherEngine+Loading.swift
++++ b/Sources/AetherEngine/AetherEngine+Loading.swift
+@@ -974,6 +974,7 @@ extension AetherEngine {
+         // AE#464: every producer this session builds reads it off the session. Set before start().
+         session.audioDelaySeconds = loadedOptions.audioDelaySeconds
+         session.audioShaping = loadedOptions.audioShaping
++        session.audioMuteRanges = loadedOptions.audioMuteRanges
+         session.servesSegmentsProgressively = loadedOptions.progressiveSegmentDelivery
+         // #240: the pump claims the source link through this gate while it is fetching, so the
+         // subtitle side readers can stay out of its way. Set before start().
+diff --git a/Sources/AetherEngine/AetherEngine+ReloadWithOptions.swift b/Sources/AetherEngine/AetherEngine+ReloadWithOptions.swift
+index 2f37140..f146d6c 100644
+--- a/Sources/AetherEngine/AetherEngine+ReloadWithOptions.swift
++++ b/Sources/AetherEngine/AetherEngine+ReloadWithOptions.swift
+@@ -496,7 +496,7 @@ enum SessionOptionCorrection {
+         "nativeSubtitlePreferredLanguages", "sequentialOrigin", "maxConcurrentSourceRequests", "heldSourceConnection",
+         "declaredDurationSeconds", "probesize", "maxAnalyzeDuration", "skipsContainerAttachments", "preferredAudioLanguages",
+         "preferredSubtitleLanguages", "externalSubtitles", "initialSubtitleTrackID", "forwardBufferSegments", "sessionCacheByteBudget", "softwarePacketCacheStorage", "progressiveSegmentDelivery", "autoplay",
+-        "audioDelaySeconds", "audioShaping", "teletextPage", "deinterlaceMode", "deinterlaceFieldRate", "preferredDecodePath",
++        "audioDelaySeconds", "audioShaping", "audioMuteRanges", "teletextPage", "deinterlaceMode", "deinterlaceFieldRate", "preferredDecodePath",
+         "escalatesToSoftwarePath", "sharedOutputRole", "isLiveRejoin", "subtitleSessionCarryover",
+     ]
+ }
+diff --git a/Sources/AetherEngine/AetherEngine.swift b/Sources/AetherEngine/AetherEngine.swift
+index 9578cd1..4cee3e7 100644
+--- a/Sources/AetherEngine/AetherEngine.swift
++++ b/Sources/AetherEngine/AetherEngine.swift
+@@ -955,6 +955,10 @@ public final class AetherEngine: ObservableObject {
+     /// `audioDelivery`, from the pipeline's own report, for the same reason.
+     @Published public internal(set) var audioShapingState: AudioShapingState = .off
+ 
++    /// True only while this source uses a lossless bridge that bakes its mute policy into HLS.
++    /// Changing the policy requires reloadAtCurrentPosition(applying:) to rebuild cached audio.
++    public var audioMuteTimelineActive: Bool { nativeVideoSession?.audioMuteTimelineActive ?? false }
++
+     /// Whether the pipeline serving the session carries shaping: true when it does, false when this
+     /// session cannot (AVPlayer owns the audio, or there is no audio to shape), nil while no pipeline
+     /// is live or the live one was built before the value changed and its rebuild is on the way.
+diff --git a/Sources/AetherEngine/Audio/AudioBridge.swift b/Sources/AetherEngine/Audio/AudioBridge.swift
+index befae9d..91393e8 100644
+--- a/Sources/AetherEngine/Audio/AudioBridge.swift
++++ b/Sources/AetherEngine/Audio/AudioBridge.swift
+@@ -135,6 +135,7 @@ final class AudioBridge: @unchecked Sendable {
+         case resamplerInitFailed(code: Int32)
+         case sendPacketFailed(code: Int32)
+         case sendFrameFailed(code: Int32)
++        case muteClockUnavailable
+ 
+         var description: String {
+             switch self {
+@@ -151,6 +152,7 @@ final class AudioBridge: @unchecked Sendable {
+             case .resamplerAllocFailed(let c):   return "AudioBridge: swr_alloc_set_opts2 returned \(c)"
+             case .resamplerInitFailed(let c):    return "AudioBridge: swr_init returned \(c)"
+             case .sendPacketFailed(let c):       return "AudioBridge: avcodec_send_packet (decoder) returned \(c)"
++            case .muteClockUnavailable: return "AudioBridge: no continuous decoded source clock for source-timeline mute"
+             case .sendFrameFailed(let c):        return "AudioBridge: avcodec_send_frame (encoder) returned \(c)"
+             }
+         }
+@@ -232,6 +234,18 @@ final class AudioBridge: @unchecked Sendable {
+     /// increasing PTS in 1/sample_rate units.
+     private var nextEncoderPTS: Int64 = 0
+ 
++    private let muteRanges: [AudioMuteRange]
++    private var nextContentPTS: Int64?
++    private var expectedDecodedSourceSeconds: Double?
++    private var sourceTimeOffsetSeconds: Double = 0
++    private var muteClockFailed = false
++
++    var hasMuteClockFailure: Bool {
++        opLock.lock()
++        defer { opLock.unlock() }
++        return muteClockFailed
++    }
++
+     /// Consumed on the next decoded frame: rebases nextEncoderPTS off that frame's packet source-TB pts so the
+     /// audio PTS tracks the source. Without it the counter drifts vs video across fragments because the FIFO
+     /// retains a partial frame at each segment boundary. Armed at INIT (not just by startSegment): the packets
+@@ -269,11 +283,13 @@ final class AudioBridge: @unchecked Sendable {
+         srcTimeBase: AVRational,
+         mode: Mode = .surroundCompat,
+         forcedEncoder: AVCodecID? = nil,
+-        shaping: AudioShaping = AudioShaping()
++        shaping: AudioShaping = AudioShaping(),
++        muteRanges: [AudioMuteRange] = []
+     ) throws {
+         self.srcTimeBase = srcTimeBase
+         self.mode = mode
+         self.shaping = shaping.clamped
++        self.muteRanges = AudioMuteRange.normalized(muteRanges)
+ 
+         // 1. Source decoder
+         let srcCodecID = srcCodecpar.pointee.codec_id
+@@ -317,6 +333,8 @@ final class AudioBridge: @unchecked Sendable {
+         // probe -> garbled audio. The full path is correct; the only genuine failures are XLL frames that
+         // residual-code channels without a usable core ("Residual encoded channels are present without core",
+         // EINVAL -22), which feed() skips per-packet instead of failing the whole feed (#64).
++        // Decoder priming/discard advances frame PTS in this packet time base.
++        if !self.muteRanges.isEmpty { dec.pointee.pkt_timebase = srcTimeBase }
+         let openRet = avcodec_open2(dec, srcCodec, nil)
+         guard openRet >= 0 else {
+             cleanup()
+@@ -736,6 +754,9 @@ final class AudioBridge: @unchecked Sendable {
+         }
+         shapingGraph?.reset()
+         rebaseFromNextSourcePTS = true
++        nextContentPTS = nil
++        expectedDecodedSourceSeconds = nil
++        muteClockFailed = false
+     }
+ 
+     /// Drain everything buffered at source EOF: remaining decoder frames, FIFO leftover (< one encoder frame),
+@@ -760,7 +781,8 @@ final class AudioBridge: @unchecked Sendable {
+         defer { av_frame_free(&srcFrame) }
+         if let sf = srcFrame {
+             while avcodec_receive_frame(dec, sf) >= 0 {
+-                try? resampleAndPushIntoFIFO(srcFrame: sf, enc: enc, swr: swr, fifo: fifoPtr)
++                do { try resampleAndPushIntoFIFO(srcFrame: sf, enc: enc, swr: swr, fifo: fifoPtr) }
++                catch { if !muteRanges.isEmpty { muteClockFailed = true } }
+             }
+         }
+ 
+@@ -769,7 +791,8 @@ final class AudioBridge: @unchecked Sendable {
+ 
+         // 2. Encode the FIFO remainder, including the final partial
+         //    frame (requireFull: false pads/short-frames it).
+-        try? drainFIFOIntoEncoder(enc: enc, fifo: fifoPtr, requireFull: false, results: &results)
++        do { try drainFIFOIntoEncoder(enc: enc, fifo: fifoPtr, requireFull: false, results: &results) }
++        catch { if !muteRanges.isEmpty { muteClockFailed = true } }
+ 
+         // 3. Flush the encoder's internal delay.
+         _ = avcodec_send_frame(enc, nil)
+@@ -883,6 +906,10 @@ final class AudioBridge: @unchecked Sendable {
+     /// Decode one source packet, resample, buffer, encode. Returns 0+ encoded packets, ownership transferred to
+     /// the caller (must av_packet_free after muxing). PTS is in encoderTimeBase units; the muxer rescales during writePacket.
+     func feed(packet: UnsafePointer<AVPacket>) throws -> [UnsafeMutablePointer<AVPacket>] {
++        try feed(packet: packet, sourceTimeOffsetSeconds: 0)
++    }
++
++    func feed(packet: UnsafePointer<AVPacket>, sourceTimeOffsetSeconds: Double) throws -> [UnsafeMutablePointer<AVPacket>] {
+         opLock.lock()
+         defer { opLock.unlock() }
+         guard let dec = decoderCtx,
+@@ -893,6 +920,7 @@ final class AudioBridge: @unchecked Sendable {
+         }
+         defer { publishLiveBytes() }
+ 
++        self.sourceTimeOffsetSeconds = sourceTimeOffsetSeconds
+         stats.packetsFed += 1
+         stats.packetsFedSinceLastEnqueue += 1
+ 
+@@ -1142,20 +1170,45 @@ final class AudioBridge: @unchecked Sendable {
+               let ext = sf.pointee.extended_data,
+               ext.pointee != nil else {
+             stats.framesDroppedBeforeFIFO += 1
++            if !muteRanges.isEmpty { throw AudioBridgeError.muteClockUnavailable }
+             return
+         }
+ 
++        if !muteRanges.isEmpty {
++            guard sf.pointee.pts != Self.avNoPTS, sf.pointee.sample_rate > 0 else {
++                throw AudioBridgeError.muteClockUnavailable
++            }
++            let sourceSeconds = Double(sf.pointee.pts) * Double(srcTimeBase.num) / Double(srcTimeBase.den)
++                + sourceTimeOffsetSeconds
++            // A discontinuity cannot be represented by a single FIFO clock. Decline rather than
++            // silently move every later edit; producer restarts call startSegment and re-anchor.
++            let tick = Double(srcTimeBase.num) / Double(srcTimeBase.den)
++            if let expected = expectedDecodedSourceSeconds,
++               abs(sourceSeconds - expected) > max(0.002, tick * 1.5) {
++                throw AudioBridgeError.muteClockUnavailable
++            }
++            let contentSample = (sourceSeconds * Double(enc.pointee.sample_rate)).rounded()
++            guard contentSample.isFinite, contentSample > Double(Int64.min), contentSample < Double(Int64.max) else {
++                throw AudioBridgeError.muteClockUnavailable
++            }
++            if nextContentPTS == nil { nextContentPTS = Int64(contentSample) }
++            expectedDecodedSourceSeconds = sourceSeconds
++                + Double(sf.pointee.nb_samples) / Double(sf.pointee.sample_rate)
++        }
++
+         // Align swr's INPUT to the frame the decoder actually produced before converting. No-op once the seed
+         // matched (the usual case); only a wrong init seed or a genuine mid-stream format change rebuilds swr.
+         // A successful rebuild replaces the context, which would dangle the caller's `swr`. Re-bind to the live one.
+         guard reconfigureSwrInputIfNeeded(forFrame: sf, enc: enc), let swr = swrCtx else {
+             stats.framesDroppedBeforeFIFO += 1
++            if !muteRanges.isEmpty { throw AudioBridgeError.muteClockUnavailable }
+             return
+         }
+ 
+         let outNbSamples = swr_get_out_samples(swr, sf.pointee.nb_samples)
+         guard outNbSamples > 0 else {
+             stats.framesDroppedBeforeFIFO += 1
++            if !muteRanges.isEmpty { throw AudioBridgeError.muteClockUnavailable }
+             return
+         }
+ 
+@@ -1196,6 +1249,7 @@ final class AudioBridge: @unchecked Sendable {
+         }
+         guard producedSamples > 0 else {
+             stats.framesDroppedBeforeFIFO += 1
++            if producedSamples < 0, !muteRanges.isEmpty { throw AudioBridgeError.muteClockUnavailable }
+             return
+         }
+ 
+@@ -1207,6 +1261,7 @@ final class AudioBridge: @unchecked Sendable {
+                 av_audio_fifo_write(fifo, rebound, producedSamples)
+             }
+         }
++        if written != producedSamples, !muteRanges.isEmpty { throw AudioBridgeError.muteClockUnavailable }
+         if written > 0 {
+             stats.samplesEnqueued += Int64(written)
+             stats.packetsFedSinceLastEnqueue = 0
+@@ -1234,6 +1289,7 @@ final class AudioBridge: @unchecked Sendable {
+         }
+         guard produced > 0 else {
+             stats.framesDroppedBeforeFIFO += 1
++            if produced < 0, !muteRanges.isEmpty { muteClockFailed = true }
+             return
+         }
+         // The bridge stamps from its own sample counter (`nextEncoderPTS`), so no pts rides along.
+@@ -1247,6 +1303,7 @@ final class AudioBridge: @unchecked Sendable {
+         let written = ptrs.withUnsafeMutableBufferPointer { buf in
+             av_audio_fifo_write(fifo, buf.baseAddress, Int32(count))
+         }
++        if Int(written) != count, !muteRanges.isEmpty { muteClockFailed = true }
+         if written > 0 {
+             stats.samplesEnqueued += Int64(written)
+             stats.packetsFedSinceLastEnqueue = 0
+@@ -1261,6 +1318,7 @@ final class AudioBridge: @unchecked Sendable {
+         requireFull: Bool,
+         results: inout [UnsafeMutablePointer<AVPacket>]
+     ) throws {
++        if muteClockFailed { throw AudioBridgeError.muteClockUnavailable }
+         let frameSize = enc.pointee.frame_size > 0 ? enc.pointee.frame_size : Self.assumedEncoderFrameSize
+         let nChannels = enc.pointee.ch_layout.nb_channels
+ 
+@@ -1278,13 +1336,19 @@ final class AudioBridge: @unchecked Sendable {
+             // Pull chunkSize samples into a fresh AVFrame the encoder consumes.
+             var outFrame: UnsafeMutablePointer<AVFrame>? = av_frame_alloc()
+             defer { av_frame_free(&outFrame) }
+-            guard let of = outFrame else { break }
++            guard let of = outFrame else {
++                if !muteRanges.isEmpty { throw AudioBridgeError.muteClockUnavailable }
++                break
++            }
+             of.pointee.format = pcmSampleFmt.rawValue
+             of.pointee.nb_samples = chunkSize
+             of.pointee.sample_rate = enc.pointee.sample_rate
+             av_channel_layout_copy(&of.pointee.ch_layout, &enc.pointee.ch_layout)
+             let allocRet = av_frame_get_buffer(of, 0)
+-            if allocRet < 0 { break }
++            if allocRet < 0 {
++                if !muteRanges.isEmpty { throw AudioBridgeError.muteClockUnavailable }
++                break
++            }
+ 
+             // FIFO read into the frame's data planes: interleaved uses data[0], planar uses data[0..N-1]
+             // (data[] suffices since EAC3 caps 6 / FLAC 8 ch, below the 8-plane extended_data threshold).
+@@ -1296,10 +1360,29 @@ final class AudioBridge: @unchecked Sendable {
+                     av_audio_fifo_read(fifo, rebound, chunkSize)
+                 }
+             }
++            if readSamples != chunkSize, !muteRanges.isEmpty { throw AudioBridgeError.muteClockUnavailable }
+             if readSamples <= 0 { break }
+             of.pointee.nb_samples = readSamples
+             of.pointee.pts = nextEncoderPTS
+             nextEncoderPTS += Int64(readSamples)
++            if !muteRanges.isEmpty {
++                guard let contentPTS = nextContentPTS else { throw AudioBridgeError.muteClockUnavailable }
++                let windows = AudioMuteRange.sampleWindows(muteRanges,
++                    startSeconds: Double(contentPTS) / Double(enc.pointee.sample_rate),
++                    sampleRate: Double(enc.pointee.sample_rate), frameCount: Int(readSamples))
++                let stride = Int(pcmBytesPerSample) * (isPlanar ? 1 : Int(nChannels))
++                withUnsafeMutablePointer(to: &of.pointee.data) { data in
++                    data.withMemoryRebound(to: UnsafeMutablePointer<UInt8>?.self, capacity: planes) { pointers in
++                        for plane in 0..<planes {
++                            guard let bytes = pointers[plane] else { continue }
++                            for window in windows {
++                                memset(bytes.advanced(by: window.lowerBound * stride), 0, window.count * stride)
++                            }
++                        }
++                    }
++                }
++                nextContentPTS = contentPTS + Int64(readSamples)
++            }
+ 
+             // EOF is NOT exempt: a draining encoder here means the EOF-drain latch was bypassed (#99);
+             // swallowing it starved the muxer of audio with zero diagnostics.
+diff --git a/Sources/AetherEngine/Audio/AudioMuteRange.swift b/Sources/AetherEngine/Audio/AudioMuteRange.swift
+new file mode 100644
+index 0000000..a052cf4
+--- /dev/null
++++ b/Sources/AetherEngine/Audio/AudioMuteRange.swift
+@@ -0,0 +1,47 @@
++import Foundation
++
++/// A half-open silence interval on the same display axis as `AetherEngine.seek(to:)`.
++/// Ranges are fixed for a load: decoded silence is baked into that load's cached HLS segments.
++public struct AudioMuteRange: Sendable, Equatable {
++    public let startSeconds: Double
++    public let endSeconds: Double
++
++    public init(startSeconds: Double, endSeconds: Double) {
++        self.startSeconds = startSeconds
++        self.endSeconds = endSeconds
++    }
++
++    static func normalized(_ ranges: [AudioMuteRange], offset: Double = 0) -> [AudioMuteRange] {
++        let sorted = ranges.filter {
++            $0.startSeconds.isFinite && $0.endSeconds.isFinite && $0.endSeconds > $0.startSeconds
++        }.map { AudioMuteRange(startSeconds: $0.startSeconds + offset, endSeconds: $0.endSeconds + offset) }
++            .sorted { $0.startSeconds < $1.startSeconds }
++        var result: [AudioMuteRange] = []
++        for range in sorted {
++            if let last = result.last, range.startSeconds <= last.endSeconds {
++                result[result.count - 1] = AudioMuteRange(startSeconds: last.startSeconds,
++                    endSeconds: max(last.endSeconds, range.endSeconds))
++            } else {
++                result.append(range)
++            }
++        }
++        return result
++    }
++
++    /// Encoder input sample intervals. No wall clock, playback rate, or renderer buffering is involved.
++    static func sampleWindows(_ ranges: [AudioMuteRange], startSeconds: Double,
++                              sampleRate: Double, frameCount: Int) -> [Range<Int>] {
++        guard startSeconds.isFinite, sampleRate > 0, frameCount > 0 else { return [] }
++        let end = startSeconds + Double(frameCount) / sampleRate
++        var result: [Range<Int>] = []
++        for range in ranges {
++            if range.startSeconds >= end { break }
++            if range.endSeconds <= startSeconds { continue }
++            // Tiny tolerance only cancels arithmetic roundoff at exact integral sample boundaries.
++            let first = max(0, min(frameCount, Int(max(0, min(Double(frameCount), ceil((range.startSeconds - startSeconds) * sampleRate - 1e-7))))))
++            let last = max(0, min(frameCount, Int(max(0, min(Double(frameCount), ceil((range.endSeconds - startSeconds) * sampleRate - 1e-7))))))
++            if last > first { result.append(first..<last) }
++        }
++        return result
++    }
++}
+diff --git a/Sources/AetherEngine/PlayerState.swift b/Sources/AetherEngine/PlayerState.swift
+index 962832d..41f8f7a 100644
+--- a/Sources/AetherEngine/PlayerState.swift
++++ b/Sources/AetherEngine/PlayerState.swift
+@@ -1056,6 +1056,10 @@ public struct LoadOptions: Sendable, Equatable {
+     /// it is carried. Change it mid-session with `AetherEngine.setAudioShaping(_:)`.
+     public var audioShaping: AudioShaping = AudioShaping()
+ 
++    /// Source-timeline silence, applied before lossless HLS encoding. Fixed for this load.
++    /// Requires the loopback video route; cached segments must be rebuilt to change it.
++    public var audioMuteRanges: [AudioMuteRange] = []
++
+     /// Teletext caption page for `dvb_teletext` subtitle decode. nil (default) = libzvbi auto-detect
+     /// (`txt_page=subtitle`); an explicit page (e.g. 801 for AU) targets channels whose caption page
+     /// libzvbi does not flag as a subtitle page. Only affects teletext streams (#107).
+@@ -1184,6 +1188,7 @@ public struct LoadOptions: Sendable, Equatable {
+         teletextPage: Int? = nil,
+         audioDelaySeconds: Double = 0,
+         audioShaping: AudioShaping = AudioShaping(),
++        audioMuteRanges: [AudioMuteRange] = [],
+         deinterlaceMode: DeinterlaceMode = .auto,
+         deinterlaceFieldRate: DeinterlaceFieldRate = .field,
+         preferredDecodePath: DecodePath = .automatic,
+@@ -1249,6 +1254,7 @@ public struct LoadOptions: Sendable, Equatable {
+         self.teletextPage = teletextPage
+         self.audioDelaySeconds = audioDelaySeconds
+         self.audioShaping = audioShaping.clamped
++        self.audioMuteRanges = AudioMuteRange.normalized(audioMuteRanges)
+         self.deinterlaceMode = deinterlaceMode
+         self.deinterlaceFieldRate = deinterlaceFieldRate
+         self.preferredDecodePath = preferredDecodePath
+diff --git a/Sources/AetherEngine/Video/HLSSegmentProducer.swift b/Sources/AetherEngine/Video/HLSSegmentProducer.swift
+index da9f98b..677387a 100644
+--- a/Sources/AetherEngine/Video/HLSSegmentProducer.swift
++++ b/Sources/AetherEngine/Video/HLSSegmentProducer.swift
+@@ -4984,12 +4984,22 @@ final class HLSSegmentProducer: @unchecked Sendable {
+                     if let bridge = audio.bridge {
+                         let flacPackets: [UnsafeMutablePointer<AVPacket>]
+                         do {
+-                            flacPackets = try bridge.feed(packet: packet)
++                            if let pcmBridge = bridge as? AudioBridge {
++                                flacPackets = try pcmBridge.feed(packet: packet,
++                                    sourceTimeOffsetSeconds: audioShiftPts == Int64.min ? 0
++                                        : Double(audioShiftPts) * Double(audio.sourceTimeBase.num) / Double(audio.sourceTimeBase.den))
++                            } else {
++                                flacPackets = try bridge.feed(packet: packet)
++                            }
+                         } catch {
+                             EngineLog.emit(
+                                 "[HLSSegmentProducer] audio bridge.feed failed at pkt#\(packetsRead): \(error)",
+                                 category: .session
+                             )
++                            if case AudioBridge.AudioBridgeError.muteClockUnavailable = error {
++                                exitReason = .muxerFailed
++                                break readLoop
++                            }
+                             continue
+                         }
+                         if !writeBridgedAudio(flacPackets, audio: audio) {
+@@ -5141,7 +5151,18 @@ final class HLSSegmentProducer: @unchecked Sendable {
+ 
+         // EOF tail flush for bridge audio: drains ~100-200 ms remainder (per-feed only emits full frames).
+         if case .eof = exitReason, let audio = audioConfig, let bridge = audio.bridge {
+-            for fp in bridge.flush() {
++            let tailPackets = bridge.flush()
++            let muteClockFailed = (bridge as? AudioBridge)?.hasMuteClockFailure == true
++            if muteClockFailed {
++                EngineLog.emit("[HLSSegmentProducer] source-timeline mute failed during EOF drain", category: .session)
++                exitReason = .muxerFailed
++            }
++            for fp in tailPackets {
++                if muteClockFailed {
++                    var fpVar: UnsafeMutablePointer<AVPacket>? = fp
++                    trackedPacketFree(&fpVar)
++                    continue
++                }
+                 let fpSeg = bridgedAudioSegmentIndex(fp, audio: audio)
+                 if let muxer = ensureMuxer(forSegmentIndex: fpSeg) {
+                     fp.pointee.stream_index = muxer.audioOutputStreamIndex
+diff --git a/Sources/AetherEngine/Video/HLSVideoEngine+AudioRoute.swift b/Sources/AetherEngine/Video/HLSVideoEngine+AudioRoute.swift
+index c1a650e..3f41d37 100644
+--- a/Sources/AetherEngine/Video/HLSVideoEngine+AudioRoute.swift
++++ b/Sources/AetherEngine/Video/HLSVideoEngine+AudioRoute.swift
+@@ -218,6 +218,8 @@ extension HLSVideoEngine {
+         let forcedDrop = forcedForTesting || knownUndecodable
+         // AE#923: shaping needs PCM, so it takes the session past stream copy and object rendering.
+         let shapes = audioShaping.isActive
++        let muteAxisSupported = !isLiveSession && !sequentialOriginPinsProducerToZero && sourceStartSeconds.isFinite
++        let mutes = muteAxisSupported && !AudioMuteRange.normalized(audioMuteRanges).isEmpty
+         audioShapingApplied = false
+         if shapes, sourceAudioStream != nil {
+             EngineLog.emit(
+@@ -235,7 +237,7 @@ extension HLSVideoEngine {
+             return "audio"
+         }()
+ 
+-        if !forcedDrop, !preferBridge, !shapes, let cfg = streamCopyAudio, let vcfg = savedVideoConfig {
++        if !forcedDrop, !preferBridge, !shapes, !mutes, let cfg = streamCopyAudio, let vcfg = savedVideoConfig {
+             // Pre-flight avformat_write_header: makeProducer is lazy (muxer alloc on first keep-packet), so a
+             // failure there (EAC3-from-MKV, missing dec3 extradata, -22 "Cannot write moov atom before EAC3
+             // packets parsed") would leave the producer stuck with the bridge fallback unreachable.
+@@ -309,7 +311,7 @@ extension HLSVideoEngine {
+ 
+         // #731: TrueHD Atmos or DTS:X with object rendering requested. Tried before the channel bridges,
+         // which it falls back to on any failure (see buildSpatialAudioProducerIfEligible).
+-        if !forcedDrop, !shapes, let audioStream = sourceAudioStream, sourceAudioStreamIndex >= 0,
++        if !forcedDrop, !shapes, !mutes, let audioStream = sourceAudioStream, sourceAudioStreamIndex >= 0,
+            let prod = buildSpatialAudioProducerIfEligible(
+                audioStream: audioStream,
+                audioDemuxer: audioDemuxer,
+@@ -329,9 +331,9 @@ extension HLSVideoEngine {
+             // is pointless, so it stops immediately.
+             let sourceChannels = audioStream.pointee.codecpar.pointee.ch_layout.nb_channels
+             let firstAttempt = AudioBridge.bridgeEncoder(
+-                for: audioBridgeMode,
++                for: mutes ? .lossless : audioBridgeMode,
+                 sourceChannels: shapes ? audioShaping.outputChannels(forSource: sourceChannels) : sourceChannels)
+-            let cascade = Self.bridgeEncoderCascade(firstAttempt: firstAttempt)
++            let cascade = mutes ? [AV_CODEC_ID_FLAC] : Self.bridgeEncoderCascade(firstAttempt: firstAttempt)
+             attempts: for (attemptIndex, encoderAttempt) in cascade.enumerated() {
+                 let isLastAttempt = attemptIndex == cascade.count - 1
+                 let bridge: AudioBridge
+@@ -339,11 +341,12 @@ extension HLSVideoEngine {
+                     bridge = try AudioBridge(
+                         srcCodecpar: audioStream.pointee.codecpar,
+                         srcTimeBase: audioStream.pointee.time_base,
+-                        mode: audioBridgeMode,
++                        mode: mutes ? .lossless : audioBridgeMode,
+                         // The first attempt lets the bridge resolve, so a container that under-reports its
+                         // channel count still gets the decoder-resolved answer; only the retry is forced.
+                         forcedEncoder: attemptIndex == 0 ? nil : encoderAttempt,
+-                        shaping: audioShaping
++                        shaping: audioShaping,
++                        muteRanges: mutes ? AudioMuteRange.normalized(audioMuteRanges, offset: sourceStartSeconds) : []
+                     )
+                 } catch AudioBridge.AudioBridgeError.encoderNotFound(let missing) where !isLastAttempt {
+                     EngineLog.emit(
+@@ -354,6 +357,7 @@ extension HLSVideoEngine {
+                     )
+                     continue attempts
+                 } catch {
++                    if mutes { throw error }
+                     EngineLog.emit(
+                         "[HLSVideoEngine] ERROR: AudioBridge init failed (\(error)), no working bridge encoder, "
+                         + "falling back to SILENT video-only",
+@@ -405,6 +409,7 @@ extension HLSVideoEngine {
+                     }
+                     return prod
+                 } catch {
++                    if mutes { throw error }
+                     EngineLog.emit(
+                         "[HLSVideoEngine] \(Self.encoderLabel(bridge.outputCodecID)) bridge header write failed "
+                         + "(\(error)), falling back to video-only",
+@@ -418,6 +423,10 @@ extension HLSVideoEngine {
+             }
+         }
+ 
++        if mutes {
++            throw HLSVideoEngineError.openFailed(reason: "Source-timeline mute requires a working lossless PCM audio bridge")
++        }
++
+         // Video-only fallback: illegal for demuxed-audio sessions (silent playback); fail and let the host fall back to server-muxed.
+         if sideAudioDemuxer != nil {
+             throw HLSVideoEngineError.openFailed(
+diff --git a/Sources/AetherEngine/Video/HLSVideoEngine.swift b/Sources/AetherEngine/Video/HLSVideoEngine.swift
+index ddc3cc7..5777225 100644
+--- a/Sources/AetherEngine/Video/HLSVideoEngine.swift
++++ b/Sources/AetherEngine/Video/HLSVideoEngine.swift
+@@ -923,6 +923,12 @@ public final class HLSVideoEngine: @unchecked Sendable {
+     /// off stream copy and object rendering and onto the PCM bridge. Like the delay above it is fixed
+     /// for a producer's life, so a change arrives as a reload. Set before `start()`.
+     public var audioShaping = AudioShaping()
++    public var audioMuteRanges: [AudioMuteRange] = []
++    public var audioMuteTimelineActive: Bool {
++        !isLiveSession && !sequentialOriginPinsProducerToZero && sourceStartSeconds.isFinite
++            && !AudioMuteRange.normalized(audioMuteRanges).isEmpty
++            && (audioBridge as? AudioBridge)?.outputCodecID == AV_CODEC_ID_FLAC
++    }
+ 
+     /// `LoadOptions.progressiveSegmentDelivery`, handed to the provider and to every producer this
+     /// session builds. Set before `start()`.
+diff --git a/Tests/AetherEngineTests/AudioMuteRangeTests.swift b/Tests/AetherEngineTests/AudioMuteRangeTests.swift
+new file mode 100644
+index 0000000..8380fc0
+--- /dev/null
++++ b/Tests/AetherEngineTests/AudioMuteRangeTests.swift
+@@ -0,0 +1,264 @@
++import Testing
++import Foundation
++import AetherLibavcodec
++import AetherLibavutil
++@testable import AetherEngine
++
++@Suite("Source-clock PCM audio mute")
++struct AudioMuteRangeTests {
++    @Test("normalizes invalid, overlapping and adjacent ranges")
++    func normalizesRanges() throws {
++        let result = AudioMuteRange.normalized([
++            .init(startSeconds: 5, endSeconds: 6),
++            .init(startSeconds: 1, endSeconds: 3),
++            .init(startSeconds: 3, endSeconds: 5),
++            .init(startSeconds: .nan, endSeconds: 1),
++            .init(startSeconds: 8, endSeconds: 7),
++        ], offset: 10)
++        try #require(result == [.init(startSeconds: 11, endSeconds: 16)])
++    }
++
++    @Test("half-open windows span blocks without stretching at playback speed")
++    func windowsAcrossBlocks() throws {
++        let edits = [AudioMuteRange(startSeconds: 0.030, endSeconds: 0.060)]
++        try #require(AudioMuteRange.sampleWindows(edits, startSeconds: 0,
++            sampleRate: 48_000, frameCount: 2048) == [1440..<2048])
++        try #require(AudioMuteRange.sampleWindows(edits, startSeconds: 2048.0 / 48_000,
++            sampleRate: 48_000, frameCount: 2048) == [0..<832])
++        try #require(AudioMuteRange.sampleWindows(edits, startSeconds: 0.060,
++            sampleRate: 48_000, frameCount: 2048).isEmpty)
++    }
++
++    private func sourceParameters(channels: Int32) -> UnsafeMutablePointer<AVCodecParameters> {
++        let parameters = avcodec_parameters_alloc()!
++        parameters.pointee.codec_type = AVMEDIA_TYPE_AUDIO
++        parameters.pointee.codec_id = AV_CODEC_ID_PCM_S16LE
++        parameters.pointee.sample_rate = 48_000
++        parameters.pointee.format = AV_SAMPLE_FMT_S16.rawValue
++        av_channel_layout_default(&parameters.pointee.ch_layout, channels)
++        return parameters
++    }
++
++    private func decode(_ packets: [UnsafeMutablePointer<AVPacket>],
++                        parameters: UnsafeMutablePointer<AVCodecParameters>) throws -> [Int16] {
++        let codec = try #require(avcodec_find_decoder(parameters.pointee.codec_id))
++        var decoder = avcodec_alloc_context3(codec)
++        defer { avcodec_free_context(&decoder) }
++        try #require(avcodec_parameters_to_context(decoder, parameters) >= 0)
++        try #require(avcodec_open2(decoder, codec, nil) >= 0)
++        var frame = av_frame_alloc()
++        defer { av_frame_free(&frame) }
++        var samples: [Int16] = []
++        func receive() throws {
++            while avcodec_receive_frame(decoder, frame) >= 0 {
++                let f = frame!.pointee
++                try #require(f.format == AV_SAMPLE_FMT_S16.rawValue)
++                let data = try #require(f.data.0)
++                let count = Int(f.nb_samples * f.ch_layout.nb_channels)
++                samples.append(contentsOf: UnsafeBufferPointer(
++                    start: UnsafeRawPointer(data).assumingMemoryBound(to: Int16.self), count: count))
++                av_frame_unref(frame)
++            }
++        }
++        for packet in packets {
++            try #require(avcodec_send_packet(decoder, packet) >= 0)
++            try receive()
++        }
++        try #require(avcodec_send_packet(decoder, nil) >= 0)
++        try receive()
++        return samples
++    }
++
++    private func encode(_ bridge: AudioBridge, sourceStart: Double, shiftedBy shift: Double,
++                        channels: Int32, frames: Int = 8192, skipSamples: UInt32 = 0) throws -> [Int16] {
++        var outputs: [UnsafeMutablePointer<AVPacket>] = []
++        defer { for pointer in outputs { var p: UnsafeMutablePointer<AVPacket>? = pointer; trackedPacketFree(&p) } }
++        let inputFrames = frames + Int(skipSamples)
++        for first in stride(from: 0, to: inputFrames, by: 1024) {
++            let count = min(1024, inputFrames - first)
++            var packet = trackedPacketAlloc()
++            defer { trackedPacketFree(&packet) }
++            try #require(av_new_packet(packet, Int32(count) * channels * 2) >= 0)
++            let samples = UnsafeMutableRawPointer(packet!.pointee.data!).assumingMemoryBound(to: Int16.self)
++            for sample in 0..<count {
++                for channel in 0..<Int(channels) { samples[sample * Int(channels) + channel] = Int16(1000 + channel * 1000) }
++            }
++            if first == 0, skipSamples > 0 {
++                let side = try #require(av_packet_new_side_data(packet, AV_PKT_DATA_SKIP_SAMPLES, 10))
++                memset(side, 0, 10)
++                var skip = skipSamples.littleEndian
++                withUnsafeBytes(of: &skip) { memcpy(side, $0.baseAddress!, 4) }
++            }
++            packet!.pointee.pts = Int64(((sourceStart - shift) * 48_000).rounded()) + Int64(first) - Int64(skipSamples)
++            packet!.pointee.dts = packet!.pointee.pts
++            packet!.pointee.duration = Int64(count)
++            outputs.append(contentsOf: try bridge.feed(packet: packet!, sourceTimeOffsetSeconds: shift))
++        }
++        outputs.append(contentsOf: bridge.flush())
++        return try decode(outputs, parameters: bridge.encoderCodecpar!)
++    }
++
++    private func verifySamples(_ samples: [Int16], sourceStart: Double, channels: Int,
++                               edits: [AudioMuteRange]) throws {
++        try #require(samples.count == 8192 * channels)
++        var differences = 0
++        for frame in 0..<8192 {
++            let time = sourceStart + Double(frame) / 48_000
++            let muted = edits.contains { time >= $0.startSeconds && time < $0.endSeconds }
++            for channel in 0..<channels {
++                let expected: Int16 = muted ? 0 : Int16(1000 + channel * 1000)
++                if samples[frame * channels + channel] != expected { differences += 1 }
++            }
++        }
++        try #require(differences == 0, "Decoded FLAC PCM must preserve every unedited sample and silence exactly the requested source samples")
++    }
++
++    @Test("real FLAC round trip retains samples outside a 30ms mute")
++    func roundTrip() throws {
++        var parameters: UnsafeMutablePointer<AVCodecParameters>? = sourceParameters(channels: 2)
++        defer { avcodec_parameters_free(&parameters) }
++        let edits = [AudioMuteRange(startSeconds: 0.030, endSeconds: 0.060)]
++        let bridge = try AudioBridge(srcCodecpar: parameters!, srcTimeBase: .init(num: 1, den: 48_000),
++                                     mode: .lossless, muteRanges: edits)
++        defer { bridge.close() }
++        try verifySamples(encode(bridge, sourceStart: 0, shiftedBy: 0, channels: 2),
++                          sourceStart: 0, channels: 2, edits: edits)
++    }
++
++    @Test("a restart after EOF resets the PCM clock and restores the producer shift")
++    func restartAndSourceOffset() throws {
++        var parameters: UnsafeMutablePointer<AVCodecParameters>? = sourceParameters(channels: 2)
++        defer { avcodec_parameters_free(&parameters) }
++        let edits = [AudioMuteRange(startSeconds: 20.030, endSeconds: 20.060),
++                     AudioMuteRange(startSeconds: 5.030, endSeconds: 5.060)]
++        let bridge = try AudioBridge(srcCodecpar: parameters!, srcTimeBase: .init(num: 1, den: 48_000),
++                                     mode: .lossless, muteRanges: edits)
++        defer { bridge.close() }
++        try verifySamples(encode(bridge, sourceStart: 20, shiftedBy: 19.080, channels: 2),
++                          sourceStart: 20, channels: 2, edits: edits)
++        bridge.startSegment()
++        try verifySamples(encode(bridge, sourceStart: 5, shiftedBy: 4.080, channels: 2),
++                          sourceStart: 5, channels: 2, edits: edits)
++    }
++    @Test("initial and final mute windows preserve mono, 5.1 and 7.1 samples", arguments: [Int32(1), 6, 8])
++    func channelAndTailBoundaries(channels: Int32) throws {
++        var parameters: UnsafeMutablePointer<AVCodecParameters>? = sourceParameters(channels: channels)
++        defer { avcodec_parameters_free(&parameters) }
++        let edits = [AudioMuteRange(startSeconds: 0, endSeconds: 0.030),
++                     AudioMuteRange(startSeconds: 0.140, endSeconds: 1)]
++        let bridge = try AudioBridge(srcCodecpar: parameters!, srcTimeBase: .init(num: 1, den: 48_000),
++                                     mode: .lossless, muteRanges: edits)
++        defer { bridge.close() }
++        try verifySamples(encode(bridge, sourceStart: 0, shiftedBy: 0, channels: channels),
++                          sourceStart: 0, channels: Int(channels), edits: edits)
++    }
++
++    @Test("restart drops old partial PCM and its mute clock")
++    func partialRestart() throws {
++        var parameters: UnsafeMutablePointer<AVCodecParameters>? = sourceParameters(channels: 2)
++        defer { avcodec_parameters_free(&parameters) }
++        let edits = [AudioMuteRange(startSeconds: 5.030, endSeconds: 5.060)]
++        let bridge = try AudioBridge(srcCodecpar: parameters!, srcTimeBase: .init(num: 1, den: 48_000),
++                                     mode: .lossless, muteRanges: edits)
++        defer { bridge.close() }
++        var packet = trackedPacketAlloc()
++        defer { trackedPacketFree(&packet) }
++        try #require(av_new_packet(packet, 1000 * 4) >= 0)
++        memset(packet!.pointee.data, 0x7f, 1000 * 4)
++        packet!.pointee.pts = 20 * 48_000
++        packet!.pointee.dts = packet!.pointee.pts
++        let outputs = try bridge.feed(packet: packet!)
++        defer { for pointer in outputs { var p: UnsafeMutablePointer<AVPacket>? = pointer; trackedPacketFree(&p) } }
++        try #require(outputs.isEmpty)
++        bridge.startSegment()
++        try verifySamples(encode(bridge, sourceStart: 5, shiftedBy: 4.080, channels: 2),
++                          sourceStart: 5, channels: 2, edits: edits)
++    }
++
++    @Test("a missing decoded clock fails explicitly")
++    func missingSourceClock() throws {
++        var parameters: UnsafeMutablePointer<AVCodecParameters>? = sourceParameters(channels: 2)
++        defer { avcodec_parameters_free(&parameters) }
++        let bridge = try AudioBridge(srcCodecpar: parameters!, srcTimeBase: .init(num: 1, den: 48_000),
++                                     mode: .lossless, muteRanges: [.init(startSeconds: 0.030, endSeconds: 0.060)])
++        defer { bridge.close() }
++        var packet = trackedPacketAlloc()
++        defer { trackedPacketFree(&packet) }
++        try #require(av_new_packet(packet, 1024 * 4) >= 0)
++        memset(packet!.pointee.data, 0x7f, 1024 * 4)
++        packet!.pointee.pts = Int64.min
++        packet!.pointee.dts = Int64.min
++        var failed = false
++        do { _ = try bridge.feed(packet: packet!) }
++        catch AudioBridge.AudioBridgeError.muteClockUnavailable { failed = true }
++        try #require(failed)
++    }
++
++    @Test("decoder priming trims samples without moving the source mute window")
++    func primingTrim() throws {
++        var parameters: UnsafeMutablePointer<AVCodecParameters>? = sourceParameters(channels: 2)
++        defer { avcodec_parameters_free(&parameters) }
++        let edits = [AudioMuteRange(startSeconds: 0.030, endSeconds: 0.060)]
++        let bridge = try AudioBridge(srcCodecpar: parameters!, srcTimeBase: .init(num: 1, den: 48_000),
++                                     mode: .lossless, muteRanges: edits)
++        defer { bridge.close() }
++        try verifySamples(encode(bridge, sourceStart: 0, shiftedBy: 0, channels: 2, skipSamples: 312),
++                          sourceStart: 0, channels: 2, edits: edits)
++    }
++
++    @Test("extreme finite intervals clamp before integer conversion")
++    func extremeInterval() throws {
++        let edit = AudioMuteRange(startSeconds: -Double.greatestFiniteMagnitude,
++                                  endSeconds: Double.greatestFiniteMagnitude)
++        try #require(AudioMuteRange.sampleWindows([edit], startSeconds: 0,
++                     sampleRate: 48_000, frameCount: 4800) == [0..<4800])
++    }
++
++    @Test("a decoded timestamp gap fails instead of shifting later edits")
++    func discontinuousClock() throws {
++        var parameters: UnsafeMutablePointer<AVCodecParameters>? = sourceParameters(channels: 2)
++        defer { avcodec_parameters_free(&parameters) }
++        let bridge = try AudioBridge(srcCodecpar: parameters!, srcTimeBase: .init(num: 1, den: 48_000),
++                                     mode: .lossless, muteRanges: [.init(startSeconds: 1.030, endSeconds: 1.060)])
++        defer { bridge.close() }
++        var packet = trackedPacketAlloc()
++        defer { trackedPacketFree(&packet) }
++        try #require(av_new_packet(packet, 1024 * 4) >= 0)
++        memset(packet!.pointee.data, 0x7f, 1024 * 4)
++        packet!.pointee.pts = 0
++        packet!.pointee.dts = 0
++        let outputs = try bridge.feed(packet: packet!)
++        defer { for pointer in outputs { var p: UnsafeMutablePointer<AVPacket>? = pointer; trackedPacketFree(&p) } }
++        try #require(outputs.isEmpty)
++        packet!.pointee.pts = 48_000
++        packet!.pointee.dts = 48_000
++        var failed = false
++        do { _ = try bridge.feed(packet: packet!) }
++        catch AudioBridge.AudioBridgeError.muteClockUnavailable { failed = true }
++        try #require(failed)
++    }
++
++    @Test("audio shaping keeps its PCM timeline when the mute gate is applied")
++    func shapedAudio() throws {
++        var parameters: UnsafeMutablePointer<AVCodecParameters>? = sourceParameters(channels: 2)
++        defer { avcodec_parameters_free(&parameters) }
++        let edits = [AudioMuteRange(startSeconds: 0.030, endSeconds: 0.060)]
++        let shaping = AudioShaping(dialogueGainDB: 3)
++        let baseline = try AudioBridge(srcCodecpar: parameters!, srcTimeBase: .init(num: 1, den: 48_000),
++                                       mode: .lossless, shaping: shaping)
++        let edited = try AudioBridge(srcCodecpar: parameters!, srcTimeBase: .init(num: 1, den: 48_000),
++                                     mode: .lossless, shaping: shaping, muteRanges: edits)
++        defer { baseline.close(); edited.close() }
++        let original = try encode(baseline, sourceStart: 0, shiftedBy: 0, channels: 2)
++        let muted = try encode(edited, sourceStart: 0, shiftedBy: 0, channels: 2)
++        try #require(original.count == muted.count && original.count == 8192 * 2)
++        var differences = 0
++        for sample in original.indices {
++            let frame = sample / 2
++            let expected: Int16 = (1440..<2880).contains(frame) ? 0 : original[sample]
++            if muted[sample] != expected { differences += 1 }
++        }
++        try #require(differences == 0)
++    }
++
++}
