@@ -95,6 +95,7 @@ enum LibraryFilter: String, CaseIterable, Identifiable {
 struct MediaServer: Sendable {
     enum Endpoint {
         case libraries
+        case latestLibraries
         case items(parentID: String?, startIndex: Int, sort: LibrarySort, filter: LibraryFilter)
         case search(String)
         case librarySearch(String, scope: CatalogSearchLibrary, itemTypes: [String])
@@ -105,6 +106,7 @@ struct MediaServer: Sendable {
         case recentlyPlayedEpisodes
         case seriesPlaybackHistory([String])
         case latest(parentID: String?)
+        case latestForHome(parentID: String, limit: Int, includeProviderIDs: Bool)
         case seasons(String)
         case episodes(seriesID: String, seasonID: String?)
         case similar(String, limit: Int = 12, bypassPlugin: Bool = false)
@@ -243,6 +245,8 @@ struct MediaServer: Sendable {
         switch endpoint {
         case .libraries:
             return try get(user + ["Views"])
+        case .latestLibraries:
+            return try get(user + ["Views"], ("IncludeHidden", isEmby ? nil : "true"))
         case .items(let parentID, let offset, let sort, let filter):
             return try get(items, ("ParentId", parentID), ("Recursive", parentID == nil ? "true" : nil),
                 ("StartIndex", String(offset)), ("Limit", String(Self.pageSize)), ("SortBy", sort.rawValue),
@@ -281,6 +285,11 @@ struct MediaServer: Sendable {
         case .latest(let parentID):
             let path = session.userID.isEmpty ? ["Items", "Latest"] : items + ["Latest"]
             return try get(path, ("ParentId", parentID), ("Limit", "18"), ("Fields", cardFields))
+        case .latestForHome(let parentID, let limit, let includeProviderIDs):
+            let details = "Overview,Genres,UserData,DateCreated,SeriesId,SeriesName,SeriesPrimaryImageTag,ChildCount,ParentBackdropItemId,ParentBackdropImageTags"
+            let fields = includeProviderIDs ? details + ",ProviderIds" : details
+            return try get(items + ["Latest"], ("ParentId", parentID), ("Limit", String(limit)), ("Fields", fields),
+                           ("EnableImageTypes", "Primary,Backdrop,Thumb,Banner,Logo"), ("ImageTypeLimit", "1"))
         case .seasons(let series):
             return try get(["Shows", series, "Seasons"], ("UserId", session.userID), ("Fields", "ChildCount"))
         case .episodes(let series, let season):

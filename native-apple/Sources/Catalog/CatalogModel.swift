@@ -74,6 +74,7 @@ final class CatalogModel {
         async let resume = optionalPage(server, .resume(startIndex: nil))
         async let nextUp = optionalPage(server, .nextUp(startIndex: nil))
         async let latest = optionalPage(server, .latest(parentID: nil))
+        async let latestConfiguration = try? server.latestConfiguration()
         await loadLibraries(force: force)
         let (continuing, next, recentlyAdded) = await (resume, nextUp, latest)
         guard !Task.isCancelled else { return }
@@ -85,8 +86,10 @@ final class CatalogModel {
             Shelf(title: "Next Up", items: nextItems, wide: true, stableID: HomeLayout.nextUp),
             Shelf(title: "Recently Added", items: latestItems, stableID: HomeLayout.latest)
         ].filter { !$0.items.isEmpty }
+        let configuration = await latestConfiguration
+        let includedLibraries = libraries.filter { configuration?.excludes($0) != true }
         let libraryShelves = await withTaskGroup(of: (Int, Shelf)?.self) { group in
-            for (position, library) in libraries.prefix(6).enumerated() {
+            for (position, library) in includedLibraries.prefix(6).enumerated() {
                 group.addTask {
                     guard let items = try? await server.page(.latest(parentID: library.id)).items, !items.isEmpty else { return nil }
                     return (position, Shelf(title: "Latest in \(library.name)", items: items,

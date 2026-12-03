@@ -3,6 +3,44 @@ import XCTest
 #if os(iOS)
 final class FederatedSearchUITests: XCTestCase {
     @MainActor
+    func testFederatedLatestGroupsCopiesAndOpensTheSelectedProfileAfterPIN() throws {
+        let app = try launchWithTwoOpenServers()
+        tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)
+        let merged = app.descendants(matching: .any)["catalog.merged-library.movies"].firstMatch
+        if !merged.waitForExistence(timeout: 3) {
+            tap(app.buttons["catalog.libraries.scope"])
+            tap(app.descendants(matching: .any)["Merge Movie and TV Libraries"].firstMatch)
+        }
+        tap(app.buttons.matching(identifier: "house").firstMatch)
+        let alphaShelf = app.staticTexts["Latest in Alpha Movies (Alpha Fixture)"]
+        for _ in 0..<6 where !alphaShelf.isHittable { app.swipeUp() }
+        XCTAssertTrue(alphaShelf.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["Latest in Excluded Shelf (Alpha Fixture)"].exists)
+
+        let options = app.buttons["home.options"]
+        for _ in 0..<5 where !options.isHittable { app.swipeDown() }
+        tap(options)
+        tap(app.buttons["Edit Home"])
+        let group = app.switches["home.federated-latest.group"]
+        tap(group.switches.firstMatch.exists ? group.switches.firstMatch : group)
+        tap(app.buttons["Done"])
+
+        let beta = app.buttons["catalog.item.beta-latest"]
+        for _ in 0..<6 where !beta.isHittable { app.swipeUp() }
+        XCTAssertTrue(beta.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Latest in Movies"].exists)
+        XCTAssertFalse(app.buttons["Alpha Latest Copy"].exists)
+        beta.press(forDuration: 1)
+        tap(app.buttons["Open on Alpha Fixture"])
+        tap(app.buttons["Open on Alpha Fixture"])
+        let pin = app.secureTextFields["profilePIN.verify"]
+        tap(pin)
+        pin.typeText("4821")
+        tap(app.buttons["Unlock"])
+        XCTAssertTrue(app.staticTexts["Alpha Latest Details"].waitForExistence(timeout: 12), app.debugDescription)
+    }
+
+    @MainActor
     func testMergedNextUpUsesSourceRecencyAndOpensTheForeignEpisodeOnHomeAfterPIN() throws {
         let app = try launchWithTwoOpenServers()
         tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)

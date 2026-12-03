@@ -1,0 +1,72 @@
+import Foundation
+
+extension MediaServer {
+    struct LatestConfiguration: Decodable, Sendable {
+        private struct Profile: Decodable {
+            let configuration: LatestConfiguration?
+            enum CodingKeys: String, CodingKey { case configuration = "Configuration" }
+        }
+
+        var excluded: [String]?
+        var hiddenViews: [String]?
+        var orderedViews: [String]?
+
+        enum CodingKeys: String, CodingKey {
+            case excluded = "LatestItemsExcludes", hiddenViews = "MyMediaExcludes", orderedViews = "OrderedViews"
+        }
+
+        static func decode(_ data: Data) throws -> Self {
+            try JSONDecoder().decode(Profile.self, from: data).configuration ?? .init()
+        }
+
+        func excludes(_ library: MediaItem) -> Bool {
+            let ids = Set(excluded ?? [])
+            return ids.contains(library.id) || library.guid.map(ids.contains) == true
+        }
+    }
+
+    func latestConfigurationRequest() throws -> URLRequest? {
+        guard session.kind != .plex else { return nil }
+        guard !session.token.isEmpty, !session.userID.isEmpty else { throw MediaServerError.http(401) }
+        return try request(path: ["Users", session.kind == .emby ? session.userID : "Me"])
+    }
+
+    func latestConfiguration() async throws -> LatestConfiguration {
+        guard let request = try latestConfigurationRequest() else { return .init() }
+        return try LatestConfiguration.decode(await send(request))
+    }
+
+    func latestHomeAccess() async throws -> FederatedHomeLatest.Access {
+        async let response = page(.latestLibraries)
+        async let settings = try? latestConfiguration()
+        var libraries = try await response.items
+        let configuration = await settings ?? .init()
+        if session.kind == .emby {
+            let present = Set(libraries.flatMap { [$0.id] + [$0.guid].compactMap { $0 } })
+            let missing = (configuration.hiddenViews ?? []).filter { !$0.isEmpty && !$0.contains(",") && !present.contains($0) }
+            for start in stride(from: 0, to: missing.count, by: 100) {
+                try Task.checkCancellation()
+                let ids = missing[start..<min(start + 100, missing.count)]
+                let requested = Set(ids)
+                let detail = try request(path: ["Users", session.userID, "Items"], query: [
+                    URLQueryItem(name: "Ids", value: ids.joined(separator: ","))
+                ])
+                if let data = try? await send(detail), let page = try? JSONDecoder().decode(MediaPage.self, from: data) {
+                    libraries += page.items.filter {
+                        !$0.name.isEmpty && (requested.contains($0.id) || $0.guid.map(requested.contains) == true)
+                    }
+                }
+            }
+            if !missing.isEmpty, let order = configuration.orderedViews, !order.isEmpty {
+                let ranks = Dictionary(order.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
+                libraries = libraries.enumerated().sorted { left, right in
+                    let a = ranks[left.element.id] ?? left.element.guid.flatMap { ranks[$0] } ?? Int.max
+                    let b = ranks[right.element.id] ?? right.element.guid.flatMap { ranks[$0] } ?? Int.max
+                    return a == b ? left.offset < right.offset : a < b
+                }.map(\.element)
+            }
+        }
+        try Task.checkCancellation()
+        return .init(libraries: libraries, excluded: Set(configuration.excluded ?? []))
+    }
+}

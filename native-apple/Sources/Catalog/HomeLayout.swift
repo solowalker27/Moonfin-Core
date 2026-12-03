@@ -20,6 +20,7 @@ struct HomeLayout {
         var externalRows: [ExternalHomeRow]?
         var hiddenMoonbaseExternalRows: Set<String>?
         var releaseCalendarOptions: HomeReleaseCalendarOptions?
+        var latestOptions: FederatedHomeLatest.Options?
     }
 
     private var accounts: [String: AccountLayout]
@@ -34,6 +35,16 @@ struct HomeLayout {
 
     static func latestInLibrary(_ id: String) -> String {
         "library:" + id
+    }
+
+    static func isLatestInLibrary(_ row: String) -> Bool { row.hasPrefix("library:") }
+
+    func latestOptions(accountID: String) -> FederatedHomeLatest.Options {
+        accounts[accountID]?.latestOptions ?? .init()
+    }
+
+    mutating func setLatestOptions(_ options: FederatedHomeLatest.Options, accountID: String) {
+        accounts[accountID, default: AccountLayout()].latestOptions = options
     }
 
     func rows(defaults: [String], accountID: String) -> [String] {

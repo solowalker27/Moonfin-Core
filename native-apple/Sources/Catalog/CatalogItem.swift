@@ -7,6 +7,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
         var played: Bool?
         var rating: Double?
         var lastPlayedDate: String?
+        var unplayedItemCount: Int?
 
         var lastPlayed: Date? {
             guard let lastPlayedDate else { return nil }
@@ -16,6 +17,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
         enum CodingKeys: String, CodingKey {
             case positionTicks = "PlaybackPositionTicks", isFavorite = "IsFavorite", played = "Played", rating = "Rating"
             case lastPlayedDate = "LastPlayedDate"
+            case unplayedItemCount = "UnplayedItemCount"
         }
     }
 
@@ -70,6 +72,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
     var parentIndexNumber: Int?
     var seriesName: String?
     var seriesID: String?
+    var seriesPrimaryImageTag: String?
     var seasonID: String?
     var seasonContextID: String?
     var seasonContextNumber: Int?
@@ -98,6 +101,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
     var preferredMediaSourceID: String?
     var playlistEntryID: String?
     var parentID: String?
+    var guid: String?
     var remoteTrailers: [RemoteTrailer]?
     var providerIDs: [String: String]?
     var sortName: String?
@@ -110,9 +114,11 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
         case productionYear = "ProductionYear", officialRating = "OfficialRating", communityRating = "CommunityRating"
         case runtimeTicks = "RunTimeTicks", indexNumber = "IndexNumber", parentIndexNumber = "ParentIndexNumber"
         case seriesName = "SeriesName", seriesID = "SeriesId", album = "Album", artists = "Artists", genres = "Genres"
+        case seriesPrimaryImageTag = "SeriesPrimaryImageTag"
         case albumID = "AlbumId", albumArtworkTag = "AlbumPrimaryImageTag"
         case seasonID = "SeasonId", premiereDate = "PremiereDate", locationType = "LocationType"
         case playlistEntryID = "PlaylistItemId", parentID = "ParentId"
+        case guid = "Guid"
         case remoteTrailers = "RemoteTrailers", providerIDs = "ProviderIds"
         case sortName = "SortName", originalTitle = "OriginalTitle", dateCreated = "DateCreated"
         case isVirtualItem = "IsVirtualItem", isMissing = "IsMissing", isPlaceholder = "IsPlaceholder"
@@ -176,6 +182,19 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
         case "Photo": "photo"
         default: "folder"
         }
+    }
+}
+
+extension MediaItem.UserData {
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        positionTicks = try values.decodeIfPresent(Int64.self, forKey: .positionTicks)
+        isFavorite = try values.decodeIfPresent(Bool.self, forKey: .isFavorite)
+        played = try values.decodeIfPresent(Bool.self, forKey: .played)
+        rating = try values.decodeIfPresent(Double.self, forKey: .rating)
+        lastPlayedDate = try values.decodeIfPresent(String.self, forKey: .lastPlayedDate)
+        unplayedItemCount = (try? values.decode(Int.self, forKey: .unplayedItemCount))
+            ?? (try? values.decode(String.self, forKey: .unplayedItemCount)).flatMap(Int.init)
     }
 }
 

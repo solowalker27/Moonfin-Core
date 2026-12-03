@@ -42,10 +42,11 @@ class FixtureHandler(BaseHTTPRequestHandler):
         elif server == "seerr" and path == "/Moonfin/Seerr/Api/movie/4242":
             self.reply({"id": 4242, "title": "Arrival Request", "overview": "Authenticated request details"})
         elif path == "/Users/fixture/Views":
-            self.page([{"Id": "movies", "Name": f"{server.title()} Movies", "Type": "CollectionFolder",
-                        "CollectionType": "movies"},
-                       {"Id": "books", "Name": f"{server.title()} Reading Room", "Type": "CollectionFolder",
-                        "CollectionType": "books"}])
+            views = [{"Id": "movies", "Name": f"{server.title()} Movies", "Type": "CollectionFolder", "CollectionType": "movies"},
+                     {"Id": "books", "Name": f"{server.title()} Reading Room", "Type": "CollectionFolder", "CollectionType": "books"}]
+            if server == "alpha":
+                views.append({"Id": "excluded", "Name": "Excluded Shelf", "Type": "CollectionFolder", "CollectionType": "movies"})
+            self.page(views)
         elif path == "/Persons":
             if query.get("SearchTerm", [""])[0].casefold() == "alice":
                 self.people_ready.wait(timeout=30)
@@ -109,8 +110,20 @@ class FixtureHandler(BaseHTTPRequestHandler):
             self.reply({"Id": "resume-shared", "Name": f"{server.title()} Resume Details", "Type": "Movie"})
         elif path == "/Users/fixture/Items/next-shared":
             self.reply({"Id": "next-shared", "Name": f"{server.title()} Next Details", "Type": "Episode"})
+        elif path == "/Users/fixture/Items/Latest" and server in ("alpha", "beta"):
+            if query.get("ParentId") == ["excluded"]:
+                self.page([{"Id": "excluded-title", "Name": "Excluded Movie", "Type": "Movie"}])
+            elif query.get("ParentId") == ["movies"]:
+                date = "2026-12-01T20:00:00Z" if server == "alpha" else "2026-12-02T20:00:00Z"
+                self.page([{"Id": f"{server}-latest", "Name": f"{server.title()} Latest Copy", "Type": "Movie",
+                            "ProviderIds": {"Tmdb": "3434"}, "DateCreated": date}])
+            else:
+                self.page([])
+        elif path == "/Users/fixture/Items/alpha-latest" and server == "alpha":
+            self.reply({"Id": "alpha-latest", "Name": "Alpha Latest Details", "Type": "Movie"})
         elif path == "/Users/Me":
-            self.reply({"Id": "fixture", "Name": "Fixture Viewer", "Policy": {"IsAdministrator": False}})
+            self.reply({"Id": "fixture", "Name": "Fixture Viewer", "Policy": {"IsAdministrator": False},
+                        "Configuration": {"LatestItemsExcludes": ["excluded"] if server == "alpha" else []}})
         else:
             self.page([])
 

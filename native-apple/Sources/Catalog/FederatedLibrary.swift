@@ -67,6 +67,38 @@ struct FederatedLibrary: Sendable {
         }
     }
 
+    struct CardIndex: Sendable {
+        private(set) var cards: [Card] = []
+        private var providerIndex: [String: Int] = [:]
+        private var seen = Set<FederatedSearch.Hit.ID>()
+
+        mutating func insert(_ hit: FederatedSearch.Hit) {
+            guard seen.insert(hit.id).inserted else { return }
+            let keys = Self.providerKeys(hit.item)
+            if let existing = keys.compactMap({ providerIndex[$0] }).min() {
+                cards[existing].add(hit)
+                for key in keys where providerIndex[key] == nil { providerIndex[key] = existing }
+            } else {
+                for key in keys { providerIndex[key] = cards.count }
+                cards.append(Card(hit))
+            }
+        }
+
+        private static func providerKeys(_ item: MediaItem) -> [String] {
+            (item.providerIDs ?? [:]).compactMap { key, value in
+                let provider = key.lowercased()
+                let identifier = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let number: Int? = switch provider {
+                case "tmdb", "tvdb": Int(identifier)
+                case "imdb" where identifier.hasPrefix("tt"): Int(identifier.dropFirst(2))
+                default: nil
+                }
+                guard let number, number > 0 else { return nil }
+                return "\(item.type):\(provider):\(identifier)"
+            }
+        }
+    }
+
     struct Snapshot: Sendable {
         let cards: [Card]
         let hasMore: Bool
@@ -92,9 +124,7 @@ struct FederatedLibrary: Sendable {
         private let pageSize: Int
         private let loadPage: Loader
         private var cursors: [Cursor]
-        private var cards: [Card] = []
-        private var providerIndex: [String: Int] = [:]
-        private var seen = Set<FederatedSearch.Hit.ID>()
+        private var titles = CardIndex()
 
         init(group: Group, sort: LibrarySort, filter: LibraryFilter, pageSize: Int = MediaServer.pageSize,
              loadPage: Loader? = nil) {
@@ -110,16 +140,16 @@ struct FederatedLibrary: Sendable {
         }
 
         mutating func next(limit: Int = MediaServer.pageSize) async throws -> Snapshot {
-            let target = cards.count + max(0, limit)
-            while cards.count < target {
+            let target = titles.cards.count + max(0, limit)
+            while titles.cards.count < target {
                 try Task.checkCancellation()
                 try await refill()
                 guard let index = nextCursor() else { break }
                 guard let item = cursors[index].buffer.popFirst() else { break }
-                store(FederatedSearch.Hit(session: cursors[index].member.session, item: item))
+                titles.insert(FederatedSearch.Hit(session: cursors[index].member.session, item: item))
             }
             let failed = cursors.filter(\.failed).map(\.member.session.accountID)
-            return Snapshot(cards: cards, hasMore: cursors.contains { !$0.buffer.isEmpty || $0.needsPage },
+            return Snapshot(cards: titles.cards, hasMore: cursors.contains { !$0.buffer.isEmpty || $0.needsPage },
                             failedServerCount: Set(failed).count,
                             allSourcesUnavailable: !cursors.isEmpty && cursors.allSatisfy(\.failed))
         }
@@ -173,30 +203,5 @@ struct FederatedLibrary: Sendable {
             return names == .orderedSame ? lhs < rhs : names == .orderedAscending
         }
 
-        private mutating func store(_ hit: FederatedSearch.Hit) {
-            guard seen.insert(hit.id).inserted else { return }
-            let keys = Self.providerKeys(hit.item)
-            if let existing = keys.compactMap({ providerIndex[$0] }).min() {
-                cards[existing].add(hit)
-                for key in keys where providerIndex[key] == nil { providerIndex[key] = existing }
-            } else {
-                for key in keys { providerIndex[key] = cards.count }
-                cards.append(Card(hit))
-            }
-        }
-
-        private static func providerKeys(_ item: MediaItem) -> [String] {
-            (item.providerIDs ?? [:]).compactMap { key, value in
-                let provider = key.lowercased()
-                let identifier = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                let number: Int? = switch provider {
-                case "tmdb", "tvdb": Int(identifier)
-                case "imdb" where identifier.hasPrefix("tt"): Int(identifier.dropFirst(2))
-                default: nil
-                }
-                guard let number, number > 0 else { return nil }
-                return "\(item.type):\(provider):\(identifier)"
-            }
-        }
     }
 }

@@ -60,7 +60,7 @@ enum PlexCatalog {
             return result
         }
         switch endpoint {
-        case .libraries:
+        case .libraries, .latestLibraries:
             return route("/library/sections")
         case .items(let parentID, let offset, let sort, let filter):
             let path: String
@@ -131,6 +131,9 @@ enum PlexCatalog {
             let key = String(parentID.dropFirst(sectionPrefix.count))
             guard key.isPlexNumber else { throw MediaServerError.invalidURL }
             return paged(route("/library/sections/\(key)/recentlyAdded"), limit: 18)
+        case .latestForHome(let parentID, let limit, let includeProviderIDs):
+            guard let key = sectionKey(parentID) else { throw MediaServerError.invalidURL }
+            return paged(route("/library/sections/\(key)/recentlyAdded", ("includeGuids", includeProviderIDs ? "1" : nil)), limit: limit)
         case .seasons(let id), .artistItems(let id), .albumTracks(let id):
             return try route(metadata(id, suffix: "/children"))
         case .episodes(let seriesID, let seasonID):
@@ -174,9 +177,12 @@ enum PlexCatalog {
     static func decodePage(_ data: Data, endpoint: MediaServer.Endpoint) throws -> MediaPage {
         let container = try JSONDecoder().decode(Response.self, from: data).container
         guard let container else { throw MediaServerError.invalidResponse }
-        if case .libraries = endpoint {
+        switch endpoint {
+        case .libraries, .latestLibraries:
             let items = (container.directories ?? []).compactMap { $0.library }
             return MediaPage(items: items, total: items.count)
+        default:
+            break
         }
         if case .peopleSearch = endpoint {
             let roles = ["actor", "director", "writer"]
