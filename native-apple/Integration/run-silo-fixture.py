@@ -10,6 +10,9 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 
+TOKENS = {"access_token": "fixture-access", "refresh_token": "fixture-refresh", "expires_in": 3600,
+          "user": {"id": "viewer", "username": "viewer"}}
+
 TITLE = {
     "content_id": "movie-fixture",
     "type": "movie",
@@ -61,6 +64,8 @@ class Fixture(BaseHTTPRequestHandler):
                 self.json({"mediaRequests": self.server.media_requests, "position": self.server.position})
         elif path == "/api/v2/system/info":
             self.json({"api_major": 2, "server_version": "fixture"})
+        elif path == "/api/v2/auth/device/capability" and not self.has_account():
+            self.json({"state": "available", "cancel": True})
         elif path == "/api/v2/profiles" and self.has_account():
             self.json({"items": [{"id": "fixture-family", "name": "Family", "has_pin": True, "is_primary": True}]})
         elif path == "/api/v2/user/libraries" and self.has_profile():
@@ -85,10 +90,22 @@ class Fixture(BaseHTTPRequestHandler):
         body = self.body()
         if path == "/api/v2/auth/login":
             if body == {"username": "viewer", "password": "fixture-password"}:
-                self.json({"access_token": "fixture-access", "refresh_token": "fixture-refresh", "expires_in": 3600,
-                           "user": {"id": "viewer", "username": "viewer"}})
+                self.json(TOKENS)
             else:
                 self.json({"code": "invalid_token"}, 401)
+        elif path == "/api/v2/auth/device/start" and not self.has_account():
+            with self.server.state_lock:
+                self.server.device_approved = False
+            self.json({"device_code": "fixture-device", "user_code": "4821-7730", "expires_in": 120,
+                       "interval": 1, "verification_uri_complete": "/activate?code=48217730"}, 201)
+        elif path == "/api/v2/auth/device/poll" and body.get("device_code") == "fixture-device" and not self.has_account():
+            with self.server.state_lock:
+                approved = self.server.device_approved
+            self.json({"status": "approved", "tokens": TOKENS} if approved else {"status": "pending", "poll_after": 1})
+        elif path == "/fixture/approve-device":
+            with self.server.state_lock:
+                self.server.device_approved = True
+            self.response(204)
         elif path == "/api/v2/profiles/fixture-family/verify-pin" and self.has_account():
             self.json({"valid": True, "profile_token": "fixture-proof"} if body.get("pin") == "1234" else {"valid": False})
         elif path == "/api/v2/playback/start" and self.has_profile():
@@ -157,6 +174,7 @@ def main():
         server.state_lock = threading.Lock()
         server.position = None
         server.media_requests = 0
+        server.device_approved = False
         print(f"MOONFIN_SILO_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()
 

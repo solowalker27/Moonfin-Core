@@ -1,6 +1,12 @@
 import SwiftUI
 
 struct SiloConnectionView: View {
+    private struct PendingDevice {
+        let client: SiloClient
+        let challenge: SiloDeviceChallenge
+        let opened: Bool
+    }
+
     let deviceID: String
     let saved: SiloSavedAccount?
     let store: SiloCredentialStore?
@@ -12,6 +18,8 @@ struct SiloConnectionView: View {
     @State private var confirmation = ""
     @State private var pin = ""
     @State private var client: SiloClient?
+    @State private var pendingDevice: PendingDevice?
+    @State private var showsApproval = false
     @State private var account: SiloAccount?
     @State private var changingPassword = false
     @State private var profiles: [SiloProfile]?
@@ -35,7 +43,10 @@ struct SiloConnectionView: View {
                     .id(activeProfile.id)
             } else {
                 Form {
-                    if changingPassword {
+                    if let pendingDevice {
+                        SiloDeviceCodeSection(challenge: pendingDevice.challenge, opened: pendingDevice.opened,
+                                              cancel: cancelDeviceSignIn)
+                    } else if changingPassword {
                         changePasswordForm
                     } else if let lockedProfile {
                         pinForm(lockedProfile)
@@ -55,6 +66,10 @@ struct SiloConnectionView: View {
         }
         .navigationTitle(activeProfile.map { "\($0.name) · Silo" } ?? "Silo")
         .task { restoreSavedAccount() }
+        .task(id: pendingDevice?.challenge.id) { await waitForDeviceSignIn() }
+        .sheet(isPresented: $showsApproval) {
+            if let client { SiloApproveDeviceView(client: client) }
+        }
         .toolbar {
             if client != nil {
                 ToolbarItem(placement: .primaryAction) {
@@ -62,6 +77,7 @@ struct SiloConnectionView: View {
                         if activeProfile != nil {
                             Button("Switch Profile", systemImage: "person.2", action: switchProfile)
                         }
+                        Button("Approve Another Device", systemImage: "checkmark.circle") { showsApproval = true }
                         Button("Sign Out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive, action: signOut)
                     }
                     .disabled(operation != nil)
@@ -89,6 +105,9 @@ struct SiloConnectionView: View {
                 .disabled(operation != nil || address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                           username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
                 .accessibilityIdentifier("silo.signIn")
+            Button("Sign In with a Code", systemImage: "qrcode", action: beginDeviceSignIn)
+                .disabled(operation != nil || address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .accessibilityIdentifier("silo.deviceSignIn")
         }
     }
 
@@ -175,14 +194,65 @@ struct SiloConnectionView: View {
             try await connection.checkServer()
             let result = try await connection.signIn(username: username.trimmingCharacters(in: .whitespacesAndNewlines),
                                                       password: password)
-            client = connection
-            account = result
-            changingPassword = result.passwordChangeRequired
-            if !changingPassword {
-                password = ""
-                await save(result, with: connection)
-                profiles = try await connection.profiles()
+            try await completeSignIn(result, connection: connection)
+        }
+    }
+
+    private func beginDeviceSignIn() {
+        run {
+            let url = try ServerAddress.parse(address)
+            let connection = SiloClient(baseURL: url, deviceID: deviceID)
+            try await connection.checkServer()
+            let challenge = try await connection.beginDeviceSignIn()
+            password = ""
+            pendingDevice = PendingDevice(client: connection, challenge: challenge, opened: false)
+        }
+    }
+
+    private func waitForDeviceSignIn() async {
+        guard let initial = pendingDevice else { return }
+        let id = initial.challenge.id
+        do {
+            while let current = pendingDevice, current.challenge.id == id {
+                let remaining = current.challenge.expiresAt.timeIntervalSinceNow
+                if remaining > 0 {
+                    try await Task.sleep(for: .seconds(min(current.challenge.interval, remaining)))
+                }
+                let poll = try await current.client.pollDeviceSignIn(current.challenge)
+                try Task.checkCancellation()
+                guard pendingDevice?.challenge.id == id else { return }
+                switch poll {
+                case .pending(let updated, let opened):
+                    pendingDevice = PendingDevice(client: current.client, challenge: updated, opened: opened)
+                case .approved(let account):
+                    try await completeSignIn(account, connection: current.client)
+                    pendingDevice = nil
+                    return
+                }
             }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard pendingDevice?.challenge.id == id else { return }
+            pendingDevice = nil
+            if !handleSessionError(error) { self.error = error.localizedDescription }
+        }
+    }
+
+    private func cancelDeviceSignIn() {
+        guard let pending = pendingDevice else { return }
+        pendingDevice = nil
+        run { try await pending.client.cancelDeviceSignIn(pending.challenge) }
+    }
+
+    private func completeSignIn(_ result: SiloAccount, connection: SiloClient) async throws {
+        client = connection
+        account = result
+        changingPassword = result.passwordChangeRequired
+        if !changingPassword {
+            password = ""
+            await save(result, with: connection)
+            profiles = try await connection.profiles()
         }
     }
 
@@ -238,6 +308,8 @@ struct SiloConnectionView: View {
 
     private func reset() {
         client = nil
+        pendingDevice = nil
+        showsApproval = false
         account = nil
         profiles = nil
         activeProfile = nil

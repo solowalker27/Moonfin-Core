@@ -4,6 +4,7 @@ enum SiloClientError: LocalizedError {
     case invalidResponse, notSilo, unsupportedAPI(Int), signedOut, http(Int)
     case profileRequired, pinRequired, invalidPIN, pinLocked, searchUnavailable
     case playbackUnavailable, incompatibleStream, invalidItem, invalidRating
+    case deviceSignInUnavailable, deviceSignInEnded, deviceSignInDenied, invalidDeviceCode
 
     var errorDescription: String? {
         switch self {
@@ -24,6 +25,10 @@ enum SiloClientError: LocalizedError {
         case .incompatibleStream: "Silo couldn’t provide a stream this player can open."
         case .invalidItem: "This Silo item does not support that action."
         case .invalidRating: "Choose a rating from one to five stars."
+        case .deviceSignInUnavailable: "This server has disabled sign-in with a code."
+        case .deviceSignInEnded: "This sign-in code has expired or was already used."
+        case .deviceSignInDenied: "The other device declined this sign-in."
+        case .invalidDeviceCode: "Enter the eight-digit Silo sign-in code."
         }
     }
 }
@@ -65,6 +70,8 @@ actor SiloClient {
     private var profileSelection = UUID()
     private var refreshTask: Task<SiloCredentials, Error>?
     private var searchCapabilities: (SearchCapabilities, Date)?
+    private var deviceChallenge: SiloDeviceChallenge?
+    private var pollingChallengeID: UUID?
 
     init(baseURL: URL, deviceID: String, transport: @escaping Transport = { request in
         let (data, response) = try await MediaServer.response(for: request)
@@ -104,6 +111,135 @@ actor SiloClient {
         guard let account = response.user else { throw SiloClientError.invalidResponse }
         tokens = try Self.credentials(response)
         return account
+    }
+
+    func beginDeviceSignIn() async throws -> SiloDeviceChallenge {
+        struct Capability: Decodable {
+            let state: String
+            let allowed: Bool?
+            let cancel: Bool?
+        }
+        struct Start: Decodable {
+            let code: String
+            let userCode: String
+            let verification: String?
+            let verificationComplete: String?
+            let expiresAt: String?
+            let expiresIn: TimeInterval?
+            let interval: TimeInterval?
+
+            enum CodingKeys: String, CodingKey {
+                case code = "device_code"
+                case userCode = "user_code"
+                case verification = "verification_uri"
+                case verificationComplete = "verification_uri_complete"
+                case expiresAt = "expires_at"
+                case expiresIn = "expires_in"
+                case interval
+            }
+        }
+        resetSession()
+        let generation = loginGeneration
+        let capability: Capability
+        do {
+            capability = try await decoded(["auth", "device", "capability"], scope: .anonymous)
+        } catch SiloClientError.http(404) {
+            throw SiloClientError.deviceSignInUnavailable
+        }
+        guard capability.state == "available", capability.allowed != false else {
+            throw SiloClientError.deviceSignInUnavailable
+        }
+        guard generation == loginGeneration else { throw CancellationError() }
+        let payload = try JSONEncoder().encode(["device_name": Self.deviceName, "device_platform": Self.platform])
+        let start: Start = try await decoded(["auth", "device", "start"], method: "POST", body: payload, scope: .anonymous)
+        guard generation == loginGeneration else { throw CancellationError() }
+        guard !start.code.isEmpty, let digits = SiloDeviceChallenge.digits(start.userCode) else {
+            throw SiloClientError.invalidResponse
+        }
+        let result = SiloDeviceChallenge(
+            id: UUID(), secret: start.code, displayCode: String(digits.prefix(4)) + "-" + String(digits.suffix(4)),
+            verificationURL: artworkURL(start.verificationComplete) ?? artworkURL(start.verification),
+            expiresAt: Self.parseDate(start.expiresAt) ?? Date().addingTimeInterval(max(0, start.expiresIn ?? 900)),
+            interval: SiloDeviceChallenge.pollInterval(start.interval), supportsCancel: capability.cancel == true)
+        deviceChallenge = result
+        return result
+    }
+
+    func pollDeviceSignIn(_ challenge: SiloDeviceChallenge) async throws -> SiloDeviceCodePoll {
+        struct Poll: Decodable {
+            let status: String
+            let interval: TimeInterval?
+            let opened: Bool?
+            let expiresAt: String?
+            let tokens: TokenResponse?
+
+            enum CodingKeys: String, CodingKey {
+                case status, opened, tokens
+                case interval = "poll_after"
+                case expiresAt = "expires_at"
+            }
+        }
+        guard var current = deviceChallenge, current.id == challenge.id else {
+            throw SiloClientError.deviceSignInEnded
+        }
+        guard Date() < current.expiresAt else {
+            deviceChallenge = nil
+            throw SiloClientError.deviceSignInEnded
+        }
+        guard pollingChallengeID == nil else { throw CancellationError() }
+        pollingChallengeID = current.id
+        defer { if pollingChallengeID == challenge.id { pollingChallengeID = nil } }
+        let payload = try JSONEncoder().encode(["device_code": current.secret])
+        let poll: Poll
+        do {
+            poll = try await decoded(["auth", "device", "poll"], method: "POST", body: payload, scope: .anonymous)
+        } catch SiloClientError.http(404), SiloClientError.http(410) {
+            if deviceChallenge?.id == challenge.id { deviceChallenge = nil }
+            throw SiloClientError.deviceSignInEnded
+        }
+        guard deviceChallenge?.id == challenge.id else { throw CancellationError() }
+        switch poll.status {
+        case "pending":
+            current.interval = SiloDeviceChallenge.pollInterval(poll.interval ?? current.interval)
+            current.expiresAt = Self.parseDate(poll.expiresAt) ?? current.expiresAt
+            deviceChallenge = current
+            return .pending(current, opened: poll.opened == true)
+        case "approved":
+            deviceChallenge = nil
+            guard let response = poll.tokens, let account = response.user else { throw SiloClientError.invalidResponse }
+            tokens = try Self.credentials(response)
+            return .approved(account)
+        case "denied":
+            deviceChallenge = nil
+            throw SiloClientError.deviceSignInDenied
+        default:
+            deviceChallenge = nil
+            throw SiloClientError.deviceSignInEnded
+        }
+    }
+
+    func cancelDeviceSignIn(_ challenge: SiloDeviceChallenge) async throws {
+        guard deviceChallenge?.id == challenge.id else { return }
+        deviceChallenge = nil
+        guard challenge.supportsCancel else { return }
+        let payload = try JSONEncoder().encode(["device_code": challenge.secret])
+        do {
+            try await send(["auth", "device", "cancel"], method: "POST", body: payload, scope: .anonymous)
+        } catch SiloClientError.http(404), SiloClientError.http(409), SiloClientError.http(410) {
+            // The other device can finish or cancel at the same time.
+        }
+    }
+
+    func approveDeviceSignIn(_ rawCode: String) async throws -> Bool {
+        struct Approval: Decodable { let status: String }
+        guard let code = SiloDeviceChallenge.digits(rawCode) else { throw SiloClientError.invalidDeviceCode }
+        let payload = try JSONEncoder().encode(["code": code])
+        do {
+            let approval: Approval = try await decoded(["auth", "device", "approve"], method: "POST", body: payload, scope: .account)
+            return approval.status == "approved"
+        } catch SiloClientError.http(404), SiloClientError.http(409), SiloClientError.http(410) {
+            return false
+        }
     }
 
     func saveAccount(_ account: SiloAccount, to store: SiloCredentialStore) throws -> SiloSavedAccount {
@@ -178,10 +314,7 @@ actor SiloClient {
         }
         guard generation == loginGeneration, selection == profileSelection else { throw CancellationError() }
         guard response.valid, let proof = response.token, !proof.isEmpty else { throw SiloClientError.invalidPIN }
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let expires = response.expiresAt.flatMap { iso.date(from: $0) ?? ISO8601DateFormatter().date(from: $0) }
-        profile = ProfileScope(id: choice.id, proof: proof, expires: expires)
+        profile = ProfileScope(id: choice.id, proof: proof, expires: Self.parseDate(response.expiresAt))
     }
 
     func clearProfile() {
@@ -390,15 +523,8 @@ actor SiloClient {
             if let proof = profile.proof { result.setValue(proof, forHTTPHeaderField: "X-Profile-Token") }
         }
         if !deviceID.isEmpty { result.setValue(deviceID, forHTTPHeaderField: "X-Silo-Device-Id") }
-        #if os(tvOS)
-        let platform = "tvos"
-        let device = "Apple TV"
-        #else
-        let platform = "ios"
-        let device = "iPhone or iPad"
-        #endif
-        result.setValue(device, forHTTPHeaderField: "X-Silo-Device-Name")
-        result.setValue(platform, forHTTPHeaderField: "X-Silo-Device-Platform")
+        result.setValue(Self.deviceName, forHTTPHeaderField: "X-Silo-Device-Name")
+        result.setValue(Self.platform, forHTTPHeaderField: "X-Silo-Device-Platform")
         result.setValue("Moonfin", forHTTPHeaderField: "X-Silo-Client")
         result.setValue(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1",
                         forHTTPHeaderField: "X-Silo-Client-Version")
@@ -409,6 +535,8 @@ actor SiloClient {
         loginGeneration = UUID()
         tokens = nil
         persistence = nil
+        deviceChallenge = nil
+        pollingChallengeID = nil
         refreshTask?.cancel()
         refreshTask = nil
         clearProfile()
@@ -464,6 +592,21 @@ actor SiloClient {
             throw error
         }
     }
+
+    private static func parseDate(_ value: String?) -> Date? {
+        guard let value else { return nil }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return iso.date(from: value) ?? ISO8601DateFormatter().date(from: value)
+    }
+
+    #if os(tvOS)
+    private static let platform = "tvos"
+    private static let deviceName = "Apple TV"
+    #else
+    private static let platform = "ios"
+    private static let deviceName = "iPhone or iPad"
+    #endif
 
     private static func credentials(_ response: TokenResponse) throws -> SiloCredentials {
         guard !response.accessToken.isEmpty, !response.refreshToken.isEmpty else {

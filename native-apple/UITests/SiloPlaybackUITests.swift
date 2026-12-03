@@ -56,6 +56,34 @@ final class SiloPlaybackUITests: XCTestCase {
         XCTFail("The server should receive a final playback sample.")
     }
 
+    @MainActor
+    func testDeviceCodeShowsApprovalPageAndOpensHouseholdProfiles() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_FIXTURE_URL"],
+              let address = URL(string: input) else {
+            throw XCTSkip("Run this opt-in test with the local Silo fixture server.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+
+        if app.buttons["setup.continue"].exists { tap(app.buttons["setup.continue"]) }
+        tap(app.descendants(matching: .any)["login.silo"].firstMatch)
+        type(address.absoluteString, into: app.textFields["silo.address"])
+        tap(app.buttons["silo.deviceSignIn"])
+        let code = app.staticTexts["silo.deviceCode"]
+        XCTAssertTrue(code.waitForExistence(timeout: 10))
+        XCTAssertEqual(code.label, "4821-7730")
+        XCTAssertTrue(app.descendants(matching: .any)["silo.deviceCode.link"].firstMatch.exists)
+
+        var approval = URLRequest(url: address.appendingPathComponent("fixture/approve-device"))
+        approval.httpMethod = "POST"
+        let (_, response) = try await URLSession.shared.data(for: approval)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        XCTAssertTrue(app.buttons["silo.profile.fixture-family"].waitForExistence(timeout: 15))
+        XCTAssertFalse(code.exists)
+    }
+
     private struct Receipt: Decodable {
         let mediaRequests: Int
         let position: Double?
