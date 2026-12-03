@@ -32,3 +32,16 @@ struct PlaybackRequest: Identifiable {
         return ReaderBookmarkKey(accountID: accountID, itemID: itemID)
     }
 }
+
+extension PlaybackRequest {
+    func replacingLiveChannel(with channel: LiveTVItem, session: ServerSession) -> PlaybackRequest? {
+        guard isLive, !isAudio, localURL == nil, session.kind != .plex, !session.token.isEmpty,
+              accountID == session.accountID, serverURL == session.baseURL, serverKind == session.kind,
+              userID == session.userID, deviceID == session.deviceID, accessToken == session.token,
+              authorization == session.authorization, !channel.id.isEmpty, channel.id != itemID else { return nil }
+        return PlaybackRequest(title: channel.name, itemID: channel.id, serverURL: session.baseURL,
+                               userID: session.userID, authorization: session.authorization, accessToken: session.token,
+                               usesJellyfinEDL: false, isLive: true, deviceID: session.deviceID,
+                               maxStreamingBitrate: maxStreamingBitrate, serverKind: session.kind, accountID: session.accountID)
+    }
+}

@@ -213,11 +213,12 @@ struct PlaybackServer {
         }
     }
 
+    @discardableResult
     func report(_ event: PlaybackEvent, stream: Stream, seconds: Double, paused: Bool, muted: Bool,
-                volume: Int? = nil, canSeek: Bool? = nil) async {
+                volume: Int? = nil, canSeek: Bool? = nil) async -> Bool {
         if let plex {
             await plex.report(event, playback: request, stream: stream, seconds: seconds, paused: paused)
-            return
+            return true
         }
         let ticks = Int64(exactly: (seconds * 10_000_000).rounded()) ?? 0
         var payload: [String: Any] = [
@@ -232,21 +233,29 @@ struct PlaybackServer {
         payload["VolumeLevel"] = volume
         payload["MediaSourceId"] = stream.sourceID
         payload["PlaySessionId"] = stream.sessionID
-        payload["LiveStreamId"] = stream.liveStreamID
+        if event != .stop {
+            payload["LiveStreamId"] = stream.liveStreamID
+        }
 
-        _ = try? await send(baseURL.appending(path: event.rawValue), method: "POST", body: payload)
-        if event == .stop { await release(stream) }
+        // Jellyfin also releases a tuner when a stop report includes its ID.
+        // Leave that release to the explicit close so shared viewers stay connected.
+        let reported = (try? await send(baseURL.appending(path: event.rawValue), method: "POST", body: payload)) != nil
+        guard event == .stop else { return reported }
+        let released = await release(stream)
+        return reported && released
     }
 
-    func release(_ stream: Stream) async {
+    @discardableResult
+    func release(_ stream: Stream) async -> Bool {
         if let plex {
             await plex.release(stream, isAudio: request.isAudio)
-            return
+            return true
         }
+        var released = true
         if let liveStreamID = stream.liveStreamID {
             let url = baseURL.appending(path: "LiveStreams/Close")
                 .appending(queryItems: [URLQueryItem(name: "LiveStreamId", value: liveStreamID)])
-            _ = try? await send(url, method: "POST")
+            released = (try? await send(url, method: "POST")) != nil
         }
         if stream.method == "Transcode", let deviceID = request.deviceID, let sessionID = stream.sessionID {
             let url = baseURL.appending(path: "Videos/ActiveEncodings").appending(queryItems: [
@@ -255,6 +264,7 @@ struct PlaybackServer {
             ])
             _ = try? await send(url, method: "DELETE")
         }
+        return released
     }
 
     private func send(_ url: URL, method: String = "GET", body: [String: Any]? = nil, timeout: TimeInterval = 15) async throws -> Data {

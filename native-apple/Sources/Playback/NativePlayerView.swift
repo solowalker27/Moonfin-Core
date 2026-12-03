@@ -11,6 +11,10 @@ struct NativePlayerView: View {
     @State private var showsNavigation = false
     @State private var showsPlaybackInformation = false
     @State private var showsAudiobookControls = false
+    @State private var showsLiveChannels = false
+    @State private var pendingLiveChannel: LiveTVItem?
+    @State private var channelSwitch: Task<Void, Never>?
+    @State private var channelError: String?
     #if os(iOS)
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @FocusState private var playerKeyboardFocused: Bool
@@ -40,6 +44,7 @@ struct NativePlayerView: View {
     }
     let remoteSignal: RemotePlaybackSignal?
     let liveTVSession: ServerSession?
+    let onLiveChannelSelected: ((PlaybackRequest) -> Void)?
     @Environment(RemotePlaybackVolumeControl.self) private var remoteVolume: RemotePlaybackVolumeControl?
     let allowsKeyboardInput: Bool
     let hasNextAudioItem: Bool
@@ -56,6 +61,7 @@ struct NativePlayerView: View {
         watchParty: MoonbaseWatchPartyPlayer? = nil,
         remoteSignal: RemotePlaybackSignal? = nil,
         liveTVSession: ServerSession? = nil,
+        onLiveChannelSelected: ((PlaybackRequest) -> Void)? = nil,
         allowsKeyboardInput: Bool = true,
         hasNextAudioItem: Bool = false,
         onQueueStep: ((PlaybackKeyboardAction) -> Bool)? = nil
@@ -70,6 +76,7 @@ struct NativePlayerView: View {
         self.watchParty = watchParty
         self.remoteSignal = remoteSignal
         self.liveTVSession = liveTVSession
+        self.onLiveChannelSelected = onLiveChannelSelected
         self.allowsKeyboardInput = allowsKeyboardInput
         self.hasNextAudioItem = hasNextAudioItem
         self.onQueueStep = onQueueStep
@@ -89,7 +96,11 @@ struct NativePlayerView: View {
                 .accessibilityHidden(showsNowPlaying || synchronized)
                 .accessibilityIdentifier("playback-screen")
 
-            if session.liveRecoveryAttempt != nil {
+            if channelSwitch != nil {
+                ProgressView("Switching Channel…")
+                    .tint(.white)
+                    .foregroundStyle(.white)
+            } else if session.liveRecoveryAttempt != nil {
                 ProgressView("Reconnecting…")
                     .tint(.white)
                     .foregroundStyle(.white)
@@ -146,6 +157,13 @@ struct NativePlayerView: View {
                 if !synchronized, !session.isLoading, !session.isFinished, session.prompt == nil,
                    let liveTVSession, liveTVSession.kind != .plex {
                     LiveTVPlaybackRecordingButton(client: LiveTVClient(session: liveTVSession), channelID: session.request.itemID)
+                    if onLiveChannelSelected != nil {
+                        Button("Channels", systemImage: "list.bullet.rectangle") { showsLiveChannels = true }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.glass)
+                            .disabled(!session.canSwitchLiveChannel || channelSwitch != nil)
+                            .accessibilityIdentifier("playback.liveChannels")
+                    }
                 }
                 if session.audioTracks.count > 1, !session.isFinished, session.prompt == nil {
                     NativeAudioTrackMenu(session: session)
@@ -256,6 +274,19 @@ struct NativePlayerView: View {
         .sheet(isPresented: $showsNavigation, onDismiss: session.resumeAfterNavigation) {
             PlaybackNavigationView(session: session)
         }
+        .sheet(isPresented: $showsLiveChannels, onDismiss: switchToSelectedLiveChannel) {
+            if let liveTVSession {
+                LiveTVChannelPicker(client: LiveTVClient(session: liveTVSession), currentChannelID: session.request.itemID) { channel in
+                    pendingLiveChannel = channel
+                    showsLiveChannels = false
+                }
+            }
+        }
+        .alert("Live TV Channel", isPresented: Binding(
+            get: { channelError != nil }, set: { if !$0 { channelError = nil } }
+        )) {
+            Button("OK", role: .cancel) { channelError = nil }
+        } message: { Text(channelError ?? "") }
         .sheet(isPresented: $showsPlaybackInformation) {
             PlaybackInformationView(session: session)
         }
@@ -313,7 +344,11 @@ struct NativePlayerView: View {
             case .previous, .next, .stop: break
             }
         }
-        .onDisappear { session.stop() }
+        .onDisappear {
+            pendingLiveChannel = nil
+            channelSwitch?.cancel()
+            session.stop()
+        }
         .onChange(of: session.isFinished) { _, finished in
             if finished { onFinish() }
         }
@@ -434,6 +469,7 @@ struct NativePlayerView: View {
     #if os(iOS)
     private var keyboardAvailable: Bool {
         allowsKeyboardInput && !voiceOverEnabled && !showsNavigation && !showsPlaybackInformation && !showsAudiobookControls
+            && !showsLiveChannels && channelSwitch == nil && channelError == nil
             && session.prompt == nil && session.subtitleError == nil && syncPlay?.coordinator.error == nil
     }
 
@@ -485,11 +521,31 @@ struct NativePlayerView: View {
     }
     #endif
 
+    private func switchToSelectedLiveChannel() {
+        let channel = pendingLiveChannel
+        pendingLiveChannel = nil
+        guard let channel, let liveTVSession, channelSwitch == nil, let onLiveChannelSelected,
+              let request = session.request.replacingLiveChannel(with: channel, session: liveTVSession) else { return }
+        channelSwitch = Task {
+            defer { channelSwitch = nil }
+            do {
+                try await session.finishForLiveChannelChange()
+                if !Task.isCancelled { onLiveChannelSelected(request) }
+            } catch where Task.isCancelled {
+                return
+            } catch {
+                channelError = (error as? PlaybackFailure)?.message ?? error.localizedDescription
+            }
+        }
+    }
+
     private func close() {
         if let syncPlay {
             syncPlay.stop()
             return
         }
+        pendingLiveChannel = nil
+        channelSwitch?.cancel()
         session.stop()
         if let onClose { onClose() } else { dismiss() }
     }

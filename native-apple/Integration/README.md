@@ -206,3 +206,9 @@ The runner builds Moonbase for Jellyfin 10.10.7 and supplies two synthetic XMLTV
 ## Moonbase incomplete recordings
 
 Run `python3 native-apple/Integration/run-moonbase-incomplete-recordings-fixture.py jellyfin` and `python3 native-apple/Integration/run-moonbase-incomplete-recordings-fixture.py emby`. Set `TEST_RUNNER_MOONFIN_JELLYFIN_INCOMPLETE_URL` and `TEST_RUNNER_MOONFIN_EMBY_INCOMPLETE_URL` to the printed addresses for `MoonbaseIncompleteRecordingsUITests`. The fixtures verify scoped DVR badges and confirmation of Keep as Complete for exactly one recording after the app rechecks the viewer’s permissions and the recording’s current state.
+
+## Live TV channel selection and favorites
+
+Run `python3 native-apple/Integration/run-live-channel-picker-fixture.py jellyfin` and `python3 native-apple/Integration/run-live-channel-picker-fixture.py emby`. Set `TEST_RUNNER_MOONFIN_JELLYFIN_CHANNEL_FIXTURE_URL` and `TEST_RUNNER_MOONFIN_EMBY_CHANNEL_FIXTURE_URL` to their printed addresses for the signed iPhone channel-picker tests. Run a separate Jellyfin fixture with `--reject-close` and set `TEST_RUNNER_MOONFIN_FAILED_CHANNEL_CLOSE_URL` for the tuner refusal case.
+
+The fixtures serve rolling HLS and require authenticated favorite mutations. They check that each successful switch reports stop and closes the old tuner before requesting the next channel, and that a refused tuner closure leaves the next tuner unopened. A stop report identifies the playback session and the separate close request releases the shared tuner exactly once.

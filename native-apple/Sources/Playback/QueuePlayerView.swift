@@ -81,6 +81,10 @@ struct QueuePlayerView: View {
             if queue.playbackID == playbackID { stillWatching.noteActivity() }
         }, onClose: onClose, remoteSignal: transportPlayerID == playbackID ? transportSignal : nil,
            liveTVSession: request.isLive && kidsModePolicy.allows(.liveTV) ? liveTVSession : nil,
+           onLiveChannelSelected: { next in
+               guard queue.playbackID == playbackID, kidsModePolicy.allows(.liveTV) else { return }
+               queue = PlaybackQueue(request: next)
+           },
            allowsKeyboardInput: !showsQueue && stillWatching.pending == nil,
            hasNextAudioItem: !queue.upcoming.isEmpty, onQueueStep: { action in
             guard queue.playbackID == playbackID else { return false }

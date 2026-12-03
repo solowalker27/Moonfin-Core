@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Serve two authenticated channels and enforce tuner handoff order over rolling HLS."""
+
+import argparse
+from datetime import datetime, timedelta, timezone
+from http.server import ThreadingHTTPServer
+import json
+from pathlib import Path
+from runpy import run_path
+from tempfile import TemporaryDirectory
+from threading import Lock
+import time
+from urllib.parse import parse_qs, urlsplit
+
+
+DVR = run_path(Path(__file__).with_name("run-dvr-series-fixture.py"))
+generate_segments = run_path(Path(__file__).with_name("run-live-hls-fixture.py"))["generate_segments"]
+TOKEN = DVR["TOKEN"]
+CHANNELS = (
+    {"Id": "alpha", "Name": "Alpha Channel", "ChannelNumber": "12"},
+    {"Id": "beta", "Name": "Beta Channel", "ChannelNumber": "101.2"},
+)
+
+
+class Fixture(DVR["Fixture"]):
+    def reject(self):
+        with self.server.lock:
+            self.server.state["invalidRequests"] += 1
+        self.reply(422)
+
+    def media_response(self, channel, contents, mime):
+        with self.server.lock:
+            self.server.state["media"][channel] += 1
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(contents)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        try:
+            self.wfile.write(contents)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def do_GET(self):
+        route = urlsplit(self.path)
+        query = parse_qs(route.query)
+        if route.path == "/fixture/state":
+            with self.server.lock:
+                return self.reply(200, self.server.state)
+        if route.path.startswith("/live/"):
+            _, channel, asset = route.path.strip("/").split("/")
+            with self.server.lock:
+                valid = channel == self.server.active
+            if not valid or query.get("api_key") != [TOKEN]:
+                return self.reply(404)
+            if asset == "index.m3u8":
+                if any(query.get(key) != [channel + suffix] for key, suffix in [
+                    ("MediaSourceId", "-source"), ("PlaySessionId", "-session"), ("LiveStreamId", "-tuner"),
+                ]):
+                    return self.reject()
+                with self.server.lock:
+                    start = min(int((time.monotonic() - self.server.clock) / 2), len(self.server.segments) - 40)
+                lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:2",
+                         f"#EXT-X-MEDIA-SEQUENCE:{start}", "#EXT-X-INDEPENDENT-SEGMENTS"]
+                for duration, segment in self.server.segments[start:start + 40]:
+                    lines.extend([f"#EXTINF:{duration},", f"/live/{channel}/{segment}?api_key={TOKEN}"])
+                return self.media_response(channel, ("\n".join(lines) + "\n").encode(), "application/vnd.apple.mpegurl")
+            if asset in self.server.media:
+                return self.media_response(channel, self.server.media[asset], "video/mp2t")
+            return self.reply(404)
+        if route.path in ("/LiveTv/Channels", "/LiveTv/Programs", "/LiveTv/Timers"):
+            if not self.authenticated() or query.get("UserId") != ["viewer"]:
+                return self.reply(401)
+            if route.path == "/LiveTv/Channels":
+                if query.get("EnableUserData") != ["true"] or query.get("AddCurrentProgram") != ["true"]:
+                    return self.reject()
+                with self.server.lock:
+                    rows = [
+                        dict(channel, UserData={"IsFavorite": channel["Id"] in self.server.favorites},
+                             CurrentProgram=self.program(channel["Id"]))
+                        for channel in CHANNELS
+                    ]
+                return self.reply(200, {"Items": rows})
+            if route.path == "/LiveTv/Programs":
+                channels = query.get("ChannelIds", [""])[0].split(",")
+                if all(channel in ("alpha", "beta") for channel in channels):
+                    return self.reply(200, {"Items": [self.program(channel) for channel in channels]})
+                return self.reject()
+            return self.reply(200, {"Items": []})
+        return super().do_GET()
+
+    def program(self, channel):
+        return {
+            "Id": channel + "-program", "Name": channel.capitalize() + " Program",
+            "ChannelId": channel, "StartDate": self.server.start.isoformat(), "EndDate": self.server.end.isoformat(),
+        }
+
+    def favorite(self, path, enabled):
+        prefix = "/UserFavoriteItems/" if self.server.provider == "jellyfin" else "/Users/viewer/FavoriteItems/"
+        if not self.authenticated():
+            return self.reply(401)
+        if path != prefix + "beta":
+            return self.reject()
+        with self.server.lock:
+            if enabled:
+                self.server.favorites.add("beta")
+            else:
+                self.server.favorites.discard("beta")
+            prefix = "+" if enabled else "-"
+            self.server.state["favoriteChanges"].append(prefix + "beta")
+        self.reply(204)
+
+    def do_POST(self):
+        route = urlsplit(self.path)
+        path = route.path
+        if path == "/Users/AuthenticateByName":
+            return super().do_POST()
+        if "FavoriteItems" in path:
+            return self.favorite(path, enabled=True)
+        if not self.authenticated():
+            return self.reply(401)
+        payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or "{}")
+        if path == "/LiveStreams/Close":
+            return self.close_tuner(route.query)
+        with self.server.lock:
+            state = self.server.state
+            channel = self.server.active
+            if path in ("/Items/alpha/PlaybackInfo", "/Items/beta/PlaybackInfo"):
+                requested = path.split("/")[2]
+                ordered = state["lifecycle"] in ([], ["prepare:alpha", "start:alpha", "stop:alpha", "close:alpha"])
+                expected = "alpha" if not state["lifecycle"] else "beta"
+                if channel is None and ordered and expected == requested and payload.get("AutoOpenLiveStream") is True:
+                    self.server.active = requested
+                    self.server.clock = time.monotonic()
+                    state["lifecycle"].append("prepare:" + requested)
+                    return self.reply(200, {
+                        "PlaySessionId": requested + "-session",
+                        "MediaSources": [{
+                            "Id": requested + "-source", "LiveStreamId": requested + "-tuner", "Container": "ts",
+                            "SupportsDirectStream": True, "DirectStreamUrl": f"/live/{requested}/index.m3u8",
+                        }],
+                    })
+                state["invalidRequests"] += 1
+                return self.reply(422)
+            if path.startswith("/Sessions/Playing"):
+                # A second release would drop another viewer from the shared tuner.
+                reported_tuner = None if path.endswith("/Stopped") or channel is None else channel + "-tuner"
+                if channel is None or any(payload.get(key) != value for key, value in [
+                    ("ItemId", channel), ("PlaySessionId", channel + "-session"),
+                    ("LiveStreamId", reported_tuner), ("MediaSourceId", channel + "-source"),
+                ]):
+                    state["invalidRequests"] += 1
+                    return self.reply(422)
+                if path == "/Sessions/Playing":
+                    state["lifecycle"].append("start:" + channel)
+                elif path == "/Sessions/Playing/Stopped":
+                    state["lifecycle"].append("stop:" + channel)
+                return self.reply(204)
+        return self.reply(404)
+
+    def close_tuner(self, query):
+        with self.server.lock:
+            channel = self.server.active
+            state = self.server.state
+            if channel is None or parse_qs(query).get("LiveStreamId") != [channel + "-tuner"] or state["lifecycle"][-1] != "stop:" + channel:
+                state["invalidRequests"] += 1
+                return self.reply(422)
+        # Leave the old tuner active while simulating the release request.
+        time.sleep(0.25)
+        with self.server.lock:
+            if self.server.reject_close:
+                state["lifecycle"].append("close-failed:" + channel)
+                return self.reply(503)
+            state["lifecycle"].append("close:" + channel)
+            self.server.active = None
+        return self.reply(204)
+
+    def do_DELETE(self):
+        route = urlsplit(self.path)
+        if "FavoriteItems" in route.path:
+            return self.favorite(route.path, enabled=False)
+        self.reply(404)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("provider", choices=["jellyfin", "emby"])
+    parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--reject-close", action="store_true")
+    args = parser.parse_args()
+    with TemporaryDirectory(prefix="moonfin-channel-picker-") as temp:
+        folder = Path(temp)
+        segments = generate_segments(folder)
+        with ThreadingHTTPServer(("127.0.0.1", args.port), Fixture) as server:
+            server.provider = args.provider
+            server.reject_close = args.reject_close
+            server.segments = segments
+            server.media = {segment: (folder / segment).read_bytes() for _, segment in segments}
+            server.lock = Lock()
+            server.favorites = {"alpha"}
+            server.active = None
+            server.clock = time.monotonic()
+            now = datetime.now(timezone.utc)
+            server.start = now - timedelta(minutes=5)
+            server.end = now + timedelta(hours=1)
+            server.state = dict(lifecycle=[], favoriteChanges=[], invalidRequests=0, media={"alpha": 0, "beta": 0})
+            print(f"http://127.0.0.1:{server.server_port}", flush=True)
+            server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

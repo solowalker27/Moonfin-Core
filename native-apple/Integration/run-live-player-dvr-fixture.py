@@ -112,8 +112,9 @@ class Fixture(DVR["Fixture"]):
                     "SupportsDirectStream": True, "Container": "ts",
                 }]})
             if route.path.startswith("/Sessions/Playing"):
+                reported_tuner = None if route.path.endswith("/Stopped") else TUNER
                 if any(payload.get(key) != value for key, value in (
-                    ("ItemId", CHANNEL), ("PlaySessionId", SESSION), ("LiveStreamId", TUNER), ("MediaSourceId", SOURCE)
+                    ("ItemId", CHANNEL), ("PlaySessionId", SESSION), ("LiveStreamId", reported_tuner), ("MediaSourceId", SOURCE)
                 )):
                     return self.reply(422)
                 if route.path == "/Sessions/Playing":

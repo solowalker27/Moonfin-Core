@@ -50,11 +50,14 @@ struct LiveTVItem: Decodable, Identifiable {
     let currentProgram: LiveTVProgram?
     let runtimeTicks: Int64?
     let startDate: String?
+    var userData: MediaItem.UserData?
 
     enum CodingKeys: String, CodingKey {
         case id = "Id", name = "Name", channelNumber = "ChannelNumber", currentProgram = "CurrentProgram"
-        case runtimeTicks = "RunTimeTicks", startDate = "StartDate"
+        case runtimeTicks = "RunTimeTicks", startDate = "StartDate", userData = "UserData"
     }
+
+    var isFavorite: Bool { userData?.isFavorite == true }
 
     var label: String {
         guard let channelNumber, !channelNumber.isEmpty else { return name }
@@ -72,7 +75,25 @@ struct LiveTVClient {
     private var server: MediaServer { MediaServer(session: session) }
 
     func channels() async throws -> [LiveTVItem] {
-        try await items("Channels", query: [URLQueryItem(name: "AddCurrentProgram", value: "true")])
+        let request = try channelsRequest()
+        return try await JSONDecoder().decode(Response<LiveTVItem>.self, from: server.send(request)).items
+    }
+
+    func channelsRequest() throws -> URLRequest {
+        try server.request(path: ["LiveTv", "Channels"], query: [
+            URLQueryItem(name: "AddCurrentProgram", value: "true"),
+            URLQueryItem(name: "EnableUserData", value: "true"),
+            URLQueryItem(name: "UserId", value: session.userID),
+        ])
+    }
+
+    func channelFavoriteRequest(_ channelID: String, enabled: Bool) throws -> URLRequest {
+        guard session.kind != .plex, !channelID.isEmpty else { throw MediaServerError.invalidURL }
+        return try server.request(for: .favorite(channelID, enabled: enabled))
+    }
+
+    func setChannelFavorite(_ channelID: String, enabled: Bool) async throws {
+        _ = try await server.send(channelFavoriteRequest(channelID, enabled: enabled))
     }
 
     func programs(channelID: String) async throws -> [LiveTVProgram] {

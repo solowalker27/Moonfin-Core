@@ -180,7 +180,7 @@ final class NativePlayerSession {
     @ObservationIgnored private var lastReportedPause: Bool?
     @ObservationIgnored private var lastPositionReport: Date?
     @ObservationIgnored private var canReportPosition = false
-    @ObservationIgnored private var reportTask: Task<Void, Never>?
+    @ObservationIgnored private var reportTask: Task<Bool, Never>?
     @ObservationIgnored private var markerTask: Task<Void, Never>?
     @ObservationIgnored private var navigationTask: Task<Void, Never>?
     @ObservationIgnored private var playbackInformationTask: Task<Void, Never>?
@@ -870,6 +870,18 @@ final class NativePlayerSession {
     func replay() async {
         fallbackPosition = 0
         await start(transcode: forceTranscoding)
+    }
+
+    var canSwitchLiveChannel: Bool {
+        request.isLive && !isLoading && !isFinished && prompt == nil && stream != nil && liveRecoveryWork == nil
+    }
+
+    func finishForLiveChannelChange() async throws {
+        guard canSwitchLiveChannel else { throw PlaybackFailure("Wait for the current channel to finish connecting.") }
+        stop()
+        let released = await reportTask?.value
+        try Task.checkCancellation()
+        guard released == true else { throw PlaybackFailure("The server didn’t confirm that the old channel closed.") }
     }
 
     func stop() {
@@ -1640,7 +1652,7 @@ final class NativePlayerSession {
         stream = nil
         replaceNativeItem(with: nil)
         lastObservedPlaybackTime = nil
-        await reportTask?.value
+        _ = await reportTask?.value
         guard generation == attempt, !Task.isCancelled else { return }
 
         do {
@@ -1758,8 +1770,8 @@ final class NativePlayerSession {
     private func release(stream: PlaybackServer.Stream, from server: PlaybackServer) {
         let previous = reportTask
         reportTask = Task {
-            await previous?.value
-            await server.release(stream)
+            _ = await previous?.value
+            return await server.release(stream)
         }
     }
 
@@ -1774,8 +1786,8 @@ final class NativePlayerSession {
         lastProgressReport = Date()
         lastReportedPause = paused
         reportTask = Task {
-            await previous?.value
-            await server.report(event, stream: stream, seconds: position, paused: paused, muted: muted, volume: gain, canSeek: canSeek)
+            _ = await previous?.value
+            return await server.report(event, stream: stream, seconds: position, paused: paused, muted: muted, volume: gain, canSeek: canSeek)
         }
     }
 
