@@ -150,35 +150,6 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
     }
 }
 
-struct SeerrRequestPage: Decodable {
-    let results: [SeerrRequestEntry]?
-}
-
-struct SeerrRequestEntry: Decodable, Identifiable {
-    struct Media: Decodable {
-        let tmdbId: Int?
-        let title: String?
-        let name: String?
-    }
-
-    let id: Int
-    let type: SeerrKind
-    let status: Int
-    let media: Media?
-    let is4k: Bool?
-
-    var state: String {
-        switch status {
-        case 1: "Pending"
-        case 2: "Approved"
-        case 3: "Declined"
-        case 4: "Failed"
-        case 5: "Completed"
-        default: "Unknown"
-        }
-    }
-}
-
 struct SeerrClient: Sendable {
     enum LoginMode: String, CaseIterable, Identifiable, Sendable {
         case jellyfin, local
@@ -202,9 +173,10 @@ struct SeerrClient: Sendable {
         case removeWatchlist(kind: SeerrKind, id: Int)
         case search(String, page: Int)
         case detail(kind: SeerrKind, id: Int)
-        case requests(offset: Int, requestedBy: Int?)
+        case managedRequests(offset: Int, filter: SeerrRequestFilter, requestedBy: Int?)
+        case requestDetails(id: Int)
+        case requestAction(id: Int, action: SeerrRequestAction)
         case create(kind: SeerrKind, id: Int, seasons: [Int]?, ultraHD: Bool)
-        case remove(id: Int)
         case related(kind: SeerrKind, id: Int, group: SeerrRelatedGroup, page: Int)
         case publicSettings
         case quota(userID: Int)
@@ -278,11 +250,23 @@ struct SeerrClient: Sendable {
         case .detail(let kind, let id):
             guard id > 0 else { throw MediaServerError.invalidURL }
             return try read(api + [kind.rawValue, String(id)])
-        case .requests(let offset, let requester):
-            var query = [URLQueryItem(name: "skip", value: String(max(0, offset))),
-                         URLQueryItem(name: "take", value: "25")]
+        case .managedRequests(let offset, let filter, let requester):
+            var query = [
+                URLQueryItem(name: "skip", value: String(max(0, offset))),
+                URLQueryItem(name: "take", value: String(SeerrRequestPage.pageSize)),
+                URLQueryItem(name: "sort", value: "added")
+            ]
+            if filter != .all { query.append(URLQueryItem(name: "filter", value: filter.rawValue)) }
             if let requester { query.append(URLQueryItem(name: "requestedBy", value: String(requester))) }
             return try read(api + ["request"], query: query)
+        case .requestDetails(let id):
+            guard id > 0 else { throw MediaServerError.invalidURL }
+            return try read(api + ["request", String(id)])
+        case .requestAction(let id, let action):
+            guard id > 0 else { throw MediaServerError.invalidURL }
+            let path = api + ["request", String(id)]
+            if action == .cancel { return try server.request(path: path, method: "DELETE") }
+            return try post(path + [action.rawValue], values: [:])
         case .create(let kind, let id, let seasons, let ultraHD):
             guard id > 0 else { throw MediaServerError.invalidURL }
             var body: [String: Any] = ["mediaId": id, "mediaType": kind.rawValue, "is4k": ultraHD]
@@ -295,9 +279,6 @@ struct SeerrClient: Sendable {
                 }
             }
             return try post(api + ["request"], values: body)
-        case .remove(let id):
-            guard id > 0 else { throw MediaServerError.invalidURL }
-            return try server.request(path: api + ["request", String(id)], method: "DELETE")
         case .related(let kind, let id, let group, let page):
             guard id > 0 else { throw MediaServerError.invalidURL }
             return try read(api + [kind.rawValue, String(id), group.rawValue],

@@ -1,0 +1,127 @@
+import XCTest
+
+#if os(iOS)
+final class SeerrRequestManagementUITests: XCTestCase {
+    @MainActor
+    func testManagerPagesFiltersAndSafelyApprovesDeclinesAndRetries() throws {
+        let app = try openRequests(username: "manager")
+        let other = app.buttons["seerr.requests.row.28"]
+        XCTAssertTrue(other.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.buttons["seerr.requests.filter"].label.contains("Pending"))
+
+        let more = app.buttons["seerr.requests.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 8), app.debugDescription)
+        more.tap()
+        let series = app.buttons["seerr.requests.row.26"]
+        XCTAssertTrue(series.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(series.staticTexts["Later Series"].waitForExistence(timeout: 8), app.debugDescription)
+        series.tap()
+        XCTAssertTrue(app.staticTexts["Quality, 4K"].waitForExistence(timeout: 8), app.debugDescription)
+        confirm("approve", title: "Approve Request", in: app)
+        XCTAssertTrue(app.staticTexts["Status, Requested"].waitForExistence(timeout: 8), app.debugDescription)
+        backToRequests(in: app)
+        XCTAssertTrue(other.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(series.exists)
+
+        other.tap()
+        XCTAssertFalse(app.buttons["seerr.requests.action.cancel"].exists)
+        confirm("decline", title: "Decline Request", in: app)
+        XCTAssertTrue(app.staticTexts["Status, Declined"].waitForExistence(timeout: 8), app.debugDescription)
+        backToRequests(in: app)
+
+        selectFilter("Failed", in: app)
+        let failed = app.buttons["seerr.requests.row.24"]
+        XCTAssertTrue(failed.waitForExistence(timeout: 8), app.debugDescription)
+        failed.tap()
+        confirm("retry", title: "Retry Request", in: app)
+        XCTAssertTrue(app.staticTexts["Status, Requested"].waitForExistence(timeout: 8), app.debugDescription)
+        backToRequests(in: app)
+        XCTAssertTrue(app.staticTexts["No Requests"].waitForExistence(timeout: 8), app.debugDescription)
+
+        selectFilter("Approved", in: app)
+        XCTAssertTrue(series.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(failed.exists)
+    }
+
+    @MainActor
+    func testRegularOwnerCanBackOutThenCancelTheirPendingRequest() throws {
+        let app = try openRequests(username: "viewer")
+        let ownRequest = app.buttons["seerr.requests.row.29"]
+        XCTAssertTrue(ownRequest.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.buttons["seerr.requests.row.28"].exists)
+        ownRequest.tap()
+        XCTAssertFalse(app.buttons["seerr.requests.action.approve"].exists)
+        XCTAssertFalse(app.buttons["seerr.requests.action.decline"].exists)
+        let cancel = app.buttons["seerr.requests.action.cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 8), app.debugDescription)
+        cancel.tap()
+        let confirmation = app.alerts.firstMatch
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 8), app.debugDescription)
+        confirmation.buttons["Keep Request"].tap()
+        XCTAssertTrue(cancel.exists)
+        confirm("cancel", title: "Cancel Request", in: app)
+        XCTAssertTrue(app.staticTexts["No Requests"].waitForExistence(timeout: 8), app.debugDescription)
+    }
+
+    @MainActor
+    private func openRequests(username: String) throws -> XCUIApplication {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_SEERR_REQUEST_MANAGEMENT_FIXTURE_URL"],
+              URL(string: address)?.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the loopback Seerr request management fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+
+        func tap(_ element: XCUIElement) {
+            for _ in 0..<5 where !element.isHittable { app.swipeUp() }
+            XCTAssertTrue(element.isHittable, app.debugDescription)
+            element.tap()
+        }
+
+        for (field, value) in [(app.textFields["login.address"], address),
+                               (app.textFields["login.username"], username)] {
+            tap(field)
+            field.typeText(value)
+        }
+        tap(app.buttons["login.signIn"])
+        let libraries = app.tabBars.buttons["Libraries"]
+        XCTAssertTrue(libraries.waitForExistence(timeout: 12), app.debugDescription)
+        libraries.tap()
+        let discover = app.buttons["catalog.seerr"]
+        XCTAssertTrue(discover.waitForExistence(timeout: 12), app.debugDescription)
+        discover.tap()
+        let requests = app.buttons["seerr.requests"]
+        XCTAssertTrue(requests.waitForExistence(timeout: 12), app.debugDescription)
+        requests.tap()
+        return app
+    }
+
+    @MainActor
+    private func confirm(_ action: String, title: String, in app: XCUIApplication) {
+        let control = app.buttons["seerr.requests.action." + action]
+        XCTAssertTrue(control.waitForExistence(timeout: 8), app.debugDescription)
+        control.tap()
+        let confirmation = app.alerts.firstMatch
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 8), app.debugDescription)
+        confirmation.buttons[title].tap()
+    }
+
+    @MainActor
+    private func backToRequests(in app: XCUIApplication) {
+        let back = app.navigationBars["Request Details"].buttons.firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 8), app.debugDescription)
+        back.tap()
+    }
+
+    @MainActor
+    private func selectFilter(_ title: String, in app: XCUIApplication) {
+        let menu = app.buttons["seerr.requests.filter"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 8), app.debugDescription)
+        menu.tap()
+        app.buttons[title].tap()
+    }
+}
+#endif

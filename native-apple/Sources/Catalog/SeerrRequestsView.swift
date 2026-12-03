@@ -1,0 +1,314 @@
+import SwiftUI
+
+struct SeerrRequestsView: View {
+    let client: SeerrClient
+    let initialUser: SeerrIssueUser?
+    let watchlist: SeerrWatchlistState
+
+    @State private var user: SeerrIssueUser?
+    @State private var filter = SeerrRequestFilter.all
+    @State private var results = SeerrRequestResults()
+    @State private var titles: [String: SeerrTitle] = [:]
+    @State private var requestID: UUID?
+    @State private var loadError: String?
+    @State private var failedOffset = 0
+    @State private var needsRefresh = false
+    @State private var revision = 0
+    @State private var loadedSelection: Selection?
+
+    private struct Selection: Equatable {
+        let userID: Int
+        let filter: SeerrRequestFilter
+        let revision: Int
+    }
+
+    private var selection: Selection? {
+        user.map { Selection(userID: $0.id, filter: filter, revision: revision) }
+    }
+
+    var body: some View {
+        List {
+            if let user {
+                Section {
+                    Menu {
+                        Picker("Request Status", selection: $filter) {
+                            ForEach(SeerrRequestFilter.allCases) { filter in Text(filter.title).tag(filter) }
+                        }
+                    } label: {
+                        LabeledContent("Status", value: filter.title)
+                    }
+                    .accessibilityIdentifier("seerr.requests.filter")
+                }
+
+                Section {
+                    ForEach(results.entries) { entry in
+                        NavigationLink {
+                            SeerrRequestDetailView(client: client, user: user, initial: entry,
+                                                   title: title(for: entry), watchlist: watchlist) {
+                                needsRefresh = true
+                            }
+                        } label: {
+                            requestRow(entry)
+                        }
+                        .accessibilityIdentifier("seerr.requests.row.\(entry.id)")
+                        .task(id: entry.titleKey) { await loadTitle(for: entry) }
+                    }
+                    if let nextOffset = results.nextOffset, requestID == nil, loadError == nil {
+                        Button("Load More Requests") {
+                            Task { await load(filter, offset: nextOffset) }
+                        }
+                        .accessibilityIdentifier("seerr.requests.more")
+                    }
+                }
+            }
+
+            if requestID != nil || (user == nil && loadError == nil) {
+                ProgressView("Loading Requests")
+            } else if let loadError {
+                Text(loadError).foregroundStyle(.secondary)
+                Button("Try Again") {
+                    Task {
+                        if user == nil { await loadUser() }
+                        else { await load(filter, offset: failedOffset) }
+                    }
+                }
+            } else if loadedSelection != nil && results.entries.isEmpty {
+                ContentUnavailableView("No Requests", systemImage: "list.bullet")
+            }
+        }
+        .navigationTitle("Requests")
+        .task { if user == nil { await loadUser() } }
+        .task(id: selection) {
+            guard let selection, loadedSelection != selection else { return }
+            if loadedSelection?.filter != selection.filter {
+                loadedSelection = nil
+                results = SeerrRequestResults()
+            }
+            await load(selection.filter, offset: 0)
+        }
+        .onAppear {
+            guard needsRefresh else { return }
+            needsRefresh = false
+            revision += 1
+        }
+        .refreshable { await load(filter, offset: 0) }
+    }
+
+    private func requestRow(_ entry: SeerrRequestEntry) -> some View {
+        let title = title(for: entry)
+        return HStack(spacing: 12) {
+            if let url = title?.posterURL {
+                AsyncImage(url: url) { image in
+                    image.resizable().aspectRatio(contentMode: .fill)
+                } placeholder: {
+                    Image(systemName: entry.type == .tv ? "tv" : "film")
+                }
+                .frame(width: 40, height: 60)
+                .clipShape(.rect(cornerRadius: 6))
+                .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title?.name ?? entry.displayTitle)
+                    .font(.headline)
+                Label(entry.displayStatus.title, systemImage: entry.displayStatus.symbol)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                if let requester = entry.requestedBy?.displayTitle {
+                    Text(requester)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if entry.is4k == true {
+                Spacer(minLength: 4)
+                Text("4K")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func title(for entry: SeerrRequestEntry) -> SeerrTitle? {
+        entry.titleKey.flatMap { titles[$0] }
+    }
+
+    private func loadTitle(for entry: SeerrRequestEntry) async {
+        guard let key = entry.titleKey, let id = entry.media?.tmdbId, titles[key] == nil else { return }
+        if let title = try? await client.send(.detail(kind: entry.type, id: id), as: SeerrTitle.self),
+           !Task.isCancelled {
+            titles[key] = title
+        }
+    }
+
+    private func loadUser() async {
+        loadError = nil
+        do {
+            let identity: SeerrIssueUser
+            if let initialUser {
+                identity = initialUser
+            } else {
+                identity = try await client.send(.issueUser, as: SeerrIssueUser.self)
+            }
+            guard !Task.isCancelled else { return }
+            filter = identity.initialRequestFilter
+            user = identity
+        } catch where !Task.isCancelled {
+            loadError = error.localizedDescription
+        } catch {}
+    }
+
+    private func load(_ requestedFilter: SeerrRequestFilter, offset: Int) async {
+        guard let user else { return }
+        let id = UUID()
+        requestID = id
+        loadError = nil
+        defer { if requestID == id { requestID = nil } }
+        do {
+            let endpoint = SeerrClient.Endpoint.managedRequests(offset: offset, filter: requestedFilter,
+                                                                requestedBy: user.requestOwnerScope)
+            let page = try await client.send(endpoint, as: SeerrRequestPage.self)
+            guard !Task.isCancelled, requestID == id, filter == requestedFilter else { return }
+            if offset == 0 {
+                results.replace(with: page)
+                loadedSelection = selection
+            } else {
+                results.append(page, offset: offset)
+            }
+        } catch where !Task.isCancelled && requestID == id && filter == requestedFilter {
+            loadError = error.localizedDescription
+            failedOffset = offset
+        } catch {}
+    }
+}
+
+private struct SeerrRequestDetailView: View {
+    let client: SeerrClient
+    let user: SeerrIssueUser
+    let title: SeerrTitle?
+    let watchlist: SeerrWatchlistState
+    let didUpdate: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var entry: SeerrRequestEntry
+    @State private var proposedAction: SeerrRequestAction?
+    @State private var waiting = false
+    @State private var refreshNeeded = false
+    @State private var message: String?
+
+    init(client: SeerrClient, user: SeerrIssueUser, initial: SeerrRequestEntry,
+         title: SeerrTitle?, watchlist: SeerrWatchlistState, didUpdate: @escaping () -> Void) {
+        self.client = client
+        self.user = user
+        self.title = title
+        self.watchlist = watchlist
+        self.didUpdate = didUpdate
+        _entry = State(initialValue: initial)
+    }
+
+    private var titleText: String { title?.name ?? entry.displayTitle }
+    private var presentingAction: Binding<Bool> {
+        Binding(get: { proposedAction != nil }, set: { if !$0 { proposedAction = nil } })
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                if let title {
+                    NavigationLink {
+                        SeerrTitleView(client: client, initial: title, issueUser: user, sharedWatchlist: watchlist)
+                    } label: {
+                        SeerrTitleRow(item: title)
+                    }
+                } else {
+                    Text(titleText).font(.headline)
+                }
+            }
+
+            Section {
+                LabeledContent("Status", value: entry.displayStatus.title)
+                LabeledContent("Quality", value: entry.qualityTitle)
+                if let requester = entry.requestedBy?.displayTitle {
+                    LabeledContent("Requested By", value: requester)
+                }
+                if let date = entry.date {
+                    LabeledContent("Requested At") {
+                        Text(date, format: .dateTime.year().month().day())
+                    }
+                }
+                if !entry.seasonNumbers.isEmpty {
+                    LabeledContent("Seasons", value: entry.seasonNumbers.map(String.init).joined(separator: ", "))
+                }
+            }
+
+            if refreshNeeded {
+                Section {
+                    Button("Reload Request", systemImage: "arrow.clockwise") {
+                        Task { await refreshRequest() }
+                    }
+                    .disabled(waiting)
+                }
+            } else if !entry.actions(for: user).isEmpty {
+                Section {
+                    ForEach(entry.actions(for: user)) { action in
+                        Button(role: action.isDestructive ? .destructive : nil) {
+                            proposedAction = action
+                        } label: {
+                            Label(action.title, systemImage: action.symbol)
+                        }
+                        .accessibilityIdentifier("seerr.requests.action.\(action.rawValue)")
+                    }
+                    .disabled(waiting)
+                }
+            }
+
+            if waiting { ProgressView() }
+            if let message { Text(message).foregroundStyle(.secondary) }
+        }
+        .navigationTitle("Request Details")
+        .alert(proposedAction?.title ?? "Confirm Request Action", isPresented: presentingAction,
+               presenting: proposedAction) { action in
+            Button(action == .cancel ? "Keep Request" : "Go Back", role: .cancel) {}
+            Button(action.title, role: action.isDestructive ? .destructive : nil) {
+                Task { await perform(action) }
+            }
+        } message: { _ in
+            Text(titleText)
+        }
+    }
+
+    private func perform(_ action: SeerrRequestAction) async {
+        guard !waiting, !refreshNeeded, entry.actions(for: user).contains(action) else { return }
+        waiting = true
+        message = nil
+        defer { waiting = false }
+        do {
+            _ = try await client.send(.requestAction(id: entry.id, action: action))
+            didUpdate()
+            if action == .cancel {
+                dismiss()
+                return
+            }
+            await updateEntry()
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    private func refreshRequest() async {
+        guard !waiting else { return }
+        waiting = true
+        defer { waiting = false }
+        await updateEntry()
+    }
+
+    private func updateEntry() async {
+        do {
+            entry = try await client.send(.requestDetails(id: entry.id), as: SeerrRequestEntry.self)
+            refreshNeeded = false
+            message = nil
+        } catch {
+            refreshNeeded = true
+            message = "The request was updated. Reload it to see its current status."
+        }
+    }
+}

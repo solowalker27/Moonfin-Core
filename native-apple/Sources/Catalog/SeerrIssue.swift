@@ -74,6 +74,10 @@ struct SeerrIssueUser: Decodable, Sendable {
     var canViewAllIssues: Bool { canManageIssues || hasPermission(2_097_152) }
     var canAccessIssues: Bool { canCreateIssues || canViewAllIssues }
 
+    var canManageRequests: Bool { hasPermission(16) }
+    var requestOwnerScope: Int? { canManageRequests || hasPermission(16_384) ? nil : id }
+    var initialRequestFilter: SeerrRequestFilter { canManageRequests ? .pending : .all }
+
     func canChange(_ issue: SeerrIssue) -> Bool {
         canManageIssues || (canCreateIssues && issue.createdBy?.id == id)
     }

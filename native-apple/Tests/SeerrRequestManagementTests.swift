@@ -123,8 +123,10 @@ final class SeerrRequestManagementTests: XCTestCase {
     }
 
     private var client: SeerrClient {
-        SeerrClient(server: MediaServer(baseURL: URL(string: "https://example.test/moonbox")!,
-                                       accessToken: "server-token", userID: "media-user"))
+        SeerrClient(server: MediaServer(session: ServerSession(
+            baseURL: URL(string: "https://example.test/moonbox")!, serverName: "Test", kind: .jellyfin,
+            userID: "media-user", userName: "Member", token: "server-token", deviceID: "phone"
+        )))
     }
 
     private func query(_ request: URLRequest) -> [String: String] {

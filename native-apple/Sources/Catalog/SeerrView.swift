@@ -33,10 +33,11 @@ struct SeerrView: View {
                         }
                         ToolbarItem {
                             NavigationLink {
-                                SeerrRequestsView(client: client, requestedBy: status.seerrUserId)
+                                SeerrRequestsView(client: client, initialUser: issueUser, watchlist: watchlist)
                             } label: {
                                 Label("Requests", systemImage: "list.bullet")
                             }
+                            .accessibilityIdentifier("seerr.requests")
                         }
                         if let issueUser, issueUser.canAccessIssues {
                             ToolbarItem {
@@ -507,55 +508,4 @@ struct SeerrTitleView: View {
         } catch {}
     }
 
-}
-
-private struct SeerrRequestsView: View {
-    let client: SeerrClient
-    let requestedBy: Int?
-
-    @State private var entries: [SeerrRequestEntry] = []
-    @State private var next: Int?
-    @State private var loading = false
-    @State private var error: String?
-
-    var body: some View {
-        List {
-            ForEach(entries) { entry in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(entry.media?.title ?? entry.media?.name ?? "\(entry.type.title) Request")
-                        .font(.headline)
-                    Text(entry.state).foregroundStyle(.secondary)
-                }
-            }
-            if loading { ProgressView() }
-            if let error {
-                Text(error).foregroundStyle(.secondary)
-                Button("Try Again") { Task { await load(offset: next ?? 0) } }
-            } else if let next, !loading {
-                Button("Load More") { Task { await load(offset: next) } }
-            }
-        }
-        .overlay {
-            if !loading && entries.isEmpty && error == nil {
-                ContentUnavailableView("No Requests", systemImage: "list.bullet")
-            }
-        }
-        .navigationTitle("Requests")
-        .task { await load(offset: 0) }
-    }
-
-    private func load(offset: Int) async {
-        guard !loading else { return }
-        loading = true
-        error = nil
-        defer { loading = false }
-        do {
-            let page = try await client.send(.requests(offset: offset, requestedBy: requestedBy), as: SeerrRequestPage.self)
-            let items = page.results ?? []
-            let previous = offset == 0 ? [] : entries
-            var seen = Set(previous.map(\.id))
-            entries = previous + items.filter { seen.insert($0.id).inserted }
-            next = items.count == 25 ? offset + items.count : nil
-        } catch where !Task.isCancelled { self.error = error.localizedDescription } catch {}
-    }
 }

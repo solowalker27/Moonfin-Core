@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Exercise Seerr request management through a signed Jellyfin account on loopback."""
+
+from copy import deepcopy
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from threading import Lock
+from urllib.parse import parse_qs, urlsplit
+
+ROOT = "/Moonfin/Seerr/Api"
+ACCOUNTS = {
+    "viewer": {"id": 42, "displayName": "Fixture Viewer", "permissions": 32},
+    "manager": {"id": 81, "displayName": "Fixture Manager", "permissions": 16},
+}
+OTHER = {"id": 88, "displayName": "Fellow Viewer"}
+ENTRIES = {
+    29: {"id": 29, "type": "movie", "status": 1, "requestedBy": ACCOUNTS["viewer"],
+         "media": {"tmdbId": 117, "title": "Own Pending Film", "status": 2}},
+    28: {"id": 28, "type": "movie", "status": 1, "requestedBy": OTHER,
+         "media": {"tmdbId": 118, "title": "Fellow Pending Film", "status": 2}},
+    26: {"id": 26, "type": "tv", "status": 1, "requestedBy": OTHER, "is4k": True,
+         "seasons": [{"seasonNumber": 5}], "media": {"tmdbId": 119, "status": 5, "status4k": 2}},
+    24: {"id": 24, "type": "movie", "status": 4, "requestedBy": OTHER,
+         "media": {"tmdbId": 120, "title": "Unsuccessful Film", "status": 3}},
+}
+TITLES = {
+    (entry["type"], entry["media"]["tmdbId"]): {
+        "id": entry["media"]["tmdbId"], "mediaType": entry["type"],
+        ("name" if entry["type"] == "tv" else "title"): entry["media"].get("title", "Later Series"),
+        "onUserWatchlist": False,
+    } for entry in ENTRIES.values()
+}
+STATES = {account: deepcopy(ENTRIES) for account in ACCOUNTS}
+LOCK = Lock()
+
+
+class Fixture(BaseHTTPRequestHandler):
+    def send(self, value, status=200):
+        payload = json.dumps(value).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def account(self):
+        header = self.headers.get("Authorization", "")
+        return next((name for name in ACCOUNTS if f'Token="fixture-{name}"' in header), None)
+
+    def do_POST(self):
+        path = urlsplit(self.path).path
+        if path == "/Users/AuthenticateByName":
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+            name = body.get("Username")
+            if name not in ACCOUNTS or body != {"Username": name, "Pw": ""}:
+                self.send({}, 401)
+                return
+            self.send({
+                "User": {"Id": name, "Name": ACCOUNTS[name]["displayName"]},
+                "AccessToken": f"fixture-{name}",
+            })
+            return
+        self.mutate(path)
+
+    def do_DELETE(self):
+        self.mutate(urlsplit(self.path).path)
+
+    def mutate(self, path):
+        account = self.account()
+        if not account:
+            self.send({}, 401)
+            return
+        parts = path.removeprefix(ROOT).strip("/").split("/")
+        if len(parts) < 2 or parts[0] != "request" or not parts[1].isdigit():
+            self.send({}, 404)
+            return
+        request_id = int(parts[1])
+        with LOCK:
+            source = STATES[account]
+            entry = source.get(request_id)
+            if not entry:
+                self.send({}, 404)
+                return
+            if self.command == "DELETE" and len(parts) == 2:
+                if entry["status"] != 1 or entry["requestedBy"]["id"] != ACCOUNTS[account]["id"]:
+                    self.send({}, 403)
+                    return
+                del source[request_id]
+                self.send({})
+                return
+            if self.command == "POST" and len(parts) == 3 and account == "manager":
+                action = parts[2]
+                if action in {"approve", "decline"} and entry["status"] == 1:
+                    entry["status"] = 2 if action == "approve" else 3
+                elif action == "retry" and entry["status"] == 4:
+                    entry["status"] = 2
+                else:
+                    self.send({}, 409)
+                    return
+                quality_status = "status4k" if entry.get("is4k") else "status"
+                entry["media"][quality_status] = 3 if entry["status"] == 2 else 1
+                self.send(entry)
+                return
+        self.send({}, 403)
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        path = url.path
+        if path == "/System/Info/Public":
+            self.send({"ServerName": "Seerr Management Fixture"})
+            return
+        account = self.account()
+        if not account:
+            self.send({}, 401)
+            return
+        if path == "/Moonfin/Seerr/Status":
+            self.send({"enabled": True, "authenticated": True, "seerrUserId": ACCOUNTS[account]["id"]})
+            return
+        if path == f"/Users/{account}/Items/Latest":
+            self.send([])
+            return
+        if path.startswith(("/Items", "/Shows", "/UserItems/Resume",
+                            f"/Users/{account}/Items", f"/Users/{account}/Views")):
+            self.send({"Items": [], "TotalRecordCount": 0})
+            return
+        route = path.removeprefix(ROOT)
+        if route == "/auth/me":
+            self.send(ACCOUNTS[account])
+        elif route == "/discover/trending":
+            self.send({"page": 1, "totalPages": 1, "results": [TITLES[("movie", 117)]]})
+        elif route == "/request":
+            self.requests(account, parse_qs(url.query))
+        elif route.startswith("/request/") and route.rsplit("/", 1)[-1].isdigit():
+            with LOCK:
+                entry = STATES[account].get(int(route.rsplit("/", 1)[-1]))
+                if entry is not None and (account == "manager" or entry["requestedBy"]["id"] == 42):
+                    self.send(entry)
+                else:
+                    self.send({}, 404)
+        elif route.endswith(("/recommendations", "/similar")):
+            self.send({"page": 1, "totalPages": 1, "results": []})
+        elif len(parts := route.strip("/").split("/")) == 2 and parts[1].isdigit() and (
+            title := TITLES.get((parts[0], int(parts[1])))
+        ):
+            self.send(title)
+        else:
+            self.send({"unknown": route}, 404)
+
+    def requests(self, account, query):
+        owned = query.get("requestedBy")
+        if (query.get("take") != ["25"] or query.get("sort") != ["added"]
+                or owned != (["42"] if account == "viewer" else None)):
+            self.send({"message": "Incorrect scope or paging query"}, 403)
+            return
+        filters = {"pending": 1, "approved": 2, "failed": 4}
+        want = filters.get(query.get("filter", ["all"])[0])
+        skip = int(query.get("skip", ["0"])[0])
+        with LOCK:
+            entries = [entry for entry in STATES[account].values()
+                       if (not owned or entry["requestedBy"]["id"] == 42)
+                       and (want is None or entry["status"] == want)]
+            # A short first page still advertises the complete results count.
+            self.send({"pageInfo": {"results": len(entries)}, "results": entries[skip:skip + 2]})
+
+
+if __name__ == "__main__":
+    with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
+        print(f"MOONFIN_SEERR_REQUEST_MANAGEMENT_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}",
+              flush=True)
+        server.serve_forever()
