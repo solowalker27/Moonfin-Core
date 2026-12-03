@@ -57,3 +57,7 @@ Run `python3 native-apple/Integration/run-seerr-discovery-fixture.py` and set `T
 ## Moonbase server messages fixture
 
 Run `python3 native-apple/Integration/run-server-messages-fixture.py` and set `TEST_RUNNER_MOONFIN_SERVER_MESSAGES_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/ServerMessagesUITests`. The fixture authenticates a Jellyfin profile, serves a popup and an inbox-only message, and sends a new broadcast over the settings event stream after the app relaunches.
+
+## Moonbase Games fixture
+
+Run `python3 native-apple/Integration/run-moonbase-games-fixture.py` and set `TEST_RUNNER_MOONFIN_GAMES_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/MoonbaseGamesUITests`. The signed UI test opens Games from Settings, browses a system and its titles, validates game metadata, and links and unlinks a fixture RomM account.

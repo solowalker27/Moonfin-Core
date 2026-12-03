@@ -35,9 +35,9 @@ final class MoonbaseGamesTests: XCTestCase {
     func testLegacyPluginLeavesAccountUnavailableWithoutBreakingTheCatalog() async throws {
         let client = makeClient(transport: { request in
             if request.url?.path.hasSuffix("/Romm/Account") == true {
-                return try self.response(request, status: 404)
+                return try Self.response(request, status: 404)
             }
-            return try self.response(request, json: "[{\"id\":\"retro\",\"name\":\"Retro Library\"}]")
+            return try Self.response(request, json: "[{\"id\":\"retro\",\"name\":\"Retro Library\"}]")
         })
         let account = try await client.account()
         XCTAssertEqual(account, .unavailable)
@@ -49,7 +49,7 @@ final class MoonbaseGamesTests: XCTestCase {
         let recorder = Recorder()
         let client = try makeClient(kind: .plex, companion: PlexMoonbaseEndpoint("http://127.0.0.1:32500"), transport: { request in
             await recorder.add(request)
-            return try self.response(request, json: "{\"installed\":false}")
+            return try Self.response(request, json: "{\"installed\":false}")
         })
         do {
             _ = try await client.libraries()
@@ -82,16 +82,16 @@ final class MoonbaseGamesTests: XCTestCase {
             let count = await recorder.add(request)
             switch count {
             case 1, 5:
-                return try self.response(request, json: "{\"available\":true,\"linked\":false}")
+                return try Self.response(request, json: "{\"available\":true,\"linked\":false}")
             case 2:
-                return try self.response(request, json: """
+                return try Self.response(request, json: """
                     {"available":true,"linked":false,"pending":{"userCode":"ABCD1234",
                     "verificationUrl":"http://romm.lan/pair","verificationUrlComplete":"http://romm.lan/pair?code=ABCD1234"}}
                     """)
             case 3:
                 throw URLError(.timedOut)
             default:
-                return try self.response(request, json: "{\"available\":true,\"linked\":true,\"username\":\"viewer\"}")
+                return try Self.response(request, json: "{\"available\":true,\"linked\":true,\"username\":\"viewer\"}")
             }
         })
         let model = RommAccountModel(client: client)
@@ -114,6 +114,36 @@ final class MoonbaseGamesTests: XCTestCase {
         XCTAssertEqual(methods, ["GET", "POST", "GET", "GET", "DELETE"])
     }
 
+    @MainActor
+    func testCancellingALinkSupersedesAnInFlightPoll() async throws {
+        let recorder = Recorder()
+        let pollStarted = expectation(description: "Approval check is in flight")
+        let client = makeClient(transport: { request in
+            let index = await recorder.add(request)
+            if index == 1 {
+                return try Self.response(request, json: """
+                    {"available":true,"linked":false,"pending":{"userCode":"ABCD1234",
+                    "verificationUrl":"http://romm.lan/pair"}}
+                    """)
+            }
+            if index == 2 {
+                pollStarted.fulfill()
+                try await Task.sleep(for: .seconds(5))
+            }
+            return try Self.response(request, json: #"{"available":true,"linked":false}"#)
+        })
+        let model = RommAccountModel(client: client)
+        await model.start()
+        let challenge = try XCTUnwrap(model.account?.pending)
+        let poll = Task { await model.check(challenge) }
+        defer { poll.cancel() }
+        await fulfillment(of: [pollStarted], timeout: 3)
+        await model.unlink()
+        XCTAssertNil(model.account?.pending)
+        let methods = await recorder.methods
+        XCTAssertEqual(methods, ["POST", "GET", "DELETE"])
+    }
+
     // test/ui/screens/games/game_library_screen_test.dart
     func testSystemsUseServerCountsAndGamesAreLoadedOnlyWhenRequested() async throws {
         let recorder = Recorder()
@@ -121,16 +151,16 @@ final class MoonbaseGamesTests: XCTestCase {
             let count = await recorder.add(request)
             switch count {
             case 1:
-                return try self.response(request, json: """
+                return try Self.response(request, json: """
                     [{"id":"nes","name":"Nintendo","core":"fceumm","gameCount":12}]
                     """)
             case 2:
-                return try self.response(request, json: """
+                return try Self.response(request, json: """
                     [{"id":"game","title":"Sample Game","system":"nes","core":"fceumm","fileName":"game.nes"},
                      null, {"id":"game","title":"Duplicate"}, {"title":"No ID"}]
                     """)
             default:
-                return try self.response(request, json: """
+                return try Self.response(request, json: """
                     {"id":"game","title":"Sample Game","system":"nes","core":"fceumm","overview":"A fixture game.",
                      "sizeBytes":8192,"year":1989,"developers":[],"players":2,"rating":7.5}
                     """)
@@ -172,7 +202,7 @@ final class MoonbaseGamesTests: XCTestCase {
         try JSONDecoder().decode(type, from: Data(json.utf8))
     }
 
-    private func response(_ request: URLRequest, status: Int = 200, json: String = "") throws -> (Data, HTTPURLResponse) {
+    private static func response(_ request: URLRequest, status: Int = 200, json: String = "") throws -> (Data, HTTPURLResponse) {
         let url = try XCTUnwrap(request.url)
         let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil))
         return (Data(json.utf8), response)

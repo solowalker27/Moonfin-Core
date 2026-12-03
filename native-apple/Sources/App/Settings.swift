@@ -21,6 +21,12 @@ struct MoonfinSettingsView: View {
     @State private var showKidsModeSetup = false
     @State private var achievementAccount: ServerSession?
     @State private var achievementConfiguration: AchievementConfiguration?
+    @State private var gamesAvailability: (identity: MoonbaseGamesClient.Identity, libraries: [MoonbaseGameLibrary])?
+
+    private var gamesClient: MoonbaseGamesClient? {
+        guard let account = accounts.active else { return nil }
+        return MoonbaseGamesClient(server: MediaServer(session: account), companion: accounts.plexMoonbaseEndpoint(for: account))
+    }
 
     var body: some View {
         if kidsModePolicy.enabled {
@@ -63,6 +69,9 @@ struct MoonfinSettingsView: View {
                         AccountPINSettingsView(account: account, accounts: accounts)
                     } label: {
                         Label("Profile PIN", systemImage: "lock")
+                    }
+                    if let gamesClient, let gamesAvailability, gamesAvailability.identity == gamesClient.identity {
+                        MoonbaseGamesLink(client: gamesClient, libraries: gamesAvailability.libraries)
                     }
                     if achievementAccount == account, let achievementConfiguration {
                         NavigationLink {
@@ -171,6 +180,12 @@ struct MoonfinSettingsView: View {
             }
         }
         .navigationTitle("Settings")
+        .task(id: gamesClient?.identity) {
+            gamesAvailability = nil
+            guard let gamesClient, let libraries = try? await gamesClient.libraries(),
+                  !Task.isCancelled, !libraries.isEmpty else { return }
+            gamesAvailability = (gamesClient.identity, libraries)
+        }
         .task(id: accounts.active) {
             let account = accounts.active
             administrationAccount = nil
