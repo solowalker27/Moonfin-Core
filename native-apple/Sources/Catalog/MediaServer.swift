@@ -137,9 +137,13 @@ struct MediaServer: Sendable {
     }
 
     private static func transport(for request: URLRequest) -> ServerHTTPTransport {
-        (try? ServerClientCertificateStore.shared.transport(for: request) { origin, credential in
+        (try? clientCertificateTransport(for: request)) ?? ordinaryTransport
+    }
+
+    static func clientCertificateTransport(for request: URLRequest) throws -> ServerHTTPTransport? {
+        try ServerClientCertificateStore.shared.transport(for: request) { origin, credential in
             makeTransport(delegate: ServerRedirects(origin: origin, credential: credential))
-        }) ?? ordinaryTransport
+        }
     }
 
     static func signIn(baseURL: URL, kind: ServerKind, username: String, password: String, deviceID: String,

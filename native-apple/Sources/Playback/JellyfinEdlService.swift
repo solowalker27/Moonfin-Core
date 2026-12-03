@@ -107,7 +107,13 @@ enum PlaybackHTTP {
     private static let session = URLSession(configuration: .ephemeral, delegate: Redirects(), delegateQueue: nil)
 
     static func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let (data, response) = try await session.data(for: request)
+        let result: (Data, URLResponse)
+        if let transport = try MediaServer.clientCertificateTransport(for: request) {
+            result = try await transport.data(for: request)
+        } else {
+            result = try await session.data(for: request)
+        }
+        let (data, response) = result
         guard let response = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         return (data, response)
     }
