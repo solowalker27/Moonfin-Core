@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Import Moonfin's existing translations for matching native SwiftUI literals."""
+
+import argparse
+import json
+from pathlib import Path
+import re
+
+
+ROOT = Path(__file__).resolve().parents[2]
+CATALOG = ROOT / "native-apple" / "Resources" / "Localizable.xcstrings"
+LITERALS = re.compile(
+    r'\b(?:Text|Label|Button|Toggle|Tab|Picker|Section|Link|TextField|ContentUnavailableView|'
+    r'navigationTitle|alert|confirmationDialog|accessibilityLabel|accessibilityHint)\s*'
+    r'\(\s*(?:title:\s*)?("(?:[^"\\\r\n]|\\.)*")'
+)
+
+
+def native_keys():
+    keys = set()
+    for path in sorted((ROOT / "native-apple" / "Sources").rglob("*.swift")):
+        for literal in LITERALS.findall(path.read_text(encoding="utf-8")):
+            try:
+                value = json.loads(literal)
+            except json.JSONDecodeError:
+                continue
+            if value and not re.search(r"[{}]", value):
+                keys.add(value)
+    return keys
+
+
+def normalized(text):
+    return "".join(character.lower() for character in text if character.isalnum())
+
+
+def locale_identifier(flutter):
+    aliases = {"zh": "zh-Hans", "zh_CN": "zh-Hans-CN", "zh_TW": "zh-Hant-TW", "zh_HK": "zh-Hant-HK",
+               "yue_CN": "yue-Hans-CN", "yue_HK": "yue-Hant-HK"}
+    return aliases.get(flutter, flutter.replace("_", "-"))
+
+
+def build_catalog():
+    sources = ROOT / "lib" / "l10n"
+    english = json.loads((sources / "app_en.arb").read_text(encoding="utf-8"))
+    keys = native_keys()
+    candidates = {}
+    for key, value in english.items():
+        if not key.startswith("@") and isinstance(value, str) and value in keys:
+            candidates.setdefault(value, []).append(key)
+    primary = {}
+    for value, matches in candidates.items():
+        comparable = normalized(value)
+        primary[value] = min(matches, key=lambda key: (normalized(key) != comparable, len(key), key))
+
+    strings = {value: {"extractionState": "manual", "localizations": {}} for value in primary}
+    languages = set()
+    for path in sorted(sources.glob("app_*.arb")):
+        locale = locale_identifier(path.stem.removeprefix("app_"))
+        if locale == "en":
+            continue
+        translated = json.loads(path.read_text(encoding="utf-8"))
+        for value, key in primary.items():
+            text = translated.get(key)
+            if not isinstance(text, str) or not text.strip() or re.search(r"[{}]", text):
+                continue
+            strings[value]["localizations"][locale] = {"stringUnit": {"state": "translated", "value": text}}
+            languages.add(locale)
+
+    published = {key: entry for key, entry in strings.items() if entry["localizations"]}
+    return {"sourceLanguage": "en", "strings": published, "version": "1.0"}, len(languages)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="Verify that the checked-in string catalog is current.")
+    args = parser.parse_args()
+    catalog, languages = build_catalog()
+    serialized = json.dumps(catalog, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    if args.check:
+        if not CATALOG.is_file() or CATALOG.read_text(encoding="utf-8") != serialized:
+            parser.exit(1, "The native string catalog differs from the Flutter translations and SwiftUI keys.\n")
+    else:
+        CATALOG.write_text(serialized, encoding="utf-8")
+    print(f"{len(catalog['strings'])} native interface strings across {languages} locale catalogs")
+
+
+if __name__ == "__main__":
+    main()
