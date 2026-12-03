@@ -98,6 +98,19 @@ final class PlexTests: XCTestCase {
         XCTAssertThrowsError(try PlexCatalog.decodePlayback(payload, preferredID: "missing"))
     }
 
+    func testTranscodeQuerySelectsTheRequestedMediaAndCarriesSessionIdentity() {
+        let client = PlexStreamClient(baseURL: URL(string: "https://media.example.org/plex")!,
+                                      deviceID: "moonfin", token: "test")
+        let query = client.transcodeQuery(itemID: "42", mediaIndex: 1, isAudio: false,
+                                          sessionID: "session", bitrate: 4_000_000)
+        XCTAssertTrue(query.contains(URLQueryItem(name: "path", value: "/library/metadata/42")))
+        XCTAssertTrue(query.contains(URLQueryItem(name: "mediaIndex", value: "1")))
+        XCTAssertTrue(query.contains(URLQueryItem(name: "protocol", value: "hls")))
+        XCTAssertTrue(query.contains(URLQueryItem(name: "directPlay", value: "0")))
+        XCTAssertTrue(query.contains(URLQueryItem(name: "maxVideoBitrate", value: "4000")))
+        XCTAssertTrue(query.contains(URLQueryItem(name: "session", value: "session")))
+    }
+
     func testTimelineClampsTheFinalPositionToTheServerRuntime() {
         let query = PlexCatalog.timeline(itemID: "900", state: "stopped", seconds: 11.52, runtime: 10, sessionID: "stream")
         XCTAssertTrue(query.contains(URLQueryItem(name: "time", value: "10000")))
