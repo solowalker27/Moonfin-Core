@@ -42,6 +42,10 @@ Run `python3 native-apple/Integration/run-silo-fixture.py` to serve the local ac
 
 Run `MoonfinNativeUITests/SiloCuratedHomeUITests` with the same fixture to verify discovering and enabling a server-curated section for the signed-in profile.
 
+## Custom Home rows fixture
+
+Run `python3 native-apple/Integration/run-home-custom-rows-fixture.py` and set `TEST_RUNNER_MOONFIN_HOME_CUSTOM_ROWS_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/HomeCustomRowsUITests`. The signed-in test adds a named playlist in Edit Home and opens the movie shown in its new row.
+
 ## Plex original-file contract fixture
 
 Run `python3 native-apple/Integration/run-plex-download-fixture.py` to serve a permission-granted Plex response and a bundled MP4 on loopback. Set `TEST_RUNNER_MOONFIN_PLEX_DOWNLOAD_FIXTURE_URL` to the printed address for `LivePlexPlaybackTests/testPermittedLoopbackPlexProfileDownloadsAndPlaysTheSelectedVersion`. The fixture serves the selected edition only when the authenticated request includes Plex’s download flag.

@@ -13,6 +13,11 @@ struct HomeView: View {
         let enabled: Bool
     }
 
+    private struct CustomLoad: Equatable {
+        let rows: [HomeCustomRow]
+        let revision: Int
+    }
+
     let catalog: CatalogModel
     let open: (MediaItem) -> Void
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -25,6 +30,7 @@ struct HomeView: View {
     @State private var supplements: [HomeSupplement: [MediaItem]] = [:]
     @State private var recommendations: [HomeRecommendationShelf] = []
     @State private var rewatchItems: [MediaItem] = []
+    @State private var customItems: [String: [MediaItem]] = [:]
 
     private var accountID: String { catalog.server?.session.accountID ?? "demo" }
     private var visibility: HomeVisibility { catalog.isDemo ? demoVisibility : HomeVisibility(data: hiddenTitles) }
@@ -32,6 +38,15 @@ struct HomeView: View {
     private var pinnedLibraries: [MediaItem] { layout.pinned(in: catalog.libraries, accountID: accountID) }
 
     private var recommendationOptions: HomeRecommendationOptions { layout.recommendations(accountID: accountID) }
+
+    private var customRows: [HomeCustomRow] {
+        guard !kidsModePolicy.enabled, catalog.server != nil else { return [] }
+        return layout.customRows(accountID: accountID)
+    }
+
+    private var customLoad: CustomLoad {
+        CustomLoad(rows: customRows.filter { layout.isEnabled(row: $0.id, accountID: accountID) }, revision: catalog.homeRevision)
+    }
 
     private var recommendationLoad: RecommendationLoad {
         RecommendationLoad(options: recommendationOptions, revision: catalog.homeRevision,
@@ -61,7 +76,7 @@ struct HomeView: View {
         } else {
             [HomeLayoutEditor.Row]()
         }
-        return builtins + libraries + optional
+        return builtins + libraries + optional + customRows.map { HomeLayoutEditor.Row(id: $0.id, title: $0.title) }
     }
 
     private var enabledSupplements: Set<HomeSupplement> {
@@ -100,6 +115,11 @@ struct HomeView: View {
         }
         if rewatchLoad.enabled, !rewatchItems.isEmpty {
             shelves[HomeLayout.rewatch] = CatalogModel.Shelf(title: "Rewatch", items: rewatchItems, stableID: HomeLayout.rewatch)
+        }
+        for row in customLoad.rows {
+            if let items = customItems[row.id], !items.isEmpty {
+                shelves[row.id] = CatalogModel.Shelf(title: row.title, items: items.map(catalog.resolved), stableID: row.id)
+            }
         }
         if kidsModePolicy.enabled {
             let continuing = kidsModePolicy.continuing(resume: shelves[HomeLayout.resume]?.items ?? [],
@@ -196,10 +216,11 @@ struct HomeView: View {
         }
         #endif
         .sheet(isPresented: $editingLayout) {
-            HomeLayoutEditor(accountID: accountID, rows: availableRows)
+            HomeLayoutEditor(accountID: accountID, rows: availableRows, customCatalog: catalog)
         }
         .task { await catalog.loadHome() }
         .task(id: enabledSupplements) { await loadSupplements(enabledSupplements) }
+        .task(id: customLoad) { await loadCustomRows(customLoad) }
         .task(id: rewatchLoad) {
             let load = rewatchLoad
             rewatchItems = []
@@ -227,6 +248,29 @@ struct HomeView: View {
             return result
         }
         if !Task.isCancelled, sections == enabledSupplements { supplements = results }
+    }
+
+    private func loadCustomRows(_ load: CustomLoad) async {
+        guard let server = catalog.server else { return }
+        let ids = Set(load.rows.map(\.id))
+        customItems = customItems.filter { ids.contains($0.key) }
+        guard load.revision > 0 else { return }
+        await withTaskGroup(of: (String, [MediaItem]?).self) { group in
+            var pending = load.rows.makeIterator()
+            func enqueue() {
+                guard let row = pending.next() else { return }
+                group.addTask {
+                    let items = try? await row.items(on: server)
+                    return (row.id, items.map { HomeCustomRow.preview($0) })
+                }
+            }
+            for _ in 0..<4 { enqueue() }
+            for await (id, items) in group {
+                guard !Task.isCancelled, load == customLoad else { return }
+                if let items { customItems[id] = items }
+                enqueue()
+            }
+        }
     }
 
     private var homeOptions: some View {
@@ -332,6 +376,7 @@ struct HomeLayoutEditor: View {
     let accountID: String
     let rows: [Row]
     var includesRecommendations = true
+    var customCatalog: CatalogModel? = nil
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
     @Environment(\.dismiss) private var dismiss
 
@@ -344,6 +389,7 @@ struct HomeLayoutEditor: View {
         }
         let defaults = allRows.map(\.id)
         let order = layout.rows(defaults: defaults, accountID: accountID)
+        let customIDs = Set(layout.customRows(accountID: accountID).map(\.id))
         NavigationStack {
             List {
                 Section("Rows") {
@@ -365,6 +411,11 @@ struct HomeLayoutEditor: View {
                                         update { $0.move(row: order[index + 1], aheadOf: id, defaults: defaults, accountID: accountID) }
                                     }
                                     .disabled(index + 1 == order.count)
+                                    if customIDs.contains(id) {
+                                        Button("Remove Row", systemImage: "trash", role: .destructive) {
+                                            update { $0.removeCustomRow(id, accountID: accountID) }
+                                        }
+                                    }
                                 }
                                 #if os(iOS)
                                 .buttonStyle(.borderless)
@@ -372,6 +423,16 @@ struct HomeLayoutEditor: View {
                                 #endif
                             }
                         }
+                    }
+                }
+                if let customCatalog, let server = customCatalog.server {
+                    Section {
+                        NavigationLink {
+                            HomeCustomRowPicker(catalog: customCatalog, server: server, accountID: accountID)
+                        } label: {
+                            Label("Add a Home Row", systemImage: "plus")
+                        }
+                        .accessibilityIdentifier("home.custom.add")
                     }
                 }
                 if includesRecommendations {

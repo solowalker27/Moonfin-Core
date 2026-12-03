@@ -1,0 +1,51 @@
+import Foundation
+
+struct HomeCustomRow: Codable, Hashable, Identifiable, Sendable {
+    enum Source: Codable, Hashable, Sendable {
+        case playlist(String)
+        case collection(String)
+        case genre(libraryID: String, genreID: String, scope: GenreScope)
+    }
+
+    let source: Source
+    let title: String
+
+    var id: String {
+        let parts: [String]
+        switch source {
+        case .playlist(let id): parts = ["playlist", id]
+        case .collection(let id): parts = ["collection", id]
+        case .genre(let libraryID, let genreID, let scope): parts = ["genre", libraryID, genreID, scope.rawValue]
+        }
+        return "home-custom:" + parts.map { "\($0.utf8.count):\($0)" }.joined()
+    }
+
+    func items(on server: MediaServer) async throws -> [MediaItem] {
+        switch source {
+        case .playlist(let id):
+            return try await listEntries(.playlist, id: id, server: server)
+        case .collection(let id):
+            return try await listEntries(.collection, id: id, server: server)
+        case .genre(let libraryID, let genreID, let scope):
+            let genre = GenreCategory(id: genreID, name: title, count: nil)
+            return try await GenreBrowser(server: server).items(parentID: libraryID, genre: genre, scope: scope,
+                offset: 0, sort: .title, filter: .all).items
+        }
+    }
+
+    private func listEntries(_ kind: LibraryListKind, id: String, server: MediaServer) async throws -> [MediaItem] {
+        let item = MediaItem(id: id, name: title, type: kind.itemType)
+        return try await LibraryListsClient(server: server).entries(in: item, kind: kind)
+    }
+
+    static func preview(_ items: [MediaItem], limit: Int = 18) -> [MediaItem] {
+        guard limit > 0 else { return [] }
+        var seen = Set<String>()
+        var titles: [MediaItem] = []
+        for item in items where seen.insert(item.id).inserted {
+            titles.append(item)
+            if titles.count == limit { break }
+        }
+        return titles
+    }
+}

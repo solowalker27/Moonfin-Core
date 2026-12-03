@@ -1,6 +1,6 @@
 import Foundation
 
-enum GenreScope: CaseIterable, Identifiable, Sendable {
+enum GenreScope: String, CaseIterable, Codable, Identifiable, Sendable {
     case movies, shows, moviesAndShows, albums, songs, books, video
 
     var id: Self { self }

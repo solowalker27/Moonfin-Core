@@ -16,6 +16,7 @@ struct HomeLayout {
         var explicitlyEnabled: Set<String>?
         var recommendationOptions: HomeRecommendationOptions?
         var rewatchOptions: RewatchOptions?
+        var customRows: [HomeCustomRow]?
     }
 
     private var accounts: [String: AccountLayout]
@@ -39,6 +40,23 @@ struct HomeLayout {
 
     func enabledRows(defaults: [String], accountID: String) -> [String] {
         rows(defaults: defaults, accountID: accountID).filter { isEnabled(row: $0, accountID: accountID) }
+    }
+
+    func customRows(accountID: String) -> [HomeCustomRow] {
+        accounts[accountID]?.customRows ?? []
+    }
+
+    mutating func saveCustomRow(_ row: HomeCustomRow, accountID: String) {
+        var rows = customRows(accountID: accountID)
+        if let index = rows.firstIndex(where: { $0.id == row.id }) { rows[index] = row }
+        else { rows.append(row) }
+        accounts[accountID, default: AccountLayout()].customRows = rows
+    }
+
+    mutating func removeCustomRow(_ id: String, accountID: String) {
+        accounts[accountID]?.customRows?.removeAll { $0.id == id }
+        accounts[accountID]?.hidden.remove(id)
+        accounts[accountID]?.order.removeAll { $0 == id }
     }
 
     func recommendations(accountID: String) -> HomeRecommendationOptions {
