@@ -1,0 +1,100 @@
+import Foundation
+import XCTest
+@testable import MoonfinNative
+
+final class AchievementBadgeTests: XCTestCase {
+    // test/support/achievement_plugin_fake.dart and test/data/services/achievements_service_test.dart
+    func testUsesTheSignedInJellyfinUserForPluginRoutes() throws {
+        let client = client(.jellyfin)
+        let config = try client.request(.publicConfig)
+        XCTAssertEqual(config.url?.path, "/media/Plugins/AchievementBadges/public-config")
+        XCTAssertTrue(config.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+        let login = try client.request(.loginPing)
+        XCTAssertEqual(login.httpMethod, "POST")
+        XCTAssertEqual(login.url?.path, "/media/Plugins/AchievementBadges/users/user1/login-ping")
+        XCTAssertEqual(try client.request(.badges).url?.lastPathComponent, "user1")
+        let chase = try client.request(.chase("binge-titan"))
+        XCTAssertEqual(chase.url?.path, "/media/Plugins/AchievementBadges/users/user1/chase/binge-titan")
+        XCTAssertEqual(chase.url?.query, "limit=10")
+        XCTAssertThrowsError(try self.client(.emby).request(.publicConfig))
+    }
+
+    // test/ui/screens/settings/achievements_panel_test.dart
+    func testReadsRankScoreAndProgressFromThePluginFixture() throws {
+        let summary = try decode(AchievementSummary.self, """
+            {"Unlocked":12,"Total":200,"Percentage":"6.0","Score":"430","CurrentWatchStreak":3,"BestWatchStreak":9}
+            """)
+        XCTAssertEqual(summary.unlocked, 12)
+        XCTAssertEqual(summary.total, 200)
+        XCTAssertEqual(summary.score, 430)
+        XCTAssertEqual(summary.progress, 0.06, accuracy: 0.001)
+        XCTAssertEqual(summary.bestWatchStreak, 9)
+
+        let rank = try decode(AchievementRank.self, """
+            {"Score":430,"Tier":{"Name":"Viewer","MinScore":300,"Icon":"visibility"},
+            "NextTier":{"Name":"Regular","MinScore":700},"ProgressToNext":32}
+            """)
+        XCTAssertEqual(rank.tier?.name, "Viewer")
+        XCTAssertEqual(rank.remainingPoints, 270)
+        XCTAssertEqual(rank.nextTier?.name, "Regular")
+        XCTAssertEqual(rank.progress, 0.32, accuracy: 0.001)
+    }
+
+    // test/ui/screens/settings/achievements_panel_test.dart
+    func testFiltersByStatusAndDoesNotExposeMaskedBadges() throws {
+        let badges = try decode([AchievementBadge].self, """
+            [{"Id":"first-contact","Title":"First Contact","Category":"Getting Started","Unlocked":true},
+            {"Id":"binge-titan","Title":"Binge Titan","Category":"Binge","Rarity":"Epic","CurrentValue":4,"TargetValue":10},
+            {"Id":"deep-cut","Title":"???","Description":"Hidden server text","Category":"Hidden","CurrentValue":1,"TargetValue":2}]
+            """)
+        let groups = AchievementBadgeFilter.locked.groups(badges)
+        XCTAssertEqual(groups.map(\.name), ["Binge", "Hidden"])
+        XCTAssertEqual(groups.first?.badges.first?.progress ?? -1, 0.4, accuracy: 0.001)
+        XCTAssertEqual(groups.first?.badges.first?.score, 60)
+        let secret = try XCTUnwrap(groups.last?.badges.first)
+        XCTAssertEqual(secret.displayTitle, "Hidden achievement")
+        XCTAssertNil(secret.visibleDescription)
+        XCTAssertFalse(secret.canShowChase)
+        XCTAssertEqual(AchievementBadgeFilter.unlocked.groups(badges).map(\.name), ["Getting Started"])
+    }
+
+    // test/data/services/achievements_service_test.dart
+    func testReadsCurrentBadgeProgressAndSuggestedTitlesFromChase() throws {
+        let chase = try decode(AchievementChase.self, """
+            {"Progress":{"Current":4,"Target":10},"Items":[{"Id":"item-1","Name":"Trolls Band Together",
+            "Type":"Movie","Year":2023,"RunTimeMinutes":91},{"Id":"item-2","Name":"Pilot","Type":"Episode",
+            "Year":2026,"RunTimeMinutes":24}]}
+            """)
+        XCTAssertEqual(chase.current, 4)
+        XCTAssertEqual(chase.target, 10)
+        XCTAssertEqual(chase.items.map(\.name), ["Trolls Band Together", "Pilot"])
+        XCTAssertEqual(chase.items.first?.metadata, "Movie · 2023 · 91 min")
+        XCTAssertEqual(chase.items.last?.runtimeMinutes, 24)
+    }
+
+    func testLeaderboardPermissionsAndLibraryProgressFollowPluginSettings() throws {
+        let enabled = try decode(AchievementConfiguration.self, #"{"LeaderboardEnabled":true}"#)
+        let disabled = try decode(AchievementConfiguration.self, #"{"LeaderboardEnabled":false}"#)
+        let privateMode = try decode(AchievementConfiguration.self, #"{"ForcePrivacyMode":true}"#)
+        XCTAssertTrue(enabled.showsLeaderboard)
+        XCTAssertFalse(disabled.showsLeaderboard)
+        XCTAssertFalse(privateMode.showsLeaderboard)
+        let libraries = try decode(AchievementLibraryCompletion.self, """
+            {"LibraryCompletionPercents":{"Movies":63,"Shows":12.4,"Out of Range":110}}
+            """)
+        XCTAssertEqual(libraries.rows.map(\.name), ["Movies", "Out of Range", "Shows"])
+        XCTAssertEqual(libraries.rows.map(\.percent), [63, 100, 12])
+    }
+
+    private func decode<Value: Decodable>(_ type: Value.Type, _ json: String) throws -> Value {
+        try JSONDecoder().decode(type, from: Data(json.utf8))
+    }
+
+    private func client(_ kind: ServerKind) -> AchievementsClient {
+        AchievementsClient(server: MediaServer(session: ServerSession(
+            baseURL: URL(string: "https://example.test/media")!,
+            serverName: "Fixture", kind: kind, userID: "user1", userName: "Ada",
+            token: "server-token", deviceID: "iphone"
+        )))
+    }
+}
