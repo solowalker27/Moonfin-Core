@@ -8,7 +8,6 @@ enum LiveTVSeekAction {
 }
 
 struct LiveTVSeekWindow: Equatable {
-    private static let minimumDuration = 60.0
     private static let liveSlack = 10.0
     // AVPlayer ranges have an exclusive end. Keep the destination inside the last segment.
     private static let edgePadding = 0.5
@@ -16,7 +15,7 @@ struct LiveTVSeekWindow: Equatable {
     let start: Double
     let edge: Double
 
-    init?(ranges: [CMTimeRange]) {
+    init?(ranges: [CMTimeRange], minimumDuration: Double = 60) {
         let valid = ranges.compactMap { range -> (start: Double, end: Double)? in
             let start = range.start.seconds
             let duration = range.duration.seconds
@@ -32,7 +31,7 @@ struct LiveTVSeekWindow: Equatable {
                 contiguous = range
             }
         }
-        guard let newest = contiguous, newest.end - newest.start >= Self.minimumDuration else { return nil }
+        guard let newest = contiguous, newest.end - newest.start >= minimumDuration else { return nil }
         start = newest.start
         edge = newest.end
     }

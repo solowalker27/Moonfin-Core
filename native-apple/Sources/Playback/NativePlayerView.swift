@@ -86,7 +86,11 @@ struct NativePlayerView: View {
                 .accessibilityHidden(showsNowPlaying || synchronized)
                 .accessibilityIdentifier("playback-screen")
 
-            if session.isLoading {
+            if session.liveRecoveryAttempt != nil {
+                ProgressView("Reconnecting…")
+                    .tint(.white)
+                    .foregroundStyle(.white)
+            } else if session.isLoading {
                 ProgressView("Preparing \(session.request.title)…")
                     .tint(.white)
                     .foregroundStyle(.white)
@@ -348,7 +352,9 @@ struct NativePlayerView: View {
                     }
                 }
                 #endif
-                if canTranscode {
+                if session.request.isLive {
+                    Button("Retry") { Task { await session.start() } }
+                } else if canTranscode {
                     Button("Try Server Transcoding") {
                         Task { await session.start(transcode: true) }
                     }

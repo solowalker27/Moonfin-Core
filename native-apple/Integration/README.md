@@ -52,6 +52,8 @@ The server and tuner determine how much history is available. Streams without a 
 
 Run `python3 native-apple/Integration/run-live-hls-fixture.py` to serve generated 80-second and 10-second rolling HLS windows on loopback. Set `TEST_RUNNER_MOONFIN_LIVE_HLS_FIXTURE_URL` to the printed address when running `MoonfinNativeTests/LiveHLSRewindTests`. The tests exercise actual AVPlayer seeking and resumption without requiring a physical tuner.
 
+Run `MoonfinNativeTests/LiveHLSRecoveryTests` with the same fixture to exercise 503 segment failures, retained DVR delay after retuning, and tuner release when the retry budget runs out or the viewer closes playback. The player waits for a live stream to advance, tries to resume inside the existing window, then retunes with fresh provider sessions as needed.
+
 ## Silo contract fixtures
 
 Run `python3 native-apple/Integration/run-silo-fixture.py` to serve the local account and MP4 playback fixture. Set `TEST_RUNNER_MOONFIN_SILO_FIXTURE_URL` to the printed address when running `MoonfinNativeUITests/SiloPlaybackUITests`. The scenarios cover password and household PIN sign-in, device approval, byte-range playback, progress reporting, and switching quality at the current source position.

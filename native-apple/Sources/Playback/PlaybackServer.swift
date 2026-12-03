@@ -68,7 +68,8 @@ struct PlaybackServer {
     }
 
     func resolve(forceTranscoding: Bool = false, initialTime: Double? = nil,
-                 allowsMatroska: Bool = false, sourceID: String? = nil, quality: StreamingQuality? = nil) async throws -> Stream {
+                 allowsMatroska: Bool = false, sourceID: String? = nil, quality: StreamingQuality? = nil,
+                 timeout: TimeInterval = 180) async throws -> Stream {
         if let plex { return try await plex.resolve(request, forceTranscoding: forceTranscoding, initialTime: initialTime) }
         let requestedSource = sourceID ?? request.mediaSourceID
         let bitrate: Int? = if let quality { quality.bitrate } else { request.maxStreamingBitrate }
@@ -98,7 +99,7 @@ struct PlaybackServer {
 
         let path = baseURL.appending(component: "Items").appending(component: request.itemID).appending(component: "PlaybackInfo")
         let url = path.appending(queryItems: playbackQuery)
-        let data = try await send(url, method: "POST", body: payload, timeout: 180)
+        let data = try await send(url, method: "POST", body: payload, timeout: timeout)
 
         let info = try JSONDecoder().decode(PlaybackInfo.self, from: data)
         guard info.errorCode == nil else {

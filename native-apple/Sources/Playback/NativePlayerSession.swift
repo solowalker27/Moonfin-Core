@@ -82,6 +82,7 @@ final class NativePlayerSession {
     private(set) var hasMultipleParts = false
     private(set) var liveTVTimeShift: LiveTVTimeShiftState?
     private(set) var isSeekingLiveTV = false
+    private(set) var liveRecoveryAttempt: Int?
     private(set) var externalSubtitleTracks: [PlaybackSubtitleTrack] = []
     private(set) var burnedSubtitleTracks: [PlexBurnedSubtitleTrack] = []
     private(set) var selectedBurnedSubtitleID: Int?
@@ -150,6 +151,7 @@ final class NativePlayerSession {
     private let startsPaused: Bool
     private let serverFactory: ServerFactory
     private let editLoader: EditLoader
+    private let liveRecoveryTiming: LiveTVRecoveryTiming
     private let onPosition: ((Int64) -> Void)?
     private let onActivity: (() -> Void)?
 
@@ -162,6 +164,9 @@ final class NativePlayerSession {
     @ObservationIgnored private var notificationObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var statusObservation: NSKeyValueObservation?
     @ObservationIgnored private var liveTVSeekableObservation: NSKeyValueObservation?
+    @ObservationIgnored private var liveRecovery = LiveTVRecoveryState()
+    @ObservationIgnored private var liveRecoveryWatch: Task<Void, Never>?
+    @ObservationIgnored private var liveRecoveryWork: Task<Void, Never>?
     @ObservationIgnored private var transportObservation: NSKeyValueObservation?
     @ObservationIgnored private var editsOriginalMute: Bool?
     @ObservationIgnored private var lastNonzeroPlaybackVolume: Float = 1
@@ -201,7 +206,8 @@ final class NativePlayerSession {
         onActivity: (() -> Void)? = nil,
         startsPaused: Bool = false,
         serverFactory: @escaping ServerFactory = { PlaybackServer(request: $0, baseURL: $1) },
-        editLoader: @escaping EditLoader = NativePlayerSession.fetchEdits
+        editLoader: @escaping EditLoader = NativePlayerSession.fetchEdits,
+        liveRecoveryTiming: LiveTVRecoveryTiming = LiveTVRecoveryTiming()
     ) {
         self.request = request
         self.streamingQuality = StreamingQuality.allCases.first { $0.bitrate == request.maxStreamingBitrate } ?? .automatic
@@ -210,6 +216,7 @@ final class NativePlayerSession {
         self.startsPaused = startsPaused
         self.serverFactory = serverFactory
         self.editLoader = editLoader
+        self.liveRecoveryTiming = liveRecoveryTiming
     }
 
     func start(transcode: Bool = false) async {
@@ -603,20 +610,33 @@ final class NativePlayerSession {
               let target = window.target(for: action, from: currentTime) else { return }
 
         onActivity?()
+        let resume: Bool
+        if case .live = action { resume = true } else { resume = false }
+        _ = await seekLiveTV(to: target, in: item, resume: resume)
+    }
+
+    private func seekLiveTV(to target: Double, in item: AVPlayerItem, resume: Bool, timeout: Duration? = nil) async -> Bool {
         let attempt = generation
         seeking = true
         isSeekingLiveTV = true
         updateSubtitleText()
+        let deadline = timeout.map { duration in
+            Task { [weak item] in
+                do { try await Task.sleep(for: duration) } catch { return }
+                item?.cancelPendingSeeks()
+            }
+        }
+        defer { deadline?.cancel() }
         let landed = await player.seek(to: Self.cmTime(target), toleranceBefore: .zero, toleranceAfter: .zero)
-        guard generation == attempt, player.currentItem === item else { return }
+        guard generation == attempt, player.currentItem === item else { return false }
 
         seeking = false
         isSeekingLiveTV = false
         guard !Task.isCancelled else {
             refreshLiveTVTimeShift()
-            return
+            return false
         }
-        if case .live = action { player.play() }
+        if resume { player.play() }
         if landed {
             lastObservedPlaybackTime = currentTime
             timeChanged(afterSeek: true)
@@ -626,6 +646,7 @@ final class NativePlayerSession {
             refreshLiveTVTimeShift()
             updateSubtitleText()
         }
+        return landed
     }
 
     private func liveTVWindow(for item: AVPlayerItem) -> LiveTVSeekWindow? {
@@ -852,6 +873,11 @@ final class NativePlayerSession {
 
     func stop() {
         generation += 1
+        cancelLiveRecoveryWatch()
+        liveRecoveryWork?.cancel()
+        liveRecoveryWork = nil
+        liveRecovery = LiveTVRecoveryState()
+        liveRecoveryAttempt = nil
         #if MOONFIN_AETHER_COMPATIBILITY
         compatibilityClock?.cancel()
         compatibilityClock = nil
@@ -946,6 +972,7 @@ final class NativePlayerSession {
         if let preferred = stream.preferredExternalSubtitle { selectExternalSubtitle(preferred) }
         loadPlaybackInformation(from: item.asset, stream: stream, attempt: attempt)
         observe(item: item)
+        if shouldPlay { watchLiveStream(stream) }
 
         if position.playerTime > 0 {
             await seek(to: position, autoplay: shouldPlay)
@@ -979,6 +1006,7 @@ final class NativePlayerSession {
 
     private func itemEnded(_ item: AVPlayerItem) {
         guard player.currentItem === item, !isFinished else { return }
+        if handleLiveFailure(in: item) { return }
         if let stream, let parts = stream.plexMedia?.parts, parts.indices.contains(stream.partIndex + 1) {
             guard !seeking else { return }
             let next = stream.partIndex + 1
@@ -1189,7 +1217,9 @@ final class NativePlayerSession {
                 let reason = notice.userInfo?[rateChangeReasonKey] as? String
                 guard reason == AVPlayer.RateDidChangeReason.setRateCalled.rawValue else { return }
                 MainActor.assumeIsolated {
-                    guard let self, self.generation == attempt, !self.isLoading, !self.seeking, !self.isFinished,
+                    guard let self, self.generation == attempt else { return }
+                    self.updateLivePlaybackIntent()
+                    guard !self.isLoading, !self.seeking, !self.isFinished,
                           self.prompt == nil, self.navigationResumeRate == nil, self.player.rate == 0 else { return }
                     self.onActivity?()
                 }
@@ -1206,7 +1236,13 @@ final class NativePlayerSession {
             center.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: item, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self, self.player.currentItem === item else { return }
-                    self.playbackFailed()
+                    if !self.handleLiveFailure(in: item) { self.playbackFailed() }
+                }
+            },
+            center.addObserver(forName: AVPlayerItem.playbackStalledNotification, object: item, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.player.currentItem === item else { return }
+                    self.observeLivePlayback()
                 }
             }
         ]
@@ -1215,6 +1251,7 @@ final class NativePlayerSession {
                 Task { @MainActor in
                     guard let self, self.generation == attempt, self.player.currentItem === item else { return }
                     self.refreshLiveTVTimeShift()
+                    self.restoreLivePosition(in: item)
                 }
             }
         }
@@ -1222,7 +1259,7 @@ final class NativePlayerSession {
             guard item.status == .failed else { return }
             Task { @MainActor in
                 guard let self, self.generation == attempt, self.player.currentItem === item else { return }
-                self.playbackFailed()
+                if !self.handleLiveFailure(in: item) { self.playbackFailed() }
             }
         }
         transportObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
@@ -1246,7 +1283,10 @@ final class NativePlayerSession {
 
     private func timeChanged(afterSeek: Bool = false) {
         guard !seeking, !isFinished, prompt == nil else { return }
-        if request.isLive { refreshLiveTVTimeShift() }
+        if request.isLive {
+            refreshLiveTVTimeShift()
+            observeLivePlayback()
+        }
 
         let current = currentTime
         #if MOONFIN_AETHER_COMPATIBILITY
@@ -1416,6 +1456,194 @@ final class NativePlayerSession {
         transportObservation = nil
         liveTVTimeShift = nil
         isSeekingLiveTV = false
+    }
+
+    private func watchLiveStream(_ stream: PlaybackServer.Stream) {
+        guard request.isLive, !startsPaused, request.localURL == nil,
+              request.serverKind == .jellyfin || request.serverKind == .emby,
+              stream.url.pathExtension.lowercased() == "m3u8" else { return }
+        liveRecovery.openedHLS = true
+        liveRecovery.wantsPlayback = true
+        liveRecovery.terminal = false
+        liveRecovery.phase = .opening
+        liveRecovery.lastMediaTime = nil
+        liveRecovery.method = stream.method
+        armLiveRecoveryWatch(after: liveRecoveryTiming.firstFrame)
+    }
+
+    private func updateLivePlaybackIntent() {
+        guard liveRecovery.openedHLS, !isLoading, !seeking, !isFinished, prompt == nil else { return }
+        liveRecovery.wantsPlayback = player.timeControlStatus != .paused
+        if liveRecovery.wantsPlayback {
+            if liveRecovery.terminal { scheduleLiveFailureRecovery() }
+            else { observeLivePlayback() }
+        } else {
+            liveRecovery.budget.interrupted()
+            cancelLiveRecoveryWatch()
+            liveRecoveryAttempt = nil
+        }
+    }
+
+    private func observeLivePlayback() {
+        guard liveRecovery.openedHLS, liveRecovery.wantsPlayback, !seeking, !isFinished, prompt == nil else { return }
+        guard !liveRecovery.terminal else { return }
+        if player.timeControlStatus == .playing, let item = player.currentItem {
+            let time = currentTime
+            let previous = liveRecovery.lastMediaTime
+            liveRecovery.lastMediaTime = time
+            restoreLivePosition(in: item)
+            if let previous, time > previous {
+                liveRecovery.phase = .steady
+                liveRecoveryAttempt = nil
+                cancelLiveRecoveryWatch()
+                liveRecovery.budget.recordProgress(at: ContinuousClock.now, timing: liveRecoveryTiming)
+            }
+        } else if player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
+            liveRecovery.budget.interrupted()
+            let timeout: Duration = switch liveRecovery.phase {
+            case .opening: liveRecoveryTiming.firstFrame
+            case .resumed: liveRecoveryTiming.afterResume
+            case .steady: liveRecoveryTiming.midStream
+            }
+            armLiveRecoveryWatch(after: timeout)
+        }
+    }
+
+    private func handleLiveFailure(in item: AVPlayerItem) -> Bool {
+        guard liveRecovery.openedHLS, player.currentItem === item, !isFinished, prompt == nil else { return false }
+        liveRecovery.terminal = true
+        liveRecovery.budget.interrupted()
+        if liveRecovery.wantsPlayback { scheduleLiveFailureRecovery() }
+        return true
+    }
+
+    private func scheduleLiveFailureRecovery() {
+        guard liveRecoveryWork == nil else { return }
+        cancelLiveRecoveryWatch()
+        armLiveRecoveryWatch(after: liveRecovery.budget.delay(at: ContinuousClock.now, timing: liveRecoveryTiming))
+    }
+
+    private func armLiveRecoveryWatch(after delay: Duration) {
+        guard liveRecoveryWatch == nil, liveRecoveryWork == nil, liveRecovery.wantsPlayback else { return }
+        let attempt = generation
+        liveRecoveryWatch = Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard let self, self.generation == attempt, !Task.isCancelled else { return }
+            self.liveRecoveryWatch = nil
+            self.beginLiveRecovery()
+        }
+    }
+
+    private func cancelLiveRecoveryWatch() {
+        liveRecoveryWatch?.cancel()
+        liveRecoveryWatch = nil
+    }
+
+    private func beginLiveRecovery() {
+        guard liveRecovery.wantsPlayback, liveRecoveryWork == nil, !isFinished, prompt == nil,
+              liveRecovery.terminal || player.timeControlStatus == .waitingToPlayAtSpecifiedRate else { return }
+        let now = ContinuousClock.now
+        let delay = liveRecovery.budget.delay(at: now, timing: liveRecoveryTiming)
+        if delay > .zero {
+            armLiveRecoveryWatch(after: delay)
+            return
+        }
+        let action = liveRecovery.budget.begin(at: now, canResume: !liveRecovery.terminal, timing: liveRecoveryTiming)
+        if action == .exhausted {
+            giveUpLiveRecovery()
+            return
+        }
+
+        liveRecoveryAttempt = liveRecovery.budget.attempts
+        let attempt = generation
+        liveRecoveryWork = Task { [weak self] in
+            guard let self else { return }
+            await self.runLiveRecovery(action, attempt: attempt)
+        }
+    }
+
+    private func runLiveRecovery(_ action: LiveTVRecoveryBudget.Action, attempt: Int) async {
+        var reopenedInPlace = false
+        if action == .resumeWindow, !seeking, let item = player.currentItem,
+           let window = liveTVWindow(for: item),
+           let target = window.target(for: .position(currentTime), from: currentTime) {
+            reopenedInPlace = await seekLiveTV(to: target, in: item, resume: true, timeout: liveRecoveryTiming.debounce)
+        }
+        guard generation == attempt, !Task.isCancelled else { return }
+        if !reopenedInPlace { await retuneLiveStream(escalate: action == .escalate, attempt: attempt) }
+        guard generation == attempt, !Task.isCancelled else { return }
+        liveRecoveryWork = nil
+        liveRecovery.budget.finished(at: ContinuousClock.now)
+        if liveRecovery.terminal {
+            if action == .escalate { giveUpLiveRecovery() }
+            else { scheduleLiveFailureRecovery() }
+        } else if reopenedInPlace {
+            liveRecovery.phase = .resumed
+            armLiveRecoveryWatch(after: liveRecoveryTiming.afterResume)
+        } else {
+            armLiveRecoveryWatch(after: liveRecoveryTiming.firstFrame)
+        }
+    }
+
+    private func retuneLiveStream(escalate: Bool, attempt: Int) async {
+        guard let server, liveRecovery.wantsPlayback else { return }
+        if liveRecovery.retainedPosition == nil, let window = liveTVTimeShift?.window, !window.isAtLive(at: currentTime) {
+            liveRecovery.retainedPosition = LiveTVRecoveryPosition(behindLive: window.behindLive(at: currentTime),
+                                                                 programmeDate: player.currentItem?.currentDate())
+        }
+        let position = currentMediaTime
+        let previous = stream
+        isLoading = true
+        removeItemObservers()
+        player.pause()
+        if startedReporting { reportProgress(.stop, at: position) }
+        else if let previous { release(stream: previous, from: server) }
+        startedReporting = false
+        canReportPosition = false
+        stream = nil
+        player.replaceCurrentItem(with: nil)
+        lastObservedPlaybackTime = nil
+        await reportTask?.value
+        guard generation == attempt, !Task.isCancelled else { return }
+
+        do {
+            let force = forceTranscoding || (escalate && liveRecovery.method != "DirectPlay")
+            let replacement = try await server.resolve(forceTranscoding: force, timeout: 30)
+            guard generation == attempt, !Task.isCancelled else {
+                release(stream: replacement, from: server)
+                return
+            }
+            guard replacement.url.pathExtension.lowercased() == "m3u8" else {
+                release(stream: replacement, from: server)
+                liveRecovery.terminal = true
+                return
+            }
+            stream = replacement
+            liveRecovery.terminal = false
+            await install(stream: replacement, policy: nil, initialTime: 0, attempt: attempt)
+        } catch {
+            guard generation == attempt, !Task.isCancelled else { return }
+            liveRecovery.terminal = true
+        }
+    }
+
+    private func restoreLivePosition(in item: AVPlayerItem) {
+        guard let position = liveRecovery.retainedPosition, !liveRecovery.terminal, !seeking,
+              item === player.currentItem, item.status == .readyToPlay,
+              let window = LiveTVSeekWindow(ranges: item.seekableTimeRanges.map(\.timeRangeValue), minimumDuration: 0.5) else { return }
+        liveRecovery.retainedPosition = nil
+        guard let target = position.target(in: window, currentTime: currentTime, currentDate: item.currentDate()) else { return }
+        let attempt = generation
+        Task { [weak self] in
+            guard let self, self.generation == attempt, self.player.currentItem === item, !self.seeking else { return }
+            _ = await self.seekLiveTV(to: target, in: item, resume: false, timeout: self.liveRecoveryTiming.debounce)
+        }
+    }
+
+    private func giveUpLiveRecovery() {
+        stop()
+        isLoading = false
+        prompt = .playback("The live channel stopped responding.", canTranscode: false)
     }
 
     private func playbackFailed(at position: Double? = nil) {

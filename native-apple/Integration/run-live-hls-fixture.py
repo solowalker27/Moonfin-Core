@@ -19,7 +19,10 @@ class Fixture(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         path = urlsplit(self.path).path
-        if path not in ("/dvr/index.m3u8", "/short/index.m3u8"):
+        if path.startswith("/stall/media/"):
+            self.send_error(503, "The fixture tuner cannot deliver a segment yet")
+            return
+        if path not in ("/dvr/index.m3u8", "/short/index.m3u8", "/stall/index.m3u8"):
             super().do_GET()
             return
 
@@ -32,8 +35,9 @@ class Fixture(SimpleHTTPRequestHandler):
         start = min(advance, len(self.server.segments) - count)
         lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:2",
                  f"#EXT-X-MEDIA-SEQUENCE:{start}", "#EXT-X-INDEPENDENT-SEGMENTS"]
+        segment_root = "/stall/media/" if path.startswith("/stall/") else "/"
         for duration, segment in self.server.segments[start:start + count]:
-            lines.extend([f"#EXTINF:{duration},", f"/{segment}"])
+            lines.extend([f"#EXTINF:{duration},", f"{segment_root}{segment}"])
         playlist = ("\n".join(lines) + "\n").encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/vnd.apple.mpegurl")
