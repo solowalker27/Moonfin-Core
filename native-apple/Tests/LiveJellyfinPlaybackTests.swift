@@ -101,6 +101,41 @@ final class LiveJellyfinPlaybackTests: XCTestCase {
         XCTAssertNil(playback.subtitleText)
     }
 
+    #if os(iOS)
+    @MainActor
+    func testLiveJellyfinDownloadRendersCachedExternalCaptionWithoutServerPlayback() async throws {
+        let (server, media) = try await fixture(named: "Moonfin Plain Fixture")
+        let session = server.session
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let downloads = DownloadLibrary(folder: folder)
+        let version = try await server.item(media.id).mediaSources?.first
+        let request = try server.downloadRequest(for: media.id, mediaSourceID: version?.id)
+        downloads.download(itemID: media.id, title: media.name, accountID: session.accountID, request: request,
+                           runtimeTicks: media.runtimeTicks, mediaType: media.type, mediaSourceID: version?.id)
+        for _ in 0..<100 where !downloads.transfers.isEmpty {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        await downloads.restoreOfflineSubtitles(session: session)
+        let reopened = DownloadLibrary(folder: folder)
+        let item = try XCTUnwrap(reopened.items(for: session.accountID).first)
+        var local = PlaybackRequest(title: media.name, itemID: media.id, serverURL: nil,
+                                    userID: "", authorization: "", accessToken: "", usesJellyfinEDL: false,
+                                    runtimeTicks: media.runtimeTicks, localURL: reopened.file(for: item))
+        local.offlineSubtitles = reopened.offlineSubtitles(for: item)
+        let track = try XCTUnwrap(local.offlineSubtitles.first)
+        let playback = NativePlayerSession(request: local)
+        defer { playback.stop() }
+        await playback.start()
+        playback.selectExternalSubtitle(track.id)
+        try await waitForPlayback(playback) { time in
+            (1.5..<9).contains(time) && playback.subtitleText == "Live subtitle cue"
+        }
+        await playback.seekFromNavigation(to: 10)
+        XCTAssertNil(playback.subtitleText)
+    }
+    #endif
+
     private func fixture(named name: String) async throws -> (MediaServer, MediaItem) {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_LIVE_JELLYFIN_URL"] else {
