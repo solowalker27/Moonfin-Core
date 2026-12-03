@@ -8,13 +8,16 @@ struct PlaybackInformation {
     let size: Int64?
     let transcodeReasons: [String]
     let output: TranscodeOutput?
+    private let isTranscoding: Bool
     private var tracks: [Track]
 
     var video: Track? { tracks.first { $0.kind == .video } }
     var audio: [Track] { tracks.filter { $0.kind == .audio } }
     var subtitles: [Track] { tracks.filter { $0.kind == .subtitle } }
+    var usesHDRCaptionProfile: Bool { CaptionProfiles.isHDR(range: video?.range, isTranscoding: isTranscoding) }
 
     init(method: String, streamURL: URL? = nil, source: Source? = nil, localURL: URL? = nil) {
+        isTranscoding = method == "Transcode"
         methodTitle = switch method {
         case "DirectPlay": "Direct Play"
         case "DirectStream": "Direct Stream"
@@ -27,7 +30,7 @@ struct PlaybackInformation {
         tracks = source?.tracks ?? []
 
         let query = streamURL.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems } ?? []
-        if method == "Transcode" {
+        if isTranscoding {
             let rawReasons = query.first { $0.name.caseInsensitiveCompare("TranscodeReasons") == .orderedSame }?.value
             transcodeReasons = Self.reasons(rawReasons)
             output = TranscodeOutput(query: query)
@@ -49,11 +52,13 @@ struct PlaybackInformation {
                 formats = try? await track.load(.formatDescriptions)
                 let resolution = try? await track.load(.naturalSize)
                 let frameRate = try? await track.load(.nominalFrameRate)
+                let characteristics = try? await track.load(.mediaCharacteristics)
                 information.tracks.append(Track(
                     id: index, kind: .video, codec: formats?.first.flatMap(Self.assetCodec),
                     width: resolution.flatMap { Int(exactly: $0.width.rounded()) },
                     height: resolution.flatMap { Int(exactly: $0.height.rounded()) },
-                    frameRate: frameRate.map(Double.init)
+                    frameRate: frameRate.map(Double.init),
+                    range: characteristics?.contains(.containsHDRVideo) == true ? "HDR" : nil
                 ))
             } else if track.mediaType == .audio && needsAudio {
                 formats = try? await track.load(.formatDescriptions)
@@ -189,13 +194,14 @@ struct PlaybackInformation {
         }
 
         fileprivate init(id: Int, kind: Kind, codec: String?, width: Int? = nil, height: Int? = nil,
-                         frameRate: Double? = nil, channels: Int? = nil) {
+                         frameRate: Double? = nil, range: String? = nil, channels: Int? = nil) {
             self.id = id
             self.kind = kind
             self.codec = codec
             self.width = width
             self.height = height
             self.frameRate = frameRate.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+            self.range = range
             self.channels = channels.flatMap { $0 > 0 ? $0 : nil }
         }
 

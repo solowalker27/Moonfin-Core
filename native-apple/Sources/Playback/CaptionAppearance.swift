@@ -46,6 +46,32 @@ struct CaptionAppearance: Codable, Equatable {
     private enum CodingKeys: String, CodingKey { case textSize, foreground, emphasis, backgroundOpacity, verticalOffset }
 }
 
+struct CaptionProfiles {
+    static let alternateKey = "nativeHDRCaptionAppearance"
+    static let separateHDRKey = "nativeSeparateHDRCaptionAppearance"
+
+    var standard: CaptionAppearance
+    var highDynamicRange: CaptionAppearance
+    var separateHDR: Bool
+
+    init(standard: Data = Data(), alternate: Data = Data(), separateHDR: Bool = false) {
+        self.standard = CaptionAppearance(data: standard)
+        highDynamicRange = alternate.isEmpty ? self.standard : CaptionAppearance(data: alternate)
+        self.separateHDR = separateHDR
+    }
+
+    func appearance(isHDR: Bool) -> CaptionAppearance {
+        separateHDR && isHDR ? highDynamicRange : standard
+    }
+
+    static func isHDR(range: String?, isTranscoding: Bool) -> Bool {
+        guard !isTranscoding, let range = range?.trimmingCharacters(in: .whitespacesAndNewlines), !range.isEmpty else {
+            return false
+        }
+        return range.caseInsensitiveCompare("SDR") != .orderedSame
+    }
+}
+
 struct NativeCaptionText: View {
     let text: String
     let appearance: CaptionAppearance
@@ -65,8 +91,13 @@ struct NativeCaptionText: View {
 
 struct CaptionSettingsView: View {
     @AppStorage(CaptionAppearance.storageKey) private var stored = Data()
+    @AppStorage(CaptionProfiles.alternateKey) private var alternate = Data()
+    @AppStorage(CaptionProfiles.separateHDRKey) private var separateHDR = false
+    @State private var editsHDR = false
 
-    private var style: CaptionAppearance { CaptionAppearance(data: stored) }
+    private var style: CaptionAppearance {
+        CaptionProfiles(standard: stored, alternate: alternate, separateHDR: separateHDR).appearance(isHDR: editsHDR)
+    }
 
     var body: some View {
         Form {
@@ -88,6 +119,17 @@ struct CaptionSettingsView: View {
             } footer: {
                 Text("These options apply to external text subtitles. Built-in tracks follow the device’s caption settings.")
             }
+            Section {
+                Toggle("Separate HDR Appearance", isOn: $separateHDR)
+                    .accessibilityIdentifier("captions.hdr.toggle")
+                if separateHDR {
+                    Picker("Edit Profile", selection: $editsHDR) {
+                        Text("Standard").tag(false)
+                        Text("HDR").tag(true)
+                    }
+                    .accessibilityIdentifier("captions.profile")
+                }
+            }
             Section("Appearance") {
                 Picker("Text Color", selection: value(\.foreground)) {
                     ForEach(CaptionAppearance.Foreground.allCases) { color in
@@ -103,17 +145,22 @@ struct CaptionSettingsView: View {
                              number: value(\.verticalOffset), label: { $0.formatted(.percent) })
             }
             Section {
-                Button("Restore Defaults", systemImage: "arrow.counterclockwise") { stored = CaptionAppearance().data }
+                Button("Restore Defaults", systemImage: "arrow.counterclockwise") { save(CaptionAppearance()) }
             }
         }
         .navigationTitle("Subtitle Appearance")
+    }
+
+    private func save(_ updated: CaptionAppearance) {
+        if separateHDR && editsHDR { alternate = updated.data }
+        else { stored = updated.data }
     }
 
     private func value<Value>(_ keyPath: WritableKeyPath<CaptionAppearance, Value>) -> Binding<Value> {
         Binding(get: { style[keyPath: keyPath] }, set: { new in
             var updated = style
             updated[keyPath: keyPath] = new
-            stored = updated.data
+            save(updated)
         })
     }
 

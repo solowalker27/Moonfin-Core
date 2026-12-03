@@ -4,6 +4,8 @@ import SwiftUI
 struct NativePlayerView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage(CaptionAppearance.storageKey) private var captionAppearanceData = Data()
+    @AppStorage(CaptionProfiles.alternateKey) private var hdrCaptionAppearanceData = Data()
+    @AppStorage(CaptionProfiles.separateHDRKey) private var separatesHDRCaptionAppearance = false
     @State private var session: NativePlayerSession
     @State private var showsNavigation = false
     @State private var showsPlaybackInformation = false
@@ -132,7 +134,9 @@ struct NativePlayerView: View {
             }
         }
         .overlay(alignment: .bottom) {
-            NativeSubtitleOverlay(session: session, primaryAppearance: CaptionAppearance(data: captionAppearanceData))
+            NativeSubtitleOverlay(session: session, primaryAppearance: CaptionProfiles(
+                standard: captionAppearanceData, alternate: hdrCaptionAppearanceData, separateHDR: separatesHDRCaptionAppearance
+            ).appearance(isHDR: session.playbackInformation?.usesHDRCaptionProfile == true))
         }
         .preferredColorScheme(.dark)
         #if os(tvOS)
