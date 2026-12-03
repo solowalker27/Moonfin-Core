@@ -220,15 +220,19 @@ struct SeerrClient: Sendable {
     }
 
     let server: MediaServer
+    var companion: PlexMoonbaseEndpoint? = nil
+
+    private var connection: MoonbaseFeatureConnection { MoonbaseFeatureConnection(server: server, companion: companion) }
+    var arrQueueClient: SeerrArrQueueClient { SeerrArrQueueClient(server: server, companion: companion) }
 
     func request(_ endpoint: Endpoint) throws -> URLRequest {
         let root = ["Moonfin", "Seerr"]
         let api = root + ["Api"]
         func read(_ path: [String], query: [URLQueryItem] = []) throws -> URLRequest {
-            try server.request(path: path, query: query)
+            try connection.request(path: path, query: query)
         }
         func post(_ path: [String], values: [String: Any]) throws -> URLRequest {
-            try server.request(path: path, method: "POST", body: JSONSerialization.data(withJSONObject: values))
+            try connection.request(path: path, method: "POST", body: JSONSerialization.data(withJSONObject: values))
         }
 
         switch endpoint {
@@ -263,7 +267,7 @@ struct SeerrClient: Sendable {
             return try post(api + ["watchlist"], values: ["tmdbId": id, "mediaType": kind.rawValue, "title": title])
         case .removeWatchlist(let kind, let id):
             guard id > 0 else { throw MediaServerError.invalidURL }
-            return try server.request(path: api + ["watchlist", String(id)],
+            return try connection.request(path: api + ["watchlist", String(id)],
                                       query: [URLQueryItem(name: "mediaType", value: kind.rawValue)], method: "DELETE")
         case .search(let term, let page):
             var request = try read(api + ["search"], query: [
@@ -293,7 +297,7 @@ struct SeerrClient: Sendable {
         case .requestAction(let id, let action):
             guard id > 0 else { throw MediaServerError.invalidURL }
             let path = api + ["request", String(id)]
-            if action == .cancel { return try server.request(path: path, method: "DELETE") }
+            if action == .cancel { return try connection.request(path: path, method: "DELETE") }
             return try post(path + [action.rawValue], values: [:])
         case .create(let kind, let id, let seasons, let ultraHD):
             guard id > 0 else { throw MediaServerError.invalidURL }
@@ -342,11 +346,28 @@ struct SeerrClient: Sendable {
             return try post(api + ["issue", String(id), "comment"], values: ["message": validatedSeerrIssueMessage(message)])
         case .issueStatus(let id, let status):
             guard id > 0 else { throw MediaServerError.invalidURL }
-            return try server.request(path: api + ["issue", String(id), status.route], method: "POST")
+            return try connection.request(path: api + ["issue", String(id), status.route], method: "POST")
         case .deleteIssue(let id):
             guard id > 0 else { throw MediaServerError.invalidURL }
-            return try server.request(path: api + ["issue", String(id)], method: "DELETE")
+            return try connection.request(path: api + ["issue", String(id)], method: "DELETE")
         }
+    }
+
+    func plexSignInRequest(ifNeeded status: SeerrAccountStatus) throws -> URLRequest? {
+        guard server.session.kind == .plex, status.enabled == true, status.authenticated != true,
+              let token = server.session.plexHome?.cloudToken, !token.isEmpty else { return nil }
+        return try request(.plexLogin(token: token))
+    }
+
+    func establishAccount() async throws -> SeerrAccountStatus {
+        let status = try await send(.status, as: SeerrAccountStatus.self)
+        guard let login = try plexSignInRequest(ifNeeded: status) else { return status }
+        guard let data = try? await connection.send(login),
+              let result = try? decode(SeerrSessionResult.self, data: data), result.success else {
+            try Task.checkCancellation()
+            return status
+        }
+        return try await send(.status, as: SeerrAccountStatus.self)
     }
 
     func loadManagedShelves() async -> [SeerrManagedShelf] {
@@ -359,7 +380,7 @@ struct SeerrClient: Sendable {
     }
 
     func send(_ endpoint: Endpoint) async throws -> Data {
-        try await server.send(request(endpoint))
+        try await connection.send(request(endpoint))
     }
 
     func decode<Value: Decodable>(_ type: Value.Type, data: Data) throws -> Value {

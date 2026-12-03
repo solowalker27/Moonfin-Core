@@ -8,12 +8,15 @@ struct SeerrArrQueueClient: Sendable {
     }
 
     let server: MediaServer
+    var companion: PlexMoonbaseEndpoint? = nil
+
+    private var connection: MoonbaseFeatureConnection { MoonbaseFeatureConnection(server: server, companion: companion) }
 
     func request(_ endpoint: Endpoint) throws -> URLRequest {
         let root = ["Moonfin", "Seerr"]
         switch endpoint {
         case .capability:
-            var request = try server.request(path: ["Moonfin", "Ping"])
+            var request = try connection.request(path: ["Moonfin", "Ping"])
             if let authorization = request.value(forHTTPHeaderField: "Authorization"), authorization.hasPrefix("Emby ") {
                 request.setValue("MediaBrowser " + authorization.dropFirst("Emby ".count), forHTTPHeaderField: "Authorization")
             }
@@ -21,22 +24,22 @@ struct SeerrArrQueueClient: Sendable {
             return request
         case .queue(let target):
             guard target.providerID > 0 else { throw MediaServerError.invalidURL }
-            return try server.request(path: root + [target.provider.title, "Queue"],
+            return try connection.request(path: root + [target.provider.title, "Queue"],
                                       query: [URLQueryItem(name: target.queryKey, value: String(target.providerID))])
         case .remove(let provider, let queueID):
             guard queueID > 0 else { throw MediaServerError.invalidURL }
-            return try server.request(path: root + [provider.title, "Queue", String(queueID)], method: "DELETE")
+            return try connection.request(path: root + [provider.title, "Queue", String(queueID)], method: "DELETE")
         }
     }
 
     func isAvailable() async -> Bool {
-        guard let data = try? await server.send(request(.capability)),
+        guard let data = try? await connection.send(request(.capability)),
               let capability = try? SeerrClient(server: server).decode(SeerrArrQueueCapability.self, data: data) else { return false }
         return capability.available
     }
 
     func queue(for target: SeerrArrTarget) async -> SeerrArrQueue? {
-        guard let data = try? await server.send(request(.queue(target))),
+        guard let data = try? await connection.send(request(.queue(target))),
               let queue = try? SeerrClient(server: server).decode(SeerrArrQueue.self, data: data),
               queue.provider == target.provider else { return nil }
         return queue
@@ -46,7 +49,7 @@ struct SeerrArrQueueClient: Sendable {
         guard let provider = queue.provider, queue.removableItem?.id == itemID else {
             throw MediaServerError.http(403)
         }
-        let (data, response) = try await MediaServer.response(for: request(.remove(provider, queueID: itemID)))
+        let (data, response) = try await connection.response(for: request(.remove(provider, queueID: itemID)))
         guard (200..<300).contains(response.statusCode)
                 || Self.itemAlreadyGone(status: response.statusCode, data: data) else {
             throw MediaServerError.http(response.statusCode)

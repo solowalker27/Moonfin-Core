@@ -1,8 +1,13 @@
 import Foundation
 
 struct ReleaseCalendarAvailability: Decodable, Sendable {
-    let isAvailable: Bool
-    let supportsReminders: Bool
+    private let calendarEnabled: Bool
+    private let settingsSyncEnabled: Bool
+    private let remindersEnabled: Bool
+    private var requiresSettingsSync = true
+
+    var isAvailable: Bool { calendarEnabled && (settingsSyncEnabled || !requiresSettingsSync) }
+    var supportsReminders: Bool { isAvailable && remindersEnabled }
     let countdown: ReleaseCalendarCountdownConfiguration
 
     private enum CodingKeys: String, CodingKey {
@@ -18,10 +23,16 @@ struct ReleaseCalendarAvailability: Decodable, Sendable {
         func flag(_ key: CodingKeys, _ capitalized: CodingKeys) -> Bool? {
             try? values.decode(Bool.self, forKey: values.contains(key) ? key : capitalized)
         }
-        isAvailable = flag(.installed, .capitalizedInstalled) != false
-            && flag(.settingsSyncEnabled, .capitalizedSettingsSyncEnabled) != false
+        calendarEnabled = flag(.installed, .capitalizedInstalled) != false
             && flag(.calendarAvailable, .capitalizedCalendarAvailable) == true
-        supportsReminders = isAvailable && flag(.calendarReminders, .capitalizedCalendarReminders) == true
+        settingsSyncEnabled = flag(.settingsSyncEnabled, .capitalizedSettingsSyncEnabled) != false
+        remindersEnabled = flag(.calendarReminders, .capitalizedCalendarReminders) == true
         countdown = try ReleaseCalendarCountdownConfiguration(from: decoder)
+    }
+
+    func forPlexCompanion() -> Self {
+        var status = self
+        status.requiresSettingsSync = false
+        return status
     }
 }

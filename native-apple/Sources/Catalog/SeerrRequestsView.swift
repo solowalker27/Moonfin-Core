@@ -18,7 +18,7 @@ struct SeerrRequestsView: View {
     @State private var arrAvailable = false
     @State private var arrQueues: [SeerrArrTarget: SeerrArrQueue] = [:]
 
-    private var arrClient: SeerrArrQueueClient { SeerrArrQueueClient(server: client.server) }
+    private var arrClient: SeerrArrQueueClient { client.arrQueueClient }
 
     private struct Selection: Equatable {
         let userID: Int
@@ -220,7 +220,7 @@ private struct SeerrRequestDetailView: View {
     @State private var message: String?
     @State private var arrQueue = SeerrArrQueueState()
 
-    private var arrClient: SeerrArrQueueClient { SeerrArrQueueClient(server: client.server) }
+    private var arrClient: SeerrArrQueueClient { client.arrQueueClient }
     private var arrScope: SeerrArrQueueState.Scope {
         SeerrArrQueueState.Scope(target: entry.arrQueueTarget, seasons: entry.seasonNumbers)
     }

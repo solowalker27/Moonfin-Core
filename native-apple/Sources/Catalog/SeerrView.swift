@@ -73,11 +73,23 @@ private struct SeerrSignInView: View {
     @State private var waiting = false
     @State private var error: String?
 
+    private var isPlex: Bool { client.server.session.kind == .plex }
+
     var body: some View {
         Form {
+            if isPlex {
+                Section {
+                    Button("Continue with Plex", systemImage: "person.crop.circle.badge.checkmark") {
+                        Task { await signIn(usingPlex: true) }
+                    }
+                    .disabled(waiting)
+                }
+            }
             Section("Sign In to Seerr") {
-                Picker("Account", selection: $mode) {
-                    ForEach(SeerrClient.LoginMode.allCases) { Text($0.title).tag($0) }
+                if !isPlex {
+                    Picker("Account", selection: $mode) {
+                        ForEach(SeerrClient.LoginMode.allCases) { Text($0.title).tag($0) }
+                    }
                 }
                 TextField(mode == .local ? "Email" : "Username", text: $username)
                     .textInputAutocapitalization(.never)
@@ -95,14 +107,20 @@ private struct SeerrSignInView: View {
         }
     }
 
-    private func signIn() async {
+    private func signIn(usingPlex: Bool = false) async {
         guard !waiting else { return }
         waiting = true
         defer { waiting = false }
         error = nil
         do {
-            let result = try await client.send(.login(username: username, password: password, mode: mode), as: SeerrSessionResult.self)
-            guard result.success else { throw SeerrServiceError.rejected }
+            if usingPlex {
+                let status = try await client.establishAccount()
+                guard status.authenticated == true else { throw SeerrServiceError.rejected }
+            } else {
+                let login = SeerrClient.Endpoint.login(username: username, password: password, mode: mode)
+                let result = try await client.send(login, as: SeerrSessionResult.self)
+                guard result.success else { throw SeerrServiceError.rejected }
+            }
             password = ""
             completion()
         } catch {
@@ -342,7 +360,7 @@ struct SeerrTitleView: View {
     @State private var requestRevision = 0
     @State private var arrQueue = SeerrArrQueueState()
 
-    private var arrClient: SeerrArrQueueClient { SeerrArrQueueClient(server: client.server) }
+    private var arrClient: SeerrArrQueueClient { client.arrQueueClient }
     private var arrTarget: SeerrArrTarget? { kidsModePolicy.allows(.requests) ? title.arrQueueTarget : nil }
 
     private enum Sheet: Identifiable {

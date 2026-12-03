@@ -7,8 +7,8 @@ struct LibrariesView: View {
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
     @AppStorage("mergeOpenServerLibraries") private var mergeOpenServerLibraries = false
-    @State private var seerr: (ServerSession, SeerrAccountStatus)?
-    @State private var calendar: (ServerSession, ReleaseCalendarAvailability)?
+    @State private var seerr: (MoonbaseFeatureContext, SeerrAccountStatus)?
+    @State private var calendar: (MoonbaseFeatureContext, ReleaseCalendarAvailability)?
     @State private var merged: FederatedLibrary.Discovery?
     @State private var loadedSources: [ServerSession] = []
 
@@ -16,14 +16,22 @@ struct LibrariesView: View {
     private var mergeAllowed: Bool { !kidsModePolicy.enabled && accounts.federatedSearchSources.count > 1 }
     private var mergeSources: [ServerSession] { mergeAllowed && mergeOpenServerLibraries ? accounts.federatedSearchSources : [] }
 
+    private var featureContext: MoonbaseFeatureContext? {
+        guard let session = catalog.server?.session else { return nil }
+        let endpoint = session.kind == .plex ? accounts.plexFeatureMoonbaseEndpoint(for: session) : nil
+        return MoonbaseFeatureContext(session: session, companion: endpoint)
+    }
+
     static let favorites = MediaItem(id: "moonfin-favorites", name: "Favorites", type: "CollectionFolder")
 
     var body: some View {
         let discovery = mergeSources.isEmpty || loadedSources != mergeSources ? nil : merged
-        let seerr = self.seerr?.0 == catalog.server?.session ? self.seerr?.1 : nil
-        let calendar = self.calendar?.0 == catalog.server?.session ? self.calendar?.1 : nil
-        let showsDiscover = kidsModePolicy.allows(.requests) && seerr?.enabled == true
-        let showsCalendar = kidsModePolicy.allows(.calendar) && calendar?.isAvailable == true
+        let discoverContext = kidsModePolicy.allows(.requests) ? featureContext : nil
+        let calendarContext = kidsModePolicy.allows(.calendar) ? featureContext : nil
+        let seerr = self.seerr?.0 == discoverContext ? self.seerr?.1 : nil
+        let calendar = self.calendar?.0 == calendarContext ? self.calendar?.1 : nil
+        let showsDiscover = seerr?.enabled == true
+        let showsCalendar = calendar?.isAvailable == true
         Group {
             if !kidsModePolicy.allows(.libraries) {
                 ContentUnavailableView("Open Libraries from My Media", systemImage: "rectangle.stack")
@@ -104,7 +112,7 @@ struct LibrariesView: View {
                         Section {
                             if showsDiscover, let seerr {
                                 NavigationLink {
-                                    SeerrView(client: SeerrClient(server: server), status: seerr)
+                                    SeerrView(client: SeerrClient(server: server, companion: discoverContext?.companion), status: seerr)
                                 } label: {
                                     Label("Discover and Request", systemImage: "sparkle.magnifyingglass")
                                 }
@@ -112,11 +120,12 @@ struct LibrariesView: View {
                             }
                             if showsCalendar, let calendar {
                                 NavigationLink {
-                                    ReleaseCalendarView(client: ReleaseCalendarClient(server: server),
+                                    ReleaseCalendarView(client: ReleaseCalendarClient(server: server, companion: calendarContext?.companion),
                                                         libraries: catalog.libraries, availability: calendar)
                                 } label: {
                                     Label("Release Calendar", systemImage: "calendar")
                                 }
+                                .accessibilityIdentifier("catalog.release-calendar")
                             }
                         }
                     }
@@ -131,12 +140,8 @@ struct LibrariesView: View {
         }
         .task { await catalog.loadLibraries() }
         .task(id: mergeSources) { await loadMergedLibraries(mergeSources) }
-        .task(id: catalog.server?.session) {
-            await loadSeerrStatus()
-        }
-        .task(id: catalog.server?.session) {
-            await loadCalendarAvailability()
-        }
+        .task(id: discoverContext) { await loadSeerrStatus(discoverContext) }
+        .task(id: calendarContext) { await loadCalendarAvailability(calendarContext) }
         .navigationTitle("Libraries")
         .toolbar {
             if mergeAllowed {
@@ -163,17 +168,20 @@ struct LibrariesView: View {
         merged = discovery
     }
 
-    private func loadSeerrStatus() async {
-        guard kidsModePolicy.allows(.requests), let server = catalog.server, server.session.kind != .plex else { return }
-        if let status = try? await SeerrClient(server: server).send(.status, as: SeerrAccountStatus.self),
-           !Task.isCancelled { seerr = (server.session, status) }
+    private func loadSeerrStatus(_ context: MoonbaseFeatureContext?) async {
+        guard let context, let server = catalog.server, server.session == context.session else { return }
+        let client = SeerrClient(server: server, companion: context.companion)
+        if let status = try? await client.establishAccount(), !Task.isCancelled, context == featureContext {
+            seerr = (context, status)
+        }
     }
 
-    private func loadCalendarAvailability() async {
-        guard kidsModePolicy.allows(.calendar), let server = catalog.server,
-              server.session.kind == .jellyfin || server.session.kind == .emby else { return }
-        if let availability = try? await ReleaseCalendarClient(server: server).availability(),
-           !Task.isCancelled { calendar = (server.session, availability) }
+    private func loadCalendarAvailability(_ context: MoonbaseFeatureContext?) async {
+        guard let context, let server = catalog.server, server.session == context.session else { return }
+        let client = ReleaseCalendarClient(server: server, companion: context.companion)
+        if let availability = try? await client.availability(), !Task.isCancelled, context == featureContext {
+            calendar = (context, availability)
+        }
     }
 }
 

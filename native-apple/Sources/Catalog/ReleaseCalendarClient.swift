@@ -125,6 +125,9 @@ struct ReleaseCalendarClient: Sendable {
     }
 
     let server: MediaServer
+    var companion: PlexMoonbaseEndpoint? = nil
+
+    private var connection: MoonbaseFeatureConnection { MoonbaseFeatureConnection(server: server, companion: companion) }
 
     func request(_ endpoint: Endpoint) throws -> URLRequest {
         let reminders = ["Moonfin", "Calendar", "Reminders"]
@@ -135,16 +138,16 @@ struct ReleaseCalendarClient: Sendable {
             var query = [URLQueryItem(name: "start", value: window.dateParameter(start)),
                          URLQueryItem(name: "end", value: window.dateParameter(end))]
             if unmonitored { query.append(URLQueryItem(name: "unmonitored", value: "true")) }
-            return try server.request(path: ["Moonfin", "Seerr", source.rawValue, "Calendar"], query: query)
+            return try connection.request(path: ["Moonfin", "Seerr", source.rawValue, "Calendar"], query: query)
         case .availability:
-            var request = try server.request(path: ["Moonfin", "Ping"])
+            var request = try connection.request(path: ["Moonfin", "Ping"])
             if let authorization = request.value(forHTTPHeaderField: "Authorization"), authorization.hasPrefix("Emby ") {
                 request.setValue("MediaBrowser " + authorization.dropFirst("Emby ".count), forHTTPHeaderField: "Authorization")
             }
             request.timeoutInterval = 10
             return request
         case .reminders:
-            return try server.request(path: reminders)
+            return try connection.request(path: reminders)
         case .seriesProgress(let ids):
             guard !ids.isEmpty else { throw MediaServerError.invalidURL }
             return try server.request(path: ["Users", server.session.userID, "Items"], query: [
@@ -155,15 +158,16 @@ struct ReleaseCalendarClient: Sendable {
         case .createReminder(let entry):
             guard entry.reminderKey != nil else { throw MediaServerError.invalidResponse }
             let data = try JSONSerialization.data(withJSONObject: entry.reminderPayload)
-            return try server.request(path: reminders, method: "POST", body: data)
+            return try connection.request(path: reminders, method: "POST", body: data)
         case .removeReminder(let key):
-            return try server.request(path: reminders + [key], method: "DELETE")
+            return try connection.request(path: reminders + [key], method: "DELETE")
         }
     }
 
     func availability() async throws -> ReleaseCalendarAvailability {
-        let data = try await server.send(request(.availability))
-        return try JSONDecoder().decode(ReleaseCalendarAvailability.self, from: data)
+        let data = try await connection.send(request(.availability))
+        let status = try JSONDecoder().decode(ReleaseCalendarAvailability.self, from: data)
+        return server.session.kind == .plex ? status.forPlexCompanion() : status
     }
 
     func load(window: ReleaseCalendarWindow, includeUnmonitored: Bool, sources: Set<Source> = [.sonarr, .radarr]) async throws
@@ -182,14 +186,14 @@ struct ReleaseCalendarClient: Sendable {
     }
 
     func reminderKeys() async throws -> Set<String> {
-        let data = try await server.send(request(.reminders))
+        let data = try await connection.send(request(.reminders))
         let response = try JSONDecoder().decode(ReminderResponse.self, from: data)
         return Set((response.reminders ?? response.pascalCaseReminders ?? []).compactMap { $0.key ?? $0.pascalCaseKey })
     }
 
     func setReminder(_ enabled: Bool, entry: ReleaseCalendarEntry) async throws {
         guard let key = entry.reminderKey else { throw MediaServerError.invalidResponse }
-        _ = try await server.send(request(enabled ? .createReminder(entry: entry) : .removeReminder(key: key)))
+        _ = try await connection.send(request(enabled ? .createReminder(entry: entry) : .removeReminder(key: key)))
     }
 
     static func decode(_ data: Data, source: Source, window: ReleaseCalendarWindow) throws -> [ReleaseCalendarEntry] {
@@ -205,7 +209,7 @@ struct ReleaseCalendarClient: Sendable {
     private func load(_ source: Source, window: ReleaseCalendarWindow,
                       includeUnmonitored: Bool) async -> Result<[ReleaseCalendarEntry], Error> {
         do {
-            let data = try await server.send(request(.calendar(source: source, window: window, includeUnmonitored: includeUnmonitored)))
+            let data = try await connection.send(request(.calendar(source: source, window: window, includeUnmonitored: includeUnmonitored)))
             return .success(try Self.decode(data, source: source, window: window))
         } catch { return .failure(error) }
     }

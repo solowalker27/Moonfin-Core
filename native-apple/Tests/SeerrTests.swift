@@ -67,10 +67,12 @@ final class SeerrTests: XCTestCase {
     }
 
     private func client(_ kind: ServerKind) -> SeerrClient {
-        SeerrClient(server: MediaServer(session: ServerSession(
+        let plexHome = kind == .plex ? PlexHomeCredential(cloudToken: "cloud-token", serverIdentifier: "fixture") : nil
+        let companion = try? PlexMoonbaseEndpoint("https://companion.example.test/moonbox")
+        return SeerrClient(server: MediaServer(session: ServerSession(
             baseURL: URL(string: "https://example.test/moonbox")!, serverName: "Test", kind: kind,
-            userID: "owner", userName: "Owner", token: "server-token", deviceID: "phone"
-        )))
+            userID: "owner", userName: "Owner", token: "server-token", deviceID: "phone", plexHome: plexHome
+        )), companion: companion)
     }
 
     private func json(_ request: URLRequest) throws -> [String: Any] {
