@@ -19,7 +19,7 @@ def build_fixture_core(directory):
     binary = framework / name
     subprocess.run([
         "xcrun", "--sdk", "iphonesimulator", "clang", "-target", f"{platform.machine()}-apple-ios26.0-simulator",
-        "-dynamiclib", f"-Wl,-install_name,@rpath/{framework.name}/{name}",
+        "-dynamiclib", "-DMOONFIN_TRACE_TOUCH_INPUT", f"-Wl,-install_name,@rpath/{framework.name}/{name}",
         str(ROOT / "native/libretro_host/test/stub_core.c"), "-o", str(binary),
     ], check=True)
     with (framework / "Info.plist").open("wb") as plist:
@@ -62,6 +62,7 @@ def main():
                 "-only-testing:MoonfinNativeTests/NativeGameControllerStartTests",
                 "-only-testing:MoonfinNativeTests/NativeGameControllerPresetTests",
                 "-only-testing:MoonfinNativeTests/NativeTouchGameLayoutTests",
+                "-only-testing:MoonfinNativeTests/NativeTouchGameInputTests",
                 "-only-testing:MoonfinNativeTests/NativeGameSaveTests",
                 "-only-testing:MoonfinNativeTests/NativeGameContentTests",
                 "-only-testing:MoonfinNativeTests/NativeGameDiskTests",
@@ -75,6 +76,7 @@ def main():
                 "-only-testing:MoonfinNativeUITests/MoonbaseGamesUITests/testPlaysAndClosesAGameWithTheBundledFixtureCore",
                 "-only-testing:MoonfinNativeUITests/MoonbaseGamesUITests/testControllerMappingSheet",
                 "-only-testing:MoonfinNativeUITests/MoonbaseGamesUITests/testNativeTouchPadResizesAroundTheGameOnRotation",
+                "-only-testing:MoonfinNativeUITests/MoonbaseGamesUITests/testSlidingBetweenNativeTouchButtonsReachesTheCore",
                 "-only-testing:MoonfinNativeUITests/MoonbaseGamesUITests/testGameCoreSettingsPersistAcrossSessions",
                 "-only-testing:MoonfinNativeUITests/MoonbaseGamesUITests/testRestartsWithCoreSettingsAndResetsThemToTheirSavedDefaults",
                 "-only-testing:MoonfinNativeUITests/MoonbaseGamesUITests/testOpensARelatedGamesFullDetailsAndReturnsToTheOriginalGame",

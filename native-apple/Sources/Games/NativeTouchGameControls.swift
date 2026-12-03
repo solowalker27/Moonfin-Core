@@ -6,6 +6,12 @@ struct NativeTouchGameControls<Picture: View>: View {
     let preset: NativeTouchGamePreset
     let controlsDisabled: Bool
     @ViewBuilder let picture: () -> Picture
+    @GestureState private var tracksTouch = false
+    @State private var hitTargets = NativeTouchGameHitTargets(frames: [:])
+    @State private var touchInput = NativeTouchGameInput<SpatialEventCollection.Event.ID>()
+    @State private var touchMask: UInt16 = 0
+    @State private var pendingInput: Task<Void, Never>?
+    private let touchSpace = "games.touch.surface"
 
     var body: some View {
         GeometryReader { geometry in
@@ -35,9 +41,55 @@ struct NativeTouchGameControls<Picture: View>: View {
                 }
             }
             .padding(.bottom, sizing.spacing)
-            .onChange(of: sizing.placement) {
-                Task { await runner.clearTouchInputs() }
+            .contentShape(Rectangle())
+            .coordinateSpace(name: touchSpace)
+            .gesture(touchGesture)
+            .onPreferenceChange(NativeTouchGameFrames.self) { frames in
+                if frames != hitTargets.frames {
+                    releaseTouches()
+                    hitTargets = NativeTouchGameHitTargets(frames: frames)
+                }
             }
+            .onChange(of: tracksTouch) {
+                if !tracksTouch { releaseTouches() }
+            }
+            .onChange(of: controlsDisabled) {
+                if controlsDisabled { releaseTouches() }
+            }
+            .onDisappear(perform: releaseTouches)
+        }
+    }
+
+    private var touchGesture: some Gesture {
+        SpatialEventGesture(coordinateSpace: .named(touchSpace))
+            .updating($tracksTouch) { _, tracksTouch, _ in tracksTouch = true }
+            .onChanged { events in
+                guard !controlsDisabled else { return }
+                for event in events where event.kind == .touch || event.kind == .pencil {
+                    switch event.phase {
+                    case .active: touchInput.move(event.id, to: event.location, targets: hitTargets)
+                    case .ended, .cancelled: touchInput.end(event.id)
+                    @unknown default: touchInput.end(event.id)
+                    }
+                }
+                sendTouchMask(touchInput.mask)
+            }
+            .onEnded { _ in releaseTouches() }
+    }
+
+    private func releaseTouches() {
+        touchInput.reset()
+        sendTouchMask(0)
+    }
+
+    private func sendTouchMask(_ mask: UInt16) {
+        guard touchMask != mask else { return }
+        touchMask = mask
+        let previous = pendingInput
+        // Preserve press/release order even when both events arrive before the runner polls.
+        pendingInput = Task {
+            await previous?.value
+            await runner.setTouchInputs(mask)
         }
     }
 
@@ -105,15 +157,26 @@ struct NativeTouchGameControls<Picture: View>: View {
         .minimumScaleFactor(0.75)
         .frame(width: pill ? max(66, size) : size, height: size)
         .background(.thinMaterial, in: Capsule())
-        .contentShape(Capsule())
-        .onLongPressGesture(minimumDuration: 0, maximumDistance: 18, perform: {}) { pressed in
-            Task { try? await runner.setInput(key.input, pressed: pressed) }
+        .foregroundStyle(touchMask & key.input.mask == 0 ? Color.primary : Color.accentColor)
+        .background {
+            GeometryReader { geometry in
+                Color.clear.preference(key: NativeTouchGameFrames.self, value: [key.input: geometry.frame(in: .named(touchSpace))])
+            }
         }
+        .contentShape(Capsule())
         .accessibilityLabel(Text(LocalizedStringKey(key.title)))
         .accessibilityIdentifier("games.touch.\(key.input)")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { Task { await runner.pulseTouchInput(key.input) } }
         .disabled(controlsDisabled)
+    }
+}
+
+private struct NativeTouchGameFrames: PreferenceKey {
+    static let defaultValue: [NativeGameButton: CGRect] = [:]
+
+    static func reduce(value: inout [NativeGameButton: CGRect], nextValue: () -> [NativeGameButton: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
     }
 }
 #endif

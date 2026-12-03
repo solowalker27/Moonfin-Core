@@ -32,6 +32,9 @@ static retro_input_state_t input_state_cb;
 // use a shorter pitch and leave the tail unused.
 static uint8_t framebuffer[STUB_WIDTH * STUB_HEIGHT * 4];
 static int32_t frame_counter;
+#ifdef MOONFIN_TRACE_TOUCH_INPUT
+static uint16_t observed_touch_mask;
+#endif
 static int32_t speed_fast;
 static int32_t pattern_mode;
 static enum retro_pixel_format pixel_fmt;
@@ -541,6 +544,9 @@ void retro_init(void) {
   env_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &report);
   thread_report_mode = report.value && strcmp(report.value, "on") == 0;
   frame_counter = 0;
+#ifdef MOONFIN_TRACE_TOUCH_INPUT
+  observed_touch_mask = 0;
+#endif
   memset(controller_devices, 0, sizeof(controller_devices));
   // A restart reloads the core into the same process, and the host drains its
   // retired-value arena as part of that teardown, so a pointer stashed by the
@@ -983,6 +989,14 @@ void retro_run(void) {
     unsigned r = (unsigned)(frame_counter & 0xFF);
     unsigned g = (unsigned)(mask & 0xFF);
     unsigned b = 0x55;
+#ifdef MOONFIN_TRACE_TOUCH_INPUT
+    // The signed UI fixture uses blue as a persistent A/B press trace. The
+    // green channel still reports the live mask for release assertions.
+    observed_touch_mask |= (uint16_t)mask;
+    b = 0x30;
+    if (observed_touch_mask & (1u << RETRO_DEVICE_ID_JOYPAD_A)) b += 0x40;
+    if (observed_touch_mask & (1u << RETRO_DEVICE_ID_JOYPAD_B)) b += 0x40;
+#endif
     for (int y = 0; y < STUB_HEIGHT; y++) {
       for (int x = 0; x < STUB_WIDTH; x++) {
         write_pixel(framebuffer + (size_t)y * pitch + (size_t)x * bpp,

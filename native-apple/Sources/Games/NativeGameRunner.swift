@@ -132,15 +132,14 @@ actor NativeGameRunner {
     }
 
     func setInput(_ button: NativeGameButton, pressed: Bool) throws {
-        guard let session else { throw NativeGameError.stopped }
-        guard !paused || !pressed else { return }
-        if pressed { touchMask |= button.mask } else { touchMask &= ~button.mask }
-        session.input.setDartMask(touchMask)
+        guard session != nil else { throw NativeGameError.stopped }
+        setTouchInputs(pressed ? touchMask | button.mask : touchMask & ~button.mask)
     }
 
-    func clearTouchInputs() {
-        touchMask = 0
-        session?.input.setDartMask(0)
+    func setTouchInputs(_ mask: UInt16) {
+        guard let session, touchMask != mask, !paused || mask == 0 else { return }
+        touchMask = mask
+        session.input.setDartMask(mask)
     }
 
     func pulseTouchInput(_ button: NativeGameButton) {
@@ -153,7 +152,7 @@ actor NativeGameRunner {
         self.paused = paused
         session.input.setNativeMenuOpen(paused)
         if paused {
-            clearTouchInputs()
+            setTouchInputs(0)
             lh_pause(session.host)
         } else {
             lh_resume(session.host)

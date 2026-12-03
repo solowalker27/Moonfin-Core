@@ -3,6 +3,50 @@ import XCTest
 #if os(iOS)
 final class MoonbaseGamesUITests: XCTestCase {
     @MainActor
+    func testSlidingBetweenNativeTouchButtonsReachesTheCore() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_GAME_UI_FIXTURE"] == "1", let address = environment["MOONFIN_GAMES_FIXTURE_URL"] else {
+            throw XCTSkip("Run with the signed Moonbase Games fixture core and its touch input trace.")
+        }
+        let initialOrientation = XCUIDevice.shared.orientation
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = initialOrientation }
+        let app = openGameLibrary(from: address)
+        openGame(in: app)
+        tap(app.buttons["games.play"].firstMatch)
+        let picture = app.images["games.frame"]
+        let a = app.buttons["games.touch.a"]
+        let b = app.buttons["games.touch.b"]
+        XCTAssertTrue(a.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(b.isHittable)
+        let before = try centerGamePixel(picture)
+        XCTAssertLessThan(before[2], 100)
+
+        let source = a.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let target = b.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        source.press(forDuration: 0.18, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 0.12)
+
+        let after = try centerGamePixel(picture)
+        XCTAssertGreaterThan(after[2], 150, "The fixture records both A and B in the blue channel after a sliding touch.")
+        XCTAssertLessThan(after[1], 20, "Lifting the finger releases the last held game button.")
+    }
+
+    @MainActor
+    private func centerGamePixel(_ picture: XCUIElement) throws -> [UInt8] {
+        let image = try XCTUnwrap(picture.screenshot().image.cgImage)
+        let center = CGRect(x: image.width / 2, y: image.height / 2, width: 1, height: 1)
+        let pixel = try XCTUnwrap(image.cropping(to: center))
+        var rgba = [UInt8](repeating: 0, count: 4)
+        try rgba.withUnsafeMutableBytes { buffer in
+            let context = try XCTUnwrap(CGContext(data: buffer.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+            context.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        return rgba
+    }
+
+    @MainActor
     func testNativeTouchPadResizesAroundTheGameOnRotation() throws {
         let environment = ProcessInfo.processInfo.environment
         guard environment["MOONFIN_GAME_UI_FIXTURE"] == "1", let address = environment["MOONFIN_GAMES_FIXTURE_URL"] else {
