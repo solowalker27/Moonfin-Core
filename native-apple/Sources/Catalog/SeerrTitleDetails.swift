@@ -26,11 +26,12 @@ struct SeerrPublicSettings: Decodable, Sendable {
 
 struct SeerrTitleDetails: Decodable, Sendable {
     let title: SeerrTitle
+    let collection: SeerrCollectionReference?
     let cast: [SeerrPersonCredit]
     let crew: [SeerrPersonCredit]
     private let watchRegions: [SeerrStreamingAvailability]
 
-    private enum CodingKeys: String, CodingKey { case credits, watchProviders }
+    private enum CodingKeys: String, CodingKey { case credits, watchProviders, collection }
     private struct Credits: Decodable {
         let cast: [SeerrPersonCredit]?
         let crew: [SeerrPersonCredit]?
@@ -39,6 +40,8 @@ struct SeerrTitleDetails: Decodable, Sendable {
     init(from decoder: Decoder) throws {
         title = try SeerrTitle(from: decoder)
         let values = try decoder.container(keyedBy: CodingKeys.self)
+        let collection = try? values.decodeIfPresent(SeerrCollectionReference.self, forKey: .collection)
+        self.collection = title.kind == .movie && (collection?.id ?? 0) > 0 ? collection : nil
         let credits = try? values.decodeIfPresent(Credits.self, forKey: .credits)
         cast = (credits?.cast ?? []).orderedPeople(cast: true)
         crew = (credits?.crew ?? []).orderedPeople(cast: false)
@@ -158,7 +161,7 @@ private extension Array where Element == SeerrPersonCredit {
     }
 }
 
-private func seerrArtworkURL(_ path: String?, size: String) -> URL? {
+func seerrArtworkURL(_ path: String?, size: String) -> URL? {
     guard let path, path.first == "/" else { return nil }
     let name = String(path.dropFirst())
     guard !name.isEmpty, name != ".", name != "..", !name.contains("/") else { return nil }

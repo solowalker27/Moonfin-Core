@@ -399,6 +399,17 @@ struct SeerrTitleView: View {
                 }
             }
 
+            if kidsModePolicy.allows(.requests), let collection = detail?.collection {
+                Section {
+                    NavigationLink {
+                        SeerrCollectionView(client: client, reference: collection, initialUser: effectiveUser, watchlist: watchlist)
+                    } label: {
+                        Label(collection.title, systemImage: "film.stack")
+                    }
+                    .accessibilityIdentifier("seerr.title.collection")
+                }
+            }
+
             if kidsModePolicy.allows(.requests), title.kind != nil, detail != nil || initial.onUserWatchlist != nil {
                 Section {
                     Button(isSaved ? "Remove from Watchlist" : "Add to Watchlist",

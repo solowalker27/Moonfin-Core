@@ -81,7 +81,13 @@ struct SeerrRequestPolicy {
     var submittedSeasons: [SeerrRequestQuality: Set<Int>] = [:]
 
     func permits(_ quality: SeerrRequestQuality) -> Bool {
-        guard let kind = title.kind, let user, user.canRequest(kind, quality: quality) else { return false }
+        guard let kind = title.kind else { return false }
+        return Self.permits(kind, quality: quality, user: user, settings: settings)
+    }
+
+    static func permits(_ kind: SeerrKind, quality: SeerrRequestQuality, user: SeerrIssueUser?,
+                        settings: SeerrPublicSettings?) -> Bool {
+        guard user?.canRequest(kind, quality: quality) == true else { return false }
         if !quality.is4K { return true }
         return (kind == .tv ? settings?.series4kEnabled : settings?.movie4kEnabled) == true
     }
@@ -155,8 +161,8 @@ struct SeerrRequestPolicy {
 
 extension SeerrClient {
     func submitRequest(kind: SeerrKind, id: Int, quality: SeerrRequestQuality, selection: SeerrRequestSelection) async throws {
-        let request = try request(.create(kind: kind, id: id, seasons: selection.seasonNumbers, ultraHD: quality.is4K))
-        let (data, response) = try await MediaServer.response(for: request)
+        let endpoint = Endpoint.create(kind: kind, id: id, seasons: selection.seasonNumbers, ultraHD: quality.is4K)
+        let (data, response) = try await response(for: endpoint)
         try validateRequestResponse(status: response.statusCode, data: data)
     }
 

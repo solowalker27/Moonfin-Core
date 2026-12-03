@@ -201,6 +201,7 @@ struct SeerrClient: Sendable {
         case removeWatchlist(kind: SeerrKind, id: Int)
         case search(String, page: Int)
         case detail(kind: SeerrKind, id: Int)
+        case collection(id: Int)
         case managedRequests(offset: Int, filter: SeerrRequestFilter, requestedBy: Int?)
         case requestDetails(id: Int)
         case requestAction(id: Int, action: SeerrRequestAction)
@@ -282,6 +283,9 @@ struct SeerrClient: Sendable {
         case .detail(let kind, let id):
             guard id > 0 else { throw MediaServerError.invalidURL }
             return try read(api + [kind.rawValue, String(id)])
+        case .collection(let id):
+            guard id > 0 else { throw MediaServerError.invalidURL }
+            return try read(api + ["collection", String(id)])
         case .managedRequests(let offset, let filter, let requester):
             var query = [
                 URLQueryItem(name: "skip", value: String(max(0, offset))),
@@ -386,6 +390,10 @@ struct SeerrClient: Sendable {
 
     func send(_ endpoint: Endpoint) async throws -> Data {
         try await connection.send(request(endpoint))
+    }
+
+    func response(for endpoint: Endpoint) async throws -> (Data, HTTPURLResponse) {
+        try await connection.response(for: request(endpoint))
     }
 
     func decode<Value: Decodable>(_ type: Value.Type, data: Data) throws -> Value {
