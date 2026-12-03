@@ -243,6 +243,7 @@
 		461D337B945E4DD0E298C74D /* ReleaseCalendarAppearanceUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58FE5180D56E8B72CDC93AA4 /* ReleaseCalendarAppearanceUITests.swift */; };
 		466CBC76FF672F242C186644 /* PlaybackSubtitles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 932745F7CAD7B68C14C02EFC /* PlaybackSubtitles.swift */; };
 		46AEC2DA4F0C7EAB6AC7D863 /* OfflineResume.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F99201F4D6F43CC101B0756 /* OfflineResume.swift */; };
+		4729C317564CFC8EA7F4BA62 /* LiveStreamingQualityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11436D0E2CF967A575C59EDF /* LiveStreamingQualityTests.swift */; };
 		473E55C021258D0E9E25B63A /* ReleaseCalendarAvailability.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5828635DEAEBE89A908FCAA4 /* ReleaseCalendarAvailability.swift */; };
 		48708610396C3F0161390432 /* ExternalChartLibraryIndexTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE5D15F0E707A3FB4AC58367 /* ExternalChartLibraryIndexTests.swift */; };
 		48A73A731466DC86511A3908 /* GenreBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 003DD701AC48439908F0FD8A /* GenreBrowser.swift */; };
@@ -979,6 +980,7 @@
 		10983B9528F9EB304766C420 /* AirPlayRoutePicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AirPlayRoutePicker.swift; sourceTree = "<group>"; };
 		10A192E0207EE8AE0499A198 /* MediaServerDiscoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaServerDiscoveryTests.swift; sourceTree = "<group>"; };
 		10B64C5848B37375E1AE9C3E /* MediaArtwork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaArtwork.swift; sourceTree = "<group>"; };
+		11436D0E2CF967A575C59EDF /* LiveStreamingQualityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveStreamingQualityTests.swift; sourceTree = "<group>"; };
 		114BE7CD94FA5F951F28AC83 /* NativeGameCoreOptionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeGameCoreOptionsView.swift; sourceTree = "<group>"; };
 		115813C9B07E98782CEC6AD8 /* SeerrRecentDiscoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SeerrRecentDiscoveryTests.swift; sourceTree = "<group>"; };
 		115DD7C2922D7E43233B912E /* LibraryBrowsingPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryBrowsingPreferences.swift; sourceTree = "<group>"; };
@@ -1674,6 +1676,7 @@
 				A78F558B771B6DBA4041CB35 /* LivePlexSubtitleTests.swift */,
 				9CA5D4B6E6F182E74F04C77E /* LivePlexWatchPartyTests.swift */,
 				AC8EB690A90B203C8B79B9F0 /* LiveSmartDownloadsTests.swift */,
+				11436D0E2CF967A575C59EDF /* LiveStreamingQualityTests.swift */,
 				132A803873BF535127A04E46 /* LiveSyncPlayTests.swift */,
 				13DBC858664183D65364F533 /* LiveTVChannelPickerTests.swift */,
 				40659DC2620215EA30A1F9B4 /* LiveTVGuideTests.swift */,
@@ -3285,6 +3288,7 @@
 				30E7FAE5078821D6A5BC2E6B /* LivePlexSubtitleTests.swift in Sources */,
 				7A09F1DB9F5277B56741E7B0 /* LivePlexWatchPartyTests.swift in Sources */,
 				24D8829A2BBCBE7F6EE71E32 /* LiveSmartDownloadsTests.swift in Sources */,
+				4729C317564CFC8EA7F4BA62 /* LiveStreamingQualityTests.swift in Sources */,
 				F56AD85DB797982B6E9B2B48 /* LiveSyncPlayTests.swift in Sources */,
 				DC05F5ECF1751CC65D700574 /* LiveTVChannelPickerTests.swift in Sources */,
 				ADA040114BB8B521E9971445 /* LiveTVGuideTests.swift in Sources */,

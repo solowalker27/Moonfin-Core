@@ -106,10 +106,15 @@ final class NativePlayerSession {
     var canTurnSubtitlesOff: Bool { mediaTracks.canTurnSubtitlesOff }
 
     var offersStreamingQuality: Bool {
-        (request.serverKind == .jellyfin || request.serverKind == .emby)
-            && !request.isLive && !request.isAudio && request.localURL == nil && !request.accessToken.isEmpty && !startsPaused
-            && !isLoading && !isFinished && prompt == nil && player.currentItem != nil
-            && stream?.sourceID?.isEmpty == false && stream?.sessionID?.isEmpty == false
+        guard request.serverKind == .jellyfin || request.serverKind == .emby,
+              !request.isAudio, request.localURL == nil, !request.accessToken.isEmpty, !startsPaused,
+              !isLoading, !isFinished, prompt == nil, player.currentItem != nil,
+              let stream, stream.sourceID?.isEmpty == false, stream.sessionID?.isEmpty == false else { return false }
+        if request.isLive {
+            return canSwitchLiveChannel && !seeking && stream.liveStreamID?.isEmpty == false
+                && stream.url.pathExtension.lowercased() == "m3u8"
+        }
+        return true
     }
 
     var secondarySubtitleTracks: [PlaybackSubtitleTrack] {
@@ -212,7 +217,8 @@ final class NativePlayerSession {
         liveRecoveryTiming: LiveTVRecoveryTiming = LiveTVRecoveryTiming()
     ) {
         self.request = request
-        self.streamingQuality = StreamingQuality.allCases.first { $0.bitrate == request.maxStreamingBitrate } ?? .automatic
+        self.streamingQuality = request.isLive ? .automatic
+            : (StreamingQuality.allCases.first { $0.bitrate == request.maxStreamingBitrate } ?? .automatic)
         self.onPosition = onPosition
         self.onActivity = onActivity
         self.startsPaused = startsPaused
@@ -880,8 +886,12 @@ final class NativePlayerSession {
     func finishForLiveChannelChange() async throws {
         guard canSwitchLiveChannel else { throw PlaybackFailure("Wait for the current channel to finish connecting.") }
         stop()
+        try await awaitLiveTunerRelease(at: generation)
+    }
+
+    private func awaitLiveTunerRelease(at attempt: Int) async throws {
         let released = await reportTask?.value
-        try Task.checkCancellation()
+        guard generation == attempt, !Task.isCancelled else { throw CancellationError() }
         guard released == true else { throw PlaybackFailure("The server didn’t confirm that the old channel closed.") }
     }
 
@@ -1023,7 +1033,7 @@ final class NativePlayerSession {
         if let preferred = stream.preferredExternalSubtitle { selectExternalSubtitle(preferred) }
         loadPlaybackInformation(from: item.asset, stream: stream, attempt: attempt)
         observe(item: item)
-        if shouldPlay { watchLiveStream(stream) }
+        watchLiveStream(stream, autoplay: shouldPlay)
 
         if position.playerTime > 0 {
             await seek(to: position, autoplay: shouldPlay)
@@ -1196,6 +1206,10 @@ final class NativePlayerSession {
     func changeStreamingQuality(_ choice: StreamingQuality) async throws {
         guard offersStreamingQuality, !isChangingStreamingQuality, choice != streamingQuality,
               let previous = stream, let server, let previousItem = player.currentItem else { return }
+        if request.isLive {
+            try await changeLiveStreamingQuality(choice, previous: previous, server: server)
+            return
+        }
         let attempt = generation
         isChangingStreamingQuality = true
         streamingQualityError = nil
@@ -1241,6 +1255,44 @@ final class NativePlayerSession {
         guard generation == attempt, player.currentItem === prepared.playerItem, prompt == nil else { return }
         if let primary, externalSubtitleTracks.contains(where: { $0.id == primary }) { selectExternalSubtitle(primary) }
         if let secondary, secondarySubtitleTracks.contains(where: { $0.id == secondary }) { selectSecondaryExternalSubtitle(secondary) }
+    }
+
+    private func changeLiveStreamingQuality(_ choice: StreamingQuality, previous: PlaybackServer.Stream,
+                                            server: PlaybackServer) async throws {
+        let autoplay = player.timeControlStatus != .paused
+        stop()
+        let attempt = generation
+        isChangingStreamingQuality = true
+        isLoading = true
+        defer {
+            if generation == attempt {
+                isChangingStreamingQuality = false
+                isLoading = false
+            }
+        }
+
+        try await awaitLiveTunerRelease(at: attempt)
+        let replacement = try await server.resolveLiveQuality(choice, replacing: previous)
+        let prepared: PreparedItem
+        do {
+            guard generation == attempt, !Task.isCancelled else { throw CancellationError() }
+            prepared = try await prepareItem(for: replacement)
+            guard try await prepared.playerItem.asset.load(.isPlayable) else {
+                throw PlaybackFailure("The server could not play the live channel at the selected bitrate.")
+            }
+            guard generation == attempt, !Task.isCancelled else { throw CancellationError() }
+        } catch {
+            release(stream: replacement, from: server)
+            throw error
+        }
+
+        self.server = server
+        stream = replacement
+        streamingQuality = choice
+        qualityOverride = choice
+        forceTranscoding = choice != .automatic
+        await install(stream: replacement, policy: nil, initialTime: 0, attempt: attempt,
+                      preparedItem: prepared, autoplay: autoplay)
     }
 
     private func matchingPlexSubtitle(_ track: PlaybackSubtitleTrack) -> PlaybackSubtitleTrack? {
@@ -1522,12 +1574,12 @@ final class NativePlayerSession {
         isSeekingLiveTV = false
     }
 
-    private func watchLiveStream(_ stream: PlaybackServer.Stream) {
+    private func watchLiveStream(_ stream: PlaybackServer.Stream, autoplay: Bool) {
         guard request.isLive, !startsPaused, request.localURL == nil,
               request.serverKind == .jellyfin || request.serverKind == .emby,
               stream.url.pathExtension.lowercased() == "m3u8" else { return }
         liveRecovery.openedHLS = true
-        liveRecovery.wantsPlayback = true
+        liveRecovery.wantsPlayback = autoplay
         liveRecovery.terminal = false
         liveRecovery.phase = .opening
         liveRecovery.lastMediaTime = nil
@@ -1672,7 +1724,8 @@ final class NativePlayerSession {
 
         do {
             let force = forceTranscoding || (escalate && liveRecovery.method != "DirectPlay")
-            let replacement = try await server.resolve(forceTranscoding: force, timeout: 30)
+            let replacement = try await server.resolve(forceTranscoding: force, initialTime: 0,
+                                                       quality: qualityOverride, timeout: 30)
             guard generation == attempt, !Task.isCancelled else {
                 release(stream: replacement, from: server)
                 return
