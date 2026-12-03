@@ -152,6 +152,9 @@ struct LibraryItemsView: View {
         .contentMargins(.bottom, CatalogLayout.inset, for: .scrollContent)
         .navigationTitle(title)
         .toolbar {
+            if let library, library.collectionType == "photos", items.contains(where: { $0.type == "Photo" }) {
+                PhotoGalleryButton(catalog: catalog, album: library)
+            }
             if genre == nil, let library, let scope = GenreScope.library(library.collectionType) {
                 NavigationLink {
                     LibraryGenresView(catalog: catalog, library: library, initialScope: scope, open: open)

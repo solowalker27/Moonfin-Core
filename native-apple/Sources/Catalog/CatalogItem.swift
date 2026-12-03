@@ -71,6 +71,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
     var mediaSources: [Source]?
     var preferredMediaSourceID: String?
     var playlistEntryID: String?
+    var parentID: String?
 
     enum CodingKeys: String, CodingKey {
         case id = "Id", name = "Name", type = "Type", collectionType = "CollectionType", overview = "Overview"
@@ -78,7 +79,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
         case runtimeTicks = "RunTimeTicks", indexNumber = "IndexNumber", parentIndexNumber = "ParentIndexNumber"
         case seriesName = "SeriesName", seriesID = "SeriesId", album = "Album", artists = "Artists", genres = "Genres"
         case seasonID = "SeasonId", premiereDate = "PremiereDate", locationType = "LocationType"
-        case playlistEntryID = "PlaylistItemId"
+        case playlistEntryID = "PlaylistItemId", parentID = "ParentId"
         case isVirtualItem = "IsVirtualItem", isMissing = "IsMissing", isPlaceholder = "IsPlaceholder"
         case people = "People", childCount = "ChildCount", imageTags = "ImageTags", backdropImageTags = "BackdropImageTags"
         case parentBackdropItemID = "ParentBackdropItemId", parentBackdropImageTags = "ParentBackdropImageTags"
@@ -94,7 +95,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
 
     var hasChildren: Bool {
         switch type {
-        case "Series", "Season", "CollectionFolder", "Folder", "BoxSet", "Playlist", "MusicAlbum", "MusicArtist", "Person": true
+        case "Series", "Season", "CollectionFolder", "Folder", "PhotoAlbum", "BoxSet", "Playlist", "MusicAlbum", "MusicArtist", "Person": true
         default: isFolder == true
         }
     }

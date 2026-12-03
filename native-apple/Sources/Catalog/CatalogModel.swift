@@ -153,6 +153,24 @@ final class CatalogModel {
         return resolved(try await server.item(item.id))
     }
 
+    func photos(album: MediaItem?, alongside photo: MediaItem?) async throws -> [MediaItem] {
+        guard let server, let parent = album?.id ?? photo?.parentID else { return photo.map { [$0] } ?? [] }
+        var offset = 0
+        var result: [MediaItem] = []
+        var seen = Set<String>()
+        while !Task.isCancelled {
+            let page = try await server.page(.items(parentID: parent, startIndex: offset, sort: .title, filter: .all))
+            let unique = page.items.filter { seen.insert($0.id).inserted }
+            guard !unique.isEmpty else { break }
+            result.append(contentsOf: unique.filter { $0.type == "Photo" })
+            offset += page.items.count
+            if offset >= (page.total ?? Int.max) || page.total == nil && page.items.count < MediaServer.pageSize { break }
+        }
+        try Task.checkCancellation()
+        if let photo, !result.contains(where: { $0.id == photo.id }) { result.insert(photo, at: 0) }
+        return result
+    }
+
     func children(of item: MediaItem) async throws -> [MediaItem] {
         guard let server else {
             switch item.id {

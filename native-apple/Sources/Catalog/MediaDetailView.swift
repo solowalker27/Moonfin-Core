@@ -84,6 +84,13 @@ struct MediaDetailView: View {
                     .accessibilityLabel("Playback progress")
             }
             actions
+            if current.type == "Photo" {
+                PhotoGalleryButton(catalog: catalog, photo: current)
+                    .buttonStyle(.borderedProminent)
+            } else if current.type == "PhotoAlbum" || children.contains(where: { $0.type == "Photo" }) {
+                PhotoGalleryButton(catalog: catalog, album: current)
+                    .buttonStyle(.bordered)
+            }
             #if os(iOS)
             if let server = catalog.server, server.session.kind != .plex {
                 if current.type == "Book" {

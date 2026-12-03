@@ -223,7 +223,7 @@ struct MediaServer: Sendable {
             return try get(items, ("SearchTerm", term), ("Recursive", "true"), ("Limit", "60"), ("Fields", cardFields),
                 ("IncludeItemTypes", "Movie,Series,Episode,Video,MusicAlbum,MusicArtist,MusicVideo,Audio,AudioBook,Book,BoxSet,Person"))
         case .detail(let id):
-            return try get(items + [id], ("Fields", "Overview,People,Genres,ChildCount,UserData,MediaSources,Studios"))
+            return try get(items + [id], ("Fields", "Overview,People,Genres,ChildCount,UserData,MediaSources,Studios,ParentId"))
         case .resume(let offset):
             return try get(isEmby ? items + ["Resume"] : ["UserItems", "Resume"], ("MediaTypes", "Video"),
                 ("StartIndex", offset.map(String.init)), ("Limit", "18"), ("Fields", cardFields))
@@ -321,6 +321,14 @@ struct MediaServer: Sendable {
             URLQueryItem(name: session.kind.artworkTokenParameter, value: session.token)]
         if let tag { query.append(URLQueryItem(name: "tag", value: tag)) }
         return try? url(path: path, query: query)
+    }
+
+    func photoArtwork(for item: MediaItem) -> URL? {
+        if session.kind == .plex { return artwork(for: item, wide: false) }
+        let query = [URLQueryItem(name: "maxWidth", value: "2400"),
+                     URLQueryItem(name: "quality", value: "90"),
+                     URLQueryItem(name: session.kind.artworkTokenParameter, value: session.token)]
+        return try? url(path: ["Items", item.id, "Images", "Primary"], query: query)
     }
 
     private func url(path: [String], query: [URLQueryItem]) throws -> URL {

@@ -294,7 +294,8 @@ enum PlexCatalog {
             case "collection": "BoxSet"
             case "clip": isTrailer ? "Trailer" : "Video"
             case "photo": "Photo"
-            case "photoalbum", "folder": "Folder"
+            case "photoalbum": "PhotoAlbum"
+            case "folder": "Folder"
             default: "Video"
             }
             let cover = thumb ?? parentThumb
@@ -317,7 +318,7 @@ enum PlexCatalog {
                 mediaSources: media?.compactMap { source in
                     source.id.map { MediaItem.Source(id: String($0), name: source.videoResolution, container: source.container,
                                                      runtimeTicks: ticks(source.duration)) }
-                }, playlistEntryID: playlistItemID?.value)
+                }, playlistEntryID: playlistItemID?.value, parentID: parentRatingKey)
         }
 
         private func ticks(_ value: Int64?) -> Int64? {
