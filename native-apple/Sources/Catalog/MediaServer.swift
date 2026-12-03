@@ -26,6 +26,7 @@ struct ServerSession: Codable, Equatable, Sendable {
     let userName: String
     let token: String
     let deviceID: String
+    var plexHome: PlexHomeCredential? = nil
 
     var authorization: String {
         guard kind != .plex else { return "" }
@@ -176,10 +177,15 @@ struct MediaServer: Sendable {
     }
 
     static func sendRequest(_ request: URLRequest) async throws -> Data {
-        let (data, response) = try await transport.data(for: request)
-        guard let response = response as? HTTPURLResponse else { throw MediaServerError.invalidResponse }
+        let (data, response) = try await response(for: request)
         guard (200..<300).contains(response.statusCode) else { throw MediaServerError.http(response.statusCode) }
         return data
+    }
+
+    static func response(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let (data, response) = try await transport.data(for: request)
+        guard let response = response as? HTTPURLResponse else { throw MediaServerError.invalidResponse }
+        return (data, response)
     }
 
     func authorize(_ request: inout URLRequest) {

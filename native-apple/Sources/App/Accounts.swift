@@ -103,13 +103,18 @@ struct SignInView: View {
             if !accounts.saved.isEmpty {
                 Section("Saved Accounts") {
                     ForEach(accounts.saved, id: \.accountID) { account in
-                        Button {
-                            accounts.select(account)
-                            cancel?()
-                        } label: {
-                            VStack(alignment: .leading) {
-                                Text(account.userName)
-                                Text(account.serverName).foregroundStyle(.secondary)
+                        if account.requiresPlexHomeSwitch {
+                            NavigationLink {
+                                PlexHomeProfilesView(accounts: accounts, server: account) { cancel?() }
+                            } label: {
+                                savedAccountLabel(account)
+                            }
+                        } else {
+                            Button {
+                                accounts.select(account)
+                                cancel?()
+                            } label: {
+                                savedAccountLabel(account)
                             }
                         }
                     }
@@ -181,6 +186,13 @@ struct SignInView: View {
             }
         }
         .onDisappear { operation?.cancel() }
+    }
+
+    private func savedAccountLabel(_ account: ServerSession) -> some View {
+        VStack(alignment: .leading) {
+            Text(account.userName)
+            Text(account.serverName).foregroundStyle(.secondary)
+        }
     }
 
     private func signIn() {

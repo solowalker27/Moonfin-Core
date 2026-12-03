@@ -67,6 +67,7 @@ struct PlexLinkClient {
     struct Connections {
         let account: Account
         let servers: [PlexResource]
+        let cloudToken: String
     }
 
     private struct Status: Decodable { let authToken: String? }
@@ -79,6 +80,12 @@ struct PlexLinkClient {
     }
 
     let deviceID: String
+    private let transport: PlexHomeClient.Transport
+
+    init(deviceID: String, transport: PlexHomeClient.Transport? = nil) {
+        self.deviceID = deviceID
+        self.transport = transport ?? { try await MediaServer.response(for: $0) }
+    }
 
     func pinRequest() -> URLRequest {
         var request = cloudRequest(URL(string: "https://plex.tv/api/v2/pins")!)
@@ -103,7 +110,7 @@ struct PlexLinkClient {
                 async let accountData = send(cloudRequest(accountURL, token: token))
                 async let serversData = send(cloudRequest(serversURL, token: token))
                 return try await Connections(account: JSONDecoder().decode(Account.self, from: accountData),
-                                             servers: Self.servers(from: serversData))
+                                             servers: Self.servers(from: serversData), cloudToken: token)
             }
         }
         throw PlexLinkError.expired
@@ -116,9 +123,16 @@ struct PlexLinkClient {
         }
     }
 
-    func connect(_ resource: PlexResource, account: Account) async throws -> ServerSession {
+    func connect(
+        _ resource: PlexResource, account: Account, cloudToken: String, preferredURL: URL? = nil
+    ) async throws -> ServerSession {
         guard let token = resource.accessToken, !token.isEmpty else { throw PlexLinkError.unreachable }
-        for address in resource.candidateURLs {
+        var candidates = resource.candidateURLs
+        if let preferredURL, let index = candidates.firstIndex(of: preferredURL) {
+            let preferred = candidates.remove(at: index)
+            candidates.insert(preferred, at: 0)
+        }
+        for address in candidates {
             try Task.checkCancellation()
             let endpoint = address.appendingPathComponent("identity")
             // Verify PMS identity without sending this account’s server token.
@@ -129,7 +143,8 @@ struct PlexLinkClient {
                   actual == resource.id else { continue }
             return ServerSession(baseURL: address, serverName: resource.name, kind: .plex,
                                  userID: account.uuid, userName: account.title ?? account.username ?? "Plex",
-                                 token: token, deviceID: deviceID)
+                                 token: token, deviceID: deviceID,
+                                 plexHome: PlexHomeCredential(cloudToken: cloudToken, serverIdentifier: resource.id))
         }
         throw PlexLinkError.unreachable
     }
@@ -156,7 +171,9 @@ struct PlexLinkClient {
     }
 
     private func send(_ request: URLRequest) async throws -> Data {
-        try await MediaServer.sendRequest(request)
+        let (data, response) = try await transport(request)
+        guard (200..<300).contains(response.statusCode) else { throw MediaServerError.http(response.statusCode) }
+        return data
     }
 }
 
@@ -191,7 +208,9 @@ struct PlexSignInView: View {
                     ForEach(discovered.servers) { server in
                         Button(server.name, systemImage: "server.rack") {
                             run {
-                                let session = try await client.connect(server, account: discovered.account)
+                                let session = try await client.connect(
+                                    server, account: discovered.account, cloudToken: discovered.cloudToken
+                                )
                                 try Task.checkCancellation()
                                 try accounts.add(session)
                                 onConnected()
