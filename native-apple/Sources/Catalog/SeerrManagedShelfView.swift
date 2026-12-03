@@ -1,0 +1,186 @@
+import SwiftUI
+
+struct SeerrManagedShelvesView: View {
+    let navigation: SeerrTitleNavigation
+
+    @State private var shelves: [SeerrManagedShelf]?
+    @State private var error: String?
+    @State private var retry = 0
+
+    var body: some View {
+        List {
+            if let shelves {
+                ForEach(shelves, id: \.homeRowID) { shelf in
+                    SeerrManagedShelfLink(shelf: shelf, navigation: navigation)
+                }
+                if shelves.isEmpty {
+                    ContentUnavailableView("No Server Shelves", systemImage: "rectangle.stack")
+                }
+            } else if let error {
+                Text(error).foregroundStyle(.secondary)
+                Button("Try Again") { retry += 1 }
+            } else {
+                ProgressView("Loading Shelves")
+            }
+        }
+        .navigationTitle("Server Shelves")
+        .task(id: retry) {
+            error = nil
+            do {
+                let result = try await navigation.client.send(.managedShelves, as: SeerrManagedShelves.self)
+                if !Task.isCancelled { shelves = result.shelves }
+            } catch MediaServerError.http(let status) where status == 404 {
+                if !Task.isCancelled { shelves = [] }
+            } catch where !Task.isCancelled {
+                self.error = error.localizedDescription
+            } catch {}
+        }
+    }
+}
+
+struct SeerrManagedShelfLink: View {
+    let shelf: SeerrManagedShelf
+    let navigation: SeerrTitleNavigation
+    var onHome = false
+
+    @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
+
+    private var accountID: String { navigation.client.server.session.accountID }
+    private var isPinned: Bool { HomeLayout(data: layoutData).isEnabled(row: shelf.homeRowID, accountID: accountID) }
+
+    var body: some View {
+        NavigationLink {
+            SeerrManagedShelfView(shelf: shelf, navigation: navigation)
+        } label: {
+            Label(shelf.title, systemImage: "rectangle.stack")
+        }
+        .accessibilityIdentifier(onHome ? "home.\(shelf.homeRowID)" : "seerr.shelf.\(shelf.id)")
+        .contextMenu {
+            Button(isPinned ? "Remove from Home" : "Add to Home", systemImage: isPinned ? "pin.slash" : "pin") {
+                var layout = HomeLayout(data: layoutData)
+                layout.setEnabled(!isPinned, row: shelf.homeRowID, accountID: accountID)
+                layoutData = layout.data
+            }
+        }
+    }
+}
+
+struct SeerrManagedHomeShelf: View {
+    let shelf: SeerrManagedShelf
+    let navigation: SeerrTitleNavigation
+
+    @State private var items: [SeerrTitle] = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SeerrManagedShelfLink(shelf: shelf, navigation: navigation, onHome: true)
+                .font(.title2.bold())
+                .padding(.horizontal, CatalogLayout.inset)
+            if !items.isEmpty {
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: CatalogLayout.spacing) {
+                        ForEach(items.prefix(10)) { item in
+                            navigation.titleLink(item)
+                                .frame(width: CatalogLayout.gridMinimum * 1.7, alignment: .leading)
+                        }
+                    }
+                    .scrollTargetLayout()
+                    .padding(.horizontal, CatalogLayout.inset)
+                }
+                .scrollIndicators(.hidden)
+                .scrollTargetBehavior(.viewAligned)
+            }
+        }
+        .task(id: shelf) {
+            let page = try? await navigation.client.send(.managedShelf(shelf, page: 1), as: SeerrPage.self)
+            if !Task.isCancelled { items = SeerrManagedShelf.displayTitles(page?.media ?? []) }
+        }
+        #if os(tvOS)
+        .focusSection()
+        #endif
+    }
+}
+
+struct SeerrManagedShelfView: View {
+    let shelf: SeerrManagedShelf
+    let navigation: SeerrTitleNavigation
+
+    @State private var items: [SeerrTitle] = []
+    @State private var nextPage: Int? = 1
+    @State private var started = false
+    @State private var loading = false
+    @State private var error: String?
+
+    var body: some View {
+        List {
+            ForEach(items) { navigation.titleLink($0) }
+            if loading || !started {
+                ProgressView("Loading Titles")
+            } else if let error {
+                Text(error).foregroundStyle(.secondary)
+                Button("Try Again") { Task { await load() } }
+            } else if nextPage != nil {
+                Button("Load More") { Task { await load() } }
+                    .accessibilityIdentifier("seerr.shelf.more")
+            } else if items.isEmpty {
+                ContentUnavailableView("No Titles", systemImage: "film")
+            }
+        }
+        .navigationTitle(shelf.title)
+        .task { if !started { await load() } }
+    }
+
+    private func load() async {
+        guard !loading, let page = nextPage else { return }
+        loading = true
+        error = nil
+        defer {
+            loading = false
+            if !Task.isCancelled { started = true }
+        }
+        do {
+            let results = try await navigation.client.send(.managedShelf(shelf, page: page), as: SeerrPage.self)
+            try Task.checkCancellation()
+            items = SeerrManagedShelf.displayTitles(items + results.media)
+            nextPage = page < (results.totalPages ?? page) ? page + 1 : nil
+        } catch where !Task.isCancelled {
+            self.error = error.localizedDescription
+        } catch {}
+    }
+}
+
+@MainActor
+@Observable
+final class SeerrManagedHome {
+    private(set) var client: SeerrClient?
+    private(set) var shelves: [SeerrManagedShelf] = []
+    private let watchlist = SeerrWatchlistState()
+
+    var navigation: SeerrTitleNavigation? {
+        client.map { SeerrTitleNavigation(client: $0, user: nil, watchlist: watchlist) }
+    }
+
+    func shelf(for id: String) -> SeerrManagedShelf? {
+        shelves.first { $0.homeRowID == id }
+    }
+
+    func load(server: MediaServer?, allowed: Bool) async {
+        guard allowed, let server, server.session.kind != .plex else {
+            client = nil
+            shelves = []
+            return
+        }
+        let client = SeerrClient(server: server)
+        let status = try? await client.send(.status, as: SeerrAccountStatus.self)
+        guard !Task.isCancelled else { return }
+        guard status?.enabled == true, status?.authenticated == true else {
+            self.client = nil
+            shelves = []
+            return
+        }
+        let shelves = await client.loadManagedShelves()
+        guard !Task.isCancelled else { return }
+        self.client = client
+        self.shelves = shelves
+    }
+}

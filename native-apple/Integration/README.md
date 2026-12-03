@@ -62,6 +62,8 @@ Run `python3 native-apple/Integration/run-seerr-discovery-fixture.py` and set `T
 
 Run `python3 native-apple/Integration/run-seerr-details-fixture.py` and set `TEST_RUNNER_MOONFIN_SEERR_DETAILS_FIXTURE_URL` when running `MoonfinNativeUITests/SeerrDetailsUITests`. The signed-in fixture covers regional provider information, a cast member's filmography, and paged recommendations.
 
+Run `python3 native-apple/Integration/run-seerr-shelves-fixture.py` and set `TEST_RUNNER_MOONFIN_SEERR_SHELVES_FIXTURE_URL` when running `MoonfinNativeUITests/SeerrManagedShelvesUITests`. The test browses an administrator-defined shelf over two pages, verifies the blocklist, and pins the shelf to Home.
+
 ## Moonbase server messages fixture
 
 Run `python3 native-apple/Integration/run-server-messages-fixture.py` and set `TEST_RUNNER_MOONFIN_SERVER_MESSAGES_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/ServerMessagesUITests`. The fixture authenticates a Jellyfin profile, serves a popup and an inbox-only message, and sends a new broadcast over the settings event stream after the app relaunches.

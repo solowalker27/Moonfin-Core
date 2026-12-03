@@ -95,7 +95,8 @@ struct HomeLayout {
     }
 
     private func requiresOptIn(_ row: String) -> Bool {
-        row.hasPrefix(SiloHomeRows.curatedPrefix) || HomeSupplement.allCases.contains { $0.id == row }
+        row.hasPrefix(SiloHomeRows.curatedPrefix) || row.hasPrefix(SeerrManagedShelf.homeRowPrefix) ||
+            HomeSupplement.allCases.contains { $0.id == row }
     }
 
     mutating func move(row: String, aheadOf other: String?, defaults: [String], accountID: String) {

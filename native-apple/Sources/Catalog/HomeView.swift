@@ -32,6 +32,7 @@ struct HomeView: View {
     @State private var rewatchItems: [MediaItem] = []
     @State private var customItems: [String: [MediaItem]] = [:]
     @State private var customGenre: HomeCustomRow?
+    @State private var seerrHome = SeerrManagedHome()
 
     private var accountID: String { catalog.server?.session.accountID ?? "demo" }
     private var visibility: HomeVisibility { catalog.isDemo ? demoVisibility : HomeVisibility(data: hiddenTitles) }
@@ -77,7 +78,11 @@ struct HomeView: View {
         } else {
             [HomeLayoutEditor.Row]()
         }
-        return builtins + libraries + optional + customRows.map { HomeLayoutEditor.Row(id: $0.id, title: $0.title) }
+        let custom = customRows.map { HomeLayoutEditor.Row(id: $0.id, title: $0.title) }
+        let seerrRows = kidsModePolicy.allows(.requests) ? seerrHome.shelves.map {
+            HomeLayoutEditor.Row(id: $0.homeRowID, title: $0.title)
+        } : []
+        return builtins + libraries + optional + custom + seerrRows
     }
 
     private var enabledSupplements: Set<HomeSupplement> {
@@ -145,7 +150,7 @@ struct HomeView: View {
             switch id {
             case HomeLayout.featured: catalog.featured != nil
             case HomeLayout.pinnedLibraries: !pinnedLibraries.isEmpty
-            default: shelves[id] != nil
+            default: shelves[id] != nil || seerrHome.shelf(for: id) != nil
             }
         }
     }
@@ -190,6 +195,8 @@ struct HomeView: View {
                                 MediaShelf(catalog: catalog, shelf: shelf, open: open,
                                            hideFromContinueWatching: row == HomeLayout.resume && !kidsModePolicy.enabled ? hide : nil,
                                            seeAll: customRows.first { $0.id == row }.map(customRowAction))
+                            } else if let managed = seerrHome.shelf(for: row), let navigation = seerrHome.navigation {
+                                SeerrManagedHomeShelf(shelf: managed, navigation: navigation)
                             }
                         }
                         #if os(tvOS)
@@ -204,6 +211,7 @@ struct HomeView: View {
                 .refreshable {
                     await catalog.loadHome(force: true)
                     await loadSupplements(enabledSupplements)
+                    await seerrHome.load(server: catalog.server, allowed: kidsModePolicy.allows(.requests))
                 }
                 #endif
             }
@@ -231,6 +239,9 @@ struct HomeView: View {
             if enabled { customGenre = nil }
         }
         .task { await catalog.loadHome() }
+        .task(id: kidsModePolicy.allows(.requests)) {
+            await seerrHome.load(server: catalog.server, allowed: kidsModePolicy.allows(.requests))
+        }
         .task(id: enabledSupplements) { await loadSupplements(enabledSupplements) }
         .task(id: customLoad) { await loadCustomRows(customLoad) }
         .task(id: rewatchLoad) {

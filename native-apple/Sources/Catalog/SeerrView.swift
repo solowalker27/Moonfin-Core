@@ -186,6 +186,10 @@ private struct SeerrDiscoveryView: View {
                      options: search.isEmpty ? activeOptions : SeerrBrowseOptions())
     }
 
+    private var shelfNavigation: SeerrTitleNavigation {
+        SeerrTitleNavigation(client: client, user: issueUser, watchlist: watchlist)
+    }
+
     var body: some View {
         List {
             if query.term.isEmpty { discoverControls }
@@ -247,6 +251,14 @@ private struct SeerrDiscoveryView: View {
                 ForEach(Feed.allCases) { source in Text(source.title).tag(source) }
             }
             .accessibilityIdentifier("seerr.discovery.feed")
+            if feed == .trending {
+                NavigationLink {
+                    SeerrManagedShelvesView(navigation: shelfNavigation)
+                } label: {
+                    Label("Server Shelves", systemImage: "rectangle.stack")
+                }
+                .accessibilityIdentifier("seerr.shelves")
+            }
             if feed.filterKind != nil {
                 Button("Sort and Filter", systemImage: "line.3.horizontal.decrease.circle") {
                     showsFilters = true
