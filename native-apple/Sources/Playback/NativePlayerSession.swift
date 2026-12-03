@@ -130,7 +130,8 @@ final class NativePlayerSession {
                 resolvingServer = nil
                 let duration = request.runtimeTicks.map { Double($0) / 10_000_000 }
                 resolved = PlaybackServer.Stream(
-                    url: local, sourceID: nil, sessionID: nil, liveStreamID: nil, runtime: duration, method: "DirectPlay"
+                    url: local, sourceID: nil, sessionID: nil, liveStreamID: nil, runtime: duration, method: "DirectPlay",
+                    externalSubtitles: request.offlineSubtitles
                 )
             } else if let baseURL = request.serverURL {
                 let client = serverFactory(request, baseURL)
@@ -243,17 +244,14 @@ final class NativePlayerSession {
             player.currentItem?.select(option, in: group)
             nativeSubtitleSelection = nil
         }
-        guard let trackID, externalSubtitleTracks.contains(where: { $0.id == trackID }),
-              let baseURL = server?.baseURL, let sourceID = stream?.sourceID, let playerItem = player.currentItem else { return }
+        guard let trackID, let track = externalSubtitleTracks.first(where: { $0.id == trackID }),
+              let playerItem = player.currentItem else { return }
 
         selectedExternalSubtitle = trackID
         let attempt = generation
-        let client = PlaybackSubtitleClient(
-            baseURL: baseURL, authorization: request.authorization, itemID: request.itemID, mediaSourceID: sourceID
-        )
         subtitleLoad = Task {
             do {
-                let cues = try await client.load(trackID: trackID)
+                let cues = try await loadExternalSubtitle(track)
                 let group = try? await playerItem.asset.loadMediaSelectionGroup(for: .legible)
                 guard generation == attempt, !Task.isCancelled else { return }
                 if let group, group.allowsEmptySelection {
@@ -267,6 +265,19 @@ final class NativePlayerSession {
                 subtitleError = (error as? PlaybackFailure)?.localizedDescription ?? "The selected subtitle could not be loaded."
             }
         }
+    }
+
+    private func loadExternalSubtitle(_ track: PlaybackSubtitleTrack) async throws -> PlaybackSubtitleCues {
+        if let localFile = track.localFile, request.localURL != nil {
+            return try PlaybackSubtitleCues.readable(Data(contentsOf: localFile, options: .mappedIfSafe))
+        }
+        guard let baseURL = server?.baseURL, let sourceID = stream?.sourceID else {
+            throw PlaybackFailure("The selected subtitle is unavailable.")
+        }
+        let client = PlaybackSubtitleClient(
+            baseURL: baseURL, authorization: request.authorization, itemID: request.itemID, mediaSourceID: sourceID
+        )
+        return try await client.load(trackID: track.id)
     }
 
     func setExternalSubtitle(_ cues: PlaybackSubtitleCues?) {

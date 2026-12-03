@@ -1,10 +1,11 @@
 import Foundation
 
-struct PlaybackSubtitleTrack: Identifiable {
+struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
     let id: Int
     let title: String
+    var localFile: URL? = nil
 
-    struct MediaStreams: Decodable {
+    struct MediaStreams: Decodable, Hashable, Sendable {
         let tracks: [PlaybackSubtitleTrack]
 
         init(from decoder: Decoder) throws {
@@ -56,6 +57,8 @@ struct PlaybackSubtitleTrack: Identifiable {
 }
 
 struct PlaybackSubtitleCues {
+    static let maximumBytes = 4 * 1_048_576
+
     private let cues: [Cue]
     private let latestEnd: [Double]
 
@@ -70,6 +73,13 @@ struct PlaybackSubtitleCues {
             return maximum
         }
         return Self(cues: cues, latestEnd: latestEnd)
+    }
+
+    static func readable(_ data: Data) throws -> Self {
+        guard data.count <= maximumBytes else { throw PlaybackFailure("The subtitle text is too large.") }
+        let cues = try decodeEvents(data)
+        guard !cues.isEmpty else { throw PlaybackFailure("The selected subtitle has no readable captions.") }
+        return cues
     }
 
     func text(at seconds: Double) -> String? {
@@ -144,6 +154,10 @@ struct PlaybackSubtitleClient {
     var transport: JellyfinEdlService.Transport = PlaybackHTTP.data(for:)
 
     func load(trackID: Int) async throws -> PlaybackSubtitleCues {
+        try PlaybackSubtitleCues.readable(await loadData(trackID: trackID))
+    }
+
+    func loadData(trackID: Int) async throws -> Data {
         let path = ["Videos", itemID, mediaSourceID, "Subtitles", String(trackID), "Stream.js"]
         guard trackID >= 0, path.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
             throw PlaybackFailure("The subtitle does not have a valid stream address.")
@@ -152,11 +166,9 @@ struct PlaybackSubtitleClient {
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.setValue(authorization, forHTTPHeaderField: "Authorization")
         let (data, response) = try await transport(request)
-        guard response.statusCode == 200, data.count <= 4 * 1_048_576 else {
+        guard response.statusCode == 200, data.count <= PlaybackSubtitleCues.maximumBytes else {
             throw PlaybackFailure("The server could not provide the subtitle text.")
         }
-        let cues = try PlaybackSubtitleCues.decodeEvents(data)
-        guard !cues.isEmpty else { throw PlaybackFailure("The selected subtitle has no readable captions.") }
-        return cues
+        return data
     }
 }

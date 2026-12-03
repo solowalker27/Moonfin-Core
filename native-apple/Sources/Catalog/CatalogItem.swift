@@ -29,9 +29,11 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
         let name: String?
         let container: String?
         var runtimeTicks: Int64?
+        var subtitleStreams: PlaybackSubtitleTrack.MediaStreams?
 
         enum CodingKeys: String, CodingKey {
             case id = "Id", name = "Name", container = "Container", runtimeTicks = "RunTimeTicks"
+            case subtitleStreams = "MediaStreams"
         }
     }
 

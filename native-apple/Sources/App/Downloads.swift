@@ -34,6 +34,7 @@ struct DownloadedMedia: Codable, Identifiable {
     var bookmarkPendingSync: Bool? = nil
     var mediaSourceID: String? = nil
     var episodeMetadata: DownloadEpisodeMetadata? = nil
+    var offlineCaptions: [OfflineSubtitleRecord]? = nil
 
     var isBook: Bool { mediaType == "Book" }
 
@@ -97,6 +98,8 @@ final class DownloadLibrary {
     private var failedDownloads: [FailedDownload] = []
     private var refreshingAccounts: Set<String> = []
     private var syncingProgressAccounts: Set<String> = []
+    private var checkingCaptionFiles: Set<String> = []
+    private var checkedCaptionFiles: Set<String> = []
     private var repeatedRefreshAccounts: Set<String> = []
     private var playingItems: [String: String] = [:]
     private var recentWatches: [String: [String: Date]] = [:]
@@ -402,6 +405,66 @@ final class DownloadLibrary {
         }
     }
 
+    func offlineSubtitles(for item: DownloadedMedia) -> [PlaybackSubtitleTrack] {
+        (item.offlineCaptions ?? []).compactMap { $0.track(in: folder, beside: item) }.sorted { $0.id < $1.id }
+    }
+
+    func restoreOfflineSubtitles(session: ServerSession) async {
+        guard session.kind == .jellyfin || session.kind == .emby else { return }
+        let client = OfflineSubtitleClient(server: MediaServer(session: session))
+        await restoreOfflineSubtitles(accountID: session.accountID, fetch: client.captions)
+    }
+
+    func restoreOfflineSubtitles(
+        accountID: String, fetch: (DownloadedMedia, Set<Int>) async throws -> [OfflineSubtitleDownload]
+    ) async {
+        for item in items(for: accountID) where item.itemID != nil && !item.isBook &&
+            !["Audio", "AudioBook", "Audiobook"].contains(item.mediaType ?? "") {
+            guard !Task.isCancelled else { return }
+            guard !checkedCaptionFiles.contains(item.fileName), checkingCaptionFiles.insert(item.fileName).inserted else { continue }
+            defer { checkingCaptionFiles.remove(item.fileName) }
+            do {
+                let stored = Set(offlineSubtitles(for: item).map(\.id))
+                let incoming = try await fetch(item, stored)
+                try Task.checkCancellation()
+                guard let index = currentDownload(matching: item) else { continue }
+                try saveOfflineSubtitles(incoming, at: index)
+                checkedCaptionFiles.insert(item.fileName)
+            } catch where Task.isCancelled {
+                return
+            } catch {
+                continue
+            }
+        }
+    }
+
+    private func saveOfflineSubtitles(_ incoming: [OfflineSubtitleDownload], at index: Int) throws {
+        let item = items[index]
+        let available = offlineSubtitles(for: item)
+        var saved = available.map { OfflineSubtitleRecord(id: $0.id, title: $0.title) }
+        var known = Set(saved.map(\.id))
+        var written: [URL] = []
+        do {
+            for subtitle in incoming where !known.contains(subtitle.id) {
+                let record = OfflineSubtitleRecord(id: subtitle.id, title: subtitle.title)
+                guard let destination = record.file(in: folder, beside: item),
+                      (try? PlaybackSubtitleCues.readable(subtitle.data)) != nil else { continue }
+                try subtitle.data.write(to: destination, options: .atomic)
+                known.insert(record.id)
+                saved.append(record)
+                written.append(destination)
+            }
+            if !written.isEmpty {
+                var updated = items
+                updated[index].offlineCaptions = saved
+                try setItems(updated)
+            }
+        } catch {
+            for url in written { try? FileManager.default.removeItem(at: url) }
+            throw error
+        }
+    }
+
     func finishOfflinePlayback(for item: DownloadedMedia) {
         guard let accountID = item.accountID, let itemID = item.itemID else { return }
         noteWatch(itemID: itemID, accountID: accountID, pendingSync: true)
@@ -684,6 +747,10 @@ final class DownloadLibrary {
     private func removeFile(_ item: DownloadedMedia) {
         do {
             try FileManager.default.removeItem(at: file(for: item))
+            for caption in item.offlineCaptions ?? [] {
+                if let path = caption.file(in: folder, beside: item) { try? FileManager.default.removeItem(at: path) }
+            }
+            checkedCaptionFiles.remove(item.fileName)
             try setItems(items.filter { $0.id != item.id })
         } catch {
             items = DownloadedMedia.available(items, in: folder)

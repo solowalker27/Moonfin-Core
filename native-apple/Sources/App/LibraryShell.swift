@@ -58,9 +58,14 @@ struct MoonfinLibraryShell: View {
                     if connected && !wasConnected {
                         await downloads.refreshOfflinePlaybackProgress(session: session, includeSynced: false)
                         await downloads.refreshSmartDownloads(session: session)
+                        await downloads.restoreOfflineSubtitles(session: session)
                     }
                     wasConnected = connected
                 }
+            }
+            .task(id: captionRepairTargets) {
+                guard !captionRepairTargets.isEmpty, let session else { return }
+                await downloads.restoreOfflineSubtitles(session: session)
             }
             .alert("Downloads", isPresented: Binding(
                 get: { downloads.error != nil },
@@ -369,6 +374,11 @@ struct MoonfinLibraryShell: View {
     #if os(iOS)
     private var accountID: String { session?.accountID ?? "demo" }
 
+    private var captionRepairTargets: [String] {
+        guard scenePhase == .active, kidsModePolicy.allows(.downloads) else { return [] }
+        return downloads.items(for: accountID).map(\.fileName)
+    }
+
     private func download(_ item: MediaItem) {
         guard kidsModePolicy.allows(.download), kidsModePolicy.allows(item) else { return }
         do {
@@ -392,11 +402,13 @@ struct MoonfinLibraryShell: View {
 
     private func playDownload(_ item: DownloadedMedia) {
         guard kidsModePolicy.allows(.downloads) else { return }
-        play(
+        var request = makeRequest(
             itemID: item.itemID ?? item.id, title: item.title, resumeTicks: item.resumeTicks,
             runtimeTicks: item.runtimeTicks, localURL: downloads.file(for: item),
             isAudio: ["Audio", "AudioBook", "Audiobook"].contains(item.mediaType ?? "")
         )
+        request.offlineSubtitles = downloads.offlineSubtitles(for: item)
+        presentPlayback(request)
     }
     #endif
 }
