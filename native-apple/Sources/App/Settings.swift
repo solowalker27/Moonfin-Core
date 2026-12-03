@@ -11,6 +11,7 @@ struct MoonfinSettingsView: View {
     @State private var showQuickConnect = false
     @State private var showSignOut = false
     @State private var message: String?
+    @State private var administrationAccount: ServerSession?
 
     var body: some View {
         Form {
@@ -27,6 +28,15 @@ struct MoonfinSettingsView: View {
                 if accounts.active != nil {
                     Button("Remove Account", systemImage: "person.crop.circle.badge.minus", role: .destructive) {
                         showSignOut = true
+                    }
+                }
+            }
+            if let account = accounts.active, administrationAccount == account {
+                Section("Server") {
+                    NavigationLink {
+                        ServerAdministrationView(session: account)
+                    } label: {
+                        Label("Server Administration", systemImage: "server.rack")
                     }
                 }
             }
@@ -54,6 +64,13 @@ struct MoonfinSettingsView: View {
             }
         }
         .navigationTitle("Settings")
+        .task(id: accounts.active) {
+            let account = accounts.active
+            administrationAccount = nil
+            if let account, await ServerAdministrationClient(session: account).hasAccess(), !Task.isCancelled {
+                administrationAccount = account
+            }
+        }
         .sheet(isPresented: $showAccounts) {
             NavigationStack {
                 SignInView(accounts: accounts, cancel: { showAccounts = false })

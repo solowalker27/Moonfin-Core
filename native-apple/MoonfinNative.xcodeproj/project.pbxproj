@@ -14,6 +14,7 @@
 		1B20B98C263696D57BF83423 /* PlaybackServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDED85D6E1DAF8C7532359D6 /* PlaybackServer.swift */; };
 		1C71F2D949998A0DB7F02CCA /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7E00925CB2E22959942F983 /* HomeView.swift */; };
 		208C40DF392EB06FE3EEBAA8 /* Settings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18FA68929F12DBD7758D8C2F /* Settings.swift */; };
+		27F069E5146C80E3776B98E7 /* ServerAdministration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F981F4FBA39E31CE71EF561 /* ServerAdministration.swift */; };
 		30BF8547A1EF665F4995131B /* LiveTV.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10505B737007418E0E6239A9 /* LiveTV.swift */; };
 		358DCFA2AD80A122BFC81858 /* ServerAdministrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52DA75E9A50009A37B4BDEEC /* ServerAdministrationTests.swift */; };
 		359D3C49D39D41E2121D9487 /* PlaybackRequest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0BB1460A408AB86B36380020 /* PlaybackRequest.swift */; };
@@ -28,6 +29,7 @@
 		582CAA0E1AC2AF00AFAAD4E4 /* Settings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18FA68929F12DBD7758D8C2F /* Settings.swift */; };
 		5A70F141D0CECAA77E089013 /* MediaArtwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10B64C5848B37375E1AE9C3E /* MediaArtwork.swift */; };
 		69D31EE620372D61D1E1C084 /* LiveTVTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7AB28F60192C6A4A792942A /* LiveTVTests.swift */; };
+		6A9C08F9E73BBBFC68C543B4 /* ServerAdministration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F981F4FBA39E31CE71EF561 /* ServerAdministration.swift */; };
 		70E4BAECCD4D51C8F16F649B /* LiveTV.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10505B737007418E0E6239A9 /* LiveTV.swift */; };
 		7274F32E490E17E397E80D8F /* Downloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = 275CCAB643008BBB3AC989FF /* Downloads.swift */; };
 		7FB999E897FB5D98032DA56F /* NativePlayerSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BCC31515C0078E8694E6080 /* NativePlayerSession.swift */; };
@@ -102,6 +104,7 @@
 		3B3D2F2E52F1508F8156E964 /* CatalogItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CatalogItem.swift; sourceTree = "<group>"; };
 		52DA75E9A50009A37B4BDEEC /* ServerAdministrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerAdministrationTests.swift; sourceTree = "<group>"; };
 		5E324514C6552C5249FE2571 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		5F981F4FBA39E31CE71EF561 /* ServerAdministration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerAdministration.swift; sourceTree = "<group>"; };
 		60F715281AD1DCFAC383E8EF /* MediaServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaServer.swift; sourceTree = "<group>"; };
 		6842A8F2A50B598C3C20A035 /* JellyfinEdlService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JellyfinEdlService.swift; sourceTree = "<group>"; };
 		753AD8D4F67F266EF69A117D /* Accounts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Accounts.swift; sourceTree = "<group>"; };
@@ -224,6 +227,7 @@
 				7D474DCA0E8890F5C84A60DE /* LibraryShell.swift */,
 				10505B737007418E0E6239A9 /* LiveTV.swift */,
 				B5D6803009ED618379852021 /* MoonfinNativeApp.swift */,
+				5F981F4FBA39E31CE71EF561 /* ServerAdministration.swift */,
 				18FA68929F12DBD7758D8C2F /* Settings.swift */,
 			);
 			path = App;
@@ -474,6 +478,7 @@
 				0216AB4549098ACD40E89567 /* PlaybackRequest.swift in Sources */,
 				4DB250F53683354DEE30B6A0 /* PlaybackServer.swift in Sources */,
 				97894EFB8797C0185E224002 /* SearchView.swift in Sources */,
+				6A9C08F9E73BBBFC68C543B4 /* ServerAdministration.swift in Sources */,
 				582CAA0E1AC2AF00AFAAD4E4 /* Settings.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -503,6 +508,7 @@
 				359D3C49D39D41E2121D9487 /* PlaybackRequest.swift in Sources */,
 				1B20B98C263696D57BF83423 /* PlaybackServer.swift in Sources */,
 				B9DB27B8DE7D16769097DBE3 /* SearchView.swift in Sources */,
+				27F069E5146C80E3776B98E7 /* ServerAdministration.swift in Sources */,
 				208C40DF392EB06FE3EEBAA8 /* Settings.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

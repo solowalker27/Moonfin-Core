@@ -35,7 +35,7 @@ final class ServerAdministrationTests: XCTestCase {
     // emby_admin_library_api_test.dart, and emby_admin_tasks_api_test.dart.
     func testEmbyDashboardReadsSystemUsersVirtualFoldersSessionsAndTasks() async throws {
         let client = makeClient(kind: .emby) { request in
-            try self.assertReadRequest(request)
+            try Self.assertReadRequest(request)
             switch request.url?.path {
             case "/media/Users/current":
                 return Data(#"{"Policy":{"IsAdministrator":true}}"#.utf8)
@@ -68,7 +68,7 @@ final class ServerAdministrationTests: XCTestCase {
 
     func testJellyfinUsesUnwrappedListsAndRetainsOtherSectionsWhenOneIsUnavailable() async throws {
         let client = makeClient(kind: .jellyfin) { request in
-            try self.assertReadRequest(request)
+            try Self.assertReadRequest(request)
             switch request.url?.path {
             case "/media/Users/Me":
                 return Data(#"{"Policy":{"IsAdministrator":true}}"#.utf8)
@@ -126,7 +126,7 @@ final class ServerAdministrationTests: XCTestCase {
         return ServerAdministrationClient(session: session, send: send)
     }
 
-    private func assertReadRequest(_ request: URLRequest) throws {
+    private static func assertReadRequest(_ request: URLRequest) throws {
         XCTAssertEqual(request.httpMethod, "GET")
         XCTAssertNil(request.httpBody)
         XCTAssertTrue(try XCTUnwrap(request.value(forHTTPHeaderField: "Authorization")).contains("authenticated-token"))
