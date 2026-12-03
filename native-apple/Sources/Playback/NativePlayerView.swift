@@ -19,6 +19,13 @@ struct NativePlayerView: View {
     let syncPlay: SyncPlayPlayback?
     let watchParty: MoonbaseWatchPartyPlayer?
     private var synchronized: Bool { syncPlay != nil || watchParty != nil }
+    private var usesPictureInPictureSurface: Bool {
+        #if os(iOS)
+        NativePictureInPictureSurface.isEligible(isAudio: session.request.isAudio, synchronized: synchronized)
+        #else
+        false
+        #endif
+    }
     let remoteSignal: RemotePlaybackSignal?
     @Environment(RemotePlaybackVolumeControl.self) private var remoteVolume: RemotePlaybackVolumeControl?
     let allowsKeyboardInput: Bool
@@ -56,7 +63,7 @@ struct NativePlayerView: View {
         let hasPlaybackInformation = session.playbackInformation != nil
         ZStack {
             Color.black.ignoresSafeArea()
-            VideoPlayer(player: session.player)
+            playbackSurface
                 .ignoresSafeArea()
                 .allowsHitTesting(!synchronized && !session.isFinished && session.prompt == nil)
                 .accessibilityHidden(synchronized)
@@ -126,6 +133,7 @@ struct NativePlayerView: View {
                 }
             }
             .padding()
+            .padding(.top, usesPictureInPictureSurface ? 44 : 0)
         }
         .overlay(alignment: .topTrailing) {
             Button("Close Player", systemImage: "xmark") {
@@ -247,6 +255,18 @@ struct NativePlayerView: View {
         } message: { prompt in
             Text(prompt.message)
         }
+    }
+
+    @ViewBuilder private var playbackSurface: some View {
+        #if os(iOS)
+        if usesPictureInPictureSurface {
+            NativePictureInPictureSurface(player: session.player)
+        } else {
+            VideoPlayer(player: session.player)
+        }
+        #else
+        VideoPlayer(player: session.player)
+        #endif
     }
 
     #if os(iOS)

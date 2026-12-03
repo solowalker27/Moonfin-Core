@@ -28,6 +28,10 @@ Set `MOONFIN_LIVE_PLEX_URL` to that fixture's loopback address in the Xcode test
 
 The direct-play and universal HLS tests passed on an iPhone 18 Pro simulator against unclaimed ARM64 Plex Media Server 1.43.6.11212.
 
+## Picture in Picture
+
+Run `MoonfinNativeUITests/PictureInPictureUITests` with `TEST_RUNNER_MOONFIN_RUN_PICTURE_IN_PICTURE_UI=1` on an iPhone or iPad where AVKit reports Picture in Picture support. The test opens the system floating player from a local video and restores the inline view. Simulator runtimes that do not advertise the capability skip this scenario.
+
 ## Live TV time shifting
 
 Live TV Timeline appears when AVPlayer reports a contiguous seekable range of at least one minute. Rewind, forward, and Go Live use that range on the player's media clock. Go Live seeks within the latest playable segment and resumes a paused player.
