@@ -4,6 +4,7 @@ import SwiftUI
 struct NativePlayerView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var session: NativePlayerSession
+    @State private var showsNavigation = false
     let onFinish: () -> Void
     let onReplay: (() -> Void)?
 
@@ -19,6 +20,7 @@ struct NativePlayerView: View {
     }
 
     var body: some View {
+        let offersNavigation = session.offersNavigation
         ZStack {
             Color.black.ignoresSafeArea()
             VideoPlayer(player: session.player)
@@ -47,11 +49,22 @@ struct NativePlayerView: View {
             }
         }
         .overlay(alignment: .topLeading) {
-            if session.request.isAudio {
-                Text(session.request.title)
-                    .font(.headline)
-                    .padding()
+            HStack {
+                if offersNavigation {
+                    Button("Playback Timeline", systemImage: "film.stack") {
+                        session.pauseForNavigation()
+                        showsNavigation = true
+                    }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.glass)
+                        .accessibilityIdentifier("playback.timeline.open")
+                }
+                if session.request.isAudio {
+                    Text(session.request.title)
+                        .font(.headline)
+                }
             }
+            .padding()
         }
         .overlay(alignment: .topTrailing) {
             Button("Close Player", systemImage: "xmark") {
@@ -73,6 +86,9 @@ struct NativePlayerView: View {
             }
         }
         .preferredColorScheme(.dark)
+        .sheet(isPresented: $showsNavigation, onDismiss: session.resumeAfterNavigation) {
+            PlaybackNavigationView(session: session)
+        }
         .task { await session.start() }
         .onDisappear { session.stop() }
         .onChange(of: session.isFinished) { _, finished in

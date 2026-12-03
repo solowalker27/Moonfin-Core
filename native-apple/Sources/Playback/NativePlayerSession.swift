@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreGraphics
 import Foundation
 import Observation
 
@@ -30,6 +31,24 @@ final class NativePlayerSession {
     private(set) var isFinished = false
     private(set) var prompt: Prompt?
     private(set) var marker: PlaybackServer.Segment?
+    private(set) var navigation = PlaybackNavigationMetadata()
+
+    var navigationPosition: Double { currentTime }
+
+    var navigationDuration: Double? {
+        let duration = timeline.duration ?? player.currentItem?.duration.seconds
+        guard let duration, duration.isFinite, duration > 0 else { return nil }
+        return duration
+    }
+
+    var offersLocalPreviews: Bool {
+        request.localURL != nil && !request.isAudio && navigationDuration != nil
+    }
+
+    var offersNavigation: Bool {
+        !request.isLive && !isLoading && !isFinished && prompt == nil
+            && (!navigation.chapters.isEmpty || navigation.previewManifest != nil || offersLocalPreviews)
+    }
 
     let request: PlaybackRequest
     private let editLoader: EditLoader
@@ -54,6 +73,10 @@ final class NativePlayerSession {
     @ObservationIgnored private var canReportPosition = false
     @ObservationIgnored private var reportTask: Task<Void, Never>?
     @ObservationIgnored private var markerTask: Task<Void, Never>?
+    @ObservationIgnored private var navigationTask: Task<Void, Never>?
+    @ObservationIgnored private var navigationClient: PlaybackNavigationClient?
+    @ObservationIgnored private var navigationImageGenerator: AVAssetImageGenerator?
+    @ObservationIgnored private var navigationResumeRate: Float?
     @ObservationIgnored private var segments: [PlaybackServer.Segment] = []
     @ObservationIgnored private var forceTranscoding = false
     @ObservationIgnored private var fallbackPosition: Double?
@@ -142,6 +165,45 @@ final class NativePlayerSession {
         await seek(to: timeline.resolve(mediaTime: marker.range.upperBound))
     }
 
+    func seekFromNavigation(to position: Double) async {
+        guard !request.isLive, !seeking, !isFinished, prompt == nil,
+              position.isFinite, position >= 0, player.currentItem != nil else { return }
+        await seek(to: timeline.resolve(mediaTime: position))
+    }
+
+    func pauseForNavigation() {
+        guard player.timeControlStatus != .paused else { return }
+        navigationResumeRate = player.rate > 0 ? player.rate : player.defaultRate
+        player.pause()
+    }
+
+    func resumeAfterNavigation() {
+        guard let rate = navigationResumeRate else { return }
+        navigationResumeRate = nil
+        if !isFinished, prompt == nil { player.playImmediately(atRate: rate) }
+    }
+
+    func navigationPreview(for image: PlaybackPreviewImage) async -> CGImage? {
+        guard let request = navigationClient?.previewRequest(image) else { return nil }
+        return await PlaybackNavigationImages.remote(request)
+    }
+
+    func localNavigationPreview(at position: Double) async -> CGImage? {
+        guard offersLocalPreviews, let asset = player.currentItem?.asset else { return nil }
+        let generator: AVAssetImageGenerator
+        if let navigationImageGenerator {
+            generator = navigationImageGenerator
+        } else {
+            generator = AVAssetImageGenerator(asset: asset)
+            generator.maximumSize = CGSize(width: 320, height: 200)
+            generator.appliesPreferredTrackTransform = true
+            generator.requestedTimeToleranceBefore = CMTime(seconds: 0.25, preferredTimescale: 600)
+            generator.requestedTimeToleranceAfter = generator.requestedTimeToleranceBefore
+            navigationImageGenerator = generator
+        }
+        return await PlaybackNavigationImages.local(generator, position: position)
+    }
+
     func replay() async {
         fallbackPosition = 0
         await start(transcode: forceTranscoding)
@@ -151,6 +213,13 @@ final class NativePlayerSession {
         generation += 1
         markerTask?.cancel()
         markerTask = nil
+        navigationTask?.cancel()
+        navigationTask = nil
+        navigationClient = nil
+        navigationImageGenerator?.cancelAllCGImageGeneration()
+        navigationImageGenerator = nil
+        navigationResumeRate = nil
+        navigation = PlaybackNavigationMetadata()
         seeking = false
         player.pause()
         if canReportPosition { reportPosition(currentTime) }
@@ -224,6 +293,7 @@ final class NativePlayerSession {
         isLoading = false
         playbackStarted(at: currentTime)
         loadMarkers(attempt: attempt)
+        loadNavigation(for: item.asset, stream: stream, attempt: attempt)
     }
 
     private var currentTime: Double {
@@ -358,6 +428,32 @@ final class NativePlayerSession {
             guard let loaded = try? await server.loadSegments(), generation == attempt, !Task.isCancelled else { return }
             segments = loaded
             timeChanged()
+        }
+    }
+
+    private func loadNavigation(for asset: AVAsset, stream: PlaybackServer.Stream, attempt: Int) {
+        guard !request.isLive else { return }
+        let client: PlaybackNavigationClient?
+        if let baseURL = server?.baseURL,
+           let kind = request.serverKind, kind == .jellyfin || kind == .emby {
+            client = PlaybackNavigationClient(
+                baseURL: baseURL, authorization: request.authorization, userID: request.userID,
+                itemID: request.itemID, sourceID: stream.sourceID, serverKind: kind
+            )
+        } else {
+            client = nil
+        }
+        navigationClient = client
+        navigationTask = Task {
+            let metadata = await client?.load(runtime: stream.runtime, includePreviews: !request.isAudio)
+                ?? PlaybackNavigationMetadata()
+            guard generation == attempt, !Task.isCancelled else { return }
+            navigation = metadata
+            guard metadata.chapters.isEmpty, request.localURL != nil else { return }
+            let chapters = await PlaybackNavigationImages.localChapters(for: asset)
+            guard generation == attempt, !Task.isCancelled else { return }
+            navigation = PlaybackNavigationMetadata(chapters: chapters, previewManifest: metadata.previewManifest,
+                                                    runtime: navigationDuration)
         }
     }
 
