@@ -149,7 +149,13 @@ struct SignInView: View {
                         .accessibilityIdentifier("login.quickConnect")
                 }
             }
-            Section("Plex") {
+            Section("Online Accounts") {
+                NavigationLink {
+                    EmbyConnectSignInView(accounts: accounts) { cancel?() }
+                } label: {
+                    Label("Sign In with Emby Connect", systemImage: "person.crop.circle")
+                }
+                .disabled(operation != nil)
                 NavigationLink {
                     PlexSignInView(accounts: accounts) { cancel?() }
                 } label: {
