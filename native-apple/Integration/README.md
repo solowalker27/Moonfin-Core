@@ -190,3 +190,15 @@ The runner seeds a future XMLTV series and a local M3U tuner, signs in through t
 Run `python3 native-apple/Integration/run-live-player-dvr-fixture.py jellyfin` and `python3 native-apple/Integration/run-live-player-dvr-fixture.py emby`. Set `TEST_RUNNER_MOONFIN_JELLYFIN_PLAYER_DVR_URL` and `TEST_RUNNER_MOONFIN_EMBY_PLAYER_DVR_URL` to their loopback URLs when running `LiveTVPlaybackRecordingUITests`.
 
 Each fixture serves rolling HLS with authenticated Jellyfin or Emby DVR routes. It gives an active and a pending timer for the same airing, switches programs while fetching recording defaults, and verifies that recording actions preserve the playback session and close the tuner only when the player closes.
+
+## Moonbase future-showing recording
+
+Run `python3 native-apple/Integration/run-moonbase-complete-showing-fixture.py jellyfin` and `python3 native-apple/Integration/run-moonbase-complete-showing-fixture.py emby`. Set `TEST_RUNNER_MOONFIN_JELLYFIN_COMPLETE_SHOWING_URL` and `TEST_RUNNER_MOONFIN_EMBY_COMPLETE_SHOWING_URL` to their printed addresses for `MoonbaseCompleteShowingUITests`. The fixtures verify current-only and later-only choices, a later-showing conflict after the current timer starts, and refusal to write after the airing changes.
+
+For the live test, pass a checkout of [Moonbase at ae1fde4](https://github.com/Moonfin-Client/Plugin/tree/ae1fde43697524b181e25409bd57732f0dff5692) to the disposable server runner. Run Docker and generate the native project first.
+
+```sh
+TMPDIR=/private/tmp python3 native-apple/Integration/run-live-moonbase-complete-showing.py SIMULATOR_ID --moonbase-source /path/to/Plugin --result-bundle /private/tmp/MoonfinCompleteShowing.xcresult
+```
+
+The runner builds Moonbase for Jellyfin 10.10.7 and supplies two synthetic XMLTV airings. It shuts down the server after the signed test confirms the later airing twice and verifies Jellyfin kept exactly one timer.

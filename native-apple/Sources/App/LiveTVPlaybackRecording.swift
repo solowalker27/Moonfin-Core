@@ -70,9 +70,16 @@ struct LiveTVRecordingAiring: Identifiable {
         }
     }
 
-    func validate(_ action: LiveTVRecordingAction, against latest: Self?) throws {
+    func validateCurrent(against latest: Self?) throws {
         guard let latest, Self.sameID(channelID, latest.channelID), Self.sameID(program.id, latest.program.id),
-              program.start == latest.program.start, Self.sameID(target(for: action), latest.target(for: action)) else {
+              program.start == latest.program.start else {
+            throw LiveTVPlaybackRecordingError.airingChanged
+        }
+    }
+
+    func validate(_ action: LiveTVRecordingAction, against latest: Self?) throws {
+        try validateCurrent(against: latest)
+        guard Self.sameID(target(for: action), latest?.target(for: action)) else {
             throw LiveTVPlaybackRecordingError.airingChanged
         }
     }

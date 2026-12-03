@@ -90,12 +90,14 @@ struct LiveTVPlaybackRecordingButton: View {
 private struct LiveTVPlaybackRecordingView: View {
     private enum Prompt {
         case recordSeries, cancelCurrent, cancelSeries
+        case completeShowing(MoonbaseCompleteShowingOffer)
 
         var title: String {
             switch self {
             case .recordSeries: "Record Series"
             case .cancelCurrent: "Cancel this recording?"
             case .cancelSeries: "Cancel this series recording?"
+            case .completeShowing: "This program has already started"
             }
         }
     }
@@ -103,6 +105,8 @@ private struct LiveTVPlaybackRecordingView: View {
     let client: LiveTVClient
     let airing: LiveTVRecordingAiring
     let onSuccess: (String) -> Void
+
+    private var moonbase: MoonbaseCompleteShowingClient { MoonbaseCompleteShowingClient(session: client.session) }
 
     @Environment(\.dismiss) private var dismiss
     #if os(tvOS)
@@ -139,6 +143,7 @@ private struct LiveTVPlaybackRecordingView: View {
                     }
                 }
                 Section {
+                    if task != nil { ProgressView() }
                     ForEach(airing.actions, id: \.self, content: action)
                 }
                 .disabled(task != nil)
@@ -169,7 +174,14 @@ private struct LiveTVPlaybackRecordingView: View {
                     Button("Cancel Recording", role: .destructive) { perform(.cancelProgram) }
                 case .cancelSeries:
                     Button("Cancel Series", role: .destructive) { perform(.cancelSeries) }
+                case .completeShowing(let offer):
+                    Button("Record Now Only") { perform(.currentOnly, offer: offer) }
+                    Button("Record Future Showing Only") { perform(.laterOnly, offer: offer) }
+                    Button("Record Now and Future Showing") { perform(.currentAndLater, offer: offer) }
+                    Button("Cancel", role: .cancel) {}
                 }
+            } message: { prompt in
+                if case .completeShowing(let offer) = prompt { completeShowingDetails(offer) }
             }
             .alert("Recording", isPresented: Binding(
                 get: { error != nil }, set: { if !$0 { error = nil } }
@@ -183,7 +195,7 @@ private struct LiveTVPlaybackRecordingView: View {
         switch action {
         case .recordProgram:
             Button(airing.program.isSeries == true ? "Record Current Episode" : "Record Current Program", systemImage: "record.circle") {
-                perform(.recordProgram)
+                recordProgram()
             }
         case .cancelProgram:
             Button("Cancel Current Recording", systemImage: "minus.circle", role: .destructive) { prompt = .cancelCurrent }
@@ -204,26 +216,73 @@ private struct LiveTVPlaybackRecordingView: View {
         }
     }
 
+    private func completeShowingDetails(_ offer: MoonbaseCompleteShowingOffer) -> Text {
+        guard let showing = offer.showing else {
+            return Text("Moonbase can look for a complete showing and schedule it when it appears in the guide.")
+        }
+        let time = showing.start.formatted(date: .abbreviated, time: .shortened)
+        var lines = [showing.name, [time, showing.channel].compactMap { $0 }.joined(separator: " · ")]
+        if !showing.description.isEmpty { lines.append(showing.description) }
+        if !offer.canSearch { lines.append("Matched by title and description. Check that it is the same program.") }
+        if showing.alreadyScheduled { lines.append("This showing is already scheduled.") }
+        return Text(lines.joined(separator: "\n"))
+    }
+
+    private func recordProgram() {
+        run {
+            if let offer = try await moonbase.offer(for: airing) {
+                try await client.validateRecording(.recordProgram, airing: airing)
+                prompt = .completeShowing(offer)
+                return nil
+            }
+            try await createCurrentRecording()
+            return MoonbaseCompleteShowingWorkflow.Outcome.currentScheduled.message
+        }
+    }
+
+    private func createCurrentRecording() async throws {
+        try await client.record(airing.program.id) {
+            try await client.validateRecording(.recordProgram, airing: airing)
+        }
+    }
+
+    private func perform(_ choice: MoonbaseCompleteShowingWorkflow.Choice, offer: MoonbaseCompleteShowingOffer) {
+        run {
+            if choice != .currentOnly { try offer.validate(for: airing, session: client.session, at: .now) }
+            return try await MoonbaseCompleteShowingWorkflow.run(choice, recordCurrent: createCurrentRecording) {
+                try await moonbase.schedule(offer, for: airing) {
+                    let latest = try await client.recordingAiring(channelID: airing.channelID)
+                    try airing.validateCurrent(against: latest)
+                }
+            }.message
+        }
+    }
+
     private func perform(_ action: LiveTVRecordingAction, episodes: SeriesRecordingEpisodes? = nil) {
-        guard task == nil, let target = airing.target(for: action) else { return }
+        guard let target = airing.target(for: action) else { return }
+        run {
+            switch action {
+            case .recordSeries:
+                try await client.record(target, seriesEpisodes: episodes) {
+                    try await client.validateRecording(action, airing: airing)
+                }
+                return "Series recording scheduled."
+            case .cancelProgram, .cancelSeries:
+                try await client.validateRecording(action, airing: airing)
+                try await client.cancel(target, series: action == .cancelSeries)
+                return action == .cancelProgram ? "Recording canceled." : "Series recording canceled."
+            case .recordProgram, .editSeries:
+                return nil
+            }
+        }
+    }
+
+    private func run(_ operation: @escaping () async throws -> String?) {
+        guard task == nil else { return }
         task = Task {
             defer { task = nil }
             do {
-                let message: String
-                switch action {
-                case .recordProgram, .recordSeries:
-                    try await client.record(target, seriesEpisodes: episodes) {
-                        try await client.validateRecording(action, airing: airing)
-                    }
-                    message = action == .recordProgram ? "Recording scheduled." : "Series recording scheduled."
-                case .cancelProgram, .cancelSeries:
-                    try await client.validateRecording(action, airing: airing)
-                    try await client.cancel(target, series: action == .cancelSeries)
-                    message = action == .cancelProgram ? "Recording canceled." : "Series recording canceled."
-                case .editSeries:
-                    return
-                }
-                if !Task.isCancelled { onSuccess(message) }
+                if let message = try await operation(), !Task.isCancelled { onSuccess(message) }
             } catch where Task.isCancelled {
                 return
             } catch {
