@@ -29,16 +29,30 @@ The fixture-based UI suite runs without a media server. The translated scenarios
 
 | Area | Native implementation | Remaining Flutter coverage |
 | --- | --- | --- |
-| Setup and accounts | Welcome and server connection, direct Jellyfin and Emby login, Jellyfin Quick Connect, Plex link-code approval and server selection, Keychain account switching. | Server discovery, Emby Connect, Plex Home profiles, Silo sign-in, profile PINs, mTLS, appearance previews during setup. |
-| Home and libraries | Featured title, continue watching, next up, recently added, library sorting and filtering, folders and collections, playlists and favorites, and account-local hide and restore for Continue Watching. | Custom rows, library pinning, recommendations, merged multi-server results, genre sections, playlist editing. |
-| Search and details | Media and people search, details, cast, related titles, extras and local trailers, favorites and played state, seasons and episodes, artists and albums, and a media version picker. | Smart Search, online trailer discovery, review providers, chapters, slideshows and configurable layouts. |
-| Playback | AVKit playback, resume and server session reporting, native audio and subtitle tracks, server transcoding fallback, version-specific Jellyfin EDL, intro and credits skip controls, Series and Season Resume or Play, album and playlist Play All, and an editable queue with a cancelable Next Up countdown. Plex uses native direct play or server HLS and reports its timeline. | Aether codec and HDR handling, dual subtitles, trickplay, still-watching prompts, external playback and casting integration, Plex multi-part playback and subtitle negotiation. |
-| Offline | iPhone and iPad Jellyfin and Emby downloads with local playback, local resume, read-only import of newer server bookmarks, per-series Smart Downloads, and optional removal of watched automatic downloads. | Background transfers, retry and quality presets, episode grouping, Plex downloads, external subtitles and outbound offline progress synchronization. |
-| Books and games | Media catalog browsing and Quick Look preview for PDF, images, and plain text on iPhone and iPad. | EPUB and other dedicated ebook and comic readers, reading progress, LibriVox discovery, audiobook chapters, emulation, controller configuration, RomM, native saves and save states. |
-| Live TV and discovery | Channel tuning, per-channel guide, record and cancel actions, scheduled and saved recordings. | Grid guide, Live TV time-shifting and stall recovery, series timers, Seerr and Sonarr/Radarr calendar. |
+| Setup and accounts | Welcome and server connection, direct Jellyfin and Emby login, Jellyfin Quick Connect, Plex link-code approval, Plex Home profile switching and PIN verification, Emby Connect, Jellyfin and Emby public profiles and LAN discovery, and device-local and Moonbase profile PINs, and a saved-profile startup policy. | Silo sign-in, Plex companion discovery and PINs, forced reauthentication, mTLS and appearance previews during setup. |
+| Home and libraries | Featured title, continue watching, next up, recently added, library sorting and filtering, folders and collections, playlist and collection editing, favorites, genre browsing, library pins, row visibility and order, and hide and restore for Continue Watching. | Custom and plugin rows, recommendations, merged multi-server results, global genre aggregation and library-specific home layouts. |
+| Search and details | Media and people search, details, cast, related titles, extras and local trailers, favorites and played state, seasons and episodes, artists and albums, photo slideshows, and a media version picker. | Smart Search, online trailer discovery, review providers and configurable layouts. |
+| Playback | AVKit playback, resume and server session reporting, native audio and subtitle tracks, server transcoding fallback, version-specific Jellyfin EDL, intro and credits skip controls, Series and Season Resume or Play, album and playlist Play All, an editable queue with a cancelable Next Up countdown, Still Watching, chapter navigation, seek previews, external text subtitles, and synchronized Jellyfin and Plex lyrics. Plex uses native direct play or server HLS and reports its timeline. | Aether codec and HDR handling, dual subtitles, external playback and casting integration, Plex multi-part playback and subtitle negotiation. |
+| Offline | iPhone and iPad Jellyfin and Emby downloads with local playback and reading, season grouping, media filters, local resume, read-only import of newer server bookmarks, per-series Smart Downloads, and optional removal of watched automatic downloads. | Background transfers, retry and quality presets, Plex downloads, external subtitles and outbound offline progress synchronization. |
+| Books and games | EPUB reading with saved position and appearance, Jellyfin and Emby reading progress, CBZ reading with page spreads and vertical scrolling, and PDF page restoration, outline navigation and Find, chapter and page bookmarks, EPUB highlights, and Quick Look preview of images and plain text on iPhone and iPad. | CBR and CB7 comics, LibriVox discovery, audiobook chapters, emulation, controller configuration, RomM, native saves and save states. |
+| Live TV and discovery | Channel tuning, per-channel and grid guides, one-time and series recording, scheduled and saved recordings, Moonbase Seerr discovery, search and media requests, and a Sonarr/Radarr release calendar with reminders. | Live TV time-shifting and stall recovery, Seerr administration, issues, watchlists, discovery sliders and calendar progress filters. |
 | Settings and shared viewing | Account management, appearance, resume, EDL preference, and maximum bitrate. | Theme store, screensaver, Kids Mode and PIN, per-library settings, subtitles appearance, server messages, remote control, Watch Parties, SyncPlay and Achievements. |
 | Interface and accessibility | SwiftUI controls, native navigation and accessibility labels. | Flutter localization catalog, keyboard and controller shortcuts, checks with VoiceOver and extra-large Dynamic Type. |
-| Administration | Administrator-only dashboard with server information, users, libraries, active sessions, and scheduled tasks. | Analytics, server configuration, editing users and libraries, plugins and repositories, task controls and logs, devices, API keys, backups, metadata editing, and DVR configuration. |
+| Administration | Administrator-only dashboard with server information, users, libraries, active sessions, and scheduled tasks with run, stop and trigger controls. | Analytics, server configuration, editing users and libraries, plugins and repositories, task execution logs, devices, API keys, backups, metadata editing, and DVR configuration. |
+
+## Recent acceptance coverage
+
+| Scenario | Verification |
+| --- | --- |
+| Plex Home, Emby Connect, and public profiles | Fixture tests cover provider-specific authentication, server selection, profile PINs, and access restrictions. |
+| Profile PIN and startup policy | A signed iPhone simulator verified Keychain persistence, lockout, startup policy, account switching, the passwordless reauthentication gate and Moonbase lockout responses with fixtures. |
+| Local Jellyfin and Emby discovery | An iPad simulator exercised actual UDP queries and replies for both protocols. The physical-device multicast entitlement requires Apple provisioning. |
+| Playlist and collection editing | Six iPhone contracts and an opt-in live Jellyfin test cover playlist creation, reordering, and entry removal while preserving the media. Emby and Plex mutation routes have fixture coverage. |
+| Home and genres | iPhone UI tests opened a pinned library, navigated through a genre to its title, and hid and restored a title in Continue Watching. |
+| Chapter navigation | Six iPhone tests and a native UI test cover chapter selection, a rendered seek preview, and mapping between the displayed timeline and an EDL cut. |
+| Still Watching and downloads | The iPhone UI test used the Settings picker, watched two episodes, and verified that Continue opened the third. Download tests cover episode grouping, legacy data, and book routing. |
+| EPUB and CBZ reading | Native iPhone and iPad smoke tests cover rendering, restored reading position, appearance, page spreads, continuous comic scroll, authenticated progress, PDF Find, and saved bookmarks. |
+| Seerr and release calendar | The iPhone fixture tests cover authentication, search encoding, proxy responses, movie and television request payloads, and calendar dates and reminder routes. Live Moonbase and Seerr verification remains open. |
 
 ## Verification criteria
 
@@ -52,15 +66,15 @@ Xcode 27.2 built the phone, tablet, and television apps. Home screen visual revi
 
 | Simulator | Result |
 | --- | --- |
-| iPhone 18 Pro, iOS 27.2 | Passed all 14 UI scenarios, including Next Up, Series Play, Album Play All, and hiding and restoring a title. |
+| iPhone 18 Pro, iOS 27.2 | The signed regression suite passed 197 tests with nine opt-in live cases skipped. Focused UI runs covered Still Watching, chapter seeking, genre navigation, library pins, and hiding and restoring a title. |
 | iPad Pro 13-inch (M5), iPadOS 27.2 | Passed the nine baseline UI scenarios. The follow-up suite passed 89 default unit tests with seven live tests exercised separately. |
 | Apple TV 4K (3rd generation), tvOS 27.0 | Passed the Siri Remote test from navigation to the featured title, into playback, and back to its details. |
 
 ## Live Jellyfin verification
 
-The iPhone simulator passed three opt-in tests against Jellyfin 12.4 and the actual EDL plugin. Direct playback used the selected version’s sidecar, applied cuts and mute, and persisted resume on the original timeline. Forced HLS retained the edit timing. A title without a sidecar played normally.
+The iPhone simulator passed four opt-in playback tests against Jellyfin 12.4 and the actual EDL plugin. Direct playback used the selected version’s sidecar, applied cuts and mute, and persisted resume on the original timeline. Forced HLS retained the edit timing. A title without a sidecar played normally. A real external SRT cue rendered in AVPlayer direct playback and cleared after seeking outside the cue.
 
-The same runner with `--smart-downloads` passed all five live Jellyfin cases. The TV fixture verified loading a playable original-file download, deferring watched removal while the file was open, and replacing it with the next episode after closing playback. See the [live runner](Integration/README.md).
+The opt-in Smart Downloads cases verify offline playback, progress and watched-episode replacement. The TV fixture verified loading a playable original-file download, deferring watched removal while the file was open, and replacing it with the next episode after closing playback. See the [live runner](Integration/README.md).
 
 The episode queue passed seven state and ordering tests plus two iPhone UI tests for manual selection and timed autoplay. Eight Plex contract tests passed on the iOS SDK.
 
