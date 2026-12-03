@@ -14,6 +14,7 @@ final class MoonbaseWatchPartyCoordinator {
     private(set) var roomState: MoonbaseWatchPartyRoomState?
     private(set) var error: String?
     var room: MoonbaseWatchPartyRoom? { roomState?.room }
+    var conversation: MoonbaseWatchPartyConversation { roomState?.conversation ?? MoonbaseWatchPartyConversation() }
     private(set) var stagedTitle: String?
     private(set) var changingPlayback = false
     private(set) var changingSuggestions = false
@@ -164,8 +165,7 @@ final class MoonbaseWatchPartyCoordinator {
     }
 
     private func applySnapshot(_ snapshot: MoonbaseWatchPartyRoom) {
-        roomState?.apply([.init(type: "snapshot", room: snapshot, command: nil, clientSentAt: nil,
-                                serverReceivedAt: nil, serverSentAt: nil)])
+        roomState?.apply(snapshot)
     }
 
     func startPlayback() async {
@@ -192,6 +192,31 @@ final class MoonbaseWatchPartyCoordinator {
             applySnapshot(updated)
         } catch {
             if monitorID == id, !Task.isCancelled { self.error = error.localizedDescription }
+        }
+    }
+
+    func sendChat(_ draft: String) async -> Bool {
+        guard room?.chatEnabled == true else { return false }
+        let text = MoonbaseWatchPartyConversation.normalized(draft)
+        guard !text.isEmpty else { return false }
+        return await sendConversation(.chat(text))
+    }
+
+    func sendReaction(_ reaction: MoonbaseWatchPartyReactionKind) async -> Bool {
+        guard room?.reactionsEnabled == true else { return false }
+        return await sendConversation(.reaction(reaction))
+    }
+
+    private func sendConversation(_ message: MoonbaseWatchPartyMessage) async -> Bool {
+        guard !reconnecting, !changingMembership, let access, let id = monitorID else { return false }
+        do {
+            let events = try await client.post([message], access: access)
+            guard monitorID == id, !Task.isCancelled else { return false }
+            roomState?.apply(events)
+            return true
+        } catch {
+            if monitorID == id, !Task.isCancelled { self.error = error.localizedDescription }
+            return false
         }
     }
 
@@ -308,7 +333,7 @@ final class MoonbaseWatchPartyCoordinator {
     }
 
     private func applyRoomEvents(_ page: MoonbaseWatchPartyEvents, previous: MoonbaseWatchPartyRoomState) {
-        guard page.cursor >= previous.cursor else { return }
+        guard page.cursor > previous.cursor || previous.cursor == 0 && page.cursor == 0 else { return }
         roomState?.apply(page)
         guard room?.isVoting == true, room?.phase != "playing" else {
             if !suggestions.isEmpty {

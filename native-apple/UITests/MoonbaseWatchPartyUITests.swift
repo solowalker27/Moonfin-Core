@@ -129,6 +129,39 @@ final class MoonbaseWatchPartyUITests: XCTestCase {
     }
 
     @MainActor
+    func testChatShowsHistorySendsAMessageAndDisplaysAnIncomingReaction() throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_WATCH_PARTY_CONVERSATION_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run this opt-in test with the local Watch Party conversation fixture.")
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO"]
+        app.launch()
+        signIn(to: url, in: app)
+        tap(app.buttons["watchParty.home"])
+        tap(app.buttons["watchParty.room.protected"])
+        let pin = app.secureTextFields["watchParty.pin"]
+        tap(pin)
+        pin.typeText("4821")
+        tap(app.buttons["watchParty.confirm"])
+        tap(app.buttons["watchParty.conversation"])
+        XCTAssertTrue(app.staticTexts["Everyone got snacks?"].waitForExistence(timeout: 10))
+
+        let composer = app.textFields["watchParty.chat.input"]
+        tap(composer)
+        composer.typeText("I brought popcorn")
+        tap(app.buttons["watchParty.chat.send"])
+        XCTAssertTrue(app.staticTexts["I brought popcorn"].waitForExistence(timeout: 10))
+        tap(app.buttons["watchParty.reaction.popcorn"])
+        let incoming = app.descendants(matching: .any)["watchParty.latestReaction"]
+        XCTAssertTrue(incoming.waitForExistence(timeout: 5))
+        XCTAssertEqual(incoming.label, "Maya reacted")
+    }
+
+    @MainActor
     private func signIn(to url: URL, in app: XCUIApplication, emby: Bool = false) {
         let address = app.textFields["login.address"]
         let username = app.textFields["login.username"]

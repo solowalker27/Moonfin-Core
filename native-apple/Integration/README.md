@@ -102,6 +102,8 @@ Run `python3 native-apple/Integration/run-watch-party-host-fixture.py` and set `
 
 For voting, run `python3 native-apple/Integration/run-watch-party-voting-fixture.py` and use `TEST_RUNNER_MOONFIN_WATCH_PARTY_VOTING_URL` for the same XCTest class. The signed-in fixture covers adding a suggestion, casting a vote, receiving a live public tally, and withdrawing the private vote.
 
+For party chat and reactions, run `python3 native-apple/Integration/run-watch-party-conversation-fixture.py` and set `TEST_RUNNER_MOONFIN_WATCH_PARTY_CONVERSATION_URL` to the printed address. The signed-in UI test receives the protected room’s history, sends a message, and displays a reaction delivered over the room poll. The pinned Plex companion test also exchanges chat and reactions between its two authenticated members.
+
 ### Plex synchronized playback fixture
 
 Use a disposable checkout of [Moonbase for Plex at ae1fde4](https://github.com/Moonfin-Client/Plugin/tree/ae1fde43697524b181e25409bd57732f0dff5692/Go) and a Go version that supports its module. Run the fixture from the Moonfin repository root with `moonbase_checkout` set to that checkout’s absolute path.

@@ -233,6 +233,8 @@ struct MoonbaseWatchPartyControls: View {
             } else {
                 Label("The host controls playback.", systemImage: "person.crop.circle")
             }
+            MoonbaseWatchPartyReactionBanner(coordinator: playback.coordinator)
+            MoonbaseWatchPartyConversationButton(coordinator: playback.coordinator)
         }
         .padding()
         .frame(maxWidth: 620)

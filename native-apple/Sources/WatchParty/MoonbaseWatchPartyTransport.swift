@@ -7,10 +7,12 @@ enum MoonbaseWatchPartyMessage: Encodable, Sendable {
     case report(sessionID: String, commandID: String?, position: Double, paused: Bool, ready: Bool, status: String)
     case transport(MoonbaseWatchPartyAction, position: Double, paused: Bool)
     case ping(Date)
+    case chat(String)
+    case reaction(MoonbaseWatchPartyReactionKind)
 
     private enum Key: String, CodingKey {
         case type, sessionID = "session_id", commandID = "command_id", position = "position_seconds"
-        case paused = "is_paused", ready = "is_ready", status, action, sentAt = "client_sent_at"
+        case paused = "is_paused", ready = "is_ready", status, action, sentAt = "client_sent_at", text, reaction
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -35,6 +37,12 @@ enum MoonbaseWatchPartyMessage: Encodable, Sendable {
         case .ping(let time):
             try body.encode("ping", forKey: .type)
             try body.encode(Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(time), forKey: .sentAt)
+        case .chat(let text):
+            try body.encode("chat", forKey: .type)
+            try body.encode(text, forKey: .text)
+        case .reaction(let reaction):
+            try body.encode("reaction", forKey: .type)
+            try body.encode(reaction.rawValue, forKey: .reaction)
         }
     }
 }

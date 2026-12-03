@@ -152,6 +152,7 @@ struct MoonbaseWatchPartiesView: View {
                 }
                 #endif
             }
+            MoonbaseWatchPartyConversationButton(coordinator: coordinator)
             if coordinator.reconnecting { ProgressView("Reconnecting") }
             if room.phase == "playing" {
                 if coordinator.playbackSelection != nil {

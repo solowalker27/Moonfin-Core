@@ -20,6 +20,8 @@ final class LivePlexWatchPartyTests: XCTestCase {
         XCTAssertTrue(guest.available)
 
         try await host.create()
+        let postedChat = await host.sendChat("Ready for the party")
+        XCTAssertTrue(postedChat)
         let roomID = try XCTUnwrap(host.room?.id)
         let movie = try await hostServer.item("100")
         await host.stage(movie)
@@ -77,6 +79,14 @@ final class LivePlexWatchPartyTests: XCTestCase {
                 hostPlayer.player.timeControlStatus == .paused && guestPlayer.player.timeControlStatus == .paused
         }
         try await waitForTimeline(on: pms, hostSession: hostSession, guestSession: guestSession)
+        try await wait("The guest did not receive chat history from the pinned companion.") {
+            guest.conversation.entries.contains { $0.displayName == "Host" && $0.text == "Ready for the party" }
+        }
+        let postedReaction = await guest.sendReaction(.popcorn)
+        XCTAssertTrue(postedReaction)
+        try await wait("The host did not receive the guest’s reaction from the pinned companion.") {
+            host.conversation.latestReaction?.displayName == "Guest" && host.conversation.latestReaction?.kind == .popcorn
+        }
 
         await guest.leave()
         await host.leave(close: true)

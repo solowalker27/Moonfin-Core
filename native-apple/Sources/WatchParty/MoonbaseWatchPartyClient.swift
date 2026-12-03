@@ -76,6 +76,9 @@ struct MoonbaseWatchPartyRoom: Decodable, Equatable, Sendable {
     let invitePath: String?
     let inviteAddress: String?
     let hasPIN: Bool?
+    let selfMemberID: String?
+    let chatEnabled: Bool?
+    let reactionsEnabled: Bool?
     let members: [Member]
 
     enum CodingKeys: String, CodingKey {
@@ -84,6 +87,7 @@ struct MoonbaseWatchPartyRoom: Decodable, Equatable, Sendable {
         case selectionMode = "selection_mode"
         case canControlTransport = "self_can_control_transport", anchorPosition = "anchor_position_seconds", anchorDate = "anchor_at"
         case role = "self_role", invitePath = "invite_path", inviteAddress = "invite_url", hasPIN = "has_pin", members
+        case selfMemberID = "self_member_id", chatEnabled = "chat_enabled", reactionsEnabled = "reactions_enabled"
     }
 
     var isHost: Bool { role == "host" }
@@ -119,11 +123,38 @@ struct MoonbaseWatchPartyEvents: Decodable, Sendable {
         let clientSentAt: String?
         let serverReceivedAt: String?
         let serverSentAt: String?
-        var suggestions: [MoonbaseWatchPartySuggestion]? = nil
+        let suggestions: [MoonbaseWatchPartySuggestion]?
+        let chatEntry: MoonbaseWatchPartyChatEntry?
+        let chatHistory: [MoonbaseWatchPartyChatEntry]?
+        let reaction: MoonbaseWatchPartyReactionKind?
+        let notice: MoonbaseWatchPartyChatEntry.Notice?
+        let memberID: String?
+        let displayName: String?
+        let contentTitle: String?
 
         enum CodingKeys: String, CodingKey {
             case type, room, command, suggestions, clientSentAt = "client_sent_at"
             case serverReceivedAt = "server_received_at", serverSentAt = "server_sent_at"
+            case chatEntry = "message", chatHistory = "messages", reaction, notice = "kind"
+            case memberID = "member_id", displayName = "display_name", contentTitle = "content_title"
+        }
+
+        init(from decoder: any Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            type = try values.decode(String.self, forKey: .type)
+            room = try values.decodeIfPresent(MoonbaseWatchPartyRoom.self, forKey: .room)
+            command = try values.decodeIfPresent(MoonbaseWatchPartyCommand.self, forKey: .command)
+            clientSentAt = try values.decodeIfPresent(String.self, forKey: .clientSentAt)
+            serverReceivedAt = try values.decodeIfPresent(String.self, forKey: .serverReceivedAt)
+            serverSentAt = try values.decodeIfPresent(String.self, forKey: .serverSentAt)
+            suggestions = try values.decodeIfPresent([MoonbaseWatchPartySuggestion].self, forKey: .suggestions)
+            chatEntry = type == "chat" ? try? values.decode(MoonbaseWatchPartyChatEntry.self, forKey: .chatEntry) : nil
+            chatHistory = type == "chat_history" ? try? values.decode([MoonbaseWatchPartyChatEntry].self, forKey: .chatHistory) : nil
+            reaction = try? values.decode(MoonbaseWatchPartyReactionKind.self, forKey: .reaction)
+            notice = (try? values.decode(String.self, forKey: .notice)).flatMap(MoonbaseWatchPartyChatEntry.Notice.init)
+            memberID = try? values.decode(String.self, forKey: .memberID)
+            displayName = try? values.decode(String.self, forKey: .displayName)
+            contentTitle = try? values.decode(String.self, forKey: .contentTitle)
         }
     }
 
@@ -137,13 +168,22 @@ struct MoonbaseWatchPartyRoomState: Sendable {
     private(set) var cursor = 0
     private(set) var termination: Termination?
     private(set) var command: MoonbaseWatchPartyCommand?
+    private(set) var conversation = MoonbaseWatchPartyConversation()
 
     init(access: MoonbaseWatchPartyAccess) { room = access.room }
 
     mutating func apply(_ page: MoonbaseWatchPartyEvents) {
-        guard page.cursor >= cursor, termination == nil else { return }
+        guard (page.cursor > cursor || cursor == 0 && page.cursor == 0), termination == nil else { return }
         cursor = page.cursor
         apply(page.messages)
+    }
+
+    mutating func apply(_ snapshot: MoonbaseWatchPartyRoom) {
+        guard termination == nil, snapshot.id == room.id,
+              (snapshot.generation ?? 0) >= (room.generation ?? 0) else { return }
+        if room.selectionRevision != snapshot.selectionRevision { command = nil }
+        room = snapshot
+        if snapshot.phase == "ended" { termination = .closed }
     }
 
     mutating func apply(_ events: [MoonbaseWatchPartyEvents.Event]) {
@@ -151,12 +191,7 @@ struct MoonbaseWatchPartyRoomState: Sendable {
         for event in events {
             switch event.type {
             case "snapshot":
-                if let snapshot = event.room, snapshot.id == room.id,
-                   (snapshot.generation ?? 0) >= (room.generation ?? 0) {
-                    if room.selectionRevision != snapshot.selectionRevision { command = nil }
-                    room = snapshot
-                    if snapshot.phase == "ended" { termination = .closed }
-                }
+                if let snapshot = event.room { apply(snapshot) }
             case "transport_command":
                 if let next = event.command, next.revision == room.selectionRevision ?? 0 {
                     command = next
@@ -166,7 +201,7 @@ struct MoonbaseWatchPartyRoomState: Sendable {
             case "removed":
                 termination = .removed
             default:
-                continue
+                conversation.apply(event, in: room)
             }
             if termination != nil { break }
         }
