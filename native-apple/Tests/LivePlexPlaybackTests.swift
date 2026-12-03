@@ -46,6 +46,42 @@ final class LivePlexPlaybackTests: XCTestCase {
         XCTAssertEqual(asset.url.path, "/video/:/transcode/universal/start.m3u8")
     }
 
+    #if os(iOS)
+    @MainActor
+    func testPlexOriginalFileDownloadFollowsPolicyAndPlaysLocally() async throws {
+        let (server, fixture) = try await movie()
+        let client = PlexDownloadClient(server: server)
+        let allowed = try await client.isAllowed()
+        if !allowed {
+            do {
+                _ = try await client.request(itemID: fixture.id, mediaSourceID: nil)
+                XCTFail("The Plex download ignored the profile’s server policy.")
+            } catch PlexDownloadFailure.notAllowed {
+                throw XCTSkip("The disposable Plex fixture does not advertise allowSync.")
+            }
+            return
+        }
+        let request = try await client.request(itemID: fixture.id, mediaSourceID: fixture.mediaSources?.first?.id)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let library = DownloadLibrary(folder: folder)
+        library.download(itemID: fixture.id, title: fixture.name, accountID: server.session.accountID,
+                         request: request, runtimeTicks: fixture.runtimeTicks, mediaType: fixture.type,
+                         useBackgroundTransfer: false)
+        for _ in 0..<150 where !library.transfers.isEmpty {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let saved = try XCTUnwrap(library.items(for: server.session.accountID).first)
+        let local = PlaybackRequest(title: saved.title, itemID: fixture.id, serverURL: nil,
+                                    userID: "", authorization: "", accessToken: "", usesJellyfinEDL: false,
+                                    runtimeTicks: saved.runtimeTicks, localURL: library.file(for: saved))
+        let player = NativePlayerSession(request: local)
+        defer { player.stop() }
+        await player.start()
+        try await waitForPlayback(player, in: 0.15..<6)
+    }
+    #endif
+
     private func movie() async throws -> (MediaServer, MediaItem) {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_LIVE_PLEX_URL"] else {
             throw XCTSkip("Set MOONFIN_LIVE_PLEX_URL to the disposable Plex fixture server.")

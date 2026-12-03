@@ -7,16 +7,31 @@ struct SeerrView: View {
     @State private var authenticated: Bool?
     @State private var term = ""
     @State private var submittedSearch = false
+    @State private var issueUser: SeerrIssueUser?
+
+    private var canAccessSeerr: Bool { authenticated ?? status.authenticated ?? false }
 
     var body: some View {
         Group {
-            if authenticated ?? status.authenticated ?? false {
-                SeerrDiscoveryView(client: client, term: $term, submittedSearch: $submittedSearch)
+            if canAccessSeerr {
+                SeerrDiscoveryView(client: client, issueUser: issueUser, term: $term, submittedSearch: $submittedSearch)
                     .toolbar {
-                        NavigationLink {
-                            SeerrRequestsView(client: client, requestedBy: status.seerrUserId)
-                        } label: {
-                            Label("Requests", systemImage: "list.bullet")
+                        ToolbarItem {
+                            NavigationLink {
+                                SeerrRequestsView(client: client, requestedBy: status.seerrUserId)
+                            } label: {
+                                Label("Requests", systemImage: "list.bullet")
+                            }
+                        }
+                        if let issueUser, issueUser.canAccessIssues {
+                            ToolbarItem {
+                                NavigationLink {
+                                    SeerrIssuesView(client: client, user: issueUser)
+                                } label: {
+                                    Label("Issues", systemImage: "exclamationmark.bubble")
+                                }
+                                .accessibilityIdentifier("seerr.issues")
+                            }
                         }
                     }
             } else {
@@ -24,6 +39,11 @@ struct SeerrView: View {
             }
         }
         .navigationTitle("Discover")
+        .task(id: canAccessSeerr) {
+            guard canAccessSeerr else { return }
+            let user = try? await client.send(.issueUser, as: SeerrIssueUser.self)
+            if !Task.isCancelled { issueUser = user }
+        }
     }
 }
 
@@ -77,6 +97,7 @@ private struct SeerrSignInView: View {
 
 private struct SeerrDiscoveryView: View {
     let client: SeerrClient
+    let issueUser: SeerrIssueUser?
     @Binding var term: String
     @Binding var submittedSearch: Bool
 
@@ -93,7 +114,7 @@ private struct SeerrDiscoveryView: View {
             Section(search.isEmpty ? "Trending" : "Search Results") {
                 ForEach(items) { item in
                     NavigationLink {
-                        SeerrTitleView(client: client, initial: item)
+                        SeerrTitleView(client: client, initial: item, issueUser: issueUser)
                     } label: {
                         SeerrTitleRow(item: item)
                     }
@@ -183,7 +204,11 @@ private struct SeerrTitleRow: View {
 struct SeerrTitleView: View {
     let client: SeerrClient
     let initial: SeerrTitle
+    var issueUser: SeerrIssueUser? = nil
 
+    @State private var loadedIssueUser: SeerrIssueUser?
+    @State private var showsIssueReport = false
+    @State private var issueReported = false
     @State private var detail: SeerrTitle?
     @State private var availableItem: MediaItem?
     @State private var allSeasons = true
@@ -225,6 +250,15 @@ struct SeerrTitleView: View {
                 }
             }
 
+            if (issueUser ?? loadedIssueUser)?.canCreateIssues == true, title.issueMediaID != nil {
+                Section {
+                    Button("Report an Issue", systemImage: "exclamationmark.bubble") {
+                        showsIssueReport = true
+                    }
+                    .accessibilityIdentifier("seerr.issue.report")
+                }
+            }
+
             if waiting { ProgressView() }
             if requested {
                 Label("Request Sent", systemImage: "checkmark.circle")
@@ -232,6 +266,21 @@ struct SeerrTitleView: View {
         }
         .navigationTitle(title.name)
         .task { await load() }
+        .task {
+            guard issueUser == nil else { return }
+            let user = try? await client.send(.issueUser, as: SeerrIssueUser.self)
+            if !Task.isCancelled { loadedIssueUser = user }
+        }
+        .sheet(isPresented: $showsIssueReport, onDismiss: {
+            if issueReported {
+                issueReported = false
+                message = "Issue reported."
+            }
+        }) {
+            if let mediaID = title.issueMediaID, let kind = initial.kind {
+                SeerrIssueReportView(client: client, title: title, mediaID: mediaID, kind: kind) { issueReported = true }
+            }
+        }
         .confirmationDialog("Request \(title.name)?", isPresented: $confirming, titleVisibility: .visible) {
             Button("Send Request") { Task { await request() } }
         }

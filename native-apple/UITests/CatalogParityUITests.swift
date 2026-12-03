@@ -25,6 +25,22 @@ final class CatalogParityUITests: XCTestCase {
         XCTAssertTrue(element("detail.play", in: app).waitForExistence(timeout: 10))
     }
 
+    func testAllGenresShowsBothAMovieAndASeriesForTheSameGenre() {
+        let app = launchDemo()
+        destination("Libraries", in: app).tap()
+        let genres = element("catalog.genres.all", in: app)
+        XCTAssertTrue(genres.waitForExistence(timeout: 10))
+        genres.tap()
+        let drama = element("genre.Drama", in: app)
+        XCTAssertTrue(drama.waitForExistence(timeout: 10))
+        drama.tap()
+        XCTAssertTrue(app.buttons["catalog.item.silent-coast"].waitForExistence(timeout: 10))
+        let series = app.buttons["catalog.item.harbor-lights"]
+        XCTAssertTrue(series.waitForExistence(timeout: 10))
+        series.tap()
+        XCTAssertTrue(app.staticTexts["Harbor Lights"].firstMatch.waitForExistence(timeout: 10))
+    }
+
     // test/ui/screens/home/row_see_all_test.dart
     func testPinnedLibraryOpensItsLibraryAndCanBeUnpinned() {
         let app = launchDemo()

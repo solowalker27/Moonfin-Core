@@ -267,8 +267,18 @@ struct AdministrationTask: Decodable, Identifiable, Sendable {
     let triggers: [AdministrationTaskTrigger]?
     private let lastResult: TaskResult?
 
-    var lastStatus: String? { lastResult?.status }
+    var lastStatus: String? { lastResult.map { $0.status ?? "Completed" } }
+    var lastStarted: Date? { parseAdministrationDate(lastResult?.startTime) }
     var lastEnded: Date? { parseAdministrationDate(lastResult?.endTime) }
+    var lastDuration: Duration? {
+        guard let lastStarted, let lastEnded, lastEnded >= lastStarted else { return nil }
+        return .seconds(lastEnded.timeIntervalSince(lastStarted))
+    }
+
+    var lastError: String? {
+        let message = lastResult?.errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return message?.isEmpty == false ? message : nil
+    }
 
     enum CodingKeys: String, CodingKey {
         case id = "Id"
@@ -283,8 +293,12 @@ struct AdministrationTask: Decodable, Identifiable, Sendable {
 
     private struct TaskResult: Decodable, Sendable {
         let status: String?
+        let startTime: String?
         let endTime: String?
-        enum CodingKeys: String, CodingKey { case status = "Status", endTime = "EndTimeUtc" }
+        let errorMessage: String?
+        enum CodingKeys: String, CodingKey {
+            case status = "Status", startTime = "StartTimeUtc", endTime = "EndTimeUtc", errorMessage = "ErrorMessage"
+        }
     }
 }
 
@@ -354,6 +368,11 @@ struct ServerAdministrationView: View {
                     } label: {
                         Label("Manage Libraries", systemImage: "rectangle.stack")
                     }
+                    NavigationLink {
+                        AdministrationPluginsView(client: client)
+                    } label: {
+                        Label("Plugins", systemImage: "puzzlepiece.extension")
+                    }
                 }
                 section("Active Sessions", entries: summary.sessions, empty: "No recent sessions.") { session in
                     VStack(alignment: .leading) {
@@ -404,6 +423,11 @@ struct ServerAdministrationView: View {
                                 Text(status)
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
+                                if let date = task.lastEnded {
+                                    Text("Last run \(date, format: .relative(presentation: .numeric))")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                         }
                     }

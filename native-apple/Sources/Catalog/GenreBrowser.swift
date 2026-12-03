@@ -1,7 +1,7 @@
 import Foundation
 
 enum GenreScope: CaseIterable, Identifiable, Sendable {
-    case movies, shows, albums, songs, books, video
+    case movies, shows, moviesAndShows, albums, songs, books, video
 
     var id: Self { self }
 
@@ -20,6 +20,7 @@ enum GenreScope: CaseIterable, Identifiable, Sendable {
         switch self {
         case .movies: "Movie"
         case .shows: "Series"
+        case .moviesAndShows: "Movie,Series"
         case .albums: "MusicAlbum"
         case .songs: "Audio"
         case .books: "Book,AudioBook,Audio"
@@ -31,6 +32,7 @@ enum GenreScope: CaseIterable, Identifiable, Sendable {
         switch self {
         case .movies: "1"
         case .shows: "2"
+        case .moviesAndShows: "1,2"
         case .albums: "9"
         case .songs: "10"
         case .books: "10"
@@ -48,12 +50,12 @@ struct GenreCategory: Equatable, Identifiable, Sendable {
 struct GenreBrowser: Sendable {
     let server: MediaServer
 
-    func genres(parentID: String, scope: GenreScope) async throws -> [GenreCategory] {
+    func genres(parentID: String?, scope: GenreScope) async throws -> [GenreCategory] {
         let response = try await server.send(genreRequest(parentID: parentID, scope: scope))
         return try Self.decodeGenres(response, kind: server.session.kind, scope: scope)
     }
 
-    func items(parentID: String, genre: GenreCategory, scope: GenreScope, offset: Int,
+    func items(parentID: String?, genre: GenreCategory, scope: GenreScope, offset: Int,
                sort: LibrarySort, filter: LibraryFilter) async throws -> MediaPage {
         let data = try await server.send(itemRequest(parentID: parentID, genre: genre, scope: scope,
                                                      offset: offset, sort: sort, filter: filter))
@@ -63,8 +65,9 @@ struct GenreBrowser: Sendable {
         return try JSONDecoder().decode(MediaPage.self, from: data)
     }
 
-    func genreRequest(parentID: String, scope: GenreScope) throws -> URLRequest {
+    func genreRequest(parentID: String?, scope: GenreScope) throws -> URLRequest {
         if server.session.kind == .plex {
+            guard let parentID else { throw MediaServerError.invalidURL }
             let path = try plexSection(parentID) + "/genre"
             return try plexRequest(path, query: [URLQueryItem(name: "type", value: scope.plexTypes)])
         }
@@ -74,12 +77,13 @@ struct GenreBrowser: Sendable {
         ]))
     }
 
-    func itemRequest(parentID: String, genre: GenreCategory, scope: GenreScope, offset: Int,
+    func itemRequest(parentID: String?, genre: GenreCategory, scope: GenreScope, offset: Int,
                      sort: LibrarySort, filter: LibraryFilter) throws -> URLRequest {
         if server.session.kind == .plex {
-            let path = try plexSection(parentID) + "/all"
             let browsing = try PlexCatalog.route(for: .items(parentID: parentID, startIndex: offset, sort: sort, filter: filter))
-            return try plexRequest(path, query: browsing.query + query([("type", scope.plexTypes), ("genre", genre.id)]))
+            let filters = browsing.query.filter { $0.name != "type" }
+            let genreValue = parentID == nil ? genre.name : genre.id
+            return try plexRequest(browsing.path, query: filters + query([("type", scope.plexTypes), ("genre", genreValue)]))
         }
         return try server.request(path: ["Users", server.session.userID, "Items"], query: query([
             ("ParentId", parentID), ("Recursive", "true"), ("IncludeItemTypes", scope.itemTypes),
@@ -106,6 +110,38 @@ struct GenreBrowser: Sendable {
         }
         var seen = Set<String>()
         return entries.filter { !$0.id.isEmpty && !$0.name.isEmpty && seen.insert($0.id).inserted }
+    }
+
+    func allGenres(libraries: [MediaItem]) async throws -> [GenreCategory] {
+        if server.session.kind != .plex { return try await genres(parentID: nil, scope: .moviesAndShows) }
+        let sections = libraries.filter { ["movies", "tvshows"].contains($0.collectionType ?? "") }
+        guard !sections.isEmpty else { return [] }
+        let results = await withTaskGroup(of: (Int, [GenreCategory])?.self) { group in
+            for (index, library) in sections.enumerated() {
+                let scope: GenreScope = library.collectionType == "movies" ? .movies : .shows
+                group.addTask {
+                    guard let values = try? await genres(parentID: library.id, scope: scope) else { return nil }
+                    return (index, values)
+                }
+            }
+            var loaded: [(Int, [GenreCategory])] = []
+            for await section in group { if let section { loaded.append(section) } }
+            return loaded.sorted { $0.0 < $1.0 }
+        }
+        try Task.checkCancellation()
+        guard !results.isEmpty else { throw MediaServerError.invalidResponse }
+        return Self.mergePlexGenres(results.flatMap(\.1))
+    }
+
+    static func mergePlexGenres(_ genres: [GenreCategory]) -> [GenreCategory] {
+        let locale = Locale(identifier: "en_US_POSIX")
+        var known = Set<String>()
+        return genres.compactMap { genre -> GenreCategory? in
+            let name = genre.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: locale)
+            guard !key.isEmpty, known.insert(key).inserted else { return nil }
+            return GenreCategory(id: key, name: name, count: nil)
+        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
     private func plexSection(_ parentID: String) throws -> String {
@@ -148,11 +184,17 @@ private struct MediaGenres: Decodable {
 
         func count(in scope: GenreScope) -> Int? {
             switch scope {
-            case .movies: movies
-            case .shows: shows
-            case .albums: albums
-            case .songs: songs
-            case .books, .video: nil
+            case .movies: return movies
+            case .shows: return shows
+            case .moviesAndShows:
+                if let movies, let shows, movies >= 0, shows >= 0 {
+                    let result = movies.addingReportingOverflow(shows)
+                    return result.overflow ? nil : result.partialValue
+                }
+                return nil
+            case .albums: return albums
+            case .songs: return songs
+            case .books, .video: return nil
             }
         }
     }

@@ -35,11 +35,23 @@ struct AdministrationTaskView: View {
                     .disabled(busy || current == nil)
                 }
             }
-            if task.lastStatus != nil || task.lastEnded != nil {
-                Section("Last Run") {
-                    if let result = task.lastStatus { LabeledContent("Result", value: result) }
+            if let result = task.lastStatus {
+                Section("Last Execution") {
+                    LabeledContent("Result", value: result)
+                    if let date = task.lastStarted {
+                        LabeledContent("Started") { Text(date, format: .dateTime.month().day().year().hour().minute()) }
+                    }
                     if let date = task.lastEnded {
                         LabeledContent("Finished") { Text(date, format: .dateTime.month().day().year().hour().minute()) }
+                    }
+                    if let duration = task.lastDuration {
+                        LabeledContent("Duration") {
+                            Text(duration.formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated)))
+                        }
+                    }
+                    if let error = task.lastError {
+                        Label(error, systemImage: "exclamationmark.circle")
+                            .foregroundStyle(.red)
                     }
                 }
             }

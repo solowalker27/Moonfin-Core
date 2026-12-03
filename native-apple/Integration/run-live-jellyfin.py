@@ -48,6 +48,21 @@ def fixture_media(folder, include_smart):
             sidecars = directory / "edl"
             sidecars.mkdir()
             (sidecars / f"{directory.name}.edl").write_text(EDL)
+            embedded = directory / "native-track-input.srt"
+            embedded.write_text("1\n00:00:04,500 --> 00:00:08,000\nNative system cue\n")
+            remux = directory / "remux.mp4"
+            run(
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(stem) + ".mp4",
+                "-i", str(embedded), "-map", "0", "-map", "1:0", "-c", "copy", "-c:s", "mov_text",
+                "-metadata:s:s:0", "language=eng", "-movflags", "+faststart", str(remux),
+            )
+            remux.replace(Path(str(stem) + ".mp4"))
+            embedded.unlink()
+            for language, title in [("en", "English"), ("fr", "French")]:
+                Path(str(stem) + f".{language}.srt").write_text(
+                    f"1\n00:00:04,500 --> 00:00:09,000\nEDL {title}\n\n"
+                    f"2\n00:00:14,000 --> 00:00:17,000\nEDL {title} after\n"
+                )
         if title == PLAIN_TITLE:
             Path(str(stem) + ".en.srt").write_text("1\n00:00:01,500 --> 00:00:09,000\nLive subtitle cue\n")
 

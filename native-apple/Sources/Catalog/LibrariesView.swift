@@ -2,6 +2,7 @@ import SwiftUI
 
 struct LibrariesView: View {
     let catalog: CatalogModel
+    let open: (MediaItem) -> Void
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
     @State private var seerr: SeerrAccountStatus?
@@ -44,6 +45,14 @@ struct LibrariesView: View {
                                 }
                             }
                         }
+                    }
+                    Section("Browse") {
+                        NavigationLink {
+                            LibraryGenresView(catalog: catalog, library: nil, initialScope: .moviesAndShows, open: open)
+                        } label: {
+                            Label("All Genres", systemImage: "square.grid.2x2")
+                        }
+                        .accessibilityIdentifier("catalog.genres.all")
                     }
                     Section("Saved Titles") {
                         NavigationLink(value: Self.favorites) {
@@ -301,7 +310,7 @@ struct LibraryItemsView: View {
 
 private struct LibraryGenresView: View {
     let catalog: CatalogModel
-    let library: MediaItem
+    let library: MediaItem?
     let initialScope: GenreScope
     let open: (MediaItem) -> Void
 

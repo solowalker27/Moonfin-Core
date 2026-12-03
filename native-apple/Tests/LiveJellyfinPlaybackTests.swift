@@ -101,6 +101,46 @@ final class LiveJellyfinPlaybackTests: XCTestCase {
         XCTAssertNil(playback.subtitleText)
     }
 
+    @MainActor
+    func testLiveJellyfinRendersTwoExternalTextTracksAcrossEDLEdits() async throws {
+        let (server, media) = try await fixture(named: "Moonfin EDL Fixture")
+        let request = request(for: media, on: server)
+        let playback = NativePlayerSession(request: request, startsPaused: true)
+        defer { playback.stop() }
+        await playback.start()
+        XCTAssertGreaterThanOrEqual(playback.player.currentTime().seconds, 3.95)
+
+        let tracks = playback.externalSubtitleTracks.sorted { $0.title < $1.title }
+        XCTAssertEqual(tracks.count, 2)
+        let english = try XCTUnwrap(tracks.first { $0.title.localizedCaseInsensitiveContains("English") })
+        let french = try XCTUnwrap(tracks.first { $0.title.localizedCaseInsensitiveContains("French") })
+        let item = try XCTUnwrap(playback.player.currentItem)
+        let selection = try await item.asset.loadMediaSelectionGroup(for: .legible)
+        let group = try XCTUnwrap(selection)
+        let option = try XCTUnwrap(group.options.first)
+        item.select(option, in: group)
+        playback.selectSecondaryExternalSubtitle(french.id)
+        await playback.seekFromNavigation(to: 6)
+        try await waitForPlayback(playback) { _ in playback.secondarySubtitleText == "EDL French" }
+        XCTAssertEqual(item.currentMediaSelection.selectedMediaOption(in: group), option)
+        XCTAssertNil(playback.subtitleText)
+
+        playback.selectExternalSubtitle(english.id)
+        try await waitForPlayback(playback) { time in
+            time >= 5.9 && playback.player.isMuted &&
+              playback.subtitleText == "EDL English" && playback.secondarySubtitleText == "EDL French"
+        }
+
+        await playback.seekFromNavigation(to: 12.5)
+        XCTAssertGreaterThanOrEqual(playback.player.currentTime().seconds, 13.95)
+        XCTAssertEqual(playback.subtitleText, "EDL English after")
+        XCTAssertEqual(playback.secondarySubtitleText, "EDL French after")
+        XCTAssertFalse(playback.player.isMuted)
+        playback.selectSecondaryExternalSubtitle(nil)
+        XCTAssertNil(playback.secondarySubtitleText)
+        XCTAssertEqual(playback.subtitleText, "EDL English after")
+    }
+
     #if os(iOS)
     @MainActor
     func testLiveJellyfinDownloadRendersCachedExternalCaptionWithoutServerPlayback() async throws {

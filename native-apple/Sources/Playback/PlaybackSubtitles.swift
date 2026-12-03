@@ -4,6 +4,7 @@ struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
     let id: Int
     let title: String
     var localFile: URL? = nil
+    var supportsSecondary: Bool = true
 
     struct MediaStreams: Decodable, Hashable, Sendable {
         let tracks: [PlaybackSubtitleTrack]
@@ -24,6 +25,7 @@ struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
             case title = "Title", displayTitle = "DisplayTitle", language = "Language"
         }
 
+        private static let secondaryCodecs: Set<String> = ["subrip", "srt", "vtt", "webvtt"]
         private static let textCodecs: Set<String> = [
             "subrip", "srt", "vtt", "webvtt", "mov_text", "tx3g", "ass", "ssa", "ttml"
         ]
@@ -51,7 +53,8 @@ struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
                 if key == .language { return Locale.current.localizedString(forLanguageCode: label) ?? label }
                 return label
             }.first
-            track = PlaybackSubtitleTrack(id: index, title: name ?? "Subtitle \(index)")
+            track = PlaybackSubtitleTrack(id: index, title: name ?? "Subtitle \(index)",
+                                          supportsSecondary: codec.map(Self.secondaryCodecs.contains) == true)
         }
     }
 }

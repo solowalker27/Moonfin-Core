@@ -117,8 +117,12 @@ final class CatalogModel {
         return Self.demoItems.filter { $0.name.localizedStandardContains(term) }
     }
 
-    func genres(parent: MediaItem, scope: GenreScope) async throws -> [GenreCategory] {
-        if let server { return try await GenreBrowser(server: server).genres(parentID: parent.id, scope: scope) }
+    func genres(parent: MediaItem?, scope: GenreScope) async throws -> [GenreCategory] {
+        if let server {
+            let browser = GenreBrowser(server: server)
+            if let parent { return try await browser.genres(parentID: parent.id, scope: scope) }
+            return try await browser.allGenres(libraries: libraries)
+        }
         let counts = Self.demoItems.filter { scope.itemTypes.split(separator: ",").contains(Substring($0.type)) }
             .flatMap { $0.genres ?? [] }.reduce(into: [String: Int]()) { $0[$1, default: 0] += 1 }
         return counts.keys.sorted().map { GenreCategory(id: $0, name: $0, count: counts[$0]) }
@@ -126,8 +130,8 @@ final class CatalogModel {
 
     func browse(parent: MediaItem?, offset: Int, sort: LibrarySort, filter: LibraryFilter,
                 genre: GenreCategory? = nil, genreScope: GenreScope? = nil) async throws -> MediaPage {
-        if let server, let parent, let genre, let genreScope {
-            return try await GenreBrowser(server: server).items(parentID: parent.id, genre: genre, scope: genreScope,
+        if let server, let genre, let genreScope {
+            return try await GenreBrowser(server: server).items(parentID: parent?.id, genre: genre, scope: genreScope,
                                                                offset: offset, sort: sort, filter: filter)
         }
         if let server { return try await server.page(.items(parentID: parent?.id, startIndex: offset, sort: sort, filter: filter)) }
@@ -137,6 +141,7 @@ final class CatalogModel {
         case ("movies", _): items = [Self.demoMovie, Self.demoFilm]
         case ("shows", _): items = [Self.demoSeries]
         case ("music", _): items = [Self.demoAlbum]
+        case (nil, .moviesAndShows): items = Self.demoItems.filter { ["Movie", "Series"].contains($0.type) }
         default: items = Self.demoItems
         }
         let matching = items.map(resolved).filter { item in

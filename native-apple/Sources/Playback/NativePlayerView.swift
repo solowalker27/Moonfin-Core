@@ -78,20 +78,7 @@ struct NativePlayerView: View {
                         .accessibilityIdentifier("playback.timeline.open")
                 }
                 if !subtitleTracks.isEmpty {
-                    Menu {
-                        Picker("External Subtitles", selection: Binding(
-                            get: { session.selectedExternalSubtitle },
-                            set: session.selectExternalSubtitle
-                        )) {
-                            Text("Off").tag(nil as Int?)
-                            ForEach(subtitleTracks) { track in Text(track.title).tag(Optional(track.id)) }
-                        }
-                    } label: {
-                        Label("External Subtitles", systemImage: "captions.bubble")
-                    }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.glass)
-                    .accessibilityIdentifier("playback.externalSubtitles")
+                    NativeSubtitleMenu(session: session)
                 }
                 if hasPlaybackInformation {
                     Button("Playback Info", systemImage: "info.circle") { showsPlaybackInformation = true }
@@ -142,20 +129,7 @@ struct NativePlayerView: View {
             }
         }
         .overlay(alignment: .bottom) {
-            if let subtitleText = session.subtitleText {
-                let appearance = CaptionAppearance(data: captionAppearanceData)
-                GeometryReader { geometry in
-                    VStack {
-                        Spacer(minLength: 0)
-                        NativeCaptionText(text: subtitleText, appearance: appearance)
-                            .padding(.horizontal)
-                            .padding(.bottom, 44 + geometry.size.height * appearance.renderedOffset)
-                            .accessibilityIdentifier("playback.subtitleText")
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-                .allowsHitTesting(false)
-            }
+            NativeSubtitleOverlay(session: session, primaryAppearance: CaptionAppearance(data: captionAppearanceData))
         }
         .preferredColorScheme(.dark)
         #if os(tvOS)

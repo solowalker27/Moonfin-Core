@@ -9,6 +9,7 @@ struct MoonfinLibraryShell: View {
     #if os(iOS)
     @Environment(DownloadLibrary.self) private var downloads
     @Environment(\.scenePhase) private var scenePhase
+    @State private var plexDownloadsAllowed = false
     #endif
     @State private var playback: PresentedPlayback?
     @State private var syncPlay: SyncPlayCoordinator?
@@ -56,6 +57,11 @@ struct MoonfinLibraryShell: View {
                 var wasConnected = false
                 for await connected in OfflineDownloadConnection.changes() {
                     if connected && !wasConnected {
+                        if session.kind == .plex, let policy = try? await PlexDownloadClient(
+                            server: MediaServer(session: session)
+                        ).isAllowed() {
+                            plexDownloadsAllowed = policy
+                        }
                         await downloads.refreshOfflinePlaybackProgress(session: session, includeSynced: false)
                         await downloads.refreshSmartDownloads(session: session)
                         await downloads.restoreOfflineSubtitles(session: session)
@@ -158,8 +164,8 @@ struct MoonfinLibraryShell: View {
             }
             if kidsModePolicy.allows(.libraries) {
                 Tab("Libraries", systemImage: "rectangle.stack") {
-                    CatalogNavigation(detail: detail) { _ in
-                        LibrariesView(catalog: catalog)
+                    CatalogNavigation(detail: detail) { open in
+                        LibrariesView(catalog: catalog, open: open)
                             .toolbar {
                                 if kidsModePolicy.allows(.liveTV), let session, session.kind != .plex {
                                     ToolbarItem {
@@ -178,7 +184,7 @@ struct MoonfinLibraryShell: View {
                 }
             }
             #if os(iOS)
-            if kidsModePolicy.allows(.downloads), session?.kind != .plex {
+            if kidsModePolicy.allows(.downloads), showDownloads {
                 Tab("Downloads", systemImage: "arrow.down.circle") {
                     NavigationStack {
                         DownloadsView(library: downloads, accountID: accountID, session: session, play: playDownload)
@@ -220,7 +226,7 @@ struct MoonfinLibraryShell: View {
         } else {
             #if os(iOS)
             MediaDetailView(catalog: catalog, item: item, play: play, open: open,
-                            download: session?.kind == .plex ? nil : download, playContainer: play, syncPlay: syncPlay)
+                            download: canStartDownloads ? download : nil, playContainer: play, syncPlay: syncPlay)
             #else
             MediaDetailView(catalog: catalog, item: item, play: play, open: open, playContainer: play, syncPlay: syncPlay)
             #endif
@@ -374,6 +380,13 @@ struct MoonfinLibraryShell: View {
     #if os(iOS)
     private var accountID: String { session?.accountID ?? "demo" }
 
+    private var canStartDownloads: Bool { session?.kind != .plex || plexDownloadsAllowed }
+
+    private var showDownloads: Bool {
+        canStartDownloads || !downloads.items(for: accountID).isEmpty || !downloads.failed(for: accountID).isEmpty
+            || !downloads.transferIDs(for: accountID).isEmpty
+    }
+
     private var captionRepairTargets: [String] {
         guard scenePhase == .active, kidsModePolicy.allows(.downloads) else { return [] }
         return downloads.items(for: accountID).map(\.fileName)
@@ -381,6 +394,18 @@ struct MoonfinLibraryShell: View {
 
     private func download(_ item: MediaItem) {
         guard kidsModePolicy.allows(.download), kidsModePolicy.allows(item) else { return }
+        if let session, session.kind == .plex {
+            Task {
+                do {
+                    let client = PlexDownloadClient(server: MediaServer(session: session))
+                    let request = try await client.request(itemID: item.id, mediaSourceID: item.preferredMediaSourceID)
+                    saveDownload(item, request: request, useBackgroundTransfer: false)
+                } catch {
+                    downloads.error = error.localizedDescription
+                }
+            }
+            return
+        }
         do {
             let request: URLRequest
             if demo, let url = Bundle.main.url(forResource: "Demo", withExtension: "mp4") {
@@ -390,14 +415,19 @@ struct MoonfinLibraryShell: View {
             } else {
                 throw URLError(.fileDoesNotExist)
             }
-            downloads.download(
-                itemID: item.id, title: item.name, accountID: accountID, request: request,
-                runtimeTicks: demo ? 180_000_000 : item.runtimeTicks, mediaType: item.type, seriesID: item.seriesID,
-                episodeMetadata: DownloadEpisodeMetadata(item), mediaSourceID: item.preferredMediaSourceID
-            )
+            saveDownload(item, request: request, useBackgroundTransfer: true)
         } catch {
             downloads.error = error.localizedDescription
         }
+    }
+
+    private func saveDownload(_ item: MediaItem, request: URLRequest, useBackgroundTransfer: Bool) {
+        downloads.download(
+            itemID: item.id, title: item.name, accountID: accountID, request: request,
+            runtimeTicks: demo ? 180_000_000 : item.runtimeTicks, mediaType: item.type, seriesID: item.seriesID,
+            episodeMetadata: DownloadEpisodeMetadata(item), mediaSourceID: item.preferredMediaSourceID,
+            useBackgroundTransfer: useBackgroundTransfer
+        )
     }
 
     private func playDownload(_ item: DownloadedMedia) {

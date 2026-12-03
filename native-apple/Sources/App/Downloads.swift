@@ -170,7 +170,7 @@ final class DownloadLibrary {
     func download(
         itemID: String, title: String, accountID: String, request: URLRequest,
         runtimeTicks: Int64?, mediaType: String, seriesID: String? = nil, automatic: Bool = false,
-        episodeMetadata: DownloadEpisodeMetadata? = nil, mediaSourceID: String? = nil
+        episodeMetadata: DownloadEpisodeMetadata? = nil, mediaSourceID: String? = nil, useBackgroundTransfer: Bool = true
     ) {
         let id = "\(accountID)|\(itemID)"
         if let item = items.first(where: { $0.id == id }) {
@@ -194,7 +194,7 @@ final class DownloadLibrary {
                                 episodeMetadata: episodeMetadata, mediaSourceID: mediaSourceID)
         let isLocal = request.url?.isFileURL == true
         begin(transfer)
-        if !isLocal, let background {
+        if !isLocal, useBackgroundTransfer, let background {
             do {
                 let attempt = UUID()
                 try setPending(PendingDownload(attempt: attempt, transfer: transfer))
@@ -356,19 +356,37 @@ final class DownloadLibrary {
 
     func retry(_ id: String, accountID: String, session: ServerSession?, localSource: URL? = nil) {
         guard let failure = failed(for: accountID).first(where: { $0.id == id }) else { return }
+        if let session, session.accountID == accountID, session.kind == .plex {
+            Task {
+                do {
+                    let client = PlexDownloadClient(server: MediaServer(session: session))
+                    let request = try await client.request(itemID: failure.itemID, mediaSourceID: failure.mediaSourceID)
+                    guard failed(for: accountID).contains(where: { $0.id == id }) else { return }
+                    beginRetry(failure, request: request, useBackgroundTransfer: false)
+                } catch {
+                    self.error = error.localizedDescription
+                }
+            }
+            return
+        }
         do {
             let request: URLRequest
-            if let session, session.accountID == accountID, session.kind != .plex {
+            if let session, session.accountID == accountID {
                 request = try MediaServer(session: session).downloadRequest(for: failure.itemID, mediaSourceID: failure.mediaSourceID)
             } else if session == nil, let localSource, localSource.isFileURL {
                 request = URLRequest(url: localSource)
             } else { return }
-            download(itemID: failure.itemID, title: failure.title, accountID: accountID, request: request,
-                     runtimeTicks: failure.runtimeTicks, mediaType: failure.mediaType, seriesID: failure.seriesID,
-                     episodeMetadata: failure.episodeMetadata, mediaSourceID: failure.mediaSourceID)
+            beginRetry(failure, request: request, useBackgroundTransfer: true)
         } catch {
             self.error = error.localizedDescription
         }
+    }
+
+    private func beginRetry(_ failure: FailedDownload, request: URLRequest, useBackgroundTransfer: Bool) {
+        download(itemID: failure.itemID, title: failure.title, accountID: failure.accountID, request: request,
+                 runtimeTicks: failure.runtimeTicks, mediaType: failure.mediaType, seriesID: failure.seriesID,
+                 episodeMetadata: failure.episodeMetadata, mediaSourceID: failure.mediaSourceID,
+                 useBackgroundTransfer: useBackgroundTransfer)
     }
 
     func discardFailure(_ id: String, accountID: String) {

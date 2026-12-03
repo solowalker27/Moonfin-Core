@@ -34,6 +34,7 @@ struct SeerrPage: Decodable {
 
 struct SeerrTitle: Decodable, Identifiable, Sendable {
     struct MediaInfo: Decodable, Sendable {
+        let id: Int?
         let status: Int?
         let status4k: Int?
         let jellyfinMediaId: String?
@@ -42,6 +43,8 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
     struct Season: Decodable, Identifiable, Sendable {
         let seasonNumber: Int
         let name: String?
+        let episodeCount: Int?
+
         var id: Int { seasonNumber }
     }
 
@@ -55,10 +58,11 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
     let posterPath: String?
     let mediaInfo: MediaInfo?
     let seasons: [Season]?
+    let numberOfSeasons: Int?
 
     enum CodingKeys: String, CodingKey {
         case tmdbID = "id", mediaType, title, seriesName = "name", overview, releaseDate
-        case firstAirDate, posterPath, mediaInfo, seasons
+        case firstAirDate, posterPath, mediaInfo, seasons, numberOfSeasons
     }
 
     var kind: SeerrKind? {
@@ -86,6 +90,11 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
     }
 
     var canRequest: Bool { ![2, 3, 5, 6].contains(mediaInfo?.status ?? 1) }
+    var issueMediaID: Int? {
+        guard let mediaInfo, let id = mediaInfo.id, id > 0,
+              [4, 5].contains(mediaInfo.status ?? 0) || [4, 5].contains(mediaInfo.status4k ?? 0) else { return nil }
+        return id
+    }
 
     var posterURL: URL? {
         guard let posterPath, posterPath.hasPrefix("/"), !posterPath.contains("/..") else { return nil }
@@ -141,6 +150,13 @@ struct SeerrClient: Sendable {
         case requests(offset: Int, requestedBy: Int?)
         case create(kind: SeerrKind, id: Int, seasons: [Int]?, ultraHD: Bool)
         case remove(id: Int)
+        case issueUser, issueCounts
+        case issues(filter: SeerrIssueFilter, offset: Int)
+        case issue(id: Int)
+        case reportIssue(SeerrIssueReport)
+        case comment(issueID: Int, message: String)
+        case issueStatus(issueID: Int, status: SeerrIssueStatus)
+        case deleteIssue(id: Int)
     }
 
     let server: MediaServer
@@ -197,6 +213,30 @@ struct SeerrClient: Sendable {
         case .remove(let id):
             guard id > 0 else { throw MediaServerError.invalidURL }
             return try server.request(path: api + ["request", String(id)], method: "DELETE")
+        case .issueUser:
+            return try read(api + ["auth", "me"])
+        case .issueCounts:
+            return try read(api + ["issue", "count"])
+        case .issues(let filter, let offset):
+            return try read(api + ["issue"], query: [
+                URLQueryItem(name: "filter", value: filter.rawValue),
+                URLQueryItem(name: "skip", value: String(max(0, offset))),
+                URLQueryItem(name: "take", value: String(SeerrIssuePage.pageSize))
+            ])
+        case .issue(let id):
+            guard id > 0 else { throw MediaServerError.invalidURL }
+            return try read(api + ["issue", String(id)])
+        case .reportIssue(let issue):
+            return try post(api + ["issue"], values: issue.payload())
+        case .comment(let id, let message):
+            guard id > 0 else { throw MediaServerError.invalidURL }
+            return try post(api + ["issue", String(id), "comment"], values: ["message": validatedSeerrIssueMessage(message)])
+        case .issueStatus(let id, let status):
+            guard id > 0 else { throw MediaServerError.invalidURL }
+            return try server.request(path: api + ["issue", String(id), status.route], method: "POST")
+        case .deleteIssue(let id):
+            guard id > 0 else { throw MediaServerError.invalidURL }
+            return try server.request(path: api + ["issue", String(id)], method: "DELETE")
         }
     }
 

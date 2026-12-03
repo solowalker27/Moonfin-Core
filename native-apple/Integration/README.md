@@ -10,13 +10,13 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
 
 Use `xcrun simctl list devices available` to find the iPhone simulator identifier. The plugin checkout must target Jellyfin 12 and support the default `edl/<media stem>.edl` layout.
 
-The suite verifies authenticated catalog search and detail loading, direct playback with a real version-specific plugin export, cut and mute behavior in AVPlayer, a stop position persisted by Jellyfin, forced HLS transcoding, external SRT delivery during direct playback, and ordinary playback for a title without an EDL. The server's minimum resume duration is lowered for the synthetic clips so Jellyfin persists their positions.
+The suite verifies authenticated catalog search and detail loading, direct playback with a real version-specific plugin export, cut and mute behavior in AVPlayer, a stop position persisted by Jellyfin, forced HLS transcoding, external SRT delivery during direct playback, embedded and dual external captions through an EDL skip, a downloaded caption rendered from disk, and ordinary playback for a title without an EDL. The server's minimum resume duration is lowered for the synthetic clips so Jellyfin persists their positions.
 
-Pass `--smart-downloads` to add a synthetic two-episode TV series. Its tests verify episode replacement and read-only import of a newer server bookmark.
+Pass `--smart-downloads` to add a synthetic two-episode TV series. Its tests verify system-managed episode downloads, replacement, newer bookmark import, and outbound progress and completion from a reopened library.
 
 Pass `--library-lists` to create and edit a private playlist on the disposable server. The test checks ordering, removal of the selected entry, and continued access to its original media.
 
-Pass `--sync-play` to use two authenticated device sessions to create and join a group, start shared AVPlayer playback, pause, seek, resume, and stop on both sessions.
+Pass `--sync-play` to use two authenticated device sessions to create and join a group, start shared AVPlayer playback, pause, seek, resume and stop on both sessions. The tests also cover queue edits, repeat and shuffle, correcting a forced playback gap, and reconnecting a client.
 
 The standard test scheme skips the live suites unless the environment is configured. The runner configures a separate test launch, keeps the generated credentials in a private temporary file, and prints the XCTest result bundle path.
 

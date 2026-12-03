@@ -38,7 +38,14 @@ final class NativePlayerSession {
     private(set) var externalSubtitleTracks: [PlaybackSubtitleTrack] = []
     private(set) var selectedExternalSubtitle: Int?
     private(set) var subtitleText: String?
+    private(set) var selectedSecondaryExternalSubtitle: Int?
+    private(set) var secondarySubtitleText: String?
+    private(set) var secondarySubtitleDelay: Double = 0
     var subtitleError: String?
+
+    var secondarySubtitleTracks: [PlaybackSubtitleTrack] {
+        SecondarySubtitleRules.availableTracks(externalSubtitleTracks, primary: selectedExternalSubtitle)
+    }
 
     var navigationPosition: Double { currentMediaTime }
 
@@ -93,6 +100,8 @@ final class NativePlayerSession {
     @ObservationIgnored private var subtitleLoad: Task<Void, Never>?
     @ObservationIgnored private var subtitleObserver: Any?
     @ObservationIgnored private var subtitleCues: PlaybackSubtitleCues?
+    @ObservationIgnored private var secondarySubtitleLoad: Task<Void, Never>?
+    @ObservationIgnored private var secondarySubtitleCues: PlaybackSubtitleCues?
     @ObservationIgnored private var nativeSubtitleSelection: (AVMediaSelectionGroup, AVMediaSelectionOption?)?
     @ObservationIgnored private var segments: [PlaybackServer.Segment] = []
     @ObservationIgnored private var forceTranscoding = false
@@ -247,6 +256,7 @@ final class NativePlayerSession {
         guard let trackID, let track = externalSubtitleTracks.first(where: { $0.id == trackID }),
               let playerItem = player.currentItem else { return }
 
+        if selectedSecondaryExternalSubtitle == trackID { selectSecondaryExternalSubtitle(nil) }
         selectedExternalSubtitle = trackID
         let attempt = generation
         subtitleLoad = Task {
@@ -267,6 +277,44 @@ final class NativePlayerSession {
         }
     }
 
+    func selectSecondaryExternalSubtitle(_ trackID: Int?) {
+        secondarySubtitleLoad?.cancel()
+        secondarySubtitleLoad = nil
+        subtitleError = nil
+        selectedSecondaryExternalSubtitle = nil
+        secondarySubtitleCues = nil
+        updateSubtitleObserver()
+        guard let trackID, let track = secondarySubtitleTracks.first(where: { $0.id == trackID }),
+              let playerItem = player.currentItem else { return }
+
+        selectedSecondaryExternalSubtitle = trackID
+        let attempt = generation
+        secondarySubtitleLoad = Task {
+            do {
+                let cues = try await loadExternalSubtitle(track)
+                guard generation == attempt, player.currentItem === playerItem, !Task.isCancelled else { return }
+                secondarySubtitleCues = cues
+                updateSubtitleObserver()
+            } catch {
+                guard generation == attempt, player.currentItem === playerItem, !Task.isCancelled else { return }
+                selectedSecondaryExternalSubtitle = nil
+                subtitleError = (error as? PlaybackFailure)?.localizedDescription ?? "The secondary subtitle could not be loaded."
+            }
+        }
+    }
+
+    func setSecondarySubtitleDelay(_ value: Double) {
+        secondarySubtitleDelay = SecondarySubtitleRules.delay(value)
+        updateSubtitleText()
+    }
+
+    private func resetExternalSubtitles() {
+        selectExternalSubtitle(nil)
+        selectSecondaryExternalSubtitle(nil)
+        secondarySubtitleDelay = 0
+        externalSubtitleTracks = []
+    }
+
     private func loadExternalSubtitle(_ track: PlaybackSubtitleTrack) async throws -> PlaybackSubtitleCues {
         if let localFile = track.localFile, request.localURL != nil {
             return try PlaybackSubtitleCues.readable(Data(contentsOf: localFile, options: .mappedIfSafe))
@@ -281,28 +329,39 @@ final class NativePlayerSession {
     }
 
     func setExternalSubtitle(_ cues: PlaybackSubtitleCues?) {
-        if let subtitleObserver {
-            player.removeTimeObserver(subtitleObserver)
-            self.subtitleObserver = nil
-        }
         subtitleCues = cues
+        updateSubtitleObserver()
+    }
+
+    private func updateSubtitleObserver() {
         updateSubtitleText()
-        guard cues != nil else { return }
-        subtitleObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10), queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.updateSubtitleText() }
+        if subtitleCues == nil, secondarySubtitleCues == nil {
+            if let subtitleObserver {
+                player.removeTimeObserver(subtitleObserver)
+                self.subtitleObserver = nil
+            }
+        } else if subtitleObserver == nil {
+            subtitleObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10), queue: .main) {
+                [weak self] _ in MainActor.assumeIsolated { self?.updateSubtitleText() }
+            }
         }
     }
 
     private func updateSubtitleText() {
-        var text: String?
-        if let subtitleCues, !seeking, !isFinished, prompt == nil {
+        var primary: String?
+        var secondary: String?
+        if !seeking, !isFinished, prompt == nil, subtitleCues != nil || secondarySubtitleCues != nil {
             let playerTime = currentTime
             let position = timeline.resolve(playerTime: playerTime)
             if !position.isFinished, position.playerTime <= playerTime {
-                text = subtitleCues.text(at: position.mediaTime)
+                primary = subtitleCues?.text(at: position.mediaTime)
+                secondary = secondarySubtitleCues?.text(
+                    at: SecondarySubtitleRules.cueTime(mediaTime: position.mediaTime, delay: secondarySubtitleDelay)
+                )
             }
         }
-        if text != subtitleText { subtitleText = text }
+        if primary != subtitleText { subtitleText = primary }
+        if secondary != secondarySubtitleText { secondarySubtitleText = secondary }
     }
 
     func navigationPreview(for image: PlaybackPreviewImage) async -> CGImage? {
@@ -348,8 +407,7 @@ final class NativePlayerSession {
         navigationImageGenerator = nil
         navigationResumeRate = nil
         navigation = PlaybackNavigationMetadata()
-        selectExternalSubtitle(nil)
-        externalSubtitleTracks = []
+        resetExternalSubtitles()
         seeking = false
         lastObservedPlaybackTime = nil
         player.pause()
@@ -708,8 +766,7 @@ final class NativePlayerSession {
 
     private func finish(at time: Double) {
         isFinished = true
-        selectExternalSubtitle(nil)
-        externalSubtitleTracks = []
+        resetExternalSubtitles()
         player.pause()
         if startedReporting {
             reportProgress(.stop, at: time)
