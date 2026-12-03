@@ -61,7 +61,29 @@ final class LivePlexPlaybackTests: XCTestCase {
             }
             return
         }
-        let request = try await client.request(itemID: fixture.id, mediaSourceID: fixture.mediaSources?.first?.id)
+        try await openDownloadedPlexFile(server: server, fixture: fixture)
+    }
+
+    @MainActor
+    func testPermittedLoopbackPlexProfileDownloadsAndPlaysTheSelectedVersion() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_PLEX_DOWNLOAD_FIXTURE_URL"],
+              let url = URL(string: input), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the opt-in Plex original-file contract fixture.")
+        }
+        let session = ServerSession(baseURL: url, serverName: "Plex Download Fixture", kind: .plex,
+                                    userID: "fixture", userName: "Viewer", token: "fixture-plex-download", deviceID: "phone")
+        let server = MediaServer(session: session)
+        let fixture = try await server.item("77")
+        var selected = fixture
+        selected.preferredMediaSourceID = "2"
+        try await openDownloadedPlexFile(server: server, fixture: selected)
+    }
+
+    @MainActor
+    private func openDownloadedPlexFile(server: MediaServer, fixture: MediaItem) async throws {
+        let client = PlexDownloadClient(server: server)
+        let edition = fixture.preferredMediaSourceID ?? fixture.mediaSources?.first?.id
+        let request = try await client.request(itemID: fixture.id, mediaSourceID: edition)
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         let library = DownloadLibrary(folder: folder)
