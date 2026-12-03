@@ -1,0 +1,219 @@
+import SwiftUI
+
+@MainActor @Observable
+final class Accounts {
+    private let keychain = AccountKeychain()
+    private(set) var saved: [ServerSession] = []
+    private(set) var active: ServerSession?
+    var error: String?
+    let deviceID: String
+
+    init(demo: Bool) {
+        if demo {
+            deviceID = "moonfin-demo"
+            return
+        }
+
+        let defaults = UserDefaults.standard
+        let deviceID = defaults.string(forKey: "deviceID") ?? UUID().uuidString
+        defaults.set(deviceID, forKey: "deviceID")
+        self.deviceID = deviceID
+        do {
+            saved = try keychain.load()
+            let selected = defaults.string(forKey: "activeAccount")
+            active = saved.first { $0.accountID == selected }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func add(_ session: ServerSession) throws {
+        var updated = saved.filter { $0.accountID != session.accountID }
+        updated.append(session)
+        try keychain.save(updated)
+        saved = updated
+        select(session)
+    }
+
+    func select(_ session: ServerSession) {
+        active = session
+        UserDefaults.standard.set(session.accountID, forKey: "activeAccount")
+    }
+
+    func remove(_ session: ServerSession) {
+        do {
+            let updated = saved.filter { $0.accountID != session.accountID }
+            try keychain.save(updated)
+            saved = updated
+            if active?.accountID == session.accountID {
+                active = nil
+                UserDefaults.standard.removeObject(forKey: "activeAccount")
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+struct WelcomeView: View {
+    let skip: (() -> Void)?
+    let proceed: () -> Void
+
+    var body: some View {
+        VStack(spacing: 28) {
+            Spacer()
+            Image(systemName: "moon.stars.fill")
+                .font(.system(size: 76))
+                .foregroundStyle(.tint)
+                .accessibilityHidden(true)
+            Text("Welcome to Moonfin")
+                .font(.largeTitle.bold())
+            Text("Connect your media server to find your movies, shows, and music.")
+                .font(.title3)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Spacer()
+            Button("Continue", action: proceed)
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("setup.continue")
+            if let skip {
+                Button("Skip Setup", action: skip)
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("setup.skip")
+            }
+        }
+        .frame(maxWidth: 500, maxHeight: .infinity)
+        .padding(32)
+    }
+}
+
+struct SignInView: View {
+    let accounts: Accounts
+    var cancel: (() -> Void)? = nil
+    @State private var address = ""
+    @State private var username = ""
+    @State private var password = ""
+    @State private var kind: ServerKind = .jellyfin
+    @State private var challenge: QuickConnectClient.Challenge?
+    @State private var operation: Task<Void, Never>?
+    @State private var error: String?
+
+    var body: some View {
+        Form {
+            if !accounts.saved.isEmpty {
+                Section("Saved Accounts") {
+                    ForEach(accounts.saved, id: \.accountID) { account in
+                        Button {
+                            accounts.select(account)
+                            cancel?()
+                        } label: {
+                            VStack(alignment: .leading) {
+                                Text(account.userName)
+                                Text(account.serverName).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+            Section("Server") {
+                TextField("Server Address", text: $address)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                    .accessibilityIdentifier("login.address")
+                Picker("Type", selection: $kind) {
+                    Text("Jellyfin").tag(ServerKind.jellyfin)
+                    Text("Emby").tag(ServerKind.emby)
+                }
+            }
+            Section("Account") {
+                TextField("Username", text: $username)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .textContentType(.username)
+                    .accessibilityIdentifier("login.username")
+                SecureField("Password", text: $password)
+                    .textContentType(.password)
+                    .accessibilityIdentifier("login.password")
+                Button("Sign In", systemImage: "person.crop.circle.badge.checkmark", action: signIn)
+                    .disabled(operation != nil || address.isEmpty || username.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .accessibilityIdentifier("login.signIn")
+                if kind == .jellyfin {
+                    Button("Sign In with Quick Connect", systemImage: "number", action: quickConnect)
+                        .disabled(operation != nil || address.isEmpty)
+                        .accessibilityIdentifier("login.quickConnect")
+                }
+            }
+            if let challenge {
+                Section("Quick Connect") {
+                    Text(challenge.code)
+                        .font(.largeTitle.monospacedDigit().bold())
+                        .accessibilityIdentifier("login.quickConnectCode")
+                    Text("Authorize this code from another Jellyfin client.")
+                        .foregroundStyle(.secondary)
+                    Button("Cancel", role: .cancel) { operation?.cancel() }
+                }
+            }
+            if operation != nil {
+                ProgressView(challenge == nil ? "Connecting…" : "Waiting for approval…")
+            }
+            if let error {
+                Section {
+                    Label(error, systemImage: "exclamationmark.circle")
+                        .foregroundStyle(.red)
+                }
+            }
+        }
+        .navigationTitle("Connect to a Server")
+        .toolbar {
+            if let cancel {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", action: cancel)
+                }
+            }
+        }
+        .onDisappear { operation?.cancel() }
+    }
+
+    private func signIn() {
+        let username = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let password = password
+        let kind = kind
+        run { url in
+            try await MediaServer.signIn(
+                baseURL: url, kind: kind, username: username, password: password, deviceID: accounts.deviceID
+            )
+        }
+    }
+
+    private func quickConnect() {
+        run { url in
+            let client = QuickConnectClient(baseURL: url, deviceID: accounts.deviceID)
+            let challenge = try await client.initiate()
+            self.challenge = challenge
+            return try await client.wait(for: challenge)
+        }
+    }
+
+    private func run(_ authenticate: @escaping (URL) async throws -> ServerSession) {
+        error = nil
+        operation = Task {
+            defer {
+                challenge = nil
+                operation = nil
+            }
+            do {
+                let url = try ServerAddress.parse(address)
+                let session = try await authenticate(url)
+                try Task.checkCancellation()
+                try accounts.add(session)
+                password = ""
+                cancel?()
+            } catch where Task.isCancelled {
+                return
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+}

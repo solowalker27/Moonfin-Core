@@ -1,0 +1,41 @@
+# Native Apple feature coverage
+
+The SwiftUI app targets iPhone first, with the same media and account model on iPad and Apple TV. The Flutter app is the functional reference. Native controls determine presentation and interaction on each device.
+
+## Test translation
+
+The fixture-based UI suite runs without a media server. The translated scenarios keep the user-facing behaviors of the originals and exercise them through each platform's accessibility tree.
+
+| Original Moonfin tests | Native acceptance |
+| --- | --- |
+| `test/ui/setup_wizard_gate_test.dart`, `test/ui/setup_wizard_screen_test.dart` | Fresh launch can skip setup and open Home. |
+| `test/auth/server_repository_idn_test.dart`, `packages/server_jellyfin/test/jellyfin_items_api_test.dart`, `packages/server_emby/test/emby_items_api_test.dart` | Swift tests cover server address normalization, authorization, proxy paths, item decoding, paging, and user-specific API routes. |
+| `test/ui/widgets/bottom_nav/bottom_navbar_test.dart`, `bottom_nav_model_test.dart` | Home, Libraries, Search, Settings, and Downloads are reachable on iPhone and iPad. |
+| `test/ui/library_browse_grid_focus_test.dart`, `test/ui/navigation/item_destination_test.dart` | Opening a library and selecting a title navigates to its own details. Apple TV accepts Siri Remote focus movement on Home. |
+| `test/ui/widgets/local_search_field_test.dart`, `test/ui/screens/search/search_late_people_test.dart` | Typing a title finds it and opens its details. |
+| `test/ui/widgets/quick_connect_code_dialog_test.dart` | The native code field accepts entry, dismisses cleanly from Settings, and confirms authorization of a fixture code. |
+| `test/ui/screens/downloads/downloads_home_test.dart`, `test/offline/download_catalog_test.dart` | Downloads shows an empty state, and a saved demo title opens the local file in the player. |
+| `test/ui/screens/detail/modern_phone_play_label_test.dart`, `test/ui/navigation/playback_launcher_test.dart`, `player_routes_test.dart` | A title exposes a labeled playback action. Opening and closing the player returns to the same title. |
+| `test/playback/edl_playback_policy_test.dart`, `jellyfin_edl_service_test.dart`, `playback_manager_edl_test.dart` | Swift tests cover EDL syntax, cuts, commercials, mute, export responses, and player timeline transitions. |
+| `test/livetv/guide_episode_titles_test.dart`, `guide_past_program_test.dart`, `guide_window_test.dart` | Swift tests cover episode labels and the airing interval used to offer live tuning. |
+
+## Feature inventory
+
+| Area | Native implementation | Remaining Flutter coverage |
+| --- | --- | --- |
+| Setup and accounts | Welcome and server connection, direct Jellyfin and Emby login, Jellyfin Quick Connect, Keychain account switching. | Server discovery, Emby Connect, Plex and Silo sign-in, profile PINs, mTLS, appearance previews during setup. |
+| Home and libraries | Featured title, continue watching, next up, recently added, library sorting and filtering, folders and collections, playlists and favorites. | Custom rows, library pinning, recommendations, merged multi-server results, genre sections, playlist editing. |
+| Search and details | Media and people search, details, cast, related titles, extras, favorites and played state, seasons and episodes. | Smart Search, trailer discovery, review providers, alternate-source picker, chapters, slideshows and configurable layouts. |
+| Playback | AVKit playback, resume and server session reporting, native audio and subtitle tracks, server transcoding fallback, Jellyfin EDL and intro or credits skip controls. | Aether codec and HDR handling, dual subtitles, trickplay, player queue, next-up and still-watching prompts, external playback and casting integration. |
+| Offline | iPhone and iPad downloads with local playback, cancel and remove actions. | Background transfers, retry and quality presets, episode grouping, smart downloads, external subtitles and offline progress synchronization. |
+| Books and games | Media catalog browsing. | Ebook and comic readers, reading progress, LibriVox discovery, audiobook chapters, emulation, controller configuration, RomM, native saves and save states. |
+| Live TV and discovery | Channel tuning, per-channel guide, record and cancel actions, scheduled and saved recordings. | Grid guide, Live TV time-shifting and stall recovery, series timers, Seerr and Sonarr/Radarr calendar. |
+| Settings and shared viewing | Account management, appearance, resume, EDL preference, and maximum bitrate. | Theme store, screensaver, Kids Mode and PIN, per-library settings, subtitles appearance, server messages, remote control, Watch Parties, SyncPlay and Achievements. |
+| Interface and accessibility | SwiftUI controls, native navigation and accessibility labels. | Flutter localization catalog, keyboard and controller shortcuts, checks with VoiceOver and extra-large Dynamic Type. |
+| Administration | — | Dashboards and analytics, server configuration, user and library administration, plugins and repositories, scheduled tasks and logs, devices, sessions, API keys, backups, metadata editing, and DVR configuration. |
+
+## Verification criteria
+
+- iPhone and iPad run the title, search, setup, downloads, and settings scenarios through SwiftUI navigation. Apple TV builds and retains focus during Siri Remote navigation.
+- A missing EDL export leaves ordinary playback available. An actionable export applies its edits to the selected media version. Unit tests exercise EDL independently of the demo.
+- The demo fixture verifies rendering and navigation. Jellyfin and Emby credentials, project-specific plugin deployments, media codec compatibility, and physical-device capabilities require separate integration verification.

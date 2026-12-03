@@ -1,0 +1,314 @@
+import Foundation
+
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+enum ServerKind: String, Codable, Sendable, CaseIterable {
+    case jellyfin, emby
+
+    var name: String {
+        switch self {
+        case .jellyfin: "Jellyfin"
+        case .emby: "Emby"
+        }
+    }
+
+    var artworkTokenParameter: String { self == .jellyfin ? "ApiKey" : "api_key" }
+}
+
+struct ServerSession: Codable, Equatable, Sendable {
+    let baseURL: URL
+    let serverName: String
+    let kind: ServerKind
+    let userID: String
+    let userName: String
+    let token: String
+    let deviceID: String
+
+    var authorization: String {
+        let scheme = kind == .jellyfin ? "MediaBrowser" : "Emby"
+        #if os(tvOS)
+        let device = "Apple TV"
+        #else
+        let device = "iPhone or iPad"
+        #endif
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1"
+        let fields = [("Client", "Moonfin"), ("Device", device), ("DeviceId", deviceID), ("Version", version)]
+        let authenticated = token.isEmpty ? fields : fields + [("Token", token)]
+        let values = authenticated.map { name, value in
+            let escaped = value.unicodeScalars.map { scalar in
+                (32...126).contains(scalar.value) && scalar != "\"" && scalar != "\\" ? String(scalar) : " "
+            }.joined()
+            return "\(name)=\"\(escaped)\""
+        }
+        return "\(scheme) \(values.joined(separator: ", "))"
+    }
+}
+
+enum MediaServerError: LocalizedError {
+    case invalidURL, invalidResponse, http(Int)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidURL: "Moonfin couldn’t create the server request."
+        case .invalidResponse: "Moonfin couldn’t read the server response."
+        case .http(401): "The server rejected the credentials. Check the account and try again."
+        case .http(403): "This account doesn’t have permission for that action."
+        case .http(404): "The server couldn’t find the requested item or endpoint."
+        case .http(let status): "The server returned HTTP \(status)."
+        }
+    }
+}
+
+enum LibrarySort: String, CaseIterable, Identifiable {
+    case title = "SortName", newest = "DateCreated", released = "PremiereDate", rating = "CommunityRating"
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .title: "Title"
+        case .newest: "Date Added"
+        case .released: "Release Date"
+        case .rating: "Rating"
+        }
+    }
+}
+
+enum LibraryFilter: String, CaseIterable, Identifiable {
+    case all = "All", unplayed = "IsUnplayed", played = "IsPlayed", favorite = "IsFavorite"
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .all: "All Titles"
+        case .unplayed: "Unplayed"
+        case .played: "Played"
+        case .favorite: "Favorites"
+        }
+    }
+}
+
+struct MediaServer: Sendable {
+    enum Endpoint {
+        case libraries
+        case items(parentID: String?, startIndex: Int, sort: LibrarySort, filter: LibraryFilter)
+        case search(String)
+        case detail(String)
+        case resume(startIndex: Int?)
+        case nextUp(startIndex: Int?)
+        case latest(parentID: String?)
+        case seasons(String)
+        case episodes(seriesID: String, seasonID: String?)
+        case similar(String)
+        case specialFeatures(String)
+        case favorite(String, enabled: Bool)
+        case played(String, enabled: Bool)
+        case playlist(String)
+        case person(String)
+    }
+
+    static let pageSize = 60
+    let session: ServerSession
+
+    private static let transport: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 25
+        return URLSession(configuration: configuration, delegate: ServerRedirects(), delegateQueue: nil)
+    }()
+
+    static func signIn(baseURL: URL, kind: ServerKind, username: String, password: String, deviceID: String) async throws -> ServerSession {
+        struct PublicInfo: Decodable {
+            let serverName: String
+            enum CodingKeys: String, CodingKey { case serverName = "ServerName" }
+        }
+        struct Authentication: Decodable {
+            struct User: Decodable {
+                let id: String
+                let name: String
+                enum CodingKeys: String, CodingKey { case id = "Id", name = "Name" }
+            }
+            let user: User
+            let accessToken: String
+            enum CodingKeys: String, CodingKey { case user = "User", accessToken = "AccessToken" }
+        }
+        func anonymous(at url: URL) -> MediaServer {
+            MediaServer(session: ServerSession(baseURL: url, serverName: kind.name, kind: kind,
+                userID: "", userName: username, token: "", deviceID: deviceID))
+        }
+        let body = try JSONEncoder().encode(["Username": username, "Pw": password])
+        let connection = anonymous(at: baseURL)
+        var endpoint = connection
+        let authenticate = ["Users", "AuthenticateByName"]
+        let data: Data
+        do {
+            data = try await connection.send(connection.request(path: authenticate, method: "POST", body: body))
+        } catch MediaServerError.http(404) where kind == .emby && baseURL.lastPathComponent.lowercased() != "emby" {
+            endpoint = anonymous(at: baseURL.appendingPathComponent("emby"))
+            data = try await endpoint.send(endpoint.request(path: authenticate, method: "POST", body: body))
+        }
+        let result = try JSONDecoder().decode(Authentication.self, from: data)
+        guard !result.accessToken.isEmpty, !result.user.id.isEmpty else { throw MediaServerError.invalidResponse }
+        let info = try? await endpoint.send(endpoint.request(path: ["System", "Info", "Public"]))
+        let serverName = info.flatMap { try? JSONDecoder().decode(PublicInfo.self, from: $0).serverName }
+        return ServerSession(baseURL: endpoint.session.baseURL, serverName: serverName ?? baseURL.host ?? kind.name,
+            kind: kind, userID: result.user.id, userName: result.user.name, token: result.accessToken, deviceID: deviceID)
+    }
+
+    func request(path: [String], query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil) throws -> URLRequest {
+        var request = URLRequest(url: try url(path: path, query: query))
+        request.httpMethod = method
+        request.httpBody = body
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(session.authorization, forHTTPHeaderField: "Authorization")
+        if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        return request
+    }
+
+    func send(_ request: URLRequest) async throws -> Data {
+        let (data, response) = try await Self.transport.data(for: request)
+        guard let response = response as? HTTPURLResponse else { throw MediaServerError.invalidResponse }
+        guard (200..<300).contains(response.statusCode) else { throw MediaServerError.http(response.statusCode) }
+        return data
+    }
+
+    func request(for endpoint: Endpoint) throws -> URLRequest {
+        let user = ["Users", session.userID]
+        let items = user + ["Items"]
+        let isEmby = session.kind == .emby
+        let cardFields = "Overview,Genres"
+        func get(_ path: [String], _ values: (String, String?)...) throws -> URLRequest {
+            try request(path: path, query: values.compactMap { name, value in value.map { URLQueryItem(name: name, value: $0) } })
+        }
+        switch endpoint {
+        case .libraries:
+            return try get(user + ["Views"])
+        case .items(let parentID, let offset, let sort, let filter):
+            return try get(items, ("ParentId", parentID), ("Recursive", parentID == nil ? "true" : nil),
+                ("StartIndex", String(offset)), ("Limit", String(Self.pageSize)), ("SortBy", sort.rawValue),
+                ("SortOrder", sort == .title ? "Ascending" : "Descending"), ("Fields", cardFields),
+                ("Filters", filter == .all ? nil : filter.rawValue), ("EnableTotalRecordCount", "true"))
+        case .search(let term):
+            return try get(items, ("SearchTerm", term), ("Recursive", "true"), ("Limit", "60"), ("Fields", cardFields),
+                ("IncludeItemTypes", "Movie,Series,Episode,Video,MusicAlbum,MusicArtist,MusicVideo,Audio,AudioBook,Book,BoxSet,Person"))
+        case .detail(let id):
+            return try get(items + [id], ("Fields", "Overview,People,Genres,ChildCount,UserData,MediaSources,Studios"))
+        case .resume(let offset):
+            return try get(isEmby ? items + ["Resume"] : ["UserItems", "Resume"], ("MediaTypes", "Video"),
+                ("StartIndex", offset.map(String.init)), ("Limit", "18"), ("Fields", cardFields))
+        case .nextUp(let offset):
+            return try get(["Shows", "NextUp"], ("UserId", session.userID), ("StartIndex", offset.map(String.init)),
+                ("Limit", "18"), ("Fields", cardFields), ("LegacyNextUp", isEmby ? "true" : nil))
+        case .latest(let parentID):
+            let path = session.userID.isEmpty ? ["Items", "Latest"] : items + ["Latest"]
+            return try get(path, ("ParentId", parentID), ("Limit", "18"), ("Fields", cardFields))
+        case .seasons(let series):
+            return try get(["Shows", series, "Seasons"], ("UserId", session.userID), ("Fields", "ChildCount"))
+        case .episodes(let series, let season):
+            return try get(["Shows", series, "Episodes"], ("UserId", session.userID), ("SeasonId", season), ("Fields", cardFields))
+        case .similar(let id):
+            return try get(["Items", id, "Similar"], ("UserId", session.userID), ("Limit", "12"), ("Fields", cardFields))
+        case .specialFeatures(let id):
+            return try get(["Items", id, "SpecialFeatures"], ("UserId", session.userID))
+        case .favorite(let id, let enabled):
+            return try request(path: isEmby ? user + ["FavoriteItems", id] : ["UserFavoriteItems", id], method: enabled ? "POST" : "DELETE")
+        case .played(let id, let enabled):
+            return try request(path: isEmby ? user + ["PlayedItems", id] : ["UserPlayedItems", id], method: enabled ? "POST" : "DELETE")
+        case .playlist(let id):
+            return try get(["Playlists", id, "Items"], ("UserId", session.userID), ("Fields", cardFields))
+        case .person(let id):
+            return try get(items, ("PersonIds", id), ("Recursive", "true"), ("Limit", "60"), ("Fields", cardFields))
+        }
+    }
+
+    func page(_ endpoint: Endpoint) async throws -> MediaPage {
+        let data = try await send(request(for: endpoint))
+        let decoder = JSONDecoder()
+        if let items = try? decoder.decode([MediaItem].self, from: data) {
+            return MediaPage(items: items, total: items.count)
+        }
+        return try decoder.decode(MediaPage.self, from: data)
+    }
+
+    func item(_ id: String) async throws -> MediaItem {
+        let data = try await send(request(for: .detail(id)))
+        return try JSONDecoder().decode(MediaItem.self, from: data)
+    }
+
+    static func download(_ request: URLRequest) async throws -> (URL, URLResponse) {
+        try await transport.download(for: request)
+    }
+
+    func downloadRequest(for itemID: String) throws -> URLRequest {
+        var request = try request(path: ["Items", itemID, "Download"])
+        request.setValue("*/*", forHTTPHeaderField: "Accept")
+        return request
+    }
+
+    func artwork(for item: MediaItem, wide: Bool) -> URL? {
+        let path: [String]
+        let tag: String?
+        if wide, let backdrop = item.backdropImageTags?.first {
+            path = ["Items", item.id, "Images", "Backdrop", "0"]
+            tag = backdrop
+        } else if wide, let parent = item.parentBackdropItemID, let backdrop = item.parentBackdropImageTags?.first {
+            path = ["Items", parent, "Images", "Backdrop", "0"]
+            tag = backdrop
+        } else if let primary = item.imageTags?["Primary"] {
+            path = ["Items", item.id, "Images", "Primary"]
+            tag = primary
+        } else if let series = item.seriesID {
+            path = ["Items", series, "Images", "Primary"]
+            tag = nil
+        } else {
+            return nil
+        }
+        var query = [URLQueryItem(name: "maxWidth", value: wide ? "1200" : "440"),
+            URLQueryItem(name: "quality", value: "88"),
+            URLQueryItem(name: session.kind.artworkTokenParameter, value: session.token)]
+        if let tag { query.append(URLQueryItem(name: "tag", value: tag)) }
+        return try? url(path: path, query: query)
+    }
+
+    private func url(path: [String], query: [URLQueryItem]) throws -> URL {
+        guard var components = URLComponents(url: session.baseURL, resolvingAgainstBaseURL: false) else {
+            throw MediaServerError.invalidURL
+        }
+        let segmentCharacters = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        let base = components.percentEncodedPath.hasSuffix("/") ? String(components.percentEncodedPath.dropLast()) : components.percentEncodedPath
+        let segments = try path.map { part in
+            guard part != ".", part != "..", let encoded = part.addingPercentEncoding(withAllowedCharacters: segmentCharacters) else {
+                throw MediaServerError.invalidURL
+            }
+            return encoded
+        }
+        components.percentEncodedPath = base + "/" + segments.joined(separator: "/")
+        components.queryItems = query.isEmpty ? nil : query
+        // Form-style query decoders treat a literal plus as a space.
+        components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        guard let result = components.url else { throw MediaServerError.invalidURL }
+        return result
+    }
+}
+
+private final class ServerRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        guard let original = task.originalRequest, let from = task.currentRequest?.url ?? original.url, let to = request.url,
+              from.host?.lowercased() == to.host?.lowercased() else {
+            completionHandler(nil)
+            return
+        }
+        let fromPort = from.port ?? (from.scheme == "https" ? 443 : 80)
+        let toPort = to.port ?? (to.scheme == "https" ? 443 : 80)
+        let sameOrigin = from.scheme == to.scheme && fromPort == toPort
+        let upgrade = from.scheme == "http" && to.scheme == "https" && (toPort == 443 || fromPort == toPort)
+        guard sameOrigin || upgrade else {
+            completionHandler(nil)
+            return
+        }
+        var redirected = original
+        redirected.url = to
+        completionHandler(redirected)
+    }
+}

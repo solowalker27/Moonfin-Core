@@ -1,0 +1,71 @@
+import SwiftUI
+
+@main
+struct MoonfinNativeApp: App {
+    @State private var accounts: Accounts
+    #if os(iOS)
+    @State private var downloads: DownloadLibrary
+    #endif
+    @AppStorage("appearance") private var appearance = Appearance.system
+    private let demo: Bool
+    private let fresh: Bool
+
+    init() {
+        let arguments = ProcessInfo.processInfo.arguments
+        demo = arguments.contains("--demo")
+        fresh = arguments.contains("--fresh")
+        _accounts = State(initialValue: Accounts(demo: demo))
+        #if os(iOS)
+        _downloads = State(initialValue: DownloadLibrary(demo: demo))
+        #endif
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            MoonfinRootView(accounts: accounts, demo: demo, fresh: fresh)
+                .preferredColorScheme(appearance.colorScheme)
+                #if os(iOS)
+                .environment(downloads)
+                #endif
+        }
+    }
+}
+
+private struct MoonfinRootView: View {
+    let accounts: Accounts
+    let demo: Bool
+    let fresh: Bool
+    @AppStorage("finishedWelcome") private var finishedWelcome = false
+    @State private var finishedDemoWelcome = false
+
+    var body: some View {
+        Group {
+            if demo {
+                if fresh && !finishedDemoWelcome {
+                    WelcomeView(skip: finishDemoWelcome, proceed: finishDemoWelcome)
+                } else {
+                    MoonfinLibraryShell(accounts: accounts, session: nil, demo: true)
+                }
+            } else if let session = accounts.active {
+                MoonfinLibraryShell(accounts: accounts, session: session, demo: false)
+                    .id(session.accountID)
+            } else if finishedWelcome {
+                NavigationStack { SignInView(accounts: accounts) }
+            } else {
+                WelcomeView(skip: nil) { finishedWelcome = true }
+            }
+        }
+        .alert("Saved Accounts", isPresented: Binding(
+            get: { accounts.error != nil },
+            set: { if !$0 { accounts.error = nil } }
+        )) {
+            Button("OK", role: .cancel) { accounts.error = nil }
+        } message: {
+            Text(accounts.error ?? "")
+        }
+    }
+
+    private func finishDemoWelcome() {
+        finishedDemoWelcome = true
+    }
+}

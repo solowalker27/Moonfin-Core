@@ -1,0 +1,161 @@
+import SwiftUI
+
+struct MoonfinSettingsView: View {
+    let accounts: Accounts
+    let demo: Bool
+    @AppStorage("appearance") private var appearance = Appearance.system
+    @AppStorage("resumePlayback") private var resume = true
+    @AppStorage("applyEDL") private var applyEDL = true
+    @AppStorage("maximumBitrate") private var maximumBitrate = 0
+    @State private var showAccounts = false
+    @State private var showQuickConnect = false
+    @State private var showSignOut = false
+    @State private var message: String?
+
+    var body: some View {
+        Form {
+            Section("Account") {
+                if let account = accounts.active {
+                    LabeledContent("Server", value: account.serverName)
+                    LabeledContent("Signed In As", value: account.userName)
+                    Button("Switch or Add Account", systemImage: "person.2") { showAccounts = true }
+                }
+                if demo || accounts.active?.kind == .jellyfin {
+                    Button("Quick Connect", systemImage: "number") { showQuickConnect = true }
+                        .accessibilityIdentifier("settings.quickConnect")
+                }
+                if accounts.active != nil {
+                    Button("Remove Account", systemImage: "person.crop.circle.badge.minus", role: .destructive) {
+                        showSignOut = true
+                    }
+                }
+            }
+            Section("Appearance") {
+                Picker("Appearance", selection: $appearance) {
+                    ForEach(Appearance.allCases) { option in
+                        Text(option.rawValue).tag(option)
+                    }
+                }
+            }
+            Section("Playback") {
+                Toggle("Resume from Last Position", isOn: $resume)
+                Toggle("Apply Jellyfin Edit Decision Lists", isOn: $applyEDL)
+                Picker("Maximum Streaming Quality", selection: $maximumBitrate) {
+                    Text("Automatic").tag(0)
+                    Text("4 Mbps").tag(4_000_000)
+                    Text("8 Mbps").tag(8_000_000)
+                    Text("20 Mbps").tag(20_000_000)
+                    Text("40 Mbps").tag(40_000_000)
+                }
+            }
+            Section("About") {
+                LabeledContent("Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1")
+                Link("Moonfin on GitHub", destination: URL(string: "https://github.com/Moonfin-Client/Moonfin-Core")!)
+            }
+        }
+        .navigationTitle("Settings")
+        .sheet(isPresented: $showAccounts) {
+            NavigationStack {
+                SignInView(accounts: accounts, cancel: { showAccounts = false })
+            }
+        }
+        .sheet(isPresented: $showQuickConnect) {
+            QuickConnectApprovalView(account: accounts.active, demo: demo) { result in
+                message = result
+            }
+        }
+        .confirmationDialog("Remove this account from Moonfin?", isPresented: $showSignOut, titleVisibility: .visible) {
+            Button("Remove Account", role: .destructive) {
+                if let account = accounts.active { accounts.remove(account) }
+            }
+        }
+        .alert("Quick Connect", isPresented: Binding(
+            get: { message != nil && !showQuickConnect },
+            set: { if !$0 { message = nil } }
+        )) {
+            Button("OK", role: .cancel) { message = nil }
+        } message: {
+            Text(message ?? "")
+        }
+    }
+}
+
+enum Appearance: String, CaseIterable, Identifiable {
+    case system = "System", light = "Light", dark = "Dark"
+    var id: Self { self }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+}
+
+struct QuickConnectApprovalView: View {
+    @Environment(\.dismiss) private var dismiss
+    let account: ServerSession?
+    let demo: Bool
+    let finish: (String) -> Void
+    @State private var text = ""
+    @State private var error: String?
+    @State private var operation: Task<Void, Never>?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Six-Digit Code", text: $text)
+                        .keyboardType(.numberPad)
+                        .accessibilityIdentifier("quickConnect.code")
+                } footer: {
+                    Text("Use the code shown on the device that’s signing in.")
+                }
+                if let error {
+                    Text(error).foregroundStyle(.red)
+                }
+                if operation != nil {
+                    ProgressView("Authorizing…")
+                }
+                Button("Authorize", action: authorize)
+                    .accessibilityIdentifier("quickConnect.authorize")
+                    .disabled(QuickConnectCode.normalized(text) == nil || operation != nil)
+            }
+            .navigationTitle("Quick Connect")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", role: .cancel) { dismiss() }
+                        .accessibilityIdentifier("quickConnect.cancel")
+                }
+            }
+        }
+        .onDisappear { operation?.cancel() }
+    }
+
+    private func authorize() {
+        guard let code = QuickConnectCode.normalized(text) else { return }
+        error = nil
+        operation = Task {
+            defer { operation = nil }
+            do {
+                let approved: Bool
+                if demo {
+                    approved = code == "482177"
+                } else if let account {
+                    approved = try await QuickConnectClient(baseURL: account.baseURL, deviceID: account.deviceID)
+                        .authorize(code, account: account)
+                } else {
+                    throw ConnectionError.quickConnectUnavailable
+                }
+                try Task.checkCancellation()
+                finish(approved ? "Quick Connect request authorized." : "No sign-in is waiting with that code.")
+                dismiss()
+            } catch where Task.isCancelled {
+                return
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+}

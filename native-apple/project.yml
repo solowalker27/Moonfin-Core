@@ -16,9 +16,6 @@ settings:
 targetTemplates:
   NativeApp:
     type: application
-    sources:
-      - path: Sources
-        optional: true
     settings:
       base:
         PRODUCT_MODULE_NAME: MoonfinNative
@@ -29,6 +26,9 @@ targetTemplates:
     info:
       path: ${target_name}-Info.plist
       properties:
+        CFBundleDisplayName: Moonfin
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
         NSLocalNetworkUsageDescription: Connect to your media server on your local network.
@@ -36,6 +36,13 @@ targets:
   MoonfinNative:
     templates: [NativeApp]
     platform: iOS
+    info:
+      properties:
+        UIBackgroundModes: [audio]
+    sources:
+      - Sources
+      - Resources
+      - path: ../ios/Runner/Assets.xcassets
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.moonfin.native
@@ -46,10 +53,14 @@ targets:
   MoonfinNativeTV:
     templates: [NativeApp]
     platform: tvOS
+    sources:
+      - Sources
+      - Resources
+      - path: ../tvos/Runner/Assets.xcassets
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.moonfin.native.tv
-        ASSETCATALOG_COMPILER_APPICON_NAME: "App Icon & Top Shelf Image"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
   MoonfinNativeTests:
     type: bundle.unit-test
     platform: iOS
@@ -63,8 +74,7 @@ targets:
     type: bundle.ui-testing
     platform: iOS
     sources:
-      - path: UITests
-        optional: true
+      - UITests
     dependencies:
       - target: MoonfinNative
     settings:
@@ -75,8 +85,7 @@ targets:
     type: bundle.ui-testing
     platform: tvOS
     sources:
-      - path: UITests
-        optional: true
+      - UITests
     dependencies:
       - target: MoonfinNativeTV
     settings:

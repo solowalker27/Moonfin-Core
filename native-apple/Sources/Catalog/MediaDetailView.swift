@@ -1,0 +1,272 @@
+import SwiftUI
+
+struct MediaDetailView: View {
+    let catalog: CatalogModel
+    let item: MediaItem
+    let play: (MediaItem) -> Void
+    let open: (MediaItem) -> Void
+    var download: ((MediaItem) -> Void)? = nil
+
+    @State private var fetched: MediaItem?
+    @State private var children: [MediaItem] = []
+    @State private var related: [MediaItem] = []
+    @State private var extras: [MediaItem] = []
+    @State private var mediaSourceID: String?
+    @State private var message: String?
+    @State private var loadingChildren = false
+    @State private var updating = false
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    private var current: MediaItem { catalog.resolved(fetched ?? item) }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                header
+                    .padding(.horizontal, CatalogLayout.inset)
+                if current.hasChildren { childSection }
+                if !extras.isEmpty { shelf("Extras", items: extras, wide: true) }
+                if let people = current.people, !people.isEmpty { personShelf(people) }
+                if !related.isEmpty { shelf("More Like This", items: related) }
+            }
+            .padding(.vertical, CatalogLayout.inset)
+        }
+        .navigationTitle("Details")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .task(id: item.id) { await load() }
+        .alert("Media Details", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+            Button("OK", role: .cancel) { message = nil }
+        } message: {
+            Text(message ?? "")
+        }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 15) {
+            MediaArtwork(catalog: catalog, item: current, wide: true, prominent: true)
+                .frame(height: artHeight)
+                .clipShape(.rect(cornerRadius: 22))
+            Text(current.name)
+                .font(.largeTitle.bold())
+                .accessibilityAddTraits(.isHeader)
+            if !metadata.isEmpty {
+                Text(metadata)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            if current.progress > 0, current.userData?.played != true {
+                ProgressView(value: current.progress)
+                    .accessibilityLabel("Playback progress")
+            }
+            actions
+            #if os(iOS)
+            if let server = catalog.server, ["Book", "Photo"].contains(current.type) {
+                DocumentPreviewButton(server: server, item: current)
+            }
+            #endif
+            if let sources = current.mediaSources, sources.count > 1 {
+                Picker("Version", selection: $mediaSourceID) {
+                    Text("Automatic").tag(String?.none)
+                    ForEach(sources) { source in
+                        Text(source.name ?? source.container?.uppercased() ?? "Video").tag(Optional(source.id))
+                    }
+                }
+                #if os(iOS)
+                .pickerStyle(.menu)
+                #endif
+            }
+            if let overview = current.overview, !overview.isEmpty {
+                Text(overview)
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    #if os(iOS)
+                    .textSelection(.enabled)
+                    #endif
+            }
+        }
+        #if os(tvOS)
+        .focusSection()
+        #endif
+    }
+
+    private var actions: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) { actionButtons }
+            VStack(alignment: .leading, spacing: 12) { actionButtons }
+        }
+    }
+
+    @ViewBuilder private var actionButtons: some View {
+        if current.isPlayable {
+            Button {
+                var selected = current
+                selected.preferredMediaSourceID = mediaSourceID
+                play(selected)
+            } label: {
+                Label(current.progress > 0 ? "Resume" : "Play", systemImage: "play.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier("detail.play")
+        }
+        let favorite = current.userData?.isFavorite == true
+        Button {
+            mutate { try await catalog.updateFavorite(for: current) }
+        } label: {
+            Label(favorite ? "Remove from Favorites" : "Add to Favorites", systemImage: favorite ? "heart.fill" : "heart")
+                .labelStyle(.iconOnly)
+        }
+        .buttonStyle(.bordered)
+        .disabled(updating)
+        .accessibilityLabel(favorite ? "Remove from Favorites" : "Add to Favorites")
+        .accessibilityIdentifier("detail.favorite")
+        if let download, current.isPlayable {
+            Button {
+                download(current)
+            } label: {
+                Label("Download", systemImage: "arrow.down.circle")
+                    .labelStyle(.iconOnly)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityLabel("Download")
+            .accessibilityIdentifier("detail.download")
+        }
+        if current.isPlayable {
+            let played = current.userData?.played == true
+            Menu {
+                Button {
+                    mutate { try await catalog.updatePlayed(for: current) }
+                } label: {
+                    Label(played ? "Mark Unplayed" : "Mark Played", systemImage: played ? "circle" : "checkmark.circle")
+                }
+                if current.progress > 0 {
+                    Button {
+                        var restarting = current
+                        restarting.userData?.positionTicks = 0
+                        restarting.preferredMediaSourceID = mediaSourceID
+                        play(restarting)
+                    } label: {
+                        Label("Play from Beginning", systemImage: "restart")
+                    }
+                }
+            } label: {
+                Label("More Actions", systemImage: "ellipsis.circle")
+                    .labelStyle(.iconOnly)
+            }
+            .buttonStyle(.bordered)
+        }
+    }
+
+    @ViewBuilder private var childSection: some View {
+        let heading = switch current.type {
+        case "Series": "Seasons"
+        case "Season": "Episodes"
+        case "MusicAlbum": "Tracks"
+        case "Person": "Appearances"
+        default: "Titles"
+        }
+        if loadingChildren && children.isEmpty {
+            ProgressView("Loading \(heading)")
+                .padding(.horizontal, CatalogLayout.inset)
+        } else if children.isEmpty {
+            Text("No \(heading.lowercased()) found.")
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, CatalogLayout.inset)
+        } else if current.type == "MusicAlbum" {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(heading).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                ForEach(children) { track in
+                    Button {
+                        play(catalog.resolved(track))
+                    } label: {
+                        HStack {
+                            if let number = track.indexNumber { Text(String(number)).monospacedDigit().foregroundStyle(.secondary) }
+                            Text(track.name)
+                            Spacer()
+                            Image(systemName: "play.fill").accessibilityHidden(true)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+            .padding(.horizontal, CatalogLayout.inset)
+        } else {
+            shelf(heading, items: children, wide: current.type == "Season")
+        }
+    }
+
+    private func personShelf(_ people: [MediaItem.Person]) -> some View {
+        let cast = people.prefix(30).map { person in
+            MediaItem(id: person.id, name: person.name, type: "Person", artists: (person.role ?? person.type).map { [$0] })
+        }
+        return shelf("Cast and Crew", items: cast)
+    }
+
+    private func shelf(_ title: String, items: [MediaItem], wide: Bool = false) -> some View {
+        MediaShelf(catalog: catalog, shelf: CatalogModel.Shelf(title: title, items: items, wide: wide), open: open)
+    }
+
+    private var metadata: String {
+        var information: [String] = []
+        if !current.metadata.isEmpty { information.append(current.metadata) }
+        if let rating = current.officialRating { information.append(rating) }
+        if let duration = current.runtimeTicks, duration >= 600_000_000 {
+            let minutes = duration / 600_000_000
+            information.append(minutes > 59 ? "\(minutes / 60)h \(minutes % 60)m" : "\(minutes)m")
+        }
+        if let genres = current.genres { information.append(contentsOf: genres.prefix(3)) }
+        return information.joined(separator: " • ")
+    }
+
+    private var artHeight: CGFloat {
+        #if os(tvOS)
+        return 500
+        #else
+        return sizeClass == .regular ? 360 : 205
+        #endif
+    }
+
+    private func load() async {
+        let showChildren = item.hasChildren
+        loadingChildren = showChildren
+        defer { loadingChildren = false }
+        async let matching = catalog.related(to: item)
+        async let bonus = catalog.extras(for: item)
+        do {
+            let loaded = try await catalog.details(for: item)
+            try Task.checkCancellation()
+            fetched = loaded
+        } catch where Task.isCancelled {
+            return
+        } catch {
+            message = error.localizedDescription
+        }
+        if current.hasChildren {
+            do {
+                let entries = try await catalog.children(of: current)
+                try Task.checkCancellation()
+                children = entries
+            } catch where Task.isCancelled {
+                return
+            } catch {
+                if message == nil { message = error.localizedDescription }
+            }
+        }
+        let siblings = await matching
+        let bonusItems = await bonus
+        guard !Task.isCancelled else { return }
+        related = siblings
+        extras = bonusItems
+    }
+
+    private func mutate(_ operation: @escaping @MainActor () async throws -> Void) {
+        guard !updating else { return }
+        updating = true
+        Task {
+            defer { updating = false }
+            do { try await operation() }
+            catch { message = error.localizedDescription }
+        }
+    }
+}

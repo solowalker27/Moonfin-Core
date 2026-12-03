@@ -1,0 +1,926 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		010A78F8E2A2C90FF16CC553 /* MediaDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7BD09CF4F0CAC28EB98B912 /* MediaDetailView.swift */; };
+		0216AB4549098ACD40E89567 /* PlaybackRequest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0BB1460A408AB86B36380020 /* PlaybackRequest.swift */; };
+		0FDD36AF25F25EACD32EC13E /* DocumentPreviewButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAACD4FA58CABB94020C0275 /* DocumentPreviewButton.swift */; };
+		1623A4C9AD19878CB0225792 /* Accounts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 753AD8D4F67F266EF69A117D /* Accounts.swift */; };
+		1B20B98C263696D57BF83423 /* PlaybackServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDED85D6E1DAF8C7532359D6 /* PlaybackServer.swift */; };
+		1C71F2D949998A0DB7F02CCA /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7E00925CB2E22959942F983 /* HomeView.swift */; };
+		208C40DF392EB06FE3EEBAA8 /* Settings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18FA68929F12DBD7758D8C2F /* Settings.swift */; };
+		30BF8547A1EF665F4995131B /* LiveTV.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10505B737007418E0E6239A9 /* LiveTV.swift */; };
+		358DCFA2AD80A122BFC81858 /* ServerAdministrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52DA75E9A50009A37B4BDEEC /* ServerAdministrationTests.swift */; };
+		359D3C49D39D41E2121D9487 /* PlaybackRequest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0BB1460A408AB86B36380020 /* PlaybackRequest.swift */; };
+		378C8FCA4AAEFE67EB607E5F /* CatalogItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B3D2F2E52F1508F8156E964 /* CatalogItem.swift */; };
+		3FEA4049321EF7E447416991 /* NativePlayerSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BCC31515C0078E8694E6080 /* NativePlayerSession.swift */; };
+		42210D1EA2E58EA2E32DB1BD /* MediaServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60F715281AD1DCFAC383E8EF /* MediaServer.swift */; };
+		42E58C2B73EEE36611F04726 /* MoonfinNativeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5D6803009ED618379852021 /* MoonfinNativeApp.swift */; };
+		4479E31B0CDD82EDA66C60C9 /* LibraryShell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D474DCA0E8890F5C84A60DE /* LibraryShell.swift */; };
+		4524AEE658C6359F32FBEB45 /* CatalogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABF62B0C3A3F7EF3C3EBB8A8 /* CatalogTests.swift */; };
+		4DB250F53683354DEE30B6A0 /* PlaybackServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDED85D6E1DAF8C7532359D6 /* PlaybackServer.swift */; };
+		5630C413962AC38D5FD9EC1D /* NativePlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2118144AA119F8D49980B641 /* NativePlayerView.swift */; };
+		582CAA0E1AC2AF00AFAAD4E4 /* Settings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18FA68929F12DBD7758D8C2F /* Settings.swift */; };
+		5A70F141D0CECAA77E089013 /* MediaArtwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10B64C5848B37375E1AE9C3E /* MediaArtwork.swift */; };
+		69D31EE620372D61D1E1C084 /* LiveTVTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7AB28F60192C6A4A792942A /* LiveTVTests.swift */; };
+		70E4BAECCD4D51C8F16F649B /* LiveTV.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10505B737007418E0E6239A9 /* LiveTV.swift */; };
+		7274F32E490E17E397E80D8F /* Downloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = 275CCAB643008BBB3AC989FF /* Downloads.swift */; };
+		7FB999E897FB5D98032DA56F /* NativePlayerSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BCC31515C0078E8694E6080 /* NativePlayerSession.swift */; };
+		83AF48492ACBC1AA13607508 /* PlaybackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED2E538CD891FE2365807314 /* PlaybackTests.swift */; };
+		85176AED3ADDAD5052BCF77A /* Demo.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 891F6CB019E5C8FD5BE98ED3 /* Demo.mp4 */; };
+		855AA21CCF8281BC9A24680B /* Downloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = 275CCAB643008BBB3AC989FF /* Downloads.swift */; };
+		86DB1AB58EB148CD41C710EB /* MoonfinUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCC28A2DA94EC3A98677D5AB /* MoonfinUITests.swift */; };
+		8EEE0503CA1AE9978D96CC9F /* MediaArtwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10B64C5848B37375E1AE9C3E /* MediaArtwork.swift */; };
+		8F434F557F205D56652E493F /* JellyfinEdlService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6842A8F2A50B598C3C20A035 /* JellyfinEdlService.swift */; };
+		926840F7A6155A12F319EB24 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7E00925CB2E22959942F983 /* HomeView.swift */; };
+		97894EFB8797C0185E224002 /* SearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7CE7B3B3CFBA89714D030EB /* SearchView.swift */; };
+		A50858DF3D214F48DE8E1AB5 /* LibraryShell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D474DCA0E8890F5C84A60DE /* LibraryShell.swift */; };
+		A81BE4AAAC69082B7BEB4DE6 /* EdlPlaybackPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 801CE4E3DB8F4E73CDA15879 /* EdlPlaybackPolicy.swift */; };
+		AAB20E81B7A2258966FDF63E /* CatalogModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C926A49F704A9CB877BC94E /* CatalogModel.swift */; };
+		B1F6444AE0F489B7D3BC95DF /* Connection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 213F55F046BB8BE731756CB3 /* Connection.swift */; };
+		B2639DD01FA321F544089E4D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 3A327F57E011614F7567A43D /* Assets.xcassets */; };
+		B9587EA2BC06153835A938B9 /* DocumentPreviewButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAACD4FA58CABB94020C0275 /* DocumentPreviewButton.swift */; };
+		B9DB27B8DE7D16769097DBE3 /* SearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7CE7B3B3CFBA89714D030EB /* SearchView.swift */; };
+		B9EEE2B0290AA828105ACF6E /* CatalogModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C926A49F704A9CB877BC94E /* CatalogModel.swift */; };
+		BA2A9C28DCC354623F8A354B /* MediaDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7BD09CF4F0CAC28EB98B912 /* MediaDetailView.swift */; };
+		C0C598C0E46BD824E12D6761 /* Accounts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 753AD8D4F67F266EF69A117D /* Accounts.swift */; };
+		C1339640949E910CB056267B /* NativePlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2118144AA119F8D49980B641 /* NativePlayerView.swift */; };
+		C9F25833415BEB9D288C5CBC /* LibrariesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AAA61B1E1CF08F1F9E593C4 /* LibrariesView.swift */; };
+		CD842611A07B2AB439DD0AA1 /* LibrariesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AAA61B1E1CF08F1F9E593C4 /* LibrariesView.swift */; };
+		DA54B7E34C20CAADF9A5D280 /* JellyfinEdlService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6842A8F2A50B598C3C20A035 /* JellyfinEdlService.swift */; };
+		DEEDF4A8DE3A2AD3957AEB4C /* MoonfinUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCC28A2DA94EC3A98677D5AB /* MoonfinUITests.swift */; };
+		E44AD05911BC1F9F47490D56 /* CatalogItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B3D2F2E52F1508F8156E964 /* CatalogItem.swift */; };
+		E5C9640F736E658C88D4FAB1 /* Connection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 213F55F046BB8BE731756CB3 /* Connection.swift */; };
+		E73A4C8B85C868A535055E89 /* EdlPlaybackPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 801CE4E3DB8F4E73CDA15879 /* EdlPlaybackPolicy.swift */; };
+		E9D87E95C57BCB6C741B6658 /* ShellTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 953823FA9115325A6C3A0AB8 /* ShellTests.swift */; };
+		EC5D0AB88C46D89FDB887729 /* MediaServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60F715281AD1DCFAC383E8EF /* MediaServer.swift */; };
+		EF53D5886998BB89AC927120 /* MoonfinNativeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5D6803009ED618379852021 /* MoonfinNativeApp.swift */; };
+		F4CD45C741711D0EE433CF92 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 5E324514C6552C5249FE2571 /* Assets.xcassets */; };
+		F8C687115D84A49284CAE5D9 /* Demo.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 891F6CB019E5C8FD5BE98ED3 /* Demo.mp4 */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		7961457E34D64535DF22DA81 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 6A41B89A89705698C28542AB /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 9B4558C70995CE111A983048;
+			remoteInfo = MoonfinNativeTV;
+		};
+		A9F4B46087431DA56B80C9E0 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 6A41B89A89705698C28542AB /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 07048FAAF78C82D7E8E7AA4F;
+			remoteInfo = MoonfinNative;
+		};
+		FC7837FD38EBD825DBD348D9 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 6A41B89A89705698C28542AB /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 07048FAAF78C82D7E8E7AA4F;
+			remoteInfo = MoonfinNative;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		0BB1460A408AB86B36380020 /* PlaybackRequest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackRequest.swift; sourceTree = "<group>"; };
+		10505B737007418E0E6239A9 /* LiveTV.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveTV.swift; sourceTree = "<group>"; };
+		10B64C5848B37375E1AE9C3E /* MediaArtwork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaArtwork.swift; sourceTree = "<group>"; };
+		18FA68929F12DBD7758D8C2F /* Settings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Settings.swift; sourceTree = "<group>"; };
+		2118144AA119F8D49980B641 /* NativePlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePlayerView.swift; sourceTree = "<group>"; };
+		213F55F046BB8BE731756CB3 /* Connection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Connection.swift; sourceTree = "<group>"; };
+		275CCAB643008BBB3AC989FF /* Downloads.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Downloads.swift; sourceTree = "<group>"; };
+		2C8CE48E5C397E64B382618A /* MoonfinNative.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = MoonfinNative.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		3A327F57E011614F7567A43D /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		3AAA61B1E1CF08F1F9E593C4 /* LibrariesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrariesView.swift; sourceTree = "<group>"; };
+		3B3D2F2E52F1508F8156E964 /* CatalogItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CatalogItem.swift; sourceTree = "<group>"; };
+		52DA75E9A50009A37B4BDEEC /* ServerAdministrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerAdministrationTests.swift; sourceTree = "<group>"; };
+		5E324514C6552C5249FE2571 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		60F715281AD1DCFAC383E8EF /* MediaServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaServer.swift; sourceTree = "<group>"; };
+		6842A8F2A50B598C3C20A035 /* JellyfinEdlService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JellyfinEdlService.swift; sourceTree = "<group>"; };
+		753AD8D4F67F266EF69A117D /* Accounts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Accounts.swift; sourceTree = "<group>"; };
+		79C755A68BDF3DC669DC54DC /* MoonfinNativeTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = MoonfinNativeTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		7C926A49F704A9CB877BC94E /* CatalogModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CatalogModel.swift; sourceTree = "<group>"; };
+		7D474DCA0E8890F5C84A60DE /* LibraryShell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryShell.swift; sourceTree = "<group>"; };
+		801CE4E3DB8F4E73CDA15879 /* EdlPlaybackPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EdlPlaybackPolicy.swift; sourceTree = "<group>"; };
+		891F6CB019E5C8FD5BE98ED3 /* Demo.mp4 */ = {isa = PBXFileReference; path = Demo.mp4; sourceTree = "<group>"; };
+		953823FA9115325A6C3A0AB8 /* ShellTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShellTests.swift; sourceTree = "<group>"; };
+		9BCC31515C0078E8694E6080 /* NativePlayerSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePlayerSession.swift; sourceTree = "<group>"; };
+		A7AB28F60192C6A4A792942A /* LiveTVTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveTVTests.swift; sourceTree = "<group>"; };
+		A7BD09CF4F0CAC28EB98B912 /* MediaDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaDetailView.swift; sourceTree = "<group>"; };
+		ABF62B0C3A3F7EF3C3EBB8A8 /* CatalogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CatalogTests.swift; sourceTree = "<group>"; };
+		B5D6803009ED618379852021 /* MoonfinNativeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoonfinNativeApp.swift; sourceTree = "<group>"; };
+		BDED85D6E1DAF8C7532359D6 /* PlaybackServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackServer.swift; sourceTree = "<group>"; };
+		C4127D1EAACC1E6177AE84CF /* MoonfinNativeTV.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = MoonfinNativeTV.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		C7E00925CB2E22959942F983 /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
+		D4BA2FE54D87139DD0B8919D /* MoonfinNativeUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = MoonfinNativeUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		ED2E538CD891FE2365807314 /* PlaybackTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackTests.swift; sourceTree = "<group>"; };
+		F7CE7B3B3CFBA89714D030EB /* SearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchView.swift; sourceTree = "<group>"; };
+		FAACD4FA58CABB94020C0275 /* DocumentPreviewButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentPreviewButton.swift; sourceTree = "<group>"; };
+		FCC28A2DA94EC3A98677D5AB /* MoonfinUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoonfinUITests.swift; sourceTree = "<group>"; };
+		FD8A63BE625DC9C31102E127 /* MoonfinNativeTVUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = MoonfinNativeTVUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		23E7CA1D6F5CA13DDE785720 /* UITests */ = {
+			isa = PBXGroup;
+			children = (
+				FCC28A2DA94EC3A98677D5AB /* MoonfinUITests.swift */,
+			);
+			path = UITests;
+			sourceTree = "<group>";
+		};
+		24B2BA868D24277ECE58A40C /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				891F6CB019E5C8FD5BE98ED3 /* Demo.mp4 */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		310AA660C269405632EA190A /* ios */ = {
+			isa = PBXGroup;
+			children = (
+				EBA47D31E8A7EDCBAEADD906 /* Runner */,
+			);
+			path = ios;
+			sourceTree = "<group>";
+		};
+		44F8DBD0BCABEF04DAC13793 /* Tests */ = {
+			isa = PBXGroup;
+			children = (
+				ABF62B0C3A3F7EF3C3EBB8A8 /* CatalogTests.swift */,
+				A7AB28F60192C6A4A792942A /* LiveTVTests.swift */,
+				ED2E538CD891FE2365807314 /* PlaybackTests.swift */,
+				52DA75E9A50009A37B4BDEEC /* ServerAdministrationTests.swift */,
+				953823FA9115325A6C3A0AB8 /* ShellTests.swift */,
+			);
+			path = Tests;
+			sourceTree = "<group>";
+		};
+		662AB126169B59EA134B3D84 /* Playback */ = {
+			isa = PBXGroup;
+			children = (
+				801CE4E3DB8F4E73CDA15879 /* EdlPlaybackPolicy.swift */,
+				6842A8F2A50B598C3C20A035 /* JellyfinEdlService.swift */,
+				9BCC31515C0078E8694E6080 /* NativePlayerSession.swift */,
+				2118144AA119F8D49980B641 /* NativePlayerView.swift */,
+				0BB1460A408AB86B36380020 /* PlaybackRequest.swift */,
+				BDED85D6E1DAF8C7532359D6 /* PlaybackServer.swift */,
+			);
+			path = Playback;
+			sourceTree = "<group>";
+		};
+		6C3B26D58249857CFCE4ACCA /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				C4A2B5FD5D4304E82EE9F054 /* App */,
+				FFD5D92E0B332816E978800F /* Catalog */,
+				662AB126169B59EA134B3D84 /* Playback */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
+		8D7AC34A3040DE279780FA2D /* tvos */ = {
+			isa = PBXGroup;
+			children = (
+				B92D7E6399DA275D69AE46FD /* Runner */,
+			);
+			path = tvos;
+			sourceTree = "<group>";
+		};
+		A8BB7FE1261CECC3A9A1C6C4 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				2C8CE48E5C397E64B382618A /* MoonfinNative.app */,
+				79C755A68BDF3DC669DC54DC /* MoonfinNativeTests.xctest */,
+				C4127D1EAACC1E6177AE84CF /* MoonfinNativeTV.app */,
+				FD8A63BE625DC9C31102E127 /* MoonfinNativeTVUITests.xctest */,
+				D4BA2FE54D87139DD0B8919D /* MoonfinNativeUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		B92D7E6399DA275D69AE46FD /* Runner */ = {
+			isa = PBXGroup;
+			children = (
+				3A327F57E011614F7567A43D /* Assets.xcassets */,
+			);
+			path = Runner;
+			sourceTree = "<group>";
+		};
+		C4A2B5FD5D4304E82EE9F054 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				753AD8D4F67F266EF69A117D /* Accounts.swift */,
+				213F55F046BB8BE731756CB3 /* Connection.swift */,
+				275CCAB643008BBB3AC989FF /* Downloads.swift */,
+				7D474DCA0E8890F5C84A60DE /* LibraryShell.swift */,
+				10505B737007418E0E6239A9 /* LiveTV.swift */,
+				B5D6803009ED618379852021 /* MoonfinNativeApp.swift */,
+				18FA68929F12DBD7758D8C2F /* Settings.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		EBA47D31E8A7EDCBAEADD906 /* Runner */ = {
+			isa = PBXGroup;
+			children = (
+				5E324514C6552C5249FE2571 /* Assets.xcassets */,
+			);
+			path = Runner;
+			sourceTree = "<group>";
+		};
+		F6E5710A08F4AE9150130AF7 /* Moonfin-SwiftUI */ = {
+			isa = PBXGroup;
+			children = (
+				310AA660C269405632EA190A /* ios */,
+				8D7AC34A3040DE279780FA2D /* tvos */,
+			);
+			name = "Moonfin-SwiftUI";
+			path = ..;
+			sourceTree = "<group>";
+		};
+		FE5EF0C103DB2EB0F17E1B44 = {
+			isa = PBXGroup;
+			children = (
+				F6E5710A08F4AE9150130AF7 /* Moonfin-SwiftUI */,
+				24B2BA868D24277ECE58A40C /* Resources */,
+				6C3B26D58249857CFCE4ACCA /* Sources */,
+				44F8DBD0BCABEF04DAC13793 /* Tests */,
+				23E7CA1D6F5CA13DDE785720 /* UITests */,
+				A8BB7FE1261CECC3A9A1C6C4 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		FFD5D92E0B332816E978800F /* Catalog */ = {
+			isa = PBXGroup;
+			children = (
+				3B3D2F2E52F1508F8156E964 /* CatalogItem.swift */,
+				7C926A49F704A9CB877BC94E /* CatalogModel.swift */,
+				FAACD4FA58CABB94020C0275 /* DocumentPreviewButton.swift */,
+				C7E00925CB2E22959942F983 /* HomeView.swift */,
+				3AAA61B1E1CF08F1F9E593C4 /* LibrariesView.swift */,
+				10B64C5848B37375E1AE9C3E /* MediaArtwork.swift */,
+				A7BD09CF4F0CAC28EB98B912 /* MediaDetailView.swift */,
+				60F715281AD1DCFAC383E8EF /* MediaServer.swift */,
+				F7CE7B3B3CFBA89714D030EB /* SearchView.swift */,
+			);
+			path = Catalog;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		07048FAAF78C82D7E8E7AA4F /* MoonfinNative */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 4C70289A003E28D37879CF5A /* Build configuration list for PBXNativeTarget "MoonfinNative" */;
+			buildPhases = (
+				4E7585A541F65436D7FDACE8 /* Sources */,
+				6CAFFFD4F0212EF62CC9A385 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MoonfinNative;
+			packageProductDependencies = (
+			);
+			productName = MoonfinNative;
+			productReference = 2C8CE48E5C397E64B382618A /* MoonfinNative.app */;
+			productType = "com.apple.product-type.application";
+		};
+		10AE3072934C6644810102CF /* MoonfinNativeTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D042C140FB04347B07DE9AB6 /* Build configuration list for PBXNativeTarget "MoonfinNativeTests" */;
+			buildPhases = (
+				7D07EE2637D7FF52FE2223BC /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				6BAC7D15F678D819B23C2D51 /* PBXTargetDependency */,
+			);
+			name = MoonfinNativeTests;
+			packageProductDependencies = (
+			);
+			productName = MoonfinNativeTests;
+			productReference = 79C755A68BDF3DC669DC54DC /* MoonfinNativeTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		629241D4B1B280B4613D95E0 /* MoonfinNativeTVUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = FDF2AE3AA98E2D4123D5B1D0 /* Build configuration list for PBXNativeTarget "MoonfinNativeTVUITests" */;
+			buildPhases = (
+				961ABB0DDACDD098E1B3808B /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				E44AC98D79FFD9408D8534D6 /* PBXTargetDependency */,
+			);
+			name = MoonfinNativeTVUITests;
+			packageProductDependencies = (
+			);
+			productName = MoonfinNativeTVUITests;
+			productReference = FD8A63BE625DC9C31102E127 /* MoonfinNativeTVUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		9B4558C70995CE111A983048 /* MoonfinNativeTV */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C949B894113EFF09DDD96CAC /* Build configuration list for PBXNativeTarget "MoonfinNativeTV" */;
+			buildPhases = (
+				7AE23C8AA0AC6A4E7D9DC279 /* Sources */,
+				C9D5B091B2624BDA3A8426DD /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MoonfinNativeTV;
+			packageProductDependencies = (
+			);
+			productName = MoonfinNativeTV;
+			productReference = C4127D1EAACC1E6177AE84CF /* MoonfinNativeTV.app */;
+			productType = "com.apple.product-type.application";
+		};
+		DBBBD75F30FA6156BBDCAF0E /* MoonfinNativeUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 4C5834D8FC3D956E0A896F04 /* Build configuration list for PBXNativeTarget "MoonfinNativeUITests" */;
+			buildPhases = (
+				1949B1A05466AD1D40D1E22D /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				F51D6BCC7585FA4854951D9A /* PBXTargetDependency */,
+			);
+			name = MoonfinNativeUITests;
+			packageProductDependencies = (
+			);
+			productName = MoonfinNativeUITests;
+			productReference = D4BA2FE54D87139DD0B8919D /* MoonfinNativeUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		6A41B89A89705698C28542AB /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+					07048FAAF78C82D7E8E7AA4F = {
+						ProvisioningStyle = Automatic;
+					};
+					10AE3072934C6644810102CF = {
+						ProvisioningStyle = Automatic;
+					};
+					629241D4B1B280B4613D95E0 = {
+						ProvisioningStyle = Automatic;
+						TestTargetID = 9B4558C70995CE111A983048;
+					};
+					9B4558C70995CE111A983048 = {
+						ProvisioningStyle = Automatic;
+					};
+					DBBBD75F30FA6156BBDCAF0E = {
+						ProvisioningStyle = Automatic;
+						TestTargetID = 07048FAAF78C82D7E8E7AA4F;
+					};
+				};
+			};
+			buildConfigurationList = 64EEE9772FC294161D77627E /* Build configuration list for PBXProject "MoonfinNative" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = FE5EF0C103DB2EB0F17E1B44;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = A8BB7FE1261CECC3A9A1C6C4 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				07048FAAF78C82D7E8E7AA4F /* MoonfinNative */,
+				9B4558C70995CE111A983048 /* MoonfinNativeTV */,
+				10AE3072934C6644810102CF /* MoonfinNativeTests */,
+				DBBBD75F30FA6156BBDCAF0E /* MoonfinNativeUITests */,
+				629241D4B1B280B4613D95E0 /* MoonfinNativeTVUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		6CAFFFD4F0212EF62CC9A385 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F4CD45C741711D0EE433CF92 /* Assets.xcassets in Resources */,
+				85176AED3ADDAD5052BCF77A /* Demo.mp4 in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C9D5B091B2624BDA3A8426DD /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B2639DD01FA321F544089E4D /* Assets.xcassets in Resources */,
+				F8C687115D84A49284CAE5D9 /* Demo.mp4 in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		1949B1A05466AD1D40D1E22D /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				86DB1AB58EB148CD41C710EB /* MoonfinUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		4E7585A541F65436D7FDACE8 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1623A4C9AD19878CB0225792 /* Accounts.swift in Sources */,
+				378C8FCA4AAEFE67EB607E5F /* CatalogItem.swift in Sources */,
+				B9EEE2B0290AA828105ACF6E /* CatalogModel.swift in Sources */,
+				B1F6444AE0F489B7D3BC95DF /* Connection.swift in Sources */,
+				B9587EA2BC06153835A938B9 /* DocumentPreviewButton.swift in Sources */,
+				7274F32E490E17E397E80D8F /* Downloads.swift in Sources */,
+				E73A4C8B85C868A535055E89 /* EdlPlaybackPolicy.swift in Sources */,
+				1C71F2D949998A0DB7F02CCA /* HomeView.swift in Sources */,
+				8F434F557F205D56652E493F /* JellyfinEdlService.swift in Sources */,
+				CD842611A07B2AB439DD0AA1 /* LibrariesView.swift in Sources */,
+				A50858DF3D214F48DE8E1AB5 /* LibraryShell.swift in Sources */,
+				30BF8547A1EF665F4995131B /* LiveTV.swift in Sources */,
+				8EEE0503CA1AE9978D96CC9F /* MediaArtwork.swift in Sources */,
+				010A78F8E2A2C90FF16CC553 /* MediaDetailView.swift in Sources */,
+				EC5D0AB88C46D89FDB887729 /* MediaServer.swift in Sources */,
+				EF53D5886998BB89AC927120 /* MoonfinNativeApp.swift in Sources */,
+				3FEA4049321EF7E447416991 /* NativePlayerSession.swift in Sources */,
+				C1339640949E910CB056267B /* NativePlayerView.swift in Sources */,
+				0216AB4549098ACD40E89567 /* PlaybackRequest.swift in Sources */,
+				4DB250F53683354DEE30B6A0 /* PlaybackServer.swift in Sources */,
+				97894EFB8797C0185E224002 /* SearchView.swift in Sources */,
+				582CAA0E1AC2AF00AFAAD4E4 /* Settings.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		7AE23C8AA0AC6A4E7D9DC279 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C0C598C0E46BD824E12D6761 /* Accounts.swift in Sources */,
+				E44AD05911BC1F9F47490D56 /* CatalogItem.swift in Sources */,
+				AAB20E81B7A2258966FDF63E /* CatalogModel.swift in Sources */,
+				E5C9640F736E658C88D4FAB1 /* Connection.swift in Sources */,
+				0FDD36AF25F25EACD32EC13E /* DocumentPreviewButton.swift in Sources */,
+				855AA21CCF8281BC9A24680B /* Downloads.swift in Sources */,
+				A81BE4AAAC69082B7BEB4DE6 /* EdlPlaybackPolicy.swift in Sources */,
+				926840F7A6155A12F319EB24 /* HomeView.swift in Sources */,
+				DA54B7E34C20CAADF9A5D280 /* JellyfinEdlService.swift in Sources */,
+				C9F25833415BEB9D288C5CBC /* LibrariesView.swift in Sources */,
+				4479E31B0CDD82EDA66C60C9 /* LibraryShell.swift in Sources */,
+				70E4BAECCD4D51C8F16F649B /* LiveTV.swift in Sources */,
+				5A70F141D0CECAA77E089013 /* MediaArtwork.swift in Sources */,
+				BA2A9C28DCC354623F8A354B /* MediaDetailView.swift in Sources */,
+				42210D1EA2E58EA2E32DB1BD /* MediaServer.swift in Sources */,
+				42E58C2B73EEE36611F04726 /* MoonfinNativeApp.swift in Sources */,
+				7FB999E897FB5D98032DA56F /* NativePlayerSession.swift in Sources */,
+				5630C413962AC38D5FD9EC1D /* NativePlayerView.swift in Sources */,
+				359D3C49D39D41E2121D9487 /* PlaybackRequest.swift in Sources */,
+				1B20B98C263696D57BF83423 /* PlaybackServer.swift in Sources */,
+				B9DB27B8DE7D16769097DBE3 /* SearchView.swift in Sources */,
+				208C40DF392EB06FE3EEBAA8 /* Settings.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		7D07EE2637D7FF52FE2223BC /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4524AEE658C6359F32FBEB45 /* CatalogTests.swift in Sources */,
+				69D31EE620372D61D1E1C084 /* LiveTVTests.swift in Sources */,
+				83AF48492ACBC1AA13607508 /* PlaybackTests.swift in Sources */,
+				358DCFA2AD80A122BFC81858 /* ServerAdministrationTests.swift in Sources */,
+				E9D87E95C57BCB6C741B6658 /* ShellTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		961ABB0DDACDD098E1B3808B /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				DEEDF4A8DE3A2AD3957AEB4C /* MoonfinUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		6BAC7D15F678D819B23C2D51 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 07048FAAF78C82D7E8E7AA4F /* MoonfinNative */;
+			targetProxy = FC7837FD38EBD825DBD348D9 /* PBXContainerItemProxy */;
+		};
+		E44AC98D79FFD9408D8534D6 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 9B4558C70995CE111A983048 /* MoonfinNativeTV */;
+			targetProxy = 7961457E34D64535DF22DA81 /* PBXContainerItemProxy */;
+		};
+		F51D6BCC7585FA4854951D9A /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 07048FAAF78C82D7E8E7AA4F /* MoonfinNative */;
+			targetProxy = A9F4B46087431DA56B80C9E0 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		14D6C233750944473B32204D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = "MoonfinNative-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = Moonfin;
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to your media server on your local network.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = org.moonfin.native;
+				PRODUCT_MODULE_NAME = MoonfinNative;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		2FA16D18456C9E84E77623C6 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = org.moonfin.native.tv.uitests;
+				SDKROOT = appletvos;
+				TARGETED_DEVICE_FAMILY = 3;
+				TEST_TARGET_NAME = MoonfinNativeTV;
+			};
+			name = Release;
+		};
+		3B57017C67DE719F752B09F2 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = org.moonfin.native.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/MoonfinNative.app/MoonfinNative";
+			};
+			name = Debug;
+		};
+		6AB89F285668994CF091F8E8 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_ASSET_PATHS = "";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 0.1;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_STRICT_CONCURRENCY = targeted;
+				SWIFT_VERSION = 5.0;
+				TVOS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Release;
+		};
+		77796FEE6CA6697AE2DFA3EB /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_ASSET_PATHS = "";
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 0.1;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_STRICT_CONCURRENCY = targeted;
+				SWIFT_VERSION = 5.0;
+				TVOS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Debug;
+		};
+		8F19DC19F662F49FDFA64D83 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = org.moonfin.native.uitests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = MoonfinNative;
+			};
+			name = Debug;
+		};
+		91F843AFAFD5E8CB78F0B8CF /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_LAUNCHIMAGE_NAME = LaunchImage;
+				INFOPLIST_FILE = "MoonfinNativeTV-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = Moonfin;
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to your media server on your local network.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = org.moonfin.native.tv;
+				PRODUCT_MODULE_NAME = MoonfinNative;
+				SDKROOT = appletvos;
+				TARGETED_DEVICE_FAMILY = 3;
+			};
+			name = Release;
+		};
+		A31BB8A1266FB3CEA5D5712E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = org.moonfin.native.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/MoonfinNative.app/MoonfinNative";
+			};
+			name = Release;
+		};
+		C3A6D97FBB3C4AA64AC057F2 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = "MoonfinNative-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = Moonfin;
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to your media server on your local network.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = org.moonfin.native;
+				PRODUCT_MODULE_NAME = MoonfinNative;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		CD345A065B62C010038C42D8 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = org.moonfin.native.tv.uitests;
+				SDKROOT = appletvos;
+				TARGETED_DEVICE_FAMILY = 3;
+				TEST_TARGET_NAME = MoonfinNativeTV;
+			};
+			name = Debug;
+		};
+		CEB18FE510733A7A0C3FC967 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_LAUNCHIMAGE_NAME = LaunchImage;
+				INFOPLIST_FILE = "MoonfinNativeTV-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = Moonfin;
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to your media server on your local network.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = org.moonfin.native.tv;
+				PRODUCT_MODULE_NAME = MoonfinNative;
+				SDKROOT = appletvos;
+				TARGETED_DEVICE_FAMILY = 3;
+			};
+			name = Debug;
+		};
+		E0E2F055F1E26252625093C9 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = org.moonfin.native.uitests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = MoonfinNative;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		4C5834D8FC3D956E0A896F04 /* Build configuration list for PBXNativeTarget "MoonfinNativeUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				8F19DC19F662F49FDFA64D83 /* Debug */,
+				E0E2F055F1E26252625093C9 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		4C70289A003E28D37879CF5A /* Build configuration list for PBXNativeTarget "MoonfinNative" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				14D6C233750944473B32204D /* Debug */,
+				C3A6D97FBB3C4AA64AC057F2 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		64EEE9772FC294161D77627E /* Build configuration list for PBXProject "MoonfinNative" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				77796FEE6CA6697AE2DFA3EB /* Debug */,
+				6AB89F285668994CF091F8E8 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		C949B894113EFF09DDD96CAC /* Build configuration list for PBXNativeTarget "MoonfinNativeTV" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CEB18FE510733A7A0C3FC967 /* Debug */,
+				91F843AFAFD5E8CB78F0B8CF /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		D042C140FB04347B07DE9AB6 /* Build configuration list for PBXNativeTarget "MoonfinNativeTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				3B57017C67DE719F752B09F2 /* Debug */,
+				A31BB8A1266FB3CEA5D5712E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		FDF2AE3AA98E2D4123D5B1D0 /* Build configuration list for PBXNativeTarget "MoonfinNativeTVUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CD345A065B62C010038C42D8 /* Debug */,
+				2FA16D18456C9E84E77623C6 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 6A41B89A89705698C28542AB /* Project object */;
+}

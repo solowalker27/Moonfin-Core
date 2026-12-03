@@ -1,0 +1,167 @@
+import SwiftUI
+
+struct LibrariesView: View {
+    let catalog: CatalogModel
+
+    static let favorites = MediaItem(id: "moonfin-favorites", name: "Favorites", type: "CollectionFolder")
+
+    var body: some View {
+        Group {
+            if catalog.loadingLibraries && catalog.libraries.isEmpty {
+                ProgressView("Loading Libraries")
+            } else if let error = catalog.libraryError, catalog.libraries.isEmpty {
+                ContentUnavailableView {
+                    Label("Libraries Unavailable", systemImage: "wifi.exclamationmark")
+                } description: {
+                    Text(error)
+                } actions: {
+                    Button("Try Again") { Task { await catalog.loadLibraries(force: true) } }
+                }
+            } else {
+                List {
+                    if !catalog.libraries.isEmpty {
+                        Section("Media Libraries") {
+                            ForEach(catalog.libraries) { library in
+                                NavigationLink(value: library) {
+                                    Label(library.name, systemImage: library.artworkSymbol)
+                                }
+                                .accessibilityIdentifier("catalog.library.\(library.id)")
+                            }
+                        }
+                    }
+                    Section("Collections") {
+                        NavigationLink(value: Self.favorites) {
+                            Label("Favorites", systemImage: "heart")
+                        }
+                    }
+                }
+                #if os(iOS)
+                .refreshable { await catalog.loadLibraries(force: true) }
+                #endif
+            }
+        }
+        .task { await catalog.loadLibraries() }
+        .navigationTitle("Libraries")
+    }
+}
+
+struct LibraryItemsView: View {
+    let catalog: CatalogModel
+    let library: MediaItem?
+    var initialFilter: LibraryFilter = .all
+    let open: (MediaItem) -> Void
+
+    @State private var items: [MediaItem] = []
+    @State private var sort: LibrarySort = .title
+    @State private var filter: LibraryFilter?
+    @State private var loading = false
+    @State private var nextOffset = 0
+    @State private var canLoadMore = false
+    @State private var error: String?
+    @State private var queryTask: Task<Void, Never>?
+    @State private var loadedQuery: Query?
+
+    private struct Query: Equatable {
+        let sort: LibrarySort
+        let filter: LibraryFilter
+    }
+
+    private var title: String { library?.name ?? "Favorites" }
+    private var query: Query { Query(sort: sort, filter: filter ?? initialFilter) }
+
+    var body: some View {
+        ScrollView {
+            if let error, items.isEmpty {
+                ContentUnavailableView {
+                    Label("Library Unavailable", systemImage: "wifi.exclamationmark")
+                } description: {
+                    Text(error)
+                } actions: {
+                    Button("Try Again") { loadFirstPage() }
+                }
+            } else if items.isEmpty {
+                if loading {
+                    ProgressView("Loading \(title)").padding(.top, 60)
+                } else {
+                    ContentUnavailableView("No Titles", systemImage: "rectangle.stack", description: Text("Try another filter or add media to this library."))
+                }
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: CatalogLayout.gridMinimum), spacing: CatalogLayout.spacing, alignment: .top)], spacing: 22) {
+                    ForEach(items) { item in
+                        MediaTile(catalog: catalog, item: item, open: open)
+                    }
+                }
+                if canLoadMore {
+                    Button("Load More") { loadMore() }
+                        .buttonStyle(.bordered)
+                        .disabled(loading)
+                        .padding(.top)
+                }
+                if let error { Text(error).font(.footnote).foregroundStyle(.secondary) }
+            }
+        }
+        .contentMargins(.horizontal, CatalogLayout.inset, for: .scrollContent)
+        .contentMargins(.bottom, CatalogLayout.inset, for: .scrollContent)
+        .navigationTitle(title)
+        .toolbar {
+            Menu {
+                Picker("Sort By", selection: $sort) {
+                    ForEach(LibrarySort.allCases) { Text($0.title).tag($0) }
+                }
+                if library != nil {
+                    Picker("Filter", selection: Binding(get: { query.filter }, set: { filter = $0 })) {
+                        ForEach(LibraryFilter.allCases) { Text($0.title).tag($0) }
+                    }
+                }
+            } label: {
+                Label("Sort and Filter", systemImage: "line.3.horizontal.decrease")
+            }
+        }
+        .task(id: query) {
+            guard loadedQuery != query else { return }
+            queryTask?.cancel()
+            items = []
+            nextOffset = 0
+            canLoadMore = false
+            await loadPage(offset: 0, query: query)
+        }
+        #if os(iOS)
+        .refreshable {
+            queryTask?.cancel()
+            await loadPage(offset: 0, query: query)
+        }
+        #endif
+        .onDisappear {
+            queryTask?.cancel()
+            loading = false
+        }
+    }
+
+    private func loadFirstPage() {
+        queryTask?.cancel()
+        queryTask = Task { await loadPage(offset: 0, query: query) }
+    }
+
+    private func loadMore() {
+        queryTask = Task { await loadPage(offset: nextOffset, query: query) }
+    }
+
+    private func loadPage(offset: Int, query: Query) async {
+        loading = true
+        error = nil
+        defer { if !Task.isCancelled { loading = false } }
+        do {
+            let result = try await catalog.browse(parent: library, offset: offset, sort: query.sort, filter: query.filter)
+            try Task.checkCancellation()
+            let existing = offset == 0 ? [] : items
+            var seen = Set(existing.map(\.id))
+            items = existing + result.items.filter { seen.insert($0.id).inserted }
+            loadedQuery = query
+            nextOffset = offset + result.items.count
+            canLoadMore = !result.items.isEmpty && (result.total.map { nextOffset < $0 } ?? (result.items.count >= MediaServer.pageSize))
+        } catch where Task.isCancelled {
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}

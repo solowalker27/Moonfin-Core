@@ -1,0 +1,118 @@
+import Foundation
+
+struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
+    struct UserData: Decodable, Hashable, Sendable {
+        var positionTicks: Int64?
+        var isFavorite: Bool?
+        var played: Bool?
+        var rating: Double?
+
+        enum CodingKeys: String, CodingKey {
+            case positionTicks = "PlaybackPositionTicks", isFavorite = "IsFavorite", played = "Played", rating = "Rating"
+        }
+    }
+
+    struct Person: Decodable, Hashable, Identifiable, Sendable {
+        let id: String
+        let name: String
+        let role: String?
+        let type: String?
+
+        enum CodingKeys: String, CodingKey { case id = "Id", name = "Name", role = "Role", type = "Type" }
+    }
+
+    struct Source: Decodable, Hashable, Identifiable, Sendable {
+        let id: String
+        let name: String?
+        let container: String?
+
+        enum CodingKeys: String, CodingKey { case id = "Id", name = "Name", container = "Container" }
+    }
+
+    let id: String
+    let name: String
+    let type: String
+    var collectionType: String?
+    var overview: String?
+    var productionYear: Int?
+    var officialRating: String?
+    var communityRating: Double?
+    var runtimeTicks: Int64?
+    var indexNumber: Int?
+    var parentIndexNumber: Int?
+    var seriesName: String?
+    var seriesID: String?
+    var album: String?
+    var artists: [String]?
+    var genres: [String]?
+    var people: [Person]?
+    var childCount: Int?
+    var imageTags: [String: String]?
+    var backdropImageTags: [String]?
+    var parentBackdropItemID: String?
+    var parentBackdropImageTags: [String]?
+    var userData: UserData?
+    var isFolder: Bool?
+    var mediaType: String?
+    var mediaSources: [Source]?
+    var preferredMediaSourceID: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id = "Id", name = "Name", type = "Type", collectionType = "CollectionType", overview = "Overview"
+        case productionYear = "ProductionYear", officialRating = "OfficialRating", communityRating = "CommunityRating"
+        case runtimeTicks = "RunTimeTicks", indexNumber = "IndexNumber", parentIndexNumber = "ParentIndexNumber"
+        case seriesName = "SeriesName", seriesID = "SeriesId", album = "Album", artists = "Artists", genres = "Genres"
+        case people = "People", childCount = "ChildCount", imageTags = "ImageTags", backdropImageTags = "BackdropImageTags"
+        case parentBackdropItemID = "ParentBackdropItemId", parentBackdropImageTags = "ParentBackdropImageTags"
+        case userData = "UserData", isFolder = "IsFolder", mediaType = "MediaType", mediaSources = "MediaSources"
+    }
+
+    var isPlayable: Bool {
+        switch type {
+        case "Movie", "Episode", "Audio", "AudioBook", "Audiobook", "Video", "MusicVideo", "Trailer", "TvChannel": true
+        default: mediaType == "Video" || mediaType == "Audio"
+        }
+    }
+
+    var hasChildren: Bool {
+        switch type {
+        case "Series", "Season", "CollectionFolder", "Folder", "BoxSet", "Playlist", "MusicAlbum", "MusicArtist", "Person": true
+        default: isFolder == true
+        }
+    }
+
+    var progress: Double {
+        guard let position = userData?.positionTicks, let runtimeTicks, runtimeTicks > 0 else { return 0 }
+        return min(max(Double(position) / Double(runtimeTicks), 0), 1)
+    }
+
+    var metadata: String {
+        var parts: [String] = []
+        if let seriesName { parts.append(seriesName) }
+        if let parentIndexNumber, let indexNumber { parts.append("S\(parentIndexNumber) E\(indexNumber)") }
+        if let artists, !artists.isEmpty { parts.append(artists.joined(separator: ", ")) }
+        if let productionYear { parts.append(String(productionYear)) }
+        return parts.joined(separator: " • ")
+    }
+
+    var artworkSymbol: String {
+        switch collectionType ?? type {
+        case "movies", "Movie", "Video", "Trailer": "film"
+        case "tvshows", "Series", "Season", "Episode", "TvChannel": "tv"
+        case "music", "MusicAlbum", "MusicArtist", "Audio", "MusicVideo": "music.note"
+        case "books", "Book", "AudioBook", "Audiobook": "book"
+        case "Playlist", "playlists": "music.note.list"
+        case "BoxSet", "boxsets": "rectangle.stack"
+        case "Person": "person.crop.circle"
+        case "Photo": "photo"
+        default: "folder"
+        }
+    }
+}
+
+struct MediaPage: Decodable, Sendable {
+    let items: [MediaItem]
+    let total: Int?
+
+    enum CodingKeys: String, CodingKey { case items = "Items", total = "TotalRecordCount" }
+}
