@@ -50,9 +50,13 @@ Run `python3 native-apple/Integration/run-plex-download-fixture.py` to serve a p
 
 Run `python3 native-apple/Integration/run-federated-search-fixture.py` and set `TEST_RUNNER_MOONFIN_FEDERATED_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/FederatedSearchUITests`. Two loopback server paths require independent credentials and return the same item ID. The UI tests verify both results in Search and merged Movies, then exercise the server-backed PIN before opening the selected title.
 
+The same fixture covers delayed People results and Live TV searches. It releases the People response after Movies is selected and verifies that the app preserves the selected category after People appears.
+
 ## Seerr discovery fixture
 
 Run `python3 native-apple/Integration/run-seerr-discovery-fixture.py` and set `TEST_RUNNER_MOONFIN_SEERR_DISCOVERY_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/SeerrDiscoveryUITests`. The tests enter Discover through the signed-in Libraries tab, page through the watchlist, add and remove a movie, and filter by genre.
+
+Run `python3 native-apple/Integration/run-seerr-details-fixture.py` and set `TEST_RUNNER_MOONFIN_SEERR_DETAILS_FIXTURE_URL` when running `MoonfinNativeUITests/SeerrDetailsUITests`. The signed-in fixture covers regional provider information, a cast member's filmography, and paged recommendations.
 
 ## Moonbase server messages fixture
 

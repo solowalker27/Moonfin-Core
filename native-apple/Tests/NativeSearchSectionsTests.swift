@@ -66,7 +66,7 @@ final class NativeSearchSectionsTests: XCTestCase {
         XCTAssertEqual(query?.first(where: { $0.name == "SearchTerm" })?.value, "Carrie Fisher")
         let data = Data(#"{"MediaContainer":{"Hub":[{"type":"movie","Metadata":[{"ratingKey":"1","title":"Movie","type":"movie"}]},{"type":"actor","Directory":[{"id":13,"tag":"Carrie Fisher","thumb":"/people/13/photo"}]},{"type":"director","Directory":[{"id":14,"tag":"Carrie Fisher"}]}]}}"#.utf8)
         let people = try PlexCatalog.decodePage(data, endpoint: .peopleSearch("Carrie Fisher")).items
-        XCTAssertEqual(people.map(\.id), ["plex-person-13"])
+        XCTAssertEqual(people.map(\.id), ["plex-person:13"])
         XCTAssertEqual(people.map(\.type), ["Person"])
     }
 

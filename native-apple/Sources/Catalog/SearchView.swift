@@ -6,11 +6,13 @@ struct SearchView: View {
     let open: (MediaItem) -> Void
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @State private var query = ""
-    @State private var results: [MediaItem] = []
+    @State private var responses: [NativeSearchSections.Phase: NativeSearchSections.Response] = [:]
+    @State private var loadedQuery: SearchQuery?
+    @State private var selectedCategory: NativeSearchSections.Category?
+    @State private var channelLineups = SearchChannelLineups()
     @State private var error: String?
-    @State private var mergedResults: FederatedSearch.Response?
     @State private var foreignSelection: FederatedSearch.Hit?
-    @State private var loading = false
+    @State private var pending = Set<NativeSearchSections.Phase>()
     @State private var smartAvailability: NativeSmartSearch.Availability?
     @State private var smartResults: NativeSmartSearchResult?
     @State private var answeredTerm: String?
@@ -27,12 +29,14 @@ struct SearchView: View {
 
     private var canSearchOtherServers: Bool { !kidsModePolicy.enabled && accounts.federatedSearchSources.count > 1 }
     private var searchQuery: SearchQuery {
-        SearchQuery(term: term, sources: canSearchOtherServers && searchOtherOpenServers ? accounts.federatedSearchSources : [])
+        SearchQuery(term: term, sources: canSearchOtherServers && searchOtherOpenServers ? accounts.federatedSearchSources : [],
+                    channelSearchAllowed: kidsModePolicy.allows(.liveTV))
     }
 
-    private struct SearchQuery: Equatable {
+    private struct SearchQuery: Equatable, Sendable {
         let term: String
         let sources: [ServerSession]
+        let channelSearchAllowed: Bool
     }
 
     private struct SmartQuery: Equatable {
@@ -44,12 +48,15 @@ struct SearchView: View {
         let supplemented = answeredTerm == term && smartAllowed ? smartResults : nil
         let relevant = kidsModePolicy.visibleItems(supplemented?.items ?? [])
         let relevantIDs = Set(relevant.map(\.id))
-        let visibleResults = kidsModePolicy.visibleItems(results).filter { !relevantIDs.contains($0.id) }
-        let merged = searchQuery.sources.isEmpty ? nil : mergedResults
-        let mergedHits = merged?.hits.filter { hit in
-            searchQuery.sources.contains(hit.session) &&
-                (hit.session.accountID != accountID || !relevantIDs.contains(hit.item.id))
-        } ?? []
+        let current = loadedQuery == searchQuery ? responses : [:]
+        let groups = NativeSearchSections.groups(
+            titles: visible(current[.titles]?.matches ?? [], excluding: relevantIDs),
+            people: visible(current[.people]?.matches ?? [], excluding: relevantIDs),
+            channels: searchQuery.channelSearchAllowed ? visible(current[.channels]?.matches ?? [], excluding: relevantIDs) : []
+        )
+        let selectedGroups = groups.filter { selectedCategory == nil || selectedCategory == $0.category }
+        let loading = loadedQuery != searchQuery || !pending.isEmpty
+        let unavailable = (current[.titles]?.failedServerCount ?? 0) > 0
         let seerrResults = seerrStatus?.authenticated == true && !kidsModePolicy.enabled ? supplemented?.seerr ?? [] : []
         Group {
             if term.isEmpty {
@@ -58,13 +65,14 @@ struct SearchView: View {
                 } else {
                     recentSearches
                 }
-            } else if relevant.isEmpty && seerrResults.isEmpty && loading {
+            } else if relevant.isEmpty && groups.isEmpty && seerrResults.isEmpty && loading {
                 ProgressView("Searching")
-            } else if relevant.isEmpty && seerrResults.isEmpty, let error {
+            } else if relevant.isEmpty && groups.isEmpty && seerrResults.isEmpty,
+                      loadedQuery == searchQuery, let error {
                 ContentUnavailableView("Search Unavailable", systemImage: "wifi.exclamationmark", description: Text(error))
-            } else if relevant.isEmpty && visibleResults.isEmpty && mergedHits.isEmpty && seerrResults.isEmpty {
+            } else if relevant.isEmpty && groups.isEmpty && seerrResults.isEmpty {
                 VStack {
-                    if let merged, merged.failedServerCount > 0 { unavailableServers }
+                    if unavailable { unavailableServers }
                     ContentUnavailableView.search(text: term)
                         .accessibilityIdentifier("catalog.search.empty")
                 }
@@ -72,9 +80,23 @@ struct SearchView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
                         if !relevant.isEmpty { grid(relevant, title: "Smart Search") }
-                        if !visibleResults.isEmpty { grid(visibleResults, title: relevant.isEmpty ? nil : "Library Results") }
-                        if let merged, merged.failedServerCount > 0 { unavailableServers }
-                        if !mergedHits.isEmpty { mergedGrid(mergedHits) }
+                        if unavailable { unavailableServers }
+                        if !groups.isEmpty {
+                            Picker("Result Category", selection: $selectedCategory) {
+                                Text("All Results").tag(nil as NativeSearchSections.Category?)
+                                ForEach(groups) { group in
+                                    Text(group.category.rawValue).tag(Optional(group.category))
+                                }
+                            }
+                            #if os(iOS)
+                            .pickerStyle(.menu)
+                            #endif
+                            .accessibilityValue(selectedCategory?.rawValue ?? "All Results")
+                            .accessibilityIdentifier("catalog.search.category")
+                        }
+                        ForEach(selectedGroups) { group in
+                            resultGroup(group)
+                        }
                         if let server = catalog.server, !seerrResults.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text("Smart Search on Seerr").font(.title2.bold()).accessibilityAddTraits(.isHeader)
@@ -113,6 +135,7 @@ struct SearchView: View {
             }
         }
         .modifier(FederatedTitleGate(accounts: accounts, tab: .search, selection: $foreignSelection))
+        .onChange(of: searchQuery) { selectedCategory = nil }
         .task(id: searchQuery) { await search(searchQuery) }
         .task(id: kidsModePolicy.enabled) { await checkSmartSearch() }
         .task(id: SmartQuery(term: term, allowed: smartAllowed)) { await smartSearch(term) }
@@ -154,27 +177,39 @@ struct SearchView: View {
             .foregroundStyle(.secondary)
     }
 
-    private func mergedGrid(_ hits: [FederatedSearch.Hit]) -> some View {
+    private func visible(_ matches: [NativeSearchSections.Match], excluding smartIDs: Set<String>) -> [NativeSearchSections.Match] {
+        matches.filter { match in
+            guard kidsModePolicy.allows(match.item) else { return false }
+            if let session = match.session, session != catalog.server?.session {
+                return searchQuery.sources.contains(session)
+            }
+            return !smartIDs.contains(match.item.id)
+        }
+    }
+
+    private func resultGroup(_ group: NativeSearchSections.Group) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("All Open Servers").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            Text(group.category.rawValue).font(.title2.bold()).accessibilityAddTraits(.isHeader)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: CatalogLayout.gridMinimum), spacing: CatalogLayout.spacing, alignment: .top)], spacing: 22) {
-                ForEach(hits) { hit in
+                ForEach(group.matches) { match in
+                    let foreignSession = match.session.flatMap { $0.accountID == accountID ? nil : $0 }
                     VStack(alignment: .leading, spacing: 4) {
-                        MediaTile(catalog: hit.session.accountID == accountID ? catalog : CatalogModel(session: hit.session),
-                                  item: hit.item) { item in
+                        MediaTile(catalog: foreignSession.map(CatalogModel.init(session:)) ?? catalog, item: match.item) { item in
                             remember(term)
-                            if hit.session.accountID == accountID {
-                                open(item)
+                            if let foreignSession {
+                                foreignSelection = FederatedSearch.Hit(session: foreignSession, item: item)
                             } else {
-                                foreignSelection = hit
+                                open(item)
                             }
                         }
-                        .accessibilityHint(hit.session.serverName)
-                        Text(hit.session.serverName)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .accessibilityHidden(true)
+                        .accessibilityHint(match.session?.serverName ?? match.item.metadata)
+                        if !searchQuery.sources.isEmpty, let session = match.session {
+                            Text(session.serverName)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .accessibilityHidden(true)
+                        }
                     }
                 }
             }
@@ -217,27 +252,66 @@ struct SearchView: View {
         } catch {}
     }
 
-    private func search(_ query: SearchQuery) async {
+    private func search(_ request: SearchQuery) async {
+        guard !Task.isCancelled, request == searchQuery else { return }
         error = nil
-        loading = !query.term.isEmpty
-        results = []
-        mergedResults = nil
-        guard !query.term.isEmpty else { return }
-        defer { if !Task.isCancelled { loading = false } }
-        do {
-            if !catalog.isDemo { try await Task.sleep(for: .milliseconds(250)) }
-            if query.sources.isEmpty {
-                let items = try await catalog.search(query.term)
-                try Task.checkCancellation()
-                results = items
-            } else {
-                let response = try await FederatedSearch().search(query.term, sources: query.sources)
-                try Task.checkCancellation()
-                mergedResults = response
+        responses = [:]
+        loadedQuery = request
+        pending = [.titles]
+        let sources = request.sources.isEmpty ? catalog.server.map { [$0.session] } ?? [] : request.sources
+        let channelSources = request.channelSearchAllowed ? sources.filter { $0.kind != .plex } : []
+        let lineups = channelLineups
+        await lineups.retain(channelSources)
+        guard !Task.isCancelled, request == searchQuery else { return }
+        guard !request.term.isEmpty else {
+            pending = []
+            return
+        }
+        let canSearchExtras = !request.term.lowercased().hasPrefix("studio:")
+        var phases: [NativeSearchSections.Phase] = [.titles]
+        if canSearchExtras, !sources.isEmpty { phases.append(.people) }
+        if canSearchExtras, !channelSources.isEmpty { phases.append(.channels) }
+        pending = Set(phases)
+
+        let localCatalog = catalog
+        if !catalog.isDemo {
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+        }
+
+        await NativeSearchSections().run(phases: phases) { phase in
+            if sources.isEmpty {
+                let items = try await localCatalog.search(request.term)
+                return .init(matches: items.map { .init(item: $0, session: nil) })
             }
-        } catch where Task.isCancelled {
-        } catch {
-            self.error = error.localizedDescription
+            if phase == .titles, request.sources.isEmpty, let source = sources.first {
+                let items = try await MediaServer(session: source).page(.search(request.term)).items
+                return .init(matches: items.map { .init(item: $0, session: source) })
+            }
+            let response = switch phase {
+            case .titles:
+                try await FederatedSearch().search(request.term, sources: sources)
+            case .people:
+                try await FederatedSearch { source, term in
+                    try await MediaServer(session: source).page(.peopleSearch(term)).items
+                }.search(request.term, sources: sources)
+            case .channels:
+                try await FederatedSearch { source, term in
+                    let items = try await lineups.channels(for: source)
+                    let matches = items.map { NativeSearchSections.Match(item: $0, session: source) }
+                    return NativeSearchSections.channelMatches(term, in: matches).map(\.item)
+                }.search(request.term, sources: channelSources)
+            }
+            return .init(matches: response.hits.map { .init(item: $0.item, session: $0.session) },
+                         failedServerCount: response.failedServerCount)
+        } publish: { phase, result in
+            guard !Task.isCancelled, request == searchQuery else { return }
+            pending.remove(phase)
+            switch result {
+            case .success(let response):
+                responses[phase] = response
+            case .failure(let failure):
+                if phase == .titles { error = failure.localizedDescription }
+            }
         }
     }
 }

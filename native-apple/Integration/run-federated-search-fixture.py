@@ -4,11 +4,18 @@
 import argparse
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Event
 from urllib.parse import parse_qs, urlsplit
 
 
 class FixtureHandler(BaseHTTPRequestHandler):
+    people_ready = Event()
+
     def do_GET(self):
+        if self.path == "/release-people":
+            self.people_ready.set()
+            self.reply({})
+            return
         target = self.target()
         if target is None:
             return
@@ -23,10 +30,22 @@ class FixtureHandler(BaseHTTPRequestHandler):
         elif path == "/Users/fixture/Views":
             self.page([{"Id": "movies", "Name": f"{server.title()} Movies", "Type": "CollectionFolder",
                         "CollectionType": "movies"}])
+        elif path == "/Persons":
+            if query.get("SearchTerm", [""])[0].casefold() == "alice":
+                self.people_ready.wait(timeout=30)
+                self.page([{"Id": "alice-person", "Name": "Alice Actor"}])
+            else:
+                self.page([])
+        elif path == "/LiveTv/Channels":
+            self.page([{"Id": "fixture-channel", "Name": "Télé Culture", "ChannelNumber": "7"}])
         elif path == "/Users/fixture/Items" and "SearchTerm" in query:
             term = query["SearchTerm"][0].casefold()
             item = self.movie(server, "Alien")
-            self.page([item] if term in item["Name"].casefold() else [])
+            if term == "alice":
+                self.page([{"Id": "alice-film", "Name": "Alice Film", "Type": "Movie"},
+                           {"Id": "alice-show", "Name": "Alice Show", "Type": "Series"}])
+            else:
+                self.page([item] if term in item["Name"].casefold() else [])
         elif path == "/Users/fixture/Items" and query.get("ParentId") == ["movies"]:
             self.page([self.movie(server, "Alien")])
         elif path == "/Users/fixture/Items/shared":

@@ -1,0 +1,126 @@
+import Foundation
+
+struct NativeSearchSections: Sendable {
+    enum Phase: Hashable, Sendable { case titles, people, channels }
+
+    struct Match: Equatable, Identifiable, Sendable {
+        struct ID: Hashable, Sendable {
+            let account: String?
+            let item: String
+        }
+
+        let item: MediaItem
+        let session: ServerSession?
+        var id: ID { ID(account: session?.accountID, item: item.id) }
+    }
+
+    struct Response: Sendable {
+        let matches: [Match]
+        var failedServerCount = 0
+    }
+
+    enum Category: String, CaseIterable, Identifiable, Sendable {
+        case books = "Books", audiobooks = "Audiobooks", movies = "Movies", shows = "TV Shows"
+        case seasons = "Seasons", episodes = "Episodes", videos = "Videos", musicVideos = "Music Videos"
+        case trailers = "Trailers", programs = "Programs", channels = "Channels", playlists = "Playlists"
+        case artists = "Artists", albums = "Albums", songs = "Songs", photoAlbums = "Photo Albums"
+        case photos = "Photos", collections = "Collections", people = "People", folders = "Folders", other = "Other Results"
+
+        var id: Self { self }
+
+        init(type: String) {
+            self = switch type {
+            case "Book": .books
+            case "AudioBook", "Audiobook": .audiobooks
+            case "Movie": .movies
+            case "Series": .shows
+            case "Season": .seasons
+            case "Episode": .episodes
+            case "Video": .videos
+            case "MusicVideo": .musicVideos
+            case "Trailer": .trailers
+            case "Program": .programs
+            case "LiveTvChannel", "TvChannel": .channels
+            case "Playlist": .playlists
+            case "MusicArtist", "AlbumArtist": .artists
+            case "MusicAlbum": .albums
+            case "Audio": .songs
+            case "PhotoAlbum": .photoAlbums
+            case "Photo": .photos
+            case "BoxSet": .collections
+            case "Person": .people
+            case "Folder", "CollectionFolder", "UserView": .folders
+            default: .other
+            }
+        }
+    }
+
+    struct Group: Identifiable {
+        let category: Category
+        let matches: [Match]
+        var id: Category { category }
+    }
+
+    typealias Loader = @Sendable (Phase) async throws -> Response
+
+    func run(phases: [Phase], load: @escaping Loader,
+             publish: @MainActor (Phase, Result<Response, Error>) -> Void) async {
+        await withTaskGroup(of: (Phase, Result<Response, Error>).self) { group in
+            for phase in phases {
+                group.addTask {
+                    do {
+                        return (phase, .success(try await load(phase)))
+                    } catch {
+                        return (phase, .failure(error))
+                    }
+                }
+            }
+            for await (phase, response) in group {
+                if Task.isCancelled { return }
+                await publish(phase, response)
+            }
+        }
+    }
+
+    static func groups(titles: [Match], people: [Match], channels: [Match]) -> [Group] {
+        var known = Set<Match.ID>()
+        var matches: [Category: [Match]] = [:]
+        for match in titles + people + channels where known.insert(match.id).inserted {
+            matches[Category(type: match.item.type), default: []].append(match)
+        }
+        return Category.allCases.compactMap { category in matches[category].map { Group(category: category, matches: $0) } }
+    }
+
+    static func channelMatches(_ term: String, in lineup: [Match]) -> [Match] {
+        let word = term.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !word.isEmpty, !word.lowercased().hasPrefix("studio:") else { return [] }
+        return lineup.filter {
+            Category(type: $0.item.type) == .channels && $0.item.name.localizedStandardContains(word)
+        }
+    }
+}
+
+actor SearchChannelLineups {
+    private struct Lineup {
+        let session: ServerSession
+        let items: [MediaItem]
+    }
+
+    private var cached: [String: Lineup] = [:]
+
+    func retain(_ sources: [ServerSession]) {
+        cached = cached.filter { sources.contains($0.value.session) }
+    }
+
+    func channels(for session: ServerSession) async throws -> [MediaItem] {
+        if let lineup = cached[session.accountID], lineup.session == session { return lineup.items }
+        let channels = try await LiveTVClient(session: session).channels()
+        try Task.checkCancellation()
+        let items = channels.map {
+            MediaItem(id: $0.id, name: $0.name, type: "TvChannel", overview: $0.currentProgram?.title,
+                      runtimeTicks: $0.runtimeTicks)
+        }
+        cached[session.accountID] = Lineup(session: session, items: items)
+        return items
+    }
+}

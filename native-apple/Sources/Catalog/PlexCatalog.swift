@@ -84,6 +84,8 @@ enum PlexCatalog {
             return paged(Route(path: path, query: parameters), offset: offset)
         case .search(let term):
             return route("/hubs/search", ("query", term), ("includeCollections", "1"), ("limit", "60"))
+        case .peopleSearch(let term):
+            return route("/hubs/search", ("query", term), ("limit", "24"))
         case .detail(let id):
             if id.hasPrefix(personPrefix) {
                 let person = String(id.dropFirst(personPrefix.count))
@@ -147,6 +149,13 @@ enum PlexCatalog {
         if case .libraries = endpoint {
             let items = (container.directories ?? []).compactMap { $0.library }
             return MediaPage(items: items, total: items.count)
+        }
+        if case .peopleSearch = endpoint {
+            let roles = ["actor", "director", "writer"]
+            let entries = (container.hubs ?? []).filter { roles.contains($0.type ?? "") }.flatMap { $0.directories ?? [] }
+            var names = Set<String>()
+            let people = entries.compactMap(\.person).filter { names.insert($0.name.lowercased()).inserted }
+            return MediaPage(items: people, total: people.count)
         }
         let entries: [Entry]
         let metadata = container.metadata ?? []
@@ -259,10 +268,11 @@ enum PlexCatalog {
         let metadata: [Entry]?
         let directories: [Directory]?
         let hubs: [Container]?
+        let type: String?
         let totalSize: Int?
         let librarySectionID: NumericID?
         enum CodingKeys: String, CodingKey {
-            case metadata = "Metadata", directories = "Directory", hubs = "Hub", totalSize, librarySectionID
+            case metadata = "Metadata", directories = "Directory", hubs = "Hub", totalSize, librarySectionID, type
         }
     }
 
@@ -270,6 +280,15 @@ enum PlexCatalog {
         let key: String?
         let title: String?
         let type: String?
+        let id: NumericID?
+        let tag: String?
+        let thumb: String?
+
+        var person: MediaItem? {
+            guard let id = id?.value, id.isPlexNumber, let tag else { return nil }
+            return MediaItem(id: PlexCatalog.personPrefix + id, name: tag, type: "Person", imageTags: thumb.map { ["Primary": $0] })
+        }
+
         var library: MediaItem? {
             guard let key, key.isPlexNumber, let title else { return nil }
             let collection = switch type {

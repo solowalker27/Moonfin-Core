@@ -97,6 +97,7 @@ struct MediaServer: Sendable {
         case libraries
         case items(parentID: String?, startIndex: Int, sort: LibrarySort, filter: LibraryFilter)
         case search(String)
+        case peopleSearch(String)
         case detail(String)
         case resume(startIndex: Int?)
         case nextUp(startIndex: Int?)
@@ -229,7 +230,10 @@ struct MediaServer: Sendable {
                 ("Filters", filter == .all ? nil : filter.rawValue), ("EnableTotalRecordCount", "true"))
         case .search(let term):
             return try get(items, ("SearchTerm", term), ("Recursive", "true"), ("Limit", "60"), ("Fields", cardFields),
-                ("IncludeItemTypes", "Movie,Series,Episode,Video,MusicAlbum,MusicArtist,MusicVideo,Audio,AudioBook,Book,BoxSet,Person"))
+                ("IncludeItemTypes", "Movie,Series,Season,Episode,Video,MusicAlbum,MusicArtist,MusicVideo,Audio,AudioBook,Book,BoxSet,Trailer,Program,Playlist,Photo,PhotoAlbum,Folder"))
+        case .peopleSearch(let term):
+            return try get(["Persons"], ("UserId", session.userID), ("SearchTerm", term), ("Limit", "24"),
+                           ("EnableImageTypes", "Primary"))
         case .detail(let id):
             return try get(items + [id], ("Fields", "Overview,People,Genres,ChildCount,UserData,MediaSources,Studios,ParentId,ProviderIds"))
         case .resume(let offset):
@@ -307,10 +311,28 @@ struct MediaServer: Sendable {
         let data = try await send(request(for: endpoint))
         if session.kind == .plex { return try PlexCatalog.decodePage(data, endpoint: endpoint) }
         let decoder = JSONDecoder()
+        if case .peopleSearch = endpoint {
+            let result = try decoder.decode(PeopleSearchPage.self, from: data)
+            return MediaPage(items: result.items.map(\.mediaItem), total: result.total)
+        }
         if let items = try? decoder.decode([MediaItem].self, from: data) {
             return MediaPage(items: items, total: items.count)
         }
         return try decoder.decode(MediaPage.self, from: data)
+    }
+
+    private struct PeopleSearchPage: Decodable {
+        struct Person: Decodable {
+            let id: String
+            let name: String
+            let imageTags: [String: String]?
+            enum CodingKeys: String, CodingKey { case id = "Id", name = "Name", imageTags = "ImageTags" }
+            var mediaItem: MediaItem { MediaItem(id: id, name: name, type: "Person", imageTags: imageTags) }
+        }
+
+        let items: [Person]
+        let total: Int?
+        enum CodingKeys: String, CodingKey { case items = "Items", total = "TotalRecordCount" }
     }
 
     func item(_ id: String) async throws -> MediaItem {

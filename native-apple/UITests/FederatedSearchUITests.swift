@@ -30,22 +30,62 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
+    func testPeopleArrivingLateKeepsTheSelectedMovieCategoryAndChannelNamesAreSearchable() async throws {
+        let url = try fixtureURL()
+        let app = launchChooser()
+        signIn(on: url.appendingPathComponent("alpha"), with: app)
+        tap(app.tabBars.buttons["Search"])
+
+        let field = app.searchFields.firstMatch
+        tap(field)
+        field.typeText("Alice")
+        XCTAssertTrue(app.buttons["Alice Film"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["Alice Actor"].exists)
+
+        let categories = app.descendants(matching: .any)["catalog.search.category"].firstMatch
+        tap(categories)
+        tap(app.buttons["Movies"])
+        XCTAssertFalse(app.buttons["Alice Show"].exists)
+
+        _ = try await URLSession.shared.data(from: url.appendingPathComponent("release-people"))
+        tap(categories)
+        XCTAssertTrue(app.buttons["People"].waitForExistence(timeout: 10))
+        XCTAssertEqual(categories.value as? String, "Movies")
+        tap(app.buttons["All Results"])
+        XCTAssertTrue(app.buttons["Alice Actor"].waitForExistence(timeout: 10))
+
+        tap(field)
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Alice".count) + "tele CULT")
+        XCTAssertTrue(app.buttons["Télé Culture"].waitForExistence(timeout: 10))
+    }
+
+    @MainActor
     private func launchWithTwoOpenServers() throws -> XCUIApplication {
+        let url = try fixtureURL()
+        let app = launchChooser()
+        signIn(on: url.appendingPathComponent("alpha"), with: app)
+        tap(app.tabBars.buttons["Settings"])
+        tap(app.buttons["Switch or Add Account"])
+        signIn(on: url.appendingPathComponent("beta"), with: app)
+        return app
+    }
+
+    private func fixtureURL() throws -> URL {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_FEDERATED_FIXTURE_URL"],
               let url = URL(string: address), url.host == "127.0.0.1" else {
             throw XCTSkip("Run this opt-in test with the local multi-server search fixture.")
         }
+        return url
+    }
 
+    @MainActor
+    private func launchChooser() -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
                                "-alwaysAuthenticateSavedProfiles", "NO"]
         app.launch()
 
-        signIn(on: url.appendingPathComponent("alpha"), with: app)
-        tap(app.tabBars.buttons["Settings"])
-        tap(app.buttons["Switch or Add Account"])
-        signIn(on: url.appendingPathComponent("beta"), with: app)
         return app
     }
 
