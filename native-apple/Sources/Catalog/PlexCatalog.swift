@@ -29,6 +29,10 @@ enum PlexCatalog {
         }
     }
 
+    enum PlaybackMetadataError: Error {
+        case missingPartDurations([String])
+    }
+
     static func route(for endpoint: MediaServer.Endpoint) throws -> Route {
         func route(_ path: String, _ parameters: (String, String)...) -> Route {
             Route(path: path, query: parameters.map { URLQueryItem(name: $0.0, value: $0.1) })
@@ -159,7 +163,7 @@ enum PlexCatalog {
         return (container?.metadata?.first?.librarySectionID ?? container?.librarySectionID)?.value
     }
 
-    static func decodePlayback(_ data: Data, preferredID: String?) throws -> Playable {
+    static func decodePlayback(_ data: Data, preferredID: String?, partDurations: [String: Int64] = [:]) throws -> Playable {
         guard let item = try JSONDecoder().decode(Response.self, from: data).container?.metadata?.first,
               let versions = item.media, !versions.isEmpty else { throw MediaServerError.invalidResponse }
         let index: Int
@@ -179,10 +183,16 @@ enum PlexCatalog {
                             runtime: runtime, mediaIndex: index)
         }
 
+        let durations = parts.map { part -> Int64? in
+            if let duration = part.duration, duration > 0 { return duration }
+            return partDurations[part.key].flatMap { $0 > 0 ? $0 : nil }
+        }
+        let missing = zip(parts, durations).compactMap { part, duration in duration == nil ? part.key : nil }
+        guard missing.isEmpty else { throw PlaybackMetadataError.missingPartDurations(missing) }
+
         var offset: Int64 = 0
         var playableParts: [Playable.Part] = []
-        for part in parts {
-            guard let duration = part.duration, duration > 0 else { throw MediaServerError.invalidResponse }
+        for (part, duration) in zip(parts, durations.compactMap { $0 }) {
             let total = offset.addingReportingOverflow(duration)
             guard !total.overflow else { throw MediaServerError.invalidResponse }
             playableParts.append(Playable.Part(key: part.key, offset: Double(offset) / 1_000))

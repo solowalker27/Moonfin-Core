@@ -1,7 +1,9 @@
+import AVFoundation
 import Foundation
 
 struct PlexStreamClient {
     typealias Transport = (URLRequest) async throws -> Data
+    typealias DurationProbe = (URL) async throws -> Double
 
     private static let videoProfile =
         "add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mpegts&videoCodec=h264&audioCodec=aac)"
@@ -12,14 +14,44 @@ struct PlexStreamClient {
     let deviceID: String
     let token: String
     var transport: Transport = MediaServer.sendRequest
+    var durationProbe: DurationProbe = { url in
+        let asset = AVURLAsset(url: url)
+        return try await withTaskCancellationHandler {
+            try await asset.load(.duration).seconds
+        } onCancel: {
+            asset.cancelLoading()
+        }
+    }
 
     func resolve(_ playback: PlaybackRequest, forceTranscoding: Bool, initialTime: Double? = nil) async throws -> PlaybackServer.Stream {
         let data = try await send(PlexCatalog.route(for: .detail(playback.itemID)))
-        let media = try PlexCatalog.decodePlayback(data, preferredID: playback.mediaSourceID)
+        let media = try await playbackMetadata(data, sourceID: playback.mediaSourceID)
         let requestedPosition = initialTime ?? Double(playback.resumeTicks) / 10_000_000
         let transcode = forceTranscoding || playback.maxStreamingBitrate != nil
         return try await resolvePart(media.partIndex(at: requestedPosition), of: media, playback: playback,
                                      logicalSessionID: UUID().uuidString, transcode: transcode)
+    }
+
+    private func playbackMetadata(_ data: Data, sourceID: String?) async throws -> PlexCatalog.Playable {
+        do {
+            return try PlexCatalog.decodePlayback(data, preferredID: sourceID)
+        } catch PlexCatalog.PlaybackMetadataError.missingPartDurations(let keys) {
+            let parts = try keys.map { key in
+                let url = try PlexCatalog.url(base: baseURL, path: key, query: identity, token: token)
+                return (key, url)
+            }
+            var durations: [String: Int64] = [:]
+            for (key, url) in parts where durations[key] == nil {
+                try Task.checkCancellation()
+                let seconds = try? await durationProbe(url)
+                try Task.checkCancellation()
+                guard let seconds, let milliseconds = Int64(exactly: (seconds * 1_000).rounded()), milliseconds > 0 else {
+                    throw PlaybackFailure("Plex could not determine the duration of a file in this title.")
+                }
+                durations[key] = milliseconds
+            }
+            return try PlexCatalog.decodePlayback(data, preferredID: sourceID, partDurations: durations)
+        }
     }
 
     func resolvePart(_ index: Int, of media: PlexCatalog.Playable, playback: PlaybackRequest,
