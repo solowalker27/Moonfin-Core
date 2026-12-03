@@ -53,13 +53,21 @@ enum SeerrIssueStatus: Int {
     var title: String { self == .open ? "Open" : "Resolved" }
 }
 
-struct SeerrIssueUser: Decodable {
+struct SeerrIssueUser: Decodable, Sendable {
+    private struct Settings: Decodable, Sendable { let streamingRegion: String? }
+    private enum CodingKeys: String, CodingKey {
+        case id, displayName, username, email, permissions, settings, topLevelRegion = "streamingRegion"
+    }
+
+    private let settings: Settings?
+    private let topLevelRegion: String?
     let id: Int
     let displayName: String?
     let username: String?
     let email: String?
     let permissions: Int?
 
+    var streamingRegion: String? { topLevelRegion ?? settings?.streamingRegion }
     var displayTitle: String { displayName ?? username ?? email ?? "Unknown User" }
     var canManageIssues: Bool { hasPermission(1_048_576) }
     var canCreateIssues: Bool { canManageIssues || hasPermission(4_194_304) }
