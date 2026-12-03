@@ -898,6 +898,54 @@ static void test_vfs_dir_reports_subdir(const char *core_path,
 // callback returns, then exposes the selected port-0 device in word four of
 // its save state so this checks both properties without reaching into host
 // internals.
+static void test_disk_control(const char *core_path, const char *rom_path,
+                            const char *work_dir) {
+  char disk_rom[4096];
+  snprintf(disk_rom, sizeof(disk_rom), "%s/discs.rom", work_dir);
+  const char *modes[] = {"test-discs-extended", "test-discs-legacy", "test-discs-extended-no-close"};
+  lh_host *host = lh_create(LH_FORMAT_RGBA8888, make_callbacks());
+  CHECK(host != NULL, "create disk-control host");
+  if (!host) return;
+
+  for (size_t mode = 0; mode < sizeof(modes) / sizeof(modes[0]); mode++) {
+    write_rom(disk_rom, modes[mode]);
+    CHECK(lh_load(host, core_path, disk_rom, work_dir, work_dir, "disk-fixture", NULL, NULL, 0, NULL) == 0,
+          "load a core that registers disk callbacks");
+    lh_disk_state state = {0};
+    CHECK(lh_get_disk_state(host, &state) == 0 && state.image_count == 2 && state.image_index == 0 && !state.ejected,
+          "disk state is queried on the core thread before the first frame");
+    char label[64];
+    if (mode != 1) {
+      CHECK(lh_get_disk_label(host, 1, label, sizeof(label)) == 0 && strcmp(label, "Fixture Disc 2") == 0,
+            "extended disk control copies the second image label");
+    } else {
+      CHECK(lh_get_disk_label(host, 1, label, sizeof(label)) == -1, "legacy disk control has no labels");
+    }
+    CHECK(lh_insert_disk(host, 1) == -1, "a closed tray cannot swap disks");
+    CHECK(lh_start(host) == 0, "start disk fixture");
+    lh_pause(host);
+    CHECK(lh_set_disk_ejected(host, 1) == 0, "eject while paused");
+    CHECK(lh_insert_disk(host, 2) == -1, "an invalid image index is rejected");
+    CHECK(lh_get_disk_state(host, &state) == 0 && state.ejected && state.image_index == 0,
+          "an invalid index leaves the tray open and disk selection intact");
+    int refuses_close = mode == 2;
+    CHECK(lh_insert_disk(host, 1) == (refuses_close ? -1 : 0), "insert the second disc and report tray failures");
+    CHECK(lh_get_disk_state(host, &state) == 0 && state.ejected == refuses_close && state.image_index == 1,
+          "the current image and actual tray position reflect the core callbacks");
+    CHECK(lh_restart(host) == 0, "restart the disk core while paused");
+    CHECK(lh_get_disk_state(host, &state) == 0 && !state.ejected && state.image_index == 0,
+          "restart uses the new disk callbacks and resets the selection");
+    lh_stop(host);
+  }
+
+  CHECK(lh_load(host, core_path, rom_path, work_dir, work_dir, "plain-rom", NULL, NULL, 0, NULL) == 0,
+        "the same host can launch a core with no disk controls");
+  lh_disk_state absent = {0};
+  CHECK(lh_get_disk_state(host, &absent) == -1, "a new non-disk session does not inherit previous callbacks");
+  lh_destroy(host);
+  remove(disk_rom);
+}
+
 static void test_controller_types(const char *core_path, const char *rom_path,
                                   const char *work_dir) {
   printf("controller types:\n");
@@ -2706,6 +2754,7 @@ int main(int argc, char **argv) {
   test_vfs_zip(core_path, work_dir);
   test_vfs_dir_reports_subdir(core_path, rom_path, work_dir);
   test_controller_types(core_path, rom_path, work_dir);
+  test_disk_control(core_path, rom_path, work_dir);
   test_input_descriptors(core_path, rom_path, work_dir);
 
   test_format(core_path, rom_path, work_dir, LH_FORMAT_RGBA8888);

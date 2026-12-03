@@ -324,6 +324,23 @@ size_t lh_serialize_size(lh_host *host);
 int lh_serialize(lh_host *host, void *dst, size_t size);
 int lh_unserialize(lh_host *host, const void *src, size_t size);
 
+// Disk control for cores that supply it. All queries and changes run between
+// frames on the emulation thread, including when paused. Each returns zero
+// on success or -1 if the core cannot perform the request.
+typedef struct {
+  unsigned image_count;
+  // A value outside the image list represents an empty tray.
+  unsigned image_index;
+  int ejected;
+} lh_disk_state;
+
+int lh_get_disk_state(lh_host *host, lh_disk_state *out);
+int lh_get_disk_label(lh_host *host, unsigned index, char *out, size_t size);
+int lh_set_disk_ejected(lh_host *host, int ejected);
+// Selects the indexed image and closes an open tray. If closing fails, the
+// caller can query the new selection and the tray state.
+int lh_insert_disk(lh_host *host, unsigned index);
+
 // Core options. lh_option_count and lh_get_option read the definitions the core
 // published, and lh_set_option changes a value. lh_get_option fills [out] with
 // a self-contained copy taken under the host's option lock, so the caller owns

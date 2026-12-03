@@ -243,6 +243,10 @@ typedef enum {
   JOB_SERIALIZE,
   JOB_UNSERIALIZE,
   JOB_CONTROLLER_DEVICE,
+  JOB_DISK_STATE,
+  JOB_DISK_LABEL,
+  JOB_DISK_EJECT,
+  JOB_DISK_INSERT,
 } lh_job_kind;
 
 typedef struct {
@@ -254,6 +258,8 @@ typedef struct {
   int result_ok;
   int port;
   unsigned device;
+  unsigned image_index;
+  int ejected;
   int done;
 } lh_job;
 
@@ -301,6 +307,9 @@ struct lh_host {
 
   lh_core core;
   int core_loaded;
+  // The core can publish callbacks from its environment callback. Copy the
+  // table under jobs_lock, then call the copied functions on the core thread.
+  struct retro_disk_control_ext_callback disk_control;
 
   lh_av_info av;
   // Last geometry handed to cb.geometry_changed, so unchanged repeats are not
@@ -1376,6 +1385,16 @@ static bool RETRO_CALLCONV clear_all_thread_waits_cb(unsigned clear_threads,
   return true;
 }
 
+static bool register_disk_control(struct lh_host *h,
+                                  struct retro_disk_control_ext_callback disk) {
+  if (!disk.set_eject_state || !disk.get_eject_state || !disk.get_image_index ||
+      !disk.set_image_index || !disk.get_num_images) return false;
+  mutex_lock(&h->jobs_lock);
+  h->disk_control = disk;
+  mutex_unlock(&h->jobs_lock);
+  return true;
+}
+
 static bool RETRO_CALLCONV environment_cb(unsigned cmd, void *data) {
   struct lh_host *h = g_session;
   if (!h) return false;
@@ -1411,6 +1430,26 @@ static bool RETRO_CALLCONV environment_cb(unsigned cmd, void *data) {
       if (!data || !h->system_dir) return false;
       *(const char **)data = h->system_dir;
       return true;
+    case RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION:
+      if (!data) return false;
+      *(unsigned *)data = 1;
+      return true;
+    case RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE: {
+      if (!data) return false;
+      const struct retro_disk_control_callback *legacy = data;
+      struct retro_disk_control_ext_callback disk = {
+          .set_eject_state = legacy->set_eject_state,
+          .get_eject_state = legacy->get_eject_state,
+          .get_image_index = legacy->get_image_index,
+          .set_image_index = legacy->set_image_index,
+          .get_num_images = legacy->get_num_images,
+          .replace_image_index = legacy->replace_image_index,
+          .add_image_index = legacy->add_image_index,
+      };
+      return register_disk_control(h, disk);
+    }
+    case RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE:
+      return data && register_disk_control(h, *(const struct retro_disk_control_ext_callback *)data);
     case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: {
       if (!data) return false;
       unsigned fmt = *(const unsigned *)data;
@@ -2332,6 +2371,45 @@ static int16_t RETRO_CALLCONV input_state_cb(unsigned port, unsigned device,
 // Jobs.
 // ---------------------------------------------------------------------------
 
+static void execute_disk_job(struct lh_host *h, lh_job *job) {
+  mutex_lock(&h->jobs_lock);
+  struct retro_disk_control_ext_callback disk = h->disk_control;
+  mutex_unlock(&h->jobs_lock);
+  if (!h->core_loaded || !disk.get_num_images) return;
+  unsigned count = disk.get_num_images();
+  if (!count) return;
+
+  switch (job->kind) {
+    case JOB_DISK_STATE: {
+      lh_disk_state *out = job->buf;
+      out->image_count = count;
+      out->image_index = disk.get_image_index();
+      out->ejected = disk.get_eject_state();
+      job->result_ok = 1;
+      break;
+    }
+    case JOB_DISK_LABEL:
+      if (job->image_index < count && disk.get_image_label) {
+        char *label = job->buf;
+        bool found = disk.get_image_label(job->image_index, label, job->size);
+        label[job->size - 1] = '\0';
+        job->result_ok = found && label[0];
+      }
+      break;
+    case JOB_DISK_EJECT:
+      job->result_ok = disk.get_eject_state() == (job->ejected != 0) || disk.set_eject_state(job->ejected != 0);
+      break;
+    case JOB_DISK_INSERT:
+      if (job->image_index < count && disk.get_eject_state() &&
+          (disk.get_image_index() == job->image_index || disk.set_image_index(job->image_index))) {
+        job->result_ok = disk.set_eject_state(false);
+      }
+      break;
+    default:
+      break;
+  }
+}
+
 static void execute_job(struct lh_host *h, lh_job *job) {
   switch (job->kind) {
     case JOB_RESET:
@@ -2374,6 +2452,12 @@ static void execute_job(struct lh_host *h, lh_job *job) {
         reset_analog_queries(h);
         job->result_ok = 1;
       }
+      break;
+    case JOB_DISK_STATE:
+    case JOB_DISK_LABEL:
+    case JOB_DISK_EJECT:
+    case JOB_DISK_INSERT:
+      execute_disk_job(h, job);
       break;
   }
 }
@@ -2833,6 +2917,9 @@ static void unwind_failed_core(struct lh_host *h) {
 }
 
 static int open_core(struct lh_host *h) {
+  mutex_lock(&h->jobs_lock);
+  memset(&h->disk_control, 0, sizeof(h->disk_control));
+  mutex_unlock(&h->jobs_lock);
   h->core.handle = lib_open(h->core_path);
   if (!h->core.handle) {
 #ifdef _WIN32
@@ -3425,6 +3512,31 @@ int lh_unserialize(lh_host *h, const void *src, size_t size) {
   job.size = size;
   run_job(h, &job);
   return job.result_ok ? 0 : -1;
+}
+
+int lh_get_disk_state(lh_host *h, lh_disk_state *out) {
+  if (!h || !out) return -1;
+  lh_job job = {.kind = JOB_DISK_STATE, .buf = out};
+  return run_job(h, &job) == 0 && job.result_ok ? 0 : -1;
+}
+
+int lh_get_disk_label(lh_host *h, unsigned index, char *out, size_t size) {
+  if (!h || !out || !size) return -1;
+  out[0] = '\0';
+  lh_job job = {.kind = JOB_DISK_LABEL, .buf = out, .size = size, .image_index = index};
+  return run_job(h, &job) == 0 && job.result_ok ? 0 : -1;
+}
+
+int lh_set_disk_ejected(lh_host *h, int ejected) {
+  if (!h) return -1;
+  lh_job job = {.kind = JOB_DISK_EJECT, .ejected = ejected};
+  return run_job(h, &job) == 0 && job.result_ok ? 0 : -1;
+}
+
+int lh_insert_disk(lh_host *h, unsigned index) {
+  if (!h) return -1;
+  lh_job job = {.kind = JOB_DISK_INSERT, .image_index = index};
+  return run_job(h, &job) == 0 && job.result_ok ? 0 : -1;
 }
 
 int lh_option_count(lh_host *h) {

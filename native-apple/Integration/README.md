@@ -115,4 +115,4 @@ For an iPhone device build, populate `ios/game_host/cores` with `ios/game_host/b
 
 Moonbase saves use a read-before-upload comparison against the last synchronized data. The server currently accepts writes without version preconditions, so simultaneous writes from two devices can still race.
 
-The gameplay fixture also serves synthetic firmware and ZIP-delivered disc tracks. Moonfin stages BIOS files in the Libretro system directory and prepares archived PlayStation CUE tracks and M3U playlists for launch.
+The gameplay fixture also serves synthetic firmware and ZIP-delivered disc tracks. Moonfin stages BIOS files in the Libretro system directory, prepares archived PlayStation CUE tracks and M3U playlists, and switches discs in-session on cores that advertise disk control.

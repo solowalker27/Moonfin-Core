@@ -17,9 +17,14 @@ struct NativeGamePlaybackView: View {
     @State private var savesBusy = false
     @State private var saveMessage: String?
     @State private var showsSaveOptions = false
+    @State private var diskState: NativeGameDiskState?
+    @State private var showsDiskOptions = false
+    @State private var diskBusy = false
+    @State private var diskMessage: String?
 
     private var playbackSuspended: Bool {
         paused || scenePhase != .active || showsSaveOptions || savesBusy || saveMessage != nil
+            || showsDiskOptions || diskBusy || diskMessage != nil
     }
 
     var body: some View {
@@ -67,9 +72,12 @@ struct NativeGamePlaybackView: View {
                         .accessibilityIdentifier("games.pause")
                     }
                     ToolbarItem(placement: .primaryAction) {
-                            Button("Game Saves", systemImage: "tray.full") { showsSaveOptions = true }
-                        .disabled(frame == nil || savesBusy)
-                        .accessibilityIdentifier("games.saves")
+                        Button("Game Saves", systemImage: "tray.full") { showsSaveOptions = true }
+                            .disabled(frame == nil || savesBusy)
+                            .accessibilityIdentifier("games.saves")
+                    }
+                    ToolbarItem(placement: .primaryAction) {
+                        diskControls
                     }
                 }
                 .confirmationDialog("Game Saves", isPresented: $showsSaveOptions) {
@@ -89,12 +97,46 @@ struct NativeGamePlaybackView: View {
         }
     }
 
+    @ViewBuilder
+    private var diskControls: some View {
+        if let diskState, diskState.discs.count > 1 {
+            Button("Discs", systemImage: "opticaldisc") { showsDiskOptions = true }
+                .disabled(frame == nil || diskBusy || savesBusy)
+                .accessibilityIdentifier("games.discs")
+                .confirmationDialog("Discs", isPresented: $showsDiskOptions, titleVisibility: .visible) {
+                    if diskState.ejected {
+                        ForEach(diskState.discs) { disc in
+                            Button("Insert \(disc.name)") { Task { await changeDisk(to: disc.id) } }
+                        }
+                    } else {
+                        Button("Eject Disc") { Task { await changeDisk(to: nil) } }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    if diskState.ejected {
+                        Text("The disc tray is open.")
+                    } else if let inserted = diskState.discs.first(where: { $0.id == diskState.selectedIndex }) {
+                        Text("\(inserted.name) is inserted.")
+                    } else {
+                        Text("The disc tray is empty.")
+                    }
+                }
+                .alert("Discs", isPresented: Binding(get: { diskMessage != nil }, set: { if !$0 { diskMessage = nil } })) {
+                    Button("OK", role: .cancel) { diskMessage = nil }
+                } message: {
+                    Text(diskMessage ?? "")
+                }
+        }
+    }
+
     private func play() async {
         failure = nil
         frame = nil
         paused = false
         saveStore = nil
         saveMessage = nil
+        diskState = nil
+        diskMessage = nil
         let staging = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: staging) }
         var batteryStore: NativeGameSaveStore?
@@ -111,6 +153,7 @@ struct NativeGamePlaybackView: View {
                 systemDirectory: content.systemDirectory)
             batteryStore = store
             saveStore = store
+            diskState = await runner.diskState()
             await runner.setPaused(playbackSuspended)
             while !Task.isCancelled {
                 if let latest = try await runner.frame(), let image = latest.image {
@@ -127,6 +170,18 @@ struct NativeGamePlaybackView: View {
             // Leaving the view cancels play(), but the core has just flushed its battery save.
             Task { _ = try? await batteryStore.synchronize(.sram) }
         }
+    }
+
+    private func changeDisk(to index: Int?) async {
+        guard !diskBusy else { return }
+        diskBusy = true
+        defer { diskBusy = false }
+        do {
+            if let index { try await runner.insertDisk(index) } else { try await runner.ejectDisk() }
+        } catch {
+            diskMessage = error.localizedDescription
+        }
+        diskState = await runner.diskState()
     }
 
     private func saveState() async {
@@ -161,6 +216,7 @@ struct NativeGamePlaybackView: View {
                 return
             }
             try await runner.restoreState(state)
+            diskState = await runner.diskState()
             saveMessage = "Game state loaded."
         } catch {
             saveMessage = "Moonfin couldn’t load this game state."

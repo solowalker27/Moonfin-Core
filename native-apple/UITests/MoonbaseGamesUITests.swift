@@ -48,6 +48,23 @@ final class MoonbaseGamesUITests: XCTestCase {
         XCTAssertEqual(app.buttons["games.pause"].label, "Resume")
         tap(app.buttons["games.pause"])
         XCTAssertEqual(app.buttons["games.pause"].label, "Pause")
+        let discs = app.descendants(matching: .any)["games.discs"].firstMatch
+        tap(discs)
+        XCTAssertTrue(app.sheets.staticTexts["Fixture Disc 1 is inserted."].firstMatch.waitForExistence(timeout: 10))
+        tap(app.sheets.buttons["Eject Disc"].firstMatch)
+        tap(discs)
+        XCTAssertTrue(app.sheets.staticTexts["The disc tray is open."].firstMatch.waitForExistence(timeout: 10))
+        tap(app.sheets.buttons["Insert Fixture Disc 2"].firstMatch)
+        tap(discs)
+        let inserted = app.sheets.staticTexts["Fixture Disc 2 is inserted."].firstMatch
+        XCTAssertTrue(inserted.waitForExistence(timeout: 10))
+        let cancel = app.sheets.buttons["Cancel"].firstMatch
+        if cancel.exists {
+            cancel.tap()
+        } else {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.75)).tap()
+        }
+        XCTAssertTrue(inserted.waitForNonExistence(timeout: 10))
         tap(app.descendants(matching: .any)["games.saves"].firstMatch)
         tap(app.sheets.buttons["Save State"].firstMatch)
         XCTAssertTrue(app.alerts.staticTexts["Game state saved to Moonbase."].waitForExistence(timeout: 10))

@@ -10,6 +10,7 @@ enum NativeGameError: LocalizedError {
     case stopped
     case invalidDownload
     case invalidSave
+    case diskControlFailed
 
     var errorDescription: String? {
         switch self {
@@ -19,6 +20,7 @@ enum NativeGameError: LocalizedError {
         case .stopped: "The emulator stopped."
         case .invalidDownload: "Moonbase didn’t provide a usable game file."
         case .invalidSave: "Moonfin couldn’t read a usable game save."
+        case .diskControlFailed: "The emulator couldn’t change discs."
         }
     }
 }
@@ -43,6 +45,17 @@ struct NativeGameFrame: Sendable {
             bitmapInfo: [.byteOrder32Big, CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue)],
             provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
     }
+}
+
+struct NativeGameDiskState: Sendable {
+    struct Disc: Identifiable, Sendable {
+        let id: Int
+        let name: String
+    }
+
+    let discs: [Disc]
+    let selectedIndex: Int?
+    let ejected: Bool
 }
 
 actor NativeGameRunner {
@@ -132,6 +145,35 @@ actor NativeGameRunner {
         guard (1...MoonbaseGameSaveRemote.maximumBytes).contains(bytes.count) else { throw NativeGameError.invalidSave }
         let result = bytes.withUnsafeBytes { lh_unserialize(host, $0.baseAddress, $0.count) }
         guard result == 0 else { throw NativeGameError.invalidSave }
+    }
+
+    func diskState() -> NativeGameDiskState? {
+        guard let host = session?.host else { return nil }
+        var state = lh_disk_state()
+        guard lh_get_disk_state(host, &state) == 0 else { return nil }
+        let indices = 0..<min(Int(state.image_count), 64)
+        let discs = indices.map { index in
+            var bytes = [CChar](repeating: 0, count: 128)
+            let label = bytes.withUnsafeMutableBufferPointer { buffer -> String? in
+                guard let address = buffer.baseAddress,
+                      lh_get_disk_label(host, UInt32(index), address, buffer.count) == 0 else { return nil }
+                let text = String(cString: address).trimmingCharacters(in: .whitespacesAndNewlines)
+                return text.isEmpty ? nil : text
+            }
+            return NativeGameDiskState.Disc(id: index, name: label ?? "Disc \(index + 1)")
+        }
+        let index = Int(state.image_index)
+        return NativeGameDiskState(discs: discs, selectedIndex: indices.contains(index) ? index : nil, ejected: state.ejected != 0)
+    }
+
+    func ejectDisk() throws {
+        guard let host = session?.host else { throw NativeGameError.stopped }
+        guard lh_set_disk_ejected(host, 1) == 0 else { throw NativeGameError.diskControlFailed }
+    }
+
+    func insertDisk(_ index: Int) throws {
+        guard let host = session?.host else { throw NativeGameError.stopped }
+        guard let index = UInt32(exactly: index), lh_insert_disk(host, index) == 0 else { throw NativeGameError.diskControlFailed }
     }
 
     func close() {

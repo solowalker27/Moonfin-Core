@@ -602,8 +602,90 @@ static void write_pixel(uint8_t *dst, enum retro_pixel_format fmt, unsigned r,
   }
 }
 
+static unsigned stub_disc_index;
+static bool stub_disc_ejected;
+static bool stub_disc_refuses_close;
+
+static bool RETRO_CALLCONV stub_set_disc_ejected(bool ejected) {
+  if (stub_thread_id() != tid_init || (!ejected && stub_disc_refuses_close)) {
+    return false;
+  }
+  stub_disc_ejected = ejected;
+  return true;
+}
+
+static bool RETRO_CALLCONV stub_get_disc_ejected(void) {
+  return stub_thread_id() == tid_init && stub_disc_ejected;
+}
+
+static unsigned RETRO_CALLCONV stub_get_disc_index(void) {
+  return stub_thread_id() == tid_init ? stub_disc_index : 99;
+}
+
+static bool RETRO_CALLCONV stub_set_disc_index(unsigned index) {
+  if (stub_thread_id() != tid_init || !stub_disc_ejected || index >= 2) {
+    return false;
+  }
+  stub_disc_index = index;
+  return true;
+}
+
+static unsigned RETRO_CALLCONV stub_get_disc_count(void) {
+  return stub_thread_id() == tid_init ? 2 : 0;
+}
+
+static bool RETRO_CALLCONV stub_get_disc_label(unsigned index, char *s, size_t size) {
+  if (stub_thread_id() != tid_init || index >= 2) return false;
+  int written = snprintf(s, size, "Fixture Disc %u", index + 1);
+  return written > 0 && (size_t)written < size;
+}
+
+static bool RETRO_CALLCONV stub_replace_disc(unsigned index, const struct retro_game_info *game) {
+  (void)index;
+  (void)game;
+  return false;
+}
+
+static bool RETRO_CALLCONV stub_add_disc(void) { return false; }
+
+static bool content_starts_with(const struct retro_game_info *game, const char *marker) {
+  size_t length = strlen(marker);
+  return game && game->data && game->size >= length && memcmp(game->data, marker, length) == 0;
+}
+
+static bool stub_configure_discs(const struct retro_game_info *game) {
+  bool legacy = content_starts_with(game, "test-discs-legacy");
+  bool extended = content_starts_with(game, "test-discs-extended") ||
+                  content_starts_with(game, "repository game fixture");
+  if (!legacy && !extended) return true;
+
+  stub_disc_index = 0;
+  stub_disc_ejected = false;
+  stub_disc_refuses_close = content_starts_with(game, "test-discs-extended-no-close");
+  if (legacy) {
+    struct retro_disk_control_callback disk = {
+        stub_set_disc_ejected, stub_get_disc_ejected, stub_get_disc_index,
+        stub_set_disc_index, stub_get_disc_count, stub_replace_disc, stub_add_disc};
+    return env_cb(RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE, &disk);
+  }
+
+  unsigned version = 0;
+  if (!env_cb(RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION, &version) || version != 1) return false;
+  struct retro_disk_control_ext_callback disk = {
+      .set_eject_state = stub_set_disc_ejected,
+      .get_eject_state = stub_get_disc_ejected,
+      .get_image_index = stub_get_disc_index,
+      .set_image_index = stub_set_disc_index,
+      .get_num_images = stub_get_disc_count,
+      .replace_image_index = stub_replace_disc,
+      .add_image_index = stub_add_disc,
+      .get_image_label = stub_get_disc_label};
+  return env_cb(RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE, &disk);
+}
+
 bool retro_load_game(const struct retro_game_info *game) {
   tid_load = stub_thread_id();
+  if (!stub_configure_discs(game)) return false;
   shutdown_frame = 0;
   did_shutdown = 0;
   // Before any early return: the stub stays mapped between loads, so these
