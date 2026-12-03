@@ -11,7 +11,7 @@ enum ReaderError: LocalizedError {
         case .unsupportedArchive: "The book uses archive compression, encryption, or links that Moonfin can’t open."
         case .invalidPublication: "Moonfin couldn’t find readable chapters or pages in this book."
         case .missingResource: "The book doesn’t contain this page or resource."
-        case .unsupportedFormat: "Choose an EPUB, CBZ, PDF, image, or plain-text file."
+        case .unsupportedFormat: "Choose an EPUB, CBZ, CBT, PDF, image, or plain-text file."
         }
     }
 }
@@ -26,7 +26,7 @@ struct ReaderArchive: Sendable {
 
     private struct Entry: Sendable {
         let method: UInt16
-        let crc: UInt32
+        let crc: UInt32?
         let expandedSize: Int
         let bytes: Range<Int>
     }
@@ -42,6 +42,13 @@ struct ReaderArchive: Sendable {
         guard original.count <= limits.maximumArchiveBytes else { throw ReaderError.archiveTooLarge }
         // Slices of Data can have a nonzero startIndex; ZIP offsets start at zero.
         let data = original.startIndex == 0 ? original : Data(original)
+        if Self.hasTarHeader(data) {
+            self.entries = try ReaderTarArchive.entries(in: data, limits: limits).mapValues { range in
+                Entry(method: 0, crc: nil, expandedSize: range.count, bytes: range)
+            }
+            self.data = data
+            return
+        }
         let directoryEnd = try Self.directoryEnd(in: data)
         guard data.u16(directoryEnd + 4) == 0, data.u16(directoryEnd + 6) == 0,
               data.u16(directoryEnd + 8) == data.u16(directoryEnd + 10) else {
@@ -146,10 +153,11 @@ struct ReaderArchive: Sendable {
                 return output
             }
         }
+        guard let expectedCRC = entry.crc else { return bytes }
         let actualCRC = bytes.withUnsafeBytes {
             crc32(0, $0.bindMemory(to: Bytef.self).baseAddress, UInt32($0.count))
         }
-        guard actualCRC == entry.crc else { throw ReaderError.invalidArchive }
+        guard actualCRC == expectedCRC else { throw ReaderError.invalidArchive }
         return bytes
     }
 
@@ -163,7 +171,9 @@ struct ReaderArchive: Sendable {
         throw ReaderError.invalidArchive
     }
 
-    private static func normalizedName(_ raw: String) -> String? {
+    static func hasTarHeader(_ prefix: Data) -> Bool { ReaderTarArchive.recognizes(prefix) }
+
+    static func normalizedName(_ raw: String) -> String? {
         guard !raw.hasPrefix("/"), !raw.contains("\\"), !raw.contains(":"),
               !raw.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
             return nil

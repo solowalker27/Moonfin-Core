@@ -7,13 +7,14 @@ enum ReaderFormat: Equatable, Sendable {
     static func identify(fileName: String?, mimeType: String?) -> Self? {
         let mime = mimeType?.split(separator: ";").first?.trimmingCharacters(in: .whitespaces).lowercased()
         if mime == "application/epub+zip" { return .epub }
-        if mime == "application/vnd.comicbook+zip" || mime == "application/x-cbz" { return .comic }
+        if mime == "application/vnd.comicbook+zip" || mime == "application/x-cbz" || mime == "application/x-tar" ||
+            mime == "application/vnd.comicbook+tar" { return .comic }
         guard let fileName else { return nil }
         let name = fileName.replacingOccurrences(of: "\\", with: "/")
             .split(separator: "/").last.map(String.init) ?? ""
         switch (name as NSString).pathExtension.lowercased() {
         case "epub": return .epub
-        case "cbz", "zip": return .comic
+        case "cbz", "zip", "cbt", "tar": return .comic
         default: return nil
         }
     }
