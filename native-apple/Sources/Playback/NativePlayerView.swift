@@ -99,6 +99,14 @@ struct NativePlayerView: View {
                         .buttonStyle(.glass)
                         .accessibilityIdentifier("playback.information.open")
                 }
+                #if os(iOS)
+                if !session.isLoading && !session.isFinished && session.prompt == nil {
+                    AirPlayRoutePicker(prioritizesVideo: !session.request.isAudio)
+                        .frame(width: 44, height: 44)
+                        .glassEffect(.regular.interactive(), in: .circle)
+                        .accessibilityIdentifier("playback.airPlay")
+                }
+                #endif
                 if session.request.isAudio {
                     if let client = PlaybackLyricsClient(playback: session.request) {
                         PlaybackLyricsButton(client: client, session: session)
