@@ -26,26 +26,7 @@ struct MoonfinLibraryShell: View {
     }
 
     var body: some View {
-        tabs
-            .id(kidsModePolicy.enabled)
-            .fullScreenCover(item: $playback, onDismiss: playbackDismissed) { playback in
-                QueuePlayerView(
-                    request: playback.request,
-                    autoplay: playback.continuousPlayback || autoplayNextEpisode,
-                    allowRepeats: playback.containerKind == .playlist,
-                    loadUpcoming: {
-                        let episodes: [MediaItem] = if let episode = playback.episode {
-                            await catalog.episodeQueue(after: episode)
-                        } else {
-                            []
-                        }
-                        return kidsModePolicy.visibleItems(episodes.isEmpty ? playback.plannedUpcoming : episodes).map {
-                            makeRequest(for: $0, startAtBeginning: true)
-                        }
-                    },
-                    onFinish: playbackFinished, onPosition: playbackPositionChanged
-                )
-            }
+        playbackSurface
             .environment(\.kidsModePolicy, kidsModePolicy)
             .onChange(of: kidsModePolicy.enabled) { _, enabled in
                 if enabled { playback = nil }
@@ -66,6 +47,54 @@ struct MoonfinLibraryShell: View {
             }
             #endif
     }
+
+    @ViewBuilder private var playbackSurface: some View {
+        #if os(tvOS)
+        ZStack {
+            tabs
+                .id(kidsModePolicy.enabled)
+                .disabled(playback != nil)
+                .opacity(playback == nil ? 1 : 0)
+                .accessibilityHidden(playback != nil)
+            if let playback {
+                player(for: playback, onClose: dismissTVPlayback)
+                    .id(playback.id)
+            }
+        }
+        .onChange(of: playback?.id) { previous, current in
+            if previous != nil && current == nil { playbackDismissed() }
+        }
+        #else
+        tabs
+            .id(kidsModePolicy.enabled)
+            .fullScreenCover(item: $playback, onDismiss: playbackDismissed) { playback in
+                player(for: playback)
+            }
+        #endif
+    }
+
+    private func player(for playback: PresentedPlayback, onClose: (() -> Void)? = nil) -> some View {
+        QueuePlayerView(
+            request: playback.request,
+            autoplay: playback.continuousPlayback || autoplayNextEpisode,
+            allowRepeats: playback.containerKind == .playlist,
+            loadUpcoming: {
+                let episodes: [MediaItem] = if let episode = playback.episode {
+                    await catalog.episodeQueue(after: episode)
+                } else {
+                    []
+                }
+                return kidsModePolicy.visibleItems(episodes.isEmpty ? playback.plannedUpcoming : episodes).map {
+                    makeRequest(for: $0, startAtBeginning: true)
+                }
+            },
+            onFinish: playbackFinished, onPosition: playbackPositionChanged, onClose: onClose
+        )
+    }
+
+    #if os(tvOS)
+    private func dismissTVPlayback() { playback = nil }
+    #endif
 
     private var tabs: some View {
         TabView {

@@ -166,8 +166,6 @@ final class MoonfinUITests: XCTestCase {
         let close = element("playback-close", in: app)
         XCTAssertTrue(close.waitForExistence(timeout: timeout))
         remote.press(.menu)
-        // AVKit may dismiss its transport controls before moving back.
-        if !close.waitForNonExistence(timeout: 2) { remote.press(.menu) }
         XCTAssertTrue(close.waitForNonExistence(timeout: timeout))
         XCTAssertTrue(play.waitForExistence(timeout: timeout))
     }

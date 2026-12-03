@@ -9,17 +9,20 @@ struct NativePlayerView: View {
     @State private var showsPlaybackInformation = false
     let onFinish: () -> Void
     let onReplay: (() -> Void)?
+    let onClose: (() -> Void)?
 
     init(
         request: PlaybackRequest,
         onFinish: @escaping () -> Void = {},
         onPosition: ((Int64) -> Void)? = nil,
         onReplay: (() -> Void)? = nil,
-        onActivity: (() -> Void)? = nil
+        onActivity: (() -> Void)? = nil,
+        onClose: (() -> Void)? = nil
     ) {
         _session = State(initialValue: NativePlayerSession(request: request, onPosition: onPosition, onActivity: onActivity))
         self.onFinish = onFinish
         self.onReplay = onReplay
+        self.onClose = onClose
     }
 
     var body: some View {
@@ -179,6 +182,6 @@ struct NativePlayerView: View {
 
     private func close() {
         session.stop()
-        dismiss()
+        if let onClose { onClose() } else { dismiss() }
     }
 }

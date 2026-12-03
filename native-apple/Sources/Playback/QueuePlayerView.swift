@@ -14,6 +14,7 @@ struct QueuePlayerView: View {
     let loadUpcoming: @MainActor () async -> [PlaybackRequest]
     let onFinish: (PlaybackRequest) -> Void
     let onPosition: (PlaybackRequest, Int64) -> Void
+    let onClose: (() -> Void)?
 
     private let autoplayDelay = 7
 
@@ -23,7 +24,8 @@ struct QueuePlayerView: View {
         allowRepeats: Bool = false,
         loadUpcoming: @escaping @MainActor () async -> [PlaybackRequest] = { [] },
         onFinish: @escaping (PlaybackRequest) -> Void,
-        onPosition: @escaping (PlaybackRequest, Int64) -> Void
+        onPosition: @escaping (PlaybackRequest, Int64) -> Void,
+        onClose: (() -> Void)? = nil
     ) {
         _queue = State(initialValue: PlaybackQueue(request: request))
         self.autoplay = autoplay
@@ -31,6 +33,7 @@ struct QueuePlayerView: View {
         self.loadUpcoming = loadUpcoming
         self.onFinish = onFinish
         self.onPosition = onPosition
+        self.onClose = onClose
     }
 
     var body: some View {
@@ -51,7 +54,7 @@ struct QueuePlayerView: View {
             }
         }, onActivity: {
             if queue.playbackID == playbackID { stillWatching.noteActivity() }
-        })
+        }, onClose: onClose)
         .id(playbackID)
         .overlay(alignment: .topTrailing) { queueButton }
         .overlay(alignment: .bottomTrailing) {
@@ -66,6 +69,9 @@ struct QueuePlayerView: View {
             Button("Continue") { resolveStillWatching(continueWatching: true) }
             Button("Stop", role: .cancel) { resolveStillWatching(continueWatching: false) }
         }
+        #if os(tvOS)
+        .onExitCommand(perform: close)
+        #endif
         .preferredColorScheme(.dark)
         .task {
             let upcoming = await loadUpcoming()
@@ -216,7 +222,11 @@ struct QueuePlayerView: View {
         switch stillWatching.resolve(continueWatching: continueWatching, current: queue.nextUp) {
         case .none: break
         case .advance(let prompt): queue.advance(prompt)
-        case .exit: dismiss()
+        case .exit: close()
         }
+    }
+
+    private func close() {
+        if let onClose { onClose() } else { dismiss() }
     }
 }
