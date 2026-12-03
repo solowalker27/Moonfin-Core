@@ -1,5 +1,4 @@
 #if os(iOS)
-import ImageIO
 import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
@@ -204,6 +203,8 @@ private struct PublicationReader: View {
     @State private var showContents = false
     @AppStorage("moonfin.reader.appearance.v1") private var storedAppearance = Data()
     @AppStorage("moonfin.reader.comicDirection") private var direction: ComicDirection = .book
+    @AppStorage("moonfin.reader.comicLayout") private var comicLayout: ComicReadingLayout = .single
+    @State private var canFitSpread = false
     @State private var showAppearance = false
 
     private let bookmarks = ReaderBookmarkStore()
@@ -222,8 +223,21 @@ private struct PublicationReader: View {
     private var appearance: ReaderAppearance { ReaderAppearance(data: storedAppearance) }
     private var section: ReaderSection { publication.sections[index] }
     private var isComic: Bool { publication.format == .comic }
+    private var comicSequence: ComicPageSequence {
+        ComicPageSequence(pageCount: publication.sections.count, usesSpreads: comicLayout == .twoPage && canFitSpread)
+    }
+    private var comicPages: [Int] { comicSequence.visiblePages(at: index, rightToLeft: rightToLeft) }
+    private var positionLabel: String {
+        let total = publication.sections.count
+        guard isComic else { return "\(index + 1) of \(total)" }
+        if let first = comicPages.min(), let last = comicPages.max(), first != last {
+            return "Pages \(first + 1)–\(last + 1) of \(total)"
+        }
+        return "Page \(index + 1) of \(total)"
+    }
     private var rightToLeft: Bool {
-        switch direction {
+        guard isComic else { return publication.rightToLeft }
+        return switch direction {
         case .book: publication.rightToLeft
         case .leftToRight: false
         case .rightToLeft: true
@@ -233,8 +247,15 @@ private struct PublicationReader: View {
     var body: some View {
         Group {
             if isComic {
-                NativeComicPage(publication: publication, section: section, left: { turn(rightToLeft ? 1 : -1) },
-                                right: { turn(rightToLeft ? -1 : 1) })
+                if comicLayout == .continuous {
+                    NativeComicContinuous(publication: publication, index: index, onRead: { select($0) })
+                } else {
+                    NativeComicSpread(
+                        publication: publication, sections: comicPages.map { publication.sections[$0] },
+                        left: { turn(rightToLeft ? 1 : -1) }, right: { turn(rightToLeft ? -1 : 1) }
+                    )
+                    .id(comicPages)
+                }
             } else {
                 NativeEPUBPage(
                     publication: publication, section: section, initialOffset: scrollFraction, fragment: fragment,
@@ -244,9 +265,12 @@ private struct PublicationReader: View {
                     }
                 )
                 .id(appearance)
+                .id(section.id)
             }
         }
-        .id(section.id)
+        .onGeometryChange(for: Bool.self) { geometry in
+            ComicReadingLayout.twoPage.usesSpreads(width: geometry.size.width, height: geometry.size.height)
+        } action: { canFitSpread = $0 }
         .safeAreaInset(edge: .bottom, spacing: 0) { readingControls }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -260,6 +284,14 @@ private struct PublicationReader: View {
                 }
             }
             if isComic {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu("Comic Layout", systemImage: "rectangle.split.2x1") {
+                        Picker("Page Layout", selection: $comicLayout) {
+                            ForEach(ComicReadingLayout.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }
+                    }
+                    .accessibilityIdentifier("bookReader.comicLayout")
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu("Reading Direction", systemImage: "arrow.left.and.right") {
                         Picker("Reading Direction", selection: $direction) {
@@ -288,7 +320,7 @@ private struct PublicationReader: View {
         HStack {
             navigationButton(previous: !rightToLeft, image: "chevron.left")
             Spacer()
-            Text(isComic ? "Page \(index + 1) of \(publication.sections.count)" : "\(index + 1) of \(publication.sections.count)")
+            Text(positionLabel)
                 .font(.footnote.monospacedDigit())
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("bookReader.position")
@@ -331,11 +363,19 @@ private struct PublicationReader: View {
         Button(previous ? "Previous Page" : "Next Page", systemImage: image) { turn(previous ? -1 : 1) }
             .labelStyle(.iconOnly)
             .buttonStyle(.glass)
-            .disabled(previous ? index == 0 : index == publication.sections.count - 1)
+            .disabled(page(moving: previous ? -1 : 1) == nil)
             .accessibilityIdentifier(previous ? "bookReader.previous" : "bookReader.next")
     }
 
-    private func turn(_ amount: Int) { select(index + amount) }
+    private func page(moving direction: Int) -> Int? {
+        if isComic { return comicSequence.page(after: index, moving: direction) }
+        let destination = index + direction
+        return publication.sections.indices.contains(destination) ? destination : nil
+    }
+
+    private func turn(_ direction: Int) {
+        if let destination = page(moving: direction) { select(destination) }
+    }
 
     private func openLink(path: String, anchor: String?) {
         guard let index = publication.sections.firstIndex(where: { $0.path == path }) else { return }
@@ -361,82 +401,4 @@ private enum ComicDirection: String, CaseIterable {
     case rightToLeft = "Right to Left"
 }
 
-private struct NativeComicPage: View {
-    let publication: ReaderPublication
-    let section: ReaderSection
-    let left: () -> Void
-    let right: () -> Void
-
-    @State private var image: CGImage?
-    @State private var error: String?
-    @State private var zoom = 1.0
-    @GestureState private var pinch = 1.0
-
-    private var displayZoom: Double { min(4, max(1, zoom * pinch)) }
-
-    var body: some View {
-        GeometryReader { viewport in
-            if let image {
-                let size = viewport.size
-                ScrollView([.horizontal, .vertical]) {
-                    Image(decorative: image, scale: 1)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: size.width * displayZoom, height: size.height * displayZoom)
-                        .accessibilityLabel(section.title)
-                }
-                .defaultScrollAnchor(.center)
-                .scrollDisabled(displayZoom == 1)
-                .simultaneousGesture(
-                    MagnifyGesture()
-                        .updating($pinch) { value, pinch, _ in pinch = value.magnification }
-                        .onEnded { value in zoom = min(4, max(1, zoom * value.magnification)) }
-                )
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 25).onEnded { value in
-                        guard displayZoom == 1, abs(value.translation.width) > abs(value.translation.height),
-                              abs(value.translation.width) > 45 else { return }
-                        if value.translation.width < 0 { right() } else { left() }
-                    }
-                )
-                .onTapGesture(count: 2) { zoom = zoom > 1 ? 1 : 2 }
-                .background(.black)
-            } else if let error {
-                ContentUnavailableView("Page Unavailable", systemImage: "photo", description: Text(error))
-            } else {
-                ProgressView("Loading Page").frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        }
-        .task {
-            do {
-                let decode = Task.detached(priority: .userInitiated) { [publication, section] in
-                    try Self.decode(publication.data(for: section.path))
-                }
-                let rendered = try await withTaskCancellationHandler {
-                    try await decode.value
-                } onCancel: { decode.cancel() }
-                if !Task.isCancelled { image = rendered }
-            } catch where Task.isCancelled {
-            } catch {
-                self.error = error.localizedDescription
-            }
-        }
-    }
-
-    private nonisolated static func decode(_ data: Data) throws -> CGImage {
-        let options = [kCGImageSourceShouldCache: false] as CFDictionary
-        guard let source = CGImageSourceCreateWithData(data as CFData, options) else {
-            throw ReaderError.invalidPublication
-        }
-        let size: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 4_096
-        ]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, size as CFDictionary) else {
-            throw ReaderError.invalidPublication
-        }
-        return image
-    }
-}
 #endif

@@ -129,6 +129,7 @@ struct HomeView: View {
                     ForEach(pinnedLibraries) { library in
                         Button(library.name, systemImage: library.artworkSymbol) { open(library) }
                             .buttonStyle(.bordered)
+                            .accessibilityIdentifier("home.pinned.\(library.id)")
                     }
                 }
             }
