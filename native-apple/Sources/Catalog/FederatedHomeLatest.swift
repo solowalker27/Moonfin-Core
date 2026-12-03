@@ -14,7 +14,18 @@ struct FederatedHomeLatest: Sendable {
     struct Row: Identifiable, Sendable {
         let id: String
         let title: String
-        let cards: [FederatedLibrary.Card]
+        var cards: [FederatedLibrary.Card]
+        var continuation: Continuation? = nil
+    }
+
+    struct Continuation: Equatable, Sendable {
+        let session: ServerSession
+        let library: MediaItem
+        fileprivate let collection: String
+        fileprivate let hidesWatched: Bool
+        fileprivate var visibleLimit: Int
+        fileprivate var requestedLimit: Int
+        fileprivate(set) var canLoadMore: Bool
     }
 
     private struct LibraryItems: Sendable {
@@ -22,6 +33,7 @@ struct FederatedHomeLatest: Sendable {
         let library: MediaItem
         let collection: String
         let items: [MediaItem]
+        let requestedLimit: Int
     }
 
     typealias AccessLoader = @Sendable (ServerSession) async throws -> Access
@@ -54,8 +66,41 @@ struct FederatedHomeLatest: Sendable {
             let id = library.session == sources.first
                 ? HomeLayout.latestInLibrary(library.library.id) : "federated-latest:\(library.session.accountID):\(library.library.id)"
             let name = sources.count > 1 ? "\(library.library.name) (\(library.session.serverName))" : library.library.name
-            return Row(id: id, title: "Latest in \(name)", cards: hits.prefix(15).map(FederatedLibrary.Card.init))
+            let source = Continuation(session: library.session, library: library.library, collection: library.collection,
+                                      hidesWatched: options.hidesWatched, visibleLimit: 15, requestedLimit: library.requestedLimit,
+                                      canLoadMore: hits.count > 15 || (library.items.count == library.requestedLimit && library.requestedLimit < 100))
+            return Row(id: id, title: "Latest in \(name)", cards: hits.prefix(15).map(FederatedLibrary.Card.init), continuation: source)
         }
+    }
+
+    func extend(_ row: Row, authorized sources: [ServerSession]) async throws -> Row {
+        guard var source = row.continuation, source.canLoadMore else { return row }
+        try Task.checkCancellation()
+        guard sources.contains(source.session) else { throw MediaServerError.http(403) }
+        let current = try await access(source.session)
+        guard let library = current.libraries.first(where: { $0.id == source.library.id }),
+              !current.excluded.contains(library.id), library.guid.map({ !current.excluded.contains($0) }) ?? true else {
+            throw MediaServerError.http(403)
+        }
+        try Task.checkCancellation()
+        let visibleLimit = min(100, source.visibleLimit + 15)
+        let watchedWindow = source.hidesWatched ? visibleLimit * 4 : visibleLimit
+        let fetchLimit = min(100, max(source.requestedLimit + 15, watchedWindow))
+        let raw = try await fetch(source.session, library, fetchLimit, false)
+        try Task.checkCancellation()
+        let items = raw.prefix(fetchLimit).map { FederatedSearch.Hit(session: source.session, item: $0) }
+        let hits = normalized(items, collection: source.collection, hidesWatched: source.hidesWatched)
+        var seen = Set(row.cards.map(\.id))
+        let additional = hits.filter { seen.insert($0.id).inserted }
+        let all = row.cards + additional.map(FederatedLibrary.Card.init)
+
+        source.visibleLimit = visibleLimit
+        source.requestedLimit = fetchLimit
+        source.canLoadMore = all.count > visibleLimit || (raw.count >= fetchLimit && fetchLimit < 100)
+        var updated = row
+        updated.cards = Array(all.prefix(visibleLimit))
+        updated.continuation = source
+        return updated
     }
 
     private func readLibraries(of source: ServerSession, options: Options) async throws -> [LibraryItems] {
@@ -72,12 +117,16 @@ struct FederatedHomeLatest: Sendable {
             let limit = collection == "tvshows" || options.hidesWatched ? 60 : 15
             guard let first = try? await fetch(source, library, limit, options.groupByType) else { continue }
             var items = Array(first.prefix(limit))
+            var requestedLimit = limit
             if options.hidesWatched, first.count >= limit,
                normalized(items.map { FederatedSearch.Hit(session: source, item: $0) }, collection: collection, hidesWatched: true).count < 15,
                let expanded = try? await fetch(source, library, 100, options.groupByType) {
                 items = Array(expanded.prefix(100))
+                requestedLimit = 100
             }
-            if !items.isEmpty { rows.append(.init(session: source, library: library, collection: collection, items: items)) }
+            if !items.isEmpty {
+                rows.append(.init(session: source, library: library, collection: collection, items: items, requestedLimit: requestedLimit))
+            }
         }
         return rows
     }

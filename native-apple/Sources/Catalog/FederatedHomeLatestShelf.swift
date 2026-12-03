@@ -3,15 +3,31 @@ import SwiftUI
 struct FederatedHomeLatestShelf: View {
     let row: FederatedHomeLatest.Row
     let catalog: CatalogModel
+    var loading = false
     let open: (FederatedSearch.Hit) -> Void
+    let browse: () -> Void
+    let loadMore: () -> Void
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(row.title)
-                .font(.title2.bold())
-                .accessibilityAddTraits(.isHeader)
-                .padding(.horizontal, CatalogLayout.inset)
+            HStack {
+                Text(row.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                if let source = row.continuation {
+                    Spacer()
+                    if source.canLoadMore {
+                        if loading {
+                            ProgressView().accessibilityLabel("Loading \(source.library.name)")
+                        } else {
+                            Button("Load More", action: loadMore)
+                                .accessibilityLabel("Load more in \(source.library.name)")
+                        }
+                    }
+                    Button("See All", systemImage: "chevron.forward", action: browse)
+                        .accessibilityLabel("See All in \(source.library.name)")
+                }
+            }
+            .padding(.horizontal, CatalogLayout.inset)
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: CatalogLayout.spacing) {
                     ForEach(row.cards) { card in
@@ -42,6 +58,7 @@ struct FederatedHomeLatestShelf: View {
             }
             .scrollIndicators(.hidden)
             .scrollTargetBehavior(.viewAligned)
+            .accessibilityLabel(row.title)
         }
         #if os(tvOS)
         .focusSection()

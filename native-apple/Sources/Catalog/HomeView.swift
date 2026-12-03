@@ -28,6 +28,11 @@ struct HomeView: View {
         let options: FederatedHomeLatest.Options
     }
 
+    private struct FederatedLatestPage {
+        let id: UUID
+        let task: Task<Void, Never>
+    }
+
     private struct ReleaseLoad: Equatable {
         let context: MoonbaseFeatureContext
         let window: ReleaseCalendarWindow
@@ -70,6 +75,7 @@ struct HomeView: View {
     @State private var federatedResume: (sources: [ServerSession], snapshot: FederatedHomeActivity.Snapshot)?
     @State private var federatedNextUp: (sources: [ServerSession], snapshot: FederatedHomeActivity.Snapshot)?
     @State private var federatedLatest: (request: FederatedLatestLoad, rows: [FederatedHomeLatest.Row])?
+    @State private var federatedLatestPages: [String: FederatedLatestPage] = [:]
     @State private var foreignActivitySelection: FederatedSearch.Hit?
 
     private var accountID: String { catalog.server?.session.accountID ?? "demo" }
@@ -404,7 +410,9 @@ struct HomeView: View {
                                                            identifier: isResume ? "home.federated-resume" : "home.federated-next-up",
                                                            hits: hits, catalog: catalog, open: openFederatedHomeHit, hide: isResume ? hide : nil)
                             } else if let shelf = latest[row] {
-                                FederatedHomeLatestShelf(row: shelf, catalog: catalog, open: openFederatedHomeHit)
+                                FederatedHomeLatestShelf(row: shelf, catalog: catalog, loading: federatedLatestPages[shelf.id] != nil,
+                                                         open: openFederatedHomeHit, browse: { browseLatestLibrary(shelf) },
+                                                         loadMore: { loadMoreLatest(shelf) })
                             } else if let shelf = shelves[row] {
                                 MediaShelf(catalog: catalog, shelf: shelf, open: open,
                                            hideFromContinueWatching: row == HomeLayout.resume && !kidsModePolicy.enabled ? hide : nil,
@@ -496,6 +504,7 @@ struct HomeView: View {
             await loadFederatedActivity(federatedActivityLoad(for: HomeLayout.nextUp), row: HomeLayout.nextUp)
         }
         .task(id: federatedLatestLoad) { await loadFederatedLatest(federatedLatestLoad) }
+        .onDisappear { cancelLatestPages() }
         .task(id: calendarContext) { await checkCalendarAvailability(calendarContext) }
         .task(id: releaseLoad) { await loadCalendarReleases(request: releaseLoad) }
         .task(id: discoverContext) { await loadSeerrHome(discoverContext) }
@@ -652,10 +661,42 @@ struct HomeView: View {
 
     private func loadFederatedLatest(_ request: FederatedLatestLoad?) async {
         guard !Task.isCancelled, request == federatedLatestLoad else { return }
+        cancelLatestPages()
         guard let request else { federatedLatest = nil; return }
         let rows = try? await FederatedHomeLatest().rows(sources: request.activity.sources, options: request.options)
         guard !Task.isCancelled, request == federatedLatestLoad, let rows else { return }
         federatedLatest = (request, rows)
+    }
+
+    private func loadMoreLatest(_ row: FederatedHomeLatest.Row) {
+        guard let request = federatedLatestLoad, federatedLatest?.request == request,
+              let source = row.continuation, source.canLoadMore,
+              request.activity.sources.contains(source.session), federatedLatestPages[row.id] == nil else { return }
+
+        let id = UUID()
+        let task = Task {
+            defer {
+                if federatedLatestPages[row.id]?.id == id { federatedLatestPages[row.id] = nil }
+            }
+            guard !Task.isCancelled, let updated = try? await FederatedHomeLatest().extend(row, authorized: request.activity.sources),
+                  !Task.isCancelled, request == federatedLatestLoad, var latest = federatedLatest, latest.request == request,
+                  let index = latest.rows.firstIndex(where: { $0.id == row.id && $0.continuation == source }) else { return }
+            latest.rows[index] = updated
+            federatedLatest = latest
+        }
+        federatedLatestPages[row.id] = FederatedLatestPage(id: id, task: task)
+    }
+
+    private func cancelLatestPages() {
+        for page in federatedLatestPages.values { page.task.cancel() }
+        federatedLatestPages = [:]
+    }
+
+    private func browseLatestLibrary(_ row: FederatedHomeLatest.Row) {
+        guard let source = row.continuation, federatedLatestLoad?.activity.sources.contains(source.session) == true else { return }
+        let library = source.library.type == "CollectionFolder" ? source.library
+            : MediaItem(id: source.library.id, name: source.library.name, type: "CollectionFolder", collectionType: source.library.collectionType)
+        openFederatedHomeHit(.init(session: source.session, item: library))
     }
 
     private func openFederatedHomeHit(_ hit: FederatedSearch.Hit) {
