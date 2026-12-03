@@ -89,6 +89,11 @@ struct MoonfinSettingsView: View {
                 Toggle("Resume from Last Position", isOn: $resume)
                 Toggle("Autoplay Next Episode", isOn: $autoplayNextEpisode)
                     .accessibilityIdentifier("settings.autoplayNextEpisode")
+                NavigationLink {
+                    CaptionSettingsView()
+                } label: {
+                    Label("Subtitle Appearance", systemImage: "captions.bubble")
+                }
                 Picker("Still Watching Prompt", selection: $stillWatchingBehavior) {
                     ForEach(StillWatchingBehavior.allCases) { behavior in
                         if behavior == .disabled {

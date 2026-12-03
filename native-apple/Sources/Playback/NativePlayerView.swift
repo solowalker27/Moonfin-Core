@@ -3,6 +3,7 @@ import SwiftUI
 
 struct NativePlayerView: View {
     @Environment(\.dismiss) private var dismiss
+    @AppStorage(CaptionAppearance.storageKey) private var captionAppearanceData = Data()
     @State private var session: NativePlayerSession
     @State private var showsNavigation = false
     @State private var showsPlaybackInformation = false
@@ -116,16 +117,18 @@ struct NativePlayerView: View {
         }
         .overlay(alignment: .bottom) {
             if let subtitleText = session.subtitleText {
-                Text(verbatim: subtitleText)
-                    .font(.title3)
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(.white)
-                    .padding(8)
-                    .background(.black.opacity(0.78), in: .rect(cornerRadius: 8))
-                    .padding(.horizontal)
-                    .padding(.bottom, 44)
-                    .allowsHitTesting(false)
-                    .accessibilityIdentifier("playback.subtitleText")
+                let appearance = CaptionAppearance(data: captionAppearanceData)
+                GeometryReader { geometry in
+                    VStack {
+                        Spacer(minLength: 0)
+                        NativeCaptionText(text: subtitleText, appearance: appearance)
+                            .padding(.horizontal)
+                            .padding(.bottom, 44 + geometry.size.height * appearance.renderedOffset)
+                            .accessibilityIdentifier("playback.subtitleText")
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .allowsHitTesting(false)
             }
         }
         .preferredColorScheme(.dark)
