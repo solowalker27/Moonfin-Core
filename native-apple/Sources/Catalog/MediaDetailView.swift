@@ -27,6 +27,9 @@ struct MediaDetailView: View {
     #endif
 
     private var current: MediaItem { catalog.resolved(fetched ?? item) }
+    private var linkedTrailers: [TrailerChoice] {
+        TrailerChoice.make(local: [], remote: current.remoteTrailers ?? [])
+    }
 
     var body: some View {
         ScrollView {
@@ -34,7 +37,7 @@ struct MediaDetailView: View {
                 header
                     .padding(.horizontal, CatalogLayout.inset)
                 if current.hasChildren { childSection }
-                if !trailers.isEmpty { shelf("Trailers", items: trailers, wide: true) }
+                if !trailers.isEmpty && linkedTrailers.isEmpty { shelf("Trailers", items: trailers, wide: true) }
                 if !extras.isEmpty { shelf("Extras", items: extras, wide: true) }
                 if let people = current.people, !people.isEmpty { personShelf(people) }
                 if !related.isEmpty { shelf("More Like This", items: related) }
@@ -84,6 +87,9 @@ struct MediaDetailView: View {
                     .accessibilityLabel("Playback progress")
             }
             actions
+            if !linkedTrailers.isEmpty {
+                TrailerChooserButton(choices: TrailerChoice.make(local: trailers, remote: []) + linkedTrailers, play: play)
+            }
             if current.type == "Photo" {
                 PhotoGalleryButton(catalog: catalog, photo: current)
                     .buttonStyle(.borderedProminent)
