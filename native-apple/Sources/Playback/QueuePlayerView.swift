@@ -21,6 +21,7 @@ struct QueuePlayerView: View {
     let onClose: (() -> Void)?
     let remoteSignal: RemotePlaybackSignal?
     let screensaverCatalog: CatalogModel?
+    let liveTVSession: ServerSession?
 
     private let autoplayDelay = 7
 
@@ -33,7 +34,8 @@ struct QueuePlayerView: View {
         onPosition: @escaping (PlaybackRequest, Int64) -> Void,
         onClose: (() -> Void)? = nil,
         remoteSignal: RemotePlaybackSignal? = nil,
-        screensaverCatalog: CatalogModel? = nil
+        screensaverCatalog: CatalogModel? = nil,
+        liveTVSession: ServerSession? = nil
     ) {
         _queue = State(initialValue: PlaybackQueue(request: request))
         self.autoplay = autoplay
@@ -44,6 +46,7 @@ struct QueuePlayerView: View {
         self.onClose = onClose
         self.remoteSignal = remoteSignal
         self.screensaverCatalog = screensaverCatalog
+        self.liveTVSession = liveTVSession
     }
 
     var body: some View {
@@ -77,6 +80,7 @@ struct QueuePlayerView: View {
         }, onActivity: {
             if queue.playbackID == playbackID { stillWatching.noteActivity() }
         }, onClose: onClose, remoteSignal: transportPlayerID == playbackID ? transportSignal : nil,
+           liveTVSession: request.isLive && kidsModePolicy.allows(.liveTV) ? liveTVSession : nil,
            allowsKeyboardInput: !showsQueue && stillWatching.pending == nil,
            hasNextAudioItem: !queue.upcoming.isEmpty, onQueueStep: { action in
             guard queue.playbackID == playbackID else { return false }

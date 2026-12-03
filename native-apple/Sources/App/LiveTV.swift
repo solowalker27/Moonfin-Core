@@ -128,7 +128,27 @@ struct LiveTVClient {
         try await items("SeriesTimers")
     }
 
-    func record(_ programID: String, seriesEpisodes: SeriesRecordingEpisodes? = nil) async throws {
+    func recordingAiring(channelID: String) async throws -> LiveTVRecordingAiring? {
+        let now = Date.now
+        let programs: [LiveTVProgram] = try await items("Programs", query: [
+            URLQueryItem(name: "ChannelIds", value: channelID),
+            URLQueryItem(name: "MinEndDate", value: now.ISO8601Format()),
+            URLQueryItem(name: "MaxStartDate", value: now.addingTimeInterval(60).ISO8601Format()),
+            URLQueryItem(name: "Fields", value: "Overview")
+        ])
+        guard programs.contains(where: { $0.isAiring(at: .now) }) else { return nil }
+        let timers: [LiveTVRecordingTimer] = try await items("Timers")
+        return LiveTVRecordingAiring.current(channelID: channelID, programs: programs, timers: timers, at: .now)
+    }
+
+    func validateRecording(_ action: LiveTVRecordingAction, airing: LiveTVRecordingAiring) async throws {
+        let latest = try await recordingAiring(channelID: airing.channelID)
+        try airing.validate(action, against: latest)
+        try Task.checkCancellation()
+    }
+
+    func record(_ programID: String, seriesEpisodes: SeriesRecordingEpisodes? = nil,
+                beforeMutation: (() async throws -> Void)? = nil) async throws {
         let request = try server.request(path: ["LiveTv", "Timers", "Defaults"], query: [
             URLQueryItem(name: "ProgramId", value: programID)
         ])
@@ -141,6 +161,8 @@ struct LiveTVClient {
             defaults = [:]
         }
         let create = try recordingRequest(programID: programID, defaults: defaults, seriesEpisodes: seriesEpisodes)
+        try await beforeMutation?()
+        try Task.checkCancellation()
         _ = try await server.send(create)
     }
 
@@ -387,7 +409,7 @@ private struct RecordingTimerRow: View {
     var body: some View {
         if !cancelled, series {
             NavigationLink {
-                LiveTVSeriesRecordingView(client: client, timerID: timer.id, name: timer.name) { cancelled = true }
+                LiveTVSeriesRecordingView(client: client, timerID: timer.id, name: timer.name, onCancelled: { cancelled = true })
             } label: {
                 Label(timer.name, systemImage: "calendar.badge.clock")
             }

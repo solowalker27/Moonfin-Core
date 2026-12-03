@@ -39,6 +39,7 @@ struct NativePlayerView: View {
         #endif
     }
     let remoteSignal: RemotePlaybackSignal?
+    let liveTVSession: ServerSession?
     @Environment(RemotePlaybackVolumeControl.self) private var remoteVolume: RemotePlaybackVolumeControl?
     let allowsKeyboardInput: Bool
     let hasNextAudioItem: Bool
@@ -54,6 +55,7 @@ struct NativePlayerView: View {
         syncPlay: SyncPlayPlayback? = nil,
         watchParty: MoonbaseWatchPartyPlayer? = nil,
         remoteSignal: RemotePlaybackSignal? = nil,
+        liveTVSession: ServerSession? = nil,
         allowsKeyboardInput: Bool = true,
         hasNextAudioItem: Bool = false,
         onQueueStep: ((PlaybackKeyboardAction) -> Bool)? = nil
@@ -67,6 +69,7 @@ struct NativePlayerView: View {
         self.syncPlay = syncPlay
         self.watchParty = watchParty
         self.remoteSignal = remoteSignal
+        self.liveTVSession = liveTVSession
         self.allowsKeyboardInput = allowsKeyboardInput
         self.hasNextAudioItem = hasNextAudioItem
         self.onQueueStep = onQueueStep
@@ -139,6 +142,10 @@ struct NativePlayerView: View {
                 }
                 if !synchronized && session.liveTVTimeShift != nil {
                     LiveTVTimeShiftButton(session: session)
+                }
+                if !synchronized, !session.isLoading, !session.isFinished, session.prompt == nil,
+                   let liveTVSession, liveTVSession.kind != .plex {
+                    LiveTVPlaybackRecordingButton(client: LiveTVClient(session: liveTVSession), channelID: session.request.itemID)
                 }
                 if session.audioTracks.count > 1, !session.isFinished, session.prompt == nil {
                     NativeAudioTrackMenu(session: session)

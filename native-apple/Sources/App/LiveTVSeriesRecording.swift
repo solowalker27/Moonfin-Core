@@ -114,10 +114,12 @@ extension LiveTVClient {
         try await SeriesRecordingSettings(fields: seriesRecordingFields(timerID), provider: session.kind)
     }
 
-    func updateSeriesRecording(_ timerID: String, original: SeriesRecordingSettings, draft: SeriesRecordingSettings) async throws {
+    func updateSeriesRecording(_ timerID: String, original: SeriesRecordingSettings, draft: SeriesRecordingSettings,
+                               beforeMutation: (() async throws -> Void)? = nil) async throws {
         guard original != draft else { return }
         let current = try await seriesRecordingFields(timerID)
         if let request = try seriesRecordingUpdateRequest(timerID, current: current, original: original, draft: draft) {
+            try await beforeMutation?()
             try Task.checkCancellation()
             _ = try await MediaServer(session: session).send(request)
         }

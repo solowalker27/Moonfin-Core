@@ -50,25 +50,30 @@ class Fixture(SimpleHTTPRequestHandler):
             pass
 
 
+def generate_segments(folder):
+    subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+         "testsrc2=duration=180:size=320x180:rate=15", "-f", "lavfi", "-i",
+         "sine=frequency=500:duration=180", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+         "-preset", "ultrafast", "-c:a", "aac", "-g", "30", "-sc_threshold", "0",
+         "-hls_time", "2", "-hls_playlist_type", "vod",
+         "-hls_segment_filename", str(folder / "sequence%03d.ts"), str(folder / "all.m3u8")],
+        check=True,
+    )
+    manifest = (folder / "all.m3u8").read_text()
+    segments = re.findall(r"#EXTINF:([0-9.]+),\n(sequence[0-9]+\.ts)", manifest)
+    if len(segments) < 40:
+        raise RuntimeError("The generated HLS fixture is shorter than the DVR window.")
+    return segments
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=38105)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="moonfin-live-hls-") as scratch:
         folder = Path(scratch)
-        subprocess.run(
-            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
-             "testsrc2=duration=180:size=320x180:rate=15", "-f", "lavfi", "-i",
-             "sine=frequency=500:duration=180", "-c:v", "libx264", "-pix_fmt", "yuv420p",
-             "-preset", "ultrafast", "-c:a", "aac", "-g", "30", "-sc_threshold", "0",
-             "-hls_time", "2", "-hls_playlist_type", "vod",
-             "-hls_segment_filename", str(folder / "sequence%03d.ts"), str(folder / "all.m3u8")],
-            check=True,
-        )
-        manifest = (folder / "all.m3u8").read_text()
-        segments = re.findall(r"#EXTINF:([0-9.]+),\n(sequence[0-9]+\.ts)", manifest)
-        if len(segments) < 40:
-            raise RuntimeError("The generated HLS fixture is shorter than the DVR window.")
+        segments = generate_segments(folder)
         with ThreadingHTTPServer(("127.0.0.1", args.port), partial(Fixture, directory=folder)) as server:
             server.segments = segments
             server.clock = None

@@ -1,0 +1,112 @@
+import Foundation
+import XCTest
+@testable import MoonfinNative
+
+final class LiveTVPlaybackRecordingTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private let channel = "channel"
+
+    func testOnlyTheCurrentAiringOnThePlayingChannelIsEligible() throws {
+        let programs = try [
+            program(id: "other", channel: "other-channel", begin: -5, end: 30),
+            program(id: "ended", begin: -30, end: 0),
+            program(id: "", begin: -20, end: 60),
+            program(id: "future", begin: 1, end: 60),
+            program(id: "current", begin: 0, end: 30)
+        ]
+        let airing = LiveTVRecordingAiring.current(channelID: channel, programs: programs, timers: [], at: now)
+        XCTAssertEqual(airing?.program.id, "current")
+        XCTAssertNil(LiveTVRecordingAiring.current(channelID: channel, programs: programs, timers: [], at: now.addingTimeInterval(60)))
+    }
+
+    func testActiveTimerWinsOverNewAndCancelledGuideTimer() throws {
+        let program = try program(id: "abc-def", series: "series-1", timer: "stale")
+        let state = try airing(program, timers: [
+            timer(id: "stale", status: "Cancelled"),
+            timer(id: "pending", program: "abcdef", status: "New"),
+            timer(id: "active", program: "abcdef", series: "active-series", status: "InProgress"),
+            timer(id: "different", program: "other", status: "InProgress")
+        ])
+        XCTAssertEqual(state.timerID, "active")
+        XCTAssertTrue(state.isRecording)
+        XCTAssertEqual(state.seriesTimerID, "active-series")
+        XCTAssertEqual(state.actions, [.cancelProgram, .editSeries, .cancelSeries])
+        XCTAssertEqual(state.target(for: .cancelProgram), "active")
+    }
+
+    func testIgnoredTimersPreserveSeriesRuleAndEarliestFutureEpisode() throws {
+        let program = try program(id: "current", series: "series-1", timer: "stale")
+        let state = try airing(program, timers: [
+            timer(id: "stale", status: "Cancelled"),
+            timer(id: "complete", program: "current", status: "Completed"),
+            timer(id: "later", series: "series-1", status: "New", start: 160),
+            timer(id: "earliest", series: "series1", status: "New", start: 60),
+            timer(id: "other", series: "other", status: "New", start: 50),
+            timer(id: "cancelled", series: "series-1", status: "Cancelled", start: 45),
+            timer(id: "past", series: "series-1", status: "New", start: -5)
+        ])
+        XCTAssertNil(state.timerID)
+        XCTAssertFalse(state.isRecording)
+        XCTAssertEqual(state.seriesTimerID, "series-1")
+        XCTAssertEqual(state.nextSeriesRecording, now.addingTimeInterval(60))
+        XCTAssertEqual(state.actions, [.recordProgram, .editSeries, .cancelSeries])
+    }
+
+    func testOffersSingleRecordingAndSeriesCreationOnlyForSeries() throws {
+        let film = try airing(program(id: "film", isSeries: false))
+        XCTAssertEqual(film.actions, [.recordProgram])
+        let episode = try airing(program(id: "episode"))
+        XCTAssertEqual(episode.actions, [.recordProgram, .recordSeries])
+        let activeWithoutRule = try airing(program(id: "episode"), timers: [timer(id: "active", program: "episode", status: "InProgress")])
+        XCTAssertEqual(activeWithoutRule.actions, [.cancelProgram, .recordSeries])
+    }
+
+    func testAiringAndActionMustStillMatchBeforeMutation() throws {
+        let initial = try airing(program(id: "same", series: "series-1"), timers: [timer(id: "active", program: "same", status: "InProgress")])
+        let scheduledChangedStatus = try airing(program(id: "same", series: "series-1"), timers: [
+            timer(id: "active", program: "same", status: "New")
+        ])
+        XCTAssertNoThrow(try initial.validate(.cancelProgram, against: scheduledChangedStatus))
+        let movedChannel = try XCTUnwrap(LiveTVRecordingAiring.current(
+            channelID: "other", programs: [try program(id: "same", channel: "other")], timers: [], at: now
+        ))
+        let sameIDAnotherShowing = try airing(program(id: "same", begin: -15, series: "series-1"))
+        let anotherProgram = try airing(program(id: "replacement", series: "series-1"))
+        let replacementTimer = try airing(program(id: "same", series: "series-1"), timers: [
+            timer(id: "different-timer", program: "same", status: "InProgress")
+        ])
+        for current in [nil, movedChannel, sameIDAnotherShowing, anotherProgram, replacementTimer] {
+            XCTAssertThrowsError(try initial.validate(.cancelProgram, against: current))
+        }
+        XCTAssertNoThrow(try initial.validate(.editSeries, against: replacementTimer))
+        XCTAssertThrowsError(try initial.validate(.recordSeries, against: initial))
+    }
+
+    private func program(id: String, channel: String = "channel", begin: TimeInterval = -3, end: TimeInterval = 1800,
+                         series: String? = nil, timer: String? = nil, isSeries: Bool = true) throws -> LiveTVProgram {
+        var payload: [String: Any] = [
+            "Id": id, "Name": "Current Program", "ChannelId": channel, "IsSeries": isSeries,
+            "StartDate": now.addingTimeInterval(begin).ISO8601Format(), "EndDate": now.addingTimeInterval(end).ISO8601Format()
+        ]
+        payload["TimerId"] = timer
+        payload["SeriesTimerId"] = series
+        return try decode(payload)
+    }
+
+    private func timer(id: String, program: String? = nil, series: String? = nil, status: String,
+                       start: TimeInterval? = nil) throws -> LiveTVRecordingTimer {
+        var payload: [String: Any] = ["Id": id, "Status": status]
+        payload["ProgramId"] = program
+        payload["SeriesTimerId"] = series
+        payload["StartDate"] = start.map { now.addingTimeInterval($0).ISO8601Format() }
+        return try decode(payload)
+    }
+
+    private func airing(_ program: LiveTVProgram, timers: [LiveTVRecordingTimer] = []) throws -> LiveTVRecordingAiring {
+        try XCTUnwrap(LiveTVRecordingAiring.current(channelID: channel, programs: [program], timers: timers, at: now))
+    }
+
+    private func decode<Value: Decodable>(_ payload: [String: Any]) throws -> Value {
+        try JSONDecoder().decode(Value.self, from: JSONSerialization.data(withJSONObject: payload))
+    }
+}

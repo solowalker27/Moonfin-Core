@@ -4,6 +4,7 @@ struct LiveTVSeriesRecordingView: View {
     let client: LiveTVClient
     let timerID: String
     let name: String
+    var beforeSaving: (() async throws -> Void)?
     var onCancelled: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
@@ -143,7 +144,7 @@ struct LiveTVSeriesRecordingView: View {
     private func save() {
         guard operation == nil, let original, let draft, original != draft else { return }
         perform {
-            try await client.updateSeriesRecording(timerID, original: original, draft: draft)
+            try await client.updateSeriesRecording(timerID, original: original, draft: draft, beforeMutation: beforeSaving)
         }
     }
 

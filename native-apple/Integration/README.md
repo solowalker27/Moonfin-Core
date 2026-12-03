@@ -184,3 +184,9 @@ TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-dvr.py SI
 ```
 
 The runner seeds a future XMLTV series and a local M3U tuner, signs in through the iPhone app’s DVR client, and compares the saved rule to its original server response. It shuts down Jellyfin before any scheduled program airs.
+
+## Record while watching Live TV
+
+Run `python3 native-apple/Integration/run-live-player-dvr-fixture.py jellyfin` and `python3 native-apple/Integration/run-live-player-dvr-fixture.py emby`. Set `TEST_RUNNER_MOONFIN_JELLYFIN_PLAYER_DVR_URL` and `TEST_RUNNER_MOONFIN_EMBY_PLAYER_DVR_URL` to their loopback URLs when running `LiveTVPlaybackRecordingUITests`.
+
+Each fixture serves rolling HLS with authenticated Jellyfin or Emby DVR routes. It gives an active and a pending timer for the same airing, switches programs while fetching recording defaults, and verifies that recording actions preserve the playback session and close the tuner only when the player closes.

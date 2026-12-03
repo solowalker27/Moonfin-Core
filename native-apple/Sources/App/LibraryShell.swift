@@ -259,7 +259,7 @@ struct MoonfinLibraryShell: View {
                     }
                 },
                 onFinish: playbackFinished, onPosition: playbackPositionChanged, onClose: onClose,
-                remoteSignal: remoteSignal, screensaverCatalog: catalog
+                remoteSignal: remoteSignal, screensaverCatalog: catalog, liveTVSession: session
             )
             .environment(remoteVolume)
         }
