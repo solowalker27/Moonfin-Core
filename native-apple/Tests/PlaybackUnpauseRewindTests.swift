@@ -14,8 +14,7 @@ final class PlaybackUnpauseRewindTests: XCTestCase {
         session.player.pause()
         try await waitFor { session.player.timeControlStatus == .paused }
         session.player.play()
-        try await waitFor { session.player.rate > 0 && session.navigationPosition < 10.5 }
-        XCTAssertGreaterThanOrEqual(session.navigationPosition, 8.95)
+        try await waitFor { session.player.rate > 0 && (8.95..<10.5).contains(session.navigationPosition) }
     }
 
     @MainActor
