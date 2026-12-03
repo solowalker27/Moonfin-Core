@@ -84,6 +84,66 @@ final class AccountStartupTests: XCTestCase {
         XCTAssertNil(locallyProtected.active)
     }
 
+    // lib/ui/screens/auth/startup_screen.dart and server_screen.dart
+    func testReauthenticationBlocksSavedTokenStartupAndSelectionUntilFreshCredentials() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        let profile = try fixture.profile("Viewer")
+        let initial = fixture.accounts()
+        try initial.add(profile)
+        initial.setAlwaysAuthenticate(true)
+
+        let reopened = fixture.accounts(reauthenticate: { stored, password in
+            XCTAssertEqual(stored, profile)
+            XCTAssertEqual(password, "current-password")
+            return try fixture.profile("Viewer", token: "new-token")
+        })
+        XCTAssertTrue(reopened.alwaysAuthenticate)
+        XCTAssertTrue(reopened.requiresFreshAuthentication(for: profile))
+        XCTAssertFalse(reopened.isRestoring)
+        await reopened.restoreStartupAccount()
+        XCTAssertNil(reopened.active)
+        do {
+            _ = try await reopened.unlockSaved(profile)
+            XCTFail("Saved credentials opened a profile that requires sign-in")
+        } catch ConnectionError.freshSignInRequired {
+        }
+        let fresh = try await reopened.renewSaved(profile, password: "current-password")
+        XCTAssertNil(reopened.active)
+        XCTAssertEqual(reopened.saved, [profile])
+        let unlocked = try await reopened.unlockRenewed(fresh, replacing: profile)
+        XCTAssertEqual(unlocked, .accepted)
+        XCTAssertEqual(reopened.active?.token, "new-token")
+        XCTAssertEqual(try fixture.keychain.load().first?.token, "new-token")
+    }
+
+    func testReauthenticationOnlyReplacesTheExpectedProfileAndStillRequiresItsPIN() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        let profile = try fixture.profile("Family")
+        let initial = fixture.accounts()
+        try initial.add(profile)
+        initial.setAlwaysAuthenticate(true)
+        XCTAssertEqual(try fixture.pins.update("4821", for: profile), .accepted)
+
+        let mismatched = fixture.accounts(reauthenticate: { _, _ in try fixture.profile("Different") })
+        do {
+            _ = try await mismatched.renewSaved(profile, password: "working")
+            XCTFail("A different profile replaced the selected saved account")
+        } catch ConnectionError.differentProfile {
+        }
+        XCTAssertEqual(try fixture.keychain.load(), [profile])
+        let reopened = fixture.accounts(reauthenticate: { _, _ in try fixture.profile("Family", token: "renewed") })
+        let fresh = try await reopened.renewSaved(profile, password: "working")
+        let challenge = try await reopened.unlockRenewed(fresh, replacing: profile)
+        XCTAssertEqual(challenge, .required)
+        XCTAssertNil(reopened.active)
+        XCTAssertEqual(try fixture.keychain.load(), [profile])
+        let verified = try await reopened.unlockRenewed(fresh, replacing: profile, pin: "4821")
+        XCTAssertEqual(verified, .accepted)
+        XCTAssertEqual(reopened.active?.token, "renewed")
+    }
+
     private struct Fixture {
         let domain = "org.moonfin.native.test.startup.\(UUID().uuidString)"
         let defaults: UserDefaults
@@ -104,13 +164,15 @@ final class AccountStartupTests: XCTestCase {
         }
 
         @MainActor
-        func accounts(transport: @escaping MoonbasePINClient.Transport = { _ in throw URLError(.notConnectedToInternet) }) -> Accounts {
-            Accounts(demo: false, keychain: keychain, pins: pins, defaults: defaults, pinTransport: transport)
+        func accounts(transport: @escaping MoonbasePINClient.Transport = { _ in throw URLError(.notConnectedToInternet) },
+                      reauthenticate: @escaping Accounts.Reauthenticator = Accounts.authenticate) -> Accounts {
+            Accounts(demo: false, keychain: keychain, pins: pins, defaults: defaults, pinTransport: transport,
+                     reauthenticate: reauthenticate)
         }
 
-        func profile(_ name: String) throws -> ServerSession {
+        func profile(_ name: String, token: String = "fixture") throws -> ServerSession {
             ServerSession(baseURL: try ServerAddress.parse("https://media.example.com"), serverName: "Home", kind: .jellyfin,
-                          userID: name, userName: name, token: "fixture", deviceID: "device")
+                          userID: name, userName: name, token: token, deviceID: "device")
         }
 
         func clean() {
