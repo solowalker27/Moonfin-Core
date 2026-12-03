@@ -3,6 +3,32 @@ import XCTest
 #if os(iOS)
 final class MoonbaseGamesUITests: XCTestCase {
     @MainActor
+    func testSpanishGameActionsUseTranslationsBeforeAndAfterAutosave() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_GAME_UI_FIXTURE"] == "1", let address = environment["MOONFIN_GAMES_FIXTURE_URL"] else {
+            throw XCTSkip("Embed the simulator game core and run with the local Moonbase Games fixture.")
+        }
+        let app = openGameLibrary(from: address, homeTitle: "Inicio", settingsTitle: "Ajustes",
+            launchArguments: ["-AppleLanguages", "(es)", "-AppleLocale", "es_ES"])
+        openGame(in: app)
+
+        let play = app.buttons["games.play"].firstMatch
+        XCTAssertTrue(play.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertEqual(play.label, "Reproducir")
+        tap(play)
+        let frame = app.images["games.frame"]
+        XCTAssertTrue(frame.waitForExistence(timeout: 15), app.debugDescription)
+        tap(app.buttons["games.close"])
+        XCTAssertTrue(frame.waitForNonExistence(timeout: 10))
+
+        let continueGame = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", "games.play", "Continuar")).firstMatch
+        XCTAssertTrue(continueGame.waitForExistence(timeout: 15), app.debugDescription)
+        let fresh = app.buttons["games.startFresh"].firstMatch
+        XCTAssertTrue(fresh.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(fresh.label, "Empezar de nuevo")
+    }
+
+    @MainActor
     func testBrowsesGamesAndLinksAndUnlinksRommFromSettings() throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_GAMES_FIXTURE_URL"] else {
             throw XCTSkip("Run this opt-in test with the local Moonbase Games fixture.")
@@ -177,17 +203,18 @@ final class MoonbaseGamesUITests: XCTestCase {
     }
 
     @MainActor
-    private func openGameLibrary(from address: String) -> XCUIApplication {
+    private func openGameLibrary(from address: String, homeTitle: String = "Home", settingsTitle: String = "Settings",
+                                 launchArguments: [String] = []) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"] + launchArguments
         app.launch()
         type(address, into: app.textFields["login.address"], in: app)
         type("viewer", into: app.textFields["login.username"], in: app)
         tap(app.buttons["login.signIn"], scrolling: app)
-        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 10), app.debugDescription)
-        let settings = app.tabBars.buttons["Settings"]
-        let settingsBar = app.navigationBars["Settings"]
+        XCTAssertTrue(app.navigationBars[homeTitle].waitForExistence(timeout: 10), app.debugDescription)
+        let settings = app.tabBars.buttons[settingsTitle]
+        let settingsBar = app.navigationBars[settingsTitle]
         XCTAssertTrue(settings.waitForExistence(timeout: 10), app.debugDescription)
         settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         if !settingsBar.waitForExistence(timeout: 3) {

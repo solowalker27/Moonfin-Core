@@ -210,10 +210,16 @@ private struct MoonbaseGameDetailView: View {
                 .toolbar {
                     ToolbarItem(placement: .primaryAction) {
                         if core != nil {
-                            Button(canContinue ? "Continue" : "Play", systemImage: "play.fill") {
+                            Button {
                                 launch = canContinue ? .resume : .play
+                            } label: {
+                                if canContinue {
+                                    Label("Continue", systemImage: "play.fill")
+                                } else {
+                                    Label("Play", systemImage: "play.fill")
+                                }
                             }
-                                .accessibilityIdentifier("games.play")
+                            .accessibilityIdentifier("games.play")
                         }
                     }
                     ToolbarItem(placement: .primaryAction) {

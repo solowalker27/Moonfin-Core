@@ -14,6 +14,7 @@ LITERALS = re.compile(
     r'navigationTitle|alert|confirmationDialog|accessibilityLabel|accessibilityHint)\s*'
     r'\(\s*(?:title:\s*)?("(?:[^"\\\r\n]|\\.)*")'
 )
+TRANSLATION_KEYS = {"Start Fresh": "startOver"}
 
 
 def native_keys():
@@ -51,6 +52,7 @@ def build_catalog():
     for value, matches in candidates.items():
         comparable = normalized(value)
         primary[value] = min(matches, key=lambda key: (normalized(key) != comparable, len(key), key))
+    primary.update({value: key for value, key in TRANSLATION_KEYS.items() if value in keys and key in english})
 
     strings = {value: {"extractionState": "manual", "localizations": {}} for value in primary}
     languages = set()
