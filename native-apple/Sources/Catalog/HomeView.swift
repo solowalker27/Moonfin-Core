@@ -186,6 +186,7 @@ struct HomeView: View {
                 #endif
             }
         }
+        .modifier(CommunityThemeCanvas())
         .navigationTitle("Home")
         #if os(iOS)
         .toolbar {

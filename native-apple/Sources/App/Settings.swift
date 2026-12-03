@@ -107,6 +107,12 @@ struct MoonfinSettingsView: View {
                         Text(option.rawValue).tag(option)
                     }
                 }
+                NavigationLink {
+                    ThemeStoreView()
+                } label: {
+                    Label("Theme Store", systemImage: "paintpalette")
+                }
+                .accessibilityIdentifier("settings.themeStore")
                 if let previewScreensaver {
                     NavigationLink {
                         ScreensaverSettingsView(preview: previewScreensaver)
