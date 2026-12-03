@@ -111,6 +111,7 @@ struct MediaShelf: View {
     let catalog: CatalogModel
     let shelf: CatalogModel.Shelf
     let open: (MediaItem) -> Void
+    var hideFromContinueWatching: ((MediaItem) -> Void)? = nil
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
@@ -124,6 +125,13 @@ struct MediaShelf: View {
                     ForEach(shelf.items) { item in
                         MediaTile(catalog: catalog, item: item, wide: shelf.wide, open: open)
                             .frame(width: cardWidth)
+                            .contextMenu {
+                                if let hideFromContinueWatching {
+                                    Button("Hide from Continue Watching", systemImage: "eye.slash") {
+                                        hideFromContinueWatching(item)
+                                    }
+                                }
+                            }
                     }
                 }
                 .scrollTargetLayout()
