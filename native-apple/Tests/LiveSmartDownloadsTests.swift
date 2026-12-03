@@ -15,13 +15,15 @@ final class LiveSmartDownloadsTests: XCTestCase {
 
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let library = DownloadLibrary(folder: folder)
+        let systemTransfers = BackgroundDownloadSession(identifier: "org.moonfin.native.test.\(UUID())")
+        let library = DownloadLibrary(folder: folder, background: systemTransfers)
         XCTAssertTrue(library.configureSmartDownloads(
             seriesID: series.id, title: series.name, accountID: session.accountID, keepReady: 1,
             removeWatched: true, clearSkipped: false
         ))
         await library.refreshSmartDownloads(session: session)
 
+        XCTAssertEqual(library.transferIDs(for: session.accountID), ["\(session.accountID)|\(first.id)"])
         let saved = try await waitForDownload(first.id, library: library, session: session, series: series)
         XCTAssertEqual(saved.automaticallyDownloaded, true)
         XCTAssertEqual(library.items(for: session.accountID).map(\.itemID), [first.id])
