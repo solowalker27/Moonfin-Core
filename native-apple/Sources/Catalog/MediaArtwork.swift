@@ -10,13 +10,7 @@ struct MediaArtwork: View {
         GeometryReader { geometry in
             let size = geometry.size
             Group {
-                if catalog.isDemo && item.id == "silent-coast", let artwork = Bundle.main.url(forResource: "SilentCoast", withExtension: "jpg") {
-                    AsyncImage(url: artwork) { image in
-                        image.resizable().scaledToFill()
-                    } placeholder: {
-                        placeholder
-                    }
-                } else if let url = catalog.server?.artwork(for: item, wide: wide) {
+                if let url = catalog.server?.artwork(for: item, wide: wide) {
                     AsyncImage(url: url) { phase in
                         if let image = phase.image {
                             image.resizable().scaledToFill()

@@ -11,6 +11,7 @@ struct MediaDetailView: View {
     @State private var children: [MediaItem] = []
     @State private var related: [MediaItem] = []
     @State private var extras: [MediaItem] = []
+    @State private var trailers: [MediaItem] = []
     @State private var mediaSourceID: String?
     @State private var message: String?
     @State private var loadingChildren = false
@@ -25,6 +26,7 @@ struct MediaDetailView: View {
                 header
                     .padding(.horizontal, CatalogLayout.inset)
                 if current.hasChildren { childSection }
+                if !trailers.isEmpty { shelf("Trailers", items: trailers, wide: true) }
                 if !extras.isEmpty { shelf("Extras", items: extras, wide: true) }
                 if let people = current.people, !people.isEmpty { personShelf(people) }
                 if !related.isEmpty { shelf("More Like This", items: related) }
@@ -163,6 +165,7 @@ struct MediaDetailView: View {
         case "Series": "Seasons"
         case "Season": "Episodes"
         case "MusicAlbum": "Tracks"
+        case "MusicArtist": "Albums"
         case "Person": "Appearances"
         default: "Titles"
         }
@@ -198,7 +201,8 @@ struct MediaDetailView: View {
 
     private func personShelf(_ people: [MediaItem.Person]) -> some View {
         let cast = people.prefix(30).map { person in
-            MediaItem(id: person.id, name: person.name, type: "Person", artists: (person.role ?? person.type).map { [$0] })
+            MediaItem(id: person.id, name: person.name, type: "Person", artists: (person.role ?? person.type).map { [$0] },
+                      imageTags: person.primaryImageTag.map { ["Primary": $0] })
         }
         return shelf("Cast and Crew", items: cast)
     }
@@ -233,6 +237,7 @@ struct MediaDetailView: View {
         defer { loadingChildren = false }
         async let matching = catalog.related(to: item)
         async let bonus = catalog.extras(for: item)
+        async let previews = catalog.trailers(for: item)
         do {
             let loaded = try await catalog.details(for: item)
             try Task.checkCancellation()
@@ -255,9 +260,11 @@ struct MediaDetailView: View {
         }
         let siblings = await matching
         let bonusItems = await bonus
+        let trailerItems = await previews
         guard !Task.isCancelled else { return }
         related = siblings
         extras = bonusItems
+        trailers = trailerItems
     }
 
     private func mutate(_ operation: @escaping @MainActor () async throws -> Void) {

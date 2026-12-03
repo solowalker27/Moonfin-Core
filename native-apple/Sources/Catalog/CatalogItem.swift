@@ -17,8 +17,11 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
         let name: String
         let role: String?
         let type: String?
+        let primaryImageTag: String?
 
-        enum CodingKeys: String, CodingKey { case id = "Id", name = "Name", role = "Role", type = "Type" }
+        enum CodingKeys: String, CodingKey {
+            case id = "Id", name = "Name", role = "Role", type = "Type", primaryImageTag = "PrimaryImageTag"
+        }
     }
 
     struct Source: Decodable, Hashable, Identifiable, Sendable {

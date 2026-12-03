@@ -151,6 +151,8 @@ final class CatalogModel {
         case "Series": route = .seasons(item.id)
         case "Season" where item.seriesID != nil: route = .episodes(seriesID: item.seriesID ?? "", seasonID: item.id)
         case "Playlist": route = .playlist(item.id)
+        case "MusicArtist": route = .artistItems(item.id)
+        case "MusicAlbum": route = .albumTracks(item.id)
         case "Person": route = .person(item.id)
         default: route = .items(parentID: item.id, startIndex: 0, sort: .title, filter: .all)
         }
@@ -166,6 +168,11 @@ final class CatalogModel {
     func extras(for item: MediaItem) async -> [MediaItem] {
         guard let server, ["Movie", "Series"].contains(item.type) else { return [] }
         return await optionalPage(server, .specialFeatures(item.id)) ?? []
+    }
+
+    func trailers(for item: MediaItem) async -> [MediaItem] {
+        guard let server, ["Movie", "Series"].contains(item.type) else { return [] }
+        return await optionalPage(server, .localTrailers(item.id)) ?? []
     }
 
     func updateFavorite(for item: MediaItem) async throws {

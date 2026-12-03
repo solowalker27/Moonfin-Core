@@ -102,6 +102,9 @@ struct MediaServer: Sendable {
         case episodes(seriesID: String, seasonID: String?)
         case similar(String)
         case specialFeatures(String)
+        case localTrailers(String)
+        case artistItems(String)
+        case albumTracks(String)
         case favorite(String, enabled: Bool)
         case played(String, enabled: Bool)
         case playlist(String)
@@ -210,6 +213,14 @@ struct MediaServer: Sendable {
             return try get(["Items", id, "Similar"], ("UserId", session.userID), ("Limit", "12"), ("Fields", cardFields))
         case .specialFeatures(let id):
             return try get(["Items", id, "SpecialFeatures"], ("UserId", session.userID))
+        case .localTrailers(let id):
+            return try get(items + [id, "LocalTrailers"])
+        case .artistItems(let id):
+            return try get(items, ("ArtistIds", id), ("IncludeItemTypes", "MusicAlbum"), ("Recursive", "true"),
+                ("SortBy", "PremiereDate,SortName"), ("SortOrder", "Descending"), ("Fields", cardFields))
+        case .albumTracks(let id):
+            return try get(items, ("ParentId", id), ("IncludeItemTypes", "Audio"), ("Recursive", "true"),
+                ("SortBy", "ParentIndexNumber,IndexNumber,SortName"), ("SortOrder", "Ascending"), ("Fields", cardFields))
         case .favorite(let id, let enabled):
             return try request(path: isEmby ? user + ["FavoriteItems", id] : ["UserFavoriteItems", id], method: enabled ? "POST" : "DELETE")
         case .played(let id, let enabled):
