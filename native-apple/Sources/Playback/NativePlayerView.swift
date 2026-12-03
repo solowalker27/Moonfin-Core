@@ -131,7 +131,7 @@ struct NativePlayerView: View {
                     NativeAudioTrackMenu(session: session)
                 }
                 if !session.isFinished, session.prompt == nil,
-                   !session.externalSubtitleTracks.isEmpty || !session.embeddedSubtitleTracks.isEmpty {
+                   !session.externalSubtitleTracks.isEmpty || !session.embeddedSubtitleTracks.isEmpty || !session.burnedSubtitleTracks.isEmpty {
                     NativeSubtitleMenu(session: session)
                 }
                 if hasPlaybackInformation {

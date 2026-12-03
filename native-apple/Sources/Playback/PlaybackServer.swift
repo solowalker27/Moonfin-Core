@@ -15,9 +15,24 @@ struct PlaybackServer {
         var partIndex = 0
         var encoderSessionID: String?
 
-        var partOffset: Double {
-            guard let parts = plexMedia?.parts, parts.indices.contains(partIndex) else { return 0 }
-            return parts[partIndex].offset
+        var hasMultipleParts: Bool { (plexMedia?.parts.count ?? 0) > 1 }
+
+        var plexPart: PlexCatalog.Playable.Part? {
+            guard let parts = plexMedia?.parts, parts.indices.contains(partIndex) else { return nil }
+            return parts[partIndex]
+        }
+
+        var partOffset: Double { plexPart?.offset ?? 0 }
+
+        var burnedSubtitleTracks: [PlexBurnedSubtitleTrack] {
+            guard method == "Transcode", let plexPart, plexPart.id.map({ $0 > 0 }) == true else { return [] }
+            var seen: Set<Int> = []
+            return plexPart.subtitles.compactMap(\.burnedTrack).filter { seen.insert($0.id).inserted }
+        }
+
+        var selectedBurnedSubtitleID: Int? {
+            guard method == "Transcode" else { return nil }
+            return plexPart?.subtitles.first(where: \.selected)?.burnedTrack?.id
         }
     }
 
@@ -139,6 +154,17 @@ struct PlaybackServer {
         }
         return try await plex.resolvePart(index, of: media, playback: request, logicalSessionID: sessionID,
                                           transcode: stream.method == "Transcode")
+    }
+
+    func replacingBurnedSubtitle(_ id: Int?, in stream: Stream) async throws -> Stream {
+        guard let plex else { throw PlaybackFailure("This server cannot render a different subtitle during playback.") }
+        return try await plex.replacingBurnedSubtitle(id, in: stream, playback: request)
+    }
+
+    func discardBurnedSubtitleReplacement(_ replacement: Stream, restoring original: Stream) async {
+        guard let plex else { return }
+        await plex.release(replacement, isAudio: false)
+        await plex.restoreSubtitleSelection(in: original)
     }
 
     func loadSegments() async throws -> [Segment] {

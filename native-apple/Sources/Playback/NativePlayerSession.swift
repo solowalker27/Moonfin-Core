@@ -82,6 +82,9 @@ final class NativePlayerSession {
     private(set) var liveTVTimeShift: LiveTVTimeShiftState?
     private(set) var isSeekingLiveTV = false
     private(set) var externalSubtitleTracks: [PlaybackSubtitleTrack] = []
+    private(set) var burnedSubtitleTracks: [PlexBurnedSubtitleTrack] = []
+    private(set) var selectedBurnedSubtitleID: Int?
+    private(set) var isSwitchingBurnedSubtitle = false
     private(set) var selectedExternalSubtitle: Int?
     private(set) var subtitleText: String?
     private(set) var selectedSecondaryExternalSubtitle: Int?
@@ -231,7 +234,7 @@ final class NativePlayerSession {
                 return
             }
             stream = resolved
-            hasMultipleParts = resolved.plexMedia != nil
+            hasMultipleParts = resolved.hasMultipleParts
             let policy: EdlPlaybackPolicy?
             do {
                 policy = try await editLoader(request, resolved)
@@ -256,7 +259,7 @@ final class NativePlayerSession {
                 release(stream: resolved, from: resolvingServer)
                 resolved = native
                 stream = native
-                hasMultipleParts = native.plexMedia != nil
+                hasMultipleParts = native.hasMultipleParts
             }
             await install(stream: resolved, policy: policy, initialTime: initialTime, attempt: attempt)
         } catch {
@@ -680,6 +683,7 @@ final class NativePlayerSession {
     }
 
     func selectExternalSubtitle(_ trackID: Int?) {
+        if trackID != nil, selectedBurnedSubtitleID != nil { return }
         subtitleLoad?.cancel()
         subtitleLoad = nil
         subtitleError = nil
@@ -843,6 +847,9 @@ final class NativePlayerSession {
         partTransitionTask?.cancel()
         partTransitionTask = nil
         hasMultipleParts = false
+        burnedSubtitleTracks = []
+        selectedBurnedSubtitleID = nil
+        isSwitchingBurnedSubtitle = false
         markerTask?.cancel()
         markerTask = nil
         navigationTask?.cancel()
@@ -916,6 +923,7 @@ final class NativePlayerSession {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: request.isAudio ? .default : .moviePlayback)
         player.replaceCurrentItem(with: item)
         externalSubtitleTracks = stream.externalSubtitles
+        updateBurnedSubtitleControls(for: stream)
         if let preferred = stream.preferredExternalSubtitle { selectExternalSubtitle(preferred) }
         loadPlaybackInformation(from: item.asset, stream: stream, attempt: attempt)
         observe(item: item)
@@ -982,45 +990,97 @@ final class NativePlayerSession {
                 return
             }
 
-            let previousPrimary = externalSubtitleTracks.first { $0.id == selectedExternalSubtitle }
-            let previousSecondary = externalSubtitleTracks.first { $0.id == selectedSecondaryExternalSubtitle }
-            let followsPlexDefault = selectedExternalSubtitle == previous.preferredExternalSubtitle
-            selectExternalSubtitle(nil)
-            selectSecondaryExternalSubtitle(nil)
-            release(stream: previous, from: server)
-            stream = replacement
-            timeline = PlaybackTimeline(policy: timeline.policy, offset: replacement.partOffset, duration: replacement.runtime)
-            lastObservedPlaybackTime = nil
-            let item = AVPlayerItem(url: replacement.url)
-            player.replaceCurrentItem(with: item)
-            externalSubtitleTracks = replacement.externalSubtitles
-            if followsPlexDefault {
-                selectExternalSubtitle(replacement.preferredExternalSubtitle)
-            } else if let previousPrimary {
-                selectExternalSubtitle(matchingPlexSubtitle(previousPrimary)?.id)
-            }
-            if let previousSecondary {
-                selectSecondaryExternalSubtitle(matchingPlexSubtitle(previousSecondary)?.id)
-            }
-            loadPlaybackInformation(from: item.asset, stream: replacement, attempt: attempt)
-            observe(item: item)
-
-            let target = timeline.resolve(mediaTime: position)
-            if target.playerTime > 0 {
-                await seek(to: target, autoplay: autoplay)
-                guard generation == attempt, !Task.isCancelled else { return }
-            } else {
-                seeking = false
-                if autoplay { player.playImmediately(atRate: rate) }
-                if canReportPosition { reportPosition(currentMediaTime) }
-                if startedReporting { reportProgress() }
-            }
-            isLoading = false
+            await installPlexReplacement(replacement, replacing: previous, from: server,
+                                        item: AVPlayerItem(url: replacement.url), position: position,
+                                        autoplay: autoplay, rate: rate, attempt: attempt)
         } catch {
             guard generation == attempt, !Task.isCancelled else { return }
             seeking = false
             playbackFailed(at: position)
         }
+    }
+
+    private func installPlexReplacement(_ replacement: PlaybackServer.Stream, replacing previous: PlaybackServer.Stream,
+                                        from server: PlaybackServer, item: AVPlayerItem, position: Double,
+                                        autoplay: Bool, rate: Float, attempt: Int) async {
+        let previousPrimary = externalSubtitleTracks.first { $0.id == selectedExternalSubtitle }
+        let previousSecondary = externalSubtitleTracks.first { $0.id == selectedSecondaryExternalSubtitle }
+        let followsPlexDefault = selectedExternalSubtitle == previous.preferredExternalSubtitle
+        selectExternalSubtitle(nil)
+        selectSecondaryExternalSubtitle(nil)
+        release(stream: previous, from: server)
+        stream = replacement
+        timeline = PlaybackTimeline(policy: timeline.policy, offset: replacement.partOffset, duration: replacement.runtime)
+        lastObservedPlaybackTime = nil
+        player.replaceCurrentItem(with: item)
+        externalSubtitleTracks = replacement.externalSubtitles
+        updateBurnedSubtitleControls(for: replacement)
+        if followsPlexDefault {
+            selectExternalSubtitle(replacement.preferredExternalSubtitle)
+        } else if let previousPrimary {
+            selectExternalSubtitle(matchingPlexSubtitle(previousPrimary)?.id)
+        }
+        if let previousSecondary {
+            selectSecondaryExternalSubtitle(matchingPlexSubtitle(previousSecondary)?.id)
+        }
+        loadPlaybackInformation(from: item.asset, stream: replacement, attempt: attempt)
+        observe(item: item)
+
+        let target = timeline.resolve(mediaTime: position)
+        if target.playerTime > 0 {
+            await seek(to: target, autoplay: autoplay)
+            guard generation == attempt, !Task.isCancelled else { return }
+        } else {
+            setEditMute(target.isMuted)
+            seeking = false
+            if autoplay { player.playImmediately(atRate: rate) }
+            if canReportPosition { reportPosition(currentMediaTime) }
+            if startedReporting { reportProgress() }
+        }
+        isLoading = false
+    }
+
+    private func updateBurnedSubtitleControls(for stream: PlaybackServer.Stream) {
+        burnedSubtitleTracks = startsPaused || request.isAudio ? [] : stream.burnedSubtitleTracks
+        selectedBurnedSubtitleID = stream.selectedBurnedSubtitleID
+    }
+
+    func switchBurnedSubtitle(_ id: Int?) async throws {
+        guard !isSwitchingBurnedSubtitle, !isLoading, !isFinished, !startsPaused, prompt == nil,
+              let previous = stream, let server, let previousItem = player.currentItem,
+              !burnedSubtitleTracks.isEmpty, id != selectedBurnedSubtitleID else { return }
+        let attempt = generation
+        isSwitchingBurnedSubtitle = true
+        subtitleError = nil
+        defer { if generation == attempt { isSwitchingBurnedSubtitle = false } }
+        let replacement = try await server.replacingBurnedSubtitle(id, in: previous)
+        let item = AVPlayerItem(url: replacement.url)
+        do {
+            guard try await item.asset.load(.isPlayable) else {
+                throw PlaybackFailure("Plex could not open playback with the selected subtitle.")
+            }
+            guard generation == attempt, player.currentItem === previousItem, !isFinished, !Task.isCancelled else {
+                throw CancellationError()
+            }
+            guard !seeking else { throw PlaybackFailure("Wait for the current seek to finish before changing subtitles.") }
+        } catch {
+            if generation == attempt, player.currentItem === previousItem {
+                await server.discardBurnedSubtitleReplacement(replacement, restoring: previous)
+            } else {
+                release(stream: replacement, from: server)
+            }
+            throw error
+        }
+
+        let position = currentMediaTime
+        let autoplay = player.timeControlStatus != .paused
+        let rate = player.rate > 0 ? player.rate : player.defaultRate
+        seeking = true
+        isLoading = true
+        removeItemObservers()
+        player.pause()
+        await installPlexReplacement(replacement, replacing: previous, from: server, item: item, position: position,
+                                    autoplay: autoplay, rate: rate, attempt: attempt)
     }
 
     private func matchingPlexSubtitle(_ track: PlaybackSubtitleTrack) -> PlaybackSubtitleTrack? {

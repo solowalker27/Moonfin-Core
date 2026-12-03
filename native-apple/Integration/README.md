@@ -30,6 +30,12 @@ Set `MOONFIN_LIVE_PLEX_URL` to that fixture's loopback address in the Xcode test
 
 The direct-play and universal HLS tests passed on an iPhone 18 Pro simulator against unclaimed ARM64 Plex Media Server 1.43.6.11212.
 
+## Plex server-rendered subtitle switching
+
+Use a disposable Plex Movies library named `Moonfin Plex Subtitles` with a title named `Moonfin Subtitle Fixture`. Give its video embedded English and French subtitles. Run `LivePlexSubtitleTests/testPlexSwitchesEmbeddedSubtitlesAndKeepsPausedEditedPlaybackPosition` with `TEST_RUNNER_MOONFIN_LIVE_PLEX_SUBTITLES_URL` set to the loopback address and `TEST_RUNNER_MOONFIN_RUN_LIVE_PLEX_BURNED_SWITCH=1`.
+
+The test changes the rendered track during HLS playback and turns it off. It checks the paused source position, the injected edit timeline, and one logical Plex playback session across all encoder releases. The subtitle selector uses the active media part and shows embedded tracks that the app can request from Plex.
+
 ## Picture in Picture
 
 Run `MoonfinNativeUITests/PictureInPictureUITests` with `TEST_RUNNER_MOONFIN_RUN_PICTURE_IN_PICTURE_UI=1` on an iPhone or iPad where AVKit reports Picture in Picture support. The test opens the system floating player from a local video and restores the inline view. Simulator runtimes that do not advertise the capability skip this scenario.

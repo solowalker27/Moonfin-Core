@@ -31,6 +31,7 @@ struct NativeSubtitleMenu: View {
         case off
         case embedded(NativeMediaTrack.ID)
         case external(Int)
+        case rendered(Int)
     }
 
     let session: NativePlayerSession
@@ -39,9 +40,18 @@ struct NativeSubtitleMenu: View {
     var body: some View {
         Menu {
             Picker("Subtitles", selection: Binding(get: { primary }, set: selectPrimary)) {
-                if session.canTurnSubtitlesOff { Text("Off").tag(Primary.off) }
-                ForEach(session.embeddedSubtitleTracks) { track in
-                    Text(track.title).tag(Primary.embedded(track.id))
+                if session.canTurnSubtitlesOff || session.selectedBurnedSubtitleID != nil { Text("Off").tag(Primary.off) }
+                if session.selectedBurnedSubtitleID == nil {
+                    ForEach(session.embeddedSubtitleTracks) { track in
+                        Text(track.title).tag(Primary.embedded(track.id))
+                    }
+                }
+                if !session.burnedSubtitleTracks.isEmpty {
+                    Section("Server-Rendered Subtitles") {
+                        ForEach(session.burnedSubtitleTracks) { track in
+                            Text(track.title).tag(Primary.rendered(track.id))
+                        }
+                    }
                 }
                 if !session.externalSubtitleTracks.isEmpty {
                     Section("External Subtitles") {
@@ -74,12 +84,14 @@ struct NativeSubtitleMenu: View {
         .buttonStyle(.glass)
         .accessibilityValue(Text(primaryTitle))
         .accessibilityIdentifier("playback.externalSubtitles")
+        .disabled(session.isSwitchingBurnedSubtitle)
         .sheet(isPresented: $showsSecondarySettings) {
             SecondarySubtitleSettingsView(session: session)
         }
     }
 
     private var primary: Primary {
+        if let id = session.selectedBurnedSubtitleID { return .rendered(id) }
         if let id = session.selectedExternalSubtitle { return .external(id) }
         if let id = session.selectedEmbeddedSubtitle { return .embedded(id) }
         return .off
@@ -90,14 +102,33 @@ struct NativeSubtitleMenu: View {
         case .off: String(localized: "Off")
         case .embedded(let id): session.embeddedSubtitleTracks.first { $0.id == id }?.title ?? ""
         case .external(let id): session.externalSubtitleTracks.first { $0.id == id }?.title ?? ""
+        case .rendered(let id): session.burnedSubtitleTracks.first { $0.id == id }?.title ?? ""
         }
     }
 
     private func selectPrimary(_ choice: Primary) {
         switch choice {
-        case .off: session.selectEmbeddedSubtitle(nil)
+        case .off:
+            if session.selectedBurnedSubtitleID != nil { switchRenderedSubtitle(nil) }
+            else { session.selectEmbeddedSubtitle(nil) }
         case .embedded(let id): session.selectEmbeddedSubtitle(id)
-        case .external(let id): session.selectExternalSubtitle(id)
+        case .external(let id):
+            if session.selectedBurnedSubtitleID != nil { switchRenderedSubtitle(nil, then: id) }
+            else { session.selectExternalSubtitle(id) }
+        case .rendered(let id): switchRenderedSubtitle(id)
+        }
+    }
+
+    private func switchRenderedSubtitle(_ id: Int?, then externalID: Int? = nil) {
+        Task {
+            do {
+                try await session.switchBurnedSubtitle(id)
+                if let externalID { session.selectExternalSubtitle(externalID) }
+            } catch is CancellationError {
+                return
+            } catch {
+                session.subtitleError = (error as? PlaybackFailure)?.message ?? "The selected subtitle could not be loaded."
+            }
         }
     }
 }

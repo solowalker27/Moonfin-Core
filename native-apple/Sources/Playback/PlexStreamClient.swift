@@ -55,7 +55,7 @@ struct PlexStreamClient {
     }
 
     func resolvePart(_ index: Int, of media: PlexCatalog.Playable, playback: PlaybackRequest,
-                     logicalSessionID: String, transcode: Bool) async throws -> PlaybackServer.Stream {
+                     logicalSessionID: String, transcode: Bool, replacementEncoderID: String? = nil) async throws -> PlaybackServer.Stream {
         guard media.parts.indices.contains(index) else {
             throw PlaybackFailure("Plex did not provide the selected media part.")
         }
@@ -69,14 +69,17 @@ struct PlexStreamClient {
         }
         let preferredSubtitle = externalSubtitles.first(where: { $0 == activeSubtitle?.track })?.id
         // Each transcoder can stop independently while Plex keeps one movie timeline.
-        let encoderID = transcode && multipart ? UUID().uuidString : nil
+        let encoderID = replacementEncoderID ?? (transcode && multipart ? UUID().uuidString : nil)
         let url: URL
         if transcode {
             let prefix = Self.transcoder(isAudio: playback.isAudio)
             let query = transcodeQuery(itemID: playback.itemID, mediaIndex: media.mediaIndex, partIndex: index,
                                        isAudio: playback.isAudio, sessionID: encoderID ?? logicalSessionID,
                                        bitrate: playback.maxStreamingBitrate, burnSubtitle: activeSubtitle?.canBurn == true)
-            _ = try await send(PlexCatalog.Route(path: prefix + "/decision", query: query))
+            let decision = try await send(PlexCatalog.Route(path: prefix + "/decision", query: query))
+            if replacementEncoderID != nil, let partID = part.id {
+                try verifySubtitleDecision(decision, partID: partID, subtitleID: activeSubtitle?.burnedTrack?.id)
+            }
             url = try PlexCatalog.url(base: baseURL, path: prefix + "/start.m3u8", query: query, token: token)
         } else {
             url = try PlexCatalog.url(base: baseURL, path: part.key, query: identity, token: token)
@@ -85,7 +88,66 @@ struct PlexStreamClient {
         return PlaybackServer.Stream(url: url, sourceID: media.sourceID, sessionID: logicalSessionID, liveStreamID: nil,
                                      runtime: runtime, method: transcode ? "Transcode" : "DirectPlay",
                                      externalSubtitles: externalSubtitles, preferredExternalSubtitle: preferredSubtitle,
-                                     plexMedia: multipart ? media : nil, partIndex: index, encoderSessionID: encoderID)
+                                     plexMedia: media, partIndex: index, encoderSessionID: encoderID)
+    }
+
+    func replacingBurnedSubtitle(_ id: Int?, in stream: PlaybackServer.Stream,
+                                  playback: PlaybackRequest) async throws -> PlaybackServer.Stream {
+        guard !playback.isAudio, !playback.isLive, stream.method == "Transcode", var media = stream.plexMedia,
+              let partID = stream.plexPart?.id, partID > 0, let logicalSessionID = stream.sessionID,
+              !stream.burnedSubtitleTracks.isEmpty, id == nil || stream.burnedSubtitleTracks.contains(where: { $0.id == id }) else {
+            throw PlaybackFailure("The selected server subtitle is unavailable for this media part.")
+        }
+        let part = stream.partIndex
+        let encoderID = UUID().uuidString
+        try await setSubtitle(id, partID: partID)
+        do {
+            for index in media.parts[part].subtitles.indices {
+                let serverID = media.parts[part].subtitles[index].serverID
+                media.parts[part].subtitles[index].selected = id != nil && serverID == id
+            }
+            return try await resolvePart(part, of: media, playback: playback, logicalSessionID: logicalSessionID,
+                                         transcode: true, replacementEncoderID: encoderID)
+        } catch {
+            await stopEncoder(encoderID, isAudio: false)
+            await restoreSubtitleSelection(in: stream)
+            throw error
+        }
+    }
+
+    func restoreSubtitleSelection(in stream: PlaybackServer.Stream) async {
+        guard let part = stream.plexPart, let partID = part.id, partID > 0 else { return }
+        try? await setSubtitle(part.subtitles.first(where: \.selected)?.serverID, partID: partID)
+    }
+
+    private func setSubtitle(_ id: Int?, partID: Int) async throws {
+        _ = try await send(PlexCatalog.Route(path: "/library/parts/\(partID)", query: [
+            URLQueryItem(name: "subtitleStreamID", value: String(id ?? 0)),
+            URLQueryItem(name: "allParts", value: "0")
+        ], method: "PUT"))
+    }
+
+    private func verifySubtitleDecision(_ data: Data, partID: Int, subtitleID: Int?) throws {
+        func integer(_ value: Any?) -> Int? {
+            (value as? Int) ?? (value as? String).flatMap(Int.init)
+        }
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let container = root["MediaContainer"] as? [String: Any],
+              let metadata = (container["Metadata"] as? [[String: Any]])?.first,
+              let media = (metadata["Media"] as? [[String: Any]])?.first,
+              let part = (media["Part"] as? [[String: Any]])?.first(where: { integer($0["id"]) == partID }),
+              let decision = part["decision"] as? String, ["transcode", "copy", "directstream"].contains(decision) else {
+            throw PlaybackFailure("Plex could not prepare the selected subtitle stream.")
+        }
+        let streams = part["Stream"] as? [[String: Any]] ?? []
+        let burned = streams.filter { integer($0["streamType"]) == 3 && $0["decision"] as? String == "burn" }
+        if let subtitleID {
+            guard burned.count == 1, integer(burned.first?["id"]) == subtitleID else {
+                throw PlaybackFailure("Plex did not render the selected subtitle track.")
+            }
+        } else if !burned.isEmpty {
+            throw PlaybackFailure("Plex could not turn off the rendered subtitle.")
+        }
     }
 
     func report(_ event: PlaybackServer.PlaybackEvent, playback: PlaybackRequest, stream: PlaybackServer.Stream,
@@ -99,6 +161,10 @@ struct PlexStreamClient {
 
     func release(_ stream: PlaybackServer.Stream, isAudio: Bool) async {
         guard stream.method == "Transcode", let id = stream.encoderSessionID ?? stream.sessionID else { return }
+        await stopEncoder(id, isAudio: isAudio)
+    }
+
+    private func stopEncoder(_ id: String, isAudio: Bool) async {
         _ = try? await send(PlexCatalog.Route(path: Self.transcoder(isAudio: isAudio) + "/stop", query: [
             URLQueryItem(name: "session", value: id),
             URLQueryItem(name: "X-Plex-Session-Identifier", value: id)

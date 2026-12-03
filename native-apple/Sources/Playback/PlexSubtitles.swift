@@ -23,10 +23,17 @@ struct PlexSubtitleSource: Hashable, Sendable {
     }
 }
 
+struct PlexBurnedSubtitleTrack: Equatable, Identifiable {
+    let id: Int
+    let title: String
+}
+
 struct PlexSubtitleStream: Decodable {
     let track: PlaybackSubtitleTrack?
-    let selected: Bool
+    let serverID: Int?
+    var selected: Bool
     let canBurn: Bool
+    let burnedTrack: PlexBurnedSubtitleTrack?
 
     private enum CodingKeys: String, CodingKey {
         case streamType, id, index, codec, format, key, selected, embeddedInVideo
@@ -42,26 +49,34 @@ struct PlexSubtitleStream: Decodable {
         guard let fields = try? decoder.container(keyedBy: CodingKeys.self),
               Self.integer(.streamType, in: fields) == 3, !fields.contains(.embeddedInVideo) else {
             track = nil
+            serverID = nil
             selected = false
             canBurn = false
+            burnedTrack = nil
             return
         }
         selected = (try? fields.decode(Bool.self, forKey: .selected)) == true || Self.integer(.selected, in: fields) == 1
+        serverID = Self.integer(.id, in: fields).flatMap { $0 > 0 ? $0 : nil }
         let key = try? fields.decode(String.self, forKey: .key)
         let codec = (try? fields.decode(String.self, forKey: .codec))?.lowercased()
         let format = PlexSubtitleFormat(codec: codec)
             ?? PlexSubtitleFormat(codec: try? fields.decode(String.self, forKey: .format))
         canBurn = key == nil && codec.map(Self.burnableCodecs.contains) == true
-        if let key, let format, let id = Self.integer(.index, in: fields) ?? Self.integer(.id, in: fields), id >= 0 {
-            let label = [CodingKeys.displayTitle, .title, .language, .languageCode].lazy.compactMap { name -> String? in
-                guard let value = try? fields.decode(String.self, forKey: name)
-                    .trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
-                if name == .languageCode { return Locale.current.localizedString(forLanguageCode: value) ?? value }
-                return value
-            }.first
+        let label = [CodingKeys.displayTitle, .title, .language, .languageCode].lazy.compactMap { name -> String? in
+            guard let value = try? fields.decode(String.self, forKey: name)
+                .trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
+            if name == .languageCode { return Locale.current.localizedString(forLanguageCode: value) ?? value }
+            return value
+        }.first
+        if let key, let format, let id = Self.integer(.index, in: fields) ?? serverID, id >= 0 {
             track = PlaybackSubtitleTrack(id: id, title: label ?? "Subtitle \(id)", plexSource: PlexSubtitleSource(path: key, format: format))
         } else {
             track = nil
+        }
+        if canBurn, let serverID {
+            burnedTrack = PlexBurnedSubtitleTrack(id: serverID, title: label ?? "Subtitle \(serverID)")
+        } else {
+            burnedTrack = nil
         }
     }
 
