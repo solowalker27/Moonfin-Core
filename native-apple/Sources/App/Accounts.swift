@@ -506,6 +506,17 @@ struct SignInView: View {
                     Text("Emby").tag(ServerKind.emby)
                 }
                 .accessibilityIdentifier("login.type")
+                #if os(iOS)
+                if let url = try? ServerAddress.parse(address), let origin = ServerClientCertificateOrigin(url) {
+                    NavigationLink {
+                        ServerClientCertificateView(origin: origin)
+                    } label: {
+                        Label("Client Certificate", systemImage: "checkmark.shield")
+                    }
+                    .disabled(operation != nil)
+                    .accessibilityIdentifier("login.clientCertificate")
+                }
+                #endif
                 NavigationLink {
                     SiloConnectionView(address: address, accounts: accounts,
                                        store: accounts.allowsPersistentSiloAccounts ? siloStore : nil)
@@ -794,6 +805,13 @@ struct SignInView: View {
                 }
             } catch where Task.isCancelled {
                 return
+            } catch let failure as URLError
+                where failure.code == .clientCertificateRequired || failure.code == .clientCertificateRejected {
+                #if os(iOS)
+                self.error = String(localized: "This server needs a client certificate. Import one in the server section and try again.")
+                #else
+                self.error = failure.localizedDescription
+                #endif
             } catch {
                 self.error = error.localizedDescription
             }

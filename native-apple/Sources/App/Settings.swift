@@ -54,6 +54,16 @@ struct MoonfinSettingsView: View {
                 if let account = accounts.active {
                     LabeledContent("Server", value: account.serverName)
                     LabeledContent("Signed In As", value: account.userName)
+                    #if os(iOS)
+                    if let origin = ServerClientCertificateOrigin(account.baseURL) {
+                        NavigationLink {
+                            ServerClientCertificateView(origin: origin)
+                        } label: {
+                            Label("Client Certificate", systemImage: "checkmark.shield")
+                        }
+                        .accessibilityIdentifier("settings.clientCertificate")
+                    }
+                    #endif
                     Button("Switch or Add Account", systemImage: "person.2") { showAccounts = true }
                     Picker("On Launch", selection: Binding(get: { accounts.startupBehavior }, set: accounts.setStartupBehavior)) {
                         ForEach(AccountStartupBehavior.allCases) { behavior in

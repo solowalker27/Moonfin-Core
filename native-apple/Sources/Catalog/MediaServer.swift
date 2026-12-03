@@ -125,13 +125,24 @@ struct MediaServer: Sendable {
                                   "Audio", "AudioBook", "Book", "BoxSet", "Trailer", "Program", "Playlist", "Photo", "PhotoAlbum", "Folder"]
     let session: ServerSession
 
-    private static let transport: URLSession = {
+    private static let ordinaryTransport = ServerHTTPTransport(session: makeTransport(delegate: ServerRedirects()))
+
+    private static func makeTransport(delegate: ServerRedirects) -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 25
-        return URLSession(configuration: configuration, delegate: ServerRedirects(), delegateQueue: nil)
-    }()
+        if delegate.hasClientIdentity { configuration.urlCredentialStorage = nil }
+        return URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+    }
 
-    static func signIn(baseURL: URL, kind: ServerKind, username: String, password: String, deviceID: String) async throws -> ServerSession {
+    private static func transport(for request: URLRequest) -> ServerHTTPTransport {
+        (try? ServerClientCertificateStore.shared.transport(for: request) { origin, credential in
+            makeTransport(delegate: ServerRedirects(origin: origin, credential: credential))
+        }) ?? ordinaryTransport
+    }
+
+    static func signIn(baseURL: URL, kind: ServerKind, username: String, password: String, deviceID: String,
+                       transport: @Sendable (URLRequest) async throws -> Data = { try await MediaServer.sendRequest($0) })
+        async throws -> ServerSession {
         guard kind != .plex else { throw MediaServerError.invalidResponse }
         struct PublicInfo: Decodable {
             let serverName: String
@@ -157,14 +168,14 @@ struct MediaServer: Sendable {
         let authenticate = ["Users", "AuthenticateByName"]
         let data: Data
         do {
-            data = try await connection.send(connection.request(path: authenticate, method: "POST", body: body))
+            data = try await transport(connection.request(path: authenticate, method: "POST", body: body))
         } catch MediaServerError.http(404) where kind == .emby && baseURL.lastPathComponent.lowercased() != "emby" {
             endpoint = anonymous(at: baseURL.appendingPathComponent("emby"))
-            data = try await endpoint.send(endpoint.request(path: authenticate, method: "POST", body: body))
+            data = try await transport(endpoint.request(path: authenticate, method: "POST", body: body))
         }
         let result = try JSONDecoder().decode(Authentication.self, from: data)
         guard !result.accessToken.isEmpty, !result.user.id.isEmpty else { throw MediaServerError.invalidResponse }
-        let info = try? await endpoint.send(endpoint.request(path: ["System", "Info", "Public"]))
+        let info = try? await transport(endpoint.request(path: ["System", "Info", "Public"]))
         let serverName = info.flatMap { try? JSONDecoder().decode(PublicInfo.self, from: $0).serverName }
         return ServerSession(baseURL: endpoint.session.baseURL, serverName: serverName ?? baseURL.host ?? kind.name,
             kind: kind, userID: result.user.id, userName: result.user.name, token: result.accessToken, deviceID: deviceID)
@@ -191,13 +202,13 @@ struct MediaServer: Sendable {
     }
 
     static func response(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let (data, response) = try await transport.data(for: request)
+        let (data, response) = try await transport(for: request).data(for: request)
         guard let response = response as? HTTPURLResponse else { throw MediaServerError.invalidResponse }
         return (data, response)
     }
 
     static func stream(for request: URLRequest) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
-        let (bytes, response) = try await transport.bytes(for: request)
+        let (bytes, response) = try await transport(for: request).bytes(for: request)
         guard let response = response as? HTTPURLResponse else { throw MediaServerError.invalidResponse }
         return (bytes, response)
     }
@@ -372,7 +383,7 @@ struct MediaServer: Sendable {
     }
 
     static func download(_ request: URLRequest) async throws -> (URL, URLResponse) {
-        try await transport.download(for: request)
+        try await transport(for: request).download(for: request)
     }
 
     func downloadRequest(for itemID: String, mediaSourceID: String? = nil,
@@ -482,7 +493,37 @@ struct MediaServer: Sendable {
     }
 }
 
-private final class ServerRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+class ServerRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let origin: ServerClientCertificateOrigin?
+    private let credential: URLCredential?
+
+    var hasClientIdentity: Bool { origin != nil && credential != nil }
+
+    init(origin: ServerClientCertificateOrigin? = nil, credential: URLCredential? = nil) {
+        self.origin = origin
+        self.credential = credential
+    }
+
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        let space = challenge.protectionSpace
+        guard space.authenticationMethod == NSURLAuthenticationMethodClientCertificate else {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+        guard let origin, let credential, challenge.previousFailureCount == 0,
+              ServerClientCertificateOrigin(protectionSpace: space) == origin else {
+            completionHandler(.rejectProtectionSpace, nil)
+            return
+        }
+        completionHandler(.useCredential, credential)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        urlSession(session, didReceive: challenge, completionHandler: completionHandler)
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         guard let original = task.originalRequest, let from = task.currentRequest?.url ?? original.url, let to = request.url,
