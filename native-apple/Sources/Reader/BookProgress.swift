@@ -10,6 +10,16 @@ struct BookProgressScale {
     let format: ReaderFormat
     let sectionCount: Int
 
+    init(format: ReaderFormat, sectionCount: Int) {
+        self.format = format
+        self.sectionCount = sectionCount
+    }
+
+    init(pages: Int) {
+        // Both fixed-page formats use the same Jellyfin/Emby tick scale.
+        self.init(format: .comic, sectionCount: pages)
+    }
+
     private static let ticksPerPage: Int64 = 10_000
     private static let ticksPerEPUB: Int64 = 10_000_000
 
@@ -55,6 +65,8 @@ enum BookProgressPolicy {
 struct BookProgressAPI: Sendable {
     let server: MediaServer
     let itemID: String
+
+    var supportsPagedBooks: Bool { server.session.kind != .plex }
 
     func supports(_ format: ReaderFormat) -> Bool {
         switch server.session.kind {

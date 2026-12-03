@@ -55,6 +55,8 @@ struct NativeBookReader: View {
                     case .publication(let publication):
                         PublicationReader(publication: publication, bookmarkKey: bookmarkKey, api: progressAPI,
                                           initialServerProgress: initialServerProgress)
+                    case .pdf(let url, _):
+                        NativePDFReader(fileURL: url, bookmarkKey: bookmarkKey, api: progressAPI, remote: initialServerProgress)
                     case .preview(let url, _):
                         VStack(spacing: 16) {
                             Button("Open Preview", systemImage: "doc.text.magnifyingglass") { previewURL = url }
@@ -103,6 +105,7 @@ struct NativeBookReader: View {
 private extension NativeBookReader {
     enum Document: Sendable {
         case publication(ReaderPublication)
+        case pdf(URL, TemporaryPreview?)
         case preview(URL, TemporaryPreview?)
     }
 
@@ -139,10 +142,11 @@ private extension NativeBookReader {
                         ReaderFormat.identify(fileName: item.name, mimeType: nil) ??
                         ReaderFormat.identify(fileName: "book." + (item.mediaSources?.first?.container ?? ""), mimeType: nil)
                     let detected = try await open(temporary, name: name, mimeType: response.mimeType, hint: hint)
-                    if case .preview(let url, _) = detected {
-                        return try copyPreview(url, name: name, mimeType: response.mimeType)
+                    switch detected {
+                    case .pdf(let url, _): return try copyPreview(url, name: name, mimeType: response.mimeType, asPDF: true)
+                    case .preview(let url, _): return try copyPreview(url, name: name, mimeType: response.mimeType)
+                    case .publication: return detected
                     }
-                    return detected
                 }
                 throw ReaderError.unsupportedFormat
             }
@@ -157,7 +161,8 @@ private extension NativeBookReader {
                 // still lets the archive identify EPUB and image publications.
                 let file = try FileHandle(forReadingFrom: url)
                 defer { try? file.close() }
-                let prefix = try file.read(upToCount: 4) ?? Data()
+                let prefix = try file.read(upToCount: 8) ?? Data()
+                if PDFPageState.hasPDFHeader(prefix) { return Document.pdf(url, nil) }
                 if detected != nil || prefix.starts(with: [0x50, 0x4b, 0x03, 0x04]) {
                     let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
                     guard size <= ReaderArchive.Limits().maximumArchiveBytes else { throw ReaderError.archiveTooLarge }
@@ -165,10 +170,8 @@ private extension NativeBookReader {
                     return Document.publication(try ReaderPublication(data: data, format: detected))
                 }
 
-                guard previewExtension(name: name, mimeType: mimeType) != nil else {
-                    throw ReaderError.unsupportedFormat
-                }
-                return Document.preview(url, nil)
+                guard let ext = previewExtension(name: name, mimeType: mimeType) else { throw ReaderError.unsupportedFormat }
+                return ext == "pdf" ? Document.pdf(url, nil) : Document.preview(url, nil)
             }
             return try await withTaskCancellationHandler {
                 let document = try await task.value
@@ -177,8 +180,8 @@ private extension NativeBookReader {
             } onCancel: { task.cancel() }
         }
 
-        private nonisolated func copyPreview(_ url: URL, name: String, mimeType: String?) throws -> Document {
-            guard let ext = previewExtension(name: name, mimeType: mimeType) else {
+        private nonisolated func copyPreview(_ url: URL, name: String, mimeType: String?, asPDF: Bool = false) throws -> Document {
+            guard let ext = asPDF ? "pdf" : previewExtension(name: name, mimeType: mimeType) else {
                 throw ReaderError.unsupportedFormat
             }
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -189,7 +192,7 @@ private extension NativeBookReader {
             let target = folder.appendingPathComponent(filename.isEmpty || filename.hasPrefix(".") ? "Book" : filename)
                 .appendingPathExtension(ext)
             try FileManager.default.moveItem(at: url, to: target)
-            return .preview(target, lease)
+            return asPDF ? .pdf(target, lease) : .preview(target, lease)
         }
 
         private nonisolated func previewExtension(name: String, mimeType: String?) -> String? {
