@@ -9,6 +9,7 @@ struct HomeLayout {
     static let latest = "builtin:latest"
     static let recentlyReleased = "builtin:recentlyReleased"
     static let genres = "builtin:genres"
+    static let studios = "builtin:studios"
     static let rewatch = "builtin:rewatch"
     static let seasonal = "builtin:seasonal"
 
@@ -26,6 +27,7 @@ struct HomeLayout {
         var latestOptions: FederatedHomeLatest.Options?
         var recentlyReleasedSeriesType: RecentlyReleasedSeriesType?
         var genreOptions: FederatedHomeGenres.Options?
+        var studioOptions: HomeStudioShelf.Options?
         var seasonalHomePreferences: SeasonalHomePreferences?
     }
 
@@ -67,6 +69,14 @@ struct HomeLayout {
 
     mutating func setGenreOptions(_ options: FederatedHomeGenres.Options, accountID: String) {
         accounts[accountID, default: AccountLayout()].genreOptions = options
+    }
+
+    func studioOptions(accountID: String) -> HomeStudioShelf.Options {
+        accounts[accountID]?.studioOptions ?? .init()
+    }
+
+    mutating func setStudioOptions(_ options: HomeStudioShelf.Options, accountID: String) {
+        accounts[accountID, default: AccountLayout()].studioOptions = options
     }
 
     func seasonalHomePreferences(accountID: String) -> SeasonalHomePreferences {
@@ -201,7 +211,7 @@ struct HomeLayout {
     }
 
     private func requiresOptIn(_ row: String) -> Bool {
-        row == Self.genres || row == Self.recentlyReleased || row == Self.seasonal || row.hasPrefix(SiloHomeRows.curatedPrefix) || row.hasPrefix(SeerrManagedShelf.homeRowPrefix) ||
+        row == Self.genres || row == Self.studios || row == Self.recentlyReleased || row == Self.seasonal || row.hasPrefix(SiloHomeRows.curatedPrefix) || row.hasPrefix(SeerrManagedShelf.homeRowPrefix) ||
             row.hasPrefix(ExternalChart.homeRowPrefix) || HomeReleaseSection(rawValue: row) != nil || HomeGameShelf.containsRow(row) || HomeSupplement.allCases.contains { $0.id == row }
     }
 

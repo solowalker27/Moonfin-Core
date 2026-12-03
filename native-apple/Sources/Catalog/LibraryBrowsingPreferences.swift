@@ -14,6 +14,7 @@ struct LibraryBrowsingPreferences {
         let libraryID: String?
         let genreID: String?
         var restricted = false
+        var studioID: String?
     }
 
     struct Options: Equatable {

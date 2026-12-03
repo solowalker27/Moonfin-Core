@@ -212,6 +212,61 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
+    func testHomeStudiosKeepSourceArtworkAndGateForeignTitleBrowse() throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_HOME_STUDIOS_FIXTURE"] == "1" else {
+            throw XCTSkip("Run this test with the Home Studio fixture enabled.")
+        }
+        let app = try launchWithTwoOpenServers()
+        selectStudioTab("Libraries", in: app)
+        let merged = app.descendants(matching: .any)["catalog.merged-library.movies"].firstMatch
+        if !merged.waitForExistence(timeout: 3) {
+            tap(app.buttons["catalog.libraries.scope"])
+            tap(app.descendants(matching: .any)["Merge Movie and TV Libraries"].firstMatch)
+        }
+        selectStudioTab("Home", in: app)
+
+        let alpha = app.buttons["Orion Studio on Alpha Fixture"]
+        let beta = app.buttons["Orion Studio on Beta Fixture"]
+        XCTAssertFalse(alpha.exists)
+        tap(app.buttons["home.options"])
+        tap(app.buttons["Edit Home"])
+        setRecentShelfSwitch("home.row.builtin:studios", in: app)
+        tap(app.buttons["Done"])
+        scrollTo(alpha, in: app)
+        XCTAssertTrue(alpha.isHittable, app.debugDescription)
+        XCTAssertTrue(beta.exists, app.debugDescription)
+
+        tap(alpha)
+        tap(app.buttons["Open on Alpha Fixture"])
+        let pin = app.secureTextFields["profilePIN.verify"]
+        tap(pin)
+        XCTAssertFalse(app.buttons["Alpha Studio First"].exists)
+        pin.typeText("4821")
+        tap(app.buttons["Unlock"])
+        XCTAssertTrue(app.navigationBars["Orion Studio"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.buttons["Alpha Studio First"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(app.buttons["Beta Studio First"].exists)
+        tap(app.buttons["Load More"])
+        XCTAssertTrue(app.buttons["Alpha Studio Third"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(app.buttons.matching(identifier: "catalog.item.studio-film-2").count, 1)
+    }
+
+    @MainActor
+    private func selectStudioTab(_ name: String, in app: XCUIApplication) {
+        let tab = app.tabBars.buttons[name].firstMatch
+        for _ in 0..<4 where !tab.isHittable { app.swipeDown() }
+        XCTAssertTrue(tab.isHittable, app.debugDescription)
+        let destination = app.navigationBars[name]
+        tab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        if !destination.waitForExistence(timeout: 3) {
+            XCUIDevice.shared.press(.home)
+            app.activate()
+            tap(tab)
+        }
+        XCTAssertTrue(destination.waitForExistence(timeout: 8), app.debugDescription)
+    }
+
+    @MainActor
     func testSeasonalSuggestionsRecheckAccessAndRequestTheExactMovie() async throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_SEASONAL_SUGGESTIONS_FIXTURE"] == "1" else {
             throw XCTSkip("Run this test with the Seasonal suggestion fixture enabled.")
@@ -879,7 +934,10 @@ final class FederatedSearchUITests: XCTestCase {
 
     @MainActor
     private func scrollTo(_ element: XCUIElement, in app: XCUIApplication) {
-        for _ in 0..<12 where !element.isHittable { app.swipeUp() }
+        for _ in 0..<18 {
+            if element.exists, element.isHittable { return }
+            app.swipeUp()
+        }
     }
 
     @MainActor

@@ -14,6 +14,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
     people_ready = Event()
     latest_paging = False
     home_genres = False
+    home_studios = False
     recently_released = False
     home_genre_artwork = False
     genre_artwork_requests = set()
@@ -55,6 +56,19 @@ class FixtureHandler(BaseHTTPRequestHandler):
         if self.home_genre_artwork and path.endswith("/Images/Primary"):
             if self.serve_genre_artwork(server, path, query):
                 return
+        if self.home_studios and path.startswith("/Items/orion-studio/Images/"):
+            image_type = "Thumb" if server == "alpha" else "Primary"
+            if (server not in ("alpha", "beta") or path != f"/Items/orion-studio/Images/{image_type}"
+                    or query.get("ApiKey") != [f"{server}-fixture-token"]
+                    or query.get("tag") != [f"{server}-studio-art"]):
+                self.send_error(422)
+            else:
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(self.genre_png)))
+                self.end_headers()
+                self.wfile.write(self.genre_png)
+            return
         if not self.authorized(server):
             return
         if path == "/Moonfin/Pin":
@@ -135,6 +149,26 @@ class FixtureHandler(BaseHTTPRequestHandler):
                 return
             years = [2019, 2024] if server == "alpha" else [2024, 2026]
             self.reply({"Years": years})
+        elif self.home_studios and server in ("alpha", "beta") and path == "/Moonfin/Tmdb/StudioLogos":
+            self.reply({"success": True, "companies": []})
+        elif self.home_studios and server in ("alpha", "beta") and path == "/Studios":
+            if query.get("UserId") != ["fixture"] or query.get("Recursive") != ["true"]:
+                self.send_error(422)
+                return
+            image_type = "Thumb" if server == "alpha" else "Primary"
+            self.page([{"Id": "orion-studio", "Name": "Orion Studio", "Type": "Studio",
+                        "ImageTags": {image_type: f"{server}-studio-art"}}])
+        elif self.home_studios and path == "/Users/fixture/Items" and query.get("Studios") == ["Orion Studio"]:
+            if (server not in ("alpha", "beta") or query.get("IncludeItemTypes") != ["Movie,Series"]
+                    or query.get("Recursive") != ["true"]):
+                self.send_error(422)
+                return
+            title = server.title()
+            first = {"Id": "studio-film-1", "Name": f"{title} Studio First", "Type": "Movie"}
+            second = {"Id": "studio-film-2", "Name": f"{title} Studio Second", "Type": "Movie"}
+            third = {"Id": "studio-film-3", "Name": f"{title} Studio Third", "Type": "Series"}
+            items = [second, third] if query.get("StartIndex") == ["2"] else [first, second]
+            self.reply({"Items": items, "TotalRecordCount": 3})
         elif self.home_genres and path == "/Genres" and server in ("alpha", "beta"):
             if query.get("IncludeItemTypes") != ["Movie,Series"] or query.get("UserId") != ["fixture"]:
                 self.send_error(422)
@@ -490,6 +524,7 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--latest-paging", action="store_true")
     parser.add_argument("--home-genres", action="store_true")
+    parser.add_argument("--home-studios", action="store_true")
     parser.add_argument("--recently-released", action="store_true")
     parser.add_argument("--home-genre-artwork", action="store_true")
     parser.add_argument("--library-filters", action="store_true")
@@ -503,6 +538,7 @@ if __name__ == "__main__":
     FixtureHandler.latest_paging = args.latest_paging
     FixtureHandler.home_genres = args.home_genres or args.home_genre_artwork
     FixtureHandler.home_genre_artwork = args.home_genre_artwork
+    FixtureHandler.home_studios = args.home_studios
     FixtureHandler.recently_released = args.recently_released
     FixtureHandler.library_filters = args.library_filters
     FixtureHandler.year_facets = args.year_facets

@@ -204,6 +204,7 @@ struct LibraryItemsView: View {
     var initialFilter: LibraryFilter = .all
     let open: (MediaItem) -> Void
     var genre: GenreCategory? = nil
+    var studio: MediaItem? = nil
     var genreScope: GenreScope? = nil
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @AppStorage(LibraryBrowsingPreferences.storageKey) private var browsingData = Data()
@@ -222,10 +223,10 @@ struct LibraryItemsView: View {
         let filters: LibraryBrowseFilters
     }
 
-    private var title: String { genre?.name ?? library?.name ?? "Favorites" }
+    private var title: String { genre?.name ?? studio?.name ?? library?.name ?? "Favorites" }
     private var preferenceScope: LibraryBrowsingPreferences.Scope {
         .init(accountID: catalog.server?.session.accountID ?? "demo", libraryID: library?.id, genreID: genre?.id,
-              restricted: kidsModePolicy.enabled)
+              restricted: kidsModePolicy.enabled, studioID: studio?.id)
     }
     private var options: LibraryBrowsingPreferences.Options {
         LibraryBrowsingPreferences(data: browsingData).options(scope: preferenceScope, initialFilter: initialFilter)
@@ -235,7 +236,7 @@ struct LibraryItemsView: View {
     private var yearSources: [LibraryYearFacets.Source] {
         guard !kidsModePolicy.enabled, let session = catalog.server?.session else { return [] }
         if session.kind == .plex, library == nil { return [] }
-        let scope = genreScope ?? library.flatMap { GenreScope.library($0.collectionType) }
+        let scope = studio == nil ? (genreScope ?? library.flatMap { GenreScope.library($0.collectionType) }) : .moviesAndShows
         return [.init(session: session, parentID: library?.id, itemTypes: scope?.itemTypes)]
     }
 
@@ -387,13 +388,15 @@ struct LibraryItemsView: View {
     }
 
     private func loadPage(offset: Int, query: Query) async {
-        guard query == self.query, library.map(kidsModePolicy.allows) ?? true else { return }
+        guard query == self.query, library.map(kidsModePolicy.allows) ?? true,
+              studio == nil || !kidsModePolicy.enabled else { return }
         loading = true
         error = nil
         defer { if !Task.isCancelled { loading = false } }
         do {
             let result = try await catalog.browse(parent: library, offset: offset, sort: query.sort,
-                                                  filter: .all, genre: genre, genreScope: genreScope, browseFilters: query.filters)
+                                                  filter: .all, genre: genre, genreScope: genreScope, browseFilters: query.filters,
+                                                  studioName: studio?.name)
             try Task.checkCancellation()
             guard query == self.query else { return }
             let existing = offset == 0 ? [] : items

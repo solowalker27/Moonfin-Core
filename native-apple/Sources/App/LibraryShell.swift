@@ -505,6 +505,10 @@ struct MoonfinLibraryShell: View {
             let favorites = item.id == LibrariesView.favorites.id
             LibraryItemsView(catalog: catalog, library: favorites ? nil : item,
                              initialFilter: favorites ? .favorite : .all, open: open)
+        } else if item.type == "Studio" {
+            if !kidsModePolicy.enabled {
+                LibraryItemsView(catalog: catalog, library: nil, open: open, studio: item)
+            }
         } else {
             let trailerContext = kidsModePolicy.allows(.externalLinks) && accounts.active == catalog.server?.session
                 ? accounts.featureMoonbaseContext(for: catalog.server?.session) : nil

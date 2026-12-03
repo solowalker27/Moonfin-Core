@@ -45,6 +45,12 @@ struct HomeView: View {
         let revision: Int
     }
 
+    private struct StudioLoad: Equatable {
+        let sources: [ServerSession]
+        let options: HomeStudioShelf.Options
+        let revision: Int
+    }
+
     private struct ReleaseLoad: Equatable {
         let context: MoonbaseFeatureContext
         let window: ReleaseCalendarWindow
@@ -100,6 +106,7 @@ struct HomeView: View {
     @State private var foreignActivitySelection: FederatedSearch.Hit?
     @State private var genreResult: (GenreLoad, FederatedHomeGenres.Snapshot)?
     @State private var genrePage: Task<Void, Never>?
+    @State private var studioResult: (StudioLoad, [HomeStudioShelf.Card])?
 
     private var accountID: String { catalog.server?.session.accountID ?? "demo" }
     private var visibility: HomeVisibility { catalog.isDemo ? demoVisibility : HomeVisibility(data: hiddenTitles) }
@@ -166,6 +173,19 @@ struct HomeView: View {
     private var genreSnapshot: FederatedHomeGenres.Snapshot? {
         guard let genreResult, genreResult.0 == genreLoad else { return nil }
         return genreResult.1
+    }
+
+    private var studioLoad: StudioLoad? {
+        guard !kidsModePolicy.enabled, layout.isEnabled(row: HomeLayout.studios, accountID: accountID),
+              let active = catalog.server?.session, accounts.active == active else { return nil }
+        let shared = federatedActivitySources
+        return StudioLoad(sources: shared.isEmpty ? [active] : shared,
+                          options: layout.studioOptions(accountID: accountID), revision: catalog.homeRevision)
+    }
+
+    private var studioCards: [HomeStudioShelf.Card] {
+        guard let studioResult, studioResult.0 == studioLoad else { return [] }
+        return studioResult.1
     }
 
     private var recommendationOptions: HomeRecommendationOptions { layout.recommendations(accountID: accountID) }
@@ -364,7 +384,8 @@ struct HomeView: View {
         }
         let optional = if catalog.server != nil {
             HomeSupplement.allCases.map { HomeLayoutEditor.Row(id: $0.id, title: $0.title) } +
-                [HomeLayoutEditor.Row(id: HomeLayout.genres, title: "Genres")]
+                [HomeLayoutEditor.Row(id: HomeLayout.genres, title: "Genres"),
+                 HomeLayoutEditor.Row(id: HomeLayout.studios, title: "Studios")]
         } else {
             [HomeLayoutEditor.Row]()
         }
@@ -472,7 +493,9 @@ struct HomeView: View {
         let seasonalNavigation = seasonalSeerrNavigation
         let suggested = seasonal.map { seasonalSuggestions(in: $0, navigation: seasonalNavigation) } ?? []
         let seasonalRows = seasonal.map { !$0.items.isEmpty || !suggested.isEmpty } == true ? [HomeLayout.seasonal] : []
-        let additionalRows = Set(activity.keys).union(latest.keys).union(genreRows).union(releaseRows).union(seasonalRows)
+        let studios = studioCards
+        let studioRows = studios.isEmpty ? [] : [HomeLayout.studios]
+        let additionalRows = Set(activity.keys).union(latest.keys).union(genreRows).union(releaseRows).union(seasonalRows).union(studioRows)
         let rows = visibleRows(shelves: shelves, additionalRows: additionalRows)
         Group {
             if catalog.loadingHome && catalog.shelves.isEmpty {
@@ -528,6 +551,9 @@ struct HomeView: View {
                             } else if row == HomeLayout.genres, let genres {
                                 HomeGenresShelf(snapshot: genres, accounts: accounts, shared: !federatedActivitySources.isEmpty,
                                                 loading: genrePage != nil, loadMore: loadMoreGenres)
+                            } else if row == HomeLayout.studios {
+                                HomeStudioShelfView(cards: studios, shared: !federatedActivitySources.isEmpty,
+                                                    open: openFederatedHomeHit)
                             } else if row == HomeLayout.seasonal, let seasonal {
                                 seasonalShelf(seasonal, suggestions: suggested, navigation: seasonalNavigation)
                             } else if let shelf = shelves[row] {
@@ -623,6 +649,7 @@ struct HomeView: View {
         .task(id: recentLoad(for: .added)) { await loadRecentShelves(.added) }
         .task(id: recentLoad(for: .released)) { await loadRecentShelves(.released) }
         .task(id: genreLoad) { await loadGenres(genreLoad) }
+        .task(id: studioLoad) { await loadStudios(studioLoad) }
         .onDisappear {
             cancelLatestPages()
             genrePage?.cancel()
@@ -713,6 +740,14 @@ struct HomeView: View {
         let snapshot = try? await FederatedHomeGenres().snapshot(sources: request.sources, options: request.options)
         guard !Task.isCancelled, request == genreLoad, let snapshot else { return }
         genreResult = (request, snapshot)
+    }
+
+    private func loadStudios(_ request: StudioLoad?) async {
+        guard !Task.isCancelled, request == studioLoad else { return }
+        guard let request else { studioResult = nil; return }
+        let cards = try? await HomeStudioShelf().cards(sources: request.sources, options: request.options)
+        guard !Task.isCancelled, request == studioLoad else { return }
+        studioResult = cards.map { (request, $0) }
     }
 
     private func loadMoreGenres() {
@@ -965,6 +1000,16 @@ struct HomeLayoutEditor: View {
                             Text("TV Shows").tag(GenreScope.shows)
                         }
                         Toggle("Descending Order", isOn: genreBinding(\.descending))
+                    }
+                }
+                if let server = customCatalog?.server {
+                    Section {
+                        NavigationLink {
+                            HomeStudioSettingsView(server: server, accountID: accountID)
+                        } label: {
+                            Label("Studio Shelf", systemImage: "building.2")
+                        }
+                        .accessibilityIdentifier("home.studios.settings")
                     }
                 }
                 if includesLatestOptions {
