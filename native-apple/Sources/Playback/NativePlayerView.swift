@@ -7,6 +7,7 @@ struct NativePlayerView: View {
     @AppStorage(CaptionProfiles.alternateKey) private var hdrCaptionAppearanceData = Data()
     @AppStorage(CaptionProfiles.separateHDRKey) private var separatesHDRCaptionAppearance = false
     @AppStorage("audiobookDefaultSpeed") private var audiobookDefaultSpeed = 1.0
+    private var playbackSkips = PlaybackSkipPreferences()
     @State private var session: NativePlayerSession
     @State private var showsNavigation = false
     @State private var showsPlaybackInformation = false
@@ -236,16 +237,16 @@ struct NativePlayerView: View {
             #if MOONFIN_AETHER_COMPATIBILITY
             if session.compatibilityPlayback != nil, !session.isLoading, session.prompt == nil {
                 HStack {
-                    Button("Back 10 Seconds", systemImage: "gobackward.10") {
-                        Task { await session.seekRelative(by: -10) }
+                    Button(playbackSkips.backward.title(for: .backward), systemImage: playbackSkips.backward.symbol(for: .backward)) {
+                        Task { await session.seekRelative(by: playbackSkips.offset(for: .backward)) }
                     }
                     Button(session.compatibilityIsPaused ? "Play" : "Pause",
                            systemImage: session.compatibilityIsPaused ? "play.fill" : "pause.fill") {
                         session.togglePlayback()
                     }
                     .accessibilityIdentifier("playback.compatibility.toggle")
-                    Button("Forward 10 Seconds", systemImage: "goforward.10") {
-                        Task { await session.seekRelative(by: 10) }
+                    Button(playbackSkips.forward.title(for: .forward), systemImage: playbackSkips.forward.symbol(for: .forward)) {
+                        Task { await session.seekRelative(by: playbackSkips.offset(for: .forward)) }
                     }
                 }
                 .labelStyle(.iconOnly)
@@ -357,7 +358,7 @@ struct NativePlayerView: View {
             case .toggle: session.togglePlayback()
             case .seek(let ticks):
                 await session.seekFromNavigation(to: Double(ticks) / 10_000_000)
-            case .skip(let seconds): await session.seekRelative(by: seconds)
+            case .skip(let direction): await session.seekRelative(by: playbackSkips.offset(for: direction))
             case .previous, .next, .stop: break
             }
         }
@@ -517,7 +518,8 @@ struct NativePlayerView: View {
             Task { await session.skipMarker() }
         case .seekBack, .seekForward:
             guard !session.request.isLive || session.liveTVTimeShift != nil else { return .ignored }
-            Task { await session.seekRelative(by: action == .seekBack ? -10 : 30) }
+            let direction: PlaybackSkipDirection = action == .seekBack ? .backward : .forward
+            Task { await session.seekRelative(by: playbackSkips.offset(for: direction)) }
         case .volumeUp, .volumeDown:
             session.changePlaybackVolume(by: action == .volumeUp ? 0.05 : -0.05)
         case .mute: session.togglePlaybackMute()

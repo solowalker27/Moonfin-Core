@@ -116,6 +116,9 @@ private struct RemoteDeviceControls: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var seekPreview: Double?
     @State private var volumePreview: Double?
+    #if os(tvOS)
+    private var playbackSkips = PlaybackSkipPreferences()
+    #endif
 
     private var allowed: Bool { scenePhase == .active && permitted() }
 
@@ -190,9 +193,14 @@ private struct RemoteDeviceControls: View {
                 }) { Text("Playback Position") }
                 .disabled(model.sending || !allowed)
                 #else
-                let step: Int64 = 300_000_000
-                Button("Back 30 Seconds", systemImage: "gobackward.30") { send(.seek(max(0, position - step))) }
-                Button("Forward 30 Seconds", systemImage: "goforward.30") { send(.seek(position + min(step, duration - position))) }
+                let backwardTicks = Int64(playbackSkips.backward.rawValue) * 10_000_000
+                let forwardTicks = Int64(playbackSkips.forward.rawValue) * 10_000_000
+                Button(playbackSkips.backward.title(for: .backward), systemImage: playbackSkips.backward.symbol(for: .backward)) {
+                    send(.seek(max(0, position - backwardTicks)))
+                }
+                Button(playbackSkips.forward.title(for: .forward), systemImage: playbackSkips.forward.symbol(for: .forward)) {
+                    send(.seek(position + min(forwardTicks, duration - position)))
+                }
                 #endif
             }
         }

@@ -131,6 +131,7 @@ struct LibriVoxDetailView: View {
 }
 
 private struct LibriVoxPlayerView: View {
+    private var playbackSkips = PlaybackSkipPreferences()
     let book: LibriVoxBook
     let index: Int
     let initialElapsed: TimeInterval
@@ -228,14 +229,18 @@ private struct LibriVoxPlayerView: View {
             HStack(spacing: 18) {
                 Button("Previous Chapter", systemImage: "backward.end.fill") { playback.goBack() }
                     .disabled(!playback.canGoBack)
-                Button("Back 15 Seconds", systemImage: "gobackward.15") { playback.seek(to: playback.elapsed - 15) }
+                Button(playbackSkips.backward.title(for: .backward), systemImage: playbackSkips.backward.symbol(for: .backward)) {
+                    playback.seek(to: playback.elapsed + playbackSkips.offset(for: .backward))
+                }
                 Button(playback.isPlaying || playback.isBuffering ? "Pause" : "Play",
                        systemImage: playback.isPlaying || playback.isBuffering ? "pause.fill" : "play.fill") {
                     playback.toggle()
                     savePosition(force: true)
                 }
                 .accessibilityIdentifier("librivox.play-pause")
-                Button("Forward 30 Seconds", systemImage: "goforward.30") { playback.seek(to: playback.elapsed + 30) }
+                Button(playbackSkips.forward.title(for: .forward), systemImage: playbackSkips.forward.symbol(for: .forward)) {
+                    playback.seek(to: playback.elapsed + playbackSkips.offset(for: .forward))
+                }
                 Button("Next Chapter", systemImage: "forward.end.fill") { playback.goForward() }.disabled(!playback.canGoForward)
             }
             .labelStyle(.iconOnly)

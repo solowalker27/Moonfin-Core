@@ -3,6 +3,7 @@ import SwiftUI
 struct PlaybackNavigationView: View {
     @Environment(\.dismiss) private var dismiss
     let session: NativePlayerSession
+    private var playbackSkips = PlaybackSkipPreferences()
     @State private var position: Double
     @State private var cachedImage: (ImageKey, CGImage)?
     @State private var isJumping = false
@@ -33,19 +34,21 @@ struct PlaybackNavigationView: View {
                                 .foregroundStyle(.secondary)
                                 .monospacedDigit()
                         }
-                        #if os(tvOS)
-                        HStack {
-                            Button("Back 10 Seconds", systemImage: "gobackward.10") {
-                                position = max(0, position - 10)
-                            }
-                            Button("Forward 10 Seconds", systemImage: "goforward.10") {
-                                position = min(duration, position + 10)
-                            }
-                        }
-                        #else
+                        #if os(iOS)
                         Slider(value: $position, in: 0...duration) { Text("Playback Position") }
                             .accessibilityValue(Duration.seconds(position).formatted(.time(pattern: .hourMinuteSecond)))
                         #endif
+                        HStack {
+                            Button(playbackSkips.backward.title(for: .backward), systemImage: playbackSkips.backward.symbol(for: .backward)) {
+                                position = max(0, position + playbackSkips.offset(for: .backward))
+                            }
+                            .accessibilityIdentifier("playback.timeline.skipBack")
+                            Button(playbackSkips.forward.title(for: .forward), systemImage: playbackSkips.forward.symbol(for: .forward)) {
+                                position = min(duration, position + playbackSkips.offset(for: .forward))
+                            }
+                            .accessibilityIdentifier("playback.timeline.skipForward")
+                        }
+                        .buttonStyle(.borderless)
                         Button("Jump to Position", systemImage: "location") { jump(to: position) }
                     }
                 }

@@ -34,6 +34,7 @@ struct LiveTVTimeShiftButton: View {
 private struct LiveTVTimeShiftPanel: View {
     let session: NativePlayerSession
     @State private var scrubPosition: Double?
+    private var playbackSkips = PlaybackSkipPreferences()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -64,11 +65,15 @@ private struct LiveTVTimeShiftPanel: View {
                     .accessibilityIdentifier("playback.liveTVStatus")
 
                 HStack(spacing: 12) {
-                    Button("Back 10 Seconds", systemImage: "gobackward.10") { seek(.skip(-10)) }
+                    Button(playbackSkips.backward.title(for: .backward), systemImage: playbackSkips.backward.symbol(for: .backward)) {
+                        seek(.skip(playbackSkips.offset(for: .backward)))
+                    }
                         .labelStyle(.iconOnly)
                         .disabled(position <= state.window.start + 0.5)
                         .accessibilityIdentifier("playback.liveTVRewind")
-                    Button("Forward 30 Seconds", systemImage: "goforward.30") { seek(.skip(30)) }
+                    Button(playbackSkips.forward.title(for: .forward), systemImage: playbackSkips.forward.symbol(for: .forward)) {
+                        seek(.skip(playbackSkips.offset(for: .forward)))
+                    }
                         .labelStyle(.iconOnly)
                         .disabled(position >= state.window.edge - 0.5)
                         .accessibilityIdentifier("playback.liveTVForward")

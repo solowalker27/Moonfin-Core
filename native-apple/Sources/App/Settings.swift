@@ -12,6 +12,7 @@ struct MoonfinSettingsView: View {
     @AppStorage(NativeBuiltInTheme.storageKey) private var builtInTheme = NativeBuiltInTheme.moonfin
     @AppStorage(ThemeStoreLibrary.storageKey) private var themeData = Data()
     @AppStorage("resumePlayback") private var resume = true
+    private var playbackSkips = PlaybackSkipPreferences()
     @AppStorage(TrailerPlaybackPreferences.storageKey) private var trailerPreferencesData = Data()
     @AppStorage("autoplayNextEpisode") private var autoplayNextEpisode = true
     @AppStorage("stillWatchingBehavior") private var stillWatchingBehavior = StillWatchingBehavior.disabled
@@ -238,6 +239,14 @@ struct MoonfinSettingsView: View {
                     .accessibilityIdentifier("syncPlay.settings")
                 }
                 Toggle("Resume from Last Position", isOn: $resume)
+                Picker("Skip Back Length", selection: playbackSkips.$backward) {
+                    ForEach(PlaybackSkipInterval.allCases) { Text($0.title).tag($0) }
+                }
+                .accessibilityIdentifier("settings.playback.skipBack")
+                Picker("Skip Forward Length", selection: playbackSkips.$forward) {
+                    ForEach(PlaybackSkipInterval.allCases) { Text($0.title).tag($0) }
+                }
+                .accessibilityIdentifier("settings.playback.skipForward")
                 Toggle("Open Trailers Externally", isOn: opensTrailersExternally)
                     .accessibilityIdentifier("settings.externalTrailers")
                 Toggle("Autoplay Next Episode", isOn: $autoplayNextEpisode)

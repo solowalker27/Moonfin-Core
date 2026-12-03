@@ -6,6 +6,7 @@ struct AudiobookNowPlayingView: View {
     let nextAudioItem: () -> Void
     let showControls: () -> Void
 
+    private var playbackSkips = PlaybackSkipPreferences()
     @State private var cover: CGImage?
     @State private var scrubbedPosition: Double?
     @State private var isScrubbing = false
@@ -141,8 +142,8 @@ struct AudiobookNowPlayingView: View {
 
     private var transport: some View {
         HStack(spacing: 22) {
-            Button("Back 10 Seconds", systemImage: "gobackward.10") {
-                Task { await session.seekRelative(by: -10) }
+            Button(playbackSkips.backward.title(for: .backward), systemImage: playbackSkips.backward.symbol(for: .backward)) {
+                Task { await session.seekRelative(by: playbackSkips.offset(for: .backward)) }
             }
             .buttonStyle(.glass)
             .accessibilityIdentifier("playback.audio.transport.back")
@@ -159,8 +160,8 @@ struct AudiobookNowPlayingView: View {
             .buttonStyle(.glassProminent)
             .accessibilityIdentifier("playback.audio.transport.toggle")
 
-            Button("Forward 30 Seconds", systemImage: "goforward.30") {
-                Task { await session.seekRelative(by: 30) }
+            Button(playbackSkips.forward.title(for: .forward), systemImage: playbackSkips.forward.symbol(for: .forward)) {
+                Task { await session.seekRelative(by: playbackSkips.offset(for: .forward)) }
             }
             .buttonStyle(.glass)
             .accessibilityIdentifier("playback.audio.transport.forward")

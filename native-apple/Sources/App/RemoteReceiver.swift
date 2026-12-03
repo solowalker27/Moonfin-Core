@@ -10,7 +10,7 @@ enum RemoteReceiverEvent: Equatable {
     }
 
     enum Transport: Equatable {
-        case pause, resume, toggle, stop, next, previous, seek(Int64), skip(Double)
+        case pause, resume, toggle, stop, next, previous, seek(Int64), skip(PlaybackSkipDirection)
     }
 
     enum Navigation: Equatable {
@@ -46,8 +46,8 @@ enum RemoteReceiverEvent: Equatable {
             case "stop": .transport(.stop)
             case "nexttrack": .transport(.next)
             case "previoustrack": .transport(.previous)
-            case "rewind": .transport(.skip(-30))
-            case "fastforward": .transport(.skip(30))
+            case "rewind": .transport(.skip(.backward))
+            case "fastforward": .transport(.skip(.forward))
             case "seek": ticks(fields["SeekPositionTicks"]).map { .transport(.seek($0)) }
             default: nil
             }
