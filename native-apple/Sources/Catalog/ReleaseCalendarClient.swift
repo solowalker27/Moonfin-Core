@@ -9,6 +9,11 @@ struct ReleaseCalendarWindow: Equatable, Sendable {
         interval = calendar.dateInterval(of: .month, for: date) ?? DateInterval(start: date, duration: 0)
     }
 
+    init(interval: DateInterval, calendar: Calendar) {
+        self.interval = interval
+        self.calendar = calendar
+    }
+
     func includes(_ date: Date) -> Bool { date >= interval.start && date < interval.end }
 
     func addingDays(_ count: Int, to date: Date) -> Date {
@@ -111,6 +116,7 @@ struct ReleaseCalendarClient: Sendable {
     enum Source: String, Sendable { case sonarr = "Sonarr", radarr = "Radarr" }
     enum Endpoint {
         case calendar(source: Source, window: ReleaseCalendarWindow, includeUnmonitored: Bool)
+        case countdownConfiguration
         case reminders
         case seriesProgress(ids: [String])
         case createReminder(entry: ReleaseCalendarEntry)
@@ -129,6 +135,13 @@ struct ReleaseCalendarClient: Sendable {
                          URLQueryItem(name: "end", value: window.dateParameter(end))]
             if unmonitored { query.append(URLQueryItem(name: "unmonitored", value: "true")) }
             return try server.request(path: ["Moonfin", "Seerr", source.rawValue, "Calendar"], query: query)
+        case .countdownConfiguration:
+            var request = try server.request(path: ["Moonfin", "Ping"])
+            if let authorization = request.value(forHTTPHeaderField: "Authorization"), authorization.hasPrefix("Emby ") {
+                request.setValue("MediaBrowser " + authorization.dropFirst("Emby ".count), forHTTPHeaderField: "Authorization")
+            }
+            request.timeoutInterval = 10
+            return request
         case .reminders:
             return try server.request(path: reminders)
         case .seriesProgress(let ids):
@@ -156,13 +169,8 @@ struct ReleaseCalendarClient: Sendable {
         if successful.isEmpty { _ = try sources[0].get() }
 
         var seen = Set<String>()
-        return successful.flatMap { $0 }.filter { seen.insert($0.id).inserted }.sorted { first, second in
-            let firstDay = window.calendar.startOfDay(for: first.date)
-            let secondDay = window.calendar.startOfDay(for: second.date)
-            if firstDay != secondDay { return firstDay < secondDay }
-            if first.hasTime != second.hasTime { return first.hasTime }
-            if first.date != second.date { return first.date < second.date }
-            return first.title.localizedStandardCompare(second.title) == .orderedAscending
+        return successful.flatMap { $0 }.filter { seen.insert($0.id).inserted }.sorted {
+            $0.precedes($1, calendar: window.calendar)
         }
     }
 

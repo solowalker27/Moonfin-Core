@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Serve a Jellyfin and Moonbase release calendar countdown fixture on loopback."""
+
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+import json
+
+NOW = datetime.now(timezone.utc)
+
+def airing(days):
+    return (NOW + timedelta(days=days)).replace(microsecond=0).isoformat()
+
+EPISODES = [
+    {"id": 31, "series": {"title": "Tomorrow Series", "tvdbId": 101}, "title": "The Next Release",
+     "seasonNumber": 2, "episodeNumber": 3, "airDateUtc": airing(1)},
+    {"id": 32, "series": {"title": "This Week Series", "tvdbId": 102}, "title": "Later This Week",
+     "seasonNumber": 2, "episodeNumber": 3, "airDateUtc": airing(3)},
+    {"id": 33, "series": {"title": "Ready Series", "tvdbId": 103}, "title": "Available Episode",
+     "seasonNumber": 2, "episodeNumber": 3, "airDateUtc": airing(-1), "moonfinEpisodeId": "ready-file"},
+]
+FILMS = []
+PROGRESS = []
+
+
+
+class Fixture(BaseHTTPRequestHandler):
+    def send(self, value, status=200):
+        payload = json.dumps(value).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def do_POST(self):
+        if urlsplit(self.path).path == "/Users/AuthenticateByName":
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if body == {"Username": "viewer", "Pw": ""}:
+                self.send({"User": {"Id": "viewer", "Name": "Fixture Viewer"}, "AccessToken": "fixture-token"})
+            else:
+                self.send({}, 401)
+        else:
+            self.send({}, 404)
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        path = url.path
+        if path == "/System/Info/Public":
+            self.send({"ServerName": "Countdown Fixture"})
+            return
+        if 'Token="fixture-token"' not in self.headers.get("Authorization", ""):
+            self.send({}, 401)
+            return
+        if path == "/Moonfin/Seerr/Status":
+            self.send({"enabled": True, "authenticated": True, "seerrUserId": 42})
+            return
+        if path == "/Moonfin/Ping":
+            self.send({"calendarDaysBack": 7, "calendarDaysAhead": 15})
+        elif path == "/Moonfin/Seerr/Sonarr/Calendar":
+            self.send(EPISODES)
+        elif path == "/Moonfin/Seerr/Radarr/Calendar":
+            self.send(FILMS)
+        elif path == "/Moonfin/Calendar/Reminders":
+            self.send({"Reminders": []})
+        elif path == "/Users/viewer/Items" and "Ids" in parse_qs(url.query):
+            ids = parse_qs(url.query)["Ids"][0].split(",")
+            self.send({"Items": [item for item in PROGRESS if item["Id"] in ids]})
+        elif path == "/Users/viewer/Items/Latest":
+            self.send([])
+        elif path.startswith(("/Items", "/Shows", "/UserItems/Resume", "/Users/viewer/Items", "/Users/viewer/Views")):
+            self.send({"Items": [], "TotalRecordCount": 0})
+        else:
+            self.send({"unknown": path}, 404)
+
+
+if __name__ == "__main__":
+    with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
+        print(f"MOONFIN_CALENDAR_COUNTDOWN_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
+        server.serve_forever()

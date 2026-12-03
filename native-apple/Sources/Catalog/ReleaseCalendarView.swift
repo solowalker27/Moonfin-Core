@@ -8,7 +8,8 @@ struct ReleaseCalendarView: View {
     @State private var entries: [ReleaseCalendarEntry] = []
     @State private var filter = ReleaseCalendarFilter()
     @State private var selectedDay: Date?
-    @State private var showingMonth = false
+    @AppStorage("calendarDisplay") private var display = ReleaseCalendarDisplay.agenda
+    @State private var countdownConfiguration: ReleaseCalendarCountdownConfiguration?
     @State private var loading = false
     @State private var error: String?
     @State private var retry = 0
@@ -28,6 +29,7 @@ struct ReleaseCalendarView: View {
     }
 
     private var window: ReleaseCalendarWindow { ReleaseCalendarWindow(monthContaining: month, calendar: calendar) }
+    private var showingMonth: Bool { display == .month }
     private var effectiveFilter: ReleaseCalendarFilter {
         var current = filter
         current.scope = scope
@@ -35,14 +37,21 @@ struct ReleaseCalendarView: View {
         return current
     }
 
-    private var byDay: [Date: [ReleaseCalendarEntry]] {
+    private var visibleEntries: [ReleaseCalendarEntry] {
         let current = effectiveFilter
-        return Dictionary(grouping: entries.filter { current.allows($0, progress: progress) }) {
-            calendar.startOfDay(for: $0.date)
-        }
+        return entries.filter { current.allows($0, progress: progress) }
     }
 
-    private var query: Query { Query(window: window, unmonitored: includeUnmonitored, retry: retry) }
+    private var byDay: [Date: [ReleaseCalendarEntry]] {
+        Dictionary(grouping: visibleEntries) { calendar.startOfDay(for: $0.date) }
+    }
+
+    private var query: Query? {
+        guard display == .countdown else { return Query(window: window, unmonitored: includeUnmonitored, retry: retry) }
+        guard let countdownConfiguration else { return nil }
+        return Query(window: .countdown(containing: .now, calendar: calendar, configuration: countdownConfiguration),
+                     unmonitored: includeUnmonitored, retry: retry)
+    }
     private var progressQuery: ProgressQuery { ProgressQuery(enabled: effectiveFilter.requiresProgress, revision: entriesRevision) }
 
     private var waitingForProgress: Bool {
@@ -50,59 +59,13 @@ struct ReleaseCalendarView: View {
     }
 
     var body: some View {
-        let byDay = byDay
-        List {
-            Section {
-                HStack {
-                    Button("Previous Month", systemImage: "chevron.left") { changeMonth(by: -1) }
-                        .labelStyle(.iconOnly)
-                    Spacer()
-                    Text(month, format: .dateTime.month(.wide).year())
-                        .font(.headline)
-                        .accessibilityAddTraits(.isHeader)
-                    Spacer()
-                    Button("Next Month", systemImage: "chevron.right") { changeMonth(by: 1) }
-                        .labelStyle(.iconOnly)
+        Group {
+            if display == .countdown {
+                TimelineView(.periodic(from: .now, by: 20)) { context in
+                    releaseList(now: context.date)
                 }
-                .buttonStyle(.borderless)
-
-                if showingMonth {
-                    monthGrid(byDay: byDay)
-                }
-            }
-
-            if loading {
-                ProgressView("Loading Releases")
-            } else if let error {
-                ContentUnavailableView {
-                    Label("Calendar Unavailable", systemImage: "calendar.badge.exclamationmark")
-                } description: {
-                    Text(error)
-                } actions: {
-                    Button("Try Again") { retry += 1 }
-                }
-            } else if waitingForProgress {
-                ProgressView("Loading Watch Progress")
             } else {
-                let days = showingMonth ? selectedDay.map { [$0] } ?? [] : byDay.keys.sorted()
-                if days.isEmpty || days.allSatisfy({ byDay[$0]?.isEmpty ?? true }) {
-                    ContentUnavailableView("No Releases", systemImage: "calendar",
-                                           description: Text("Choose another day or adjust the filters."))
-                } else {
-                    ForEach(days, id: \.self) { day in
-                        Section(day.formatted(.dateTime.weekday(.wide).month().day())) {
-                            ForEach(byDay[day] ?? []) { entry in
-                                let presentation = entry.presentation(hidingSpoilers: effectiveFilter.hidesSpoilers(entry, progress: progress))
-                                NavigationLink {
-                                    ReleaseEntryView(client: client, entry: entry, presentation: presentation)
-                                } label: {
-                                    releaseRow(entry, presentation: presentation)
-                                }
-                                .accessibilityIdentifier("calendar.release.\(entry.id)")
-                            }
-                        }
-                    }
-                }
+                releaseList(now: .now)
             }
         }
         .navigationTitle("Release Calendar")
@@ -112,7 +75,23 @@ struct ReleaseCalendarView: View {
                     month = .now
                     selectedDay = calendar.startOfDay(for: .now)
                 }
-                Toggle("Month Grid", isOn: $showingMonth)
+                Menu("Calendar Layout") {
+                    ForEach(ReleaseCalendarDisplay.allCases) { choice in
+                        Button {
+                            display = choice
+                            if choice == .month, selectedDay == nil {
+                                let today = calendar.startOfDay(for: .now)
+                                selectedDay = window.includes(today) ? today : window.interval.start
+                            }
+                        } label: {
+                            if choice == display {
+                                Label(choice.title, systemImage: "checkmark")
+                            } else {
+                                Text(choice.title)
+                            }
+                        }
+                    }
+                }
                 Toggle("My Shows Only", isOn: Binding(
                     get: { scope == .myShows },
                     set: { scope = $0 ? .myShows : .everything }
@@ -135,11 +114,124 @@ struct ReleaseCalendarView: View {
             }
             .accessibilityIdentifier("calendar.options")
         }
+        .task(id: display == .countdown) {
+            guard display == .countdown, countdownConfiguration == nil else { return }
+            let settings = await client.countdownConfiguration()
+            if !Task.isCancelled { countdownConfiguration = settings }
+        }
         .task(id: query) { await load() }
         .task(id: progressQuery) { await loadProgress() }
         #if os(iOS)
         .refreshable { await load() }
         #endif
+    }
+
+    private func releaseList(now: Date) -> some View {
+        let byDay = byDay
+        return List {
+            if display != .countdown {
+                monthNavigation(byDay: byDay)
+            }
+            if loading || query == nil {
+                ProgressView("Loading Releases")
+            } else if let error {
+                ContentUnavailableView {
+                    Label("Calendar Unavailable", systemImage: "calendar.badge.exclamationmark")
+                } description: {
+                    Text(error)
+                } actions: {
+                    Button("Try Again") { retry += 1 }
+                }
+            } else if waitingForProgress {
+                ProgressView("Loading Watch Progress")
+            } else if display == .countdown {
+                countdownSections(now: now)
+            } else {
+                agendaSections(byDay: byDay)
+            }
+        }
+    }
+
+    private func monthNavigation(byDay: [Date: [ReleaseCalendarEntry]]) -> some View {
+        Section {
+            HStack {
+                Button("Previous Month", systemImage: "chevron.left") { changeMonth(by: -1) }
+                    .labelStyle(.iconOnly)
+                Spacer()
+                Text(month, format: .dateTime.month(.wide).year())
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button("Next Month", systemImage: "chevron.right") { changeMonth(by: 1) }
+                    .labelStyle(.iconOnly)
+            }
+            .buttonStyle(.borderless)
+
+            if showingMonth { monthGrid(byDay: byDay) }
+        }
+    }
+
+    @ViewBuilder
+    private func agendaSections(byDay: [Date: [ReleaseCalendarEntry]]) -> some View {
+        let days = showingMonth ? selectedDay.map { [$0] } ?? [] : byDay.keys.sorted()
+        if days.isEmpty || days.allSatisfy({ byDay[$0]?.isEmpty ?? true }) {
+            ContentUnavailableView("No Releases", systemImage: "calendar",
+                                   description: Text("Choose another day or adjust the filters."))
+        } else {
+            ForEach(days, id: \.self) { day in
+                Section(day.formatted(.dateTime.weekday(.wide).month().day())) {
+                    ForEach(byDay[day] ?? []) { releaseLink($0) }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func countdownSections(now: Date) -> some View {
+        let countdown = ReleaseCalendarCountdown(entries: visibleEntries, now: now, calendar: calendar)
+        if let featured = countdown.featured {
+            Section(countdown.target == nil ? "Ready to Watch" : "Next Release") {
+                if let target = countdown.target {
+                    Text(countdownLabel(until: target, now: now))
+                        .font(.title2.monospacedDigit().bold())
+                        .accessibilityIdentifier("calendar.countdown.timer")
+                }
+                releaseLink(featured)
+            }
+            if !countdown.thisWeek.isEmpty {
+                Section("Coming Up This Week") {
+                    ForEach(countdown.thisWeek) { releaseLink($0) }
+                }
+            }
+            if !countdown.readyToWatch.isEmpty {
+                Section("Ready to Watch") {
+                    ForEach(countdown.readyToWatch) { releaseLink($0) }
+                }
+            }
+        } else {
+            ContentUnavailableView("Nothing Upcoming", systemImage: "calendar")
+        }
+    }
+
+    private func countdownLabel(until target: Date, now: Date) -> String {
+        let remaining = target.timeIntervalSince(now)
+        if remaining < 60 { return "Under 1 min" }
+        let formatter = DateComponentsFormatter()
+        formatter.calendar = calendar
+        formatter.allowedUnits = [.day, .hour, .minute]
+        formatter.unitsStyle = .abbreviated
+        formatter.zeroFormattingBehavior = .dropAll
+        return formatter.string(from: now, to: target) ?? target.formatted(.relative(presentation: .named))
+    }
+
+    private func releaseLink(_ entry: ReleaseCalendarEntry) -> some View {
+        let presentation = entry.presentation(hidingSpoilers: effectiveFilter.hidesSpoilers(entry, progress: progress))
+        return NavigationLink {
+            ReleaseEntryView(client: client, entry: entry, presentation: presentation)
+        } label: {
+            releaseRow(entry, presentation: presentation)
+        }
+        .accessibilityIdentifier("calendar.release.\(entry.id)")
     }
 
     private struct Query: Equatable {
@@ -218,7 +310,7 @@ struct ReleaseCalendarView: View {
     }
 
     private func load() async {
-        let query = self.query
+        guard let query else { return }
         let request = UUID()
         loadRequest = request
         loading = true

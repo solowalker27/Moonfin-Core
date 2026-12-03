@@ -44,8 +44,11 @@ extension ReleaseCalendarEntry {
 
     func availability(at time: Date, calendar: Calendar) -> Availability {
         if playableID != nil { return .available }
-        let cutoff = hasTime ? date : calendar.dateInterval(of: .day, for: date)?.end ?? date
-        return cutoff > time ? .upcoming : .missing
+        return releaseCutoff(calendar: calendar) > time ? .upcoming : .missing
+    }
+
+    func releaseCutoff(calendar: Calendar) -> Date {
+        hasTime ? date : calendar.dateInterval(of: .day, for: date)?.end ?? date
     }
 
     func presentation(hidingSpoilers: Bool) -> ReleaseCalendarPresentation {
