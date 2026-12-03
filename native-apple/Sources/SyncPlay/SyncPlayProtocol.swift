@@ -121,7 +121,7 @@ struct SyncPlayCommand: Decodable, Equatable {
         when = parsed
         emittedAt = try values.decodeIfPresent(String.self, forKey: .emittedAt).flatMap(SyncPlayTime.date) ?? parsed
         let playlistID = try values.decodeIfPresent(String.self, forKey: .playlistItemID)
-        playlistItemID = playlistID?.contains { $0 != "0" && $0 != "-" } == true ? playlistID : nil
+        playlistItemID = SyncPlayIdentifier.nonempty(playlistID)
     }
 
     func delay(at now: Date, serverOffset: TimeInterval) -> TimeInterval {
@@ -155,7 +155,7 @@ enum SyncPlayEvent: Decodable {
             self = .command(try envelope.decode(SyncPlayCommand.self, forKey: .data))
         case "SyncPlayGroupUpdate":
             let update = try envelope.nestedContainer(keyedBy: CodingKeys.self, forKey: .data)
-            let id = try update.decodeIfPresent(String.self, forKey: .groupID) ?? ""
+            let id = try SyncPlayIdentifier.nonempty(update.decodeIfPresent(String.self, forKey: .groupID)) ?? ""
             let type = try update.decode(String.self, forKey: .type)
             switch type {
             case "GroupJoined":
@@ -181,6 +181,12 @@ enum SyncPlayEvent: Decodable {
         default:
             self = .ignored
         }
+    }
+}
+
+private enum SyncPlayIdentifier {
+    static func nonempty(_ value: String?) -> String? {
+        value?.contains { $0 != "0" && $0 != "-" } == true ? value : nil
     }
 }
 

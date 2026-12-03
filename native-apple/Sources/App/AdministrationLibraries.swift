@@ -1,0 +1,272 @@
+import Foundation
+
+extension ServerAdministrationClient {
+    func managedLibraries() async throws -> [AdministrationLibrary] {
+        let path = isEmby ? ["Library", "VirtualFolders", "Query"] : ["Library", "VirtualFolders"]
+        let data = try await administrationRequest(path: path)
+        return try JSONDecoder().decode(AdministrationRecords<AdministrationLibrary>.self, from: data).items
+    }
+
+    func libraryScanTask() async throws -> AdministrationTask? {
+        let visibility = URLQueryItem(name: isEmby ? "IsHidden" : "isHidden", value: "false")
+        let data = try await administrationRequest(path: ["ScheduledTasks"], query: [visibility])
+        return try JSONDecoder().decode(AdministrationRecords<AdministrationTask>.self, from: data).items
+            .first { $0.key == "RefreshLibrary" }
+    }
+
+    func scanAllLibraries() async throws -> Bool {
+        guard let task = try await libraryScanTask() else { throw AdministrationLibraryError.scanUnavailable }
+        guard task.state == "Idle" else { return false }
+        try await setTaskRunning(true, id: task.id)
+        return true
+    }
+
+    func scanLibrary(id: String, mode: AdministrationLibraryScanMode, replaceImages: Bool, regenerateTrickplay: Bool) async throws {
+        guard !id.isEmpty else { throw AdministrationLibraryError.missingIdentity }
+        let options = [
+            URLQueryItem(name: "Recursive", value: "true"),
+            URLQueryItem(name: "MetadataRefreshMode", value: mode.serverMode),
+            URLQueryItem(name: "ImageRefreshMode", value: mode.serverMode),
+            URLQueryItem(name: "ReplaceAllMetadata", value: String(mode == .replaceAll)),
+            URLQueryItem(name: "ReplaceAllImages", value: String(mode != .scan && replaceImages)),
+            URLQueryItem(name: "RegenerateTrickplay", value: String(mode != .scan && regenerateTrickplay))
+        ]
+        _ = try await administrationRequest(path: ["Items", id, "Refresh"], query: options, method: "POST")
+    }
+
+    func createLibrary(name: String, type: AdministrationLibraryKind, paths: [String]) async throws {
+        let name = try libraryName(name)
+        var seen: Set<String> = []
+        let paths = paths.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && seen.insert($0).inserted }
+        guard !paths.isEmpty else { throw AdministrationLibraryError.missingFolders }
+        for path in paths { try await validateLibraryFolder(path) }
+        let available = try await availableLibraryOptions(type: type)
+        var options = AdministrationLibraryDefaults.options(available: available)
+        options["PathInfos"] = paths.map { ["Path": $0] }
+        let payload = try JSONSerialization.data(withJSONObject: ["LibraryOptions": options])
+        var query = [URLQueryItem(name: "name", value: name), URLQueryItem(name: "refreshLibrary", value: "true")]
+        if type != .mixed { query.append(URLQueryItem(name: "collectionType", value: type.rawValue)) }
+        _ = try await administrationRequest(path: ["Library", "VirtualFolders"], query: query, method: "POST", body: payload)
+    }
+
+    func renameLibrary(_ library: AdministrationLibrary, name: String) async throws {
+        let name = try libraryName(name)
+        guard name != library.name else { return }
+        var query = try await libraryIdentityQuery(library)
+        query.append(URLQueryItem(name: "newName", value: name))
+        _ = try await administrationRequest(path: ["Library", "VirtualFolders", "Name"], query: query, method: "POST")
+    }
+
+    func removeLibrary(_ library: AdministrationLibrary) async throws {
+        let query = try await libraryIdentityQuery(library)
+        _ = try await administrationRequest(path: ["Library", "VirtualFolders"], query: query, method: "DELETE")
+    }
+
+    func libraryFolders(path: String?) async throws -> [AdministrationLibraryFolder] {
+        let data: Data
+        if let path {
+            let query = [
+                URLQueryItem(name: isEmby ? "Path" : "path", value: path),
+                URLQueryItem(name: isEmby ? "IncludeFiles" : "includeFiles", value: "false"),
+                URLQueryItem(name: isEmby ? "IncludeDirectories" : "includeDirectories", value: "true")
+            ]
+            data = try await administrationRequest(path: ["Environment", "DirectoryContents"], query: query)
+        } else {
+            data = try await administrationRequest(path: ["Environment", "Drives"])
+        }
+        return try JSONDecoder().decode(AdministrationRecords<AdministrationLibraryFolder>.self, from: data).items
+            .filter { !$0.path.isEmpty }
+    }
+
+    func libraryParentPath(_ path: String) async throws -> String? {
+        let query = [URLQueryItem(name: isEmby ? "Path" : "path", value: path)]
+        let data = try await administrationRequest(path: ["Environment", "ParentPath"], query: query)
+        if let decoded = try? JSONDecoder().decode(String?.self, from: data) { return decoded.isEmpty ? nil : decoded }
+        let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty || text == "null" ? nil : text
+    }
+
+    func validateLibraryFolder(_ path: String) async throws {
+        let body = try JSONSerialization.data(withJSONObject: [
+            isEmby ? "ValidateWriteable" : "ValidateWritable": false, "Path": path, "IsFile": false
+        ])
+        _ = try await administrationRequest(path: ["Environment", "ValidatePath"], method: "POST", body: body)
+    }
+
+    private func libraryName(_ input: String) throws -> String {
+        let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw AdministrationLibraryError.missingName }
+        return name
+    }
+
+    private func libraryIdentityQuery(_ library: AdministrationLibrary) async throws -> [URLQueryItem] {
+        var query = [URLQueryItem(name: "name", value: library.name), URLQueryItem(name: "refreshLibrary", value: "true")]
+        if isEmby {
+            guard let id = library.serverID else { throw AdministrationLibraryError.missingIdentity }
+            query.append(URLQueryItem(name: "Id", value: id))
+        } else {
+            let current = try await managedLibraries().first { $0.name == library.name }
+            guard let current, current.serverID == library.serverID,
+                  current.serverID != nil || current.locations == library.locations else {
+                throw AdministrationLibraryError.libraryChanged
+            }
+        }
+        return query
+    }
+
+    private func availableLibraryOptions(type: AdministrationLibraryKind) async throws -> [String: Any] {
+        var query = [URLQueryItem(name: isEmby ? "IsNewLibrary" : "isNewLibrary", value: "false")]
+        if type != .mixed {
+            query.append(URLQueryItem(name: isEmby ? "LibraryContentType" : "libraryContentType", value: type.rawValue))
+        }
+        do {
+            let response = try await administrationRequest(path: ["Libraries", "AvailableOptions"], query: query)
+            return try JSONSerialization.jsonObject(with: response) as? [String: Any] ?? [:]
+        } catch MediaServerError.http(404) {
+            return [:]
+        }
+    }
+}
+
+enum AdministrationLibraryError: LocalizedError {
+    case missingName
+    case missingFolders
+    case missingIdentity
+    case libraryChanged
+    case scanUnavailable
+
+    var errorDescription: String? {
+        switch self {
+        case .missingName: "Enter a library name."
+        case .missingFolders: "Add at least one folder from the server."
+        case .missingIdentity: "The server did not provide a library ID."
+        case .libraryChanged: "The library changed on the server. Refresh the list and confirm it again."
+        case .scanUnavailable: "The server did not provide a library scan task."
+        }
+    }
+}
+
+enum AdministrationLibraryScanMode: String, CaseIterable, Identifiable, Sendable {
+    case scan = "Scan for New and Updated Files"
+    case search = "Search for Missing Metadata"
+    case replaceAll = "Replace All Metadata"
+
+    var id: Self { self }
+    var serverMode: String { self == .scan ? "Default" : "FullRefresh" }
+}
+
+enum AdministrationLibraryKind: String, CaseIterable, Identifiable, Sendable {
+    case movies
+    case shows = "tvshows"
+    case music
+    case musicVideos = "musicvideos"
+    case books
+    case homeVideos = "homevideos"
+    case mixed
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .movies: "Movies"
+        case .shows: "TV Shows"
+        case .music: "Music"
+        case .musicVideos: "Music Videos"
+        case .books: "Books"
+        case .homeVideos: "Home Videos and Photos"
+        case .mixed: "Mixed Movies and Shows"
+        }
+    }
+}
+
+struct AdministrationLibraryFolder: Decodable, Identifiable, Sendable {
+    let name: String
+    let path: String
+
+    var id: String { path }
+
+    enum CodingKeys: String, CodingKey { case name = "Name", path = "Path" }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        path = try values.decodeIfPresent(String.self, forKey: .path) ?? ""
+        let label = try values.decodeIfPresent(String.self, forKey: .name)
+        name = label?.isEmpty == false ? label ?? path : path
+    }
+}
+
+private enum AdministrationLibraryDefaults {
+    static func options(available: [String: Any]) -> [String: Any] {
+        var options = available["DefaultLibraryOptions"] as? [String: Any] ?? jellyfin
+        let savers = providers(available["MetadataSavers"])
+        if !savers.isEmpty, options["MetadataSavers"] == nil {
+            options["MetadataSavers"] = savers.filter(\.enabled).map(\.name)
+        }
+        let readers = providers(available["MetadataReaders"])
+        if !readers.isEmpty {
+            options["LocalMetadataReaderOrder"] = order(readers, existing: options["LocalMetadataReaderOrder"])
+        }
+        for (source, disabled, ranking) in [
+            ("SubtitleFetchers", "DisabledSubtitleFetchers", "SubtitleFetcherOrder"),
+            ("LyricFetchers", "DisabledLyricFetchers", "LyricFetcherOrder"),
+            ("LyricsFetchers", "DisabledLyricsFetchers", "LyricsFetcherOrder"),
+            ("MediaSegmentProviders", "DisabledMediaSegmentProviders", "MediaSegmentProviderOrder")
+        ] {
+            let list = providers(available[source])
+            guard !list.isEmpty else { continue }
+            options[ranking] = order(list, existing: options[ranking])
+            if options[disabled] == nil { options[disabled] = list.filter { !$0.enabled }.map(\.name) }
+        }
+        var typeOptions = options["TypeOptions"] as? [[String: Any]] ?? []
+        for availableType in available["TypeOptions"] as? [[String: Any]] ?? [] {
+            guard let type = availableType["Type"] as? String else { continue }
+            let index = typeOptions.firstIndex { $0["Type"] as? String == type }
+            var configuration = index.map { typeOptions[$0] } ?? ["Type": type]
+            var changed = false
+            for (key, ranking) in [("MetadataFetchers", "MetadataFetcherOrder"), ("ImageFetchers", "ImageFetcherOrder"),
+                                   ("SimilarItemProviders", "SimilarItemProviderOrder")] {
+                let list = providers(availableType[key])
+                guard !list.isEmpty else { continue }
+                changed = true
+                configuration[ranking] = order(list, existing: configuration[ranking])
+                if configuration[key] == nil { configuration[key] = list.filter(\.enabled).map(\.name) }
+            }
+            if let index {
+                typeOptions[index] = configuration
+            } else if changed {
+                typeOptions.append(configuration)
+            }
+        }
+        options["TypeOptions"] = typeOptions
+        return options
+    }
+
+    private static func providers(_ raw: Any?) -> [(name: String, enabled: Bool)] {
+        (raw as? [[String: Any]] ?? []).compactMap { provider in
+            guard let name = provider["Name"] as? String else { return nil }
+            return (name, provider["DefaultEnabled"] as? Bool == true)
+        }
+    }
+
+    private static func order(_ providers: [(name: String, enabled: Bool)], existing: Any?) -> [String] {
+        var seen: Set<String> = []
+        return ((existing as? [String] ?? []) + providers.map(\.name)).filter { seen.insert($0).inserted }
+    }
+
+    private static var jellyfin: [String: Any] {
+        [
+            "Enabled": true, "EnablePhotos": true, "EnableRealtimeMonitor": true, "EnableLUFSScan": true,
+            "ExtractTrickplayImagesDuringLibraryScan": false, "SaveTrickplayWithMedia": false,
+            "EnableTrickplayImageExtraction": false, "ExtractChapterImagesDuringLibraryScan": false,
+            "EnableChapterImageExtraction": false, "EnableInternetProviders": true, "SaveLocalMetadata": false,
+            "EnableAutomaticSeriesGrouping": false, "PreferredMetadataLanguage": "", "MetadataCountryCode": "",
+            "SeasonZeroDisplayName": "Specials", "AutomaticRefreshIntervalDays": 0, "EnableEmbeddedTitles": false,
+            "EnableEmbeddedExtrasTitles": false, "EnableEmbeddedEpisodeInfos": false, "AllowEmbeddedSubtitles": "AllowAll",
+            "SkipSubtitlesIfEmbeddedSubtitlesPresent": false, "SkipSubtitlesIfAudioTrackMatches": false,
+            "SaveSubtitlesWithMedia": true, "SaveLyricsWithMedia": false, "RequirePerfectSubtitleMatch": true,
+            "AutomaticallyAddToCollection": false, "PreferNonstandardArtistsTag": false, "UseCustomTagDelimiters": false,
+            "SubtitleDownloadLanguages": [String](), "CustomTagDelimiters": ["/", "|", ";", "\\"],
+            "DelimiterWhitelist": [String](), "TypeOptions": [[String: Any]]()
+        ]
+    }
+}

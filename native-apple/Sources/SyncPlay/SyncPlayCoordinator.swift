@@ -15,6 +15,7 @@ final class SyncPlayCoordinator {
     private(set) var selection: SyncPlaySelection?
     private(set) var loading = false
     private(set) var changingMembership = false
+    private(set) var isReconnecting = false
     private(set) var ignoreWait = false
     private(set) var queueTitles: [String: String] = [:]
     var error: String?
@@ -39,6 +40,13 @@ final class SyncPlayCoordinator {
     @ObservationIgnored private var activePlayerID: String?
     @ObservationIgnored private weak var activePlayer: NativePlayerSession?
     @ObservationIgnored private var membershipAttempt = 0
+    @ObservationIgnored private var membershipReceipt = 0
+    @ObservationIgnored private var clockJitter: TimeInterval = 0
+    @ObservationIgnored private var syncPoint: SyncPlayCommand?
+    @ObservationIgnored private var drift = SyncPlayDriftCorrection()
+    @ObservationIgnored private var nextDriftCheck: TimeInterval = 0
+    @ObservationIgnored private var driftSeek: Task<Void, Never>?
+    @ObservationIgnored private var driftAdjustment: Task<Void, Never>?
 
     init(session: ServerSession) {
         client = SyncPlayClient(server: MediaServer(session: session))
@@ -51,6 +59,7 @@ final class SyncPlayCoordinator {
         keepAlive?.cancel()
         clockSync?.cancel()
         commandTimer?.cancel()
+        driftAdjustment?.cancel()
     }
 
     func refresh() async {
@@ -89,6 +98,55 @@ final class SyncPlayCoordinator {
         }
     }
 
+    func recoverConnection() async {
+        guard let groupID = group?.id, !changingMembership, !isReconnecting else { return }
+        isReconnecting = true
+        membershipAttempt += 1
+        let attempt = membershipAttempt
+        defer {
+            if membershipAttempt == attempt { isReconnecting = false }
+        }
+
+        disconnectSocket()
+        clockSync?.cancel()
+        clockSync = nil
+        let previousSeek = driftSeek
+        let previousCommand = commandApplication
+        clearCommand()
+        activePlayer?.player.pause()
+        await previousSeek?.value
+        await previousCommand?.value
+
+        for delay in [0, 1, 3] {
+            do {
+                if delay > 0 { try await Task.sleep(for: .seconds(delay)) }
+                guard group?.id == groupID, membershipAttempt == attempt else { return }
+                activePlayer?.player.pause()
+                try await connect()
+                guard group?.id == groupID, membershipAttempt == attempt else { return }
+                clockSample = (try? await client.timeSample()) ?? clockSample
+                guard group?.id == groupID, membershipAttempt == attempt else { return }
+                let receipt = membershipReceipt
+                _ = try await client.send(.join(groupID))
+                let clock = ContinuousClock()
+                let deadline = clock.now + .seconds(3)
+                while clock.now < deadline, group?.id == groupID, membershipAttempt == attempt, socket != nil {
+                    if membershipReceipt != receipt { return }
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard membershipAttempt == attempt else { return }
+            }
+            if membershipAttempt == attempt { disconnectSocket() }
+        }
+
+        guard group?.id == groupID, membershipAttempt == attempt else { return }
+        resetGroup()
+        error = "Couldn’t reconnect to the SyncPlay group."
+    }
+
     func closeConnection() {
         let shouldLeave = group != nil || changingMembership
         membershipAttempt += 1
@@ -106,7 +164,7 @@ final class SyncPlayCoordinator {
     }
 
     func perform(_ request: SyncPlayRequest) async {
-        guard let groupID = group?.id else { return }
+        guard let groupID = group?.id, !isReconnecting else { return }
         do {
             _ = try await client.send(request)
             if case .ignoreWait(let enabled) = request, group?.id == groupID { ignoreWait = enabled }
@@ -149,6 +207,7 @@ final class SyncPlayCoordinator {
             if player.isReadyForSyncPlay {
                 applyPendingCommand()
                 await monitorBuffering(player, selection: selection)
+                correctDrift(player, selection: selection)
             }
             do {
                 try await Task.sleep(for: .milliseconds(200))
@@ -222,6 +281,7 @@ final class SyncPlayCoordinator {
             do {
                 while !Task.isCancelled {
                     let message = try await connection.receive()
+                    guard !Task.isCancelled else { return }
                     let data: Data
                     switch message {
                     case .data(let bytes): data = bytes
@@ -259,7 +319,9 @@ final class SyncPlayCoordinator {
     private func socketLost(_ connection: URLSessionWebSocketTask) {
         guard socket === connection else { return }
         disconnectSocket()
-        if group != nil || changingMembership {
+        if group != nil {
+            Task { [weak self] in await self?.recoverConnection() }
+        } else if changingMembership {
             error = "The connection to the SyncPlay group was interrupted."
             resetGroup()
         }
@@ -269,10 +331,12 @@ final class SyncPlayCoordinator {
         state = SyncPlayGroupState()
         selection = nil
         changingMembership = false
+        isReconnecting = false
         ignoreWait = false
         queueTitles.removeAll()
         clearCommand()
         clockSample = nil
+        clockJitter = 0
         clockSync?.cancel()
         clockSync = nil
     }
@@ -283,14 +347,17 @@ final class SyncPlayCoordinator {
         switch event {
         case .joined(var joined):
             guard changingMembership || joined.id == group?.id else { return }
-            if group?.id != joined.id, joined.state == .playing || joined.state == .paused {
-                joined.state = .waiting
+            if isReconnecting || group?.id != joined.id {
+                if joined.state == .playing || joined.state == .paused { joined.state = .waiting }
+                if isReconnecting && joined.state == .waiting { readyPending = selection != nil }
+                startClockSync()
             }
+            membershipReceipt += 1
             state.receive(.joined(joined))
-            if group?.id != previousGroup?.id { startClockSync() }
         case .left(let groupID) where groupID == group?.id || groupID.isEmpty:
             resetGroup()
-        case .rejected(let groupID, let message) where groupID == group?.id || changingMembership:
+        case .rejected(let groupID, let message) where groupID == group?.id || groupID.isEmpty
+            || changingMembership || isReconnecting:
             error = message
             resetGroup()
         case .queue(let groupID, let queue) where groupID == group?.id:
@@ -321,6 +388,9 @@ final class SyncPlayCoordinator {
         guard state.accepts(command), command != mostRecentCommand,
               command.emittedAt >= (mostRecentCommand?.emittedAt ?? .distantPast) else { return }
         mostRecentCommand = command
+        syncPoint = nil
+        drift.resetForSyncPoint()
+        cancelDriftAdjustment()
         commandTimer?.cancel()
         commandTimer = nil
         commandToApply = command
@@ -351,6 +421,10 @@ final class SyncPlayCoordinator {
         mostRecentCommand = nil
         readyPending = false
         bufferingReported = false
+        syncPoint = nil
+        drift = SyncPlayDriftCorrection()
+        driftSeek = nil
+        cancelDriftAdjustment()
     }
 
     private func applyPendingCommand() {
@@ -369,17 +443,26 @@ final class SyncPlayCoordinator {
             commandToApply = nil
             commandTimer = nil
             let previous = commandApplication
+            let correcting = driftSeek
             commandApplication = Task { [weak self, weak player] in
                 await previous?.value
+                await correcting?.value
                 guard let self, let player, mostRecentCommand == command, selection?.id == activePlayerID else { return }
                 await player.applySyncPlay(command, serverOffset: clockSample?.offset ?? 0)
-                if mostRecentCommand == command { commandApplication = nil }
+                if mostRecentCommand == command, selection?.id == activePlayerID {
+                    commandApplication = nil
+                    if command.kind == .unpause {
+                        syncPoint = command
+                        nextDriftCheck = ProcessInfo.processInfo.systemUptime + 2
+                    }
+                }
             }
         }
     }
 
     private func monitorBuffering(_ player: NativePlayerSession, selection: SyncPlaySelection) async {
-        guard commandToApply == nil, commandApplication == nil else { return }
+        guard !isReconnecting, commandToApply == nil, commandApplication == nil,
+              driftSeek == nil, driftAdjustment == nil else { return }
         let playlistItemID = selection.item.id
         let waiting = player.player.timeControlStatus == .waitingToPlayAtSpecifiedRate
         let when = Date().addingTimeInterval(clockSample?.offset ?? 0)
@@ -403,6 +486,63 @@ final class SyncPlayCoordinator {
         }
     }
 
+    private func correctDrift(_ player: NativePlayerSession, selection: SyncPlaySelection) {
+        guard let syncPoint, group?.state == .playing, self.selection?.id == selection.id,
+              !isReconnecting, !bufferingReported, commandApplication == nil else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let position = player.navigationPosition
+        let rendering = player.player.timeControlStatus == .playing && driftSeek == nil
+        drift.observe(now: now, position: position, playing: rendering)
+        guard rendering, now >= nextDriftCheck, driftAdjustment == nil else { return }
+        nextDriftCheck = now + 2
+        let expected = syncPoint.targetPosition(at: .now, serverOffset: clockSample?.offset ?? 0)
+        if let duration = player.navigationDuration, expected >= duration - 0.4 { return }
+        #if os(tvOS)
+        let allowsRate = false
+        #else
+        let allowsRate = true
+        #endif
+        let decision = drift.evaluate(now: now, position: position, expected: expected,
+                                      clockJitter: clockJitter, allowsRate: allowsRate)
+        switch decision {
+        case .hold:
+            break
+        case .seek(let target):
+            driftSeek = Task { [weak self, weak player] in
+                await player?.seekFromNavigation(to: target)
+                guard let self, self.selection?.id == selection.id else { return }
+                driftSeek = nil
+            }
+        case .rate(let rate, let duration):
+            player.player.rate = Float(rate)
+            finishDriftAdjustment(after: duration, on: player, selection: selection)
+        case .wait(let duration):
+            player.player.pause()
+            finishDriftAdjustment(after: duration, on: player, selection: selection)
+        }
+    }
+
+    private func finishDriftAdjustment(after duration: TimeInterval, on player: NativePlayerSession, selection: SyncPlaySelection) {
+        driftAdjustment = Task { [weak self, weak player] in
+            do {
+                try await Task.sleep(for: .seconds(duration))
+            } catch {
+                return
+            }
+            guard let self else { return }
+            driftAdjustment = nil
+            if self.selection?.id == selection.id, group?.state == .playing {
+                player?.player.playImmediately(atRate: 1)
+            }
+        }
+    }
+
+    private func cancelDriftAdjustment() {
+        driftAdjustment?.cancel()
+        driftAdjustment = nil
+        if let player = activePlayer?.player, player.rate > 0, player.rate != 1 { player.rate = 1 }
+    }
+
     private func startClockSync() {
         clockSync?.cancel()
         let client = self.client
@@ -414,6 +554,8 @@ final class SyncPlayCoordinator {
                     if sampled.count > 6 { sampled.removeFirst() }
                     let best = sampled.min { $0.pingMilliseconds < $1.pingMilliseconds } ?? sample
                     self?.clockSample = best
+                    let offsets = sampled.map(\.offset)
+                    self?.clockJitter = (offsets.max() ?? 0) - (offsets.min() ?? 0)
                     _ = try? await client.send(.ping(best.pingMilliseconds))
                 }
                 do {

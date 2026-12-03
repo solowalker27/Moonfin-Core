@@ -176,14 +176,17 @@ struct AdministrationUser: Decodable, Identifiable, Sendable {
 
 struct AdministrationLibrary: Decodable, Identifiable, Sendable {
     private let itemID: String?
+    private let alternateID: String?
     let name: String
     let collectionType: String?
     let locations: [String]?
 
-    var id: String { itemID ?? name }
+    var serverID: String? { [itemID, alternateID].compactMap { $0 }.first { !$0.isEmpty } }
+    var id: String { serverID ?? name }
 
     enum CodingKeys: String, CodingKey {
         case itemID = "ItemId"
+        case alternateID = "Id"
         case name = "Name"
         case collectionType = "CollectionType"
         case locations = "Locations"
@@ -257,6 +260,7 @@ struct AdministrationSession: Decodable, Identifiable, Sendable {
 struct AdministrationTask: Decodable, Identifiable, Sendable {
     let id: String
     let name: String
+    let key: String?
     let state: String?
     let progress: Double?
     let description: String?
@@ -269,6 +273,7 @@ struct AdministrationTask: Decodable, Identifiable, Sendable {
     enum CodingKeys: String, CodingKey {
         case id = "Id"
         case name = "Name"
+        case key = "Key"
         case state = "State"
         case progress = "CurrentProgressPercentage"
         case description = "Description"
@@ -343,6 +348,11 @@ struct ServerAdministrationView: View {
                         AdministrationUsersView(client: client)
                     } label: {
                         Label("Manage Users", systemImage: "person.2")
+                    }
+                    NavigationLink {
+                        AdministrationLibrariesView(client: client)
+                    } label: {
+                        Label("Manage Libraries", systemImage: "rectangle.stack")
                     }
                 }
                 section("Active Sessions", entries: summary.sessions, empty: "No recent sessions.") { session in

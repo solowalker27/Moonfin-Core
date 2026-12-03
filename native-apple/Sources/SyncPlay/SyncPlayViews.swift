@@ -10,10 +10,15 @@ struct SyncPlayGroupsView: View {
             if let current = coordinator.group {
                 Section("Your Group") {
                     LabeledContent("Group", value: current.name)
-                    LabeledContent("Status", value: current.state.title)
+                    LabeledContent("Status", value: coordinator.isReconnecting ? "Reconnecting…" : current.state.title)
                     if !current.participants.isEmpty {
                         LabeledContent("Participants", value: current.participants.formatted(.list(type: .and)))
                     }
+                    Button("Reconnect to Group", systemImage: "arrow.clockwise") {
+                        Task { await coordinator.recoverConnection() }
+                    }
+                    .disabled(coordinator.isReconnecting)
+                    .accessibilityIdentifier("syncPlay.reconnect")
                     Button("Leave Group", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
                         Task { await coordinator.leave() }
                     }
@@ -100,7 +105,14 @@ struct SyncPlayPlayback {
     let coordinator: SyncPlayCoordinator
     let selection: SyncPlaySelection
 
-    func stop() { Task { await coordinator.perform(.stop) } }
+    @MainActor
+    func stop() {
+        if coordinator.isReconnecting {
+            coordinator.closeConnection()
+        } else {
+            Task { await coordinator.perform(.stop) }
+        }
+    }
     func seek(_ position: TimeInterval) { Task { await coordinator.perform(.seek(position)) } }
 }
 
@@ -116,6 +128,9 @@ struct SyncPlayControls: View {
 
     var body: some View {
         VStack(spacing: 12) {
+            if coordinator.isReconnecting {
+                ProgressView("Reconnecting…").font(.subheadline)
+            }
             TimelineView(.periodic(from: .now, by: 0.5)) { _ in
                 if let duration = player.navigationDuration {
                     progress(duration: duration)
@@ -136,6 +151,7 @@ struct SyncPlayControls: View {
             .labelStyle(.iconOnly)
             .buttonStyle(.glass)
         }
+        .disabled(coordinator.isReconnecting)
         .padding(.horizontal, 24)
         .padding(.vertical, 12)
         .background(.regularMaterial, in: .rect(cornerRadius: 24))
