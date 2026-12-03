@@ -92,6 +92,44 @@ final class SeerrRequestManagementUITests: XCTestCase {
     }
 
     @MainActor
+    func testArrAdminConfirmsReplacementAndSeesTheQueueReload() throws {
+        let app = try openRequests(username: "queueadmin")
+        let movie = app.buttons["seerr.requests.row.56"]
+        XCTAssertTrue(movie.waitForExistence(timeout: 8), app.debugDescription)
+        movie.tap()
+        XCTAssertTrue(app.staticTexts["No seeders for release"].waitForExistence(timeout: 10), app.debugDescription)
+        let replace = app.buttons["seerr.arr.replace"]
+        XCTAssertTrue(replace.waitForExistence(timeout: 8), app.debugDescription)
+        replace.tap()
+        let alert = app.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 8), app.debugDescription)
+        alert.buttons["Keep Release"].tap()
+        XCTAssertTrue(replace.exists)
+        replace.tap()
+        XCTAssertTrue(alert.waitForExistence(timeout: 8), app.debugDescription)
+        alert.buttons["Find Another Release"].tap()
+        XCTAssertTrue(app.staticTexts["Searching Indexers"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(replace.exists)
+    }
+
+    @MainActor
+    func testArrReadOnlyAccountSeesStallAndSeasonWaitWithoutReplacement() throws {
+        let app = try openRequests(username: "queueviewer")
+        let movie = app.buttons["seerr.requests.row.56"]
+        XCTAssertTrue(movie.waitForExistence(timeout: 8), app.debugDescription)
+        movie.tap()
+        XCTAssertTrue(app.staticTexts["No seeders for release"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(app.buttons["seerr.arr.replace"].exists)
+        backToRequests(in: app)
+
+        let series = app.buttons["seerr.requests.row.54"]
+        XCTAssertTrue(series.waitForExistence(timeout: 8), app.debugDescription)
+        series.tap()
+        XCTAssertTrue(app.staticTexts["Not Found Yet"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(app.buttons["seerr.arr.replace"].exists)
+    }
+
+    @MainActor
     private func openRequests(username: String) throws -> XCUIApplication {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_SEERR_REQUEST_MANAGEMENT_FIXTURE_URL"],
               URL(string: address)?.host == "127.0.0.1" else {

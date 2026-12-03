@@ -15,6 +15,10 @@ struct SeerrRequestsView: View {
     @State private var needsRefresh = false
     @State private var revision = 0
     @State private var loadedSelection: Selection?
+    @State private var arrAvailable = false
+    @State private var arrQueues: [SeerrArrTarget: SeerrArrQueue] = [:]
+
+    private var arrClient: SeerrArrQueueClient { SeerrArrQueueClient(server: client.server) }
 
     private struct Selection: Equatable {
         let userID: Int
@@ -52,6 +56,7 @@ struct SeerrRequestsView: View {
                         }
                         .accessibilityIdentifier("seerr.requests.row.\(entry.id)")
                         .task(id: entry.titleKey) { await loadTitle(for: entry) }
+                        .task(id: arrAvailable ? entry.arrQueueTarget : nil) { await loadArrQueue(for: entry) }
                     }
                     if let nextOffset = results.nextOffset, requestID == nil, loadError == nil {
                         Button("Load More Requests") {
@@ -78,6 +83,12 @@ struct SeerrRequestsView: View {
         }
         .navigationTitle("Requests")
         .task { if user == nil { await loadUser() } }
+        .task {
+            let available = await arrClient.isAvailable()
+            guard !Task.isCancelled else { return }
+            arrAvailable = available
+            if !available { arrQueues = [:] }
+        }
         .task(id: selection) {
             guard let selection, loadedSelection != selection else { return }
             if loadedSelection?.filter != selection.filter {
@@ -96,6 +107,8 @@ struct SeerrRequestsView: View {
 
     private func requestRow(_ entry: SeerrRequestEntry) -> some View {
         let title = title(for: entry)
+        let queue = entry.arrQueueTarget.flatMap { arrQueues[$0] }?.scoped(to: entry.seasonNumbers)
+        let progress = queue?.inArr == true ? queue?.progress : entry.downloadProgress
         return HStack(spacing: 12) {
             if let url = title?.posterURL {
                 AsyncImage(url: url) { image in
@@ -118,8 +131,10 @@ struct SeerrRequestsView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
-                if let progress = entry.downloadProgress {
+                if let progress {
                     SeerrDownloadProgressView(progress: progress, quality: entry.quality)
+                } else if let wait = queue?.wait {
+                    SeerrArrWaitView(wait: wait)
                 }
             }
             if entry.is4k == true {
@@ -141,6 +156,12 @@ struct SeerrRequestsView: View {
            !Task.isCancelled {
             titles[key] = title
         }
+    }
+
+    private func loadArrQueue(for entry: SeerrRequestEntry) async {
+        guard arrAvailable, let target = entry.arrQueueTarget else { return }
+        let queue = await arrClient.queue(for: target)
+        if !Task.isCancelled, arrAvailable { arrQueues[target] = queue }
     }
 
     private func loadUser() async {
@@ -197,6 +218,12 @@ private struct SeerrRequestDetailView: View {
     @State private var waiting = false
     @State private var refreshNeeded = false
     @State private var message: String?
+    @State private var arrQueue = SeerrArrQueueState()
+
+    private var arrClient: SeerrArrQueueClient { SeerrArrQueueClient(server: client.server) }
+    private var arrScope: SeerrArrQueueState.Scope {
+        SeerrArrQueueState.Scope(target: entry.arrQueueTarget, seasons: entry.seasonNumbers)
+    }
 
     init(client: SeerrClient, user: SeerrIssueUser, initial: SeerrRequestEntry,
          title: SeerrTitle?, watchlist: SeerrWatchlistState, didUpdate: @escaping () -> Void) {
@@ -244,9 +271,10 @@ private struct SeerrRequestDetailView: View {
                 }
             }
 
-            if let progress = entry.downloadProgress {
+            if arrQueue.hasStatus(fallback: entry.downloadProgress) {
                 Section("Download") {
-                    SeerrDownloadProgressView(progress: progress, quality: entry.quality)
+                    SeerrArrDownloadRows(tracker: arrQueue, fallback: entry.downloadProgress, quality: entry.quality,
+                                         client: arrClient)
                 }
             }
 
@@ -276,6 +304,7 @@ private struct SeerrRequestDetailView: View {
         }
         .navigationTitle("Request Details")
         .task(id: entry.tracksDownloads) { await trackDownload() }
+        .task(id: arrScope) { await arrQueue.track(arrScope, using: arrClient) }
         .alert(proposedAction?.title ?? "Confirm Request Action", isPresented: presentingAction,
                presenting: proposedAction) { action in
             Button(action == .cancel ? "Keep Request" : "Go Back", role: .cancel) {}

@@ -12,6 +12,8 @@ ACCOUNTS = {
     "viewer": {"id": 42, "displayName": "Fixture Viewer", "permissions": 32},
     "manager": {"id": 81, "displayName": "Fixture Manager", "permissions": 16},
     "tracker": {"id": 77, "displayName": "Fixture Tracker", "permissions": 32},
+    "queueadmin": {"id": 90, "displayName": "Fixture Queue Admin", "permissions": 32},
+    "queueviewer": {"id": 91, "displayName": "Fixture Queue Viewer", "permissions": 32},
 }
 OTHER = {"id": 88, "displayName": "Fellow Viewer"}
 ENTRIES = {
@@ -44,6 +46,18 @@ STATES["tracker"] = {
     33: {"id": 33, "type": "movie", "status": 2, "is4k": True,
          "requestedBy": ACCOUNTS["tracker"], "media": deepcopy(DOWNLOAD_MEDIA)},
 }
+for account in ("queueadmin", "queueviewer"):
+    STATES[account] = {
+        56: {"id": 56, "type": "movie", "status": 2, "requestedBy": ACCOUNTS[account],
+             "media": {"tmdbId": 601, "title": "Arr Movie", "status": 3}},
+        54: {"id": 54, "type": "tv", "status": 2, "requestedBy": ACCOUNTS[account],
+             "seasons": [{"seasonNumber": 2}],
+             "media": {"tmdbId": 602, "tvdbId": 921, "name": "Arr Series", "status": 4}},
+    }
+TITLES[("movie", 601)] = {"id": 601, "mediaType": "movie", "title": "Arr Movie", "mediaInfo": {"status": 3}}
+TITLES[("tv", 602)] = {"id": 602, "mediaType": "tv", "name": "Arr Series",
+                       "externalIds": {"tvdbId": 921}, "mediaInfo": {"status": 4}}
+RADARR_REMOVED = set()
 LOCK = Lock()
 
 
@@ -82,6 +96,16 @@ class Fixture(BaseHTTPRequestHandler):
         account = self.account()
         if not account:
             self.send({}, 401)
+            return
+        if path == "/Moonfin/Seerr/Radarr/Queue/71" and self.command == "DELETE":
+            with LOCK:
+                if account != "queueadmin":
+                    self.send({}, 403)
+                elif account in RADARR_REMOVED:
+                    self.send({"error": "That download is no longer in the Radarr queue"}, 404)
+                else:
+                    RADARR_REMOVED.add(account)
+                    self.send({})
             return
         parts = path.removeprefix(ROOT).strip("/").split("/")
         if len(parts) < 2 or parts[0] != "request" or not parts[1].isdigit():
@@ -125,6 +149,26 @@ class Fixture(BaseHTTPRequestHandler):
         account = self.account()
         if not account:
             self.send({}, 401)
+            return
+        if path == "/Moonfin/Ping":
+            self.send({"arrQueueAvailable": account.startswith("queue")})
+            return
+        if path == "/Moonfin/Seerr/Radarr/Queue" and parse_qs(url.query) == {"tmdbId": ["601"]}:
+            with LOCK:
+                removed = account in RADARR_REMOVED
+                self.send({"service": "radarr", "inArr": True, "monitored": True,
+                           "canRemove": account == "queueadmin", "searching": removed,
+                           "items": [] if removed else [{
+                               "id": 71, "downloadId": "stalled", "status": "warning",
+                               "size": 10000, "sizeleft": 7500, "errorMessage": "No seeders for release",
+                           }]})
+            return
+        if path == "/Moonfin/Seerr/Sonarr/Queue" and parse_qs(url.query) == {"tvdbId": ["921"]}:
+            self.send({"service": "sonarr", "inArr": True, "monitored": True,
+                       "canRemove": account == "queueadmin",
+                       "items": [{"id": 78, "seasonNumber": 1, "status": "warning"}],
+                       "seasons": [{"seasonNumber": 2, "monitored": True, "episodeCount": 2,
+                                    "episodeFileCount": 1}]})
             return
         if path == "/Moonfin/Seerr/Status":
             self.send({"enabled": True, "authenticated": True, "seerrUserId": ACCOUNTS[account]["id"]})

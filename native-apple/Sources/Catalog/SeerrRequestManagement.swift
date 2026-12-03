@@ -103,6 +103,7 @@ struct SeerrRequestResults {
 struct SeerrRequestEntry: Decodable, Identifiable {
     struct Media: Decodable {
         let tmdbId: Int?
+        let tvdbId: Int?
         let title: String?
         let name: String?
         let status: Int?
@@ -134,6 +135,18 @@ struct SeerrRequestEntry: Decodable, Identifiable {
         guard status != 3, status != 4, SeerrDownloadProgress.tracksMediaStatus(qualityMediaStatus) else { return nil }
         return SeerrDownloadProgress.summarize(qualityDownloads)
     }
+    var arrQueueTarget: SeerrArrTarget? {
+        guard tracksDownloads, quality == .hd else { return nil }
+        switch type {
+        case .movie:
+            guard let id = media?.tmdbId, id > 0 else { return nil }
+            return .movie(tmdbID: id)
+        case .tv:
+            guard let id = media?.tvdbId, id > 0 else { return nil }
+            return .series(tvdbID: id)
+        }
+    }
+
     var seasonNumbers: [Int] { Set((seasons ?? []).map(\.seasonNumber)).sorted() }
     var titleKey: String? {
         guard let mediaID = media?.tmdbId, mediaID > 0 else { return nil }

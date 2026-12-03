@@ -340,6 +340,10 @@ struct SeerrTitleView: View {
     @State private var availableItem: MediaItem?
     @State private var message: String?
     @State private var requestRevision = 0
+    @State private var arrQueue = SeerrArrQueueState()
+
+    private var arrClient: SeerrArrQueueClient { SeerrArrQueueClient(server: client.server) }
+    private var arrTarget: SeerrArrTarget? { kidsModePolicy.allows(.requests) ? title.arrQueueTarget : nil }
 
     private enum Sheet: Identifiable {
         case request(SeerrRequestQuality)
@@ -389,14 +393,12 @@ struct SeerrTitleView: View {
             }
 
             if kidsModePolicy.allows(.requests), let media = title.mediaInfo {
-                let downloads = SeerrRequestQuality.allCases.compactMap { quality in
-                    media.downloadProgress(quality: quality).map { (quality, $0) }
-                }
-                if !downloads.isEmpty {
+                let standard = media.downloadProgress(quality: .hd)
+                let ultraHD = media.downloadProgress(quality: .ultraHD)
+                if arrQueue.hasStatus(fallback: standard) || ultraHD != nil {
                     Section("Downloads") {
-                        ForEach(downloads, id: \.0) { quality, progress in
-                            SeerrDownloadProgressView(progress: progress, quality: quality)
-                        }
+                        SeerrArrDownloadRows(tracker: arrQueue, fallback: standard, quality: .hd, client: arrClient)
+                        if let ultraHD { SeerrDownloadProgressView(progress: ultraHD, quality: .ultraHD) }
                     }
                 }
             }
@@ -424,6 +426,9 @@ struct SeerrTitleView: View {
                 guard (try? await Task.sleep(for: SeerrDownloadProgress.refreshInterval)) != nil else { return }
                 await load(silently: true)
             }
+        }
+        .task(id: arrTarget) {
+            await arrQueue.track(SeerrArrQueueState.Scope(target: arrTarget), using: arrClient)
         }
         .task { await loadRelated() }
         .task {

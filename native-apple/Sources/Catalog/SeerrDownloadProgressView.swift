@@ -11,7 +11,7 @@ struct SeerrDownloadProgressView: View {
             LabeledContent("\(quality.title) · \(progress.state.title)", value: percent)
                 .font(.subheadline)
             ProgressView(value: progress.fraction)
-                .tint(progress.state == .stalled || progress.state == .failed ? .orange : .accentColor)
+                .tint(progress.state.isStuck ? .orange : .accentColor)
             if progress.totalBytes > 0 || progress.timeLeft != nil {
                 HStack {
                     if progress.totalBytes > 0 {

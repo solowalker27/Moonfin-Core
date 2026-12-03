@@ -8,6 +8,11 @@ struct SeerrDownloadItem: Decodable, Sendable {
     let timeLeft: String?
 
     var normalizedStatus: String? { status?.lowercased() }
+    var isHeldBack: Bool { ["delay", "fallback"].contains(normalizedStatus ?? "") }
+    var identifier: String? {
+        guard let downloadId, !downloadId.isEmpty else { return nil }
+        return "download:\(downloadId)"
+    }
 
     func state(bytesComplete: Bool) -> SeerrDownloadProgress.State {
         if normalizedStatus == "failed" { return .failed }
@@ -23,7 +28,9 @@ struct SeerrDownloadItem: Decodable, Sendable {
 
 struct SeerrDownloadProgress {
     enum State: Int {
-        case waitingForImport, paused, queued, downloading, stalled, failed
+        case waitingForImport, paused, queued, downloading, stalled, importBlocked, failed
+
+        var isStuck: Bool { self == .stalled || self == .importBlocked || self == .failed }
 
         var title: String {
             switch self {
@@ -32,9 +39,19 @@ struct SeerrDownloadProgress {
             case .queued: "Queued"
             case .downloading: "Downloading"
             case .stalled: "Stalled"
+            case .importBlocked: "Import Blocked"
             case .failed: "Failed"
             }
         }
+    }
+
+    struct Snapshot {
+        let identifier: String
+        let download: SeerrDownloadItem
+        var forcedState: State? = nil
+        var reason: String? = nil
+        var unhealthy = false
+        var queueID: Int? = nil
     }
 
     static let refreshInterval = Duration.seconds(5)
@@ -44,6 +61,8 @@ struct SeerrDownloadProgress {
     let timeLeft: TimeInterval?
     let totalBytes: Int64
     let downloadedBytes: Int64
+    let reason: String?
+    let stuckQueueID: Int?
 
     var percent: Int { Int((fraction * 100).rounded()) }
 
@@ -52,26 +71,39 @@ struct SeerrDownloadProgress {
     }
 
     static func summarize(_ items: [SeerrDownloadItem]?) -> Self? {
+        let snapshots = (items ?? []).compactMap { item -> Snapshot? in
+            guard !item.isHeldBack, let identifier = item.identifier else { return nil }
+            return Snapshot(identifier: identifier, download: item)
+        }
+        return summarizeSnapshots(snapshots)
+    }
+
+    static func summarizeSnapshots(_ snapshots: [Snapshot]) -> Self? {
         var identifiers = Set<String>()
         var total = Int64(0)
         var downloaded = Int64(0)
         var state: State?
+        var decidingID: Int?
+        var reason: String?
         var slowest: TimeInterval?
         var hasCompleteEstimate = true
 
-        for item in items ?? [] {
-            guard let id = item.downloadId, !id.isEmpty,
-                  !["delay", "fallback"].contains(item.normalizedStatus ?? ""),
-                  identifiers.insert(id).inserted else { continue }
+        for snapshot in snapshots where identifiers.insert(snapshot.identifier).inserted {
+            let item = snapshot.download
             let size = max(0, item.size ?? 0)
             let sizeLeft = min(size, max(0, item.sizeLeft ?? size))
             total += min(size, Int64.max - total)
             downloaded += min(size - sizeLeft, Int64.max - downloaded)
 
-            let currentState = item.state(bytesComplete: size > 0 && item.sizeLeft != nil && sizeLeft == 0)
-            if (state?.rawValue ?? -1) < currentState.rawValue { state = currentState }
-            if currentState == .waitingForImport { continue }
-            if currentState == .downloading, let estimate = Self.parseTimeLeft(item.timeLeft) {
+            let current = snapshot.forcedState ?? item.state(bytesComplete: size > 0 && item.sizeLeft != nil && sizeLeft == 0)
+            let currentReason = current == .downloading && !snapshot.unhealthy ? nil : snapshot.reason
+            if (state?.rawValue ?? -1) < current.rawValue || (state == current && reason == nil && currentReason != nil) {
+                state = current
+                decidingID = snapshot.queueID
+                reason = currentReason
+            }
+            if current == .waitingForImport || current == .importBlocked { continue }
+            if current == .downloading, let estimate = Self.parseTimeLeft(item.timeLeft) {
                 slowest = max(slowest ?? 0, estimate)
             } else {
                 hasCompleteEstimate = false
@@ -80,9 +112,11 @@ struct SeerrDownloadProgress {
 
         guard let state else { return nil }
         let fraction = total > 0 ? Double(downloaded) / Double(total) : 0
-        return Self(fraction: state == .waitingForImport ? 1 : min(0.99, fraction), state: state,
+        let fullyDownloaded = state == .waitingForImport || state == .importBlocked
+        return Self(fraction: fullyDownloaded ? 1 : min(0.99, fraction), state: state,
                     timeLeft: state == .downloading && hasCompleteEstimate ? slowest : nil,
-                    totalBytes: total, downloadedBytes: downloaded)
+                    totalBytes: total, downloadedBytes: downloaded, reason: reason,
+                    stuckQueueID: state.isStuck ? decidingID : nil)
     }
 
     private static func parseTimeLeft(_ value: String?) -> TimeInterval? {

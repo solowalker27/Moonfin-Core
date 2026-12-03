@@ -38,6 +38,7 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
         let status: Int?
         let status4k: Int?
         let jellyfinMediaId: String?
+        let tvdbId: Int?
         let seasons: [SeerrRequestSeasonAvailability]?
         let requests: [SeerrRequestCoverage]?
         let downloadStatus: [SeerrDownloadItem]?
@@ -62,6 +63,8 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
         var id: Int { seasonNumber }
     }
 
+    private struct ExternalIDs: Decodable { let tvdbId: Int? }
+
     let tmdbID: Int
     let mediaType: String?
     let title: String?
@@ -75,10 +78,11 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
     let numberOfSeasons: Int?
     let seriesState: String?
     let onUserWatchlist: Bool?
+    private let externalTVDBID: Int?
 
     enum CodingKeys: String, CodingKey {
         case tmdbID = "id", mediaType, title, seriesName = "name", overview, releaseDate
-        case firstAirDate, posterPath, mediaInfo, seasons, numberOfSeasons, onUserWatchlist
+        case firstAirDate, posterPath, mediaInfo, seasons, numberOfSeasons, onUserWatchlist, externalIds
         case seriesState = "status"
         case watchlistTMDbID = "tmdbId", watchlistMedia = "media"
     }
@@ -102,6 +106,7 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
         releaseDate = try values.decodeIfPresent(String.self, forKey: .releaseDate)
         firstAirDate = try values.decodeIfPresent(String.self, forKey: .firstAirDate)
         posterPath = try values.decodeIfPresent(String.self, forKey: .posterPath)
+        externalTVDBID = (try? values.decodeIfPresent(ExternalIDs.self, forKey: .externalIds))?.tvdbId
         if let info = try values.decodeIfPresent(MediaInfo.self, forKey: .mediaInfo) {
             mediaInfo = info
         } else if watchlistRecord {
@@ -139,6 +144,17 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
         case 5: "Available"
         case 6: "Blocklisted"
         default: nil
+        }
+    }
+
+    var arrQueueTarget: SeerrArrTarget? {
+        guard SeerrDownloadProgress.tracksMediaStatus(mediaInfo?.status), let kind else { return nil }
+        switch kind {
+        case .movie:
+            return tmdbID > 0 ? .movie(tmdbID: tmdbID) : nil
+        case .tv:
+            let tvdbID = [mediaInfo?.tvdbId, externalTVDBID].compactMap { $0 }.first { $0 > 0 }
+            return tvdbID.map { .series(tvdbID: $0) }
         }
     }
 

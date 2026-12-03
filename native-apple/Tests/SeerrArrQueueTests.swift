@@ -9,18 +9,18 @@ final class SeerrArrQueueTests: XCTestCase {
         XCTAssertEqual(capability.url?.path, "/moonbox/Moonfin/Ping")
 
         let radarr = try client.request(.queue(.movie(tmdbID: 111)))
-        XCTAssertEqual(radarr.url?.path, "/moonbox/Moonfin/Radarr/Queue")
+        XCTAssertEqual(radarr.url?.path, "/moonbox/Moonfin/Seerr/Radarr/Queue")
         XCTAssertEqual(radarr.url?.query, "tmdbId=111")
         XCTAssertEqual(radarr.httpMethod, "GET")
         XCTAssertTrue(radarr.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
 
         let sonarr = try client.request(.queue(.series(tvdbID: 222)))
-        XCTAssertEqual(sonarr.url?.path, "/moonbox/Moonfin/Sonarr/Queue")
+        XCTAssertEqual(sonarr.url?.path, "/moonbox/Moonfin/Seerr/Sonarr/Queue")
         XCTAssertEqual(sonarr.url?.query, "tvdbId=222")
         XCTAssertThrowsError(try client.request(.queue(.series(tvdbID: 0))))
 
         let removal = try client.request(.remove(.sonarr, queueID: 53))
-        XCTAssertEqual(removal.url?.path, "/moonbox/Moonfin/Sonarr/Queue/53")
+        XCTAssertEqual(removal.url?.path, "/moonbox/Moonfin/Seerr/Sonarr/Queue/53")
         XCTAssertEqual(removal.httpMethod, "DELETE")
         XCTAssertNil(removal.url?.query)
         XCTAssertThrowsError(try client.request(.remove(.radarr, queueID: -1)))
@@ -80,16 +80,48 @@ final class SeerrArrQueueTests: XCTestCase {
             """).removableItem)
     }
 
+    func testReportsSearchingNotFoundAndFutureAvailabilityOnlyWhenMonitored() throws {
+        let film = try decode(SeerrArrQueue.self, """
+            {"service":"radarr","inArr":true,"monitored":true,"hasFile":false,"isAvailable":true,
+             "lastSearchTime":"2026-12-03T09:41:00Z"}
+            """)
+        XCTAssertEqual(film.wait?.state, .notFound)
+        XCTAssertNotNil(film.wait?.date)
+        let upcoming = try decode(SeerrArrQueue.self, """
+            {"service":"radarr","inArr":true,"monitored":true,"hasFile":false,"isAvailable":false,
+             "releaseDate":"2027-02-10T00:00:00Z"}
+            """)
+        XCTAssertEqual(upcoming.wait?.state, .notReleased)
+        let series = try decode(SeerrArrQueue.self, """
+            {"service":"sonarr","inArr":true,"monitored":true,"seasons":[
+              {"seasonNumber":1,"monitored":true,"episodeCount":8,"episodeFileCount":7},
+              {"seasonNumber":2,"monitored":true,"episodeCount":4,"episodeFileCount":4,
+               "nextAiring":"2027-02-12T00:00:00Z"},
+              {"seasonNumber":3,"monitored":false,"episodeCount":2,"episodeFileCount":0}
+            ]}
+            """)
+        XCTAssertEqual(series.wait?.state, .notFound)
+        XCTAssertEqual(series.scoped(to: [2]).wait?.state, .nextEpisode)
+        XCTAssertNil(series.scoped(to: [3]).wait)
+        let searching = try decode(SeerrArrQueue.self, """
+            {"service":"radarr","inArr":true,"monitored":true,"searching":true,"hasFile":false}
+            """)
+        XCTAssertEqual(searching.wait?.state, .searching)
+        XCTAssertNil(try decode(SeerrArrQueue.self, """
+            {"service":"radarr","inArr":true,"monitored":false,"searching":true}
+            """).wait)
+    }
+
     func testCapabilityAndRemovalFailClosedOnMissingOrAmbiguousBackendResponses() throws {
         XCTAssertFalse(try decode(SeerrArrQueueCapability.self, "{}").available)
         XCTAssertFalse(try decode(SeerrArrQueueCapability.self, #"{"arrQueueAvailable":false}"#).available)
         XCTAssertTrue(try decode(SeerrArrQueueCapability.self, #"{"arrQueueAvailable":true}"#).available)
         XCTAssertTrue(SeerrArrQueueClient.itemAlreadyGone(status: 404,
-            data: Data(#"{"error":"Item not found in queue"}"#.utf8)))
+            data: Data(#"{"error":"That download is no longer in the Radarr queue"}"#.utf8)))
         XCTAssertFalse(SeerrArrQueueClient.itemAlreadyGone(status: 404,
-            data: Data(#"{"error":"Radarr not configured"}"#.utf8)))
+            data: Data(#"{"error":"No radarr server is configured in Seerr"}"#.utf8)))
         XCTAssertFalse(SeerrArrQueueClient.itemAlreadyGone(status: 403,
-            data: Data(#"{"error":"Item not found in queue"}"#.utf8)))
+            data: Data(#"{"error":"That download is no longer in the Radarr queue"}"#.utf8)))
     }
 
     private var client: SeerrArrQueueClient {
