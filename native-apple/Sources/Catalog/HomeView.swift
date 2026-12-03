@@ -82,6 +82,7 @@ struct HomeView: View {
     @State private var customGenre: HomeCustomRow?
     @State private var seerrHome = SeerrManagedHome()
     @State private var externalCharts = ExternalChartHome()
+    @State private var seasonalResult: (SeasonalHomeQuery, SeasonalHomeRow)?
     @State private var gamesHome = HomeGameShelves()
     @State private var releaseAvailability: (MoonbaseFeatureContext, ReleaseCalendarAvailability)?
     @State private var releaseResult: (ReleaseLoad, [ReleaseCalendarEntry], [String: ReleaseCalendarSeriesProgress])?
@@ -205,6 +206,28 @@ struct HomeView: View {
         kidsModePolicy.allows(.calendar) ? featureContext : nil
     }
 
+    private var seasonalAvailability: ExternalChartsAvailability? {
+        externalCharts.currentAvailability(for: discoverContext)
+    }
+
+    private var includesSeasonalOptions: Bool {
+        SeasonalHomeQuery.isAvailable(context: discoverContext, active: accounts.active,
+                                     availability: seasonalAvailability, allowsRows: kidsModePolicy.allows(.requests))
+    }
+
+    private var seasonalPreferences: SeasonalHomePreferences { layout.seasonalHomePreferences(accountID: accountID) }
+
+    private var seasonalQuery: SeasonalHomeQuery? {
+        SeasonalHomeQuery(context: discoverContext, active: accounts.active, availability: seasonalAvailability,
+                          allowsRows: kidsModePolicy.allows(.requests), enabled: layout.isEnabled(row: HomeLayout.seasonal, accountID: accountID),
+                          preferences: seasonalPreferences, deviceRegion: locale.region?.identifier, revision: catalog.homeRevision)
+    }
+
+    private var visibleSeasonalRow: SeasonalHomeRow? {
+        guard let seasonalResult, seasonalResult.0 == seasonalQuery else { return nil }
+        return seasonalResult.1.visible(hiding: seasonalPreferences.hiddenHolidays)
+    }
+
     private var chartOptions: [ExternalChart] {
         externalCharts.charts(context: discoverContext, kidsMode: kidsModePolicy, custom: layout.externalRows(accountID: accountID))
     }
@@ -318,7 +341,8 @@ struct HomeView: View {
         } : []
         let games = gameShelves.map { HomeLayoutEditor.Row(id: $0.id, title: $0.title) }
         let chartRows = chartOptions.map { HomeLayoutEditor.Row(id: $0.homeRowID, title: $0.title) }
-        return builtins + libraries + optional + custom + seerrRows + calendarRows + games + chartRows
+        let seasonal = includesSeasonalOptions ? [HomeLayoutEditor.Row(id: HomeLayout.seasonal, title: "Seasonal Row")] : []
+        return builtins + libraries + optional + custom + seerrRows + calendarRows + games + chartRows + seasonal
     }
 
     private var enabledSupplements: Set<HomeSupplement> {
@@ -356,6 +380,10 @@ struct HomeView: View {
                     )
                 }
             }
+        }
+        if let row = visibleSeasonalRow {
+            shelves[HomeLayout.seasonal] = CatalogModel.Shelf(title: row.title, items: row.items.map(catalog.resolved),
+                                                            stableID: HomeLayout.seasonal)
         }
         if rewatchLoad.enabled, !rewatchItems.isEmpty {
             shelves[HomeLayout.rewatch] = CatalogModel.Shelf(title: "Rewatch", items: rewatchItems, stableID: HomeLayout.rewatch)
@@ -537,7 +565,7 @@ struct HomeView: View {
         .sheet(isPresented: $editingLayout) {
             HomeLayoutEditor(accountID: accountID, rows: availableRows, customCatalog: catalog,
                              includesReleaseOptions: calendarAvailability != nil, externalRowsFeature: externalRowsFeature,
-                             includesLatestOptions: catalog.server != nil)
+                             includesLatestOptions: catalog.server != nil, includesSeasonalOptions: includesSeasonalOptions)
         }
         .navigationDestination(item: $customGenre) { row in
             if !kidsModePolicy.enabled, case .genre(let libraryID, let genreID, let scope) = row.source,
@@ -569,6 +597,7 @@ struct HomeView: View {
         .task(id: discoverContext) { await loadSeerrHome(discoverContext) }
         .task(id: discoverContext) { await externalCharts.discover(context: discoverContext) }
         .task(id: chartQuery) { await externalCharts.load(chartQuery) }
+        .task(id: seasonalQuery) { await loadSeasonalHome(seasonalQuery) }
         .task(id: gameLibraryDiscovery) {
             if let client = gamesClient(for: gameLibraryDiscovery) { await gamesHome.discover(client: client) }
         }
@@ -625,6 +654,15 @@ struct HomeView: View {
             case .genre: customGenre = row
             }
         }
+    }
+
+    private func loadSeasonalHome(_ query: SeasonalHomeQuery?) async {
+        guard !Task.isCancelled, query == seasonalQuery else { return }
+        guard let query, let server = catalog.server else { seasonalResult = nil; return }
+        let client = SeasonalHomeClient(server: server, companion: query.context.companion)
+        let row = try? await client.load(country: query.country, allYear: query.allYear)
+        guard !Task.isCancelled, query == seasonalQuery else { return }
+        seasonalResult = row.map { (query, $0) }
     }
 
     private func loadGenres(_ request: GenreLoad?) async {
@@ -860,6 +898,7 @@ struct HomeLayoutEditor: View {
     var includesReleaseOptions = false
     var externalRowsFeature: ExternalHomeRowsFeature? = nil
     var includesLatestOptions = false
+    var includesSeasonalOptions = false
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
     @Environment(\.dismiss) private var dismiss
 
@@ -898,6 +937,16 @@ struct HomeLayoutEditor: View {
                         }
                         .pickerStyle(.menu)
                         .accessibilityIdentifier("home.recently-released.series-type")
+                    }
+                }
+                if includesSeasonalOptions {
+                    Section {
+                        NavigationLink {
+                            SeasonalHomeSettingsView(accountID: accountID)
+                        } label: {
+                            Label("Seasonal Row", systemImage: "calendar")
+                        }
+                        .accessibilityIdentifier("home.seasonal.settings")
                     }
                 }
                 if externalRowsFeature?.kinds.isEmpty == false || !externalRows.isEmpty {

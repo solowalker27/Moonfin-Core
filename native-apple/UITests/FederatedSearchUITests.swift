@@ -201,6 +201,82 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
+    func testSeasonalHomeUsesCalendarCountryAndOpensAnExactOwnedTitle() throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_SEASONAL_HOME_FIXTURE"] == "1" else {
+            throw XCTSkip("Run this test with the Seasonal Home fixture enabled.")
+        }
+        let fixture = try fixtureURL()
+        let app = launchChooser()
+        signIn(on: fixture.appendingPathComponent("scope"), with: app, password: nil)
+        let heading = app.staticTexts["Christmas Movies"]
+        let owned = app.buttons["catalog.item.owned-seasonal"]
+        XCTAssertFalse(heading.exists)
+
+        openSeasonalSettings(in: app)
+        chooseSeasonalCountry("Canada", in: app)
+        backToHomeEditor(in: app)
+        setRecentShelfSwitch("home.row.builtin:seasonal", in: app)
+        tap(app.buttons["Done"])
+        XCTAssertFalse(heading.exists)
+
+        openSeasonalSettings(in: app)
+        setRecentShelfSwitch("home.seasonal.all-year", in: app)
+        backToHomeEditor(in: app)
+        tap(app.buttons["Done"])
+        scrollTo(owned, in: app)
+        XCTAssertTrue(heading.exists, app.debugDescription)
+        XCTAssertTrue(owned.isHittable, app.debugDescription)
+        XCTAssertFalse(app.buttons["Duplicate Seasonal Film"].exists)
+        XCTAssertFalse(app.buttons["Wrong External Title"].exists)
+
+        openSeasonalSettings(in: app)
+        let christmas = app.switches["home.seasonal.holiday.christmas"].firstMatch
+        scrollTo(christmas, in: app)
+        XCTAssertTrue(christmas.isHittable, app.debugDescription)
+        christmas.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        XCTAssertEqual(christmas.value as? String, "0")
+        backToHomeEditor(in: app)
+        tap(app.buttons["Done"])
+        XCTAssertTrue(heading.waitForNonExistence(timeout: 8))
+
+        openSeasonalSettings(in: app)
+        chooseSeasonalCountry("Other", in: app)
+        setRecentShelfSwitch("home.seasonal.holiday.christmas", in: app)
+        backToHomeEditor(in: app)
+        tap(app.buttons["Done"])
+        XCTAssertTrue(heading.waitForNonExistence(timeout: 8))
+
+        openSeasonalSettings(in: app)
+        chooseSeasonalCountry("Canada", in: app)
+        backToHomeEditor(in: app)
+        tap(app.buttons["Done"])
+        if !owned.isHittable { app.swipeDown() }
+        scrollTo(owned, in: app)
+        tap(owned)
+        XCTAssertTrue(app.staticTexts["Exact Seasonal Library Details"].waitForExistence(timeout: 10), app.debugDescription)
+    }
+
+    @MainActor
+    private func openSeasonalSettings(in app: XCUIApplication) {
+        tap(app.buttons["home.options"])
+        tap(app.buttons["Edit Home"])
+        let settings = app.buttons["home.seasonal.settings"].firstMatch
+        scrollTo(settings, in: app)
+        tap(settings)
+    }
+
+    @MainActor
+    private func chooseSeasonalCountry(_ country: String, in app: XCUIApplication) {
+        tap(app.buttons["home.seasonal.country"])
+        tap(app.buttons[country])
+    }
+
+    @MainActor
+    private func backToHomeEditor(in app: XCUIApplication) {
+        tap(app.navigationBars["Seasonal Row"].buttons.firstMatch)
+    }
+
+    @MainActor
     func testRecentlyReleasedShelvesAreOptInAndGroupByPremiereDate() throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_RECENTLY_RELEASED_FIXTURE"] == "1" else {
             throw XCTSkip("Run this test with the Recently Released fixture enabled.")

@@ -10,6 +10,7 @@ struct HomeLayout {
     static let recentlyReleased = "builtin:recentlyReleased"
     static let genres = "builtin:genres"
     static let rewatch = "builtin:rewatch"
+    static let seasonal = "builtin:seasonal"
 
     private struct AccountLayout: Codable {
         var order: [String] = []
@@ -25,6 +26,7 @@ struct HomeLayout {
         var latestOptions: FederatedHomeLatest.Options?
         var recentlyReleasedSeriesType: RecentlyReleasedSeriesType?
         var genreOptions: FederatedHomeGenres.Options?
+        var seasonalHomePreferences: SeasonalHomePreferences?
     }
 
     private var accounts: [String: AccountLayout]
@@ -65,6 +67,14 @@ struct HomeLayout {
 
     mutating func setGenreOptions(_ options: FederatedHomeGenres.Options, accountID: String) {
         accounts[accountID, default: AccountLayout()].genreOptions = options
+    }
+
+    func seasonalHomePreferences(accountID: String) -> SeasonalHomePreferences {
+        accounts[accountID]?.seasonalHomePreferences ?? .init()
+    }
+
+    mutating func setSeasonalHomePreferences(_ preferences: SeasonalHomePreferences, accountID: String) {
+        accounts[accountID, default: AccountLayout()].seasonalHomePreferences = preferences
     }
 
     func rows(defaults: [String], accountID: String) -> [String] {
@@ -191,7 +201,7 @@ struct HomeLayout {
     }
 
     private func requiresOptIn(_ row: String) -> Bool {
-        row == Self.genres || row == Self.recentlyReleased || row.hasPrefix(SiloHomeRows.curatedPrefix) || row.hasPrefix(SeerrManagedShelf.homeRowPrefix) ||
+        row == Self.genres || row == Self.recentlyReleased || row == Self.seasonal || row.hasPrefix(SiloHomeRows.curatedPrefix) || row.hasPrefix(SeerrManagedShelf.homeRowPrefix) ||
             row.hasPrefix(ExternalChart.homeRowPrefix) || HomeReleaseSection(rawValue: row) != nil || HomeGameShelf.containsRow(row) || HomeSupplement.allCases.contains { $0.id == row }
     }
 

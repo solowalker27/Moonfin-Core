@@ -26,6 +26,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
     trailer_fallback = False
     personal_rating = False
     search_games = False
+    seasonal_home = False
     rating = None
 
     def do_GET(self):
@@ -51,6 +52,25 @@ class FixtureHandler(BaseHTTPRequestHandler):
             return
         if path == "/Moonfin/Pin":
             self.reply({"enabled": server == "alpha"})
+        elif self.seasonal_home and server == "scope" and path == "/Moonfin/Ping":
+            self.reply({"installed": True, "settingsSyncEnabled": True})
+        elif self.seasonal_home and server == "scope" and path == "/Moonfin/Seasonal/Row":
+            if query == {"country": ["ZZ"], "allYear": ["true"]}:
+                self.send_error(404)
+            elif query == {"country": ["CA"], "allYear": ["true"]}:
+                self.reply({"holiday": "christmas", "country": "CA", "items": [
+                    {"Id": "owned-seasonal", "Name": "Scope Seasonal Film", "Type": "Movie", "OfficialRating": "PG",
+                     "ProviderIds": {"Tmdb": "91"}, "UserData": {"Played": True}},
+                    {"Id": "owned-seasonal", "Name": "Duplicate Seasonal Film", "Type": "Movie"},
+                    {"Name": "Malformed Seasonal Film", "Type": "Movie"}
+                ], "suggestions": [{"id": 91, "name": "Wrong External Title", "providerIds": {"Tmdb": "91"}}]})
+            elif query == {"country": ["CA"]}:
+                self.reply({"holiday": None, "country": "CA", "items": []})
+            else:
+                self.send_error(422)
+        elif self.seasonal_home and server == "scope" and path == "/Users/fixture/Items/owned-seasonal":
+            self.reply({"Id": "owned-seasonal", "Name": "Scope Seasonal Film", "Type": "Movie", "OfficialRating": "PG",
+                        "Overview": "Exact Seasonal Library Details", "ProviderIds": {"Tmdb": "91"}})
         elif server == "seerr" and path == "/Moonfin/Seerr/Status":
             self.reply({"enabled": True, "authenticated": True, "displayName": "Fixture Viewer", "seerrUserId": 13})
         elif server == "seerr" and path == "/Moonfin/Ping":
@@ -423,6 +443,7 @@ if __name__ == "__main__":
     parser.add_argument("--trailer-fallback", action="store_true")
     parser.add_argument("--personal-rating", action="store_true")
     parser.add_argument("--search-games", action="store_true")
+    parser.add_argument("--seasonal-home", action="store_true")
     args = parser.parse_args()
     FixtureHandler.latest_paging = args.latest_paging
     FixtureHandler.home_genres = args.home_genres or args.home_genre_artwork
@@ -433,6 +454,7 @@ if __name__ == "__main__":
     FixtureHandler.trailer_fallback = args.trailer_fallback
     FixtureHandler.personal_rating = args.personal_rating
     FixtureHandler.search_games = args.search_games
+    FixtureHandler.seasonal_home = args.seasonal_home
     with ThreadingHTTPServer(("127.0.0.1", args.port), FixtureHandler) as server:
         print(f"MOONFIN_FEDERATED_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

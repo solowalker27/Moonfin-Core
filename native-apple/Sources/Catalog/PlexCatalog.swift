@@ -218,6 +218,10 @@ enum PlexCatalog {
         return MediaPage(items: items, total: container.totalSize)
     }
 
+    static func decodeOwnedItem(from decoder: any Decoder) -> MediaItem? {
+        (try? Entry(from: decoder))?.mediaItem
+    }
+
     static func collectionSection(_ data: Data) throws -> String? {
         let container = try JSONDecoder().decode(Response.self, from: data).container
         return (container?.metadata?.first?.librarySectionID ?? container?.librarySectionID)?.value
