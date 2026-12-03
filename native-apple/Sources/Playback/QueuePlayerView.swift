@@ -1,8 +1,11 @@
 import SwiftUI
 
 struct QueuePlayerView: View {
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("stillWatchingBehavior") private var stillWatchingBehavior = StillWatchingBehavior.disabled
     @State private var queue: PlaybackQueue
+    @State private var stillWatching = StillWatchingState()
     @State private var showsQueue = false
     @State private var secondsRemaining = 0
 
@@ -35,21 +38,34 @@ struct QueuePlayerView: View {
         let playbackID = queue.playbackID
         let countdown = countdownPrompt
         NativePlayerView(request: request, onFinish: {
-            if queue.finish(playbackID: playbackID) { onFinish(request) }
+            if queue.finish(playbackID: playbackID) {
+                stillWatching.recordCompletion(isEpisode: request.isEpisode)
+                onFinish(request)
+            }
         }, onPosition: { ticks in
             onPosition(request, ticks)
         }, onReplay: {
-            if queue.playbackID == playbackID { queue.restartCurrent() }
+            if queue.playbackID == playbackID {
+                stillWatching.noteActivity()
+                queue.restartCurrent()
+            }
+        }, onActivity: {
+            if queue.playbackID == playbackID { stillWatching.noteActivity() }
         })
         .id(playbackID)
         .overlay(alignment: .topTrailing) { queueButton }
         .overlay(alignment: .bottomTrailing) {
-            if let nextUp = queue.nextUp, let candidate = queue.upcoming.first, !advancesWithoutCountdown {
+            if let nextUp = queue.nextUp, let candidate = queue.upcoming.first,
+               !advancesWithoutCountdown, stillWatching.pending == nil {
                 nextUpCard(nextUp, title: candidate.title)
                     .padding()
             }
         }
         .sheet(isPresented: $showsQueue) { queueSheet }
+        .alert("Still Watching?", isPresented: Binding(get: { stillWatching.pending != nil }, set: { _ in })) {
+            Button("Continue") { resolveStillWatching(continueWatching: true) }
+            Button("Stop", role: .cancel) { resolveStillWatching(continueWatching: false) }
+        }
         .preferredColorScheme(.dark)
         .task {
             let upcoming = await loadUpcoming()
@@ -69,7 +85,8 @@ struct QueuePlayerView: View {
     private var advancesWithoutCountdown: Bool { autoplay && queue.current.isAudio }
 
     private var countdownPrompt: PlaybackQueue.NextUp? {
-        guard autoplay, !showsQueue, advancesWithoutCountdown || scenePhase == .active else { return nil }
+        guard autoplay, !showsQueue, stillWatching.pending == nil,
+              advancesWithoutCountdown || scenePhase == .active else { return nil }
         return queue.nextUp
     }
 
@@ -101,7 +118,10 @@ struct QueuePlayerView: View {
                     Label(queue.current.title, systemImage: "play.fill")
                     if let previous = queue.previous {
                         Button("Previous: \(previous.title)", systemImage: "backward.end") {
-                            if queue.playPrevious() { showsQueue = false }
+                            if queue.playPrevious() {
+                                stillWatching.noteActivity()
+                                showsQueue = false
+                            }
                         }
                     }
                 }
@@ -111,7 +131,10 @@ struct QueuePlayerView: View {
                     }
                     ForEach(Array(queue.upcoming.enumerated()), id: \.offset) { offset, entry in
                         Button(entry.title) {
-                            if queue.playUpcoming(at: offset) { showsQueue = false }
+                            if queue.playUpcoming(at: offset) {
+                                stillWatching.noteActivity()
+                                showsQueue = false
+                            }
                         }
                         .accessibilityIdentifier("playback.queue.item.\(entry.itemID)")
                     }
@@ -159,7 +182,7 @@ struct QueuePlayerView: View {
                         .monospacedDigit()
                 }
             }
-            Button("Play Next", systemImage: "play.fill") { queue.advance(prompt) }
+            Button("Play Next", systemImage: "play.fill") { advanceEpisode(prompt) }
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("playback.next-up.play")
         }
@@ -176,9 +199,24 @@ struct QueuePlayerView: View {
                 try await Task.sleep(for: .seconds(1))
             }
             try Task.checkCancellation()
-            queue.advance(prompt)
+            advanceEpisode(prompt)
         } catch {
             return
+        }
+    }
+
+    private func advanceEpisode(_ prompt: PlaybackQueue.NextUp) {
+        guard queue.nextUp == prompt, let next = queue.upcoming.first else { return }
+        if !stillWatching.holdAdvance(prompt, behavior: stillWatchingBehavior, nextIsEpisode: next.isEpisode) {
+            queue.advance(prompt)
+        }
+    }
+
+    private func resolveStillWatching(continueWatching: Bool) {
+        switch stillWatching.resolve(continueWatching: continueWatching, current: queue.nextUp) {
+        case .none: break
+        case .advance(let prompt): queue.advance(prompt)
+        case .exit: dismiss()
         }
     }
 }

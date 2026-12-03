@@ -12,9 +12,10 @@ struct NativePlayerView: View {
         request: PlaybackRequest,
         onFinish: @escaping () -> Void = {},
         onPosition: ((Int64) -> Void)? = nil,
-        onReplay: (() -> Void)? = nil
+        onReplay: (() -> Void)? = nil,
+        onActivity: (() -> Void)? = nil
     ) {
-        _session = State(initialValue: NativePlayerSession(request: request, onPosition: onPosition))
+        _session = State(initialValue: NativePlayerSession(request: request, onPosition: onPosition, onActivity: onActivity))
         self.onFinish = onFinish
         self.onReplay = onReplay
     }

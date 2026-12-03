@@ -53,6 +53,7 @@ final class NativePlayerSession {
     let request: PlaybackRequest
     private let editLoader: EditLoader
     private let onPosition: ((Int64) -> Void)?
+    private let onActivity: (() -> Void)?
 
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var server: PlaybackServer?
@@ -84,10 +85,12 @@ final class NativePlayerSession {
     init(
         request: PlaybackRequest,
         onPosition: ((Int64) -> Void)? = nil,
+        onActivity: (() -> Void)? = nil,
         editLoader: @escaping EditLoader = NativePlayerSession.fetchEdits
     ) {
         self.request = request
         self.onPosition = onPosition
+        self.onActivity = onActivity
         self.editLoader = editLoader
     }
 
@@ -162,16 +165,19 @@ final class NativePlayerSession {
 
     func skipMarker() async {
         guard let marker, !seeking else { return }
+        onActivity?()
         await seek(to: timeline.resolve(mediaTime: marker.range.upperBound))
     }
 
     func seekFromNavigation(to position: Double) async {
         guard !request.isLive, !seeking, !isFinished, prompt == nil,
               position.isFinite, position >= 0, player.currentItem != nil else { return }
+        onActivity?()
         await seek(to: timeline.resolve(mediaTime: position))
     }
 
     func pauseForNavigation() {
+        onActivity?()
         guard player.timeControlStatus != .paused else { return }
         navigationResumeRate = player.rate > 0 ? player.rate : player.defaultRate
         player.pause()
@@ -315,7 +321,17 @@ final class NativePlayerSession {
             }
         }
         let center = NotificationCenter.default
+        let attempt = generation
         notificationObservers = [
+            center.addObserver(forName: AVPlayer.rateDidChangeNotification, object: player, queue: .main) { [weak self] notice in
+                let reason = notice.userInfo?[AVPlayer.rateDidChangeReasonKey] as? String
+                guard reason == AVPlayer.RateDidChangeReason.setRateCalled.rawValue else { return }
+                MainActor.assumeIsolated {
+                    guard let self, self.generation == attempt, !self.isLoading, !self.seeking, !self.isFinished,
+                          self.prompt == nil, self.navigationResumeRate == nil, self.player.rate == 0 else { return }
+                    self.onActivity?()
+                }
+            },
             center.addObserver(forName: AVPlayerItem.timeJumpedNotification, object: item, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.timeChanged(afterSeek: true) }
             },
@@ -329,7 +345,6 @@ final class NativePlayerSession {
                 MainActor.assumeIsolated { self?.playbackFailed() }
             }
         ]
-        let attempt = generation
         statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             guard item.status == .failed else { return }
             Task { @MainActor in
@@ -347,6 +362,7 @@ final class NativePlayerSession {
 
     private func timeChanged(afterSeek: Bool = false) {
         guard !seeking, !isFinished, prompt == nil else { return }
+        if afterSeek && !isLoading { onActivity?() }
 
         let current = currentTime
         let position = timeline.resolve(playerTime: current)
@@ -387,9 +403,9 @@ final class NativePlayerSession {
         let shouldResume = autoplay ?? (player.rate > 0 || player.timeControlStatus == .waitingToPlayAtSpecifiedRate)
         let resumeRate = player.rate > 0 ? player.rate : player.defaultRate
         let target = Self.cmTime(position.playerTime)
+        seeking = true
         player.pause()
         if timeline.policy?.hasActions == true { setEditMute(true) }
-        seeking = true
         for _ in 0..<2 {
             let landed = await player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
             guard generation == attempt, !Task.isCancelled else { return }
@@ -468,11 +484,12 @@ final class NativePlayerSession {
         if prompt != nil { return }
         fallbackPosition = currentTime > 0 ? currentTime : fallbackPosition
         isLoading = false
-        player.pause()
         prompt = .playback("The native player could not play this stream.", canTranscode: canTranscode)
+        player.pause()
     }
 
     private func finish(at time: Double) {
+        isFinished = true
         player.pause()
         if startedReporting {
             reportProgress(.stop, at: time)
@@ -485,7 +502,6 @@ final class NativePlayerSession {
         canReportPosition = false
         setEditMute(false)
         isLoading = false
-        isFinished = true
         marker = nil
     }
 

@@ -14,6 +14,7 @@ struct PlaybackRequest: Identifiable {
     var localURL: URL? = nil
     var isAudio = false
     var isLive = false
+    var isEpisode = false
     var deviceID: String? = nil
     var maxStreamingBitrate: Int? = nil
     var supportsMediaSegments = false

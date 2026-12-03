@@ -153,7 +153,7 @@ struct MoonfinLibraryShell: View {
             resumeTicks: !demo && !startAtBeginning ? item.userData?.positionTicks ?? 0 : 0,
             runtimeTicks: demo ? 180_000_000 : item.runtimeTicks,
             isAudio: ["Audio", "AudioBook", "Audiobook"].contains(item.type) || item.mediaType == "Audio",
-            isLive: item.type == "TvChannel", mediaSourceID: item.preferredMediaSourceID
+            isLive: item.type == "TvChannel", isEpisode: item.type == "Episode", mediaSourceID: item.preferredMediaSourceID
         )
     }
 
@@ -167,7 +167,8 @@ struct MoonfinLibraryShell: View {
 
     private func makeRequest(
         itemID: String, title: String, resumeTicks: Int64 = 0, runtimeTicks: Int64? = nil,
-        localURL: URL? = nil, isAudio: Bool = false, isLive: Bool = false, mediaSourceID: String? = nil
+        localURL: URL? = nil, isAudio: Bool = false, isLive: Bool = false, isEpisode: Bool = false,
+        mediaSourceID: String? = nil
     ) -> PlaybackRequest {
         let local = localURL ?? (demo ? Bundle.main.url(forResource: "Demo", withExtension: "mp4") : nil)
         return PlaybackRequest(
@@ -175,7 +176,7 @@ struct MoonfinLibraryShell: View {
             userID: session?.userID ?? "", authorization: session?.authorization ?? "",
             accessToken: session?.token ?? "", usesJellyfinEDL: applyEDL && session?.kind == .jellyfin && local == nil,
             resumeTicks: resume ? resumeTicks : 0, mediaSourceID: mediaSourceID, runtimeTicks: runtimeTicks,
-            localURL: local, isAudio: isAudio, isLive: isLive, deviceID: session?.deviceID,
+            localURL: local, isAudio: isAudio, isLive: isLive, isEpisode: isEpisode, deviceID: session?.deviceID,
             maxStreamingBitrate: maximumBitrate > 0 ? maximumBitrate : nil,
             supportsMediaSegments: local == nil && session?.kind == .jellyfin && !isLive && !isAudio,
             serverKind: session?.kind

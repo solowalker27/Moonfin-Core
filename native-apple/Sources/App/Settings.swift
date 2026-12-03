@@ -6,6 +6,7 @@ struct MoonfinSettingsView: View {
     @AppStorage("appearance") private var appearance = Appearance.system
     @AppStorage("resumePlayback") private var resume = true
     @AppStorage("autoplayNextEpisode") private var autoplayNextEpisode = true
+    @AppStorage("stillWatchingBehavior") private var stillWatchingBehavior = StillWatchingBehavior.disabled
     @AppStorage("applyEDL") private var applyEDL = true
     @AppStorage("maximumBitrate") private var maximumBitrate = 0
     @State private var showAccounts = false
@@ -21,6 +22,13 @@ struct MoonfinSettingsView: View {
                     LabeledContent("Server", value: account.serverName)
                     LabeledContent("Signed In As", value: account.userName)
                     Button("Switch or Add Account", systemImage: "person.2") { showAccounts = true }
+                    if account.kind != .plex {
+                        NavigationLink {
+                            AccountPINSettingsView(account: account, pins: accounts.pins)
+                        } label: {
+                            Label("Profile PIN", systemImage: "lock")
+                        }
+                    }
                 }
                 if demo || accounts.active?.kind == .jellyfin {
                     Button("Quick Connect", systemImage: "number") { showQuickConnect = true }
@@ -52,6 +60,16 @@ struct MoonfinSettingsView: View {
                 Toggle("Resume from Last Position", isOn: $resume)
                 Toggle("Autoplay Next Episode", isOn: $autoplayNextEpisode)
                     .accessibilityIdentifier("settings.autoplayNextEpisode")
+                Picker("Still Watching Prompt", selection: $stillWatchingBehavior) {
+                    ForEach(StillWatchingBehavior.allCases) { behavior in
+                        if behavior == .disabled {
+                            Text("Off").tag(behavior)
+                        } else {
+                            Text("After \(behavior.rawValue) Episodes").tag(behavior)
+                        }
+                    }
+                }
+                .accessibilityIdentifier("settings.stillWatching")
                 if demo || accounts.active?.kind == .jellyfin {
                     Toggle("Apply Jellyfin Edit Decision Lists", isOn: $applyEDL)
                 }
