@@ -82,6 +82,14 @@ final class LiveTVPlaybackRecordingTests: XCTestCase {
         XCTAssertThrowsError(try initial.validate(.recordSeries, against: initial))
     }
 
+    func testGuideProgramIdentityIncludesTheChannelAndStartTime() throws {
+        let current = try airing(program(id: "same", begin: -5))
+        XCTAssertTrue(current.matchesProgram(try program(id: "same", begin: -5)))
+        XCTAssertFalse(current.matchesProgram(try program(id: "different", begin: -5)))
+        XCTAssertFalse(current.matchesProgram(try program(id: "same", begin: -15)))
+        XCTAssertFalse(current.matchesProgram(try program(id: "same", channel: "other", begin: -5)))
+    }
+
     private func program(id: String, channel: String = "channel", begin: TimeInterval = -3, end: TimeInterval = 1800,
                          series: String? = nil, timer: String? = nil, isSeries: Bool = true) throws -> LiveTVProgram {
         var payload: [String: Any] = [

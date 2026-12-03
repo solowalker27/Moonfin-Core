@@ -130,6 +130,7 @@ final class MoonbaseCompleteShowingTests: XCTestCase {
             throw MediaServerError.http(409)
         })
         XCTAssertEqual(partial, .currentScheduledLaterFailed)
+        XCTAssertTrue(partial.recordedCurrentAiring)
         let afterPartial = await sequence.events
         XCTAssertEqual(afterPartial, ["current", "later"])
 
@@ -137,6 +138,7 @@ final class MoonbaseCompleteShowingTests: XCTestCase {
             await sequence.append("stock must not run")
         }, scheduleLater: { await sequence.append("later only") })
         XCTAssertEqual(later, .laterRequested)
+        XCTAssertFalse(later.recordedCurrentAiring)
         let afterLater = await sequence.events
         XCTAssertEqual(afterLater, ["current", "later", "later only"])
     }

@@ -342,6 +342,12 @@ struct LiveTVProgramView: View {
             }
             if scheduled || program.timerID?.isEmpty == false {
                 Label("Recording Scheduled", systemImage: "checkmark.circle")
+            } else if program.isAiring(at: .now), let channelID = program.channelID, !channelID.isEmpty {
+                LiveTVCurrentAiringRecordingButton(client: client, program: program, channelID: channelID,
+                                                  title: "Record", busy: $saving) { outcome in
+                    if outcome.recordedCurrentAiring { scheduled = true }
+                    message = outcome.message
+                }
             } else if let end = program.end, end > .now {
                 Button("Record", systemImage: "record.circle") { record() }
                     .disabled(saving)

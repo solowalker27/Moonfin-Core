@@ -20,30 +20,7 @@ final class MoonbaseCompleteShowingUITests: XCTestCase {
             throw XCTSkip("Run with the authenticated Moonbase complete-showing fixture.")
         }
         continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
-        app.launch()
-        let addressField = app.textFields["login.address"]
-        reveal(addressField, in: app)
-        tap(addressField)
-        addressField.typeText(address)
-        if provider == "Emby" {
-            let picker = app.buttons["login.type"]
-            reveal(picker, in: app)
-            tap(picker)
-            tap(app.buttons["Emby"])
-        }
-        let username = app.textFields["login.username"]
-        reveal(username, in: app)
-        tap(username)
-        username.typeText("viewer")
-        let signIn = app.buttons["login.signIn"]
-        reveal(signIn, in: app)
-        tap(signIn)
-        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15))
-        tap(app.tabBars.buttons["Libraries"])
-        tap(app.buttons["Live TV"])
-        tap(app.buttons["Fixture Channel"])
+        let app = signInAndOpenChannel(provider: provider, address: address)
         tap(app.buttons["Watch Live"])
 
         let record = app.buttons["playback.liveRecording"]
@@ -97,6 +74,61 @@ final class MoonbaseCompleteShowingUITests: XCTestCase {
         }
         XCTAssertEqual(final.stopped, 1)
         XCTAssertEqual(final.tunersClosed, 1)
+    }
+
+    @MainActor
+    func testGuideLaterOnlyKeepsTheCurrentAiringUnscheduled() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_JELLYFIN_GUIDE_LATER_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the authenticated guide complete-showing fixture.")
+        }
+        continueAfterFailure = false
+        let app = signInAndOpenChannel(provider: "Jellyfin", address: address)
+        tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Current Episode")).firstMatch)
+        tap(app.buttons["Record"])
+        tap(app.buttons["Record Future Showing Only"])
+        tap(app.alerts.buttons["OK"])
+        XCTAssertFalse(app.staticTexts["Recording Scheduled"].exists)
+        XCTAssertTrue(app.buttons["Record"].exists)
+        let fixture = try await state(url)
+        XCTAssertEqual(fixture.later, ["first"])
+        XCTAssertEqual(fixture.current, [])
+        XCTAssertEqual(fixture.rejected, 0)
+        XCTAssertEqual(fixture.started, 0)
+    }
+
+    @MainActor
+    private func signInAndOpenChannel(provider: String, address: String) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+        let addressField = app.textFields["login.address"]
+        reveal(addressField, in: app)
+        tap(addressField)
+        addressField.typeText(address)
+        if provider == "Emby" {
+            let picker = app.buttons["login.type"]
+            reveal(picker, in: app)
+            tap(picker)
+            tap(app.buttons["Emby"])
+        }
+        let username = app.textFields["login.username"]
+        reveal(username, in: app)
+        if username.frame.midY > app.frame.midY {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.48, dy: 0.45))
+            let stop = app.coordinate(withNormalizedOffset: CGVector(dx: 0.48, dy: 0.20))
+            start.press(forDuration: 0.05, thenDragTo: stop)
+        }
+        tap(username)
+        username.typeText("viewer")
+        let signIn = app.buttons["login.signIn"]
+        reveal(signIn, in: app)
+        tap(signIn)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15))
+        tap(app.tabBars.buttons["Libraries"])
+        tap(app.buttons["Live TV"])
+        tap(app.buttons["Fixture Channel"])
+        return app
     }
 
     private struct FixtureState: Decodable {

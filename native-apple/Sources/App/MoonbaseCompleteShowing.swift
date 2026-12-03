@@ -121,6 +121,8 @@ enum MoonbaseCompleteShowingWorkflow {
     enum Outcome: Equatable {
         case currentScheduled, laterRequested, bothRequested, currentScheduledLaterFailed
 
+        var recordedCurrentAiring: Bool { self != .laterRequested }
+
         var message: String {
             switch self {
             case .currentScheduled: "Recording scheduled."

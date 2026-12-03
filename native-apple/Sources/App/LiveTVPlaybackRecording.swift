@@ -70,9 +70,13 @@ struct LiveTVRecordingAiring: Identifiable {
         }
     }
 
+    func matchesProgram(_ candidate: LiveTVProgram) -> Bool {
+        Self.sameID(program.id, candidate.id) && program.start == candidate.start
+            && (candidate.channelID == nil || Self.sameID(channelID, candidate.channelID))
+    }
+
     func validateCurrent(against latest: Self?) throws {
-        guard let latest, Self.sameID(channelID, latest.channelID), Self.sameID(program.id, latest.program.id),
-              program.start == latest.program.start else {
+        guard let latest, Self.sameID(channelID, latest.channelID), matchesProgram(latest.program) else {
             throw LiveTVPlaybackRecordingError.airingChanged
         }
     }

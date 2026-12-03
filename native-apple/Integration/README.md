@@ -193,7 +193,7 @@ Each fixture serves rolling HLS with authenticated Jellyfin or Emby DVR routes. 
 
 ## Moonbase future-showing recording
 
-Run `python3 native-apple/Integration/run-moonbase-complete-showing-fixture.py jellyfin` and `python3 native-apple/Integration/run-moonbase-complete-showing-fixture.py emby`. Set `TEST_RUNNER_MOONFIN_JELLYFIN_COMPLETE_SHOWING_URL` and `TEST_RUNNER_MOONFIN_EMBY_COMPLETE_SHOWING_URL` to their printed addresses for `MoonbaseCompleteShowingUITests`. The fixtures verify current-only and later-only choices, a later-showing conflict after the current timer starts, and refusal to write after the airing changes.
+Run `python3 native-apple/Integration/run-moonbase-complete-showing-fixture.py jellyfin` and `python3 native-apple/Integration/run-moonbase-complete-showing-fixture.py emby`. Set `TEST_RUNNER_MOONFIN_JELLYFIN_COMPLETE_SHOWING_URL` and `TEST_RUNNER_MOONFIN_EMBY_COMPLETE_SHOWING_URL` to their printed addresses for `MoonbaseCompleteShowingUITests`. The fixtures verify current-only and later-only choices, a later-showing conflict after the current timer starts, and refusal to write after the airing changes. Start a separate Jellyfin fixture and set `TEST_RUNNER_MOONFIN_JELLYFIN_GUIDE_LATER_URL` to verify the guide can record only the future showing while leaving the current airing unscheduled.
 
 For the live test, pass a checkout of [Moonbase at ae1fde4](https://github.com/Moonfin-Client/Plugin/tree/ae1fde43697524b181e25409bd57732f0dff5692) to the disposable server runner. Run Docker and generate the native project first.
 
