@@ -26,6 +26,11 @@ struct HomeView: View {
         let hidesSpoilers: Bool
     }
 
+    private struct GameLoad: Equatable {
+        let context: MoonbaseFeatureContext
+        let shelves: [HomeGameShelf]
+    }
+
     let catalog: CatalogModel
     let accounts: Accounts
     let open: (MediaItem) -> Void
@@ -45,6 +50,7 @@ struct HomeView: View {
     @State private var customItems: [String: [MediaItem]] = [:]
     @State private var customGenre: HomeCustomRow?
     @State private var seerrHome = SeerrManagedHome()
+    @State private var gamesHome = HomeGameShelves()
     @State private var releaseAvailability: (MoonbaseFeatureContext, ReleaseCalendarAvailability)?
     @State private var releaseResult: (ReleaseLoad, [ReleaseCalendarEntry], [String: ReleaseCalendarSeriesProgress])?
 
@@ -59,6 +65,35 @@ struct HomeView: View {
 
     private var featureContext: MoonbaseFeatureContext? {
         accounts.featureMoonbaseContext(for: catalog.server?.session)
+    }
+
+    private var gamesContext: MoonbaseFeatureContext? {
+        kidsModePolicy.enabled ? nil : featureContext
+    }
+
+    private var gameLibraryDiscovery: MoonbaseFeatureContext? {
+        editingLayout || layout.hasEnabledGameShelves(accountID: accountID) ? gamesContext : nil
+    }
+
+    private var gameShelves: [HomeGameShelf] {
+        guard let client = gamesClient(for: gamesContext) else { return [] }
+        return HomeGameShelf.choices(in: gamesHome.libraries(for: client.identity))
+    }
+
+    private var gameLoad: GameLoad? {
+        guard let gamesContext, let client = gamesClient(for: gamesContext) else { return nil }
+        let selections = HomeGameShelf.enabled(in: gamesHome.libraries(for: client.identity), layout: layout, accountID: accountID)
+        return selections.isEmpty ? nil : GameLoad(context: gamesContext, shelves: selections)
+    }
+
+    private func gamesClient(for context: MoonbaseFeatureContext?) -> MoonbaseGamesClient? {
+        guard let context, let server = catalog.server, context.session == server.session else { return nil }
+        return MoonbaseGamesClient(server: server, companion: context.companion)
+    }
+
+    private func gameItems(for row: String) -> [MoonbaseGame] {
+        guard HomeGameShelf.containsRow(row), let client = gamesClient(for: gamesContext) else { return [] }
+        return gamesHome.items(for: row, identity: client.identity)
     }
 
     private var discoverContext: MoonbaseFeatureContext? {
@@ -152,7 +187,8 @@ struct HomeView: View {
         let calendarRows = calendarAvailability != nil ? HomeReleaseSection.allCases.map {
             HomeLayoutEditor.Row(id: $0.id, title: $0.title)
         } : []
-        return builtins + libraries + optional + custom + seerrRows + calendarRows
+        let games = gameShelves.map { HomeLayoutEditor.Row(id: $0.id, title: $0.title) }
+        return builtins + libraries + optional + custom + seerrRows + calendarRows + games
     }
 
     private var enabledSupplements: Set<HomeSupplement> {
@@ -224,7 +260,7 @@ struct HomeView: View {
                 if let section = HomeReleaseSection(rawValue: id) {
                     (!homeReleaseOptions.merge || section == releaseSections.first) && !calendarEntries(in: section).isEmpty
                 } else {
-                    shelves[id] != nil || seerrShelf(for: id) != nil
+                    shelves[id] != nil || seerrShelf(for: id) != nil || !gameItems(for: id).isEmpty
                 }
             }
         }
@@ -244,10 +280,18 @@ struct HomeView: View {
                     Text(error)
                 } actions: {
                     Button("Try Again") { Task { await catalog.loadHome(force: true) } }
+                    #if os(tvOS)
+                    if gamesContext != nil { homeOptions }
+                    #endif
                 }
             } else if rows.isEmpty && (kidsModePolicy.enabled ||
                        catalog.shelves.isEmpty && catalog.featured == nil && pinnedLibraries.isEmpty) {
-                ContentUnavailableView("Your Library Is Empty", systemImage: "film", description: Text("Add media to your server to see it here."))
+                VStack {
+                    ContentUnavailableView("Your Library Is Empty", systemImage: "film", description: Text("Add media to your server to see it here."))
+                    #if os(tvOS)
+                    if gamesContext != nil { homeOptions }
+                    #endif
+                }
             } else if rows.isEmpty {
                 #if os(tvOS)
                 VStack {
@@ -272,6 +316,8 @@ struct HomeView: View {
                                            seeAll: customRows.first { $0.id == row }.map(customRowAction))
                             } else if let managed = seerrShelf(for: row), let navigation = seerrHome.navigation {
                                 SeerrManagedHomeShelf(shelf: managed, navigation: navigation)
+                            } else if let shelf = gameShelves.first(where: { $0.id == row }), let client = gamesClient(for: gamesContext) {
+                                HomeGameShelfView(shelf: shelf, games: gameItems(for: row), client: client)
                             } else if let section = HomeReleaseSection(rawValue: row), let server = catalog.server,
                                       let availability = calendarAvailability {
                                 HomeReleaseCalendarShelf(section: section, entries: calendarEntries(in: section),
@@ -296,6 +342,10 @@ struct HomeView: View {
                     await loadSeerrHome(discoverContext)
                     await checkCalendarAvailability(calendarContext)
                     await loadCalendarReleases(request: releaseLoad)
+                    if let client = gamesClient(for: gameLibraryDiscovery) {
+                        await gamesHome.discover(client: client, force: true)
+                        if let load = gameLoad, load.context == gamesContext { await gamesHome.load(load.shelves, client: client, force: true) }
+                    }
                 }
                 #endif
             }
@@ -327,6 +377,12 @@ struct HomeView: View {
         .task(id: calendarContext) { await checkCalendarAvailability(calendarContext) }
         .task(id: releaseLoad) { await loadCalendarReleases(request: releaseLoad) }
         .task(id: discoverContext) { await loadSeerrHome(discoverContext) }
+        .task(id: gameLibraryDiscovery) {
+            if let client = gamesClient(for: gameLibraryDiscovery) { await gamesHome.discover(client: client) }
+        }
+        .task(id: gameLoad) {
+            if let load = gameLoad, let client = gamesClient(for: load.context) { await gamesHome.load(load.shelves, client: client) }
+        }
         .task(id: enabledSupplements) { await loadSupplements(enabledSupplements) }
         .task(id: customLoad) { await loadCustomRows(customLoad) }
         .task(id: rewatchLoad) {
@@ -543,6 +599,7 @@ struct HomeLayoutEditor: View {
                                     get: { layout.isEnabled(row: id, accountID: accountID) },
                                     set: { enabled in update { $0.setEnabled(enabled, row: id, accountID: accountID) } }
                                 ))
+                                .accessibilityIdentifier("home.row.\(id)")
                                 HStack {
                                     Button("Move Up", systemImage: "arrow.up") {
                                         guard index > 0 else { return }

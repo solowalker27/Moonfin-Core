@@ -8,7 +8,12 @@ enum MoonbaseGamesError: LocalizedError {
     }
 }
 
+enum MoonbaseRecentGameSort: String, CaseIterable, Hashable, Sendable {
+    case added, released
+}
+
 struct MoonbaseGamesClient: Sendable {
+    private static let recentLimit = 16
     typealias Transport = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
 
     enum Route {
@@ -17,6 +22,7 @@ struct MoonbaseGamesClient: Sendable {
         case account(RommAccountAction)
         case systems(String)
         case games(libraryID: String, systemID: String)
+        case recent(libraryID: String, sort: MoonbaseRecentGameSort)
         case game(libraryID: String, gameID: String)
         case artwork(libraryID: String, gameID: String)
         case rom(libraryID: String, gameID: String)
@@ -67,6 +73,9 @@ struct MoonbaseGamesClient: Sendable {
         case .games(let library, let system):
             path = prefix + [library, "Games"]
             query = [URLQueryItem(name: "system", value: system)]
+        case .recent(let library, let sort):
+            path = prefix + [library, "Recent"]
+            query = [URLQueryItem(name: "sort", value: sort.rawValue), URLQueryItem(name: "limit", value: String(Self.recentLimit))]
         case .game(let library, let id):
             path = prefix + [library, "Games", id]
         case .artwork(let library, let id):
@@ -119,6 +128,11 @@ struct MoonbaseGamesClient: Sendable {
 
     func games(in libraryID: String, systemID: String) async throws -> [MoonbaseGame] {
         try await collection(.games(libraryID: libraryID, systemID: systemID))
+    }
+
+    func recentGames(in libraryID: String, sort: MoonbaseRecentGameSort) async throws -> [MoonbaseGame] {
+        let recent: [MoonbaseGame] = try await collection(.recent(libraryID: libraryID, sort: sort))
+        return Array(recent.prefix(Self.recentLimit))
     }
 
     func game(in libraryID: String, id: String) async throws -> MoonbaseGame {

@@ -58,8 +58,23 @@ class GameFixture(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path == "/System/Info/Public":
             self.respond(200, {"ServerName": "Moonbase Games Fixture"})
+        elif url.path == "/_fixture/recent-requests":
+            with self.server.state_lock:
+                requests = dict(self.server.recent_requests)
+            self.respond(200, requests)
         elif url.path == "/Moonfin/Games/Libraries" and self.authorized():
             self.respond(200, [{"id": "retro", "name": "Retro Library"}])
+        elif url.path == "/Moonfin/Games/retro/Recent" and self.authorized():
+            query = parse_qs(url.query)
+            mode = query.get("sort", [""])[0]
+            if mode not in ("added", "released") or query != {"sort": [mode], "limit": ["16"]}:
+                self.respond(400, {})
+                return
+            with self.server.state_lock:
+                key = f"retro:{mode}"
+                self.server.recent_requests[key] = self.server.recent_requests.get(key, 0) + 1
+            game = GAME if mode == "added" else OWL
+            self.respond(200, [{key: value for key, value in game.items() if key != "overview"}])
         elif url.path == "/Moonfin/Games/retro/Systems" and self.authorized():
             self.respond(200, [{"id": "nes", "name": "Nintendo Entertainment System", "core": "fceumm", "gameCount": 2}])
         elif url.path == "/Moonfin/Games/retro/Games" and self.authorized():
@@ -199,6 +214,7 @@ def main():
         server.status = "idle"
         server.checks = 0
         server.saves = {}
+        server.recent_requests = {}
         print(f"MOONFIN_GAMES_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()
 

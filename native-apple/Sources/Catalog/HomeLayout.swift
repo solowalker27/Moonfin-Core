@@ -43,6 +43,10 @@ struct HomeLayout {
         rows(defaults: defaults, accountID: accountID).filter { isEnabled(row: $0, accountID: accountID) }
     }
 
+    func hasEnabledGameShelves(accountID: String) -> Bool {
+        accounts[accountID]?.explicitlyEnabled?.contains(where: HomeGameShelf.containsRow) == true
+    }
+
     func customRows(accountID: String) -> [HomeCustomRow] {
         accounts[accountID]?.customRows ?? []
     }
@@ -105,7 +109,7 @@ struct HomeLayout {
 
     private func requiresOptIn(_ row: String) -> Bool {
         row.hasPrefix(SiloHomeRows.curatedPrefix) || row.hasPrefix(SeerrManagedShelf.homeRowPrefix) ||
-            HomeReleaseSection(rawValue: row) != nil || HomeSupplement.allCases.contains { $0.id == row }
+            HomeReleaseSection(rawValue: row) != nil || HomeGameShelf.containsRow(row) || HomeSupplement.allCases.contains { $0.id == row }
     }
 
     mutating func move(row: String, aheadOf other: String?, defaults: [String], accountID: String) {

@@ -133,11 +133,12 @@ private struct MoonbaseGameCatalogView: View {
     }
 }
 
-private struct MoonbaseGameDetailView: View {
+struct MoonbaseGameDetailView: View {
     let client: MoonbaseGamesClient
     let library: MoonbaseGameLibrary
     let summary: MoonbaseGame
-    let systemCatalog: [MoonbaseGame]
+    var systemCatalog: [MoonbaseGame]? = nil
+    @State private var relatedCatalog: [MoonbaseGame] = []
     @State private var launch: NativeGameLaunchMode?
     @State private var saveRevision = UUID()
     @State private var availableSave: SaveQuery?
@@ -154,7 +155,7 @@ private struct MoonbaseGameDetailView: View {
                 let core = BundledGameCore.installedURL(for: game.core)
                 let saveQuery = SaveQuery(identity: client.identity, gameID: game.id, revision: saveRevision)
                 let canContinue = availableSave == saveQuery
-                let related = game.relatedGames(in: systemCatalog)
+                let related = game.relatedGames(in: systemCatalog ?? relatedCatalog)
                 List {
                     Section {
                         MoonbaseGameArtwork(client: client, libraryID: library.id, gameID: game.id, maxSize: 700)
@@ -198,7 +199,8 @@ private struct MoonbaseGameDetailView: View {
                         Section("More from This System") {
                             ForEach(related) { other in
                                 NavigationLink {
-                                    MoonbaseGameDetailView(client: client, library: library, summary: other, systemCatalog: systemCatalog)
+                                    MoonbaseGameDetailView(client: client, library: library, summary: other,
+                                        systemCatalog: systemCatalog ?? relatedCatalog)
                                 } label: {
                                     MoonbaseGameRow(client: client, libraryID: library.id, game: other)
                                 }
@@ -237,6 +239,11 @@ private struct MoonbaseGameDetailView: View {
                     let found = (try? await store.hasRestorableState()) == true
                     if !Task.isCancelled { availableSave = found ? saveQuery : nil }
                 }
+                .task(id: game.id) {
+                    guard systemCatalog == nil, let system = summary.system ?? game.system, !system.isEmpty,
+                          let games = try? await client.games(in: library.id, systemID: system), !Task.isCancelled else { return }
+                    relatedCatalog = games
+                }
                 .fullScreenCover(item: $launch, onDismiss: { saveRevision = UUID() }) { launch in
                     if let core {
                         NativeGamePlaybackView(client: client, libraryID: library.id, game: game, core: core, launchMode: launch)
@@ -269,7 +276,7 @@ private struct MoonbaseGameRow: View {
     }
 }
 
-private struct MoonbaseGameArtwork: View {
+struct MoonbaseGameArtwork: View {
     let client: MoonbaseGamesClient
     let libraryID: String
     let gameID: String

@@ -66,6 +66,7 @@ def main():
                 "-only-testing:MoonfinNativeTests/NativeGameAutosaveTests",
                 "-only-testing:MoonfinNativeTests/NativeGameCoreSettingsTests",
                 "-only-testing:MoonfinNativeTests/MoonbaseRelatedGamesTests",
+                "-only-testing:MoonfinNativeTests/HomeGameShelvesTests",
                 "-only-testing:MoonfinNativeTests/NativeGameDownloadsTests",
                 "-only-testing:MoonfinNativeTests/NativeLocalizationTests",
                 "-only-testing:MoonfinNativeUITests/MoonbaseGamesUITests/testPlaysAndClosesAGameWithTheBundledFixtureCore",
@@ -74,6 +75,7 @@ def main():
                 "-only-testing:MoonfinNativeUITests/MoonbaseGamesUITests/testOpensARelatedGamesFullDetailsAndReturnsToTheOriginalGame",
                 "-only-testing:MoonfinNativeUITests/MoonbaseGamesUITests/testPlayingAGamePopulatesDownloadedGamesAndAllowsRemoval",
                 "-only-testing:MoonfinNativeUITests/MoonbaseGamesUITests/testSpanishGameActionsUseTranslationsBeforeAndAfterAutosave",
+                "-only-testing:MoonfinNativeUITests/HomeGameShelvesUITests",
                 f"MOONFIN_GAME_TEST_FRAMEWORKS={directory}", "test",
             ], check=True, cwd=ROOT, env=environment)
         finally:
