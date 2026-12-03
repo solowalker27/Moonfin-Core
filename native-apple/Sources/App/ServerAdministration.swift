@@ -17,6 +17,7 @@ struct ServerAdministrationClient: Sendable {
 
     var isEmby: Bool { server.session.kind == .emby }
     var currentDeviceID: String { server.session.deviceID }
+    var currentUserID: String { server.session.userID }
 
     func administrationRequest(
         path: [String], query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil,
@@ -156,14 +157,19 @@ private struct AdministrationPolicy: Decodable, Sendable {
 struct AdministrationUser: Decodable, Identifiable, Sendable {
     let id: String
     let name: String
+    let imageTag: String?
+    private let activity: String?
     private let policy: AdministrationPolicy?
 
     var isAdministrator: Bool { policy?.isAdministrator == true }
     var isDisabled: Bool { policy?.isDisabled == true }
+    var lastActivity: Date? { parseAdministrationDate(activity) }
 
     enum CodingKeys: String, CodingKey {
         case id = "Id"
         case name = "Name"
+        case imageTag = "PrimaryImageTag"
+        case activity = "LastActivityDate"
         case policy = "Policy"
     }
 }
@@ -332,6 +338,11 @@ struct ServerAdministrationView: View {
                         AdministrationDevicesView(client: client)
                     } label: {
                         Label("Devices", systemImage: "laptopcomputer.and.iphone")
+                    }
+                    NavigationLink {
+                        AdministrationUsersView(client: client)
+                    } label: {
+                        Label("Manage Users", systemImage: "person.2")
                     }
                 }
                 section("Active Sessions", entries: summary.sessions, empty: "No recent sessions.") { session in

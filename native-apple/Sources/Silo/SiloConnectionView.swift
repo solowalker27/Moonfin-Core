@@ -298,6 +298,14 @@ private struct SiloBrowserView: View {
                         homeSection("Continue Watching", titles: home.resume)
                         homeSection("Next Up", titles: home.nextUp)
                     }
+                    Section {
+                        NavigationLink {
+                            SiloFavoritesView(client: client, onSessionError: onSessionError)
+                        } label: {
+                            Label("Favorites", systemImage: "heart")
+                        }
+                        .accessibilityIdentifier("silo.favorites")
+                    }
                     Section("Libraries") {
                         if let libraries {
                             if libraries.isEmpty {
@@ -385,10 +393,32 @@ private struct SiloLoadError: View {
     }
 }
 
+private struct SiloFavoritesView: View {
+    let client: SiloClient
+    let onSessionError: (any Error) -> Bool
+    @State private var kind = SiloTitle.Kind.movie
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("Favorites", selection: $kind) {
+                Text("Movies").tag(SiloTitle.Kind.movie)
+                Text("Shows").tag(SiloTitle.Kind.series)
+                Text("Episodes").tag(SiloTitle.Kind.episode)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal)
+            SiloCatalogView(client: client, scope: .favorites(kind), onSessionError: onSessionError)
+                .id(kind)
+        }
+        .navigationTitle("Favorites")
+    }
+}
+
 private struct SiloCatalogView: View {
     enum Scope {
         case library(SiloLibrary)
         case search(String)
+        case favorites(SiloTitle.Kind)
     }
 
     let client: SiloClient
@@ -451,6 +481,7 @@ private struct SiloCatalogView: View {
             switch scope {
             case .library(let library): result = try await client.catalog(library: library, cursor: cursor)
             case .search(let term): result = try await client.catalog(search: term, cursor: cursor)
+            case .favorites(let kind): result = try await client.favorites(kind: kind, cursor: cursor)
             }
             try Task.checkCancellation()
             var seen = Set((cursor == nil ? [] : items ?? []).map(\.id))
@@ -474,6 +505,8 @@ private struct SiloTitleView: View {
     @State private var loading = true
     @State private var error: String?
     @State private var presentation: SiloPlayerPresentation?
+    @State private var updating = false
+    @State private var updateError: String?
 
     var body: some View {
         let title = detail ?? summary
@@ -491,6 +524,9 @@ private struct SiloTitleView: View {
                         #if os(iOS)
                         .textSelection(.enabled)
                         #endif
+                }
+                if title.kind != .unknown {
+                    actions(for: title)
                 }
                 if !children.isEmpty {
                     Text(title.kind == .series ? "Seasons" : "Episodes").font(.title2.bold())
@@ -512,6 +548,14 @@ private struct SiloTitleView: View {
             .frame(maxWidth: .infinity)
         }
         .navigationTitle(title.title)
+        .alert("Couldn’t Update Title", isPresented: Binding(
+            get: { updateError != nil },
+            set: { if !$0 { updateError = nil } }
+        )) {
+            Button("OK", role: .cancel) { updateError = nil }
+        } message: {
+            Text(updateError ?? "")
+        }
         .fullScreenCover(item: $presentation, onDismiss: { Task { await load() } }) { selected in
             SiloPlayerView(client: client, presentation: selected, onSessionError: onSessionError)
         }
@@ -520,7 +564,7 @@ private struct SiloTitleView: View {
     }
 
     private func playButtons(for title: SiloTitle) -> some View {
-        let resume = title.positionSeconds ?? summary.positionSeconds ?? 0
+        let resume = title.isPlayed ? 0 : title.positionSeconds ?? summary.positionSeconds ?? 0
         return HStack {
             Button(resume > 0 ? "Resume" : "Play", systemImage: "play.fill") {
                 presentation = SiloPlayerPresentation(title: title, start: resume)
@@ -532,6 +576,71 @@ private struct SiloTitleView: View {
                     presentation = SiloPlayerPresentation(title: title, start: 0)
                 }
                 .buttonStyle(.bordered)
+            }
+        }
+    }
+
+    private func actions(for title: SiloTitle) -> some View {
+        HStack {
+            Button(title.isFavorite ? "Remove Favorite" : "Favorite", systemImage: title.isFavorite ? "heart.fill" : "heart") {
+                let favorite = !title.isFavorite
+                update(title) { item in
+                    try await client.setFavorite(item, enabled: favorite)
+                    item.isFavorite = favorite
+                }
+            }
+            .accessibilityIdentifier("silo.favorite")
+            Button(title.isPlayed ? "Mark Unwatched" : "Mark Watched",
+                   systemImage: title.isPlayed ? "checkmark.circle.fill" : "checkmark.circle") {
+                let played = !title.isPlayed
+                update(title) { item in
+                    try await client.setPlayed(item, enabled: played)
+                    item.isPlayed = played
+                    item.positionSeconds = 0
+                }
+            }
+            .accessibilityIdentifier("silo.watched")
+            Menu(title.viewerRating.map { "Rated \($0) Stars" } ?? "Rate", systemImage: "star") {
+                ForEach(1...5, id: \.self) { rating in
+                    Button {
+                        update(title) { item in
+                            try await client.setRating(item, stars: rating)
+                            item.viewerRating = rating
+                        }
+                    } label: {
+                        Label(rating == 1 ? "1 Star" : "\(rating) Stars",
+                              systemImage: rating == title.viewerRating ? "star.fill" : "star")
+                    }
+                }
+                if title.viewerRating != nil {
+                    Button("Remove Rating", systemImage: "xmark", role: .destructive) {
+                        update(title) { item in
+                            try await client.setRating(item, stars: nil)
+                            item.viewerRating = nil
+                        }
+                    }
+                }
+            }
+            .accessibilityIdentifier("silo.rating")
+        }
+        .buttonStyle(.bordered)
+        .labelStyle(.iconOnly)
+        .disabled(loading || updating)
+    }
+
+    private func update(_ title: SiloTitle, perform: @escaping (inout SiloTitle) async throws -> Void) {
+        guard !updating else { return }
+        updating = true
+        Task {
+            defer { updating = false }
+            do {
+                var current = title
+                try await perform(&current)
+                detail = current
+            } catch is CancellationError {
+                return
+            } catch {
+                if !onSessionError(error) { updateError = error.localizedDescription }
             }
         }
     }

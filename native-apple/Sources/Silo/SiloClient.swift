@@ -3,7 +3,7 @@ import Foundation
 enum SiloClientError: LocalizedError {
     case invalidResponse, notSilo, unsupportedAPI(Int), signedOut, http(Int)
     case profileRequired, pinRequired, invalidPIN, pinLocked, searchUnavailable
-    case playbackUnavailable, incompatibleStream
+    case playbackUnavailable, incompatibleStream, invalidItem, invalidRating
 
     var errorDescription: String? {
         switch self {
@@ -22,6 +22,8 @@ enum SiloClientError: LocalizedError {
         case .searchUnavailable: "Search is unavailable for this Silo profile."
         case .playbackUnavailable: "Silo couldn’t prepare this title for playback."
         case .incompatibleStream: "Silo couldn’t provide a stream this player can open."
+        case .invalidItem: "This Silo item does not support that action."
+        case .invalidRating: "Choose a rating from one to five stars."
         }
     }
 }

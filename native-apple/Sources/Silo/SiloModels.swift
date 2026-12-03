@@ -153,6 +153,9 @@ struct SiloTitle: Decodable, Identifiable, Sendable {
     let backdrop: String?
     let versions: [SiloFileVersion]?
     var positionSeconds: Double?
+    var isFavorite: Bool
+    var isPlayed: Bool
+    var viewerRating: Int?
     let source: String?
 
     enum CodingKeys: String, CodingKey {
@@ -167,6 +170,8 @@ struct SiloTitle: Decodable, Identifiable, Sendable {
         case backdrop = "backdrop_url"
         case still = "still_url"
         case userState = "user_state"
+        case userData = "user_data"
+        case viewerRating = "user_rating"
         case positionSeconds = "position_seconds"
         case source = "item_source"
     }
@@ -175,11 +180,13 @@ struct SiloTitle: Decodable, Identifiable, Sendable {
         let position: Double?
         let resumePosition: Double?
         let played: Bool?
+        let isFavorite: Bool?
 
         enum CodingKeys: String, CodingKey {
             case position = "position_seconds"
             case resumePosition = "resume_position_seconds"
             case played
+            case isFavorite = "is_favorite"
         }
     }
 
@@ -200,9 +207,13 @@ struct SiloTitle: Decodable, Identifiable, Sendable {
         versions = try values.decodeIfPresent([SiloFileVersion].self, forKey: .versions)
             ?? values.decodeIfPresent([SiloFileVersion].self, forKey: .files)
         let state = try values.decodeIfPresent(UserState.self, forKey: .userState)
+        let viewer = try values.decodeIfPresent(UserState.self, forKey: .userData)
+        isFavorite = state?.isFavorite == true
+        isPlayed = state?.played == true || viewer?.played == true
+        viewerRating = try values.decodeIfPresent(Int.self, forKey: .viewerRating).flatMap { (1...5).contains($0) ? $0 : nil }
         let position = try values.decodeIfPresent(Double.self, forKey: .positionSeconds)
         source = try values.decodeIfPresent(String.self, forKey: .source)
-        positionSeconds = state?.played == true ? nil : state?.position ?? state?.resumePosition ?? position
+        positionSeconds = isPlayed ? nil : viewer?.position ?? state?.position ?? state?.resumePosition ?? position
         let type = try values.decodeIfPresent(String.self, forKey: .kind) ?? String(id.prefix(while: { $0 != "-" }))
         kind = Kind(rawValue: type) ?? .unknown
     }
