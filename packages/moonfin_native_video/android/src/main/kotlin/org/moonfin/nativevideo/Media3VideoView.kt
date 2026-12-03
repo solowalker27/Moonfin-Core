@@ -1117,6 +1117,9 @@ class Media3VideoView(
     private var resumeWedgeCheck: Runnable? = null
     private var pausedWhileReady = false
     private var skipSilenceEnabled = false
+    private var userVolume = 1f
+    private var edlMuted = false
+    private var edlHasMuteActions = false
     // The delay the user set. Positive shows subtitles later.
     private var manualSubtitleDelayMs = 0L
     private var sidecarOffsetSources: List<TimeOffsetMediaSource> = emptyList()
@@ -1859,6 +1862,7 @@ class Media3VideoView(
         val args = lastSourceArguments ?: return null
         return args.toMutableMap().apply {
             this["startPositionMs"] = lastPlaybackPositionMs
+            this["edlMuted"] = edlMuted
         }
     }
 
@@ -1872,6 +1876,7 @@ class Media3VideoView(
         val restored = args.toMutableMap().apply {
             this["startPositionMs"] = lastPlaybackPositionMs
             this["autoPlay"] = false
+            this["edlMuted"] = edlMuted
         }
         setSource(restored)
     }
@@ -2761,7 +2766,7 @@ class Media3VideoView(
         trackSelector = DualSubtitleTrackSelector(context)
         audioDelayProcessor.setDelayMs(audioDelayMs)
         val passthroughPolicy = AudioPassthroughPolicy.fromWire(
-            passthroughMode,
+            if (edlHasMuteActions) "disabled" else passthroughMode,
             passthroughCodecs,
         )
         iecOutputProvider = if (passthroughOutput == "iec" && Build.VERSION.SDK_INT >= 24) {
@@ -3158,7 +3163,12 @@ class Media3VideoView(
                         is Map<*, *> -> (args["volume"] as? Number)?.toFloat() ?: 100f
                         else -> 100f
                     }
-                    player.volume = (volumePercent / 100f).coerceIn(0f, 1f)
+                    setUserVolume(volumePercent)
+                    result.success(null)
+                }
+
+                "setEdlMuted" -> {
+                    setEdlMuted(call.arguments)
                     result.success(null)
                 }
 
@@ -3372,8 +3382,10 @@ class Media3VideoView(
                         is Map<*, *> -> (args["volume"] as? Number)?.toFloat() ?: 100f
                         else -> 100f
                     }
-                    player.volume = (volumePercent / 100f).coerceIn(0f, 1f)
+                    setUserVolume(volumePercent)
                 }
+
+                "setEdlMuted" -> setEdlMuted(args)
 
                 "setSpeed" -> {
                     val speed = when (args) {
@@ -3487,6 +3499,20 @@ class Media3VideoView(
 
     fun trackSnapshot(): Map<String, Any?> = trackStateMap()
 
+    private fun setUserVolume(volumePercent: Float) {
+        userVolume = (volumePercent / 100f).coerceIn(0f, 1f)
+        applyPlayerVolume()
+    }
+
+    private fun setEdlMuted(arguments: Any?) {
+        edlMuted = (arguments as? Map<*, *>)?.get("muted") as? Boolean ?: false
+        applyPlayerVolume()
+    }
+
+    private fun applyPlayerVolume() {
+        player.volume = if (edlMuted) 0f else userVolume
+    }
+
     private fun setSource(arguments: Any?) {
         val args = arguments as? Map<*, *> ?: return
         secondarySubtitleOverlay.clear()
@@ -3573,6 +3599,13 @@ class Media3VideoView(
         currentAudioIsLossless =
             isLosslessAudioCodecName(args["audioCodec"]?.toString())
 
+        // Encoded audio output cannot apply player gain. Rebuild for decoded
+        // audio when a source needs EDL muting, and restore passthrough on exit.
+        val nextEdlHasMuteActions = args["edlHasMuteActions"] as? Boolean ?: false
+        if (edlHasMuteActions != nextEdlHasMuteActions) {
+            edlHasMuteActions = nextEdlHasMuteActions
+            if (passthroughMode != "disabled") decoderPreferenceDirty = true
+        }
         if (SourceRebuildPolicy.shouldRebuild(
                 playerHasLoadedSource = playerHasLoadedSource,
                 mediaTypeChanged = mediaTypeChanged,
@@ -3709,6 +3742,8 @@ class Media3VideoView(
         audioPipeline.userBoostMb = userVolumeBoostLevel * 200
         audioDelayProcessor.setDelayMs(audioDelayMs)
         player.skipSilenceEnabled = skipSilenceEnabled
+        edlMuted = args["edlMuted"] as? Boolean ?: false
+        applyPlayerVolume()
         emitSyncDelayState()
         emitVolumeBoostState()
         startupVideoDelayMs = ((args["videoStartDelayMs"] as? Number)?.toLong() ?: 0L).coerceAtLeast(0L)

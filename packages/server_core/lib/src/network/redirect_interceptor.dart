@@ -37,6 +37,8 @@ Interceptor redirectInterceptor(Dio dio, {bool sameOriginOnly = false}) {
               options: Options(
                 method: error.requestOptions.method,
                 headers: error.requestOptions.headers,
+                responseType: error.requestOptions.responseType,
+                validateStatus: error.requestOptions.validateStatus,
                 extra: {
                   ...error.requestOptions.extra,
                   '_redirectDepth': depth + 1,

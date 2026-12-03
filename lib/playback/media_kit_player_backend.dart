@@ -191,6 +191,7 @@ double get maxPlayerVolume =>
 class MediaKitPlayerBackend extends PlayerBackend
     with SubtitleDelayState, WidgetsBindingObserver
     implements
+        EdlMuteBackend,
         SubtitleLoadingBackend,
         SecondarySubtitleBackend,
         SecondarySubtitleAppearanceBackend {
@@ -598,6 +599,9 @@ class MediaKitPlayerBackend extends PlayerBackend
 
   /// mpv amplifies past 100, but its own default ceiling is 130.
   static const double maxVolume = 150;
+  String? _mpvMuteBeforeEdl;
+  bool _edlHasMuteActions = false;
+  double? _volumeBeforeEdlMute;
 
   // libass needs a font with CJK glyphs bundled or Asian subtitles show as
   // tofu. The family name has to match the font's internal name.
@@ -944,7 +948,11 @@ class MediaKitPlayerBackend extends PlayerBackend
         _lastFontFamily ?? _prefs.get(UserPreferences.subtitlesFont),
       );
     }
-    await _applyAudioPassthroughOptions();
+    final wasDecodingAudioForEdl = _edlHasMuteActions;
+    _edlHasMuteActions = payload['edlHasMuteActions'] == true;
+    await _applyAudioPassthroughOptions(
+      force: _edlHasMuteActions || wasDecodingAudioForEdl,
+    );
     // Applied once and before the custom mpv.conf, which is only re-applied
     // when it changes, so the user's own values still win.
     if (!_desktopRenderQualityApplied &&
@@ -953,7 +961,9 @@ class MediaKitPlayerBackend extends PlayerBackend
       _desktopRenderQualityApplied = true;
       await _applyDesktopRenderQuality(_player.platform as NativePlayer);
     }
-    await _applyCustomMpvConfIfEnabled();
+    await _applyCustomMpvConfIfEnabled(
+      force: wasDecodingAudioForEdl && !_edlHasMuteActions,
+    );
     await _applyAssOverrideMode();
 
     if (_player.platform is NativePlayer) {
@@ -982,6 +992,9 @@ class MediaKitPlayerBackend extends PlayerBackend
     await _prepareNativeWindowForOpen(payload);
     if (!_ownsPlayback(generation)) return;
     await applyMpvClientCertificate(_player, media.uri);
+    if (!_ownsPlayback(generation)) return;
+    await setEdlMuted(payload['edlMuted'] == true);
+    if (!_ownsPlayback(generation)) return;
     try {
       await _player.open(media, play: !openPaused);
     } catch (_) {
@@ -1909,7 +1922,7 @@ class MediaKitPlayerBackend extends PlayerBackend
     return properties;
   }
 
-  Future<void> _applyAudioPassthroughOptions() async {
+  Future<void> _applyAudioPassthroughOptions({bool force = false}) async {
     if (_player.platform is! NativePlayer) {
       return;
     }
@@ -1917,14 +1930,16 @@ class MediaKitPlayerBackend extends PlayerBackend
     try {
       final native = _player.platform as NativePlayer;
       final properties = passthroughMpvPropertiesFromSet(
-        _prefs.resolvedPassthroughCodecs(),
+        _edlHasMuteActions
+            ? const <PassthroughCodec>{}
+            : _prefs.resolvedPassthroughCodecs(),
         downmixToStereo: _prefs.get(UserPreferences.downmixToStereo),
         // Windows needs exclusive mode to bitstream. PipeWire can't link an
         // exclusive stream while anything else plays, so Linux goes silent.
         includeAudioExclusive: PlatformDetection.isWindows,
       );
 
-      if (mapEquals(_appliedAudioPassthroughProperties, properties)) {
+      if (!force && mapEquals(_appliedAudioPassthroughProperties, properties)) {
         return;
       }
 
@@ -2064,6 +2079,9 @@ class MediaKitPlayerBackend extends PlayerBackend
             _deniedMpvPrefixes.any((prefix) => key.startsWith(prefix))) {
           continue;
         }
+        // Apply EDL mute to decoded audio even when mpv.conf requests a
+        // bitstream output. Normal config applies again on the next source.
+        if (_edlHasMuteActions && key == 'audio-spdif') continue;
         if (_protectedMpvKeys.contains(key)) {
           continue;
         }
@@ -3140,8 +3158,45 @@ class MediaKitPlayerBackend extends PlayerBackend
   }
 
   @override
+  Future<void> setEdlMuted(bool muted) async {
+    final native = _player.platform;
+    if (native is NativePlayer) {
+      final original = _mpvMuteBeforeEdl;
+      if (muted == (original != null)) return;
+      if (muted) {
+        final value = await _tryNativeGetProperty(native, 'mute');
+        if (value == null) throw StateError('The player cannot read mpv mute.');
+        _mpvMuteBeforeEdl = value;
+      }
+      final applied = await _tryNativeSetProperty(
+        native,
+        'mute',
+        muted ? 'yes' : original!,
+      );
+      if (!applied) throw StateError('The player cannot update mpv mute.');
+      if (!muted) _mpvMuteBeforeEdl = null;
+      return;
+    }
+
+    final volume = _volumeBeforeEdlMute;
+    if (muted == (volume != null)) return;
+    if (muted) {
+      _volumeBeforeEdlMute = _player.state.volume;
+      await _player.setVolume(0);
+    } else {
+      await _player.setVolume(volume!);
+      _volumeBeforeEdlMute = null;
+    }
+  }
+
+  @override
   Future<void> setVolume(double volume) async {
-    await _player.setVolume(volume.clamp(0, maxVolume));
+    final level = volume.clamp(0.0, maxVolume);
+    if (_volumeBeforeEdlMute != null) {
+      _volumeBeforeEdlMute = level;
+      return;
+    }
+    await _player.setVolume(level);
   }
 
   @override

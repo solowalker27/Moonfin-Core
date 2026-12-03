@@ -66,6 +66,27 @@ final class AetherVideoChannel: NSObject, FlutterStreamHandler {
                 #endif
                 return
             }
+            if call.method == "setEdlTimeline" {
+                Task { @MainActor in
+                    let args = call.arguments as? [String: Any] ?? [:]
+                    do {
+                        try await self?.player.setEdlTimeline(
+                            args["ranges"], timelineOffset: (args["timelineOffset"] as? NSNumber)?.doubleValue ?? 0)
+                        result(nil)
+                    } catch {
+                        result(FlutterError(code: "edl_timeline", message: error.localizedDescription, details: nil))
+                    }
+                }
+                return
+            }
+            if call.method == "setEdlMuted" {
+                Task { @MainActor in
+                    let args = call.arguments as? [String: Any]
+                    self?.player.setEdlMuted((args?["muted"] as? Bool) ?? false)
+                    result(nil)
+                }
+                return
+            }
             result(nil)
             Task { @MainActor in self?.handle(call) }
         }
@@ -247,6 +268,9 @@ final class AetherVideoChannel: NSObject, FlutterStreamHandler {
                 cadenceTip: AetherPlayerWrapper.cadenceTip(from: args)))
         player.setForceSubtitlesDisabledOnStart(
             (args["forceSubtitlesDisabledOnStart"] as? Bool) ?? false)
+        player.configureEdlTimeline(
+            args["edlMuteRanges"], timelineOffset: (args["edlTimelineOffset"] as? NSNumber)?.doubleValue ?? 0)
+        player.setEdlMuted((args["edlMuted"] as? Bool) ?? false)
         player.setReplayGainDb((args["normalizationGainDb"] as? NSNumber)?.doubleValue)
 
         let audioOnly = (args["mediaType"] as? String) == "audio"

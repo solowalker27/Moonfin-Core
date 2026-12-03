@@ -1,4 +1,5 @@
 import 'letterbox_crop.dart';
+import 'edl_playback_policy.dart';
 import 'stream_credentials.dart';
 
 enum SubtitleRendererMode { native, assOverlay }
@@ -70,6 +71,25 @@ abstract interface class SubtitleLoadingBackend {
   bool get isSubtitleLoading;
   Stream<bool> get subtitleLoadingStream;
 }
+
+/// A temporary playback mute independent of the viewer's volume setting.
+/// Implementations also read `edlMuted` from the source payload before play.
+abstract interface class EdlMuteBackend {
+  Future<void> setEdlMuted(bool muted);
+}
+
+/// A renderer that schedules EDL mute ranges against its own audio clock.
+/// The manager continues enforcing cuts on the media timeline.
+abstract interface class EdlTimelineBackend {
+  Future<void> setEdlTimeline(
+    EdlPlaybackPolicy? policy, {
+    Duration timelineOffset = Duration.zero,
+  });
+}
+
+/// Keeps manager mute commands available when the selected native route
+/// cannot schedule a timeline. The renderer ignores them while its mix runs.
+abstract interface class EdlTimelineFallbackBackend {}
 
 /// Reports which secondary subtitle controls a backend supports.
 abstract interface class SecondarySubtitleBackend {

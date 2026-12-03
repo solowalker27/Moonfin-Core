@@ -323,7 +323,9 @@ final class AetherPlayerWrapper: NSObject, ObservableObject {
         engine.$isSessionReady
             .receive(on: DispatchQueue.main)
             .sink { [weak self, weak engine] ready in
-                guard let self, let engine, self.ownsEngine, self.secondarySubtitlesReady,
+                guard let self, let engine, self.ownsEngine else { return }
+                self.applyVolume()
+                guard self.secondarySubtitlesReady,
                       !self.isAudioOnlySession else { return }
                 if !ready {
                     self.secondaryReloadSelection.beginReload(
@@ -509,9 +511,10 @@ final class AetherPlayerWrapper: NSObject, ObservableObject {
             .store(in: &cancellables)
 
         engine.$currentAVPlayerItem
-            .receive(on: DispatchQueue.main)
             .sink { [weak self, weak engine] _ in
-                self?.observeNativeSubtitleItem(engine?.currentAVPlayerItem)
+                guard let self else { return }
+                self.observeNativeSubtitleItem(engine?.currentAVPlayerItem)
+                self.applyVolume()
             }
             .store(in: &cancellables)
 
@@ -567,6 +570,7 @@ final class AetherPlayerWrapper: NSObject, ObservableObject {
 
     private func applyPhase(_ phase: PlaybackPhase) {
         lastPhase = phase
+        applyVolume()
         switch phase {
         case .idle:
             state = .idle
@@ -1064,6 +1068,7 @@ final class AetherPlayerWrapper: NSObject, ObservableObject {
     }
 
     func play(url: URL, startPosition: TimeInterval = 0, audioOnly: Bool = false) async {
+        edlSourceLoaded = false
         guard let engine = Self.sharedEngine() else {
             emitError(
                 kind: "engine_unavailable", recoverable: false,
@@ -1080,6 +1085,7 @@ final class AetherPlayerWrapper: NSObject, ObservableObject {
                 Self.engineOwner = self
             }
         #endif
+        applyVolume()
         endNativePrimaryBridge(restoreNative: false)
         nativePrimaryBridgeFailure = nil
         // A load from a healthy or just ended session goes straight to
@@ -1146,7 +1152,7 @@ final class AetherPlayerWrapper: NSObject, ObservableObject {
         #else
             let preserveASS = false
         #endif
-        let options = LoadOptions(
+        var options = LoadOptions(
             httpHeaders: sourceConfiguration.headers,
             dolbyVisionHandling: sourceConfiguration.dolbyVisionBaseLayerOnly
                 ? .baseLayerOnly : .automatic,
@@ -1164,6 +1170,11 @@ final class AetherPlayerWrapper: NSObject, ObservableObject {
             externalSubtitles: sourceConfiguration.externalSubtitles,
             autoplay: sourceConfiguration.autoPlay
         )
+        #if os(iOS)
+            let muteRanges = audioOnly || isLiveSession ? [] : edlEngineMuteRanges
+            options.audioMuteRanges = muteRanges
+            edlAppliedMuteRanges = muteRanges
+        #endif
 
         // Nothing else bounds the open. A load wedged on the network keeps
         // the wrapper at opening, which the state poll reports as buffering
@@ -1191,6 +1202,10 @@ final class AetherPlayerWrapper: NSObject, ObservableObject {
             // A load that outlived its watchdog or was superseded finished
             // against an engine that has already been stopped or reloaded.
             guard loadGeneration == generation, !didEmitLoadError else { return }
+            edlSourceLoaded = true
+            try await updateEdlTimelineIfNeeded()
+            guard loadGeneration == generation, !didEmitLoadError else { return }
+            applyVolume()
             #if os(iOS) || os(tvOS)
                 // The engine opens its music session during the load, so it
                 // can only be adopted once the load returns.
@@ -1214,6 +1229,7 @@ final class AetherPlayerWrapper: NSObject, ObservableObject {
             updateNativePrimaryBridge()
         } catch {
             guard loadGeneration == generation, !didEmitLoadError else { return }
+            edlSourceLoaded = false
             declaredSubtitleURLs.removeAll()
             didEmitLoadError = true
             state = .error
@@ -1309,6 +1325,7 @@ final class AetherPlayerWrapper: NSObject, ObservableObject {
     /// Dart-initiated stops go through here so back to back DV episodes don't bounce
     /// through SDR.
     func stop() {
+        edlSourceLoaded = false
         loadGeneration &+= 1
         resetSecondarySubtitle()
         #if os(iOS)
@@ -1329,6 +1346,7 @@ final class AetherPlayerWrapper: NSObject, ObservableObject {
     /// Full teardown on dismiss: resets display criteria, releases the view
     /// binding and the audio session. The engine itself stays alive.
     func shutdown() {
+        edlSourceLoaded = false
         loadGeneration &+= 1
         resetSecondarySubtitle()
         stopObservingForegroundReturn()
@@ -1507,6 +1525,62 @@ final class AetherPlayerWrapper: NSObject, ObservableObject {
 
     private var userVolume: Float = 1
     private var replayGainScalar: Float = 1
+    private var edlMuted = false
+    private var edlMuteRanges: [(start: Double, end: Double)] = []
+    private var edlTimelineOffset: Double = 0
+    private var edlSourceLoaded = false
+    #if os(iOS)
+        private var edlAppliedMuteRanges: [AudioMuteRange] = []
+
+        private var edlEngineMuteRanges: [AudioMuteRange] {
+            edlMuteRanges.compactMap { range in
+                let start = max(0, range.start - edlTimelineOffset)
+                let end = range.end - edlTimelineOffset
+                guard start < end else { return nil }
+                return AudioMuteRange(startSeconds: start, endSeconds: end)
+            }
+        }
+    #endif
+
+    func configureEdlTimeline(_ value: Any?, timelineOffset: Double) {
+        edlMuteRanges = (value as? [[String: Any]] ?? []).compactMap { row in
+            guard let start = (row["start"] as? NSNumber)?.doubleValue,
+                let end = (row["end"] as? NSNumber)?.doubleValue,
+                start.isFinite, end.isFinite, start < end else { return nil }
+            return (start: start, end: end)
+        }
+        edlTimelineOffset = timelineOffset.isFinite ? timelineOffset : 0
+    }
+
+    func setEdlTimeline(_ value: Any?, timelineOffset: Double) async throws {
+        configureEdlTimeline(value, timelineOffset: timelineOffset)
+        try await updateEdlTimelineIfNeeded()
+    }
+
+    private func updateEdlTimelineIfNeeded() async throws {
+        #if os(iOS)
+            guard edlSourceLoaded, ownsEngine, let engine = Self._sharedEngine else { return }
+            let desired = isAudioOnlySession || isLiveSession ? [] : edlEngineMuteRanges
+            guard desired != edlAppliedMuteRanges else { return }
+            let generation = loadGeneration
+            // The decoded PCM is stored in the engine's HLS cache. Rebuild at
+            // the playhead when EDL is detached or restored, including SyncPlay.
+            do {
+                try await engine.reloadAtCurrentPosition(applying: { $0.audioMuteRanges = desired })
+            } catch {
+                if ownsEngine, generation == loadGeneration { engine.pause() }
+                throw error
+            }
+            guard ownsEngine, generation == loadGeneration else { return }
+            edlAppliedMuteRanges = desired
+            applyVolume()
+        #endif
+    }
+
+    func setEdlMuted(_ muted: Bool) {
+        edlMuted = muted
+        applyVolume()
+    }
 
     /// 0.0 to 1.0. On iOS the Dart side pins this to 1.0 and drives the
     /// system volume instead. It still participates so ReplayGain composes.
@@ -1528,7 +1602,13 @@ final class AetherPlayerWrapper: NSObject, ObservableObject {
     }
 
     private func applyVolume() {
-        Self.sharedEngine()?.volume = userVolume * replayGainScalar
+        guard ownsEngine else { return }
+        #if os(iOS)
+            let scheduled = Self._sharedEngine?.audioMuteTimelineActive == true
+        #else
+            let scheduled = false
+        #endif
+        Self.sharedEngine()?.volume = edlMuted && !scheduled ? 0 : userVolume * replayGainScalar
     }
 
     // MARK: - Tracks

@@ -1,7 +1,7 @@
 import 'package:dio/dio.dart';
 import 'package:server_core/server_core.dart';
 
-class JellyfinPlaybackApi implements PlaybackApi {
+class JellyfinPlaybackApi implements PlaybackApi, EdlExportApi {
   final Dio _dio;
   final String _baseUrl;
 
@@ -12,6 +12,26 @@ class JellyfinPlaybackApi implements PlaybackApi {
   static const _probeTimeout = Duration(minutes: 3);
 
   JellyfinPlaybackApi(this._dio, this._baseUrl);
+
+  @override
+  Future<EdlExportResponse> getEdlExport(
+    String itemId, {
+    String? mediaSourceId,
+  }) async {
+    final response = await _dio.get<List<int>>(
+      '/Plugins/Edl/ByItem/${Uri.encodeComponent(itemId)}',
+      queryParameters: {'mediaSourceId': ?mediaSourceId},
+      options: Options(
+        responseType: ResponseType.bytes,
+        headers: {'Accept': 'text/plain, application/json'},
+        // Keep error bodies for diagnostics while letting redirects go through
+        // the server client's existing redirect interceptor.
+        validateStatus: (status) =>
+            status != null && (status < 300 || status >= 400),
+      ),
+    );
+    return (statusCode: response.statusCode, bytes: response.data ?? const []);
+  }
 
   @override
   Future<void> reportPlaybackStart(Map<String, dynamic> info) async {

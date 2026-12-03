@@ -10,14 +10,6 @@
       }
     },
     {
-      "identity" : "aetherengine",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/RadicalMuffinMan/AetherEngine",
-      "state" : {
-        "revision" : "34f149ba2dd483f490dca13a5a3027d58a9956f5"
-      }
-    },
-    {
       "identity" : "app-check",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/google/app-check.git",

@@ -25,7 +25,7 @@ import 'subtitle_fonts.dart';
 
 class NativeApplePlayerBackend
     with SubtitleDelayState, AppleSecondarySubtitleControls
-    implements PlayerBackend, SecondarySubtitleBackend {
+    implements PlayerBackend, EdlMuteBackend, EdlTimelineBackend, EdlTimelineFallbackBackend, SecondarySubtitleBackend {
   NativeApplePlayerBackend(this._prefs) {
     _eventSub = _events.receiveBroadcastStream().listen(
       _handleEvent,
@@ -398,6 +398,13 @@ class NativeApplePlayerBackend
       'url': url,
       'headers': headers,
       'autoPlay': autoPlay,
+      'edlMuted': payload['edlMuted'] == true,
+      'edlMuteRanges': [
+        for (final range in (payload['edlPolicy'] as EdlPlaybackPolicy?)?.muteRanges ?? const <({Duration start, Duration end})>[])
+          {'start': range.start.inMicroseconds / Duration.microsecondsPerSecond,
+           'end': range.end.inMicroseconds / Duration.microsecondsPerSecond},
+      ],
+      'edlTimelineOffset': (payload['edlTimelineOffset'] as Duration? ?? Duration.zero).inMicroseconds / Duration.microsecondsPerSecond,
       'startPositionMs': startPosition.inMilliseconds,
       'container': payload['container']?.toString(),
       'videoRangeType': payload['videoRangeType']?.toString(),
@@ -941,6 +948,28 @@ class NativeApplePlayerBackend
       'satisfied=$satisfied '
       'waited=${DateTime.now().difference(started).inMilliseconds}ms',
     );
+  }
+
+  @override
+  Future<void> setEdlTimeline(
+    EdlPlaybackPolicy? policy, {
+    Duration timelineOffset = Duration.zero,
+  }) async {
+    await _control.invokeMethod<void>('setEdlTimeline', {
+      'ranges': [
+        for (final range in policy?.muteRanges ?? const <({Duration start, Duration end})>[])
+          {
+            'start': range.start.inMicroseconds / Duration.microsecondsPerSecond,
+            'end': range.end.inMicroseconds / Duration.microsecondsPerSecond,
+          },
+      ],
+      'timelineOffset': timelineOffset.inMicroseconds / Duration.microsecondsPerSecond,
+    });
+  }
+
+  @override
+  Future<void> setEdlMuted(bool muted) async {
+    await _control.invokeMethod<void>('setEdlMuted', {'muted': muted});
   }
 
   @override

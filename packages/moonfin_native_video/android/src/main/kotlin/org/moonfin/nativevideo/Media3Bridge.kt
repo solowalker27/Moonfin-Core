@@ -434,6 +434,7 @@ object Media3Bridge {
             "stop",
             "seek",
             "setVolume",
+            "setEdlMuted",
             "setSpeed",
             "setZoomMode",
             "setLetterboxCrop",

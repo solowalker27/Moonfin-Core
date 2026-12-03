@@ -1,0 +1,44 @@
+Browser EDL mute timing
+
+The HTML player routes audio through a Web Audio GainNode when a loaded EDL
+contains mute ranges. It schedules both edges of each merged range on the
+AudioContext render clock, paired with HTMLMediaElement.currentTime and the
+current playback rate. The media samples and gain changes then traverse the
+same audio output queue. Pause, buffering, seeks, rate changes and source
+transitions cancel or rebuild that schedule. The playback manager continues
+to enforce cut and commercial ranges.
+
+The browser retains control of pitch preservation. EDL playback does not set
+HTMLMediaElement.preservesPitch. At accelerated speeds, pitch-preserving time
+stretching can mix source samples across an edit boundary before the samples
+reach the GainNode. Consequently, part of the source content inside a mute
+range can be audible immediately outside the scheduled silence, even when
+that silence has the requested duration. A 1.5x real-player capture confirmed
+this limitation with a 30 ms edit and several milliseconds of identifiable
+source audio from within the edit appearing before the silence.
+
+Normal-speed captures on the tested macOS browser route aligned short edits
+closely with their authored source ranges. That result is specific to the
+measured browser and audio route. Web Audio exposes an audio render clock
+and output timestamps, but does not expose an exact source-sample timestamp
+for MediaElementAudioSourceNode. Browser buffering, media-clock precision
+and the audio route can affect alignment.
+
+Verify timing against recorded output and identifiable source content at
+both edges of each range. Setter timestamps, gain automation logs and a
+correctly sized silence alone cannot establish that all source samples in
+the authored interval were silenced. Repeat this verification for the
+browser, audio route, playback rate and transport transitions under test.
+
+iOS EDL mute timing
+
+For on-demand video handled by AetherEngine's native HLS path, the audio
+bridge zeros the decoded samples in each half-open EDL range before encoding
+the segments as lossless FLAC. The intervals follow the source timestamps
+through seeking and buffering. AVPlayer handles output volume and playback
+rate. Moonfin keeps its timed volume fallback for routes where the audio
+bridge cannot apply source-timed mutes.
+
+The iOS Xcode project uses the sibling AetherEngine checkout on the
+feat/edl-pcm-mute branch. Keep it next to Moonfin-Core when building this
+work in progress.
