@@ -46,6 +46,11 @@ struct MoonfinSettingsView: View {
                             Button("Use \(account.userName) on Launch") { accounts.setStartupBehavior(.useThisProfile) }
                         }
                     }
+                    if account.kind != .plex {
+                        Toggle("Require Server Password", isOn: Binding(get: { accounts.alwaysAuthenticate },
+                                                                        set: accounts.setAlwaysAuthenticate))
+                            .accessibilityIdentifier("settings.alwaysAuthenticate")
+                    }
                     NavigationLink {
                         AccountPINSettingsView(account: account, accounts: accounts)
                     } label: {

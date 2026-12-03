@@ -16,15 +16,24 @@ enum AccountStartupBehavior: String, CaseIterable, Identifiable {
 
 @MainActor @Observable
 final class Accounts {
+    typealias Reauthenticator = (ServerSession, String) async throws -> ServerSession
+
+    struct Renewal {
+        fileprivate let prior: ServerSession
+        fileprivate let renewed: ServerSession
+    }
+
     private let keychain: AccountKeychain
     private let defaults: UserDefaults
     private let demo: Bool
     private let pinTransport: MoonbasePINClient.Transport
+    private let reauthenticate: Reauthenticator
     let pins: AccountPINKeychain
     let kidsMode: KidsMode
     private(set) var saved: [ServerSession] = []
     private(set) var active: ServerSession?
     private(set) var startupBehavior: AccountStartupBehavior
+    private(set) var alwaysAuthenticate: Bool
     private(set) var isRestoring = false
     private var preferredStartupAccountID: String?
     private var startupAccount: ServerSession?
@@ -34,16 +43,18 @@ final class Accounts {
     init(demo: Bool, keychain: AccountKeychain = AccountKeychain(), pins: AccountPINKeychain = AccountPINKeychain(),
          defaults: UserDefaults = .standard,
          pinTransport: @escaping MoonbasePINClient.Transport = MoonbasePINClient.defaultTransport,
-         kidsMode: KidsMode? = nil) {
+         kidsMode: KidsMode? = nil, reauthenticate: @escaping Reauthenticator = Accounts.authenticate) {
         self.keychain = keychain
         self.pins = pins
         self.defaults = defaults
         self.demo = demo
         self.pinTransport = pinTransport
+        self.reauthenticate = reauthenticate
         self.kidsMode = kidsMode ?? (demo
             ? KidsMode(keychain: AccountPINKeychain(service: "org.moonfin.native.kids-mode.demo.\(UUID().uuidString)"), restore: false)
             : KidsMode())
         startupBehavior = defaults.string(forKey: "startupAccountBehavior").flatMap(AccountStartupBehavior.init(rawValue:)) ?? .lastUsed
+        alwaysAuthenticate = defaults.bool(forKey: "alwaysAuthenticateSavedProfiles")
         preferredStartupAccountID = defaults.string(forKey: "preferredStartupAccount")
         if demo {
             deviceID = "moonfin-demo"
@@ -61,7 +72,7 @@ final class Accounts {
             case .useThisProfile: preferredStartupAccountID
             }
             let accountID = self.kidsMode.isEnabled ? self.kidsMode.lockedAccountID : preferredAccountID
-            startupAccount = saved.first { $0.accountID == accountID }
+            startupAccount = saved.first { $0.accountID == accountID && !requiresFreshAuthentication(for: $0) }
             isRestoring = startupAccount != nil
         } catch {
             self.error = error.localizedDescription
@@ -86,6 +97,47 @@ final class Accounts {
         defaults.set(preferredStartupAccountID, forKey: "preferredStartupAccount")
         defaults.set(behavior.rawValue, forKey: "startupAccountBehavior")
         startupBehavior = behavior
+    }
+
+    func setAlwaysAuthenticate(_ enabled: Bool) {
+        guard !kidsMode.isEnabled else { return }
+        defaults.set(enabled, forKey: "alwaysAuthenticateSavedProfiles")
+        alwaysAuthenticate = enabled
+    }
+
+    func requiresFreshAuthentication(for account: ServerSession) -> Bool {
+        alwaysAuthenticate && !kidsMode.isEnabled && account.kind != .plex
+    }
+
+    nonisolated static func authenticate(_ account: ServerSession, _ password: String) async throws -> ServerSession {
+        try await MediaServer.signIn(baseURL: account.baseURL, kind: account.kind, username: account.userName,
+                                     password: password, deviceID: account.deviceID)
+    }
+
+    func renewSaved(_ session: ServerSession, password: String) async throws -> Renewal {
+        guard !kidsMode.isEnabled else { throw ConnectionError.kidsModeLocked }
+        let stored = try savedSession(matching: session)
+        let renewed = try await reauthenticate(stored, password)
+        try Task.checkCancellation()
+        guard !kidsMode.isEnabled else { throw ConnectionError.kidsModeLocked }
+        guard renewed.accountID == stored.accountID else { throw ConnectionError.differentProfile }
+        guard try savedSession(matching: stored) == stored else { throw ConnectionError.accountUnavailable }
+        return Renewal(prior: stored, renewed: renewed)
+    }
+
+    func unlockRenewed(_ renewal: Renewal, replacing session: ServerSession, pin: String? = nil) async throws -> AccountPINOutcome {
+        guard !kidsMode.isEnabled else { throw ConnectionError.kidsModeLocked }
+        guard session.accountID == renewal.prior.accountID,
+              try savedSession(matching: session) == renewal.prior else { throw ConnectionError.accountUnavailable }
+        let outcome = try await unlockOutcome(for: renewal.renewed, pin: pin)
+        try Task.checkCancellation()
+        guard !kidsMode.isEnabled else { throw ConnectionError.kidsModeLocked }
+        guard try savedSession(matching: session) == renewal.prior else { throw ConnectionError.accountUnavailable }
+        if outcome == .accepted {
+            try save(renewal.renewed)
+            activate(renewal.renewed)
+        }
+        return outcome
     }
 
     func enableKidsMode(for accountID: String, pin: String) throws {
@@ -115,7 +167,7 @@ final class Accounts {
 
     func addPasswordlessSession(_ session: ServerSession) async throws -> AccountPINOutcome {
         try save(session)
-        return try await unlockSaved(session)
+        return try await unlockSaved(session, credentialsAreFresh: true)
     }
 
     func plexMoonbaseEndpoint(for account: ServerSession) -> PlexMoonbaseEndpoint? {
@@ -157,22 +209,24 @@ final class Accounts {
         saved = updated
     }
 
-    func unlockSaved(_ session: ServerSession, pin: String? = nil) async throws -> AccountPINOutcome {
+    func unlockSaved(_ session: ServerSession, pin: String? = nil, credentialsAreFresh: Bool = false) async throws -> AccountPINOutcome {
         guard kidsMode.permitsAccount(session.accountID) else { throw ConnectionError.kidsModeLocked }
         let stored = try savedSession(matching: session)
-        let gate = moonbasePIN(for: stored)
-        let outcome: AccountPINOutcome
-        if let pin {
-            outcome = try await gate.verify(pin)
-        } else {
-            outcome = try await gate.isRequired() ? .required : .accepted
+        guard !requiresFreshAuthentication(for: stored) || (credentialsAreFresh && session == stored) else {
+            throw ConnectionError.freshSignInRequired
         }
+        let outcome = try await unlockOutcome(for: stored, pin: pin)
         try Task.checkCancellation()
         guard kidsMode.permitsAccount(stored.accountID) else { throw ConnectionError.kidsModeLocked }
-        // The saved token could have changed while the server answered.
         guard try savedSession(matching: session) == stored else { throw ConnectionError.accountUnavailable }
         if outcome == .accepted { activate(stored) }
         return outcome
+    }
+
+    private func unlockOutcome(for stored: ServerSession, pin: String?) async throws -> AccountPINOutcome {
+        let gate = moonbasePIN(for: stored)
+        if let pin { return try await gate.verify(pin) }
+        return try await gate.isRequired() ? .required : .accepted
     }
 
     private func savedSession(matching session: ServerSession) throws -> ServerSession {
@@ -238,6 +292,7 @@ struct WelcomeView: View {
 struct SignInView: View {
     private struct PINRequest: Identifiable {
         let account: ServerSession
+        var credentialsAreFresh = false
         var id: String { account.accountID }
     }
 
@@ -258,6 +313,7 @@ struct SignInView: View {
     @State private var profileTask: Task<Void, Never>?
     @FocusState private var passwordFocused: Bool
     @State private var pinRequest: PINRequest?
+    @State private var passwordRequest: PINRequest?
     @State private var savedSiloAccounts: [SiloSavedAccount] = []
     private let siloStore = SiloCredentialStore()
 
@@ -440,8 +496,14 @@ struct SignInView: View {
         .onChange(of: address) { resetPublicProfiles() }
         .onChange(of: kind) { resetPublicProfiles() }
         .sheet(item: $pinRequest) { request in
-            AccountPINUnlockView(account: request.account, accounts: accounts) {
+            AccountPINUnlockView(account: request.account, accounts: accounts, credentialsAreFresh: request.credentialsAreFresh) {
                 pinRequest = nil
+                cancel?()
+            }
+        }
+        .sheet(item: $passwordRequest) { request in
+            AccountPasswordUnlockView(account: request.account, accounts: accounts) {
+                passwordRequest = nil
                 cancel?()
             }
         }
@@ -450,6 +512,10 @@ struct SignInView: View {
     private func unlockSaved(_ account: ServerSession) {
         guard operation == nil else { return }
         error = nil
+        if accounts.requiresFreshAuthentication(for: account) {
+            passwordRequest = PINRequest(account: account)
+            return
+        }
         operation = Task {
             defer { operation = nil }
             do {
@@ -577,7 +643,7 @@ struct SignInView: View {
                     if try await accounts.addPasswordlessSession(session) == .accepted {
                         cancel?()
                     } else {
-                        pinRequest = PINRequest(account: session)
+                        pinRequest = PINRequest(account: session, credentialsAreFresh: true)
                     }
                 } else {
                     try accounts.add(session)
