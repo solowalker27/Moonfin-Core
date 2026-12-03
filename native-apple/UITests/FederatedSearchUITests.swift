@@ -3,6 +3,34 @@ import XCTest
 #if os(iOS)
 final class FederatedSearchUITests: XCTestCase {
     @MainActor
+    func testMergedNextUpUsesSourceRecencyAndOpensTheForeignEpisodeOnHomeAfterPIN() throws {
+        let app = try launchWithTwoOpenServers()
+        tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)
+        let merged = app.descendants(matching: .any)["catalog.merged-library.movies"].firstMatch
+        if !merged.waitForExistence(timeout: 3) {
+            tap(app.buttons["catalog.libraries.scope"])
+            tap(app.descendants(matching: .any)["Merge Movie and TV Libraries"].firstMatch)
+        }
+        tap(app.buttons.matching(identifier: "house").firstMatch)
+        let alpha = app.buttons["Alpha Next Episode"]
+        let beta = app.buttons["Beta Next Episode"]
+        XCTAssertTrue(alpha.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<6 where !alpha.isHittable { app.swipeUp() }
+        XCTAssertTrue(beta.exists, app.debugDescription)
+        XCTAssertLessThan(alpha.frame.minX, beta.frame.minX)
+        tap(alpha)
+        tap(app.buttons["Open on Alpha Fixture"])
+
+        let pin = app.secureTextFields["profilePIN.verify"]
+        tap(pin)
+        XCTAssertFalse(app.staticTexts["Alpha Next Details"].exists)
+        pin.typeText("4821")
+        tap(app.buttons["Unlock"])
+        XCTAssertTrue(app.staticTexts["Alpha Next Details"].waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(app.tabBars.buttons["Home"].isSelected)
+    }
+
+    @MainActor
     func testMergedContinueWatchingPreservesBothProgressCopiesAndGatesTheSourceProfile() throws {
         let app = try launchWithTwoOpenServers()
         let home = app.buttons.matching(identifier: "house").firstMatch

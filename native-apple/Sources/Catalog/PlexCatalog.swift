@@ -116,8 +116,13 @@ enum PlexCatalog {
             return try route(metadata(id))
         case .resume(let offset, let limit):
             return paged(route("/hubs/continueWatching/items"), offset: offset ?? 0, limit: limit)
-        case .nextUp(let offset):
-            return paged(route("/hubs/continueWatching/items"), offset: offset ?? 0, limit: 18)
+        case .nextUp(let offset, let limit, _, _):
+            return paged(route("/hubs/continueWatching/items"), offset: offset ?? 0, limit: limit)
+        case .recentlyPlayedEpisodes:
+            return paged(route("/library/all", ("type", "4"), ("unwatched", "0"), ("sort", "lastViewedAt:desc")), limit: 100)
+        case .seriesPlaybackHistory(let ids):
+            guard !ids.isEmpty, ids.count <= 100, ids.allSatisfy(\.isPlexNumber) else { throw MediaServerError.invalidURL }
+            return route("/library/metadata/\(ids.joined(separator: ","))")
         case .latest(let parentID):
             guard let parentID else {
                 return paged(route("/library/recentlyAdded"), limit: 18)

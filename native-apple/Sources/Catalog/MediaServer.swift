@@ -101,7 +101,9 @@ struct MediaServer: Sendable {
         case peopleSearch(String)
         case detail(String)
         case resume(startIndex: Int?, limit: Int = 18)
-        case nextUp(startIndex: Int?)
+        case nextUp(startIndex: Int?, limit: Int = 18, excludesResumable: Bool = false, cutoff: Date? = nil)
+        case recentlyPlayedEpisodes
+        case seriesPlaybackHistory([String])
         case latest(parentID: String?)
         case seasons(String)
         case episodes(seriesID: String, seasonID: String?)
@@ -252,9 +254,19 @@ struct MediaServer: Sendable {
         case .resume(let offset, let limit):
             return try get(isEmby ? items + ["Resume"] : ["UserItems", "Resume"], ("MediaTypes", "Video"),
                 ("StartIndex", offset.map(String.init)), ("Limit", String(limit)), ("Fields", cardFields + ",UserData"))
-        case .nextUp(let offset):
+        case .nextUp(let offset, let limit, let excludesResumable, let cutoff):
+            let fields = excludesResumable ? cardFields + ",UserData,SeriesId,DateCreated" : cardFields
             return try get(["Shows", "NextUp"], ("UserId", session.userID), ("StartIndex", offset.map(String.init)),
-                ("Limit", "18"), ("Fields", cardFields), ("LegacyNextUp", isEmby ? "true" : nil))
+                ("Limit", String(limit)), ("Fields", fields), ("LegacyNextUp", isEmby ? "true" : nil),
+                ("EnableResumable", excludesResumable ? "false" : nil), ("NextUpDateCutoff", isEmby ? nil : cutoff?.ISO8601Format()))
+        case .recentlyPlayedEpisodes:
+            return try get(items, ("IncludeItemTypes", "Episode"), ("Filters", "IsPlayed"), ("Recursive", "true"),
+                           ("SortBy", "DatePlayed"), ("SortOrder", "Descending"), ("Limit", "100"), ("Fields", "UserData,SeriesId"))
+        case .seriesPlaybackHistory(let ids):
+            guard !ids.isEmpty, ids.count <= 100, ids.allSatisfy({ !$0.isEmpty && !$0.contains(",") }) else {
+                throw MediaServerError.invalidURL
+            }
+            return try get(items, ("Ids", ids.joined(separator: ",")), ("Limit", String(ids.count)), ("Fields", "UserData"))
         case .latest(let parentID):
             let path = session.userID.isEmpty ? ["Items", "Latest"] : items + ["Latest"]
             return try get(path, ("ParentId", parentID), ("Limit", "18"), ("Fields", cardFields))

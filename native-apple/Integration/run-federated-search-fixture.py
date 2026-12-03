@@ -67,6 +67,19 @@ class FixtureHandler(BaseHTTPRequestHandler):
                     "UserData": {"LastPlayedDate": recent, "PlaybackPositionTicks": 600000000}}
             self.page([item, {**item, "Name": "Alpha Old Duplicate", "UserData": {"LastPlayedDate": "2026-11-01T12:00:00Z"}}]
                       if server == "alpha" and query.get("Limit") == ["45"] else [item])
+        elif server in ("alpha", "beta") and path == "/Shows/NextUp" and query.get("Limit") == ["45"]:
+            if query.get("EnableResumable") != ["false"] or "NextUpDateCutoff" not in query:
+                self.send_error(422)
+                return
+            created = "2026-12-01T20:00:00Z" if server == "alpha" else "2026-12-02T20:00:00Z"
+            self.page([{"Id": "next-shared", "Name": f"{server.title()} Next Episode", "Type": "Episode",
+                        "SeriesId": "next-series", "DateCreated": created}])
+        elif server in ("alpha", "beta") and path == "/Users/fixture/Items" and query.get("Fields") == ["UserData,SeriesId"]:
+            self.page([{"Id": "alpha-previous", "Name": "Previous Episode", "Type": "Episode", "SeriesId": "next-series",
+                        "UserData": {"LastPlayedDate": "2026-12-04T20:00:00Z"}}] if server == "alpha" else [])
+        elif path == "/Users/fixture/Items" and query.get("Ids") == ["next-series"]:
+            self.page([{"Id": "next-series", "Name": "Beta Series", "Type": "Series",
+                        "UserData": {"LastPlayedDate": "2026-12-03T20:00:00Z"}}] if server == "beta" else [])
         elif path == "/Users/fixture/Items" and query.get("Studios") == ["Moonfin Studio"] and "SearchTerm" not in query:
             self.page([{"Id": "studio-film", "Name": "Movie by Moonfin Studio", "Type": "Movie"}])
         elif path == "/Users/fixture/Items" and "SearchTerm" in query:
@@ -94,6 +107,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
             self.reply(self.movie(server, "Feature Details"))
         elif path == "/Users/fixture/Items/resume-shared":
             self.reply({"Id": "resume-shared", "Name": f"{server.title()} Resume Details", "Type": "Movie"})
+        elif path == "/Users/fixture/Items/next-shared":
+            self.reply({"Id": "next-shared", "Name": f"{server.title()} Next Details", "Type": "Episode"})
         elif path == "/Users/Me":
             self.reply({"Id": "fixture", "Name": "Fixture Viewer", "Policy": {"IsAdministrator": False}})
         else:

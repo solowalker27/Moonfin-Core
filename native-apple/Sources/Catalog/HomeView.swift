@@ -18,7 +18,7 @@ struct HomeView: View {
         let revision: Int
     }
 
-    private struct FederatedResumeLoad: Equatable {
+    private struct FederatedActivityLoad: Equatable {
         let sources: [ServerSession]
         let revision: Int
     }
@@ -62,25 +62,38 @@ struct HomeView: View {
     @State private var gamesHome = HomeGameShelves()
     @State private var releaseAvailability: (MoonbaseFeatureContext, ReleaseCalendarAvailability)?
     @State private var releaseResult: (ReleaseLoad, [ReleaseCalendarEntry], [String: ReleaseCalendarSeriesProgress])?
-    @State private var federatedResume: (sources: [ServerSession], snapshot: FederatedHomeResume.Snapshot)?
-    @State private var foreignResumeSelection: FederatedSearch.Hit?
+    @State private var federatedResume: (sources: [ServerSession], snapshot: FederatedHomeActivity.Snapshot)?
+    @State private var federatedNextUp: (sources: [ServerSession], snapshot: FederatedHomeActivity.Snapshot)?
+    @State private var foreignActivitySelection: FederatedSearch.Hit?
 
     private var accountID: String { catalog.server?.session.accountID ?? "demo" }
     private var visibility: HomeVisibility { catalog.isDemo ? demoVisibility : HomeVisibility(data: hiddenTitles) }
     private var layout: HomeLayout { HomeLayout(data: layoutData) }
     private var pinnedLibraries: [MediaItem] { layout.pinned(in: catalog.libraries, accountID: accountID) }
 
-    private var federatedResumeLoad: FederatedResumeLoad? {
-        guard !kidsModePolicy.enabled, mergeOpenServerLibraries, layout.isEnabled(row: HomeLayout.resume, accountID: accountID),
-              let active = catalog.server?.session, accounts.active == active else { return nil }
+    private var federatedActivitySources: [ServerSession] {
+        guard !kidsModePolicy.enabled, mergeOpenServerLibraries,
+              let active = catalog.server?.session, accounts.active == active else { return [] }
         let sources = accounts.federatedSearchSources
-        guard sources.count > 1 else { return nil }
-        return FederatedResumeLoad(sources: sources, revision: max(1, catalog.homeRevision))
+        return sources.count > 1 ? sources : []
+    }
+
+    private func federatedActivityLoad(for row: String) -> FederatedActivityLoad? {
+        let sources = federatedActivitySources
+        guard !sources.isEmpty, layout.isEnabled(row: row, accountID: accountID) else { return nil }
+        return FederatedActivityLoad(sources: sources, revision: max(1, catalog.homeRevision))
     }
 
     private var federatedResumeHits: [FederatedSearch.Hit] {
-        guard let sources = federatedResumeLoad?.sources, let federatedResume, federatedResume.sources == sources else { return [] }
+        guard let sources = federatedActivityLoad(for: HomeLayout.resume)?.sources,
+              let federatedResume, federatedResume.sources == sources else { return [] }
         return federatedResume.snapshot.visible(to: sources, visibility: visibility)
+    }
+
+    private func federatedNextUpHits(excluding continuing: [FederatedSearch.Hit]) -> [FederatedSearch.Hit] {
+        guard let sources = federatedActivityLoad(for: HomeLayout.nextUp)?.sources,
+              let federatedNextUp, federatedNextUp.sources == sources else { return [] }
+        return federatedNextUp.snapshot.visible(to: sources, excluding: Set(continuing.map(\.id)))
     }
 
     private var recommendationOptions: HomeRecommendationOptions { layout.recommendations(accountID: accountID) }
@@ -296,21 +309,20 @@ struct HomeView: View {
         return shelves
     }
 
-    private func visibleRows(shelves: [String: CatalogModel.Shelf], hasFederatedResume: Bool) -> [String] {
+    private func visibleRows(shelves: [String: CatalogModel.Shelf], additionalRows: Set<String>) -> [String] {
         let ids = availableRows.map(\.id) + catalog.shelves.map(\.id) + recommendationOptions.rowIDs
         let preferred = layout.enabledRows(defaults: ids, accountID: accountID)
         return kidsModePolicy.homeRows(preferred, libraries: catalog.libraries).filter { id in
             switch id {
             case HomeLayout.featured: catalog.featured != nil
             case HomeLayout.pinnedLibraries: !pinnedLibraries.isEmpty
-            case HomeLayout.resume: hasFederatedResume || shelves[id] != nil
             default:
                 if let section = HomeReleaseSection(rawValue: id) {
                     (!homeReleaseOptions.merge || section == releaseSections.first) && !calendarEntries(in: section).isEmpty
                 } else if let chart = chart(for: id) {
                     !externalCharts.items(in: chart, matching: chartQuery).isEmpty
                 } else {
-                    shelves[id] != nil || seerrShelf(for: id) != nil || !gameItems(for: id).isEmpty
+                    additionalRows.contains(id) || shelves[id] != nil || seerrShelf(for: id) != nil || !gameItems(for: id).isEmpty
                 }
             }
         }
@@ -319,7 +331,9 @@ struct HomeView: View {
     var body: some View {
         let shelves = visibleShelves
         let mergedResume = federatedResumeHits
-        let rows = visibleRows(shelves: shelves, hasFederatedResume: !mergedResume.isEmpty)
+        let mergedNextUp = federatedNextUpHits(excluding: mergedResume)
+        let activity = [HomeLayout.resume: mergedResume, HomeLayout.nextUp: mergedNextUp].filter { !$0.value.isEmpty }
+        let rows = visibleRows(shelves: shelves, additionalRows: Set(activity.keys))
         Group {
             if catalog.loadingHome && catalog.shelves.isEmpty {
                 ProgressView("Loading Home")
@@ -361,8 +375,11 @@ struct HomeView: View {
                                 hero(featured)
                             } else if row == HomeLayout.pinnedLibraries {
                                 pinnedShelf
-                            } else if row == HomeLayout.resume, !mergedResume.isEmpty {
-                                FederatedHomeResumeShelf(hits: mergedResume, catalog: catalog, open: openResumeHit, hide: hide)
+                            } else if let hits = activity[row] {
+                                let isResume = row == HomeLayout.resume
+                                FederatedHomeActivityShelf(title: isResume ? "Continue Watching" : "Next Up",
+                                                           identifier: isResume ? "home.federated-resume" : "home.federated-next-up",
+                                                           hits: hits, catalog: catalog, open: openActivityHit, hide: isResume ? hide : nil)
                             } else if let shelf = shelves[row] {
                                 MediaShelf(catalog: catalog, shelf: shelf, open: open,
                                            hideFromContinueWatching: row == HomeLayout.resume && !kidsModePolicy.enabled ? hide : nil,
@@ -409,7 +426,7 @@ struct HomeView: View {
             }
         }
         .modifier(NativeThemeCanvas())
-        .modifier(FederatedTitleGate(accounts: accounts, tab: .home, selection: $foreignResumeSelection))
+        .modifier(FederatedTitleGate(accounts: accounts, tab: .home, selection: $foreignActivitySelection))
         .navigationTitle("Home")
         .toolbar {
             if let server = catalog.server, let availability = calendarAvailability,
@@ -446,7 +463,12 @@ struct HomeView: View {
             if enabled { customGenre = nil }
         }
         .task { await catalog.loadHome() }
-        .task(id: federatedResumeLoad) { await loadFederatedResume(federatedResumeLoad) }
+        .task(id: federatedActivityLoad(for: HomeLayout.resume)) {
+            await loadFederatedActivity(federatedActivityLoad(for: HomeLayout.resume), row: HomeLayout.resume)
+        }
+        .task(id: federatedActivityLoad(for: HomeLayout.nextUp)) {
+            await loadFederatedActivity(federatedActivityLoad(for: HomeLayout.nextUp), row: HomeLayout.nextUp)
+        }
         .task(id: calendarContext) { await checkCalendarAvailability(calendarContext) }
         .task(id: releaseLoad) { await loadCalendarReleases(request: releaseLoad) }
         .task(id: discoverContext) { await loadSeerrHome(discoverContext) }
@@ -587,20 +609,26 @@ struct HomeView: View {
         saveVisibility(updated)
     }
 
-    private func loadFederatedResume(_ request: FederatedResumeLoad?) async {
-        guard !Task.isCancelled, request == federatedResumeLoad else { return }
-        guard let request else { federatedResume = nil; foreignResumeSelection = nil; return }
-        let snapshot = try? await FederatedHomeResume().snapshot(sources: request.sources)
-        guard !Task.isCancelled, request == federatedResumeLoad, let snapshot else { return }
-        federatedResume = (request.sources, snapshot)
+    private func loadFederatedActivity(_ request: FederatedActivityLoad?, row: String) async {
+        guard !Task.isCancelled, request == federatedActivityLoad(for: row) else { return }
+        let isResume = row == HomeLayout.resume
+        guard let request else {
+            if isResume { federatedResume = nil } else { federatedNextUp = nil }
+            if federatedActivitySources.isEmpty { foreignActivitySelection = nil }
+            return
+        }
+        let loader = isResume ? FederatedHomeActivity.continueWatching : .nextUp
+        let snapshot = try? await loader.snapshot(sources: request.sources)
+        guard !Task.isCancelled, request == federatedActivityLoad(for: row), let snapshot else { return }
+        if isResume { federatedResume = (request.sources, snapshot) } else { federatedNextUp = (request.sources, snapshot) }
     }
 
-    private func openResumeHit(_ hit: FederatedSearch.Hit) {
-        guard federatedResumeLoad?.sources.contains(hit.session) == true else { return }
+    private func openActivityHit(_ hit: FederatedSearch.Hit) {
+        guard federatedActivitySources.contains(hit.session) else { return }
         if hit.session == catalog.server?.session {
             open(catalog.resolved(hit.item))
         } else {
-            foreignResumeSelection = hit
+            foreignActivitySelection = hit
         }
     }
 

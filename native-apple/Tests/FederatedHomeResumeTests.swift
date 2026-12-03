@@ -8,7 +8,7 @@ final class FederatedHomeResumeTests: XCTestCase {
         let alpha = session("alpha"), beta = session("beta"), offline = session("offline"), closed = session("closed")
         let sessions = FederatedSearch.sources(active: alpha, authorized: [alpha, beta, offline], includeOthers: true)
         let loaded = RequestLog()
-        let loader = FederatedHomeResume(load: { source, limit in
+        let loader = FederatedHomeActivity(load: { source, limit in
             await loaded.record(source, limit: limit)
             switch source {
             case alpha:
@@ -39,7 +39,7 @@ final class FederatedHomeResumeTests: XCTestCase {
     func testShelfLimitIsAppliedAfterProfileVisibilityAndProviderRoutesRequestFortyFiveItems() async throws {
         let account = session("active")
         let sourceItems = (0..<22).map { Self.item("item-\($0)", name: "Item \($0)", date: nil) }
-        let loader = FederatedHomeResume(load: { _, _ in sourceItems })
+        let loader = FederatedHomeActivity(load: { _, _ in sourceItems })
         let snapshot = try await loader.snapshot(sources: [account])
         var visibility = HomeVisibility()
         for item in sourceItems.prefix(4) { visibility.hide(item, accountID: account.accountID) }
@@ -60,7 +60,7 @@ final class FederatedHomeResumeTests: XCTestCase {
     }
 
     func testUnavailableServersCannotReplaceThePreviousShelfWithAnEmptySuccess() async throws {
-        let loader = FederatedHomeResume(load: { _, _ in throw MediaServerError.http(503) })
+        let loader = FederatedHomeActivity(load: { _, _ in throw MediaServerError.http(503) })
         do {
             _ = try await loader.snapshot(sources: [session("alpha"), session("beta")])
             XCTFail("An outage across every source must fail the refresh.")

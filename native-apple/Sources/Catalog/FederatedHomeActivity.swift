@@ -1,6 +1,6 @@
 import Foundation
 
-struct FederatedHomeResume: Sendable {
+struct FederatedHomeActivity: Sendable {
     private static let shelfLimit = 15
     private static let sourceLimit = 45
 
@@ -8,16 +8,24 @@ struct FederatedHomeResume: Sendable {
         let hits: [FederatedSearch.Hit]
         let failedServerCount: Int
 
-        func visible(to sources: [ServerSession], visibility: HomeVisibility) -> [FederatedSearch.Hit] {
+        func visible(to sources: [ServerSession], visibility: HomeVisibility? = nil,
+                     excluding alreadyShown: Set<FederatedSearch.Hit.ID> = []) -> [FederatedSearch.Hit] {
             Array(hits.lazy.filter { hit in
-                sources.contains(hit.session) && visibility.showsInContinueWatching(hit.item, accountID: hit.session.accountID)
-            }.prefix(FederatedHomeResume.shelfLimit))
+                sources.contains(hit.session) && !alreadyShown.contains(hit.id)
+                    && visibility?.showsInContinueWatching(hit.item, accountID: hit.session.accountID) != false
+            }.prefix(FederatedHomeActivity.shelfLimit))
         }
     }
 
     typealias Loader = @Sendable (ServerSession, Int) async throws -> [MediaItem]
-    var load: Loader = { source, limit in
+    let load: Loader
+
+    static let continueWatching = Self { source, limit in
         try await MediaServer(session: source).page(.resume(startIndex: nil, limit: limit)).items
+    }
+
+    static let nextUp = Self { source, limit in
+        try await FederatedHomeNextUp().episodes(for: source, limit: limit)
     }
 
     func snapshot(sources: [ServerSession]) async throws -> Snapshot {

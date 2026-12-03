@@ -1,15 +1,17 @@
 import SwiftUI
 
-struct FederatedHomeResumeShelf: View {
+struct FederatedHomeActivityShelf: View {
+    let title: LocalizedStringKey
+    let identifier: String
     let hits: [FederatedSearch.Hit]
     let catalog: CatalogModel
     let open: (FederatedSearch.Hit) -> Void
-    let hide: (MediaItem) -> Void
+    var hide: ((MediaItem) -> Void)? = nil
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Continue Watching")
+            Text(title)
                 .font(.title2.bold())
                 .accessibilityAddTraits(.isHeader)
                 .padding(.horizontal, CatalogLayout.inset)
@@ -23,7 +25,7 @@ struct FederatedHomeResumeShelf: View {
                             }
                             .accessibilityHint(hit.session.serverName)
                             .contextMenu {
-                                if isLocal {
+                                if isLocal, let hide {
                                     Button("Hide from Continue Watching", systemImage: "eye.slash") { hide(hit.item) }
                                 }
                             }
@@ -44,7 +46,7 @@ struct FederatedHomeResumeShelf: View {
             }
             .scrollIndicators(.hidden)
             .scrollTargetBehavior(.viewAligned)
-            .accessibilityIdentifier("home.federated-resume")
+            .accessibilityIdentifier(identifier)
         }
         #if os(tvOS)
         .focusSection()
