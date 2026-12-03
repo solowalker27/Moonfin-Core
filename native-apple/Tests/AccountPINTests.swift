@@ -1,0 +1,82 @@
+import Foundation
+import XCTest
+@testable import MoonfinNative
+
+final class AccountPINTests: XCTestCase {
+    // Translates the device-only path in test/data/services/pin_guard_test.dart.
+    func testKeepsFiveFreeGuessesAndPersistsLockoutAcrossLaunches() throws {
+        let service = "org.moonfin.native.test.pin.\(UUID().uuidString)"
+        let pins = AccountPINKeychain(service: service)
+        let viewer = try profile()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertEqual(try pins.update("4821", for: viewer), .accepted)
+        defer { _ = try? pins.update(nil, currentPIN: "4821", for: viewer, now: now.addingTimeInterval(1_000)) }
+
+        for _ in 0..<5 {
+            XCTAssertEqual(try pins.verify("0000", for: viewer, now: now), .rejected)
+        }
+        let firstDeadline = now.addingTimeInterval(30)
+        XCTAssertEqual(try pins.verify("0000", for: viewer, now: now), .locked(until: firstDeadline))
+
+        let restoredPins = AccountPINKeychain(service: service)
+        XCTAssertEqual(try restoredPins.verify("4821", for: viewer, now: now), .locked(until: firstDeadline))
+        let secondDeadline = firstDeadline.addingTimeInterval(60)
+        XCTAssertEqual(try restoredPins.verify("0000", for: viewer, now: firstDeadline), .locked(until: secondDeadline))
+        XCTAssertEqual(try restoredPins.verify("4821", for: viewer, now: secondDeadline), .accepted)
+        XCTAssertEqual(try restoredPins.verify("0000", for: viewer, now: secondDeadline), .rejected)
+    }
+
+    func testChangesAndRemovesOnlyTheSelectedAccountsPINAfterVerification() throws {
+        let pins = AccountPINKeychain(service: "org.moonfin.native.test.pin.\(UUID().uuidString)")
+        let bedroom = try profile(server: "https://bedroom.example.com")
+        let livingRoom = try profile(server: "https://living-room.example.com")
+        XCTAssertEqual(try pins.update("4821", for: bedroom), .accepted)
+        defer { _ = try? pins.update(nil, currentPIN: "3182", for: bedroom) }
+
+        XCTAssertTrue(try pins.hasPIN(for: bedroom))
+        XCTAssertFalse(try pins.hasPIN(for: livingRoom))
+        XCTAssertEqual(try pins.update("3182", for: bedroom), .required)
+        XCTAssertEqual(try pins.update(nil, currentPIN: "1234", for: bedroom), .rejected)
+        XCTAssertEqual(try pins.update("３１８２", currentPIN: "4821", for: bedroom), .invalidFormat)
+        XCTAssertEqual(try pins.update("3182", currentPIN: "4821", for: bedroom), .accepted)
+        XCTAssertEqual(try pins.verify("4821", for: bedroom), .rejected)
+        XCTAssertEqual(try pins.update(nil, currentPIN: "3182", for: bedroom), .accepted)
+        XCTAssertFalse(try pins.hasPIN(for: bedroom))
+    }
+
+    @MainActor
+    func testProtectedSavedAccountNeedsPINAtLaunchAndWhenSwitchingBack() throws {
+        let testDomain = "org.moonfin.native.test.accounts.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: testDomain))
+        let saved = AccountKeychain(service: testDomain)
+        let pins = AccountPINKeychain(service: testDomain + ".pins")
+        let protected = try profile()
+        let unprotected = try profile(userID: "unlocked")
+        try saved.save([protected, unprotected])
+        XCTAssertEqual(try pins.update("4821", for: protected), .accepted)
+        defaults.set(protected.accountID, forKey: "activeAccount")
+        defer {
+            _ = try? pins.update(nil, currentPIN: "4821", for: protected)
+            try? saved.save([])
+            defaults.removePersistentDomain(forName: testDomain)
+        }
+
+        let accounts = Accounts(demo: false, keychain: saved, pins: pins, defaults: defaults)
+        XCTAssertEqual(accounts.saved, [protected, unprotected])
+        XCTAssertNil(accounts.active)
+        XCTAssertEqual(try accounts.unlockSaved(protected), .required)
+        XCTAssertEqual(try accounts.unlockSaved(protected, pin: "1234"), .rejected)
+        XCTAssertNil(accounts.active)
+        XCTAssertEqual(try accounts.unlockSaved(protected, pin: "4821"), .accepted)
+        XCTAssertEqual(accounts.active, protected)
+        XCTAssertEqual(try accounts.unlockSaved(unprotected), .accepted)
+        XCTAssertEqual(try accounts.unlockSaved(protected), .required)
+        XCTAssertEqual(accounts.active, unprotected)
+        XCTAssertEqual(Accounts(demo: false, keychain: saved, pins: pins, defaults: defaults).active, unprotected)
+    }
+
+    private func profile(server: String = "https://media.example.com", userID: String = "viewer") throws -> ServerSession {
+        ServerSession(baseURL: try ServerAddress.parse(server), serverName: "Home", kind: .jellyfin,
+                      userID: userID, userName: "Viewer", token: "fixture", deviceID: "device")
+    }
+}
