@@ -4,7 +4,7 @@ import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from threading import Lock
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 
 TOKEN = "fixture-games-token"
@@ -47,6 +47,13 @@ class GameFixture(BaseHTTPRequestHandler):
             self.send_header("Location", "/Moonfin/Games/retro/Rom/fox")
             self.send_header("Content-Length", "0")
             self.end_headers()
+        elif (key := self.save_key(url)) and self.authorized():
+            with self.server.state_lock:
+                blob = self.server.saves.get(key)
+            if blob is None:
+                self.respond(404, {})
+            else:
+                self.respond_bytes(blob, "application/octet-stream")
         elif url.path == "/Moonfin/Games/Romm/Account" and self.authorized():
             with self.server.state_lock:
                 if self.server.status == "pending":
@@ -91,6 +98,28 @@ class GameFixture(BaseHTTPRequestHandler):
         else:
             self.respond(404, {})
 
+    def do_PUT(self):
+        key = self.save_key(urlsplit(self.path))
+        if key is None or not self.authorized():
+            self.respond(401, {})
+            return
+        size = int(self.headers.get("Content-Length", "0"))
+        if not (1 <= size <= 32 * 1024 * 1024) or self.headers.get("Content-Type") != "application/octet-stream":
+            self.respond(400, {})
+            return
+        with self.server.state_lock:
+            self.server.saves[key] = self.rfile.read(size)
+        self.respond_bytes(b"", "application/octet-stream", status=204)
+
+    @staticmethod
+    def save_key(url):
+        prefix = "/Moonfin/Games/Saves/"
+        identifier = unquote(url.path[len(prefix):]) if url.path.startswith(prefix) else ""
+        kind = parse_qs(url.query).get("kind", ["state"])[0]
+        if identifier and kind in ("state", "sram"):
+            return identifier, kind
+        return None
+
     def authorized(self):
         return f'Token="{TOKEN}"' in self.headers.get("Authorization", "")
 
@@ -128,6 +157,7 @@ def main():
         server.state_lock = Lock()
         server.status = "idle"
         server.checks = 0
+        server.saves = {}
         print(f"MOONFIN_GAMES_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()
 

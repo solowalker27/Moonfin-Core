@@ -1,4 +1,3 @@
-import CryptoKit
 import SwiftUI
 
 struct NativeGamePlaybackView: View {
@@ -14,6 +13,14 @@ struct NativeGamePlaybackView: View {
     @State private var paused = false
     @State private var failure: String?
     @State private var attempt = 0
+    @State private var saveStore: NativeGameSaveStore?
+    @State private var savesBusy = false
+    @State private var saveMessage: String?
+    @State private var showsSaveOptions = false
+
+    private var playbackSuspended: Bool {
+        paused || scenePhase != .active || showsSaveOptions || savesBusy || saveMessage != nil
+    }
 
     var body: some View {
         NavigationStack {
@@ -59,10 +66,24 @@ struct NativeGamePlaybackView: View {
                         .disabled(frame == nil)
                         .accessibilityIdentifier("games.pause")
                     }
+                    ToolbarItem(placement: .primaryAction) {
+                            Button("Game Saves", systemImage: "tray.full") { showsSaveOptions = true }
+                        .disabled(frame == nil || savesBusy)
+                        .accessibilityIdentifier("games.saves")
+                    }
+                }
+                .confirmationDialog("Game Saves", isPresented: $showsSaveOptions) {
+                    Button("Save State", systemImage: "square.and.arrow.down") { Task { await saveState() } }
+                    Button("Load State", systemImage: "arrow.counterclockwise") { Task { await loadState() } }
+                }
+                .alert("Game Saves", isPresented: Binding(get: { saveMessage != nil }, set: { if !$0 { saveMessage = nil } })) {
+                    Button("OK", role: .cancel) { saveMessage = nil }
+                } message: {
+                    Text(saveMessage ?? "")
                 }
                 .task(id: attempt) { await play() }
-                .task(id: paused || scenePhase != .active) {
-                    await runner.setPaused(paused || scenePhase != .active)
+                .task(id: playbackSuspended) {
+                    await runner.setPaused(playbackSuspended)
                 }
             }
         }
@@ -72,17 +93,24 @@ struct NativeGamePlaybackView: View {
         failure = nil
         frame = nil
         paused = false
+        saveStore = nil
+        saveMessage = nil
         let rom = temporaryROM()
         defer { try? FileManager.default.removeItem(at: rom) }
+        var batteryStore: NativeGameSaveStore?
         do {
             try await client.downloadROM(in: libraryID, gameID: game.id, to: rom)
             let account = client.identity.account
             let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                 appropriateFor: nil, create: true)
-            let directory = support.appending(path: "Moonbase Games", directoryHint: .isDirectory)
-                .appending(path: fileIdentifier([account.accountID]), directoryHint: .isDirectory)
-            try await runner.open(core: core, rom: rom, directory: directory, gameID: fileIdentifier([libraryID, game.id]))
-            await runner.setPaused(paused || scenePhase != .active)
+            let location = NativeGameSaveLocation(root: support.appending(path: "Moonbase Games", directoryHint: .isDirectory),
+                profileID: account.accountID, libraryID: libraryID, gameID: game.id, core: game.core ?? core.lastPathComponent)
+            let store = NativeGameSaveStore(location: location, remote: client.saveRemote)
+            _ = try? await store.synchronize(.sram)
+            try await runner.open(core: core, rom: rom, directory: location.directory, gameID: location.gameIdentifier)
+            batteryStore = store
+            saveStore = store
+            await runner.setPaused(playbackSuspended)
             while !Task.isCancelled {
                 if let latest = try await runner.frame(), let image = latest.image {
                     frame = image
@@ -94,6 +122,10 @@ struct NativeGamePlaybackView: View {
             if !Task.isCancelled { failure = error.localizedDescription }
         }
         await runner.close()
+        if let batteryStore {
+            // Leaving the view cancels play(), but the core has just flushed its battery save.
+            Task { _ = try? await batteryStore.synchronize(.sram) }
+        }
     }
 
     private func temporaryROM() -> URL {
@@ -102,9 +134,42 @@ struct NativeGamePlaybackView: View {
         return file.appendingPathExtension(suffix)
     }
 
-    private func fileIdentifier(_ components: [String]) -> String {
-        let input = components.map { "\($0.utf8.count):\($0)" }.joined()
-        return SHA256.hash(data: Data(input.utf8)).map { String(format: "%02x", $0) }.joined()
+    private func saveState() async {
+        guard let saveStore, !savesBusy else { return }
+        savesBusy = true
+        defer { savesBusy = false }
+        do {
+            let state = try await runner.saveState()
+            try await saveStore.storeState(state)
+        } catch {
+            saveMessage = "Moonfin couldn’t save this game state."
+            return
+        }
+        do {
+            switch try await saveStore.synchronize(.state) {
+            case .synchronized: saveMessage = "Game state saved to Moonbase."
+            case .conflict: saveMessage = "Game state saved on this device. Moonbase has a different copy."
+            case .deviceOnly, .empty: saveMessage = "Game state saved on this device."
+            }
+        } catch {
+            saveMessage = "Game state saved on this device. Moonbase is unavailable."
+        }
+    }
+
+    private func loadState() async {
+        guard let saveStore, !savesBusy else { return }
+        savesBusy = true
+        defer { savesBusy = false }
+        do {
+            guard let state = try await saveStore.stateForRestoring() else {
+                saveMessage = "There’s no saved state for this game yet."
+                return
+            }
+            try await runner.restoreState(state)
+            saveMessage = "Game state loaded."
+        } catch {
+            saveMessage = "Moonfin couldn’t load this game state."
+        }
     }
 }
 

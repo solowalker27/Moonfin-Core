@@ -20,6 +20,7 @@ struct MoonbaseGamesClient: Sendable {
         case game(libraryID: String, gameID: String)
         case artwork(libraryID: String, gameID: String)
         case rom(libraryID: String, gameID: String)
+        case save(MoonbaseGameSaveKey, body: Data?)
     }
 
     struct Identity: Equatable {
@@ -50,6 +51,7 @@ struct MoonbaseGamesClient: Sendable {
         let path: [String]
         var query: [URLQueryItem] = []
         var method = "GET"
+        var body: Data?
         let prefix = ["Moonfin", "Games"]
         switch route {
         case .probe:
@@ -71,6 +73,11 @@ struct MoonbaseGamesClient: Sendable {
             query = [URLQueryItem(name: "type", value: "boxart"), URLQueryItem(name: "artVersion", value: "2")]
         case .rom(let library, let id):
             path = prefix + [library, "Rom", id]
+        case .save(let key, let payload):
+            path = prefix + ["Saves", key.id]
+            query = [URLQueryItem(name: "kind", value: key.kind.rawValue)]
+            body = payload
+            method = payload == nil ? "GET" : "PUT"
         }
         guard path.allSatisfy({ !$0.isEmpty }) else { throw MediaServerError.invalidURL }
 
@@ -86,9 +93,13 @@ struct MoonbaseGamesClient: Sendable {
         } else {
             destination = server
         }
-        var request = try destination.request(path: path, query: query, method: method)
+        var request = try destination.request(path: path, query: query, method: method, body: body)
         if case .artwork = route { request.setValue("image/*", forHTTPHeaderField: "Accept") }
         if case .rom = route { request.setValue("application/octet-stream", forHTTPHeaderField: "Accept") }
+        if case .save = route {
+            request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
+            if body != nil { request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type") }
+        }
         if account.kind == .plex, case .probe = route { request.timeoutInterval = 5 }
         return request
     }
@@ -137,6 +148,27 @@ struct MoonbaseGamesClient: Sendable {
         try FileManager.default.moveItem(at: file, to: destination)
     }
 
+    func saveRequest(_ key: MoonbaseGameSaveKey, body: Data? = nil) throws -> URLRequest {
+        if let body, !(1...MoonbaseGameSaveRemote.maximumBytes).contains(body.count) {
+            throw NativeGameError.invalidSave
+        }
+        return try request(.save(key, body: body))
+    }
+
+    var saveRemote: MoonbaseGameSaveRemote {
+        MoonbaseGameSaveRemote(read: { key in
+            do {
+                let bytes = try await send(saveRequest(key))
+                guard (1...MoonbaseGameSaveRemote.maximumBytes).contains(bytes.count) else { throw NativeGameError.invalidSave }
+                return bytes
+            } catch MediaServerError.http(404) {
+                return nil
+            }
+        }, write: { key, bytes in
+            _ = try await send(saveRequest(key, body: bytes))
+        })
+    }
+
     func account(_ action: RommAccountAction = .read) async throws -> RommAccount {
         do {
             let data = try await send(.account(action))
@@ -153,7 +185,10 @@ struct MoonbaseGamesClient: Sendable {
     }
 
     private func send(_ route: Route) async throws -> Data {
-        let request = try request(route)
+        try await send(request(route))
+    }
+
+    private func send(_ request: URLRequest) async throws -> Data {
         try await verifyCompanion()
         try Task.checkCancellation()
         let (data, response) = try await transport(request)

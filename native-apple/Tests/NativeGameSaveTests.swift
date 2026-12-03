@@ -115,6 +115,27 @@ final class NativeGameSaveTests: XCTestCase {
         XCTAssertEqual(updated, Data([43, 44]))
     }
 
+    func testMoonbaseLoopbackServerPersistsBothAuthorizedSaveKinds() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_GAMES_FIXTURE_URL"],
+              let url = URL(string: address) else {
+            throw XCTSkip("Run with the local Moonbase Games fixture.")
+        }
+        let session = try await MediaServer.signIn(baseURL: url, kind: .jellyfin, username: "viewer",
+            password: "", deviceID: "games-save-test")
+        let remote = MoonbaseGamesClient(server: MediaServer(session: session)).saveRemote
+        let id = UUID().uuidString
+        let state = MoonbaseGameSaveKey.state(gameID: id, core: "nes")
+        let sram = MoonbaseGameSaveKey.battery(gameID: id)
+        let empty = try await remote.read(state)
+        XCTAssertNil(empty)
+        try await remote.write(state, Data([0, 1, 2, 0]))
+        try await remote.write(sram, Data([3, 4, 5, 0]))
+        let stateBytes = try await remote.read(state)
+        let sramBytes = try await remote.read(sram)
+        XCTAssertEqual(stateBytes, Data([0, 1, 2, 0]))
+        XCTAssertEqual(sramBytes, Data([3, 4, 5, 0]))
+    }
+
     func testLibretroStateCanBeRestoredInANewSession() async throws {
         guard let path = ProcessInfo.processInfo.environment["MOONFIN_GAME_TEST_CORE"] else {
             throw XCTSkip("Run with the signed libretro test core.")

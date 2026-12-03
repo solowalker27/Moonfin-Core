@@ -59,6 +59,7 @@ def main():
                 "-destination", f"platform=iOS Simulator,id={args.simulator_id}", "-parallel-testing-enabled", "NO",
                 "-derivedDataPath", str(directory / "DerivedData"), "-resultBundlePath", str(result),
                 "-only-testing:MoonfinNativeTests/NativeGamePlaybackTests",
+                "-only-testing:MoonfinNativeTests/NativeGameSaveTests",
                 "-only-testing:MoonfinNativeUITests/MoonbaseGamesUITests/testPlaysAndClosesAGameWithTheBundledFixtureCore",
                 f"MOONFIN_GAME_TEST_FRAMEWORKS={directory}", "test",
             ], check=True, cwd=ROOT, env=environment)

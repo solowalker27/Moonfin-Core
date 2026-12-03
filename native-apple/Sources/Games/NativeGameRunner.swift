@@ -9,6 +9,7 @@ enum NativeGameError: LocalizedError {
     case startFailed
     case stopped
     case invalidDownload
+    case invalidSave
 
     var errorDescription: String? {
         switch self {
@@ -17,6 +18,7 @@ enum NativeGameError: LocalizedError {
         case .startFailed: "The emulator couldn’t start."
         case .stopped: "The emulator stopped."
         case .invalidDownload: "Moonbase didn’t provide a usable game file."
+        case .invalidSave: "Moonfin couldn’t read a usable game save."
         }
     }
 }
@@ -113,6 +115,23 @@ actor NativeGameRunner {
             lh_resume(session.host)
         }
         session.audio?.setPaused(paused)
+    }
+
+    func saveState() throws -> Data {
+        guard let host = session?.host else { throw NativeGameError.stopped }
+        let size = lh_serialize_size(host)
+        guard (1...MoonbaseGameSaveRemote.maximumBytes).contains(size) else { throw NativeGameError.invalidSave }
+        var bytes = Data(count: size)
+        let result = bytes.withUnsafeMutableBytes { lh_serialize(host, $0.baseAddress, size) }
+        guard result == 0 else { throw NativeGameError.invalidSave }
+        return bytes
+    }
+
+    func restoreState(_ bytes: Data) throws {
+        guard let host = session?.host else { throw NativeGameError.stopped }
+        guard (1...MoonbaseGameSaveRemote.maximumBytes).contains(bytes.count) else { throw NativeGameError.invalidSave }
+        let result = bytes.withUnsafeBytes { lh_unserialize(host, $0.baseAddress, $0.count) }
+        guard result == 0 else { throw NativeGameError.invalidSave }
     }
 
     func close() {
