@@ -35,8 +35,8 @@ final class PlexHomeDiscoverCalendarTests: XCTestCase {
         }
         let endpoint = try PlexMoonbaseEndpoint(moonbase)
         let session = ServerSession(baseURL: pmsURL, serverName: "Fixture Plex", kind: .plex,
-                                    userID: "viewer", userName: "Fixture Viewer", token: "fixture-pms",
-                                    deviceID: "phone", plexHome: PlexHomeCredential(cloudToken: "fixture-cloud",
+                                    userID: "viewer", userName: "Fixture Viewer", token: "fixture-home-pms",
+                                    deviceID: "phone", plexHome: PlexHomeCredential(cloudToken: "fixture-home-cloud",
                                                                                      serverIdentifier: "fixture"))
         let mediaServer = MediaServer(session: session)
         let home = SeerrManagedHome()

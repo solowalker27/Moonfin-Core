@@ -11,6 +11,14 @@ struct MoonbaseFeatureContext: Equatable {
     }
 }
 
+extension Accounts {
+    func featureMoonbaseContext(for session: ServerSession?) -> MoonbaseFeatureContext? {
+        guard let session else { return nil }
+        let endpoint = session.kind == .plex ? plexFeatureMoonbaseEndpoint(for: session) : nil
+        return MoonbaseFeatureContext(session: session, companion: endpoint)
+    }
+}
+
 struct MoonbaseFeatureConnection: Sendable {
     let server: MediaServer
     let companion: PlexMoonbaseEndpoint?

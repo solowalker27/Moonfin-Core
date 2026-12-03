@@ -154,6 +154,8 @@ struct SeerrManagedShelfView: View {
 final class SeerrManagedHome {
     private(set) var client: SeerrClient?
     private(set) var shelves: [SeerrManagedShelf] = []
+    private(set) var context: MoonbaseFeatureContext?
+    private var loadID: UUID?
     private let watchlist = SeerrWatchlistState()
 
     var navigation: SeerrTitleNavigation? {
@@ -164,22 +166,30 @@ final class SeerrManagedHome {
         shelves.first { $0.homeRowID == id }
     }
 
-    func load(server: MediaServer?, allowed: Bool) async {
-        guard allowed, let server, server.session.kind != .plex else {
+    func load(server: MediaServer?, companion: PlexMoonbaseEndpoint? = nil, allowed: Bool) async {
+        let id = UUID()
+        loadID = id
+        guard allowed, let server, let context = MoonbaseFeatureContext(session: server.session, companion: companion) else {
+            self.context = nil
             client = nil
             shelves = []
             return
         }
-        let client = SeerrClient(server: server)
-        let status = try? await client.send(.status, as: SeerrAccountStatus.self)
-        guard !Task.isCancelled else { return }
+        if self.context != context {
+            self.context = context
+            client = nil
+            shelves = []
+        }
+        let client = SeerrClient(server: server, companion: context.companion)
+        let status = try? await client.establishAccount()
+        guard !Task.isCancelled, loadID == id else { return }
         guard status?.enabled == true, status?.authenticated == true else {
             self.client = nil
             shelves = []
             return
         }
         let shelves = await client.loadManagedShelves()
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, loadID == id else { return }
         self.client = client
         self.shelves = shelves
     }

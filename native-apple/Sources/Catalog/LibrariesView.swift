@@ -17,9 +17,7 @@ struct LibrariesView: View {
     private var mergeSources: [ServerSession] { mergeAllowed && mergeOpenServerLibraries ? accounts.federatedSearchSources : [] }
 
     private var featureContext: MoonbaseFeatureContext? {
-        guard let session = catalog.server?.session else { return nil }
-        let endpoint = session.kind == .plex ? accounts.plexFeatureMoonbaseEndpoint(for: session) : nil
-        return MoonbaseFeatureContext(session: session, companion: endpoint)
+        accounts.featureMoonbaseContext(for: catalog.server?.session)
     }
 
     static let favorites = MediaItem(id: "moonfin-favorites", name: "Favorites", type: "CollectionFolder")

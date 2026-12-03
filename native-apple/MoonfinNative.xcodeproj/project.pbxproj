@@ -119,6 +119,7 @@
 		2EA56CEF9C2B275E7642B014 /* PlaybackQueueUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C45B251C8A15722865707301 /* PlaybackQueueUITests.swift */; };
 		2EAA584AC910EC95327EB71E /* HomeVisibilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A574AD80AD5EFACE1E3F68D /* HomeVisibilityTests.swift */; };
 		30076F45E42753C3425171DC /* ServerMessagesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D97588D2027FF4C03BE7BDA5 /* ServerMessagesView.swift */; };
+		303F633DB19F1EFF1DC1425C /* PlexHomeDiscoverCalendarTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C35E105B7FF146CFF82DBEA5 /* PlexHomeDiscoverCalendarTests.swift */; };
 		30BF4E39BA86D40CE17B62C9 /* PlexCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B87EDEA60993954FB819312 /* PlexCatalog.swift */; };
 		30BF8547A1EF665F4995131B /* LiveTV.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10505B737007418E0E6239A9 /* LiveTV.swift */; };
 		30E7FAE5078821D6A5BC2E6B /* LivePlexSubtitleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A78F558B771B6DBA4041CB35 /* LivePlexSubtitleTests.swift */; };
@@ -997,6 +998,7 @@
 		BF82139661BFB6E1072DEE0C /* ScreensaverArtworkUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreensaverArtworkUITests.swift; sourceTree = "<group>"; };
 		BFE8DF9C5E783CA250D30F82 /* LiveTVGuide.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveTVGuide.swift; sourceTree = "<group>"; };
 		C2D86FA0F6188A803C9AB942 /* MoonbasePIN.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoonbasePIN.swift; sourceTree = "<group>"; };
+		C35E105B7FF146CFF82DBEA5 /* PlexHomeDiscoverCalendarTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlexHomeDiscoverCalendarTests.swift; sourceTree = "<group>"; };
 		C4127D1EAACC1E6177AE84CF /* MoonfinNativeTV.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = MoonfinNativeTV.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		C4140D4683D3AD86006DDDE2 /* NativeSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeSearch.swift; sourceTree = "<group>"; };
 		C4418A66853C74A5FDF67DE1 /* FederatedSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FederatedSearch.swift; sourceTree = "<group>"; };
@@ -1248,6 +1250,7 @@
 				ED2E538CD891FE2365807314 /* PlaybackTests.swift */,
 				F57D7392D337CCEE4C764DB1 /* PlexDiscoverCalendarTests.swift */,
 				B5191F59C6C4FEC37EE29EFA /* PlexDownloadTests.swift */,
+				C35E105B7FF146CFF82DBEA5 /* PlexHomeDiscoverCalendarTests.swift */,
 				9E587E581E4F7522B58A7B80 /* PlexHomeTests.swift */,
 				027B525FF44088EDD572EC79 /* PlexMoonbaseDiscoveryTests.swift */,
 				EE32BE74421E3BE144D6C1DB /* PlexMoonbaseTests.swift */,
@@ -2531,6 +2534,7 @@
 				83AF48492ACBC1AA13607508 /* PlaybackTests.swift in Sources */,
 				855F7372D78317F2DDCF3F1B /* PlexDiscoverCalendarTests.swift in Sources */,
 				9716887E8B70BE741F351A64 /* PlexDownloadTests.swift in Sources */,
+				303F633DB19F1EFF1DC1425C /* PlexHomeDiscoverCalendarTests.swift in Sources */,
 				22FC1ADFC09A035C082A6377 /* PlexHomeTests.swift in Sources */,
 				7854C54AFA0A394F2966783A /* PlexMoonbaseDiscoveryTests.swift in Sources */,
 				A3BA88EBD732DE24893C53EC /* PlexMoonbaseTests.swift in Sources */,

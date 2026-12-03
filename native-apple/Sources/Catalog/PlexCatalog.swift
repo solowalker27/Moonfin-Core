@@ -185,6 +185,20 @@ enum PlexCatalog {
         return (container?.metadata?.first?.librarySectionID ?? container?.librarySectionID)?.value
     }
 
+    static func decodeCalendarSeriesProgress(_ data: Data) throws -> [String: ReleaseCalendarSeriesProgress] {
+        let response = try JSONDecoder().decode(Response.self, from: data)
+        return (response.container?.metadata ?? []).reduce(into: [:]) { progress, entry in
+            guard entry.type == "show", let id = entry.ratingKey, id.isPlexNumber else { return }
+            let total = max(0, entry.leafCount ?? 0)
+            let viewed = max(0, entry.viewedLeafCount ?? 0)
+            progress[id] = ReleaseCalendarSeriesProgress(
+                favorite: entry.userRating == 10,
+                started: viewed > 0 || (entry.viewCount ?? 0) > 0 || (entry.viewOffset ?? 0) > 0 || entry.lastViewedAt != nil,
+                unplayed: max(0, total - viewed)
+            )
+        }
+    }
+
     static func decodePlayback(_ data: Data, preferredID: String?, partDurations: [String: Int64] = [:]) throws -> Playable {
         guard let item = try JSONDecoder().decode(Response.self, from: data).container?.metadata?.first,
               let versions = item.media, !versions.isEmpty else { throw MediaServerError.invalidResponse }

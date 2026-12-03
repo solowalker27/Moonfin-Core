@@ -360,6 +360,11 @@ struct SeerrClient: Sendable {
     }
 
     func establishAccount() async throws -> SeerrAccountStatus {
+        guard server.session.kind == .plex else { return try await send(.status, as: SeerrAccountStatus.self) }
+        return try await PlexSeerrAccountChecks.shared.establish(for: self)
+    }
+
+    fileprivate func establishPlexAccount() async throws -> SeerrAccountStatus {
         let status = try await send(.status, as: SeerrAccountStatus.self)
         guard let login = try plexSignInRequest(ifNeeded: status) else { return status }
         guard let data = try? await connection.send(login),
@@ -395,6 +400,29 @@ struct SeerrClient: Sendable {
     private struct Envelope: Decodable {
         let fileContents: String
         enum CodingKeys: String, CodingKey { case fileContents = "FileContents" }
+    }
+}
+
+private actor PlexSeerrAccountChecks {
+    static let shared = PlexSeerrAccountChecks()
+
+    private struct Key: Hashable {
+        let endpoint: URL?
+        let userID: String
+        let resourceToken: String
+    }
+
+    private var checks: [Key: Task<SeerrAccountStatus, Error>] = [:]
+
+    func establish(for client: SeerrClient) async throws -> SeerrAccountStatus {
+        try Task.checkCancellation()
+        let key = Key(endpoint: client.companion?.baseURL, userID: client.server.session.userID,
+                      resourceToken: client.server.session.token)
+        if let existing = checks[key] { return try await existing.value }
+        let task = Task { try await client.establishPlexAccount() }
+        checks[key] = task
+        defer { checks[key] = nil }
+        return try await task.value
     }
 }
 

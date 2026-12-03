@@ -60,6 +60,7 @@ extension ReleaseCalendarEntry {
 
 extension ReleaseCalendarClient {
     func seriesProgress(for entries: [ReleaseCalendarEntry]) async -> [String: ReleaseCalendarSeriesProgress] {
+        if server.session.kind == .plex { return await plexSeriesProgress(for: entries) }
         var progress: [String: ReleaseCalendarSeriesProgress] = [:]
         for batch in Self.seriesProgressBatches(for: entries) {
             guard !Task.isCancelled else { break }
@@ -71,10 +72,30 @@ extension ReleaseCalendarClient {
         return progress
     }
 
-    static func seriesProgressBatches(for entries: [ReleaseCalendarEntry]) -> [[String]] {
+    private func plexSeriesProgress(for entries: [ReleaseCalendarEntry]) async -> [String: ReleaseCalendarSeriesProgress] {
+        var progress: [String: ReleaseCalendarSeriesProgress] = [:]
+        for batch in Self.seriesProgressBatches(for: entries, size: 8) {
+            guard !Task.isCancelled else { break }
+            await withTaskGroup(of: [String: ReleaseCalendarSeriesProgress].self) { group in
+                for id in batch {
+                    group.addTask {
+                        guard let request = try? server.request(for: .detail(id)),
+                              let data = try? await server.send(request),
+                              let decoded = try? PlexCatalog.decodeCalendarSeriesProgress(data),
+                              let series = decoded[id] else { return [:] }
+                        return [id: series]
+                    }
+                }
+                for await values in group { progress.merge(values) { _, latest in latest } }
+            }
+        }
+        return progress
+    }
+
+    static func seriesProgressBatches(for entries: [ReleaseCalendarEntry], size: Int = 50) -> [[String]] {
         let ids = Set(entries.filter(\.isEpisode).compactMap(\.itemID).filter { !$0.isEmpty }).sorted()
-        return stride(from: 0, to: ids.count, by: 50).map { start in
-            Array(ids[start..<min(start + 50, ids.count)])
+        return stride(from: 0, to: ids.count, by: size).map { start in
+            Array(ids[start..<min(start + size, ids.count)])
         }
     }
 

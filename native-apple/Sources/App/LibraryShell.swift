@@ -271,7 +271,7 @@ struct MoonfinLibraryShell: View {
         TabView(selection: $selectedTab) {
             Tab("Home", systemImage: "house", value: DestinationTab.home) {
                 CatalogNavigation(detail: detail, remote: homeRemote, remoteEnabled: remoteControlActive) { open in
-                    HomeView(catalog: catalog, open: open)
+                    HomeView(catalog: catalog, accounts: accounts, open: open)
                         .toolbar {
                             if !kidsModePolicy.enabled {
                                 #if os(iOS)
