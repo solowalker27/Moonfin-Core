@@ -133,7 +133,7 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
   python3 native-apple/Integration/run-native-game-fixtures.py SIMULATOR_ID
 ```
 
-The tests cover authenticated ROM downloads, redirect rejection, frame and controller input delivery, Play, Pause, Resume, Save State, Load State, Continue, Start Fresh, exit autosave, manual checkpoint recovery, device-scoped core settings across relaunch, and battery save synchronization on close. They use synthetic game bytes.
+The tests cover authenticated ROM downloads, redirect rejection, frame and controller input delivery, Play, Pause, Resume, Save State, Load State, Continue, Start Fresh, exit autosave, manual checkpoint recovery, device-scoped core settings across relaunch, reuse and removal in Downloaded Games, and battery save synchronization on close. They use synthetic game bytes.
 
 For an iPhone device build, populate `ios/game_host/cores` with `ios/game_host/build_cores.sh`. The native tvOS target uses the frameworks in `tvos/Frameworks/Cores`. Xcode embeds the available supported cores with their matching notices from `assets/licenses/cores`. Games remain browsable when their core is unavailable.
 

@@ -167,6 +167,14 @@ struct MoonfinSettingsView: View {
                 Toggle("Resume from Last Position", isOn: $resume)
                 Toggle("Autoplay Next Episode", isOn: $autoplayNextEpisode)
                     .accessibilityIdentifier("settings.autoplayNextEpisode")
+                if let account = accounts.active {
+                    NavigationLink {
+                        NativeGameDownloadsView(accountID: account.accountID)
+                    } label: {
+                        Label("Downloaded Games", systemImage: "arrow.down.circle")
+                    }
+                    .accessibilityIdentifier("settings.downloadedGames")
+                }
                 NavigationLink {
                     CaptionSettingsView()
                 } label: {

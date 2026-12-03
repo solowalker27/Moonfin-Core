@@ -152,6 +152,31 @@ final class MoonbaseGamesUITests: XCTestCase {
     }
 
     @MainActor
+    func testPlayingAGamePopulatesDownloadedGamesAndAllowsRemoval() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_GAME_UI_FIXTURE"] == "1", let address = environment["MOONFIN_GAMES_FIXTURE_URL"] else {
+            throw XCTSkip("Embed the simulator game core and run with the local Moonbase Games fixture.")
+        }
+        let app = openGameLibrary(from: address)
+        openGame(in: app)
+        tap(app.descendants(matching: .any)["games.play"].firstMatch)
+        let frame = app.images["games.frame"]
+        XCTAssertTrue(frame.waitForExistence(timeout: 15), app.debugDescription)
+        tap(app.buttons["games.close"])
+        XCTAssertTrue(frame.waitForNonExistence(timeout: 10))
+
+        let settings = app.navigationBars["Settings"]
+        for _ in 0..<4 where !settings.exists { tap(app.navigationBars.buttons.firstMatch) }
+        XCTAssertTrue(settings.waitForExistence(timeout: 10), app.debugDescription)
+        tap(app.descendants(matching: .any)["settings.downloadedGames"].firstMatch, scrolling: app)
+        XCTAssertTrue(app.navigationBars["Downloaded Games"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Forest Fox"].waitForExistence(timeout: 10), app.debugDescription)
+        tap(app.buttons["games.download.remove.fox"].firstMatch)
+        tap(app.alerts.buttons["Remove"].firstMatch)
+        XCTAssertTrue(app.staticTexts["No Downloaded Games"].waitForExistence(timeout: 10), app.debugDescription)
+    }
+
+    @MainActor
     private func openGameLibrary(from address: String) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()

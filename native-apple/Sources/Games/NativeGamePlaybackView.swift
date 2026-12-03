@@ -180,12 +180,18 @@ struct NativeGamePlaybackView: View {
         coreOptions = []
         coreSettings = nil
         coreOptionMessage = nil
-        let staging = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
-        defer { try? FileManager.default.removeItem(at: staging) }
+        let downloads = NativeGameDownloads.shared
+        var downloadLease: NativeGameDownloadLease?
         var batteryStore: NativeGameSaveStore?
         do {
-            let content = try await NativeGameContent.prepare(client: client, libraryID: libraryID, game: game, in: staging)
             let account = client.identity.account
+            let source = client.identity.companion?.baseURL ?? account.baseURL
+            let key = NativeGameDownloadKey(accountID: account.accountID, source: source, libraryID: libraryID, game: game)
+            let lease = try await downloads.acquire(key) { [client, libraryID, game] directory in
+                try await NativeGameContent.prepare(client: client, libraryID: libraryID, game: game, in: directory)
+            }
+            downloadLease = lease
+            let content = lease.content
             let location = try NativeGameSaveLocation(applicationSupportFor: account.accountID,
                 libraryID: libraryID, gameID: game.id, core: game.core ?? core.lastPathComponent)
             let store = NativeGameSaveStore(location: location, remote: client.saveRemote)
@@ -215,6 +221,7 @@ struct NativeGamePlaybackView: View {
             if !Task.isCancelled { failure = error.localizedDescription }
         }
         await runner.close()
+        if let downloadLease { await downloads.release(downloadLease) }
         if let batteryStore {
             // Leaving the view cancels play(), but the core has just flushed its battery save.
             Task { _ = try? await batteryStore.synchronize(.sram) }
