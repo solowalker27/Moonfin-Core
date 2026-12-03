@@ -64,11 +64,16 @@ final class ServerHTTPTransport: @unchecked Sendable {
         return try await session.data(for: request)
     }
 
-    func bytes(for request: URLRequest) async throws -> (URLSession.AsyncBytes, URLResponse) {
+    func bytes(for request: URLRequest, allowsRedirects: Bool = true) async throws -> (URLSession.AsyncBytes, URLResponse) {
         try beginRequest()
         defer { endRequest() }
         // AsyncBytes uses a task delegate to receive authentication challenges.
-        return try await session.bytes(for: request, delegate: session.delegate as? URLSessionTaskDelegate)
+        let delegate = session.delegate as? URLSessionTaskDelegate
+        if !allowsRedirects {
+            guard let authenticator = delegate as? ServerRedirects else { throw URLError(.badServerResponse) }
+            return try await session.bytes(for: request, delegate: DirectRead(authenticator: authenticator))
+        }
+        return try await session.bytes(for: request, delegate: delegate)
     }
 
     func download(for request: URLRequest) async throws -> (URL, URLResponse) {
@@ -99,6 +104,22 @@ final class ServerHTTPTransport: @unchecked Sendable {
         lock.withLock {
             users -= 1
             if retired && users == 0 { session.finishTasksAndInvalidate() }
+        }
+    }
+
+    private final class DirectRead: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+        let authenticator: ServerRedirects
+
+        init(authenticator: ServerRedirects) { self.authenticator = authenticator }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+                        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+            authenticator.urlSession(session, task: task, didReceive: challenge, completionHandler: completionHandler)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+            completionHandler(nil)
         }
     }
 }

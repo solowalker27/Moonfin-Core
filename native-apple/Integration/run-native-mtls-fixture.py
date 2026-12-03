@@ -48,11 +48,20 @@ def generate(directory):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def do_HEAD(self):
+        self.do_GET()
+
     def do_GET(self):
         url = urlsplit(self.path)
         path = url.path
         if self.server.media and path in ("/MediaDemo.mp4", "/MediaIgnoredRange.mp4", "/MediaIncorrectRange.mp4", "/MediaSlow.mp4"):
             self.serve_media(path)
+        elif self.server.hls and path == f"/Videos/{ITEM_ID}/redirect.m3u8":
+            self.send_response(302)
+            self.send_header("Location", f"/Videos/{ITEM_ID}/master.m3u8?api_key=synthetic-fixture")
+            self.end_headers()
+        elif path in self.server.hls:
+            self.serve_hls(path, parse_qs(url.query))
         elif self.server.media and path == f"/Videos/{ITEM_ID}/stream" and parse_qs(url.query).get("api_key") == ["synthetic-fixture"]:
             self.serve_media(path)
         elif self.server.media and path == f"/Plugins/Edl/ByItem/{ITEM_ID}" and parse_qs(url.query).get("mediaSourceId") == [SOURCE_ID]:
@@ -98,11 +107,56 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError):
             pass  # Resource loader discarded an unusable response or cancelled the request.
 
+    def serve_hls(self, path, query):
+        auth = self.headers.get("Authorization", "")
+        if isinstance(self.connection, ssl.SSLSocket) and (
+                'Token="synthetic-fixture"' not in auth or any(key.lower().replace("_", "") == "apikey" for key in query)):
+            self.response(401, {})
+            return
+        data, mime = self.server.hls[path]
+        print(f"Fixture HLS upstream {self.command} {path}", flush=True)
+        requested = self.headers.get("Range")
+        if not requested:
+            if path.endswith("/too-slow.ts"):
+                self.send_response(200)
+                self.send_header("Content-Type", mime)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                try:
+                    if self.command != "HEAD":
+                        self.wfile.write(data[:65536])
+                        self.wfile.flush()
+                        sleep(4)
+                        self.wfile.write(data[65536:])
+                except (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError):
+                    pass
+                return
+            self.respond(200, mime, data)
+            return
+        bounds = re.fullmatch(r"bytes=(\d+)-(\d*)", requested)
+        if not bounds or int(bounds[1]) >= len(data):
+            self.response(416, {})
+            return
+        start = int(bounds[1])
+        end = min(int(bounds[2]), len(data) - 1) if bounds[2] else len(data) - 1
+        self.send_response(206)
+        self.send_header("Content-Type", mime)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
+        self.send_header("Content-Length", str(end - start + 1))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data[start:end + 1])
+
     def do_POST(self):
         size = int(self.headers.get("Content-Length", "0"))
         body = json.loads(self.rfile.read(size))
         if self.path == "/Users/AuthenticateByName" and body == {"Username": "synthetic-viewer", "Pw": ""}:
             self.response(200, {"AccessToken": "synthetic-fixture", "User": {"Id": "synthetic-viewer", "Name": "Viewer"}})
+        elif self.server.hls and urlsplit(self.path).path == f"/Items/{ITEM_ID}/PlaybackInfo" and not body.get("EnableDirectPlay"):
+            self.response(200, {"MediaSources": [{"Id": SOURCE_ID, "SupportsDirectPlay": False,
+                "TranscodingUrl": f"/Videos/{ITEM_ID}/master.m3u8?api_key=synthetic-fixture",
+                "RunTimeTicks": 180000000, "Container": "mp4"}], "PlaySessionId": "fixture-hls"})
         elif self.server.media and urlsplit(self.path).path == f"/Items/{ITEM_ID}/PlaybackInfo" and body.get("EnableDirectPlay"):
             self.response(200, {"MediaSources": [{"Id": SOURCE_ID, "SupportsDirectPlay": True,
                                                    "RunTimeTicks": 180000000, "Container": "mp4"}],
@@ -118,16 +172,18 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        if self.command != "HEAD":
+            self.wfile.write(data)
 
     def log_message(self, *_):
         pass
 
 
-def start(stack, directory, verify_mode=None, media=None):
+def start(stack, directory, verify_mode=None, media=None, hls=None):
     server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Handler))
     server.other_port = None
     server.media = media
+    server.hls = hls or {}
     if verify_mode is not None:
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(directory / "server.pem", directory / "server.key")
@@ -145,7 +201,7 @@ def trust_only_disposable_simulator(simulator_id, directory):
     approved = any(device["udid"] == simulator_id and device["name"].startswith("Moonfin Disposable mTLS Probe")
                    for devices in inventory["devices"].values() for device in devices)
     if not approved:
-        raise RuntimeError("Progressive mode requires a disposable simulator named Moonfin Disposable mTLS Probe…")
+        raise RuntimeError("Playback modes require a disposable simulator named Moonfin Disposable mTLS Probe…")
     subprocess.run(["xcrun", "simctl", "keychain", simulator_id, "add-root-cert", str(directory / "ca.pem")], check=True)
 
 
@@ -153,7 +209,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("simulator_id")
     parser.add_argument("--derived-data")
-    parser.add_argument("--progressive", action="store_true", help="Exercise signed AVPlayer playback on a disposable simulator with an ephemeral trusted CA.")
+    playback = parser.add_mutually_exclusive_group()
+    playback.add_argument("--progressive", action="store_true", help="Exercise signed progressive AVPlayer playback.")
+    playback.add_argument("--hls", action="store_true", help="Exercise signed adaptive AVPlayer playback through scoped local HLS.")
     parser.add_argument("--test-without-building", action="store_true", help="Reuse a signed test bundle in --derived-data.")
     args = parser.parse_args()
     if args.test_without_building and not args.derived_data:
@@ -163,18 +221,22 @@ def main():
         directory = Path(work)
         generate(directory)
         media = None
+        hls = None
         untrusted_origin = ""
-        if args.progressive:
+        if args.progressive or args.hls:
             trust_only_disposable_simulator(args.simulator_id, directory)
-            media = (ROOT / "native-apple/Resources/Demo.mp4").read_bytes()
+            sample = ROOT / "native-apple/Resources/Demo.mp4"
+            media = sample.read_bytes()
             untrusted_directory = directory / "untrusted"
             untrusted_directory.mkdir()
             generate(untrusted_directory)
             untrusted = start(stack, untrusted_directory, ssl.CERT_NONE, media)
             untrusted_origin = f"https://127.0.0.1:{untrusted.server_port}"
-        required = start(stack, directory, ssl.CERT_REQUIRED, media)
+        if args.hls:
+            hls = make_hls(directory)
+        required = start(stack, directory, ssl.CERT_REQUIRED, media, hls)
         optional = start(stack, directory, ssl.CERT_OPTIONAL, media)
-        plain = start(stack, directory)
+        plain = start(stack, directory, hls=hls)
         required.other_port = optional.server_port
         environment = dict(os.environ,
             TEST_RUNNER_MOONFIN_MTLS_REQUIRED=f"https://127.0.0.1:{required.server_port}",
@@ -183,18 +245,51 @@ def main():
             TEST_RUNNER_MOONFIN_MTLS_ANCHOR=str(directory / "ca.der"),
             TEST_RUNNER_MOONFIN_MTLS_UNTRUSTED=untrusted_origin,
             TEST_RUNNER_MOONFIN_MTLS_BUNDLE=str(directory / "disposable-client.p12"),
-            TEST_RUNNER_MOONFIN_MTLS_PROGRESSIVE="1" if args.progressive else "0")
+            TEST_RUNNER_MOONFIN_MTLS_PROGRESSIVE="1" if args.progressive else "0",
+            TEST_RUNNER_MOONFIN_MTLS_HLS="1" if args.hls else "0")
         result = results / "ClientCertificates.xcresult"
         print(f"XCTest results: {result}", flush=True)
-        tests = ["-only-testing:MoonfinNativeTests/CertificateProgressivePlaybackTests"] if args.progressive else [
-            "-only-testing:MoonfinNativeTests/ServerClientCertificateTests",
-            "-only-testing:MoonfinNativeUITests/ClientCertificateUITests"]
+        if args.hls:
+            tests = ["-only-testing:MoonfinNativeTests/ProtectedHLSPlaybackTests"]
+        elif args.progressive:
+            tests = ["-only-testing:MoonfinNativeTests/CertificateProgressivePlaybackTests"]
+        else:
+            tests = ["-only-testing:MoonfinNativeTests/ServerClientCertificateTests",
+                     "-only-testing:MoonfinNativeUITests/ClientCertificateUITests"]
         subprocess.run([
             "xcodebuild", "-project", "native-apple/MoonfinNative.xcodeproj", "-scheme", "MoonfinNative",
             "-destination", f"platform=iOS Simulator,id={args.simulator_id}", "-parallel-testing-enabled", "NO", "-jobs", "2",
             "-derivedDataPath", args.derived_data or str(directory / "DerivedData"), "-resultBundlePath", str(result),
             *tests, "test-without-building" if args.test_without_building else "test",
         ], check=True, cwd=ROOT, env=environment)
+
+
+def make_hls(directory):
+    sample = directory / "hls-sample.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=duration=18:size=320x180:rate=24",
+                    "-f", "lavfi", "-i", "sine=frequency=550:duration=18", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    "-preset", "fast", "-g", "48", "-keyint_min", "48", "-sc_threshold", "0", "-c:a", "aac", "-shortest",
+                    str(sample)], cwd=directory, check=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-i", str(sample), "-c", "copy", "-hls_time", "2",
+                    "-hls_playlist_type", "vod", "-hls_flags", "independent_segments",
+                    "-hls_segment_filename", "segment%02d.ts", "variant.m3u8"],
+                   cwd=directory, check=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-i", str(sample), "-c", "copy", "-hls_time", "2",
+                    "-hls_playlist_type", "vod", "-hls_segment_type", "fmp4", "-hls_flags", "single_file",
+                    "-hls_segment_filename", "fragments.mp4", "fragmented.m3u8"], cwd=directory, check=True)
+    path = f"/Videos/{ITEM_ID}/"
+    mime = "application/vnd.apple.mpegurl"
+    master = b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=494000\nvariant.m3u8?ApiKey=synthetic-fixture\n"
+    source = (directory / "variant.m3u8").read_text()
+    variant = "\n".join(line if line.startswith("#") or not line else line + "?api_key=synthetic-fixture"
+                        for line in source.splitlines()).encode() + b"\n"
+    files = {path + "master.m3u8": (master, mime), path + "variant.m3u8": (variant, mime)}
+    files.update((path + segment.name, (segment.read_bytes(), "video/mp2t")) for segment in directory.glob("segment*.ts"))
+    files[path + "fragmented.m3u8"] = ((directory / "fragmented.m3u8").read_bytes(), mime)
+    files[path + "fragments.mp4"] = ((directory / "fragments.mp4").read_bytes(), "video/mp4")
+    files[path + "slow.m3u8"] = (b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\ntoo-slow.ts\n#EXT-X-ENDLIST\n", mime)
+    files[path + "too-slow.ts"] = ((directory / "segment00.ts").read_bytes(), "video/mp2t")
+    return files
 
 
 if __name__ == "__main__":

@@ -29,6 +29,7 @@ final class NativePlayerSession {
 
     let player = AVPlayer()
     @ObservationIgnored private var certificatePlayback: CertificateProgressivePlayback?
+    @ObservationIgnored private var protectedHLS: ProtectedHLSPlayback?
     private let mediaTracks = NativeMediaTracks()
     private(set) var isLoading = true
     #if MOONFIN_AETHER_COMPATIBILITY
@@ -969,9 +970,13 @@ final class NativePlayerSession {
     private struct PreparedItem {
         let playerItem: AVPlayerItem
         let certificate: CertificateProgressivePlayback?
+        var hls: ProtectedHLSPlayback?
     }
 
-    private func prepareItem(for stream: PlaybackServer.Stream) throws -> PreparedItem {
+    private func prepareItem(for stream: PlaybackServer.Stream) async throws -> PreparedItem {
+        if let hls = try await ProtectedHLSPlayback.prepare(url: stream.url, request: request) {
+            return PreparedItem(playerItem: hls.item, certificate: nil, hls: hls)
+        }
         let certificate = try CertificateProgressivePlayback(url: stream.url, method: stream.method,
                                                               isLive: request.isLive, serverURL: request.serverURL)
         return PreparedItem(playerItem: certificate?.item ?? AVPlayerItem(url: stream.url), certificate: certificate)
@@ -979,10 +984,13 @@ final class NativePlayerSession {
 
     private func replaceNativeItem(with item: PreparedItem?) {
         let previous = certificatePlayback
+        let previousHLS = protectedHLS
         certificatePlayback = item?.certificate
-        player.allowsExternalPlayback = certificatePlayback == nil
+        protectedHLS = item?.hls
+        player.allowsExternalPlayback = certificatePlayback == nil && protectedHLS == nil
         player.replaceCurrentItem(with: item?.playerItem)
         previous?.cancelRequests()
+        previousHLS?.close()
     }
 
     private func install(stream: PlaybackServer.Stream, policy: EdlPlaybackPolicy?, initialTime: Double, attempt: Int,
@@ -998,12 +1006,15 @@ final class NativePlayerSession {
         }
         let prepared: PreparedItem
         do {
-            prepared = try preparedItem ?? prepareItem(for: stream)
+            if let preparedItem { prepared = preparedItem }
+            else { prepared = try await prepareItem(for: stream) }
         } catch {
+            guard attempt == generation, !Task.isCancelled else { return }
             isLoading = false
             prompt = .playback(error.localizedDescription, canTranscode: canTranscode)
             return
         }
+        guard attempt == generation, !Task.isCancelled else { return }
         let item = prepared.playerItem
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: request.isAudio ? .default : .moviePlayback)
         replaceNativeItem(with: prepared)
@@ -1078,10 +1089,14 @@ final class NativePlayerSession {
             }
 
             let item: PreparedItem
-            do { item = try prepareItem(for: replacement) }
+            do { item = try await prepareItem(for: replacement) }
             catch {
                 release(stream: replacement, from: server)
                 throw error
+            }
+            guard generation == attempt, !Task.isCancelled else {
+                release(stream: replacement, from: server)
+                return
             }
             await installPlexReplacement(replacement, replacing: previous, from: server,
                                         prepared: item, position: position,
@@ -1150,7 +1165,7 @@ final class NativePlayerSession {
         let replacement = try await server.replacingBurnedSubtitle(id, in: previous)
         let prepared: PreparedItem
         do {
-            prepared = try prepareItem(for: replacement)
+            prepared = try await prepareItem(for: replacement)
             guard try await prepared.playerItem.asset.load(.isPlayable) else {
                 throw PlaybackFailure("Plex could not open playback with the selected subtitle.")
             }
@@ -1189,7 +1204,7 @@ final class NativePlayerSession {
         let replacement = try await server.resolveQuality(choice, replacing: previous, position: currentMediaTime)
         let prepared: PreparedItem
         do {
-            prepared = try prepareItem(for: replacement)
+            prepared = try await prepareItem(for: replacement)
             guard try await prepared.playerItem.asset.load(.isPlayable) else {
                 throw PlaybackFailure("The server could not open playback at the selected bitrate.")
             }
