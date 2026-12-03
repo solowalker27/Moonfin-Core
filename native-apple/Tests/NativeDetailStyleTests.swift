@@ -4,9 +4,11 @@ import XCTest
 
 final class NativeDetailStyleTests: XCTestCase {
     func testSupportedFlutterStylesDriveDistinctVideoPresentation() {
-        XCTAssertEqual(NativeDetailStyle.allCases.map(\.rawValue), ["classic", "nouveau", "minimalist", "stage", "premiere"])
+        XCTAssertEqual(NativeDetailStyle.allCases.map(\.rawValue), ["classic", "modern", "nouveau", "minimalist", "stage", "premiere", "frost"])
         XCTAssertEqual(NativeDetailStyle.classic.effective(for: "Movie"), .classic)
         XCTAssertEqual(NativeDetailStyle.premiere.effective(for: "Series"), .premiere)
+        XCTAssertEqual(NativeDetailStyle.modern.effective(for: "Series"), .modern)
+        XCTAssertEqual(NativeDetailStyle.frost.effective(for: "Season"), .frost)
         XCTAssertEqual(NativeDetailStyle.nouveau.effective(for: "Movie"), .nouveau)
         XCTAssertEqual(NativeDetailStyle.stage.effective(for: "Series"), .stage)
         XCTAssertEqual(NativeDetailStyle.minimalist.effective(for: "Episode"), .minimalist)
@@ -14,6 +16,17 @@ final class NativeDetailStyleTests: XCTestCase {
         XCTAssertEqual(NativeDetailStyle.minimalist.effective(for: "Photo"), .nouveau)
         XCTAssertEqual(NativeDetailStyle.stage.effective(for: "MusicAlbum"), .nouveau)
         XCTAssertEqual(NativeDetailStyle.premiere.effective(for: "Photo"), .nouveau)
+        XCTAssertEqual(NativeDetailStyle.frost.effective(for: "Photo"), .nouveau)
+    }
+
+    func testModernAndFrostChoicesRoundTripIndependentlyForTwoProfiles() {
+        var preferences = NativeDetailStylePreferences(data: Data())
+        preferences.set(.modern, for: "first-server/alex")
+        preferences.set(.frost, for: "second-server/alex")
+        let reopened = NativeDetailStylePreferences(data: preferences.data)
+        XCTAssertEqual(reopened.style(for: "first-server/alex"), .modern)
+        XCTAssertEqual(reopened.style(for: "second-server/alex"), .frost)
+        XCTAssertEqual(reopened.style(for: "first-server/guest"), .nouveau)
     }
 
     func testPremiereFitsTheFirstScreenOnLandscapeAndUsesAProportionalPortraitBackdrop() {

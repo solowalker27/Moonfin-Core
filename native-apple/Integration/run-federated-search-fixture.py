@@ -188,6 +188,12 @@ class FixtureHandler(BaseHTTPRequestHandler):
         elif self.trailer_fallback and server == "scope" and path == "/Users/fixture/Items/linked":
             self.reply({"Id": "linked", "Name": "Linked Feature", "Type": "Movie", "ProviderIds": {"Tmdb": "5500"},
                         "RemoteTrailers": [{"Name": "Server Preview", "Url": "https://www.youtube.com/watch?v=SQsSqU2S8dk"}]})
+        elif self.personal_rating and server == "scope" and path == "/Items/shared/SpecialFeatures":
+            if query == {"UserId": ["fixture"]}:
+                self.page([{"Id": "making-of", "Name": "Authenticated Making Of", "Type": "Video",
+                            "ExtraType": "BehindTheScenes"}])
+            else:
+                self.send_error(403)
         elif path == "/Users/fixture/Items/shared":
             item = self.movie(server, "Feature Details")
             if self.trailer_fallback and server == "scope":

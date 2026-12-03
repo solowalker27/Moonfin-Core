@@ -288,6 +288,62 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertTrue(play.waitForExistence(timeout: timeout))
     }
 
+    func testModernKeepsSeasonAndEpisodeTabsAndDirectPlayback() {
+        verifyTabbedSeries(style: "modern", title: "Modern")
+    }
+
+    func testFrostKeepsEpisodeNavigationAndPlaybackInItsBottomDock() {
+        verifyTabbedSeries(style: "frost", title: "Frost")
+    }
+
+    private func verifyTabbedSeries(style: String, title: String) {
+        let app = launchDemo(extraArguments: ["--fresh"])
+        for id in ["setup.continue", "setup.appearance.continue", "setup.homeRows.continue"] {
+            let next = app.buttons[id]
+            XCTAssertTrue(next.waitForExistence(timeout: timeout))
+            next.tap()
+        }
+        let option = app.buttons["setup.detailStyle.style.\(style)"]
+        let setup = app.scrollViews["setup.detailStyle.content"]
+        for _ in 0..<5 where !option.isHittable { setup.swipeUp() }
+        XCTAssertTrue(option.isHittable)
+        option.tap()
+        XCTAssertEqual(element("setup.detailStyle.preview", in: app).value as? String, title)
+        finishDetailSetup(in: app)
+
+        let series = app.buttons["catalog.item.harbor-lights"].firstMatch
+        for _ in 0..<5 where !series.isHittable { app.swipeUp() }
+        XCTAssertTrue(series.isHittable)
+        series.tap()
+        XCTAssertTrue(element("detail.style.\(style)", in: app).waitForExistence(timeout: timeout))
+        let episodes = app.buttons["detail.tabs.episodes"]
+        for _ in 0..<5 where !episodes.isHittable { app.swipeUp() }
+        XCTAssertTrue(episodes.isHittable)
+
+        if style == "modern" {
+            XCTAssertTrue(app.buttons["detail.tabs.seasons"].isSelected)
+            XCTAssertTrue(app.buttons["catalog.item.harbor-lights-1"].waitForExistence(timeout: timeout))
+        } else {
+            XCTAssertTrue(app.buttons["detail.tabs.overview"].isSelected)
+            let dock = element("detail.frost.actions", in: app)
+            XCTAssertTrue(dock.exists)
+            XCTAssertGreaterThan(dock.frame.midY, app.frame.midY)
+            XCTAssertTrue(app.buttons["detail.play-container"].isHittable)
+        }
+        episodes.tap()
+        let episode = app.buttons["catalog.item.harbor-lights-night-watch"].firstMatch
+        for _ in 0..<5 where !episode.isHittable { app.swipeUp() }
+        XCTAssertTrue(episode.isHittable)
+        XCTAssertTrue(episodes.isSelected)
+        if style == "frost" { XCTAssertTrue(app.buttons["catalog.item.harbor-lights-1"].exists) }
+        episode.tap()
+        XCTAssertTrue(element("detail.style.\(style)", in: app).waitForExistence(timeout: timeout))
+        let play = app.buttons["detail.play"]
+        for _ in 0..<5 where !play.isHittable { app.swipeUp() }
+        XCTAssertTrue(play.isHittable)
+        openAndCloseNativePlayback(in: app, play: play)
+    }
+
     func testPremiereCanBePreviewedAndSkippedAtTheLargestTextSize() {
         let app = launchDemo(extraArguments: ["--fresh", "-UIPreferredContentSizeCategoryName",
                                                "UICTContentSizeCategoryAccessibilityXXXL"])

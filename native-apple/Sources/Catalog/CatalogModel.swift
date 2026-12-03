@@ -209,7 +209,7 @@ final class CatalogModel {
         let route: MediaServer.Endpoint
         switch item.type {
         case "Series": route = .seasons(item.id)
-        case "Season" where item.seriesID != nil: route = .episodes(seriesID: item.seriesID ?? "", seasonID: item.id)
+        case "Season" where item.seriesID != nil: return try await episodes(seriesID: item.seriesID ?? "", seasonID: item.id)
         case "Playlist": route = .playlist(item.id)
         case "MusicArtist": route = .artistItems(item.id)
         case "MusicAlbum": route = .albumTracks(item.id)
@@ -219,16 +219,19 @@ final class CatalogModel {
         return try await server.page(route).items
     }
 
+    func episodes(seriesID: String, seasonID: String? = nil) async throws -> [MediaItem] {
+        guard let server else {
+            return Self.demoEpisodes.filter { $0.seriesID == seriesID && (seasonID == nil || $0.seasonID == seasonID) }
+        }
+        return try await server.page(.episodes(seriesID: seriesID, seasonID: seasonID)).items
+    }
+
     func containerPlayback(
         for container: MediaItem, resume: Bool, loadedChildren: [MediaItem]
     ) async throws -> ContainerPlaybackPlan? {
         let entries: [MediaItem]
         if container.type == "Series" {
-            entries = if let server {
-                try await server.page(.episodes(seriesID: container.id, seasonID: nil)).items
-            } else {
-                Self.demoEpisodes.filter { $0.seriesID == container.id }
-            }
+            entries = try await episodes(seriesID: container.id)
         } else if !loadedChildren.isEmpty {
             entries = loadedChildren
         } else {

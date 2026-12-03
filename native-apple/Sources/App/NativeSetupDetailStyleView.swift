@@ -88,6 +88,16 @@ private struct NativeDetailStylePreview: View {
                     NativeTitleClassic(posterWidth: 96, summaryMinimum: 126, prefersStacked: stacks,
                                        poster: artwork(item, wide: false), summary: information(item, centered: stacks),
                                        actions: playLabel)
+                case .modern:
+                    NativeTitleBackdropHeader(minimumHeight: 190, inset: 12, alignment: .leading,
+                        artwork: MediaArtwork(catalog: catalog, item: item, wide: true),
+                        information: information(item), actions: playLabel)
+                        .clipShape(.rect(cornerRadius: 12))
+                    HStack(spacing: 12) {
+                        Text("Details")
+                        Text("Similar")
+                    }
+                    .font(.caption.weight(.semibold))
                 case .stage:
                     NativeTitleStage(posterWidth: 96, summaryMinimum: 126, poster: artwork(item, wide: false),
                                      primary: playLabel, summary: information(item))
@@ -100,12 +110,31 @@ private struct NativeDetailStylePreview: View {
                     information(item)
                     playLabel
                 case .premiere:
-                    NativeTitlePremiere(minimumHeight: 220, inset: 12, artwork: MediaArtwork(catalog: catalog, item: item, wide: true),
+                    NativeTitleBackdropHeader(minimumHeight: 220, inset: 12, artwork: MediaArtwork(catalog: catalog, item: item, wide: true),
                         information: VStack(spacing: 6) {
                             Text(item.name).font(.headline)
                             Text(item.metadata).font(.caption).foregroundStyle(.secondary)
                         }, actions: playLabel)
                         .clipShape(.rect(cornerRadius: 12))
+                case .frost:
+                    VStack(spacing: 10) {
+                        ZStack(alignment: .bottom) {
+                            artwork(item, wide: true)
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(item.name).font(.headline)
+                                HStack(spacing: 12) {
+                                    Text("Overview")
+                                    Text("Details")
+                                }
+                                .font(.caption.weight(.semibold))
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(14)
+                            .modifier(NativeFrostPanel())
+                            .padding(8)
+                        }
+                        playLabel
+                    }
                 }
             }
         }

@@ -1,23 +1,24 @@
 import SwiftUI
 
-struct NativeTitlePremiere<Artwork: View, Information: View, Actions: View>: View {
+struct NativeTitleBackdropHeader<Artwork: View, Information: View, Actions: View>: View {
     let minimumHeight: CGFloat
     let inset: CGFloat
+    var alignment: HorizontalAlignment = .center
     let artwork: Artwork
     let information: Information
     let actions: Actions
 
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(alignment: alignment, spacing: 14) {
             information
             actions
         }
-        .multilineTextAlignment(.center)
-        .frame(maxWidth: 780)
+        .multilineTextAlignment(alignment == .leading ? .leading : .center)
+        .frame(maxWidth: 780, alignment: .init(horizontal: alignment, vertical: .center))
         .padding(.horizontal, inset)
         .padding(.top, 28)
         .padding(.bottom, 20)
-        .frame(maxWidth: .infinity, minHeight: minimumHeight, alignment: .bottom)
+        .frame(maxWidth: .infinity, minHeight: minimumHeight, alignment: .init(horizontal: alignment, vertical: .bottom))
         .background {
             artwork.overlay {
                 LinearGradient(stops: [

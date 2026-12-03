@@ -29,11 +29,21 @@ final class FederatedSearchUITests: XCTestCase {
 
     @MainActor
     func testClassicAndPremiereKeepAuthenticatedPersonalRatingAvailable() throws {
+        try verifyAuthenticatedRating(in: [("classic", "Classic"), ("premiere", "Premiere")], showsExtras: false)
+    }
+
+    @MainActor
+    func testModernAndFrostKeepAuthenticatedRatingsFavoritesAndExtras() throws {
+        try verifyAuthenticatedRating(in: [("modern", "Modern"), ("frost", "Frost")], showsExtras: true)
+    }
+
+    @MainActor
+    private func verifyAuthenticatedRating(in styles: [(id: String, name: String)], showsExtras: Bool) throws {
         let fixture = try fixtureURL()
         let app = launchChooser()
         signIn(on: fixture.appendingPathComponent("scope"), with: app, password: nil)
 
-        for (style, name) in [("classic", "Classic"), ("premiere", "Premiere")] {
+        for (style, name) in styles {
             let settings = app.tabBars.buttons["Settings"]
             for _ in 0..<4 where !settings.isHittable { app.swipeDown() }
             tap(settings)
@@ -54,7 +64,7 @@ final class FederatedSearchUITests: XCTestCase {
             XCTAssertTrue(detail.waitForExistence(timeout: 10), name)
             let rating = app.buttons["detail.personal-rating"]
             for _ in 0..<5 where !rating.isHittable { app.swipeUp() }
-            if style == "classic" {
+            if style == styles.first?.id {
                 tap(rating)
                 tap(app.buttons["Like"])
                 XCTAssertEqual(rating.value as? String, "Liked")
@@ -65,7 +75,14 @@ final class FederatedSearchUITests: XCTestCase {
                 XCTAssertEqual(rating.value as? String, "Unrated")
             }
             XCTAssertEqual(app.buttons["detail.favorite"].label, "Remove from Favorites")
-            if style == "classic" {
+            if showsExtras {
+                let extras = app.buttons["detail.tabs.extras"]
+                for _ in 0..<5 where !extras.isHittable { app.swipeUp() }
+                tap(extras)
+                XCTAssertTrue(extras.isSelected)
+                XCTAssertTrue(app.buttons["Authenticated Making Of"].waitForExistence(timeout: 10))
+            }
+            if style == styles.first?.id {
                 tap(app.navigationBars["Details"].buttons.firstMatch)
                 let keyboard = app.keyboards.firstMatch
                 if keyboard.exists {

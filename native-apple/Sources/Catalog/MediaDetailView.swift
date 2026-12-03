@@ -30,6 +30,7 @@ struct MediaDetailView: View {
     @State private var metadataAccountID: String?
     @State private var playbackPreparation: Task<Void, Never>?
     @State private var showsMinimalistDetails = false
+    @State private var titleSectionSelection = NativeTitleSectionSelection()
     @AppStorage("resumePlayback") private var resumePlayback = true
     @AppStorage(TrailerPlaybackPreferences.storageKey) private var trailerPreferencesData = Data()
     @AppStorage(NativeDetailStylePreferences.storageKey) private var detailStyleData = Data()
@@ -104,6 +105,11 @@ struct MediaDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .task(id: item.id) { await load() }
+        .onChange(of: detailStyle) {
+            titleSectionSelection = NativeTitleSectionSelection()
+            titleSectionSelection.update(visibleTitleSections)
+        }
+        .onChange(of: visibleTitleSections, initial: true) { titleSectionSelection.update(visibleTitleSections) }
         .task(id: trailerLookup) { await discoverTrailer(trailerLookup) }
         .task(id: metadataSession) {
             metadataAccountID = nil
@@ -180,6 +186,10 @@ struct MediaDetailView: View {
                 #endif
                 detailScroll(premiereHeight: NativeDetailStyle.premiereHeroHeight(for: geometry.size, fillsViewport: fillsViewport))
             }
+        case .modern:
+            modernDetail
+        case .frost:
+            frostDetail
         case .nouveau, .minimalist, .stage:
             detailScroll()
         }
@@ -251,7 +261,7 @@ struct MediaDetailView: View {
                         overview
                     })
             case .premiere:
-                NativeTitlePremiere(minimumHeight: premiereHeight ?? 360, inset: CatalogLayout.inset,
+                NativeTitleBackdropHeader(minimumHeight: premiereHeight ?? 360, inset: CatalogLayout.inset,
                     artwork: MediaArtwork(catalog: catalog, item: current, wide: true, prominent: true),
                     information: VStack(spacing: 10) {
                         title
@@ -260,11 +270,133 @@ struct MediaDetailView: View {
                     }, actions: actions)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("detail.premiere.hero")
+            case .modern, .frost:
+                EmptyView()
             }
         }
         #if os(tvOS)
         .focusSection()
         #endif
+    }
+
+    private var modernDetail: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                NativeTitleBackdropHeader(minimumHeight: artHeight, inset: CatalogLayout.inset, alignment: .leading,
+                    artwork: MediaArtwork(catalog: catalog, item: current, wide: true, prominent: true),
+                    information: VStack(alignment: .leading, spacing: 10) {
+                        title
+                        titleMetadata
+                        playbackStatus
+                        overview
+                    }, actions: actions)
+                VStack(alignment: .leading, spacing: 12) { additionalActions }
+                    .padding(.horizontal, CatalogLayout.inset)
+                titleTabs
+                selectedTitleContent
+            }
+            .padding(.bottom, CatalogLayout.inset)
+        }
+    }
+
+    private var frostDetail: some View {
+        NativeTitleFrost(artwork: MediaArtwork(catalog: catalog, item: current, wide: true, prominent: true),
+            panel: VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 8) {
+                    title
+                    titleMetadata
+                    playbackStatus
+                }
+                .padding(.horizontal, CatalogLayout.inset)
+                titleTabs
+                selectedTitleContent
+            }, actions: ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { actionButtons }
+                ScrollView(.horizontal) {
+                    HStack(spacing: 10) { actionButtons }
+                }
+            })
+    }
+
+    private var visibleTitleSections: [NativeTitleSection] {
+        var sections: Set<NativeTitleSection> = []
+        if current.people?.isEmpty == false { sections.insert(.cast) }
+        if !trailers.isEmpty && linkedTrailers.isEmpty { sections.insert(.trailers) }
+        if !extras.isEmpty { sections.insert(.extras) }
+        if !related.isEmpty { sections.insert(.related) }
+        if !reviews.isEmpty { sections.insert(.reviews) }
+        if !metadata.isEmpty || current.mediaSources?.isEmpty == false || current.communityRating != nil {
+            sections.insert(.details)
+        }
+        return NativeTitleSection.available(for: detailStyle, itemType: current.type, loaded: sections,
+            allowsExpandedInformation: !kidsModePolicy.enabled)
+    }
+
+    @ViewBuilder private var titleTabs: some View {
+        if !visibleTitleSections.isEmpty {
+            NativeTitleSectionTabs(sections: visibleTitleSections, selection: titleSectionSelection.resolved(in: visibleTitleSections),
+                inset: CatalogLayout.inset, select: { titleSectionSelection.select($0) })
+        }
+    }
+
+    @ViewBuilder private var selectedTitleContent: some View {
+        switch titleSectionSelection.resolved(in: visibleTitleSections) {
+        case .overview:
+            VStack(alignment: .leading, spacing: 14) {
+                overview
+                additionalActions
+            }
+            .padding(.horizontal, CatalogLayout.inset)
+        case .seasons: childSection
+        case .episodes: titleEpisodes
+        case .cast:
+            if let people = current.people { personShelf(people) }
+        case .trailers: shelf("Trailers", items: trailers, wide: true)
+        case .extras: shelf("Extras", items: extras, wide: true)
+        case .related: shelf("More Like This", items: related)
+        case .reviews: TitleReviewsShelf(reviews: reviews)
+        case .details: titleFacts
+        case nil: EmptyView()
+        }
+    }
+
+    @ViewBuilder private var titleEpisodes: some View {
+        if current.type == "Season" {
+            childSection
+        } else {
+            let isSeries = current.type == "Series"
+            if isSeries && detailStyle == .frost { childSection }
+            if let seriesID = isSeries ? current.id : current.seriesID {
+                let seasonID = isSeries ? nil : (current.seasonContextID ?? current.seasonID).flatMap { $0.isEmpty ? nil : $0 }
+                let seasonNumber = isSeries ? nil : (current.seasonContextNumber ?? current.parentIndexNumber)
+                NativeTitleEpisodes(catalog: catalog, seriesID: seriesID, seasonID: seasonID,
+                    seasonNumber: seasonNumber) { episodes in
+                    shelf("Episodes", items: episodes, wide: true)
+                }
+                .id("\(seriesID):\(seasonID ?? ""):\(seasonNumber ?? -1)")
+            }
+        }
+    }
+
+    private var titleFacts: some View {
+        let source = current.mediaSources?.first { $0.id == mediaSourceID } ?? current.mediaSources?.first
+        let version = source.flatMap { source in
+            if let name = source.name, !name.isEmpty { return name }
+            return source.container?.uppercased()
+        }
+        return VStack(alignment: .leading, spacing: 10) {
+            if !metadata.isEmpty { Text(metadata) }
+            if let communityRating = current.communityRating {
+                LabeledContent("Community Rating", value: communityRating.formatted(.number.precision(.fractionLength(1))))
+            }
+            if let version, !version.isEmpty {
+                LabeledContent("Version", value: version)
+            }
+            if metadata.isEmpty && current.communityRating == nil && (version?.isEmpty ?? true) {
+                Text("No additional details.").foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, CatalogLayout.inset)
     }
 
     private var backdrop: some View {
@@ -728,6 +860,53 @@ struct MediaDetailView: View {
             defer { updating = false }
             do { try await operation() }
             catch { message = error.localizedDescription }
+        }
+    }
+}
+
+private struct NativeTitleEpisodes<Content: View>: View {
+    let catalog: CatalogModel
+    let seriesID: String
+    let seasonID: String?
+    let seasonNumber: Int?
+    let content: ([MediaItem]) -> Content
+
+    @Environment(\.kidsModePolicy) private var kidsModePolicy
+    @State private var episodes: [MediaItem]?
+    @State private var failed = false
+    @State private var attempt = 0
+
+    var body: some View {
+        Group {
+            if let episodes {
+                let visible = kidsModePolicy.visibleItems(episodes)
+                if visible.isEmpty {
+                    Text("No episodes found.").foregroundStyle(.secondary).padding(.horizontal, CatalogLayout.inset)
+                } else {
+                    content(visible)
+                }
+            } else if failed {
+                Button("Retry Loading Episodes", systemImage: "arrow.clockwise") { attempt += 1 }
+                    .padding(.horizontal, CatalogLayout.inset)
+            } else {
+                ProgressView("Loading Episodes").padding(.horizontal, CatalogLayout.inset)
+            }
+        }
+        .task(id: attempt) {
+            failed = false
+            do {
+                let loaded = try await catalog.episodes(seriesID: seriesID, seasonID: seasonID)
+                try Task.checkCancellation()
+                if seasonID == nil, let seasonNumber {
+                    episodes = loaded.filter { $0.parentIndexNumber == seasonNumber }
+                } else {
+                    episodes = loaded
+                }
+            } catch where Task.isCancelled {
+                return
+            } catch {
+                failed = true
+            }
         }
     }
 }

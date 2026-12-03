@@ -1,0 +1,78 @@
+import SwiftUI
+
+enum NativeTitleSection: String, Identifiable {
+    case overview, seasons, episodes, cast, trailers, extras, related, reviews, details
+
+    var id: String { rawValue }
+
+    var title: Text {
+        switch self {
+        case .overview: Text("Overview")
+        case .seasons: Text("Seasons")
+        case .episodes: Text("Episodes")
+        case .cast: Text("Cast")
+        case .trailers: Text("Trailers")
+        case .extras: Text("Extras")
+        case .related: Text("Similar")
+        case .reviews: Text("Reviews")
+        case .details: Text("Details")
+        }
+    }
+
+    static func available(for style: NativeDetailStyle, itemType: String, loaded: Set<Self>,
+                          allowsExpandedInformation: Bool) -> [Self] {
+        guard style == .modern || style == .frost else { return [] }
+        var sections: [Self] = []
+        if style == .frost { sections.append(.overview) }
+        if style == .modern && itemType == "Series" { sections.append(.seasons) }
+        if ["Series", "Season", "Episode"].contains(itemType) { sections.append(.episodes) }
+        if allowsExpandedInformation {
+            sections += [Self.cast, .trailers, .extras, .related, .reviews].filter(loaded.contains)
+            if style == .frost || loaded.contains(.details) { sections.append(.details) }
+        }
+        return sections
+    }
+}
+
+struct NativeTitleSectionSelection {
+    private(set) var selected: NativeTitleSection?
+
+    mutating func select(_ section: NativeTitleSection) {
+        selected = section
+    }
+
+    mutating func update(_ available: [NativeTitleSection]) {
+        selected = resolved(in: available)
+    }
+
+    func resolved(in available: [NativeTitleSection]) -> NativeTitleSection? {
+        if let selected, available.contains(selected) { return selected }
+        return available.first
+    }
+}
+
+struct NativeTitleSectionTabs: View {
+    let sections: [NativeTitleSection]
+    let selection: NativeTitleSection?
+    let inset: CGFloat
+    let select: (NativeTitleSection) -> Void
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                ForEach(sections) { section in
+                    Button { select(section) } label: { section.title }
+                        .buttonStyle(.bordered)
+                        .tint(section == selection ? .accentColor : nil)
+                        .accessibilityAddTraits(section == selection ? .isSelected : [])
+                        .accessibilityIdentifier("detail.tabs.\(section.id)")
+                }
+            }
+        }
+        .contentMargins(.horizontal, inset, for: .scrollContent)
+        .accessibilityIdentifier("detail.tabs")
+        #if os(tvOS)
+        .focusSection()
+        #endif
+    }
+}

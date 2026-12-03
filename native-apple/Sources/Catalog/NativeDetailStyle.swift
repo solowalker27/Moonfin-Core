@@ -2,30 +2,36 @@ import SwiftUI
 
 enum NativeDetailStyle: String, CaseIterable, Codable, Identifiable {
     case classic
+    case modern
     case nouveau
     case minimalist
     case stage
     case premiere
+    case frost
 
     var id: String { rawValue }
 
     var title: Text {
         switch self {
         case .classic: Text("Classic")
+        case .modern: Text("Modern")
         case .nouveau: Text("Nouveau")
         case .minimalist: Text("Minimalist")
         case .stage: Text("Stage")
         case .premiere: Text("Premiere")
+        case .frost: Text("Frost")
         }
     }
 
     var hint: Text {
         switch self {
         case .classic: Text("A poster above the title on narrow screens and beside it on wider screens.")
+        case .modern: Text("A wide backdrop and tabs for seasons, extras, and related titles.")
         case .nouveau: Text("Wide artwork with sections stacked below.")
         case .minimalist: Text("Artwork, Play, and episodes up front.")
         case .stage: Text("A poster and Play alongside title information on wider screens.")
         case .premiere: Text("Edge-to-edge artwork with the title and actions centered below.")
+        case .frost: Text("A translucent detail panel with playback controls along the bottom.")
         }
     }
 
