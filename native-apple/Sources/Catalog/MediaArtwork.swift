@@ -112,14 +112,22 @@ struct MediaShelf: View {
     let shelf: CatalogModel.Shelf
     let open: (MediaItem) -> Void
     var hideFromContinueWatching: ((MediaItem) -> Void)? = nil
+    var seeAll: (() -> Void)? = nil
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(shelf.title)
-                .font(.title2.bold())
-                .accessibilityAddTraits(.isHeader)
-                .padding(.horizontal, CatalogLayout.inset)
+            HStack {
+                Text(shelf.title)
+                    .font(.title2.bold())
+                    .accessibilityAddTraits(.isHeader)
+                if let seeAll {
+                    Spacer()
+                    Button("See All", systemImage: "chevron.forward", action: seeAll)
+                        .accessibilityLabel("See All in \(shelf.title)")
+                }
+            }
+            .padding(.horizontal, CatalogLayout.inset)
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: CatalogLayout.spacing) {
                     ForEach(shelf.items) { item in

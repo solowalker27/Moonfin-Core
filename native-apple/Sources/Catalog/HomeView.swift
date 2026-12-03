@@ -31,6 +31,7 @@ struct HomeView: View {
     @State private var recommendations: [HomeRecommendationShelf] = []
     @State private var rewatchItems: [MediaItem] = []
     @State private var customItems: [String: [MediaItem]] = [:]
+    @State private var customGenre: HomeCustomRow?
 
     private var accountID: String { catalog.server?.session.accountID ?? "demo" }
     private var visibility: HomeVisibility { catalog.isDemo ? demoVisibility : HomeVisibility(data: hiddenTitles) }
@@ -187,7 +188,8 @@ struct HomeView: View {
                                 pinnedShelf
                             } else if let shelf = shelves[row] {
                                 MediaShelf(catalog: catalog, shelf: shelf, open: open,
-                                           hideFromContinueWatching: row == HomeLayout.resume && !kidsModePolicy.enabled ? hide : nil)
+                                           hideFromContinueWatching: row == HomeLayout.resume && !kidsModePolicy.enabled ? hide : nil,
+                                           seeAll: customRows.first { $0.id == row }.map(customRowAction))
                             }
                         }
                         #if os(tvOS)
@@ -218,6 +220,16 @@ struct HomeView: View {
         .sheet(isPresented: $editingLayout) {
             HomeLayoutEditor(accountID: accountID, rows: availableRows, customCatalog: catalog)
         }
+        .navigationDestination(item: $customGenre) { row in
+            if !kidsModePolicy.enabled, case .genre(let libraryID, let genreID, let scope) = row.source,
+               let library = catalog.libraries.first(where: { $0.id == libraryID }) {
+                LibraryItemsView(catalog: catalog, library: library, open: open,
+                                 genre: GenreCategory(id: genreID, name: row.title, count: nil), genreScope: scope)
+            }
+        }
+        .onChange(of: kidsModePolicy.enabled) { _, enabled in
+            if enabled { customGenre = nil }
+        }
         .task { await catalog.loadHome() }
         .task(id: enabledSupplements) { await loadSupplements(enabledSupplements) }
         .task(id: customLoad) { await loadCustomRows(customLoad) }
@@ -234,6 +246,16 @@ struct HomeView: View {
             guard load.enabled, !load.options.rowIDs.isEmpty else { return }
             let rows = await catalog.recommendationShelves(load.options)
             if !Task.isCancelled, load == recommendationLoad { recommendations = rows }
+        }
+    }
+
+    private func customRowAction(_ row: HomeCustomRow) -> () -> Void {
+        {
+            switch row.source {
+            case .playlist(let id): open(MediaItem(id: id, name: row.title, type: LibraryListKind.playlist.itemType))
+            case .collection(let id): open(MediaItem(id: id, name: row.title, type: LibraryListKind.collection.itemType))
+            case .genre: customGenre = row
+            }
         }
     }
 

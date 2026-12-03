@@ -28,6 +28,9 @@ final class HomeCustomRowsUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Evening Picks"].waitForExistence(timeout: 10), app.debugDescription)
         tap(app.buttons["catalog.item.fixture-feature"])
         XCTAssertTrue(app.staticTexts["A movie in Evening Picks."].waitForExistence(timeout: 10))
+        tap(app.navigationBars.buttons.firstMatch)
+        tap(app.buttons["See All in Evening Picks"])
+        XCTAssertTrue(app.staticTexts["The full Evening Picks playlist."].waitForExistence(timeout: 10), app.debugDescription)
     }
 
     @MainActor

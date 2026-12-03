@@ -6,7 +6,7 @@ import json
 from urllib.parse import parse_qs, urlsplit
 
 
-PLAYLIST = {"Id": "evening", "Name": "Evening Picks", "Type": "Playlist"}
+PLAYLIST = {"Id": "evening", "Name": "Evening Picks", "Type": "Playlist", "Overview": "The full Evening Picks playlist."}
 TITLE = {"Id": "fixture-feature", "Name": "Fixture Feature", "Type": "Movie", "Overview": "A movie in Evening Picks."}
 
 
@@ -38,6 +38,8 @@ class Fixture(BaseHTTPRequestHandler):
             self.reply(200, {"Items": [PLAYLIST], "TotalRecordCount": 1})
         elif path == "/Playlists/evening/Items":
             self.reply(200, {"Items": [TITLE], "TotalRecordCount": 1})
+        elif path == "/Users/viewer/Items/evening":
+            self.reply(200, PLAYLIST)
         elif path == "/Users/viewer/Items/fixture-feature":
             self.reply(200, TITLE)
         elif path.endswith("/Latest"):
