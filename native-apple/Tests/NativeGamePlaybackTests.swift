@@ -29,6 +29,38 @@ final class NativeGamePlaybackTests: XCTestCase {
         XCTAssertNil(NativeGameRunner.romExtension(for: "Forest Fox.a-b"))
     }
 
+    func testTheSignedAppFindsItsBundledSimulatorCore() throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_GAME_UI_FIXTURE"] == "1" else {
+            throw XCTSkip("Embed the test core with the native game fixture runner.")
+        }
+        let core = try XCTUnwrap(BundledGameCore.installedURL(for: "nes"))
+        XCTAssertEqual(core.lastPathComponent, "fceumm_libretro")
+        XCTAssertEqual(core.deletingLastPathComponent().lastPathComponent, "fceumm_libretro.framework")
+    }
+
+    func testAuthenticatedROMDownloadMovesOnlyASuccessfulFile() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_GAMES_FIXTURE_URL"],
+              let url = URL(string: address) else {
+            throw XCTSkip("Start the local Moonbase Games fixture and set MOONFIN_GAMES_FIXTURE_URL.")
+        }
+        let account = try await MediaServer.signIn(baseURL: url, kind: .jellyfin, username: "viewer",
+            password: "fixture-password", deviceID: "games-test")
+        let client = MoonbaseGamesClient(server: MediaServer(session: account))
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try await client.downloadROM(in: "retro", gameID: "fox", to: file)
+        XCTAssertEqual(try Data(contentsOf: file), Data("repository game fixture".utf8))
+        try FileManager.default.removeItem(at: file)
+
+        do {
+            try await client.downloadROM(in: "retro", gameID: "redirect", to: file)
+            XCTFail("The ROM download followed a redirect.")
+        } catch MediaServerError.http(let status) {
+            XCTAssertEqual(status, 302)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
     func testExistingLibretroFixtureRunsFramesReceivesInputAndReleasesItsHost() async throws {
         guard let path = ProcessInfo.processInfo.environment["MOONFIN_GAME_TEST_CORE"] else {
             throw XCTSkip("Build the repository's libretro test core for the simulator and pass MOONFIN_GAME_TEST_CORE.")

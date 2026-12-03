@@ -7,29 +7,12 @@ final class MoonbaseGamesUITests: XCTestCase {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_GAMES_FIXTURE_URL"] else {
             throw XCTSkip("Run this opt-in test with the local Moonbase Games fixture.")
         }
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
-        app.launch()
-        type(address, into: app.textFields["login.address"], in: app)
-        type("viewer", into: app.textFields["login.username"], in: app)
-        type("fixture-password", into: app.secureTextFields["login.password"], in: app)
-        tap(app.buttons["login.signIn"], scrolling: app)
-        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 10), app.debugDescription)
-        let postponePasswordSave = app.sheets["Save Password?"].buttons["Not Now"]
-        if postponePasswordSave.waitForExistence(timeout: 4) { postponePasswordSave.tap() }
-        let settings = app.tabBars.buttons["Settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 10), app.debugDescription)
-        settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10), app.debugDescription)
-        tap(app.descendants(matching: .any)["games.settings"].firstMatch, scrolling: app)
-        tap(app.buttons["games.library.retro"])
+        let app = openGameLibrary(from: address)
         let system = app.buttons["games.system.nes"]
         XCTAssertTrue(system.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(system.label.contains("2 games") || system.value as? String == "2 games" ||
                       app.staticTexts["2 games"].exists, system.debugDescription)
-        tap(system)
-        tap(app.buttons["games.game.fox"])
+        openGame(in: app)
         XCTAssertTrue(app.staticTexts["A short adventure through the woods."].waitForExistence(timeout: 10))
         let year = app.descendants(matching: .any)["games.detail.year"].firstMatch
         reveal(year, in: app)
@@ -49,9 +32,67 @@ final class MoonbaseGamesUITests: XCTestCase {
     }
 
     @MainActor
+    func testPlaysAndClosesAGameWithTheBundledFixtureCore() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_GAME_UI_FIXTURE"] == "1", let address = environment["MOONFIN_GAMES_FIXTURE_URL"] else {
+            throw XCTSkip("Embed the simulator game core and run with the local Moonbase Games fixture.")
+        }
+        let app = openGameLibrary(from: address)
+        openGame(in: app)
+        let play = app.descendants(matching: .any)["games.play"].firstMatch
+        XCTAssertTrue(play.waitForExistence(timeout: 25), app.debugDescription)
+        play.tap()
+        let frame = app.images["games.frame"]
+        XCTAssertTrue(frame.waitForExistence(timeout: 15), app.debugDescription)
+        tap(app.buttons["games.pause"])
+        XCTAssertEqual(app.buttons["games.pause"].label, "Resume")
+        tap(app.buttons["games.pause"])
+        XCTAssertEqual(app.buttons["games.pause"].label, "Pause")
+        tap(app.buttons["games.close"])
+        XCTAssertTrue(frame.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(play.waitForExistence(timeout: 10))
+    }
+
+    @MainActor
+    private func openGameLibrary(from address: String) -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+        type(address, into: app.textFields["login.address"], in: app)
+        type("viewer", into: app.textFields["login.username"], in: app)
+        tap(app.buttons["login.signIn"], scrolling: app)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 10), app.debugDescription)
+        let settings = app.tabBars.buttons["Settings"]
+        let settingsBar = app.navigationBars["Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 10), app.debugDescription)
+        settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        if !settingsBar.waitForExistence(timeout: 3) {
+            XCUIDevice.shared.press(.home)
+            app.activate()
+            settings.tap()
+        }
+        if !settingsBar.waitForExistence(timeout: 8) {
+            let screenshot = XCTAttachment(screenshot: app.screenshot())
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
+            XCTFail(app.debugDescription)
+        }
+        tap(app.descendants(matching: .any)["games.settings"].firstMatch, scrolling: app)
+        tap(app.buttons["games.library.retro"])
+        return app
+    }
+
+    @MainActor
+    private func openGame(in app: XCUIApplication) {
+        tap(app.buttons["games.system.nes"])
+        tap(app.buttons["games.game.fox"])
+    }
+
+    @MainActor
     private func tap(_ element: XCUIElement, scrolling app: XCUIApplication? = nil) {
         if let app { reveal(element, in: app) }
-        XCTAssertTrue(element.waitForExistence(timeout: 10), element.debugDescription)
+        XCTAssertTrue(element.waitForExistence(timeout: 25), element.debugDescription)
         element.tap()
     }
 

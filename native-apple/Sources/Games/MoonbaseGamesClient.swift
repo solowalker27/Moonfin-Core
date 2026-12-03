@@ -19,6 +19,7 @@ struct MoonbaseGamesClient: Sendable {
         case games(libraryID: String, systemID: String)
         case game(libraryID: String, gameID: String)
         case artwork(libraryID: String, gameID: String)
+        case rom(libraryID: String, gameID: String)
     }
 
     struct Identity: Equatable {
@@ -68,6 +69,8 @@ struct MoonbaseGamesClient: Sendable {
         case .artwork(let library, let id):
             path = prefix + [library, "Thumb", id]
             query = [URLQueryItem(name: "type", value: "boxart"), URLQueryItem(name: "artVersion", value: "2")]
+        case .rom(let library, let id):
+            path = prefix + [library, "Rom", id]
         }
         guard path.allSatisfy({ !$0.isEmpty }) else { throw MediaServerError.invalidURL }
 
@@ -85,6 +88,7 @@ struct MoonbaseGamesClient: Sendable {
         }
         var request = try destination.request(path: path, query: query, method: method)
         if case .artwork = route { request.setValue("image/*", forHTTPHeaderField: "Accept") }
+        if case .rom = route { request.setValue("application/octet-stream", forHTTPHeaderField: "Accept") }
         if account.kind == .plex, case .probe = route { request.timeoutInterval = 5 }
         return request
     }
@@ -113,6 +117,26 @@ struct MoonbaseGamesClient: Sendable {
         return data
     }
 
+    func downloadROM(in libraryID: String, gameID: String, to destination: URL) async throws {
+        let request = try request(.rom(libraryID: libraryID, gameID: gameID))
+        try await verifyCompanion()
+        try Task.checkCancellation()
+        let (file, response) = try await Self.downloads.download(for: request)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Task.checkCancellation()
+        guard let response = response as? HTTPURLResponse, response.url == request.url else {
+            throw MediaServerError.invalidResponse
+        }
+        guard (200..<300).contains(response.statusCode) else { throw MediaServerError.http(response.statusCode) }
+        let mime = response.mimeType?.lowercased() ?? ""
+        let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        guard !mime.hasPrefix("text/"), mime != "application/json", !mime.hasSuffix("+json"),
+              (1...2_000_000_000).contains(size) else {
+            throw NativeGameError.invalidDownload
+        }
+        try FileManager.default.moveItem(at: file, to: destination)
+    }
+
     func account(_ action: RommAccountAction = .read) async throws -> RommAccount {
         do {
             let data = try await send(.account(action))
@@ -130,22 +154,39 @@ struct MoonbaseGamesClient: Sendable {
 
     private func send(_ route: Route) async throws -> Data {
         let request = try request(route)
-        if server.session.kind == .plex {
-            try await companionProbe.verify {
-                let ping = try self.request(.probe)
-                let (data, response) = try await self.transport(ping)
-                guard response.url == ping.url, response.statusCode == 200,
-                      let status = try? JSONDecoder().decode(CompanionStatus.self, from: data), status.installed else {
-                    throw MoonbaseGamesError.unavailable
-                }
-            }
-        }
+        try await verifyCompanion()
         try Task.checkCancellation()
         let (data, response) = try await transport(request)
         try Task.checkCancellation()
         if server.session.kind == .plex, response.url != request.url { throw MoonbaseGamesError.unavailable }
         guard (200..<300).contains(response.statusCode) else { throw MediaServerError.http(response.statusCode) }
         return data
+    }
+
+    private func verifyCompanion() async throws {
+        guard server.session.kind == .plex else { return }
+        try await companionProbe.verify {
+            let ping = try self.request(.probe)
+            let (data, response) = try await self.transport(ping)
+            guard response.url == ping.url, response.statusCode == 200,
+                  let status = try? JSONDecoder().decode(CompanionStatus.self, from: data), status.installed else {
+                throw MoonbaseGamesError.unavailable
+            }
+        }
+    }
+
+    private static let downloads: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCredentialStorage = nil
+        configuration.httpShouldSetCookies = false
+        return URLSession(configuration: configuration, delegate: GameDownloadRedirects(), delegateQueue: nil)
+    }()
+
+    private final class GameDownloadRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
     }
 
     private struct CompanionStatus: Decodable { let installed: Bool }

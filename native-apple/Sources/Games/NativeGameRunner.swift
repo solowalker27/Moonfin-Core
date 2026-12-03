@@ -1,0 +1,176 @@
+import CoreGraphics
+import Foundation
+import GameController
+import libretro_host
+
+enum NativeGameError: LocalizedError {
+    case alreadyRunning
+    case loadFailed
+    case startFailed
+    case stopped
+    case invalidDownload
+
+    var errorDescription: String? {
+        switch self {
+        case .alreadyRunning: "A game is already running."
+        case .loadFailed: "The emulator couldn’t open this game."
+        case .startFailed: "The emulator couldn’t start."
+        case .stopped: "The emulator stopped."
+        case .invalidDownload: "Moonbase didn’t provide a usable game file."
+        }
+    }
+}
+
+enum NativeGameButton: Int, Sendable {
+    case b, y, select, start, up, down, left, right, a, x, l, r
+
+    var mask: UInt16 { 1 << rawValue }
+}
+
+struct NativeGameFrame: Sendable {
+    let pixels: Data
+    let width: Int
+    let height: Int
+    let stride: Int
+    let aspect: Double
+
+    var image: CGImage? {
+        guard let provider = CGDataProvider(data: pixels as CFData) else { return nil }
+        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: stride,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: [.byteOrder32Big, CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue)],
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+    }
+}
+
+actor NativeGameRunner {
+    private var session: Session?
+    private var touchMask: UInt16 = 0
+
+    static func romExtension(for name: String?) -> String? {
+        guard let name else { return nil }
+        let suffix = (name as NSString).pathExtension.lowercased()
+        let bytes = suffix.utf8
+        guard (1...8).contains(bytes.count), bytes.allSatisfy({ (48...57).contains($0) || (97...122).contains($0) }) else { return nil }
+        return suffix
+    }
+
+    func open(core: URL, rom: URL, directory: URL, gameID: String, audio: Bool = true) throws {
+        guard session == nil else { throw NativeGameError.alreadyRunning }
+        try Task.checkCancellation()
+        let system = directory.appending(path: "system", directoryHint: .isDirectory)
+        let saves = directory.appending(path: "saves", directoryHint: .isDirectory)
+        for folder in [system, saves] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        let signals = Signals()
+        var callbacks = lh_callbacks()
+        callbacks.user = Unmanaged.passUnretained(signals).toOpaque()
+        callbacks.frame_ready = { Signals.from($0)?.markFrame() }
+        callbacks.geometry_changed = { user, _, _, aspect in Signals.from(user)?.setAspect(aspect) }
+        callbacks.core_shutdown = { Signals.from($0)?.stop() }
+        callbacks.fatal_error = { user, _ in Signals.from(user)?.stop() }
+        callbacks.controller_count = { _ in Int32(GCController.controllers().filter { $0.extendedGamepad != nil }.count) }
+        guard let host = lh_create(LH_FORMAT_RGBA8888, callbacks) else { throw NativeGameError.loadFailed }
+        let active = Session(host: host, signals: signals)
+        var geometry = lh_av_info()
+        let loaded = lh_load(host, core.path, rom.path, system.path, saves.path, gameID, nil, nil, 0, &geometry)
+        guard loaded != LH_ERR_SESSION_BUSY.rawValue else { throw NativeGameError.alreadyRunning }
+        guard loaded == LH_OK.rawValue else { throw NativeGameError.loadFailed }
+        try Task.checkCancellation()
+        signals.setAspect(geometry.aspect)
+        guard lh_start(host) == 0 else { throw NativeGameError.startFailed }
+        active.start(audio: audio, sampleRate: geometry.sample_rate)
+        session = active
+    }
+
+    func frame() throws -> NativeGameFrame? {
+        guard let session, let aspect = try session.signals.takeFrame() else { return nil }
+        var pointer: UnsafeRawPointer?
+        var width: Int32 = 0
+        var height: Int32 = 0
+        var stride: Int32 = 0
+        guard lh_get_frame(session.host, &pointer, &width, &height, &stride) == 1,
+              let pointer, width > 0, height > 0, stride >= width * 4 else { return nil }
+        let pixels = Data(bytes: pointer, count: Int(stride) * Int(height))
+        return NativeGameFrame(pixels: pixels, width: Int(width), height: Int(height), stride: Int(stride),
+            aspect: aspect > 0 ? aspect : Double(width) / Double(height))
+    }
+
+    func setInput(_ button: NativeGameButton, pressed: Bool) throws {
+        guard let session else { throw NativeGameError.stopped }
+        if pressed { touchMask |= button.mask } else { touchMask &= ~button.mask }
+        session.input.setDartMask(touchMask)
+    }
+
+    func setPaused(_ paused: Bool) {
+        guard let session else { return }
+        if paused {
+            touchMask = 0
+            session.input.setDartMask(0)
+            lh_pause(session.host)
+        } else {
+            lh_resume(session.host)
+        }
+        session.audio?.setPaused(paused)
+    }
+
+    func close() {
+        session = nil
+        touchMask = 0
+    }
+
+    private final class Session {
+        let host: OpaquePointer
+        let signals: Signals
+        let input = GameInputController()
+        private(set) var audio: GameAudioOutput?
+        private var controlsStarted = false
+
+        init(host: OpaquePointer, signals: Signals) {
+            self.host = host
+            self.signals = signals
+        }
+
+        func start(audio: Bool, sampleRate: Double) {
+            input.attach(host: host)
+            input.start()
+            controlsStarted = true
+            if audio {
+                let output = GameAudioOutput(host: host)
+                self.audio = output
+                _ = output.start(sampleRate: sampleRate)
+            }
+        }
+
+        deinit {
+            if controlsStarted { input.stop() }
+            audio?.stop()
+            lh_destroy(host)
+        }
+    }
+
+    private final class Signals {
+        private let lock = NSLock()
+        private var pending = false
+        private var aspect: Double = 0
+        private var stopped = false
+
+        static func from(_ pointer: UnsafeMutableRawPointer?) -> Signals? {
+            pointer.map { Unmanaged<Signals>.fromOpaque($0).takeUnretainedValue() }
+        }
+
+        func markFrame() { lock.withLock { pending = true } }
+        func setAspect(_ aspect: Double) { lock.withLock { self.aspect = aspect.isFinite ? aspect : 0 } }
+        func stop() { lock.withLock { stopped = true } }
+
+        func takeFrame() throws -> Double? {
+            try lock.withLock {
+                guard !stopped else { throw NativeGameError.stopped }
+                guard pending else { return nil }
+                pending = false
+                return aspect
+            }
+        }
+    }
+}

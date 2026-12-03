@@ -73,3 +73,14 @@ Run `python3 native-apple/Integration/run-title-metadata-fixture.py` and set `TE
 ## Moonbase Games fixture
 
 Run `python3 native-apple/Integration/run-moonbase-games-fixture.py` and set `TEST_RUNNER_MOONFIN_GAMES_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/MoonbaseGamesUITests`. The signed UI test opens Games from Settings, browses a system and its titles, validates game metadata, and links and unlinks a fixture RomM account.
+
+Run the signed iPhone gameplay tests with a local Moonbase Games server and a temporary simulator framework built from the repository’s Libretro test core.
+
+```sh
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
+  python3 native-apple/Integration/run-native-game-fixtures.py SIMULATOR_ID
+```
+
+The tests cover authenticated ROM downloads, redirect rejection, frame and controller input delivery, and the native Play, Pause, Resume and Close controls. They use synthetic game bytes.
+
+For an iPhone device build, populate `ios/game_host/cores` with `ios/game_host/build_cores.sh`. The native tvOS target uses the frameworks in `tvos/Frameworks/Cores`. Xcode embeds the available supported cores with their matching notices from `assets/licenses/cores`. Games remain browsable when their core is unavailable.

@@ -1,0 +1,4 @@
+module libretro_host {
+    header "../../../../native/libretro_host/libretro_host.h"
+    export *
+}

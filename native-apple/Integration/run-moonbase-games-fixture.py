@@ -40,6 +40,13 @@ class GameFixture(BaseHTTPRequestHandler):
             self.respond(200, [GAME, {"id": "owl", "title": "Night Owl", "system": "nes", "core": "fceumm"}])
         elif url.path == "/Moonfin/Games/retro/Games/fox" and self.authorized():
             self.respond(200, GAME)
+        elif url.path == "/Moonfin/Games/retro/Rom/fox" and self.authorized():
+            self.respond_bytes(b"repository game fixture", "application/octet-stream")
+        elif url.path == "/Moonfin/Games/retro/Rom/redirect" and self.authorized():
+            self.send_response(302)
+            self.send_header("Location", "/Moonfin/Games/retro/Rom/fox")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
         elif url.path == "/Moonfin/Games/Romm/Account" and self.authorized():
             with self.server.state_lock:
                 if self.server.status == "pending":
@@ -62,7 +69,7 @@ class GameFixture(BaseHTTPRequestHandler):
             except ValueError:
                 self.respond(400, {})
                 return
-            if credentials != {"Username": "viewer", "Pw": "fixture-password"}:
+            if credentials not in ({"Username": "viewer", "Pw": ""}, {"Username": "viewer", "Pw": "fixture-password"}):
                 self.respond(401, {})
                 return
             self.respond(200, {"User": {"Id": "games-viewer", "Name": "viewer"}, "AccessToken": TOKEN})
@@ -103,8 +110,11 @@ class GameFixture(BaseHTTPRequestHandler):
 
     def respond(self, status, payload):
         data = json.dumps(payload).encode("utf-8")
+        self.respond_bytes(data, "application/json", status=status)
+
+    def respond_bytes(self, data, content_type, status=200):
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)

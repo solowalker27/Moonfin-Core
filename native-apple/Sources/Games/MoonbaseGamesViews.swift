@@ -141,10 +141,12 @@ private struct MoonbaseGameDetailView: View {
     let client: MoonbaseGamesClient
     let library: MoonbaseGameLibrary
     let summary: MoonbaseGame
+    @State private var showingGame = false
 
     var body: some View {
         GameAccess {
             GameLoadView { try await client.game(in: library.id, id: summary.id) } content: { game in
+                let core = BundledGameCore.installedURL(for: game.core)
                 List {
                     Section {
                         MoonbaseGameArtwork(client: client, libraryID: library.id, gameID: game.id, maxSize: 700)
@@ -153,6 +155,12 @@ private struct MoonbaseGameDetailView: View {
                             .listRowBackground(Color.clear)
                         if let overview = game.overview, !overview.isEmpty {
                             Text(overview)
+                        }
+                    }
+                    if core == nil {
+                        Section {
+                            Text("This game’s emulator core isn’t available in this build.")
+                                .foregroundStyle(.secondary)
                         }
                     }
                     Section("Details") {
@@ -174,6 +182,19 @@ private struct MoonbaseGameDetailView: View {
                         if let size = game.sizeBytes, size > 0 {
                             LabeledContent("Size", value: ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
                         }
+                    }
+                }
+                .toolbar {
+                    ToolbarItem(placement: .primaryAction) {
+                        if core != nil {
+                            Button("Play", systemImage: "play.fill") { showingGame = true }
+                                .accessibilityIdentifier("games.play")
+                        }
+                    }
+                }
+                .fullScreenCover(isPresented: $showingGame) {
+                    if let core {
+                        NativeGamePlaybackView(client: client, libraryID: library.id, game: game, core: core)
                     }
                 }
             }

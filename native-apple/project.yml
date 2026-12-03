@@ -13,6 +13,7 @@ settings:
     CODE_SIGN_STYLE: Automatic
     DEVELOPMENT_ASSET_PATHS: ""
     SWIFT_STRICT_CONCURRENCY: targeted
+    SWIFT_INCLUDE_PATHS: $(SRCROOT)/Sources/Games/LibretroHost
 targetTemplates:
   NativeApp:
     type: application
@@ -32,6 +33,10 @@ targetTemplates:
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
         NSLocalNetworkUsageDescription: Connect to your media server on your local network.
+    postBuildScripts:
+      - name: Embed Bundled Game Cores
+        path: Integration/embed-game-cores.sh
+        basedOnDependencyAnalysis: false
 targets:
   MoonfinNative:
     templates: [NativeApp]
@@ -40,9 +45,13 @@ targets:
       properties:
         UIBackgroundModes: [audio]
     sources:
-      - Sources
+      - path: Sources
+        excludes: [Games/LibretroHost]
       - Resources
       - path: ../ios/Runner/Assets.xcassets
+      - path: ../native/libretro_host/libretro_host.c
+      - path: ../ios/game_host/Classes/GameAudioOutput.swift
+      - path: ../ios/game_host/Classes/GameInputController.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.moonfin.native
@@ -54,9 +63,13 @@ targets:
     templates: [NativeApp]
     platform: tvOS
     sources:
-      - Sources
+      - path: Sources
+        excludes: [Games/LibretroHost]
       - Resources
       - path: ../tvos/Runner/Assets.xcassets
+      - path: ../native/libretro_host/libretro_host.c
+      - path: ../ios/game_host/Classes/GameAudioOutput.swift
+      - path: ../ios/game_host/Classes/GameInputController.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.moonfin.native.tv
