@@ -5,6 +5,7 @@ struct NativePlayerView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var session: NativePlayerSession
     @State private var showsNavigation = false
+    @State private var showsPlaybackInformation = false
     let onFinish: () -> Void
     let onReplay: (() -> Void)?
 
@@ -23,6 +24,7 @@ struct NativePlayerView: View {
     var body: some View {
         let offersNavigation = session.offersNavigation
         let subtitleTracks = session.externalSubtitleTracks
+        let hasPlaybackInformation = session.playbackInformation != nil
         ZStack {
             Color.black.ignoresSafeArea()
             VideoPlayer(player: session.player)
@@ -77,6 +79,12 @@ struct NativePlayerView: View {
                     .buttonStyle(.glass)
                     .accessibilityIdentifier("playback.externalSubtitles")
                 }
+                if hasPlaybackInformation {
+                    Button("Playback Info", systemImage: "info.circle") { showsPlaybackInformation = true }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.glass)
+                        .accessibilityIdentifier("playback.information.open")
+                }
                 if session.request.isAudio {
                     if let client = PlaybackLyricsClient(playback: session.request) {
                         PlaybackLyricsButton(client: client, session: session)
@@ -126,6 +134,9 @@ struct NativePlayerView: View {
         #endif
         .sheet(isPresented: $showsNavigation, onDismiss: session.resumeAfterNavigation) {
             PlaybackNavigationView(session: session)
+        }
+        .sheet(isPresented: $showsPlaybackInformation) {
+            PlaybackInformationView(session: session)
         }
         .task { await session.start() }
         .onDisappear { session.stop() }

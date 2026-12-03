@@ -32,6 +32,7 @@ final class NativePlayerSession {
     private(set) var prompt: Prompt?
     private(set) var marker: PlaybackServer.Segment?
     private(set) var navigation = PlaybackNavigationMetadata()
+    private(set) var playbackInformation: PlaybackInformation?
     private(set) var externalSubtitleTracks: [PlaybackSubtitleTrack] = []
     private(set) var selectedExternalSubtitle: Int?
     private(set) var subtitleText: String?
@@ -80,6 +81,7 @@ final class NativePlayerSession {
     @ObservationIgnored private var reportTask: Task<Void, Never>?
     @ObservationIgnored private var markerTask: Task<Void, Never>?
     @ObservationIgnored private var navigationTask: Task<Void, Never>?
+    @ObservationIgnored private var playbackInformationTask: Task<Void, Never>?
     @ObservationIgnored private var navigationClient: PlaybackNavigationClient?
     @ObservationIgnored private var navigationImageGenerator: AVAssetImageGenerator?
     @ObservationIgnored private var navigationResumeRate: Float?
@@ -291,6 +293,9 @@ final class NativePlayerSession {
         markerTask = nil
         navigationTask?.cancel()
         navigationTask = nil
+        playbackInformationTask?.cancel()
+        playbackInformationTask = nil
+        playbackInformation = nil
         navigationClient = nil
         navigationImageGenerator?.cancelAllCGImageGeneration()
         navigationImageGenerator = nil
@@ -359,6 +364,7 @@ final class NativePlayerSession {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: request.isAudio ? .default : .moviePlayback)
         player.replaceCurrentItem(with: item)
         externalSubtitleTracks = stream.externalSubtitles
+        loadPlaybackInformation(from: item.asset, stream: stream, attempt: attempt)
         observe(item: item)
 
         if position.playerTime > 0 {
@@ -381,6 +387,17 @@ final class NativePlayerSession {
         return time.isFinite ? max(0, time) : 0
     }
 
+    private func loadPlaybackInformation(from asset: AVAsset, stream: PlaybackServer.Stream, attempt: Int) {
+        let basic = stream.information ?? PlaybackInformation(method: stream.method, streamURL: stream.url, localURL: request.localURL)
+        playbackInformation = basic
+        guard !request.isLive else { return }
+        playbackInformationTask = Task {
+            let information = await basic.addingAssetTracks(asset, includeVideo: !request.isAudio)
+            guard generation == attempt, !Task.isCancelled else { return }
+            playbackInformation = information
+        }
+    }
+
     private func observe(item: AVPlayerItem) {
         periodicObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 5), queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.timeChanged() }
@@ -396,9 +413,10 @@ final class NativePlayerSession {
         }
         let center = NotificationCenter.default
         let attempt = generation
+        let rateChangeReasonKey = AVPlayer.rateDidChangeReasonKey
         notificationObservers = [
             center.addObserver(forName: AVPlayer.rateDidChangeNotification, object: player, queue: .main) { [weak self] notice in
-                let reason = notice.userInfo?[AVPlayer.rateDidChangeReasonKey] as? String
+                let reason = notice.userInfo?[rateChangeReasonKey] as? String
                 guard reason == AVPlayer.RateDidChangeReason.setRateCalled.rawValue else { return }
                 MainActor.assumeIsolated {
                     guard let self, self.generation == attempt, !self.isLoading, !self.seeking, !self.isFinished,

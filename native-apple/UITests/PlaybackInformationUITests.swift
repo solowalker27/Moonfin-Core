@@ -18,9 +18,15 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertTrue(info.waitForExistence(timeout: 8))
         info.tap()
         XCTAssertTrue(app.navigationBars["Playback Info"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts["Direct Play"].exists)
-        XCTAssertTrue(app.staticTexts["H.264"].waitForExistence(timeout: 8), app.debugDescription)
-        XCTAssertTrue(app.staticTexts["960 × 540"].exists)
+        let rows = app.descendants(matching: .any)
+        let method = rows["playback.information.method"].firstMatch
+        let codec = rows["playback.information.videoCodec"].firstMatch
+        let resolution = rows["playback.information.videoResolution"].firstMatch
+        XCTAssertTrue(method.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(method.value as? String, "Direct Play")
+        XCTAssertTrue(codec.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(codec.value as? String, "H.264")
+        XCTAssertEqual(resolution.value as? String, "960 × 540")
         app.buttons["Done"].tap()
         XCTAssertTrue(app.buttons["playback-close"].exists)
     }

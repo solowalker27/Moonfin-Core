@@ -9,6 +9,7 @@ struct PlaybackServer {
         let runtime: Double?
         let method: String
         var externalSubtitles: [PlaybackSubtitleTrack] = []
+        var information: PlaybackInformation? = nil
     }
 
     struct Segment: Decodable, Equatable {
@@ -115,7 +116,8 @@ struct PlaybackServer {
             runtime: ticks > 0 && !request.isLive ? Double(ticks) / 10_000_000 : nil,
             method: urlAndMethod.1,
             externalSubtitles: urlAndMethod.1 == "DirectPlay" && !request.isAudio
-                ? source.mediaStreams?.tracks ?? [] : []
+                ? source.mediaStreams?.tracks ?? [] : [],
+            information: PlaybackInformation(method: urlAndMethod.1, streamURL: finalURL, source: source.information)
         )
     }
 
@@ -225,6 +227,7 @@ struct PlaybackServer {
         let liveStreamID: String?
         let runtimeTicks: Int64?
         let mediaStreams: PlaybackSubtitleTrack.MediaStreams?
+        let information: PlaybackInformation.Source
 
         enum CodingKeys: String, CodingKey {
             case id = "Id"
@@ -234,6 +237,18 @@ struct PlaybackServer {
             case liveStreamID = "LiveStreamId"
             case runtimeTicks = "RunTimeTicks"
             case mediaStreams = "MediaStreams"
+        }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            id = try fields.decode(String.self, forKey: .id)
+            supportsDirectPlay = try fields.decodeIfPresent(Bool.self, forKey: .supportsDirectPlay)
+            directStreamURL = try fields.decodeIfPresent(String.self, forKey: .directStreamURL)
+            transcodingURL = try fields.decodeIfPresent(String.self, forKey: .transcodingURL)
+            liveStreamID = try fields.decodeIfPresent(String.self, forKey: .liveStreamID)
+            runtimeTicks = try fields.decodeIfPresent(Int64.self, forKey: .runtimeTicks)
+            mediaStreams = try fields.decodeIfPresent(PlaybackSubtitleTrack.MediaStreams.self, forKey: .mediaStreams)
+            information = try PlaybackInformation.Source(from: decoder)
         }
     }
 
