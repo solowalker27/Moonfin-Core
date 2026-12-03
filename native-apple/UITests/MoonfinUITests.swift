@@ -1,0 +1,145 @@
+import XCTest
+
+final class MoonfinUITests: XCTestCase {
+    private let movie = "The Silent Coast"
+    private let timeout: TimeInterval = 8
+
+    override func setUp() {
+        super.setUp()
+        continueAfterFailure = false
+    }
+
+    #if os(iOS)
+    // test/ui/setup_wizard_gate_test.dart and setup_wizard_screen_test.dart
+    func testSkippingInitialSetupReachesHome() {
+        let app = launchDemo(extraArguments: ["--fresh"])
+        let skip = element("setup.skip", in: app)
+        XCTAssertTrue(skip.waitForExistence(timeout: timeout))
+        skip.tap()
+        XCTAssertTrue(app.staticTexts["Continue Watching"].waitForExistence(timeout: timeout))
+        XCTAssertTrue(destination("Home", in: app).exists)
+        XCTAssertFalse(skip.exists)
+    }
+
+    // test/ui/widgets/bottom_nav/bottom_navbar_test.dart and
+    // test/ui/widgets/bottom_nav/bottom_nav_model_test.dart
+    func testNativeNavigationKeepsPrimaryDestinationsReachable() {
+        let app = launchDemo()
+        for name in ["Home", "Libraries", "Search", "Settings", "Downloads"] {
+            XCTAssertTrue(
+                destination(name, in: app).waitForExistence(timeout: timeout),
+                "\(name) should be reachable from the native tab bar or sidebar."
+            )
+        }
+
+        destination("Settings", in: app).tap()
+        XCTAssertTrue(element("settings.quickConnect", in: app).waitForExistence(timeout: timeout))
+        destination("Home", in: app).tap()
+        XCTAssertTrue(app.staticTexts["Continue Watching"].waitForExistence(timeout: timeout))
+    }
+
+    // test/ui/library_browse_grid_focus_test.dart and test/ui/navigation/item_destination_test.dart
+    func testMoviesLibraryOpensTheSelectedTitle() {
+        let app = launchDemo()
+        destination("Libraries", in: app).tap()
+        let movies = titledElement("Movies", in: app)
+        XCTAssertTrue(movies.waitForExistence(timeout: timeout))
+        movies.tap()
+        openMovie(in: app)
+        let play = element("detail.play", in: app)
+        XCTAssertTrue(play.waitForExistence(timeout: timeout))
+        XCTAssertFalse(play.label.isEmpty)
+    }
+
+    // test/ui/widgets/local_search_field_test.dart and test/ui/screens/search/search_late_people_test.dart
+    func testTypingInSearchFindsTheTitleAndOpensDetails() {
+        let app = launchDemo()
+        destination("Search", in: app).tap()
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: timeout))
+        field.tap()
+        field.typeText("Silent Coast")
+        openMovie(in: app)
+        XCTAssertTrue(element("detail.play", in: app).waitForExistence(timeout: timeout))
+    }
+
+    // test/ui/widgets/quick_connect_code_dialog_test.dart
+    func testQuickConnectDismissalLeavesSettingsUsable() {
+        let app = launchDemo()
+        destination("Settings", in: app).tap()
+        let quickConnect = element("settings.quickConnect", in: app)
+        XCTAssertTrue(quickConnect.waitForExistence(timeout: timeout))
+        quickConnect.tap()
+
+        let code = element("quickConnect.code", in: app)
+        XCTAssertTrue(code.waitForExistence(timeout: timeout))
+        code.tap()
+        code.typeText("482177")
+
+        element("quickConnect.cancel", in: app).tap()
+        XCTAssertTrue(code.waitForNonExistence(timeout: timeout))
+        XCTAssertTrue(quickConnect.isHittable)
+    }
+
+    // test/ui/screens/downloads/downloads_home_test.dart
+    func testDownloadsExplainsAnEmptyDeviceLibrary() {
+        let app = launchDemo()
+        destination("Downloads", in: app).tap()
+        XCTAssertTrue(element("downloads.empty", in: app).waitForExistence(timeout: timeout))
+    }
+
+    // test/ui/navigation/playback_launcher_test.dart and player_routes_test.dart
+    func testOpeningAndClosingPlaybackReturnsToTheSameTitle() {
+        let app = launchDemo()
+        openMovie(in: app)
+        let play = element("detail.play", in: app)
+        XCTAssertTrue(play.waitForExistence(timeout: timeout))
+        play.tap()
+
+        let close = element("playback-close", in: app)
+        XCTAssertTrue(close.waitForExistence(timeout: timeout))
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: timeout))
+        XCTAssertTrue(play.waitForExistence(timeout: timeout))
+        XCTAssertTrue(app.staticTexts[movie].exists)
+    }
+
+    private func destination(_ name: String, in app: XCUIApplication) -> XCUIElement {
+        let tab = app.tabBars.buttons[name].firstMatch
+        return tab.exists ? tab : titledElement(name, in: app)
+    }
+
+    private func openMovie(in app: XCUIApplication) {
+        let title = titledElement(movie, in: app)
+        XCTAssertTrue(title.waitForExistence(timeout: timeout))
+        title.tap()
+    }
+    #elseif os(tvOS)
+    // test/ui/library_browse_grid_focus_test.dart and test/ui/widgets/focus/dpad_list_tile_test.dart
+    func testAppleTVHomeOffersRemoteFocus() {
+        let app = launchDemo()
+        XCTAssertTrue(app.staticTexts["Continue Watching"].waitForExistence(timeout: timeout))
+        let focused = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "hasFocus == true")).firstMatch
+        XCTAssertTrue(focused.waitForExistence(timeout: timeout))
+        XCUIRemote.shared.press(.down)
+        XCTAssertTrue(focused.exists)
+    }
+    #endif
+
+    private func launchDemo(extraArguments: [String] = []) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo"] + extraArguments
+        app.launch()
+        return app
+    }
+
+    private func element(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    }
+
+    private func titledElement(_ name: String, in app: XCUIApplication) -> XCUIElement {
+        let button = app.buttons[name].firstMatch
+        return button.exists ? button : app.staticTexts[name].firstMatch
+    }
+}
