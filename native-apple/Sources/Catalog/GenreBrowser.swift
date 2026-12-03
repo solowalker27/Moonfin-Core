@@ -1,0 +1,186 @@
+import Foundation
+
+enum GenreScope: CaseIterable, Identifiable, Sendable {
+    case movies, shows, albums, songs, books, video
+
+    var id: Self { self }
+
+    static func library(_ collectionType: String?) -> Self? {
+        switch collectionType {
+        case "movies": .movies
+        case "tvshows": .shows
+        case "music": .albums
+        case "books", "audiobooks": .books
+        case "photos": nil
+        default: .video
+        }
+    }
+
+    var itemTypes: String {
+        switch self {
+        case .movies: "Movie"
+        case .shows: "Series"
+        case .albums: "MusicAlbum"
+        case .songs: "Audio"
+        case .books: "Book,AudioBook,Audio"
+        case .video: "Movie,Series,Video"
+        }
+    }
+
+    fileprivate var plexTypes: String {
+        switch self {
+        case .movies: "1"
+        case .shows: "2"
+        case .albums: "9"
+        case .songs: "10"
+        case .books: "10"
+        case .video: "1,2"
+        }
+    }
+}
+
+struct GenreCategory: Equatable, Identifiable, Sendable {
+    let id: String
+    let name: String
+    let count: Int?
+}
+
+struct GenreBrowser: Sendable {
+    let server: MediaServer
+
+    func genres(parentID: String, scope: GenreScope) async throws -> [GenreCategory] {
+        let response = try await server.send(genreRequest(parentID: parentID, scope: scope))
+        return try Self.decodeGenres(response, kind: server.session.kind, scope: scope)
+    }
+
+    func items(parentID: String, genre: GenreCategory, scope: GenreScope, offset: Int,
+               sort: LibrarySort, filter: LibraryFilter) async throws -> MediaPage {
+        let data = try await server.send(itemRequest(parentID: parentID, genre: genre, scope: scope,
+                                                     offset: offset, sort: sort, filter: filter))
+        if server.session.kind == .plex {
+            return try PlexCatalog.decodePage(data, endpoint: .items(parentID: parentID, startIndex: offset, sort: sort, filter: filter))
+        }
+        return try JSONDecoder().decode(MediaPage.self, from: data)
+    }
+
+    func genreRequest(parentID: String, scope: GenreScope) throws -> URLRequest {
+        if server.session.kind == .plex {
+            let path = try plexSection(parentID) + "/genre"
+            return try plexRequest(path, query: [URLQueryItem(name: "type", value: scope.plexTypes)])
+        }
+        return try server.request(path: ["Genres"], query: query([
+            ("ParentId", parentID), ("UserId", server.session.userID), ("Recursive", "true"),
+            ("SortBy", "SortName"), ("SortOrder", "Ascending"), ("IncludeItemTypes", scope.itemTypes)
+        ]))
+    }
+
+    func itemRequest(parentID: String, genre: GenreCategory, scope: GenreScope, offset: Int,
+                     sort: LibrarySort, filter: LibraryFilter) throws -> URLRequest {
+        if server.session.kind == .plex {
+            let path = try plexSection(parentID) + "/all"
+            let browsing = try PlexCatalog.route(for: .items(parentID: parentID, startIndex: offset, sort: sort, filter: filter))
+            return try plexRequest(path, query: browsing.query + query([("type", scope.plexTypes), ("genre", genre.id)]))
+        }
+        return try server.request(path: ["Users", server.session.userID, "Items"], query: query([
+            ("ParentId", parentID), ("Recursive", "true"), ("IncludeItemTypes", scope.itemTypes),
+            ("GenreIds", genre.id), ("StartIndex", String(max(0, offset))), ("Limit", String(MediaServer.pageSize)),
+            ("SortBy", sort.rawValue), ("SortOrder", sort == .title ? "Ascending" : "Descending"),
+            ("Fields", "Overview,Genres"), ("Filters", filter == .all ? nil : filter.rawValue),
+            ("EnableTotalRecordCount", "true")
+        ]))
+    }
+
+    static func decodeGenres(_ data: Data, kind: ServerKind, scope: GenreScope) throws -> [GenreCategory] {
+        let decoder = JSONDecoder()
+        let entries: [GenreCategory]
+        if kind == .plex {
+            entries = try decoder.decode(PlexGenres.self, from: data).container.directory?.map {
+                GenreCategory(id: $0.key, name: $0.title, count: nil)
+            } ?? []
+        } else {
+            entries = try decoder.decode(MediaGenres.self, from: data).items.compactMap { genre in
+                let count = genre.count(in: scope)
+                guard count != 0 else { return nil }
+                return GenreCategory(id: genre.id, name: genre.name, count: count)
+            }
+        }
+        var seen = Set<String>()
+        return entries.filter { !$0.id.isEmpty && !$0.name.isEmpty && seen.insert($0.id).inserted }
+    }
+
+    private func plexSection(_ parentID: String) throws -> String {
+        let prefix = "plex-section:"
+        guard parentID.hasPrefix(prefix) else { throw MediaServerError.invalidURL }
+        let section = parentID.dropFirst(prefix.count)
+        guard !section.isEmpty, section.utf8.allSatisfy({ (48...57).contains($0) }) else {
+            throw MediaServerError.invalidURL
+        }
+        return "/library/sections/\(section)"
+    }
+
+    private func plexRequest(_ path: String, query: [URLQueryItem]) throws -> URLRequest {
+        var request = URLRequest(url: try PlexCatalog.url(base: server.session.baseURL, path: path, query: query))
+        server.authorize(&request)
+        return request
+    }
+
+    private func query(_ parameters: [(String, String?)]) -> [URLQueryItem] {
+        parameters.compactMap { name, value in value.map { URLQueryItem(name: name, value: $0) } }
+    }
+}
+
+private struct MediaGenres: Decodable {
+    let items: [Entry]
+    enum CodingKeys: String, CodingKey { case items = "Items" }
+
+    struct Entry: Decodable {
+        let id: String
+        let name: String
+        let movies: Int?
+        let shows: Int?
+        let albums: Int?
+        let songs: Int?
+
+        enum CodingKeys: String, CodingKey {
+            case id = "Id", name = "Name", movies = "MovieCount", shows = "SeriesCount"
+            case albums = "AlbumCount", songs = "SongCount"
+        }
+
+        func count(in scope: GenreScope) -> Int? {
+            switch scope {
+            case .movies: movies
+            case .shows: shows
+            case .albums: albums
+            case .songs: songs
+            case .books, .video: nil
+            }
+        }
+    }
+}
+
+private struct PlexGenres: Decodable {
+    let container: Container
+    enum CodingKeys: String, CodingKey { case container = "MediaContainer" }
+
+    struct Container: Decodable {
+        let directory: [Entry]?
+        enum CodingKeys: String, CodingKey { case directory = "Directory" }
+    }
+
+    struct Entry: Decodable {
+        let key: String
+        let title: String
+
+        enum CodingKeys: String, CodingKey { case key, title }
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            if let string = try? values.decode(String.self, forKey: .key) {
+                key = string
+            } else {
+                key = String(try values.decode(Int.self, forKey: .key))
+            }
+            title = try values.decode(String.self, forKey: .title)
+        }
+    }
+}

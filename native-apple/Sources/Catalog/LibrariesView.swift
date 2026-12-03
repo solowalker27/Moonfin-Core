@@ -59,6 +59,8 @@ struct LibraryItemsView: View {
     let library: MediaItem?
     var initialFilter: LibraryFilter = .all
     let open: (MediaItem) -> Void
+    var genre: GenreCategory? = nil
+    var genreScope: GenreScope? = nil
 
     @State private var items: [MediaItem] = []
     @State private var sort: LibrarySort = .title
@@ -75,7 +77,7 @@ struct LibraryItemsView: View {
         let filter: LibraryFilter
     }
 
-    private var title: String { library?.name ?? "Favorites" }
+    private var title: String { genre?.name ?? library?.name ?? "Favorites" }
     private var query: Query { Query(sort: sort, filter: filter ?? initialFilter) }
 
     var body: some View {
@@ -113,6 +115,14 @@ struct LibraryItemsView: View {
         .contentMargins(.bottom, CatalogLayout.inset, for: .scrollContent)
         .navigationTitle(title)
         .toolbar {
+            if genre == nil, let library, let scope = GenreScope.library(library.collectionType) {
+                NavigationLink {
+                    LibraryGenresView(catalog: catalog, library: library, initialScope: scope, open: open)
+                } label: {
+                    Label("Genres", systemImage: "square.grid.2x2")
+                }
+                .accessibilityIdentifier("catalog.genres")
+            }
             Menu {
                 Picker("Sort By", selection: $sort) {
                     ForEach(LibrarySort.allCases) { Text($0.title).tag($0) }
@@ -160,7 +170,8 @@ struct LibraryItemsView: View {
         error = nil
         defer { if !Task.isCancelled { loading = false } }
         do {
-            let result = try await catalog.browse(parent: library, offset: offset, sort: query.sort, filter: query.filter)
+            let result = try await catalog.browse(parent: library, offset: offset, sort: query.sort,
+                                                  filter: query.filter, genre: genre, genreScope: genreScope)
             try Task.checkCancellation()
             let existing = offset == 0 ? [] : items
             var seen = Set(existing.map(\.id))
@@ -171,6 +182,78 @@ struct LibraryItemsView: View {
         } catch where Task.isCancelled {
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+}
+
+private struct LibraryGenresView: View {
+    let catalog: CatalogModel
+    let library: MediaItem
+    let initialScope: GenreScope
+    let open: (MediaItem) -> Void
+
+    @State private var selection: GenreScope?
+    @State private var genres: [GenreCategory]?
+    @State private var error: String?
+    @State private var retry = 0
+
+    private var scope: GenreScope { selection ?? initialScope }
+
+    private struct Query: Equatable {
+        let scope: GenreScope
+        let retry: Int
+    }
+
+    var body: some View {
+        Group {
+            if let error {
+                ContentUnavailableView {
+                    Label("Genres Unavailable", systemImage: "wifi.exclamationmark")
+                } description: {
+                    Text(error)
+                } actions: {
+                    Button("Try Again") { retry += 1 }
+                }
+            } else if let genres {
+                if genres.isEmpty {
+                    ContentUnavailableView("No Genres", systemImage: "square.grid.2x2")
+                } else {
+                    List(genres) { genre in
+                        NavigationLink {
+                            LibraryItemsView(catalog: catalog, library: library, open: open, genre: genre, genreScope: scope)
+                        } label: {
+                            LabeledContent(genre.name, value: genre.count.map { $0.formatted() } ?? "")
+                        }
+                        .accessibilityIdentifier("genre.\(genre.id)")
+                    }
+                }
+            } else {
+                ProgressView("Loading Genres")
+            }
+        }
+        .navigationTitle("Genres")
+        .toolbar {
+            if initialScope == .albums {
+                Picker("Media Type", selection: Binding(get: { scope }, set: { selection = $0 })) {
+                    Text("Albums").tag(GenreScope.albums)
+                    Text("Songs").tag(GenreScope.songs)
+                }
+                #if os(iOS)
+                .pickerStyle(.menu)
+                #endif
+            }
+        }
+        .task(id: Query(scope: scope, retry: retry)) {
+            let current = scope
+            error = nil
+            genres = nil
+            do {
+                let result = try await catalog.genres(parent: library, scope: current)
+                try Task.checkCancellation()
+                genres = result.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            } catch where !Task.isCancelled {
+                self.error = error.localizedDescription
+            } catch {}
         }
     }
 }

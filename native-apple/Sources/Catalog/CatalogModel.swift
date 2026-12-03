@@ -107,17 +107,31 @@ final class CatalogModel {
         return Self.demoItems.filter { $0.name.localizedStandardContains(term) }
     }
 
-    func browse(parent: MediaItem?, offset: Int, sort: LibrarySort, filter: LibraryFilter) async throws -> MediaPage {
+    func genres(parent: MediaItem, scope: GenreScope) async throws -> [GenreCategory] {
+        if let server { return try await GenreBrowser(server: server).genres(parentID: parent.id, scope: scope) }
+        let counts = Self.demoItems.filter { scope.itemTypes.split(separator: ",").contains(Substring($0.type)) }
+            .flatMap { $0.genres ?? [] }.reduce(into: [String: Int]()) { $0[$1, default: 0] += 1 }
+        return counts.keys.sorted().map { GenreCategory(id: $0, name: $0, count: counts[$0]) }
+    }
+
+    func browse(parent: MediaItem?, offset: Int, sort: LibrarySort, filter: LibraryFilter,
+                genre: GenreCategory? = nil, genreScope: GenreScope? = nil) async throws -> MediaPage {
+        if let server, let parent, let genre, let genreScope {
+            return try await GenreBrowser(server: server).items(parentID: parent.id, genre: genre, scope: genreScope,
+                                                               offset: offset, sort: sort, filter: filter)
+        }
         if let server { return try await server.page(.items(parentID: parent?.id, startIndex: offset, sort: sort, filter: filter)) }
         let items: [MediaItem]
-        switch parent?.id {
-        case "movies": items = [Self.demoMovie, Self.demoFilm]
-        case "shows": items = [Self.demoSeries]
-        case "music": items = [Self.demoAlbum]
+        switch (parent?.id, genreScope) {
+        case ("music", .songs): items = [Self.demoSong, Self.demoNextSong]
+        case ("movies", _): items = [Self.demoMovie, Self.demoFilm]
+        case ("shows", _): items = [Self.demoSeries]
+        case ("music", _): items = [Self.demoAlbum]
         default: items = Self.demoItems
         }
         let matching = items.map(resolved).filter { item in
-            switch filter {
+            guard genre.map({ item.genres?.contains($0.name) == true }) ?? true else { return false }
+            return switch filter {
             case .all: true
             case .favorite: item.userData?.isFavorite == true
             case .played: item.userData?.played == true
