@@ -11,6 +11,7 @@ enum NativeGameError: LocalizedError {
     case invalidDownload
     case invalidSave
     case diskControlFailed
+    case restartFailed
 
     var errorDescription: String? {
         switch self {
@@ -21,6 +22,7 @@ enum NativeGameError: LocalizedError {
         case .invalidDownload: "Moonbase didn’t provide a usable game file."
         case .invalidSave: "Moonfin couldn’t read a usable game save."
         case .diskControlFailed: "The emulator couldn’t change discs."
+        case .restartFailed: "The emulator couldn’t restart this game."
         }
     }
 }
@@ -61,6 +63,7 @@ struct NativeGameDiskState: Sendable {
 actor NativeGameRunner {
     private var session: Session?
     private var touchMask: UInt16 = 0
+    private var paused = false
 
     static func romExtension(for name: String?) -> String? {
         guard let name else { return nil }
@@ -134,6 +137,7 @@ actor NativeGameRunner {
 
     func setPaused(_ paused: Bool) {
         guard let session else { return }
+        self.paused = paused
         if paused {
             touchMask = 0
             session.input.setDartMask(0)
@@ -202,6 +206,25 @@ actor NativeGameRunner {
         return options
     }
 
+    func restart(resetOptions: Bool = false) throws -> [NativeGameCoreOption] {
+        guard let session else { throw NativeGameError.stopped }
+        let wasPaused = paused
+        setPaused(true)
+        if resetOptions {
+            for option in coreOptions() {
+                if let value = option.choices.first, value != option.current {
+                    lh_set_option(session.host, option.id, value)
+                }
+            }
+        }
+        var geometry = lh_av_info()
+        guard lh_restart_with_info(session.host, &geometry) == 0 else { throw NativeGameError.restartFailed }
+        session.signals.setAspect(geometry.aspect)
+        session.updateAudioRate(geometry.sample_rate)
+        setPaused(wasPaused)
+        return coreOptions()
+    }
+
     private func decodeOptionString(_ bytes: UnsafeRawBufferPointer) -> String {
         String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
     }
@@ -238,6 +261,7 @@ actor NativeGameRunner {
     func close() {
         session = nil
         touchMask = 0
+        paused = false
     }
 
     private final class Session {
@@ -245,6 +269,7 @@ actor NativeGameRunner {
         let signals: Signals
         let input = GameInputController()
         private(set) var audio: GameAudioOutput?
+        private var sampleRate: Double = 0
         private var controlsStarted = false
 
         init(host: OpaquePointer, signals: Signals) {
@@ -259,8 +284,16 @@ actor NativeGameRunner {
             if audio {
                 let output = GameAudioOutput(host: host)
                 self.audio = output
+                self.sampleRate = sampleRate
                 _ = output.start(sampleRate: sampleRate)
             }
+        }
+
+        func updateAudioRate(_ sampleRate: Double) {
+            guard let audio, self.sampleRate != sampleRate else { return }
+            audio.stop()
+            self.sampleRate = sampleRate
+            _ = audio.start(sampleRate: sampleRate)
         }
 
         deinit {

@@ -274,6 +274,9 @@ void lh_resume(lh_host *host);
 // Fully recreates the core and reloads its current content. Unlike lh_reset,
 // this applies options that a core only reads during initialization.
 int lh_restart(lh_host *host);
+// Performs the same restart and returns the new core's initial AV settings.
+// The host copies them on the emulation thread before it resumes running.
+int lh_restart_with_info(lh_host *host, lh_av_info *out_info);
 // Schedules the same restart on the emulation thread without waiting for it.
 // Returns non-zero when no running core can accept the request.
 int lh_restart_async(lh_host *host);

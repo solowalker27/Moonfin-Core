@@ -2417,6 +2417,9 @@ static void execute_job(struct lh_host *h, lh_job *job) {
       break;
     case JOB_RESTART:
       job->result_ok = restart_core(h) == 0;
+      if (job->result_ok && job->buf) {
+        memcpy(job->buf, &h->av, sizeof(h->av));
+      }
       if (!job->result_ok) {
         // restart_core already set h->running = 0 on failure, which would
         // otherwise freeze the picture with no signal to the platform layer.
@@ -3316,11 +3319,13 @@ static int restart_core(struct lh_host *h) {
 }
 
 int lh_restart(lh_host *h) {
-  if (!h->core_loaded) return -1;
-  lh_job job = {0};
-  job.kind = JOB_RESTART;
-  run_job(h, &job);
-  return job.result_ok ? 0 : -1;
+  return lh_restart_with_info(h, NULL);
+}
+
+int lh_restart_with_info(lh_host *h, lh_av_info *out_info) {
+  if (!h || !h->core_loaded) return -1;
+  lh_job job = {.kind = JOB_RESTART, .buf = out_info};
+  return run_job(h, &job) == 0 && job.result_ok ? 0 : -1;
 }
 
 int lh_restart_async(lh_host *h) {

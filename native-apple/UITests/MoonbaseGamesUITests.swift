@@ -3,6 +3,47 @@ import XCTest
 #if os(iOS)
 final class MoonbaseGamesUITests: XCTestCase {
     @MainActor
+    func testRestartsWithCoreSettingsAndResetsThemToTheirSavedDefaults() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_GAME_UI_FIXTURE"] == "1", let address = environment["MOONFIN_GAMES_FIXTURE_URL"] else {
+            throw XCTSkip("Embed the simulator game core and run with the local Moonbase Games fixture.")
+        }
+        let app = openGameLibrary(from: address)
+        openGame(in: app)
+        let play = app.descendants(matching: .any)["games.play"].firstMatch
+        let frame = app.images["games.frame"]
+        let settings = app.descendants(matching: .any)["games.coreSettings"].firstMatch
+        let speed = app.descendants(matching: .any)["games.coreOption.stub_speed"].firstMatch
+        tap(play)
+        XCTAssertTrue(frame.waitForExistence(timeout: 15), app.debugDescription)
+        tap(settings)
+        tap(speed)
+        tap(app.buttons["games.coreChoice.fast"].firstMatch)
+        XCTAssertTrue(speed.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertEqual(speed.value as? String, "fast")
+
+        tap(app.buttons["games.restartCore"].firstMatch, scrolling: app)
+        tap(app.alerts.buttons["Restart"].firstMatch)
+        reveal(speed, in: app, towardTop: true)
+        XCTAssertTrue(speed.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertEqual(speed.value as? String, "fast")
+
+        tap(app.buttons["games.resetCoreSettings"].firstMatch, scrolling: app)
+        tap(app.alerts.buttons["Reset and Restart"].firstMatch)
+        reveal(speed, in: app, towardTop: true)
+        XCTAssertTrue(speed.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertEqual(speed.value as? String, "normal")
+        tap(app.buttons["games.closeCoreSettings"].firstMatch)
+        tap(app.buttons["games.close"])
+        XCTAssertTrue(frame.waitForNonExistence(timeout: 10))
+        tap(play)
+        XCTAssertTrue(frame.waitForExistence(timeout: 15), app.debugDescription)
+        tap(settings)
+        XCTAssertTrue(speed.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertEqual(speed.value as? String, "normal")
+    }
+
+    @MainActor
     func testSpanishGameActionsUseTranslationsBeforeAndAfterAutosave() throws {
         let environment = ProcessInfo.processInfo.environment
         guard environment["MOONFIN_GAME_UI_FIXTURE"] == "1", let address = environment["MOONFIN_GAMES_FIXTURE_URL"] else {
@@ -253,10 +294,12 @@ final class MoonbaseGamesUITests: XCTestCase {
     }
 
     @MainActor
-    private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication, towardTop: Bool = false) {
         for _ in 0..<5 where !element.isHittable {
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.54))
-                .press(forDuration: 0.02, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.23)))
+            let top = app.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.23))
+            let bottom = app.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.54))
+            let start = towardTop ? top : bottom
+            start.press(forDuration: 0.02, thenDragTo: towardTop ? bottom : top)
         }
     }
 }

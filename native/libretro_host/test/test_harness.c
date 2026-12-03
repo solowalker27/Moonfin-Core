@@ -537,7 +537,11 @@ static void test_geometry_reported_once(const char *core_path,
   const uint16_t stale_edge = 0x0040;
   lh_set_input(host, 0, stale_edge);
   lh_set_input(host, 0, 0);
-  CHECK(lh_restart(host) == 0, "core restarts");
+  lh_av_info restarted = {0};
+  CHECK(lh_restart_with_info(host, &restarted) == 0, "core restarts");
+  CHECK(restarted.width == 64 && restarted.height == 48 &&
+        restarted.sample_rate == 44100.0,
+        "restart returns the new core's initial video and audio configuration");
   CHECK(lh_test_read_input(host, 0) == 0,
         "restart clears pending digital edges and old acknowledgments");
 

@@ -70,6 +70,7 @@ def main():
                 "-only-testing:MoonfinNativeTests/NativeLocalizationTests",
                 "-only-testing:MoonfinNativeUITests/MoonbaseGamesUITests/testPlaysAndClosesAGameWithTheBundledFixtureCore",
                 "-only-testing:MoonfinNativeUITests/MoonbaseGamesUITests/testGameCoreSettingsPersistAcrossSessions",
+                "-only-testing:MoonfinNativeUITests/MoonbaseGamesUITests/testRestartsWithCoreSettingsAndResetsThemToTheirSavedDefaults",
                 "-only-testing:MoonfinNativeUITests/MoonbaseGamesUITests/testOpensARelatedGamesFullDetailsAndReturnsToTheOriginalGame",
                 "-only-testing:MoonfinNativeUITests/MoonbaseGamesUITests/testPlayingAGamePopulatesDownloadedGamesAndAllowsRemoval",
                 "-only-testing:MoonfinNativeUITests/MoonbaseGamesUITests/testSpanishGameActionsUseTranslationsBeforeAndAfterAutosave",

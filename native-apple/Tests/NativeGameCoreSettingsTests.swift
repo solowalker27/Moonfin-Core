@@ -123,6 +123,35 @@ final class NativeGameCoreSettingsTests: XCTestCase {
         await runner.close()
     }
 
+    func testSignedCoreRestartAppliesStartupOnlyOptionsAndResetRestoresDefaults() async throws {
+        guard let path = ProcessInfo.processInfo.environment["MOONFIN_GAME_TEST_CORE"] else {
+            throw XCTSkip("Embed the repository’s signed libretro fixture core.")
+        }
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let rom = root.appending(path: "world.nes")
+        try Data("repository game fixture".utf8).write(to: rom)
+        let runner = NativeGameRunner()
+        try await runner.open(core: URL(fileURLWithPath: path), rom: rom, directory: root, gameID: "world", audio: false)
+        await runner.setPaused(true)
+
+        _ = try await runner.setCoreOption(id: "stub_speed", value: "fast")
+        let before = try await runner.saveState()
+        XCTAssertEqual(before.dropFirst(4).prefix(4), Data([0, 0, 0, 0]))
+
+        let restarted = try await runner.restart()
+        let fast = try await runner.saveState()
+        XCTAssertEqual(restarted.first { $0.id == "stub_speed" }?.current, "fast")
+        XCTAssertEqual(fast.dropFirst(4).prefix(4), Data([1, 0, 0, 0]))
+
+        let reset = try await runner.restart(resetOptions: true)
+        let normal = try await runner.saveState()
+        XCTAssertEqual(reset.first { $0.id == "stub_speed" }?.current, "normal")
+        XCTAssertEqual(normal.dropFirst(4).prefix(4), Data([0, 0, 0, 0]))
+        await runner.close()
+    }
+
     private actor RemoteFixture {
         enum Error: Swift.Error { case unavailable }
         private var stored: [MoonbaseGameSaveKey: Data] = [:]

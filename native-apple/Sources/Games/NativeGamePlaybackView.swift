@@ -31,10 +31,12 @@ struct NativeGamePlaybackView: View {
     @State private var showsCoreOptions = false
     @State private var coreOptionSaving = false
     @State private var coreOptionMessage: String?
+    @State private var showsRestartConfirmation = false
 
     private var playbackSuspended: Bool {
         paused || scenePhase != .active || showsSaveOptions || savesBusy || saveMessage != nil
             || showsDiskOptions || diskBusy || diskMessage != nil || showsFreshCloseOptions || closing || showsCoreOptions
+            || showsRestartConfirmation || coreOptionSaving
     }
 
     var body: some View {
@@ -89,11 +91,7 @@ struct NativeGamePlaybackView: View {
                         diskControls
                     }
                     ToolbarItem(placement: .primaryAction) {
-                        if !coreOptions.isEmpty {
-                            Button("Core Settings", systemImage: "slider.horizontal.3") { showsCoreOptions = true }
-                                .disabled(frame == nil || closing)
-                                .accessibilityIdentifier("games.coreSettings")
-                        }
+                        coreControls
                     }
                 }
                 .confirmationDialog("Game Saves", isPresented: $showsSaveOptions) {
@@ -112,7 +110,7 @@ struct NativeGamePlaybackView: View {
                 }
                 .sheet(isPresented: $showsCoreOptions) {
                     NativeGameCoreOptionsView(options: coreOptions, saving: coreOptionSaving,
-                        message: coreOptionMessage, apply: applyCoreOption)
+                        message: coreOptionMessage, apply: applyCoreOption, restart: restartCore)
                 }
                 .task(id: attempt) { await play() }
                 .task(id: playbackSuspended) {
@@ -124,7 +122,7 @@ struct NativeGamePlaybackView: View {
 
     private var closeControl: some View {
         Button("Close", systemImage: "xmark") { requestClose() }
-            .disabled(closing || savesBusy || diskBusy)
+            .disabled(closing || savesBusy || diskBusy || coreOptionSaving)
             .accessibilityIdentifier("games.close")
             .confirmationDialog("Close Game?", isPresented: $showsFreshCloseOptions, titleVisibility: .visible) {
                 Button("Save and Close") { Task { await closeGame(.saveAndClose) } }
@@ -133,6 +131,25 @@ struct NativeGamePlaybackView: View {
             } message: {
                 Text("Save this session’s progress or keep your earlier save.")
             }
+    }
+
+    @ViewBuilder
+    private var coreControls: some View {
+        if !coreOptions.isEmpty {
+            Button("Core Settings", systemImage: "slider.horizontal.3") { showsCoreOptions = true }
+                .disabled(frame == nil || closing)
+                .accessibilityIdentifier("games.coreSettings")
+        } else if frame != nil, failure == nil {
+            Button("Restart Game", systemImage: "arrow.counterclockwise") { showsRestartConfirmation = true }
+                .disabled(closing || coreOptionSaving)
+                .accessibilityIdentifier("games.restartCore")
+                .alert("Restart Game?", isPresented: $showsRestartConfirmation) {
+                    Button("Restart", role: .destructive) { Task { await restartCore(false) } }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("Restarting will end the current run.")
+                }
+        }
     }
 
     @ViewBuilder
@@ -239,6 +256,24 @@ struct NativeGamePlaybackView: View {
             coreOptionMessage = error.localizedDescription
             return
         }
+        await persistCoreOptions()
+    }
+
+    private func restartCore(_ resetOptions: Bool) async {
+        guard !coreOptionSaving else { return }
+        coreOptionSaving = true
+        coreOptionMessage = nil
+        defer { coreOptionSaving = false }
+        do {
+            coreOptions = try await runner.restart(resetOptions: resetOptions)
+            diskState = await runner.diskState()
+            if resetOptions { await persistCoreOptions() }
+        } catch {
+            coreOptionMessage = error.localizedDescription
+        }
+    }
+
+    private func persistCoreOptions() async {
         do {
             guard let coreSettings else { throw NativeGameCoreSettingsError.unreadable }
             let values = Dictionary(coreOptions.map { ($0.id, $0.current) }, uniquingKeysWith: { _, newest in newest })

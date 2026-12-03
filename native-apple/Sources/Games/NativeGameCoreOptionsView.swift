@@ -5,8 +5,13 @@ struct NativeGameCoreOptionsView: View {
     let saving: Bool
     let message: String?
     let apply: (String, String) async -> Void
+    let restart: (Bool) async -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var path: [String] = []
+    @State private var pendingRestart: Restart?
+    @State private var showsRestartConfirmation = false
+
+    private enum Restart { case restart, reset }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -23,9 +28,16 @@ struct NativeGameCoreOptionsView: View {
                     if let message {
                         Text(message)
                     } else {
-                        Text("Some changes take effect the next time you start this game.")
+                        Text("Restart the game to apply settings that require it.")
                     }
                 }
+                Section {
+                    Button("Restart Game", systemImage: "arrow.counterclockwise") { confirmRestart(.restart) }
+                        .accessibilityIdentifier("games.restartCore")
+                    Button("Reset Core Settings", systemImage: "arrow.uturn.backward", role: .destructive) { confirmRestart(.reset) }
+                        .accessibilityIdentifier("games.resetCoreSettings")
+                }
+                .disabled(saving)
             }
             .navigationTitle("Core Settings")
             .toolbar {
@@ -38,8 +50,27 @@ struct NativeGameCoreOptionsView: View {
             .navigationDestination(for: String.self) { id in
                 if let option = options.first(where: { $0.id == id }) { choices(for: option) }
             }
+            .alert("Restart Game?", isPresented: $showsRestartConfirmation, presenting: pendingRestart) { action in
+                if action == .reset {
+                    Button("Reset and Restart", role: .destructive) { Task { await restart(true) } }
+                } else {
+                    Button("Restart", role: .destructive) { Task { await restart(false) } }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { action in
+                if action == .reset {
+                    Text("Restore this emulator’s default settings and restart the game?")
+                } else {
+                    Text("Restarting will end the current run.")
+                }
+            }
         }
         .interactiveDismissDisabled(saving)
+    }
+
+    private func confirmRestart(_ action: Restart) {
+        pendingRestart = action
+        showsRestartConfirmation = true
     }
 
     private func choices(for option: NativeGameCoreOption) -> some View {
