@@ -32,6 +32,10 @@ final class NativePlayerSession {
     private(set) var prompt: Prompt?
     private(set) var marker: PlaybackServer.Segment?
     private(set) var navigation = PlaybackNavigationMetadata()
+    private(set) var externalSubtitleTracks: [PlaybackSubtitleTrack] = []
+    private(set) var selectedExternalSubtitle: Int?
+    private(set) var subtitleText: String?
+    var subtitleError: String?
 
     var navigationPosition: Double { currentTime }
 
@@ -78,6 +82,10 @@ final class NativePlayerSession {
     @ObservationIgnored private var navigationClient: PlaybackNavigationClient?
     @ObservationIgnored private var navigationImageGenerator: AVAssetImageGenerator?
     @ObservationIgnored private var navigationResumeRate: Float?
+    @ObservationIgnored private var subtitleLoad: Task<Void, Never>?
+    @ObservationIgnored private var subtitleObserver: Any?
+    @ObservationIgnored private var subtitleCues: PlaybackSubtitleCues?
+    @ObservationIgnored private var nativeSubtitleSelection: (AVMediaSelectionGroup, AVMediaSelectionOption?)?
     @ObservationIgnored private var segments: [PlaybackServer.Segment] = []
     @ObservationIgnored private var forceTranscoding = false
     @ObservationIgnored private var fallbackPosition: Double?
@@ -189,6 +197,67 @@ final class NativePlayerSession {
         if !isFinished, prompt == nil { player.playImmediately(atRate: rate) }
     }
 
+    func selectExternalSubtitle(_ trackID: Int?) {
+        subtitleLoad?.cancel()
+        subtitleLoad = nil
+        subtitleError = nil
+        selectedExternalSubtitle = nil
+        setExternalSubtitle(nil)
+        if let (group, option) = nativeSubtitleSelection {
+            player.currentItem?.select(option, in: group)
+            nativeSubtitleSelection = nil
+        }
+        guard let trackID, externalSubtitleTracks.contains(where: { $0.id == trackID }),
+              let baseURL = server?.baseURL, let sourceID = stream?.sourceID, let playerItem = player.currentItem else { return }
+
+        selectedExternalSubtitle = trackID
+        let attempt = generation
+        let client = PlaybackSubtitleClient(
+            baseURL: baseURL, authorization: request.authorization, itemID: request.itemID, mediaSourceID: sourceID
+        )
+        subtitleLoad = Task {
+            do {
+                let cues = try await client.load(trackID: trackID)
+                let group = try? await playerItem.asset.loadMediaSelectionGroup(for: .legible)
+                guard generation == attempt, !Task.isCancelled else { return }
+                if let group, group.allowsEmptySelection {
+                    nativeSubtitleSelection = (group, playerItem.currentMediaSelection.selectedMediaOption(in: group))
+                    playerItem.select(nil, in: group)
+                }
+                setExternalSubtitle(cues)
+            } catch {
+                guard generation == attempt, !Task.isCancelled else { return }
+                selectedExternalSubtitle = nil
+                subtitleError = (error as? PlaybackFailure)?.localizedDescription ?? "The selected subtitle could not be loaded."
+            }
+        }
+    }
+
+    func setExternalSubtitle(_ cues: PlaybackSubtitleCues?) {
+        if let subtitleObserver {
+            player.removeTimeObserver(subtitleObserver)
+            self.subtitleObserver = nil
+        }
+        subtitleCues = cues
+        updateSubtitleText()
+        guard cues != nil else { return }
+        subtitleObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10), queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateSubtitleText() }
+        }
+    }
+
+    private func updateSubtitleText() {
+        var text: String?
+        if let subtitleCues, !seeking, !isFinished, prompt == nil {
+            let playerTime = currentTime
+            let position = timeline.resolve(playerTime: playerTime)
+            if !position.isFinished, position.playerTime <= playerTime {
+                text = subtitleCues.text(at: position.mediaTime)
+            }
+        }
+        if text != subtitleText { subtitleText = text }
+    }
+
     func navigationPreview(for image: PlaybackPreviewImage) async -> CGImage? {
         guard let request = navigationClient?.previewRequest(image) else { return nil }
         return await PlaybackNavigationImages.remote(request)
@@ -226,6 +295,8 @@ final class NativePlayerSession {
         navigationImageGenerator = nil
         navigationResumeRate = nil
         navigation = PlaybackNavigationMetadata()
+        selectExternalSubtitle(nil)
+        externalSubtitleTracks = []
         seeking = false
         player.pause()
         if canReportPosition { reportPosition(currentTime) }
@@ -285,6 +356,7 @@ final class NativePlayerSession {
         let item = AVPlayerItem(url: stream.url)
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: request.isAudio ? .default : .moviePlayback)
         player.replaceCurrentItem(with: item)
+        externalSubtitleTracks = stream.externalSubtitles
         observe(item: item)
 
         if position.playerTime > 0 {
@@ -373,6 +445,7 @@ final class NativePlayerSession {
         if position.playerTime > current {
             // Claim the seek before scheduling it so adjacent callbacks cannot both seek.
             seeking = true
+            updateSubtitleText()
             let attempt = generation
             Task {
                 guard self.generation == attempt else { return }
@@ -382,6 +455,7 @@ final class NativePlayerSession {
         }
 
         setEditMute(position.isMuted)
+        if afterSeek { updateSubtitleText() }
         let activeMarker = segments.first { $0.range.contains(position.mediaTime) }
         if marker != activeMarker { marker = activeMarker }
         if canReportPosition, afterSeek || (lastPositionReport.map { Date().timeIntervalSince($0) >= 10 } ?? true) {
@@ -404,6 +478,7 @@ final class NativePlayerSession {
         let resumeRate = player.rate > 0 ? player.rate : player.defaultRate
         let target = Self.cmTime(position.playerTime)
         seeking = true
+        updateSubtitleText()
         player.pause()
         if timeline.policy?.hasActions == true { setEditMute(true) }
         for _ in 0..<2 {
@@ -412,6 +487,7 @@ final class NativePlayerSession {
             if landed, timeline.policy?.skipTarget(at: currentTime) == nil {
                 seeking = false
                 setEditMute(timeline.resolve(playerTime: currentTime).isMuted)
+                updateSubtitleText()
                 if shouldResume { player.playImmediately(atRate: resumeRate) }
                 if canReportPosition { reportPosition(currentTime) }
                 if startedReporting { reportProgress() }
@@ -485,11 +561,14 @@ final class NativePlayerSession {
         fallbackPosition = currentTime > 0 ? currentTime : fallbackPosition
         isLoading = false
         prompt = .playback("The native player could not play this stream.", canTranscode: canTranscode)
+        updateSubtitleText()
         player.pause()
     }
 
     private func finish(at time: Double) {
         isFinished = true
+        selectExternalSubtitle(nil)
+        externalSubtitleTracks = []
         player.pause()
         if startedReporting {
             reportProgress(.stop, at: time)

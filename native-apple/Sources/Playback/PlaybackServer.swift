@@ -8,6 +8,7 @@ struct PlaybackServer {
         let liveStreamID: String?
         let runtime: Double?
         let method: String
+        var externalSubtitles: [PlaybackSubtitleTrack] = []
     }
 
     struct Segment: Decodable, Equatable {
@@ -33,6 +34,7 @@ struct PlaybackServer {
 
     let request: PlaybackRequest
     let baseURL: URL
+    var transport: JellyfinEdlService.Transport = PlaybackHTTP.data(for:)
 
     private var plex: PlexStreamClient? {
         guard request.serverKind == .plex, let deviceID = request.deviceID else { return nil }
@@ -111,7 +113,9 @@ struct PlaybackServer {
             sessionID: info.sessionID,
             liveStreamID: source.liveStreamID,
             runtime: ticks > 0 && !request.isLive ? Double(ticks) / 10_000_000 : nil,
-            method: urlAndMethod.1
+            method: urlAndMethod.1,
+            externalSubtitles: urlAndMethod.1 == "DirectPlay" && !request.isAudio
+                ? source.mediaStreams?.tracks ?? [] : []
         )
     }
 
@@ -175,7 +179,7 @@ struct PlaybackServer {
             http.setValue("application/json", forHTTPHeaderField: "Content-Type")
             http.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
-        let (data, response) = try await PlaybackHTTP.data(for: http)
+        let (data, response) = try await transport(http)
         guard (200..<300).contains(response.statusCode) else {
             throw PlaybackFailure("The server returned HTTP \(response.statusCode) while preparing playback.")
         }
@@ -220,6 +224,7 @@ struct PlaybackServer {
         let transcodingURL: String?
         let liveStreamID: String?
         let runtimeTicks: Int64?
+        let mediaStreams: PlaybackSubtitleTrack.MediaStreams?
 
         enum CodingKeys: String, CodingKey {
             case id = "Id"
@@ -228,6 +233,7 @@ struct PlaybackServer {
             case transcodingURL = "TranscodingUrl"
             case liveStreamID = "LiveStreamId"
             case runtimeTicks = "RunTimeTicks"
+            case mediaStreams = "MediaStreams"
         }
     }
 

@@ -22,6 +22,7 @@ struct NativePlayerView: View {
 
     var body: some View {
         let offersNavigation = session.offersNavigation
+        let subtitleTracks = session.externalSubtitleTracks
         ZStack {
             Color.black.ignoresSafeArea()
             VideoPlayer(player: session.player)
@@ -60,6 +61,22 @@ struct NativePlayerView: View {
                         .buttonStyle(.glass)
                         .accessibilityIdentifier("playback.timeline.open")
                 }
+                if !subtitleTracks.isEmpty {
+                    Menu {
+                        Picker("External Subtitles", selection: Binding(
+                            get: { session.selectedExternalSubtitle },
+                            set: session.selectExternalSubtitle
+                        )) {
+                            Text("Off").tag(nil as Int?)
+                            ForEach(subtitleTracks) { track in Text(track.title).tag(Optional(track.id)) }
+                        }
+                    } label: {
+                        Label("External Subtitles", systemImage: "captions.bubble")
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.glass)
+                    .accessibilityIdentifier("playback.externalSubtitles")
+                }
                 if session.request.isAudio {
                     Text(session.request.title)
                         .font(.headline)
@@ -86,6 +103,20 @@ struct NativePlayerView: View {
                 .padding(.bottom, 64)
             }
         }
+        .overlay(alignment: .bottom) {
+            if let subtitleText = session.subtitleText {
+                Text(verbatim: subtitleText)
+                    .font(.title3)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.white)
+                    .padding(8)
+                    .background(.black.opacity(0.78), in: .rect(cornerRadius: 8))
+                    .padding(.horizontal)
+                    .padding(.bottom, 44)
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("playback.subtitleText")
+            }
+        }
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showsNavigation, onDismiss: session.resumeAfterNavigation) {
             PlaybackNavigationView(session: session)
@@ -94,6 +125,14 @@ struct NativePlayerView: View {
         .onDisappear { session.stop() }
         .onChange(of: session.isFinished) { _, finished in
             if finished { onFinish() }
+        }
+        .alert("Subtitles Unavailable", isPresented: Binding(
+            get: { session.subtitleError != nil },
+            set: { if !$0 { session.subtitleError = nil } }
+        ), presenting: session.subtitleError) { _ in
+            Button("OK") { session.subtitleError = nil }
+        } message: { error in
+            Text(error)
         }
         .alert(
             session.prompt?.title ?? "",
