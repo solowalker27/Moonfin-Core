@@ -19,11 +19,20 @@ struct NativePlayerView: View {
     let syncPlay: SyncPlayPlayback?
     let watchParty: MoonbaseWatchPartyPlayer?
     private var synchronized: Bool { syncPlay != nil || watchParty != nil }
+    private var hasCompatibilityPlayback: Bool {
+        #if MOONFIN_AETHER_COMPATIBILITY
+        return session.compatibilityPlayback != nil
+        #else
+        return false
+        #endif
+    }
+
     private var usesPictureInPictureSurface: Bool {
         #if os(iOS)
-        NativePictureInPictureSurface.isEligible(isAudio: session.request.isAudio, synchronized: synchronized)
+        if hasCompatibilityPlayback { return false }
+        return NativePictureInPictureSurface.isEligible(isAudio: session.request.isAudio, synchronized: synchronized)
         #else
-        false
+        return false
         #endif
     }
     let remoteSignal: RemotePlaybackSignal?
@@ -126,7 +135,7 @@ struct NativePlayerView: View {
                         .accessibilityIdentifier("playback.information.open")
                 }
                 #if os(iOS)
-                if !session.isLoading && !session.isFinished && session.prompt == nil {
+                if !hasCompatibilityPlayback && !session.isLoading && !session.isFinished && session.prompt == nil {
                     AirPlayRoutePicker(prioritizesVideo: !session.request.isAudio)
                         .frame(width: 44, height: 44)
                         .glassEffect(.regular.interactive(), in: .circle)
@@ -178,6 +187,26 @@ struct NativePlayerView: View {
             } else if let watchParty {
                 MoonbaseWatchPartyControls(playback: watchParty)
             }
+            #if MOONFIN_AETHER_COMPATIBILITY
+            if session.compatibilityPlayback != nil, !session.isLoading, session.prompt == nil {
+                HStack {
+                    Button("Back 10 Seconds", systemImage: "gobackward.10") {
+                        Task { await session.seekRelative(by: -10) }
+                    }
+                    Button(session.compatibilityIsPaused ? "Play" : "Pause",
+                           systemImage: session.compatibilityIsPaused ? "play.fill" : "pause.fill") {
+                        session.togglePlayback()
+                    }
+                    .accessibilityIdentifier("playback.compatibility.toggle")
+                    Button("Forward 10 Seconds", systemImage: "goforward.10") {
+                        Task { await session.seekRelative(by: 10) }
+                    }
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.glass)
+                .padding()
+            }
+            #endif
         }
         .overlay(alignment: .bottom) {
             NativeSubtitleOverlay(session: session, primaryAppearance: CaptionProfiles(
@@ -223,8 +252,22 @@ struct NativePlayerView: View {
         .task(id: remoteSignal?.id) {
             guard !synchronized, let command = remoteSignal?.command else { return }
             switch command {
-            case .pause: session.player.pause()
-            case .resume: session.player.play()
+            case .pause:
+                #if MOONFIN_AETHER_COMPATIBILITY
+                if session.compatibilityPlayback != nil {
+                    session.setCompatibilityPlaying(false)
+                    return
+                }
+                #endif
+                session.player.pause()
+            case .resume:
+                #if MOONFIN_AETHER_COMPATIBILITY
+                if session.compatibilityPlayback != nil {
+                    session.setCompatibilityPlaying(true)
+                    return
+                }
+                #endif
+                session.player.play()
             case .toggle: session.togglePlayback()
             case .seek(let ticks):
                 await session.seekFromNavigation(to: Double(ticks) / 10_000_000)
@@ -263,6 +306,13 @@ struct NativePlayerView: View {
                     Task { await session.playWithoutEdits() }
                 }
             case .playback(_, let canTranscode):
+                #if MOONFIN_AETHER_COMPATIBILITY
+                if session.canUseCompatibilityPlayback {
+                    Button("Try Compatibility Playback") {
+                        Task { try? await session.startCompatibilityPlayback() }
+                    }
+                }
+                #endif
                 if canTranscode {
                     Button("Try Server Transcoding") {
                         Task { await session.start(transcode: true) }
@@ -305,6 +355,18 @@ struct NativePlayerView: View {
     }
 
     @ViewBuilder private var playbackSurface: some View {
+        #if MOONFIN_AETHER_COMPATIBILITY
+        if session.compatibilityPlayback != nil {
+            AetherCompatibilityVideoSurface(session: session)
+        } else {
+            nativePlaybackSurface
+        }
+        #else
+        nativePlaybackSurface
+        #endif
+    }
+
+    @ViewBuilder private var nativePlaybackSurface: some View {
         #if os(iOS)
         if usesPictureInPictureSurface {
             NativePictureInPictureSurface(player: session.player)

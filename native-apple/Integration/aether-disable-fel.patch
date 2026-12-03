@@ -1,0 +1,21 @@
+diff --git a/Package.swift b/Package.swift
+--- a/Package.swift
++++ b/Package.swift
+@@ -53,7 +53,7 @@
+             name: "DolbyVisionStillReshaping",
+             description: "Compile the CPU reshaping that turns a Dolby Vision Profile 5 / 10.0 frame into a still (scrub thumbnails, I-frame stills, held pictures)."
+         ),
+-        .default(enabledTraits: ["DolbyVisionFelCurves"]),
++        .default(enabledTraits: []),
+     ],
+     dependencies: [
+         // Minimal FFmpeg build (avcodec, avformat, avutil, swresample only).
+@@ -103,8 +103,6 @@
+                 .copy("Resources/silent-atmos.mp4"),
+                 .copy("Resources/PrivacyInfo.xcprivacy"),
+             ],
+-            // Xcode builds a package without its traits, so the curve fold is defined here.
+-            swiftSettings: [.define("DolbyVisionFelCurves")],
+             linkerSettings: [
+                 .linkedFramework("AVFoundation"),
+                 .linkedFramework("AVKit"),

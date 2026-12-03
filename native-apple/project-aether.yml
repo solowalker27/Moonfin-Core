@@ -1,0 +1,19 @@
+include: project.yml
+name: MoonfinNativeAether
+packages:
+  AetherEngine:
+    path: .build/aether/AetherEngine
+targets:
+  MoonfinNative:
+    settings:
+      base:
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) MOONFIN_AETHER_COMPATIBILITY
+    dependencies:
+      - package: AetherEngine
+    sources:
+      - path: .build/aether/Notices
+        type: folder
+  MoonfinNativeTests:
+    sources:REPLACE: [Tests]
+  MoonfinNativeUITests:
+    sources:REPLACE: [UITests]

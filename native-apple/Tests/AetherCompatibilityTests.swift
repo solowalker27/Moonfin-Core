@@ -1,5 +1,7 @@
 import AVFoundation
 import Foundation
+import SwiftUI
+import UIKit
 import XCTest
 @testable import MoonfinNative
 
@@ -26,6 +28,11 @@ final class AetherCompatibilityTests: XCTestCase {
         XCTAssertFalse(allows(hasUnsupportedFormatError: false))
     }
 
+    private let ordinaryID = "11111111111111111111111111111111"
+    private let editedID = "22222222222222222222222222222222"
+    private let selectedSourceID = "33333333333333333333333333333333"
+    private let editedSession = "fixture-edited-native"
+
     @MainActor
     func testMatroskaMovesToCompatibilityPlaybackWithTheSameAuthenticatedSession() async throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_AETHER_COMPATIBILITY_FIXTURE_URL"],
@@ -35,8 +42,8 @@ final class AetherCompatibilityTests: XCTestCase {
 
         let server = ServerSession(baseURL: url, serverName: "Compatibility Fixture", kind: .jellyfin, userID: "viewer",
                                    userName: "Viewer", token: "synthetic-aether-token", deviceID: "moonfin-aether-test")
-        let request = PlaybackRequest(title: "Fixture Matroska", itemID: "clip", serverURL: url, userID: server.userID,
-                                      authorization: server.authorization, accessToken: server.token, usesJellyfinEDL: false,
+        let request = PlaybackRequest(title: "Fixture Matroska", itemID: ordinaryID, serverURL: url, userID: server.userID,
+                                      authorization: server.authorization, accessToken: server.token, usesJellyfinEDL: true,
                                       runtimeTicks: 180_000_000, deviceID: server.deviceID, serverKind: .jellyfin)
         let player = NativePlayerSession(request: request)
         defer { player.stop() }
@@ -44,6 +51,18 @@ final class AetherCompatibilityTests: XCTestCase {
         try await wait("AVKit did not reject the authenticated Matroska video.") { player.canUseCompatibilityPlayback }
         XCTAssertEqual(player.resolvedPlaySessionID, "fixture-play-session")
 
+        let before = try await reports(at: url, item: ordinaryID)
+        XCTAssertEqual(before.matroskaProfiles, [true])
+        XCTAssertEqual(before.editChecks, [selectedSourceID])
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousWindow = scene.windows.first(where: \.isKeyWindow)
+        let surface = UIWindow(windowScene: scene)
+        surface.rootViewController = UIHostingController(rootView: AetherCompatibilityVideoSurface(session: player))
+        surface.makeKeyAndVisible()
+        defer {
+            surface.isHidden = true
+            previousWindow?.makeKey()
+        }
         try await player.startCompatibilityPlayback()
         try await wait("Aether did not decode and advance the Matroska video.") {
             player.compatibilityHasFirstFrame && player.navigationPosition > 0.25
@@ -58,15 +77,51 @@ final class AetherCompatibilityTests: XCTestCase {
         }
         player.stop()
 
-        let reports = try await waitForReports(at: url)
-        XCTAssertTrue(reports.authenticatedCompatibilityFetch)
+        let reports = try await waitForReports(at: url, item: ordinaryID)
+        XCTAssertGreaterThan(reports.mediaFetches, before.mediaFetches)
         XCTAssertEqual(reports.events.filter { $0.event == "start" }.count, 1)
         XCTAssertEqual(reports.events.filter { $0.event == "stop" }.count, 1)
         XCTAssertTrue(reports.events.allSatisfy {
-            $0.session == "fixture-play-session" && $0.source == "fixture-source" && $0.method == "DirectPlay"
+            $0.session == "fixture-play-session" && $0.source == selectedSourceID && $0.method == "DirectPlay"
         })
         XCTAssertTrue(reports.events.contains { $0.event == "progress" && $0.paused })
-        XCTAssertEqual(reports.events.last?.ticks ?? 0, 50_000_000, accuracy: 7_500_000)
+        XCTAssertEqual(Double(reports.events.last?.ticks ?? 0), 50_000_000, accuracy: 7_500_000)
+    }
+
+    @MainActor
+    func testSelectedVersionWithActualEditsRenegotiatesAVKitAndKeepsTheCutAndMute() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_AETHER_COMPATIBILITY_FIXTURE_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the authenticated loopback Matroska fixture.")
+        }
+
+        let server = ServerSession(baseURL: url, serverName: "Compatibility Fixture", kind: .jellyfin, userID: "viewer",
+                                   userName: "Viewer", token: "synthetic-aether-token", deviceID: "moonfin-aether-test")
+        let request = PlaybackRequest(title: "Edited Matroska", itemID: editedID, serverURL: url, userID: server.userID,
+                                      authorization: server.authorization, accessToken: server.token, usesJellyfinEDL: true,
+                                      runtimeTicks: 180_000_000, deviceID: server.deviceID, serverKind: .jellyfin)
+        let player = NativePlayerSession(request: request)
+        defer { player.stop() }
+        await player.start()
+        try await wait("The edited video did not start in AVKit.") { player.player.currentItem?.status == .readyToPlay }
+        XCTAssertFalse(player.canUseCompatibilityPlayback)
+        XCTAssertEqual(player.resolvedPlaySessionID, editedSession)
+
+        player.player.pause()
+        await player.seekFromNavigation(to: 1.5)
+        XCTAssertGreaterThanOrEqual(player.navigationPosition, 1.99)
+        await player.seekFromNavigation(to: 4.5)
+        XCTAssertTrue(player.player.isMuted)
+        player.stop()
+
+        let reports = try await waitForReports(at: url, item: editedID)
+        XCTAssertEqual(reports.matroskaProfiles, [true, false])
+        XCTAssertEqual(reports.requestedSources, ["", selectedSourceID])
+        XCTAssertEqual(reports.editChecks, [selectedSourceID])
+        XCTAssertEqual(reports.mediaFetches, 0)
+        XCTAssertTrue(reports.events.allSatisfy {
+            $0.session == editedSession && $0.source == selectedSourceID && $0.method == "Transcode"
+        })
     }
 
     @MainActor
@@ -80,15 +135,20 @@ final class AetherCompatibilityTests: XCTestCase {
         throw PlaybackFailure(message)
     }
 
-    private func waitForReports(at baseURL: URL) async throws -> Reports {
+    private func waitForReports(at baseURL: URL, item: String) async throws -> Reports {
         let deadline = ContinuousClock.now + .seconds(8)
         repeat {
-            let (data, _) = try await URLSession.shared.data(from: baseURL.appending(path: "fixture/state"))
-            let reports = try JSONDecoder().decode(Reports.self, from: data)
-            if reports.events.last?.event == "stop" { return reports }
+            let snapshot = try await reports(at: baseURL, item: item)
+            if snapshot.events.last?.event == "stop" { return snapshot }
             try await Task.sleep(for: .milliseconds(100))
         } while ContinuousClock.now < deadline
         throw PlaybackFailure("The original provider session did not receive Stop.")
+    }
+
+    private func reports(at baseURL: URL, item: String) async throws -> Reports {
+        let endpoint = baseURL.appending(path: "fixture/state").appending(queryItems: [URLQueryItem(name: "item", value: item)])
+        let (data, _) = try await URLSession.shared.data(from: endpoint)
+        return try JSONDecoder().decode(Reports.self, from: data)
     }
 
     private struct Reports: Decodable {
@@ -101,7 +161,10 @@ final class AetherCompatibilityTests: XCTestCase {
             let paused: Bool
         }
 
-        let authenticatedCompatibilityFetch: Bool
+        let mediaFetches: Int
+        let matroskaProfiles: [Bool]
+        let requestedSources: [String]
+        let editChecks: [String]
         let events: [Event]
     }
 }

@@ -29,6 +29,45 @@ final class NativePlayerSession {
 
     let player = AVPlayer()
     private(set) var isLoading = true
+    #if MOONFIN_AETHER_COMPATIBILITY
+    private(set) var compatibilityPlayback: AetherCompatibilityPlayback?
+    @ObservationIgnored private var compatibilityClock: Task<Void, Never>?
+    @ObservationIgnored private var compatibilityError: NSError?
+    @ObservationIgnored private var compatibilityAttempted = false
+    @ObservationIgnored private var playedNativeFrame = false
+
+    var compatibilityHasFirstFrame: Bool { compatibilityPlayback?.hasFirstFrame == true }
+    var compatibilityIsPaused: Bool { compatibilityPlayback?.paused == true }
+
+    var canUseCompatibilityPlayback: Bool {
+        guard let stream, let base = request.serverURL, request.localURL == nil,
+              PlaybackHTTP.sameOrigin(base, stream.url), !compatibilityAttempted, prompt != nil else { return false }
+        let appleFormatErrors = [AVError.fileFormatNotRecognized.rawValue, AVError.decoderNotFound.rawValue,
+                                 AVError.formatUnsupported.rawValue]
+        let unsupported = compatibilityError.map {
+            $0.domain == AVFoundationErrorDomain && appleFormatErrors.contains($0.code)
+        } ?? false
+        return AetherCompatibilityPolicy.isEligible(method: stream.method, isAudio: request.isAudio, isLive: request.isLive,
+            hasEDL: timeline.policy?.hasActions == true, synchronized: startsPaused, airPlayActive: airPlayActive,
+            multipart: hasMultipleParts, playedFirstFrame: playedNativeFrame, hasUnsupportedFormatError: unsupported)
+    }
+    #endif
+
+    private var allowsMatroskaNegotiation: Bool {
+        #if MOONFIN_AETHER_COMPATIBILITY
+        return !startsPaused && !request.isAudio && !request.isLive && !airPlayActive
+        #else
+        return false
+        #endif
+    }
+
+    #if MOONFIN_AETHER_COMPATIBILITY
+    private var airPlayActive: Bool {
+        player.isExternalPlaybackActive
+            || AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .airPlay }
+    }
+    #endif
+
     private(set) var isFinished = false
     private(set) var prompt: Prompt?
     private(set) var marker: PlaybackServer.Segment?
@@ -63,7 +102,10 @@ final class NativePlayerSession {
     }
 
     var offersNavigation: Bool {
-        !request.isLive && !isLoading && !isFinished && prompt == nil
+        #if MOONFIN_AETHER_COMPATIBILITY
+        if compatibilityPlayback != nil { return false }
+        #endif
+        return !request.isLive && !isLoading && !isFinished && prompt == nil
             && (hasMultipleParts || !navigation.chapters.isEmpty || navigation.previewManifest != nil || offersLocalPreviews)
     }
 
@@ -143,8 +185,9 @@ final class NativePlayerSession {
         prompt = nil
 
         do {
-            let resolved: PlaybackServer.Stream
+            var resolved: PlaybackServer.Stream
             let resolvingServer: PlaybackServer?
+            let allowsMatroska = !transcode && allowsMatroskaNegotiation
             if let local = request.localURL {
                 resolvingServer = nil
                 let duration = request.runtimeTicks.map { Double($0) / 10_000_000 }
@@ -156,7 +199,8 @@ final class NativePlayerSession {
                 let client = serverFactory(request, baseURL)
                 resolvingServer = client
                 server = client
-                resolved = try await client.resolve(forceTranscoding: transcode, initialTime: initialTime)
+                resolved = try await client.resolve(forceTranscoding: transcode, initialTime: initialTime,
+                                                    allowsMatroska: allowsMatroska)
             } else {
                 throw PlaybackFailure("The video does not have a playable source.")
             }
@@ -178,6 +222,21 @@ final class NativePlayerSession {
             }
 
             guard generation == attempt, !Task.isCancelled else { return }
+            let container = resolved.information?.container
+            if allowsMatroska, policy?.hasActions == true, resolved.method == "DirectPlay",
+               (container == "MKV" || container == "MATROSKA" || container == nil),
+               let resolvingServer, let sourceID = resolved.sourceID {
+                // Fetch playback for the same version before starting its edited AVKit session.
+                let native = try await resolvingServer.resolve(initialTime: initialTime, sourceID: sourceID)
+                guard generation == attempt, !Task.isCancelled else {
+                    release(stream: native, from: resolvingServer)
+                    return
+                }
+                release(stream: resolved, from: resolvingServer)
+                resolved = native
+                stream = native
+                hasMultipleParts = native.plexMedia != nil
+            }
             await install(stream: resolved, policy: policy, initialTime: initialTime, attempt: attempt)
         } catch {
             guard generation == attempt, !Task.isCancelled else { return }
@@ -210,7 +269,101 @@ final class NativePlayerSession {
         await seek(to: timeline.resolve(mediaTime: marker.range.upperBound))
     }
 
+    #if MOONFIN_AETHER_COMPATIBILITY
+    func startCompatibilityPlayback() async throws {
+        guard canUseCompatibilityPlayback, let stream else { return }
+        compatibilityAttempted = true
+        let attempt = generation
+        let position = fallbackPosition ?? currentMediaTime
+        let playback = try AetherCompatibilityPlayback()
+        compatibilityPlayback = playback
+        playback.engine.volume = player.isMuted ? 0 : player.volume
+        removeItemObservers()
+        playbackInformationTask?.cancel()
+        navigationTask?.cancel()
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        prompt = nil
+        isLoading = true
+
+        // Reuse the authenticated provider stream without creating another PlaybackInfo session.
+        let openTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            guard let self, self.generation == attempt, self.compatibilityPlayback === playback else { return }
+            self.finishCompatibilityFailure(playback)
+        }
+        defer { openTimeout.cancel() }
+        do {
+            try await playback.open(url: stream.url, position: position)
+        } catch {
+            guard generation == attempt, compatibilityPlayback === playback else { throw CancellationError() }
+            finishCompatibilityFailure(playback)
+            throw error
+        }
+        guard generation == attempt, compatibilityPlayback === playback, !Task.isCancelled else {
+            playback.engine.stop()
+            if generation == attempt, compatibilityPlayback === playback { finishCompatibilityFailure(playback) }
+            throw CancellationError()
+        }
+        compatibilityClock = Task { [weak self] in
+            let deadline = ContinuousClock.now + .seconds(15)
+            while !Task.isCancelled, let self, self.generation == attempt, self.compatibilityPlayback === playback {
+                playback.sample()
+                if playback.hasFirstFrame, self.isLoading {
+                    self.isLoading = false
+                    if !self.startedReporting { self.playbackStarted(at: self.currentMediaTime) }
+                }
+                if playback.engine.state == .ended {
+                    self.finish(at: self.currentMediaTime)
+                    return
+                }
+                if case .error = playback.engine.state {
+                    self.finishCompatibilityFailure(playback)
+                    return
+                }
+                if self.isLoading, ContinuousClock.now >= deadline {
+                    self.finishCompatibilityFailure(playback)
+                    return
+                }
+                if !self.isLoading {
+                    let time = self.currentMediaTime
+                    if self.canReportPosition, Date.now.timeIntervalSince(self.lastPositionReport ?? .distantPast) >= 2 {
+                        self.reportPosition(time)
+                    }
+                    if self.startedReporting, Date.now.timeIntervalSince(self.lastProgressReport ?? .distantPast) >= 1 {
+                        self.reportProgress(at: time)
+                    }
+                }
+                do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            }
+        }
+    }
+
+    func setCompatibilityPlaying(_ playing: Bool) {
+        guard let playback = compatibilityPlayback else { return }
+        if playing { playback.engine.play() }
+        else { playback.engine.pause() }
+        playback.sample()
+        if startedReporting { reportProgress() }
+        onActivity?()
+    }
+
+    private func finishCompatibilityFailure(_ playback: AetherCompatibilityPlayback) {
+        fallbackPosition = currentMediaTime
+        playback.engine.stop()
+        compatibilityPlayback = nil
+        isLoading = false
+        prompt = .playback("Compatibility playback could not play this stream.", canTranscode: canTranscode)
+    }
+    #endif
+
     func togglePlayback() {
+        #if MOONFIN_AETHER_COMPATIBILITY
+        if let playback = compatibilityPlayback {
+            setCompatibilityPlaying(playback.paused)
+            return
+        }
+        #endif
         onActivity?()
         if player.timeControlStatus == .paused { player.play() }
         else { player.pause() }
@@ -227,11 +380,13 @@ final class NativePlayerSession {
 
     func changePlaybackVolume(by amount: Float) {
         player.volume = min(max(player.volume + amount, 0), 1)
+        updateCompatibilityGain()
         onActivity?()
     }
 
     func togglePlaybackMute() {
         setUserPlaybackMute(!userPlaybackMuted)
+        updateCompatibilityGain()
         onActivity?()
     }
 
@@ -251,8 +406,15 @@ final class NativePlayerSession {
             setUserPlaybackMute(muted)
             if !muted && player.volume == 0 { player.volume = lastNonzeroPlaybackVolume }
         }
+        updateCompatibilityGain()
         if startedReporting { reportProgress() }
         onActivity?()
+    }
+
+    private func updateCompatibilityGain() {
+        #if MOONFIN_AETHER_COMPATIBILITY
+        compatibilityPlayback?.engine.volume = userPlaybackMuted ? 0 : player.volume
+        #endif
     }
 
     private var userPlaybackMuted: Bool { editsOriginalMute ?? player.isMuted }
@@ -291,7 +453,19 @@ final class NativePlayerSession {
 
     func seekFromNavigation(to position: Double) async {
         guard !request.isLive, !seeking, !isFinished, prompt == nil,
-              position.isFinite, position >= 0, player.currentItem != nil else { return }
+              position.isFinite, position >= 0 else { return }
+        #if MOONFIN_AETHER_COMPATIBILITY
+        if let playback = compatibilityPlayback {
+            let attempt = generation
+            await playback.engine.seek(toSourceTime: position)
+            guard attempt == generation, compatibilityPlayback === playback else { return }
+            playback.sample()
+            if startedReporting { reportProgress() }
+            onActivity?()
+            return
+        }
+        #endif
+        guard player.currentItem != nil else { return }
         onActivity?()
         let target = timeline.resolve(mediaTime: position)
         if !target.isFinished, let stream, let parts = stream.plexMedia {
@@ -557,6 +731,12 @@ final class NativePlayerSession {
 
     func stop() {
         generation += 1
+        #if MOONFIN_AETHER_COMPATIBILITY
+        compatibilityClock?.cancel()
+        compatibilityClock = nil
+        compatibilityError = nil
+        playedNativeFrame = false
+        #endif
         partTransitionTask?.cancel()
         partTransitionTask = nil
         hasMultipleParts = false
@@ -586,6 +766,11 @@ final class NativePlayerSession {
             release(stream: stream, from: server)
         }
         startedReporting = false
+        #if MOONFIN_AETHER_COMPATIBILITY
+        compatibilityPlayback?.engine.stop()
+        compatibilityPlayback = nil
+        compatibilityAttempted = false
+        #endif
 
         removeItemObservers()
         setEditMute(false)
@@ -646,6 +831,10 @@ final class NativePlayerSession {
     }
 
     private var currentTime: Double {
+        #if MOONFIN_AETHER_COMPATIBILITY
+        if let playback = compatibilityPlayback { return max(0, playback.position) }
+        if compatibilityAttempted, player.currentItem == nil, let fallbackPosition { return fallbackPosition }
+        #endif
         let time = player.currentTime().seconds
         return time.isFinite ? max(0, time) : 0
     }
@@ -811,6 +1000,9 @@ final class NativePlayerSession {
         if request.isLive { refreshLiveTVTimeShift() }
 
         let current = currentTime
+        #if MOONFIN_AETHER_COMPATIBILITY
+        if current > 0, player.timeControlStatus == .playing { playedNativeFrame = true }
+        #endif
         // AVPlayer also posts timeline jumps when a new asset begins playback.
         if afterSeek, !isLoading, let previous = lastObservedPlaybackTime, abs(previous - current) >= 1 {
             onActivity?()
@@ -975,6 +1167,9 @@ final class NativePlayerSession {
     private func playbackFailed(at position: Double? = nil) {
         guard !isFinished else { return }
         if prompt != nil { return }
+        #if MOONFIN_AETHER_COMPATIBILITY
+        compatibilityError = player.currentItem?.error as NSError?
+        #endif
         fallbackPosition = position ?? (currentMediaTime > 0 ? currentMediaTime : fallbackPosition)
         isLoading = false
         prompt = .playback("The native player could not play this stream.", canTranscode: canTranscode)
@@ -1020,7 +1215,12 @@ final class NativePlayerSession {
         onPosition(max(0, ticks))
     }
 
-    private var isPaused: Bool { player.timeControlStatus == .paused }
+    private var isPaused: Bool {
+        #if MOONFIN_AETHER_COMPATIBILITY
+        if let playback = compatibilityPlayback { return playback.paused }
+        #endif
+        return player.timeControlStatus == .paused
+    }
 
     private func release(stream: PlaybackServer.Stream, from server: PlaybackServer) {
         let previous = reportTask

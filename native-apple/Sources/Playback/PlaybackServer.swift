@@ -52,17 +52,19 @@ struct PlaybackServer {
         return PlexStreamClient(baseURL: baseURL, deviceID: deviceID, token: request.accessToken, transport: plexTransport)
     }
 
-    func resolve(forceTranscoding: Bool = false, initialTime: Double? = nil) async throws -> Stream {
+    func resolve(forceTranscoding: Bool = false, initialTime: Double? = nil,
+                 allowsMatroska: Bool = false, sourceID: String? = nil) async throws -> Stream {
         if let plex { return try await plex.resolve(request, forceTranscoding: forceTranscoding, initialTime: initialTime) }
+        let requestedSource = sourceID ?? request.mediaSourceID
         var payload: [String: Any] = [
             "UserId": request.userID,
             "EnableDirectPlay": !forceTranscoding && !request.isLive,
             "EnableDirectStream": !forceTranscoding,
             "EnableTranscoding": true,
             "AutoOpenLiveStream": request.isLive,
-            "DeviceProfile": Self.deviceProfile
+            "DeviceProfile": Self.negotiationProfile(allowsMatroska: allowsMatroska)
         ]
-        payload["MediaSourceId"] = request.mediaSourceID
+        payload["MediaSourceId"] = requestedSource
         payload["MaxStreamingBitrate"] = request.maxStreamingBitrate
 
         let path = baseURL.appending(component: "Items").appending(component: request.itemID).appending(component: "PlaybackInfo")
@@ -74,8 +76,8 @@ struct PlaybackServer {
             throw PlaybackFailure("The server could not prepare a compatible stream.")
         }
         let candidate: Source?
-        if let sourceID = request.mediaSourceID {
-            candidate = info.sources.first { $0.id.caseInsensitiveCompare(sourceID) == .orderedSame }
+        if let requestedSource {
+            candidate = info.sources.first { $0.id.caseInsensitiveCompare(requestedSource) == .orderedSame }
         } else {
             candidate = info.sources.first
         }
@@ -278,6 +280,15 @@ struct PlaybackServer {
         enum CodingKeys: String, CodingKey {
             case items = "Items"
         }
+    }
+
+    private static func negotiationProfile(allowsMatroska: Bool) -> [String: Any] {
+        guard allowsMatroska else { return deviceProfile }
+        var profile = deviceProfile
+        var directPlay = profile["DirectPlayProfiles"] as? [[String: String]] ?? []
+        directPlay.append(["Container": "mkv", "Type": "Video", "VideoCodec": "h264", "AudioCodec": "aac"])
+        profile["DirectPlayProfiles"] = directPlay
+        return profile
     }
 
     private static let deviceProfile: [String: Any] = [

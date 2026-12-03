@@ -89,7 +89,8 @@ targets:
     type: bundle.ui-testing
     platform: iOS
     sources:
-      - UITests
+      - path: UITests
+        excludes: [AetherCompatibilityUITests.swift]
     dependencies:
       - target: MoonfinNative
     settings:
