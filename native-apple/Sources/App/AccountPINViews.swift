@@ -57,7 +57,7 @@ struct AccountPINUnlockView: View {
 
 struct AccountPINSettingsView: View {
     let account: ServerSession
-    let pins: AccountPINKeychain
+    let accounts: Accounts
 
     @State private var enabled: Bool?
     @State private var current = ""
@@ -66,7 +66,7 @@ struct AccountPINSettingsView: View {
     @State private var message: String?
     @State private var operation: Task<Void, Never>?
 
-    private var gate: MoonbaseAccountPIN { MoonbaseAccountPIN(client: MoonbasePINClient(account: account), pins: pins) }
+    private var gate: MoonbaseAccountPIN { accounts.moonbasePIN(for: account) }
 
     var body: some View {
         Form {

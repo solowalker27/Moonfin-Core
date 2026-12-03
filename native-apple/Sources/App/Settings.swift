@@ -45,11 +45,16 @@ struct MoonfinSettingsView: View {
                             Button("Use \(account.userName) on Launch") { accounts.setStartupBehavior(.useThisProfile) }
                         }
                     }
-                    if account.kind != .plex {
+                    NavigationLink {
+                        AccountPINSettingsView(account: account, accounts: accounts)
+                    } label: {
+                        Label("Profile PIN", systemImage: "lock")
+                    }
+                    if account.kind == .plex, account.plexHome != nil {
                         NavigationLink {
-                            AccountPINSettingsView(account: account, pins: accounts.pins)
+                            PlexMoonbaseSettingsView(account: account, accounts: accounts)
                         } label: {
-                            Label("Profile PIN", systemImage: "lock")
+                            Label("Moonbase Address", systemImage: "network")
                         }
                     }
                 }

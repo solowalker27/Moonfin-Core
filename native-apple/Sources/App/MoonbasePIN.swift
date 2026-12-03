@@ -13,6 +13,7 @@ struct MoonbasePINClient: Sendable {
     }
 
     let account: ServerSession
+    var plexCompanion: PlexMoonbaseCompanion?
     var transport: Transport = MoonbasePINClient.defaultTransport
 
     private let path = ["Moonfin", "Pin"]
@@ -78,16 +79,25 @@ struct MoonbasePINClient: Sendable {
     }
 
     private func send(_ path: [String], method: String = "GET", fields: [String: String]? = nil) async throws -> Reply? {
-        guard account.kind != .plex, !account.token.isEmpty else { return nil }
+        guard !account.token.isEmpty else { return nil }
         let body = try fields.map { try JSONEncoder().encode($0) }
-        var request = try MediaServer(session: account).request(path: path, method: method, body: body)
-        if account.kind == .emby {
-            let authorization = "MediaBrowser" + account.authorization.dropFirst("Emby".count)
-            request.setValue(authorization, forHTTPHeaderField: "Authorization")
-        }
-        request.timeoutInterval = 5
         do {
-            let (data, response) = try await transport(request)
+            let data: Data
+            let response: HTTPURLResponse
+            if account.kind == .plex {
+                guard let plexCompanion, let reply = try await plexCompanion.send(path, method: method, body: body, account: account) else {
+                    return nil
+                }
+                (data, response) = reply
+            } else {
+                var request = try MediaServer(session: account).request(path: path, method: method, body: body)
+                if account.kind == .emby {
+                    let authorization = "MediaBrowser" + account.authorization.dropFirst("Emby".count)
+                    request.setValue(authorization, forHTTPHeaderField: "Authorization")
+                }
+                request.timeoutInterval = 5
+                (data, response) = try await transport(request)
+            }
             try Task.checkCancellation()
             return Reply(response: response, payload: try? JSONDecoder().decode(Payload.self, from: data))
         } catch is CancellationError {

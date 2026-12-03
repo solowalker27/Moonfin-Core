@@ -145,6 +145,7 @@ struct PlexHomeProfilesView: View {
 
     @State private var profiles: [PlexHomeMember]?
     @State private var pendingProfile: PlexHomeMember?
+    @State private var moonbaseProfile: ServerSession?
     @State private var pin = ""
     @State private var operation: Task<Void, Never>?
     @State private var error: String?
@@ -210,6 +211,14 @@ struct PlexHomeProfilesView: View {
         }
         .navigationTitle("Plex Home")
         .task { await load() }
+        .sheet(isPresented: Binding(get: { moonbaseProfile != nil }, set: { if !$0 { moonbaseProfile = nil } })) {
+            if let moonbaseProfile {
+                AccountPINUnlockView(account: moonbaseProfile, accounts: accounts) {
+                    self.moonbaseProfile = nil
+                    onConnected()
+                }
+            }
+        }
         .onDisappear {
             operation?.cancel()
             pin = ""
@@ -245,9 +254,14 @@ struct PlexHomeProfilesView: View {
             do {
                 let next = try await client.switchProfile(profile, pin: pin, from: session)
                 try Task.checkCancellation()
-                try accounts.add(next)
+                let outcome = try await accounts.addPasswordlessSession(next)
                 self.pin = ""
-                onConnected()
+                pendingProfile = nil
+                if outcome == .accepted {
+                    onConnected()
+                } else {
+                    moonbaseProfile = next
+                }
             } catch where Task.isCancelled {
                 return
             } catch PlexHomeError.wrongPIN {

@@ -116,6 +116,37 @@ final class Accounts {
         return try await unlockSaved(session)
     }
 
+    func plexMoonbaseEndpoint(for account: ServerSession) -> PlexMoonbaseEndpoint? {
+        guard let serverID = plexServerID(for: account),
+              let addresses = defaults.dictionary(forKey: "plexMoonbaseAddresses") as? [String: String],
+              let savedAddress = addresses[serverID] else { return nil }
+        return try? PlexMoonbaseEndpoint(savedAddress)
+    }
+
+    func setPlexMoonbaseEndpoint(_ endpoint: PlexMoonbaseEndpoint?, for account: ServerSession) throws {
+        guard !kidsMode.isEnabled else { throw ConnectionError.kidsModeLocked }
+        guard active?.accountID == account.accountID, let serverID = plexServerID(for: account) else {
+            throw PlexMoonbaseError.unavailableAccount
+        }
+        guard plexMoonbaseEndpoint(for: account) != endpoint else { return }
+        for profile in saved where plexServerID(for: profile) == serverID {
+            guard try !pins.isServerBacked(for: profile) else { throw PlexMoonbaseError.protectedProfiles }
+        }
+        var addresses = defaults.dictionary(forKey: "plexMoonbaseAddresses") as? [String: String] ?? [:]
+        addresses[serverID] = endpoint?.baseURL.absoluteString
+        defaults.set(addresses, forKey: "plexMoonbaseAddresses")
+    }
+
+    private func plexServerID(for account: ServerSession) -> String? {
+        guard account.kind == .plex, let id = account.plexHome?.serverIdentifier, !id.isEmpty else { return nil }
+        return id
+    }
+
+    func moonbasePIN(for account: ServerSession) -> MoonbaseAccountPIN {
+        let companion = plexMoonbaseEndpoint(for: account).map { PlexMoonbaseCompanion(endpoint: $0) }
+        return MoonbaseAccountPIN(client: MoonbasePINClient(account: account, plexCompanion: companion, transport: pinTransport), pins: pins)
+    }
+
     private func save(_ session: ServerSession) throws {
         guard !kidsMode.isEnabled else { throw ConnectionError.kidsModeLocked }
         var updated = saved.filter { $0.accountID != session.accountID }
@@ -127,7 +158,7 @@ final class Accounts {
     func unlockSaved(_ session: ServerSession, pin: String? = nil) async throws -> AccountPINOutcome {
         guard kidsMode.permitsAccount(session.accountID) else { throw ConnectionError.kidsModeLocked }
         let stored = try savedSession(matching: session)
-        let gate = MoonbaseAccountPIN(client: MoonbasePINClient(account: stored, transport: pinTransport), pins: pins)
+        let gate = moonbasePIN(for: stored)
         let outcome: AccountPINOutcome
         if let pin {
             outcome = try await gate.verify(pin)
