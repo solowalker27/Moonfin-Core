@@ -266,7 +266,7 @@ struct NativePlayerView: View {
             PlaybackInformationView(session: session)
         }
         .sheet(isPresented: $showsAudiobookControls) {
-            AudiobookTransportView(session: session, changeSpeed: changeAudiobookSpeed)
+            AudiobookTransportView(session: session, changeSpeed: changeAudiobookSpeed) { showsAudiobookControls = false }
         }
         .onChange(of: canUseAudiobookControls, initial: true) { _, enabled in
             if enabled { session.setAudiobookSpeed(audiobookDefaultSpeed) }

@@ -13,6 +13,7 @@ import wave
 
 BOOK_ID = "fixture-audiobook"
 TOKEN = "audiobook-fixture-token"
+PLACES_PATH = f"/Moonfin/Bookmarks/{BOOK_ID}"
 RUNTIME = 45
 NARRATION = {"Id": "narration", "Container": "wav", "RunTimeTicks": RUNTIME * 10_000_000, "SupportsDirectPlay": True}
 CHAPTERS = [{"Name": name, "StartPositionTicks": seconds * 10_000_000}
@@ -60,6 +61,18 @@ class Fixture(BaseHTTPRequestHandler):
             self.json(401, {})
         elif path == f"/Items/{BOOK_ID}/PlaybackInfo":
             self.json(200, {"MediaSources": [NARRATION], "PlaySessionId": "audiobook-session"})
+        elif self.server.has_places and path in [PLACES_PATH, f"{PLACES_PATH}/Notes"]:
+            collection = "notes" if path.endswith("/Notes") else "bookmarks"
+            payload = json.loads(body)
+            expected = {"id", "positionMs", "body", "updatedAt"} if collection == "notes" else {"positionMs", "label", "createdAt"}
+            if not isinstance(payload, list) or not all(isinstance(entry, dict) and set(entry) == expected for entry in payload):
+                self.json(400, {})
+                return
+            with self.server.state_lock:
+                available = self.server.places_online
+                if available:
+                    self.server.places[collection] = payload
+            self.json(200 if available else 503, {})
         elif path.startswith(("/Sessions/", "/UserItems/", "/Users/viewer/Items/")):
             self.json(200, {})
         else:
@@ -79,11 +92,21 @@ class Fixture(BaseHTTPRequestHandler):
             with self.server.state_lock:
                 self.server.offline = True
             self.json(200, {})
+        elif path in ["/_fixture/places-offline", "/_fixture/places-online"]:
+            with self.server.state_lock:
+                self.server.places_online = path.endswith("-online")
+            self.json(200, {})
+        elif path == "/_fixture/places":
+            with self.server.state_lock:
+                self.json(200, self.server.places)
         elif path == f"/Audio/{BOOK_ID}/stream" and query.get("api_key") == [TOKEN]:
             if self.record("streams"):
                 self.audio()
         elif not self.authorized():
             self.json(401, {})
+        elif self.server.has_places and path == PLACES_PATH:
+            with self.server.state_lock:
+                self.json(200 if self.server.places_online else 503, self.server.places if self.server.places_online else {})
         elif path == f"/Items/{BOOK_ID}/Download" and query.get("MediaSourceId") == ["narration"]:
             if self.record("downloads"):
                 self.audio(download=True)
@@ -142,12 +165,16 @@ class Fixture(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("provider", choices=("jellyfin", "emby"))
+    parser.add_argument("--saved-places", action="store_true")
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         server.scheme = "Emby" if args.provider == "emby" else "MediaBrowser"
         server.state_lock = Lock()
         server.offline = False
         server.counts = {}
+        server.has_places = args.saved_places
+        server.places_online = True
+        server.places = {"bookmarks": [], "notes": []}
         server.audio_data = media()
         print(f"MOONFIN_AUDIOBOOK_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

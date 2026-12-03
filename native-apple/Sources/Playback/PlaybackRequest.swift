@@ -22,6 +22,12 @@ struct PlaybackRequest: Identifiable {
     var offlineSubtitles: [PlaybackSubtitleTrack] = []
     var offlineChapters: [PlaybackChapter] = []
     var isAudiobook = false
+    var accountID: String?
 
     var id: String { (serverURL?.absoluteString ?? "") + "#" + itemID }
+
+    var savedPlacesKey: ReaderBookmarkKey? {
+        guard let accountID, !accountID.isEmpty, !itemID.isEmpty else { return nil }
+        return ReaderBookmarkKey(accountID: accountID, itemID: itemID)
+    }
 }

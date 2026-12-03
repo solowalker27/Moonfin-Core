@@ -41,6 +41,7 @@ struct MoonfinLibraryShell: View {
     @AppStorage("maximumBitrate") private var maximumBitrate = 0
 
     private var kidsModePolicy: KidsModePolicy { KidsModePolicy(enabled: accounts.kidsMode.isEnabled) }
+    private var accountID: String { session?.accountID ?? "demo" }
 
     private struct RemoteNotice {
         let title: String
@@ -445,7 +446,7 @@ struct MoonfinLibraryShell: View {
             localURL: local, isAudio: isAudio, isLive: isLive, isEpisode: isEpisode, deviceID: session?.deviceID,
             maxStreamingBitrate: maximumBitrate > 0 ? maximumBitrate : nil,
             supportsMediaSegments: local == nil && session?.kind == .jellyfin && !isLive && !isAudio,
-            serverKind: session?.kind, isAudiobook: isAudiobook
+            serverKind: session?.kind, isAudiobook: isAudiobook, accountID: accountID
         )
     }
 
@@ -650,7 +651,6 @@ struct MoonfinLibraryShell: View {
     }
 
     #if os(iOS)
-    private var accountID: String { session?.accountID ?? "demo" }
 
     private var canStartDownloads: Bool { session?.kind != .plex || plexDownloadsAllowed }
 

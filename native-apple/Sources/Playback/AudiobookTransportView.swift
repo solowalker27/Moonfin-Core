@@ -6,12 +6,21 @@ struct AudiobookTransportView: View {
 
     let session: NativePlayerSession
     let changeSpeed: (Double) -> Void
+    let close: () -> Void
 
     private let durationPresets = [5, 15, 30, 45, 60, 90, 120]
 
     var body: some View {
         NavigationStack {
             List {
+                if let key = session.request.savedPlacesKey {
+                    NavigationLink {
+                        AudiobookSavedPlacesView(session: session, key: key, close: close)
+                    } label: {
+                        Label("Bookmarks and Notes", systemImage: "bookmark")
+                    }
+                    .accessibilityIdentifier("playback.audio.savedPlaces")
+                }
                 speedSection
                 sleepSection
             }
