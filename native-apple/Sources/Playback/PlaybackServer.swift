@@ -148,7 +148,7 @@ struct PlaybackServer {
         }
     }
 
-    func report(_ event: PlaybackEvent, stream: Stream, seconds: Double, paused: Bool, muted: Bool) async {
+    func report(_ event: PlaybackEvent, stream: Stream, seconds: Double, paused: Bool, muted: Bool, canSeek: Bool? = nil) async {
         if let plex {
             await plex.report(event, playback: request, stream: stream, seconds: seconds, paused: paused)
             return
@@ -157,7 +157,7 @@ struct PlaybackServer {
         var payload: [String: Any] = [
             "ItemId": request.itemID,
             "PositionTicks": max(0, ticks),
-            "CanSeek": !request.isLive,
+            "CanSeek": canSeek ?? !request.isLive,
             "IsPaused": paused,
             "IsMuted": muted,
             "PlayMethod": stream.method,

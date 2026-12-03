@@ -27,3 +27,11 @@ Use a disposable, unclaimed Plex Media Server with a local Movies library named 
 Set `MOONFIN_LIVE_PLEX_URL` to that fixture's loopback address in the Xcode test environment and run `LivePlexPlaybackTests`. The suite checks libraries, item details and search, direct playback at a resume position, timeline persistence, and universal HLS playback. Plex cloud PIN and authenticated server discovery use separate fixture tests.
 
 The direct-play and universal HLS tests passed on an iPhone 18 Pro simulator against unclaimed ARM64 Plex Media Server 1.43.6.11212.
+
+## Live TV time shifting
+
+Live TV Timeline appears when AVPlayer reports a contiguous seekable range of at least one minute. Rewind, forward, and Go Live use that range on the player's media clock. Go Live seeks within the latest playable segment and resumes a paused player.
+
+The server and tuner determine how much history is available. Streams without a DVR range, including those that retain only a short playback buffer, use the standard live player controls. Time shifting consumes the existing stream and requires a compatible HLS delivery with retained segments.
+
+Run `python3 native-apple/Integration/run-live-hls-fixture.py` to serve generated 80-second and 10-second rolling HLS windows on loopback. Set `TEST_RUNNER_MOONFIN_LIVE_HLS_FIXTURE_URL` to the printed address when running `MoonfinNativeTests/LiveHLSRewindTests`. The tests exercise actual AVPlayer seeking and resumption without requiring a physical tuner.

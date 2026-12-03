@@ -77,6 +77,9 @@ struct NativePlayerView: View {
                         .buttonStyle(.glass)
                         .accessibilityIdentifier("playback.timeline.open")
                 }
+                if syncPlay == nil && session.liveTVTimeShift != nil {
+                    LiveTVTimeShiftButton(session: session)
+                }
                 if !subtitleTracks.isEmpty {
                     NativeSubtitleMenu(session: session)
                 }

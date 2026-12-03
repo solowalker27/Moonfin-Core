@@ -35,6 +35,8 @@ final class NativePlayerSession {
     private(set) var navigation = PlaybackNavigationMetadata()
     private(set) var playbackInformation: PlaybackInformation?
     private(set) var hasMultipleParts = false
+    private(set) var liveTVTimeShift: LiveTVTimeShiftState?
+    private(set) var isSeekingLiveTV = false
     private(set) var externalSubtitleTracks: [PlaybackSubtitleTrack] = []
     private(set) var selectedExternalSubtitle: Int?
     private(set) var subtitleText: String?
@@ -79,6 +81,7 @@ final class NativePlayerSession {
     @ObservationIgnored private var boundaryObserver: Any?
     @ObservationIgnored private var notificationObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var statusObservation: NSKeyValueObservation?
+    @ObservationIgnored private var liveTVSeekableObservation: NSKeyValueObservation?
     @ObservationIgnored private var transportObservation: NSKeyValueObservation?
     @ObservationIgnored private var editsOriginalMute: Bool?
     @ObservationIgnored private var resumeAfterEdit = true
@@ -214,6 +217,53 @@ final class NativePlayerSession {
             }
         }
         await seek(to: target)
+    }
+
+    func seekLiveTV(_ action: LiveTVSeekAction) async {
+        guard request.isLive, !isLoading, !seeking, !isFinished, prompt == nil,
+              let item = player.currentItem, let window = liveTVWindow(for: item),
+              let target = window.target(for: action, from: currentTime) else { return }
+
+        onActivity?()
+        let attempt = generation
+        seeking = true
+        isSeekingLiveTV = true
+        updateSubtitleText()
+        let landed = await player.seek(to: Self.cmTime(target), toleranceBefore: .zero, toleranceAfter: .zero)
+        guard generation == attempt, player.currentItem === item else { return }
+
+        seeking = false
+        isSeekingLiveTV = false
+        guard !Task.isCancelled else {
+            refreshLiveTVTimeShift()
+            return
+        }
+        if case .live = action { player.play() }
+        if landed {
+            lastObservedPlaybackTime = currentTime
+            timeChanged(afterSeek: true)
+        } else {
+            // The live manifest can advance between choosing a time and the actual seek.
+            // Leave the current stream running if that timestamp is no longer available.
+            refreshLiveTVTimeShift()
+            updateSubtitleText()
+        }
+    }
+
+    private func liveTVWindow(for item: AVPlayerItem) -> LiveTVSeekWindow? {
+        guard item.status == .readyToPlay else { return nil }
+        return LiveTVSeekWindow(ranges: item.seekableTimeRanges.map(\.timeRangeValue))
+    }
+
+    private func refreshLiveTVTimeShift() {
+        let state: LiveTVTimeShiftState?
+        if request.isLive, !isLoading, !isFinished, prompt == nil, let item = player.currentItem,
+           let window = liveTVWindow(for: item) {
+            state = LiveTVTimeShiftState(window: window, position: currentTime)
+        } else {
+            state = nil
+        }
+        if liveTVTimeShift != state { liveTVTimeShift = state }
     }
 
     var isReadyForSyncPlay: Bool { !isLoading && !seeking && player.currentItem?.status == .readyToPlay }
@@ -479,6 +529,7 @@ final class NativePlayerSession {
 
         guard prompt == nil else { return }
         isLoading = false
+        if request.isLive { refreshLiveTVTimeShift() }
         playbackStarted(at: currentMediaTime)
         loadMarkers(attempt: attempt)
         loadNavigation(for: item.asset, stream: stream, attempt: attempt)
@@ -622,6 +673,14 @@ final class NativePlayerSession {
                 }
             }
         ]
+        if request.isLive {
+            liveTVSeekableObservation = item.observe(\.seekableTimeRanges, options: [.initial, .new]) { [weak self] item, _ in
+                Task { @MainActor in
+                    guard let self, self.generation == attempt, self.player.currentItem === item else { return }
+                    self.refreshLiveTVTimeShift()
+                }
+            }
+        }
         statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             guard item.status == .failed else { return }
             Task { @MainActor in
@@ -639,6 +698,7 @@ final class NativePlayerSession {
 
     private func timeChanged(afterSeek: Bool = false) {
         guard !seeking, !isFinished, prompt == nil else { return }
+        if request.isLive { refreshLiveTVTimeShift() }
 
         let current = currentTime
         // AVPlayer also posts timeline jumps when a new asset begins playback.
@@ -776,7 +836,10 @@ final class NativePlayerSession {
         }
         notificationObservers.removeAll()
         statusObservation = nil
+        liveTVSeekableObservation = nil
         transportObservation = nil
+        liveTVTimeShift = nil
+        isSeekingLiveTV = false
     }
 
     private func playbackFailed(at position: Double? = nil) {
@@ -785,12 +848,14 @@ final class NativePlayerSession {
         fallbackPosition = position ?? (currentMediaTime > 0 ? currentMediaTime : fallbackPosition)
         isLoading = false
         prompt = .playback("The native player could not play this stream.", canTranscode: canTranscode)
+        liveTVTimeShift = nil
         updateSubtitleText()
         player.pause()
     }
 
     private func finish(at time: Double) {
         isFinished = true
+        liveTVTimeShift = nil
         resetExternalSubtitles()
         player.pause()
         if startedReporting {
@@ -840,12 +905,13 @@ final class NativePlayerSession {
         let position = time ?? currentMediaTime
         let paused = isPaused
         let muted = player.isMuted
+        let canSeek = !request.isLive || liveTVTimeShift != nil
         let previous = reportTask
         lastProgressReport = Date()
         lastReportedPause = paused
         reportTask = Task {
             await previous?.value
-            await server.report(event, stream: stream, seconds: position, paused: paused, muted: muted)
+            await server.report(event, stream: stream, seconds: position, paused: paused, muted: muted, canSeek: canSeek)
         }
     }
 
