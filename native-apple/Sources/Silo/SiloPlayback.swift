@@ -24,13 +24,8 @@ extension SiloClient {
         }
 
         do {
-            guard plan.stream.headers?.isEmpty != false, plan.isCompatible else {
-                throw SiloClientError.incompatibleStream
-            }
-            let url = try streamURL(plan.stream.url, forProfile: profile)
-            let media = SiloPlaybackPlan(url: url, startSeconds: plan.timeline?.start ?? 0,
-                                         timelineOffset: plan.timeline?.offset ?? 0)
-            return SiloPlaybackSession(client: self, plan: media, sessionID: id,
+            let media = try playerPlan(plan, forProfile: profile)
+            return SiloPlaybackSession(client: self, plan: media, decision: plan, start: body, sessionID: id,
                                        installationID: capabilities.installationID, profile: profile)
         } catch {
             let body = try? JSONSerialization.data(withJSONObject: ["installation_id": capabilities.installationID,
@@ -41,12 +36,35 @@ extension SiloClient {
             throw error
         }
     }
+
+    fileprivate func playerPlan(_ plan: SiloPlaybackDecision.Plan, forProfile profile: ProfileIdentity) throws -> SiloPlaybackPlan {
+        guard plan.stream.headers?.isEmpty != false, plan.isCompatible else {
+            throw SiloClientError.incompatibleStream
+        }
+        let url = try streamURL(plan.stream.url, forProfile: profile)
+        return SiloPlaybackPlan(url: url, startSeconds: plan.timeline?.start ?? 0,
+                                timelineOffset: plan.timeline?.offset ?? 0,
+                                canChangeQuality: plan.planID?.isEmpty == false && plan.attemptKey?.isEmpty == false)
+    }
+}
+
+enum SiloPlaybackQuality: Int, CaseIterable, Identifiable, Sendable {
+    case automatic = 0
+    case mbps16 = 16_000
+    case mbps8 = 8_000
+    case mbps4 = 4_000
+    case mbps2 = 2_000
+
+    var id: Int { rawValue }
+    var title: String { self == .automatic ? "Automatic" : "\(rawValue / 1_000) Mbps" }
+    var ceiling: Int? { self == .automatic ? nil : rawValue }
 }
 
 struct SiloPlaybackPlan: Sendable {
     let url: URL
     let startSeconds: Double
     let timelineOffset: Double
+    let canChangeQuality: Bool
 
     func sourcePosition(_ playerSeconds: Double) -> Double {
         max(0, ((playerSeconds + timelineOffset) * 1_000).rounded() / 1_000)
@@ -59,34 +77,80 @@ actor SiloPlaybackSession {
     private let sessionID: String
     private let installationID: String
     private let profile: SiloClient.ProfileIdentity
+    private let start: Data
+    private var currentPlan: SiloPlaybackPlan
+    private var decision: SiloPlaybackDecision.Plan
+    private var planAttemptID = UUID().uuidString.lowercased()
+    private var changingQuality = false
     private var sequence = 0
     private var stopping: Task<Void, Error>?
 
-    init(client: SiloClient, plan: SiloPlaybackPlan, sessionID: String, installationID: String, profile: SiloClient.ProfileIdentity) {
+    fileprivate init(client: SiloClient, plan: SiloPlaybackPlan, decision: SiloPlaybackDecision.Plan, start: Data,
+                     sessionID: String, installationID: String, profile: SiloClient.ProfileIdentity) {
         self.client = client
         self.plan = plan
+        currentPlan = plan
+        self.decision = decision
+        self.start = start
         self.sessionID = sessionID
         self.installationID = installationID
         self.profile = profile
     }
 
+    func changeQuality(_ quality: SiloPlaybackQuality, playerSeconds: Double) async throws -> SiloPlaybackPlan {
+        guard currentPlan.canChangeQuality, let id = decision.planID, let key = decision.attemptKey else {
+            throw SiloClientError.qualityChangeUnavailable
+        }
+        guard stopping == nil, !changingQuality else { throw CancellationError() }
+        changingQuality = true
+        defer { changingQuality = false }
+        let position = currentPlan.sourcePosition(playerSeconds.isFinite ? playerSeconds : currentPlan.startSeconds)
+        let body = try SiloPlaybackRequest.qualityChange(start: start, planID: id, attemptKey: key,
+            planAttemptID: planAttemptID, position: position, selectedTracks: decision.selectedTracks, quality: quality)
+        let result: SiloPlaybackDecision
+        do {
+            result = try await client.decoded(["playback", sessionID, "replan"], method: "POST", body: body, forProfile: profile)
+        } catch {
+            let canRetry: Bool
+            switch error {
+            case SiloClientError.http(let status): canRetry = [408, 429].contains(status) || (500...599).contains(status)
+            case let network as URLError: canRetry = [.timedOut, .networkConnectionLost].contains(network.code)
+            default: canRetry = false
+            }
+            guard canRetry, stopping == nil else { throw error }
+            result = try await client.decoded(["playback", sessionID, "replan"], method: "POST", body: body, forProfile: profile)
+        }
+        guard stopping == nil else { throw CancellationError() }
+        guard result.id == nil || result.id == sessionID, result.outcome == "playable",
+              let next = result.plan, next.id == nil || next.id == sessionID else {
+            throw SiloClientError.playbackUnavailable
+        }
+        let media = try await client.playerPlan(next, forProfile: profile)
+        guard stopping == nil else { throw CancellationError() }
+        decision = next
+        currentPlan = media
+        planAttemptID = UUID().uuidString.lowercased()
+        return media
+    }
+
     func progress(playerSeconds: Double, paused: Bool) async throws {
-        guard stopping == nil, playerSeconds.isFinite else { return }
+        guard stopping == nil, !changingQuality, playerSeconds.isFinite else { return }
         let body = try sample(playerSeconds: playerSeconds, paused: paused)
         do {
             try await client.send(["playback", sessionID, "progress"], method: "POST", body: body, forProfile: profile)
         } catch SiloClientError.http(409) {
-            guard stopping == nil else { return }
+            guard stopping == nil, !changingQuality else { return }
             try await client.send(["playback", sessionID, "progress"], method: "POST",
                 body: sample(playerSeconds: playerSeconds, paused: paused), forProfile: profile)
         }
     }
 
-    func stop(playerSeconds: Double?) async throws {
+    func stop(playerSeconds: Double?, plan displayedPlan: SiloPlaybackPlan? = nil) async throws {
         if let stopping { return try await stopping.value }
         var fields: [String: Any] = ["installation_id": installationID, "stop_id": UUID().uuidString.lowercased()]
         if let playerSeconds, playerSeconds.isFinite, playerSeconds > 0 || sequence > 0 {
-            fields.merge(sampleFields(playerSeconds: playerSeconds, paused: false)) { _, new in new }
+            let position = (displayedPlan ?? currentPlan).sourcePosition(playerSeconds)
+            fields.merge(sampleFields(position: position, paused: false)) { _, new in new }
         }
         let body = try JSONSerialization.data(withJSONObject: fields)
         let client = client
@@ -116,13 +180,12 @@ actor SiloPlaybackSession {
     }
 
     private func sample(playerSeconds: Double, paused: Bool) throws -> Data {
-        try JSONSerialization.data(withJSONObject: sampleFields(playerSeconds: playerSeconds, paused: paused))
+        try JSONSerialization.data(withJSONObject: sampleFields(position: currentPlan.sourcePosition(playerSeconds), paused: paused))
     }
 
-    private func sampleFields(playerSeconds: Double, paused: Bool) -> [String: Any] {
+    private func sampleFields(position: Double, paused: Bool) -> [String: Any] {
         sequence += 1
-        return ["installation_id": installationID, "sequence": sequence,
-                "position": plan.sourcePosition(playerSeconds), "is_paused": paused]
+        return ["installation_id": installationID, "sequence": sequence, "position": position, "is_paused": paused]
     }
 }
 
@@ -137,9 +200,19 @@ private struct SiloPlaybackCapabilities: Decodable {
     }
 }
 
-private struct SiloPlaybackDecision: Decodable {
-    struct Plan: Decodable {
-        struct Stream: Decodable {
+fileprivate struct SiloPlaybackDecision: Decodable {
+    struct Tracks: Codable, Sendable {
+        struct Identity: Codable, Sendable {
+            let id: String
+            let index: Int?
+        }
+
+        let audio: Identity?
+        let subtitle: Identity?
+    }
+
+    struct Plan: Decodable, Sendable {
+        struct Stream: Decodable, Sendable {
             let url: String
             let container: String?
             let streamProtocol: String?
@@ -151,7 +224,7 @@ private struct SiloPlaybackDecision: Decodable {
             }
         }
 
-        struct Timeline: Decodable {
+        struct Timeline: Decodable, Sendable {
             let start: Double?
             let offset: Double?
             enum CodingKeys: String, CodingKey {
@@ -161,12 +234,18 @@ private struct SiloPlaybackDecision: Decodable {
         }
 
         let id: String?
+        let planID: String?
+        let attemptKey: String?
+        let selectedTracks: Tracks?
         let delivery: String
         let stream: Stream
         let timeline: Timeline?
 
         enum CodingKeys: String, CodingKey {
             case id = "session_id"
+            case planID = "plan_id"
+            case attemptKey = "plan_attempt_key"
+            case selectedTracks = "selected_tracks"
             case delivery, stream, timeline
         }
 
@@ -192,6 +271,30 @@ private struct SiloPlaybackDecision: Decodable {
 }
 
 private enum SiloPlaybackRequest {
+    static func qualityChange(start: Data, planID: String, attemptKey: String, planAttemptID: String,
+                              position: Double, selectedTracks: SiloPlaybackDecision.Tracks?,
+                              quality: SiloPlaybackQuality) throws -> Data {
+        guard let initial = try JSONSerialization.jsonObject(with: start) as? [String: Any] else {
+            throw SiloClientError.invalidResponse
+        }
+        let echoed = ["protocol_version", "client_features", "playback_attempt_id", "metered",
+                      "client_capabilities", "client_playback_context", "installation_id"]
+        var body = initial.filter { echoed.contains($0.key) }
+        body["operation"] = "quality_change"
+        body["quality_preference"] = "auto"
+        body["replan_request_id"] = UUID().uuidString.lowercased()
+        body["failed_plan_id"] = planID
+        body["plan_attempt_id"] = planAttemptID
+        body["plan_attempt_key"] = attemptKey
+        body["attempted_plan_keys"] = [String]()
+        body["attempt_count"] = 1
+        body["position_seconds"] = position
+        body["bandwidth_cap_kbps"] = quality.ceiling
+        let tracks = selectedTracks ?? SiloPlaybackDecision.Tracks(audio: nil, subtitle: nil)
+        body["selected_tracks"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(tracks))
+        return try JSONSerialization.data(withJSONObject: body)
+    }
+
     static func body(installationID: String, fileID: String, profileID: String, start: Double,
                      formFactor: String) throws -> Data {
         // Declare only AVPlayer's baseline support. A server can remux or transcode other sources to HLS.

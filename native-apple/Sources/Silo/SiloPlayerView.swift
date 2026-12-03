@@ -16,6 +16,10 @@ struct SiloPlayerView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var player = AVPlayer()
     @State private var playback: SiloPlaybackSession?
+    @State private var activePlan: SiloPlaybackPlan?
+    @State private var quality = SiloPlaybackQuality.automatic
+    @State private var qualityOperation: Task<Void, Never>?
+    @State private var qualityError: String?
     @State private var itemObservation: NSKeyValueObservation?
     @State private var pauseObservation: NSKeyValueObservation?
     @State private var timeObserver: Any?
@@ -30,7 +34,7 @@ struct SiloPlayerView: View {
             VideoPlayer(player: player)
                 .ignoresSafeArea()
                 .accessibilityIdentifier("silo.playback")
-            if isPreparing {
+            if isPreparing || qualityOperation != nil {
                 ProgressView("Preparing \(presentation.title.title)…")
                     .tint(.white)
                     .foregroundStyle(.white)
@@ -40,6 +44,33 @@ struct SiloPlayerView: View {
                     .padding()
                     .background(.regularMaterial, in: .rect(cornerRadius: 12))
             }
+        }
+        .overlay(alignment: .topLeading) {
+            if activePlan?.canChangeQuality == true {
+                Menu("Video Quality", systemImage: "slider.horizontal.3") {
+                    ForEach(SiloPlaybackQuality.allCases) { choice in
+                        Button {
+                            changeQuality(choice)
+                        } label: {
+                            if quality == choice { Label(choice.title, systemImage: "checkmark") }
+                            else { Text(choice.title) }
+                        }
+                    }
+                }
+                .buttonStyle(.glass)
+                .labelStyle(.iconOnly)
+                .disabled(isPreparing || qualityOperation != nil || errorMessage != nil)
+                .padding()
+                .accessibilityIdentifier("silo.playback.quality")
+            }
+        }
+        .alert("Couldn’t Change Video Quality", isPresented: Binding(
+            get: { qualityError != nil },
+            set: { if !$0 { qualityError = nil } }
+        )) {
+            Button("OK", role: .cancel) { qualityError = nil }
+        } message: {
+            Text(qualityError ?? "")
         }
         .overlay(alignment: .topTrailing) {
             Button("Close Player", systemImage: "xmark") {
@@ -78,32 +109,13 @@ struct SiloPlayerView: View {
                 return
             }
             playback = result
-            let item = AVPlayerItem(url: result.plan.url)
-            player.replaceCurrentItem(with: item)
-            itemObservation = item.observe(\.status, options: [.initial, .new]) { observed, _ in
-                let status = observed.status
-                let message = observed.error?.localizedDescription
-                Task { @MainActor in
-                    guard !didClose else { return }
-                    switch status {
-                    case .readyToPlay: isPreparing = false
-                    case .failed:
-                        isPreparing = false
-                        errorMessage = message ?? "This stream couldn’t be played."
-                    default: break
-                    }
-                }
-            }
-            player.play()
-            if result.plan.startSeconds > 0 {
-                let start = CMTime(seconds: result.plan.startSeconds, preferredTimescale: 1_000)
-                _ = await player.seek(to: start, toleranceBefore: .zero, toleranceAfter: .zero)
-            }
+            await install(result.plan, autoPlay: true)
             guard !didClose else { return }
             timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 10, preferredTimescale: 1_000),
                                                           queue: .main) { time in
                 Task { @MainActor in
-                    guard !didClose, player.timeControlStatus == .playing, time.seconds.isFinite else { return }
+                    guard !didClose, qualityOperation == nil, player.timeControlStatus == .playing,
+                          time.seconds.isFinite else { return }
                     hasPlayed = true
                     try? await result.progress(playerSeconds: time.seconds, paused: false)
                 }
@@ -111,7 +123,7 @@ struct SiloPlayerView: View {
             pauseObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { observed, _ in
                 let status = observed.timeControlStatus
                 Task { @MainActor in
-                    guard !didClose else { return }
+                    guard !didClose, qualityOperation == nil else { return }
                     if status == .playing { hasPlayed = true }
                     if status == .paused, hasPlayed {
                         try? await result.progress(playerSeconds: player.currentTime().seconds, paused: true)
@@ -131,9 +143,62 @@ struct SiloPlayerView: View {
         }
     }
 
+    private func changeQuality(_ selection: SiloPlaybackQuality) {
+        guard selection != quality, qualityOperation == nil, let playback else { return }
+        let position = player.currentTime().seconds
+        let wasPlaying = player.timeControlStatus != .paused
+        qualityOperation = Task {
+            defer { qualityOperation = nil }
+            player.pause()
+            do {
+                let plan = try await playback.changeQuality(selection, playerSeconds: position)
+                guard !didClose else { return }
+                quality = selection
+                await install(plan, autoPlay: wasPlaying)
+            } catch is CancellationError {
+                if !didClose, wasPlaying { player.play() }
+            } catch {
+                guard !didClose else { return }
+                if !onSessionError(error) {
+                    qualityError = error.localizedDescription
+                    if wasPlaying { player.play() }
+                }
+            }
+        }
+    }
+
+    private func install(_ plan: SiloPlaybackPlan, autoPlay: Bool) async {
+        isPreparing = true
+        errorMessage = nil
+        itemObservation = nil
+        let item = AVPlayerItem(url: plan.url)
+        activePlan = plan
+        player.replaceCurrentItem(with: item)
+        itemObservation = item.observe(\.status, options: [.initial, .new]) { observed, _ in
+            let status = observed.status
+            let message = observed.error?.localizedDescription
+            Task { @MainActor in
+                guard !didClose, player.currentItem === item else { return }
+                switch status {
+                case .readyToPlay: isPreparing = false
+                case .failed:
+                    isPreparing = false
+                    errorMessage = message ?? "This stream couldn’t be played."
+                default: break
+                }
+            }
+        }
+        if plan.startSeconds > 0 {
+            let start = CMTime(seconds: plan.startSeconds, preferredTimescale: 1_000)
+            _ = await player.seek(to: start, toleranceBefore: .zero, toleranceAfter: .zero)
+        }
+        if autoPlay, !didClose { player.play() }
+    }
+
     private func close() {
         guard !didClose else { return }
         didClose = true
+        qualityOperation?.cancel()
         itemObservation = nil
         pauseObservation = nil
         if let timeObserver { player.removeTimeObserver(timeObserver) }
@@ -142,7 +207,8 @@ struct SiloPlayerView: View {
         player.pause()
         player.replaceCurrentItem(with: nil)
         if let playback {
-            Task { try? await playback.stop(playerSeconds: position) }
+            let plan = activePlan
+            Task { try? await playback.stop(playerSeconds: position, plan: plan) }
         }
         playback = nil
     }

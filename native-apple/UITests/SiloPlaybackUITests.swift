@@ -42,6 +42,21 @@ final class SiloPlaybackUITests: XCTestCase {
         }
         XCTAssertTrue(readMedia, "AVPlayer should read the signed media URL over HTTP.")
         try await Task.sleep(for: .seconds(2))
+        tap(app.descendants(matching: .any)["silo.playback.quality"].firstMatch)
+        tap(app.buttons["4 Mbps"])
+        var switched = false
+        for _ in 0..<30 {
+            let (data, _) = try await URLSession.shared.data(from: fixture)
+            let result = try JSONDecoder().decode(Receipt.self, from: data)
+            if result.replannedMediaRequests > 0 {
+                XCTAssertEqual(result.qualityCap, 4_000)
+                XCTAssertGreaterThan(result.replanPosition ?? 0, 0)
+                switched = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        XCTAssertTrue(switched, "The player should read the replacement stream after replanning.")
         tap(app.buttons["silo.playback.close"])
 
         for _ in 0..<30 {
@@ -86,6 +101,9 @@ final class SiloPlaybackUITests: XCTestCase {
 
     private struct Receipt: Decodable {
         let mediaRequests: Int
+        let replannedMediaRequests: Int
+        let qualityCap: Int?
+        let replanPosition: Double?
         let position: Double?
     }
 

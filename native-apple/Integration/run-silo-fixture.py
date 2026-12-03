@@ -61,7 +61,9 @@ class Fixture(BaseHTTPRequestHandler):
         path = target.path
         if path == "/fixture/playback":
             with self.server.state_lock:
-                self.json({"mediaRequests": self.server.media_requests, "position": self.server.position})
+                self.json({"mediaRequests": self.server.media_requests, "position": self.server.position,
+                           "replannedMediaRequests": self.server.replanned_media_requests,
+                           "qualityCap": self.server.quality_cap, "replanPosition": self.server.replan_position})
         elif path == "/api/v2/system/info":
             self.json({"api_major": 2, "server_version": "fixture"})
         elif path == "/api/v2/auth/device/capability" and not self.has_account():
@@ -79,7 +81,7 @@ class Fixture(BaseHTTPRequestHandler):
         elif path == "/api/v2/stream/fixture-session":
             query = parse_qs(target.query)
             if query.get("st") == ["fixture-signed"] and query.get("token") == ["fixture-access"]:
-                self.media()
+                self.media(replanned=query.get("v") == ["2"])
             else:
                 self.json({"code": "invalid_token"}, 401)
         else:
@@ -114,16 +116,42 @@ class Fixture(BaseHTTPRequestHandler):
                 return
             with self.server.state_lock:
                 self.server.media_requests = 0
+                self.server.replanned_media_requests = 0
+                self.server.quality_cap = None
+                self.server.replan_position = None
                 self.server.position = None
             self.json({
                 "outcome": "playable",
                 "session_id": "fixture-session",
                 "playback_plan": {
                     "delivery": "original_http",
+                    "plan_id": "fixture-plan-1",
+                    "plan_attempt_key": "v3:fixture-plan-1",
+                    "selected_tracks": {},
                     "stream": {"url": "/api/v2/stream/fixture-session?st=fixture-signed", "container": "mp4", "headers": {}},
                     "timeline": {"player_start_seconds": 0, "timeline_offset_seconds": 0},
                 },
             }, 201)
+        elif path == "/api/v2/playback/fixture-session/replan" and self.has_profile():
+            if (body.get("operation") != "quality_change" or body.get("failed_plan_id") != "fixture-plan-1"
+                    or body.get("plan_attempt_key") != "v3:fixture-plan-1" or "position_seconds" not in body):
+                self.json({"code": "validation_failed"}, 422)
+                return
+            with self.server.state_lock:
+                self.server.replan_position = body["position_seconds"]
+                self.server.quality_cap = body.get("bandwidth_cap_kbps")
+            self.json({
+                "outcome": "playable",
+                "session_id": "fixture-session",
+                "playback_plan": {
+                    "delivery": "original_http",
+                    "plan_id": "fixture-plan-2",
+                    "plan_attempt_key": "v3:fixture-plan-2",
+                    "selected_tracks": {},
+                    "stream": {"url": "/api/v2/stream/fixture-session?st=fixture-signed&v=2", "container": "mp4", "headers": {}},
+                    "timeline": {"player_start_seconds": body["position_seconds"], "timeline_offset_seconds": 0},
+                },
+            })
         elif path in ("/api/v2/playback/fixture-session/progress", "/api/v2/auth/logout") and self.has_account():
             self.response(204)
         else:
@@ -138,7 +166,7 @@ class Fixture(BaseHTTPRequestHandler):
         else:
             self.json({"code": "not_found"}, 404)
 
-    def media(self):
+    def media(self, replanned=False):
         media = self.server.media
         headers = {"Accept-Ranges": "bytes"}
         requested = self.headers.get("Range")
@@ -161,6 +189,8 @@ class Fixture(BaseHTTPRequestHandler):
         if self.command == "GET":
             with self.server.state_lock:
                 self.server.media_requests += 1
+                if replanned:
+                    self.server.replanned_media_requests += 1
         self.response(status, payload, "video/mp4", headers)
 
 
@@ -174,6 +204,9 @@ def main():
         server.state_lock = threading.Lock()
         server.position = None
         server.media_requests = 0
+        server.replanned_media_requests = 0
+        server.quality_cap = None
+        server.replan_position = None
         server.device_approved = False
         print(f"MOONFIN_SILO_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()
