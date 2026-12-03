@@ -4,6 +4,7 @@ struct MoonfinSettingsView: View {
     let accounts: Accounts
     let demo: Bool
     var syncPlay: SyncPlayCoordinator? = nil
+    var previewScreensaver: (() -> Void)? = nil
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @AppStorage("appearance") private var appearance = Appearance.system
     @AppStorage("resumePlayback") private var resume = true
@@ -94,6 +95,14 @@ struct MoonfinSettingsView: View {
                     ForEach(Appearance.allCases) { option in
                         Text(option.rawValue).tag(option)
                     }
+                }
+                if let previewScreensaver {
+                    NavigationLink {
+                        ScreensaverSettingsView(preview: previewScreensaver)
+                    } label: {
+                        Label("Screensaver", systemImage: "rectangle.on.rectangle")
+                    }
+                    .accessibilityIdentifier("settings.screensaver")
                 }
             }
             Section("Playback") {

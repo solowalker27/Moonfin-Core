@@ -12,6 +12,7 @@ struct MoonfinLibraryShell: View {
     @State private var plexDownloadsAllowed = false
     #endif
     @State private var playback: PresentedPlayback?
+    @State private var screensaverPreviewRequest: UUID?
     @State private var syncPlay: SyncPlayCoordinator?
     @AppStorage("autoplayNextEpisode") private var autoplayNextEpisode = true
     @AppStorage("resumePlayback") private var resume = true
@@ -29,7 +30,10 @@ struct MoonfinLibraryShell: View {
     }
 
     var body: some View {
-        playbackSurface
+        ScreensaverHost(catalog: catalog, available: playback == nil && !kidsModePolicy.enabled,
+                        previewRequest: screensaverPreviewRequest) {
+            playbackSurface
+        }
             .environment(\.kidsModePolicy, kidsModePolicy)
             .onChange(of: kidsModePolicy.enabled) { _, enabled in
                 if enabled {
@@ -194,7 +198,9 @@ struct MoonfinLibraryShell: View {
             #endif
             Tab("Settings", systemImage: "gearshape") {
                 NavigationStack {
-                    MoonfinSettingsView(accounts: accounts, demo: demo, syncPlay: syncPlay)
+                    MoonfinSettingsView(accounts: accounts, demo: demo, syncPlay: syncPlay) {
+                        screensaverPreviewRequest = UUID()
+                    }
                 }
             }
             #if os(iOS)
