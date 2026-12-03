@@ -10,6 +10,8 @@ struct NativeEPUBPage: View {
     let appearance: ReaderAppearance
     let onLink: (String, String?) -> Void
     let onScroll: (Double) -> Void
+    let highlightRequest: Int
+    let onHighlight: (String?) -> Void
 
     @State private var page: WebPage?
     @State private var scrollPosition = ScrollPosition()
@@ -17,6 +19,8 @@ struct NativeEPUBPage: View {
     @State private var scrollApplied = false
     @State private var loadingFinished = false
     @State private var error: String?
+
+    private static let selectionWorld = WKContentWorld.world(name: "MoonfinBookSelection")
 
     var body: some View {
         Group {
@@ -26,6 +30,7 @@ struct NativeEPUBPage: View {
                 WebView(page)
                     .webViewBackForwardNavigationGestures(.disabled)
                     .webViewLinkPreviews(.disabled)
+                    .webViewTextSelection(.enabled)
                     .webViewElementFullscreenBehavior(.disabled)
                     .webViewScrollPosition($scrollPosition)
                     .webViewOnScrollGeometryChange(for: ScrollMetrics.self, of: ScrollMetrics.init) { _, geometry in
@@ -37,6 +42,14 @@ struct NativeEPUBPage: View {
             }
         }
         .task { await start() }
+        .task(id: highlightRequest) {
+            guard highlightRequest > 0, let page else { return }
+            // Only this app-owned function runs in its isolated content world.
+            // Archived markup never supplies script source or bridge arguments.
+            let selection = try? await page.callJavaScript("return window.getSelection()?.toString().slice(0, 4096) || '';",
+                                                            contentWorld: Self.selectionWorld)
+            if !Task.isCancelled { onHighlight(selection as? String) }
+        }
     }
 
     private func start() async {

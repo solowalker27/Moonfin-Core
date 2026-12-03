@@ -114,6 +114,7 @@
 		87590C33584CC7EDEEDDA4CB /* MoonbasePINTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA021C1FC0A4BF1963BF894C /* MoonbasePINTests.swift */; };
 		882EF7A0D0DD6058320664D4 /* SeerrView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 253E48CE1E764FF3E820D1A5 /* SeerrView.swift */; };
 		889345BF7C9258E1B13FFF31 /* PlaybackQueueUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C45B251C8A15722865707301 /* PlaybackQueueUITests.swift */; };
+		892E12B8EFFCE766F48B179C /* ReaderHighlightTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6FB79EC4EB9D461E54C30715 /* ReaderHighlightTests.swift */; };
 		8951F631B8B7F0E31072D504 /* MoonbasePIN.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2D86FA0F6188A803C9AB942 /* MoonbasePIN.swift */; };
 		8B1E1F6BBE5C6700630305B5 /* ReaderAppearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6FBAEDD113AD42CB21ACACBA /* ReaderAppearance.swift */; };
 		8B71B213707C855F1F40BDE4 /* HomeVisibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F72E780CB07C376CEF7728A /* HomeVisibility.swift */; };
@@ -134,6 +135,7 @@
 		9A7CEE1E6A51623B22874679 /* EmbyConnect.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4CA41225D26F1C59E122668 /* EmbyConnect.swift */; };
 		9B0C04C0932977FF316CCC84 /* PlaybackLyricsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CEBBFEF8159558166583D300 /* PlaybackLyricsTests.swift */; };
 		9B9F39DA4CCBB873E03182AD /* PlaybackNavigationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 655A8E4BB7135D895A32B55E /* PlaybackNavigationView.swift */; };
+		9CBF3025BB4F9F65E8D3EA92 /* ReaderHighlights.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67D9DCB4B0D5ED3EDE62CC7F /* ReaderHighlights.swift */; };
 		9F80BA1DE88F5BE1DFBDA931 /* DownloadCatalogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57A1B8AD3B799DAE54046848 /* DownloadCatalogTests.swift */; };
 		9F9264D3073419A7FA60DA2F /* BookProgress.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3857A520F7B848C209C22AB4 /* BookProgress.swift */; };
 		A083D39E6BA4F6FBD3A1EEC3 /* StillWatching.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EDE47FC288DAB9F62D0C8D1 /* StillWatching.swift */; };
@@ -204,6 +206,7 @@
 		EC5D0AB88C46D89FDB887729 /* MediaServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60F715281AD1DCFAC383E8EF /* MediaServer.swift */; };
 		ED9424A6EFBD988560E58DB0 /* ComicReadingLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 825FF1B679CED2A40C92275A /* ComicReadingLayout.swift */; };
 		EDAD73F8CF724920DA31CCE2 /* ExternalSubtitleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 48B783573FE68277F6C0A3F3 /* ExternalSubtitleTests.swift */; };
+		EE0334C0126ED709B4B76045 /* ReaderHighlights.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67D9DCB4B0D5ED3EDE62CC7F /* ReaderHighlights.swift */; };
 		EE12A27B4803097B81BFAFD3 /* SeerrTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D56DEA3BF1325CDB6D288001 /* SeerrTests.swift */; };
 		EEDCB5E0A13F10C5A13CAF6A /* PlexHome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 583E2E8AC5F2C4E9719C63EF /* PlexHome.swift */; };
 		EF53D5886998BB89AC927120 /* MoonfinNativeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5D6803009ED618379852021 /* MoonfinNativeApp.swift */; };
@@ -297,11 +300,13 @@
 		655A8E4BB7135D895A32B55E /* PlaybackNavigationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackNavigationView.swift; sourceTree = "<group>"; };
 		664036EA8BD26388C7E4953F /* ReleaseCalendarClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReleaseCalendarClient.swift; sourceTree = "<group>"; };
 		6695A62EBA6C760A3926BB96 /* ReaderArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderArchive.swift; sourceTree = "<group>"; };
+		67D9DCB4B0D5ED3EDE62CC7F /* ReaderHighlights.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderHighlights.swift; sourceTree = "<group>"; };
 		6823A6A505202DFA994987AF /* ReaderSavedPlaces.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderSavedPlaces.swift; sourceTree = "<group>"; };
 		6842A8F2A50B598C3C20A035 /* JellyfinEdlService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JellyfinEdlService.swift; sourceTree = "<group>"; };
 		69FC01E46DF9F8B342148427 /* PDFReadingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PDFReadingTests.swift; sourceTree = "<group>"; };
 		6E5FB6A38F892C3AF556385E /* SeerrClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SeerrClient.swift; sourceTree = "<group>"; };
 		6F72E780CB07C376CEF7728A /* HomeVisibility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeVisibility.swift; sourceTree = "<group>"; };
+		6FB79EC4EB9D461E54C30715 /* ReaderHighlightTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderHighlightTests.swift; sourceTree = "<group>"; };
 		6FBAEDD113AD42CB21ACACBA /* ReaderAppearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderAppearance.swift; sourceTree = "<group>"; };
 		753AD8D4F67F266EF69A117D /* Accounts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Accounts.swift; sourceTree = "<group>"; };
 		79C755A68BDF3DC669DC54DC /* MoonfinNativeTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = MoonfinNativeTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -448,6 +453,7 @@
 				2F1582DC106F6E9F37CA3439 /* PlexTests.swift */,
 				7CC241B56133BCCFAEACE627 /* PublicServerProfilesTests.swift */,
 				CE176E7C27DDF28D83D5003D /* ReaderAppearanceTests.swift */,
+				6FB79EC4EB9D461E54C30715 /* ReaderHighlightTests.swift */,
 				130122C006490BB4F424B389 /* ReaderSavedPlacesTests.swift */,
 				F9A3FF08EBAB59F970BB32A3 /* ReaderTests.swift */,
 				9F286651885F6D69726E7C14 /* ReleaseCalendarTests.swift */,
@@ -577,6 +583,7 @@
 				6695A62EBA6C760A3926BB96 /* ReaderArchive.swift */,
 				2649437F684FE056743813BA /* ReaderBookmarkStore.swift */,
 				BD63C0962122B2E76E5B5B1C /* ReaderContentsSheet.swift */,
+				67D9DCB4B0D5ED3EDE62CC7F /* ReaderHighlights.swift */,
 				15B4C3E1DA77AC9B0537B582 /* ReaderPublication.swift */,
 				6823A6A505202DFA994987AF /* ReaderSavedPlaces.swift */,
 			);
@@ -868,6 +875,7 @@
 				AEDC4823E1DEDA32C89F6681 /* ReaderArchive.swift in Sources */,
 				B14584A3A9E0683DEA12DC3B /* ReaderBookmarkStore.swift in Sources */,
 				D281B1B1C6B04314C6E93547 /* ReaderContentsSheet.swift in Sources */,
+				9CBF3025BB4F9F65E8D3EA92 /* ReaderHighlights.swift in Sources */,
 				BB558DB6FD7FFBF3581992F8 /* ReaderPublication.swift in Sources */,
 				5E7B152A7365BDC7055776CD /* ReaderSavedPlaces.swift in Sources */,
 				1A34E1075700E39D288EAEDF /* ReleaseCalendarClient.swift in Sources */,
@@ -948,6 +956,7 @@
 				01934A7FEC6AD120CDB832A2 /* ReaderArchive.swift in Sources */,
 				8F5C722E1C01E09638B02544 /* ReaderBookmarkStore.swift in Sources */,
 				3E6AC2009F3EBDCD9397192E /* ReaderContentsSheet.swift in Sources */,
+				EE0334C0126ED709B4B76045 /* ReaderHighlights.swift in Sources */,
 				25D5EB37485109974220E328 /* ReaderPublication.swift in Sources */,
 				8247645A003510CFDDE7EE27 /* ReaderSavedPlaces.swift in Sources */,
 				DD097F346F3317F4CEF09FCE /* ReleaseCalendarClient.swift in Sources */,
@@ -1000,6 +1009,7 @@
 				626F6D167817C40AB9EFB8B2 /* PlexTests.swift in Sources */,
 				84BD4AB4809D992C1ED9A32C /* PublicServerProfilesTests.swift in Sources */,
 				0A7C1F83AAB801297C302972 /* ReaderAppearanceTests.swift in Sources */,
+				892E12B8EFFCE766F48B179C /* ReaderHighlightTests.swift in Sources */,
 				1CD268870D2AF98A63152E6E /* ReaderSavedPlacesTests.swift in Sources */,
 				84B9476562ADBFE443602E6A /* ReaderTests.swift in Sources */,
 				E65B297F8153D0B41D0F767A /* ReleaseCalendarTests.swift in Sources */,

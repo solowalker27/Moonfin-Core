@@ -216,6 +216,9 @@ private struct PublicationReader: View {
     @State private var scrollFraction: Double
     @State private var fragment: String?
     @State private var savedPlaces: [ReaderSavedPlace]
+    @State private var highlights: [ReaderHighlight]
+    @State private var highlightRequest = 0
+    @State private var needsTextSelection = false
     @State private var requestedOffset = 0
     @State private var showContents = false
     @AppStorage("moonfin.reader.appearance.v1") private var storedAppearance = Data()
@@ -226,6 +229,7 @@ private struct PublicationReader: View {
 
     private let bookmarks = ReaderBookmarkStore()
     private let savedPlaceStore = ReaderSavedPlaceStore()
+    private let highlightStore = ReaderHighlightStore()
 
     init(publication: ReaderPublication, bookmarkKey: ReaderBookmarkKey, api: BookProgressAPI?,
          initialServerProgress: OfflineResumeBookmark?) {
@@ -235,6 +239,7 @@ private struct PublicationReader: View {
         self.initialServerProgress = initialServerProgress
         let saved = ReaderBookmarkStore().load(for: bookmarkKey)
         _savedPlaces = State(initialValue: ReaderSavedPlaceStore().load(for: bookmarkKey))
+        _highlights = State(initialValue: ReaderHighlightStore().load(for: bookmarkKey))
         if let imported = Self.importedLocation(publication: publication, api: api,
                 remote: initialServerProgress, replacing: saved)?.location {
             _index = State(initialValue: imported.index)
@@ -307,7 +312,8 @@ private struct PublicationReader: View {
                         guard abs(rounded - scrollFraction) > 0.001 else { return }
                         scrollFraction = rounded
                         changedPosition = true
-                    }
+                    },
+                    highlightRequest: highlightRequest, onHighlight: { saveHighlight($0, chapter: section.path) }
                 )
                 .id(appearance)
                 .id(section.id)
@@ -327,6 +333,10 @@ private struct PublicationReader: View {
                 ReaderBookmarkButton(isSaved: savedPlaces.contains { $0.section == section.path }, toggle: toggleBookmark)
             }
             if !isComic {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Highlight Selection", systemImage: "highlighter") { highlightRequest += 1 }
+                        .accessibilityIdentifier("bookReader.highlight")
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Reading Appearance", systemImage: "textformat.size") { showAppearance = true }
                         .accessibilityIdentifier("bookReader.appearance")
@@ -351,6 +361,7 @@ private struct PublicationReader: View {
             }
         }
         .sheet(isPresented: $showContents) { contents }
+        .alert("Select Text to Highlight", isPresented: $needsTextSelection) { Button("OK", role: .cancel) {} }
         .sheet(isPresented: $showAppearance) {
             ReaderAppearanceSheet(appearance: appearance) { options in
                 storedAppearance = options.data
@@ -391,7 +402,8 @@ private struct PublicationReader: View {
 
     private var contents: some View {
         ReaderContentsSheet(title: "Contents", locationLabel: isComic ? "Pages" : "Chapters", savedPlaces: savedPlaces,
-                            jumpTo: jumpToBookmark, remove: removeBookmark) {
+                            jumpTo: jumpToBookmark, remove: removeBookmark, highlights: isComic ? nil : highlights,
+                            jumpToHighlight: jumpToHighlight, removeHighlight: removeHighlight) {
             ForEach(Array(publication.sections.enumerated()), id: \.element.id) { position, chapter in
                 Button {
                     select(position)
@@ -429,6 +441,25 @@ private struct PublicationReader: View {
             select(position, offset: place.offset)
         }
         showContents = false
+    }
+
+    private func saveHighlight(_ selection: String?, chapter: String) {
+        guard let selection, ReaderHighlight.snippet(from: selection) != nil else {
+            needsTextSelection = true
+            return
+        }
+        highlightStore.add(selection: selection, chapter: chapter, for: bookmarkKey)
+        highlights = highlightStore.load(for: bookmarkKey)
+    }
+
+    private func jumpToHighlight(_ highlight: ReaderHighlight) {
+        if let chapter = publication.sections.firstIndex(where: { $0.path == highlight.chapter }) { select(chapter, offset: 0) }
+        showContents = false
+    }
+
+    private func removeHighlight(_ highlight: ReaderHighlight) {
+        highlightStore.remove(id: highlight.id, for: bookmarkKey)
+        highlights = highlightStore.load(for: bookmarkKey)
     }
 
     private func navigationButton(previous: Bool, image: String) -> some View {
