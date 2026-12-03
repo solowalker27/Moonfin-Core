@@ -1,0 +1,135 @@
+import AVFoundation
+import XCTest
+@testable import MoonfinNative
+
+final class PlaybackNavigationTests: XCTestCase {
+    // test/data/utils/chapter_markers_test.dart
+    func testChaptersFollowTheResolvedVersionAndValidateTimelinePositions() throws {
+        let data = Data("""
+        {"Chapters":[{"Name":"Default","StartPositionTicks":0}],
+         "MediaSources":[
+           {"Id":"4K","Chapters":[{"Name":"4K start","StartPositionTicks":0}]},
+           {"Id":"HD","Chapters":[{"Name":"Middle","StartPositionTicks":600000000},
+                {"Name":"Start","StartPositionTicks":0},
+                {"Name":"Duplicate","StartPositionTicks":600000000},
+                {"Name":"At end","StartPositionTicks":1200000000},
+                {"StartPositionTicks":-100},
+                {"Name":"Broken","StartPositionTicks":"broken"}]}
+         ]}
+        """.utf8)
+
+        let selected = try PlaybackNavigationMetadata.decodeItem(data, sourceID: "hd", runtime: 120)
+        XCTAssertEqual(selected.chapters.map(\.title), ["Start", "Middle"])
+        XCTAssertEqual(selected.chapters.map(\.start), [0, 60])
+        let fallback = try PlaybackNavigationMetadata.decodeItem(data, sourceID: "missing", runtime: 120)
+        XCTAssertEqual(fallback.chapters.map(\.title), ["Default"])
+    }
+
+    // test/playback/chapter_steps_test.dart
+    func testChapterStepsUseTheOriginalThreeSecondRestartGrace() {
+        let chapters = [
+            PlaybackChapter(title: "First", start: 0),
+            PlaybackChapter(title: "Second", start: 300),
+            PlaybackChapter(title: "Third", start: 600)
+        ]
+        let navigation = PlaybackNavigationMetadata(chapters: chapters)
+        XCTAssertEqual(navigation.nextChapter(after: 120)?.start, 300)
+        XCTAssertNil(navigation.nextChapter(after: 600))
+        XCTAssertEqual(navigation.previousChapter(at: 420)?.start, 300)
+        XCTAssertEqual(navigation.previousChapter(at: 302)?.start, 0)
+        XCTAssertEqual(navigation.previousChapter(at: 303)?.start, 300)
+        XCTAssertNil(navigation.previousChapter(at: 0))
+    }
+
+    // test/data/models/trickplay_info_test.dart
+    func testSpritesChooseTheContainingTileAndClampToLastThumbnail() throws {
+        let data = Data("""
+        {"Trickplay":{"version":{"100":{"Width":100,"Height":60,"TileWidth":5,"TileHeight":4,
+            "Interval":10000,"ThumbnailCount":22}}}}
+        """.utf8)
+        let navigation = try PlaybackNavigationMetadata.decodeItem(data, sourceID: "version", runtime: nil)
+        let firstSheet = try XCTUnwrap(navigation.preview(at: 70))
+        XCTAssertEqual(firstSheet.image, .sprite(width: 100, index: 0))
+        XCTAssertEqual(firstSheet.sourceRect, CGRect(x: 200, y: 60, width: 100, height: 60))
+        let rollover = try XCTUnwrap(navigation.preview(at: 200))
+        XCTAssertEqual(rollover.image, .sprite(width: 100, index: 1))
+        XCTAssertEqual(rollover.sourceRect, CGRect(x: 0, y: 0, width: 100, height: 60))
+        let clamped = try XCTUnwrap(navigation.preview(at: 300))
+        XCTAssertEqual(clamped.image, .sprite(width: 100, index: 1))
+        XCTAssertEqual(clamped.sourceRect, CGRect(x: 100, y: 0, width: 100, height: 60))
+        XCTAssertNil(navigation.preview(at: .infinity))
+    }
+
+    func testRequestedEditionNeverShowsAnotherEditionsPreview() throws {
+        let data = Data("""
+        {"Trickplay":{"4K":{"200":{"Width":200,"Height":100,"TileWidth":2,"TileHeight":2,"Interval":1000}},
+                      "HD":{"320":{"Width":320,"Height":180,"TileWidth":0,"TileHeight":2,"Interval":1000}}}}
+        """.utf8)
+        let navigation = try PlaybackNavigationMetadata.decodeItem(data, sourceID: "HD", runtime: nil)
+        XCTAssertNil(navigation.preview(at: 1.5))
+    }
+
+    // packages/server_emby/test/emby_trickplay_api_test.dart
+    func testEmbyFramesStayOnTheirTimestampsAndUseTheAuthenticatedRoute() async throws {
+        let base = try XCTUnwrap(URL(string: "https://emby.example.net/proxy/emby"))
+        let client = PlaybackNavigationClient(
+            baseURL: base, authorization: "MediaBrowser Token=\"fixture\"", userID: "viewer",
+            itemID: "film", sourceID: "edit", serverKind: .emby,
+            transport: { request in
+                let url = try XCTUnwrap(request.url)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "MediaBrowser Token=\"fixture\"")
+                let status: Int
+                let data: Data
+                if url.path.hasSuffix("/ThumbnailSet") {
+                    XCTAssertEqual(url.path, "/proxy/emby/Items/film/ThumbnailSet")
+                    XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems, [
+                        URLQueryItem(name: "Width", value: "320"), URLQueryItem(name: "MediaSourceId", value: "edit")
+                    ])
+                    status = 200
+                    data = Data("""
+                    {"AspectRatio":1.777,"Thumbnails":[{"PositionTicks":75000000,"ImageTag":"old"},
+                    {"PositionTicks":0,"ImageTag":"start"},{"PositionTicks":75000000,"ImageTag":"new+tag"},
+                    {"PositionTicks":210000000,"ImageTag":"end"},{"PositionTicks":10,"ImageTag":" "},
+                    {"PositionTicks":"bad","ImageTag":"ignored"}]}
+                    """.utf8)
+                } else {
+                    XCTAssertEqual(url.path, "/proxy/emby/Users/viewer/Items/film")
+                    status = 404
+                    data = Data()
+                }
+                return (data, try XCTUnwrap(HTTPURLResponse(
+                    url: url, statusCode: status, httpVersion: nil, headerFields: nil
+                )))
+            }
+        )
+        let metadata = await client.load(runtime: nil, includePreviews: true)
+        XCTAssertEqual(metadata.preview(at: 7.499)?.image, .frame(width: 320, ticks: 0, tag: "start"))
+        let frame = try XCTUnwrap(metadata.preview(at: 7.5))
+        XCTAssertEqual(frame.image, .frame(width: 320, ticks: 75_000_000, tag: "new+tag"))
+        let imageRequest = try XCTUnwrap(client.previewRequest(frame.image))
+        XCTAssertEqual(imageRequest.url?.path, "/proxy/emby/Items/film/Images/Thumbnail")
+        let query = URLComponents(url: try XCTUnwrap(imageRequest.url), resolvingAgainstBaseURL: false)
+        XCTAssertTrue(query?.percentEncodedQuery?.contains("tag=new%2Btag") == true)
+        XCTAssertTrue(query?.queryItems?.contains(URLQueryItem(name: "PositionTicks", value: "75000000")) == true)
+        XCTAssertEqual(imageRequest.value(forHTTPHeaderField: "Authorization"), "MediaBrowser Token=\"fixture\"")
+    }
+
+    func testNavigationSeekHonorsAnEditOnTheOriginalAVPlayerTimeline() async throws {
+        let bundle = Bundle(for: Self.self)
+        let media = try XCTUnwrap(Bundle.main.url(forResource: "Demo", withExtension: "mp4")
+            ?? bundle.url(forResource: "Demo", withExtension: "mp4"))
+        let request = PlaybackRequest(
+            title: "Demo", itemID: "demo", serverURL: nil, userID: "", authorization: "", accessToken: "",
+            usesJellyfinEDL: false, runtimeTicks: 160_000_000, localURL: media
+        )
+        let session = await NativePlayerSession(request: request, editLoader: { _, _ in
+            try EdlPlaybackPolicy.parse("5 7 0")
+        })
+        await session.start()
+        await session.seekFromNavigation(to: 5.5)
+        let position = await session.navigationPosition
+        await session.stop()
+        XCTAssertGreaterThanOrEqual(position, 6.95)
+        XCTAssertLessThan(position, 8)
+    }
+}
