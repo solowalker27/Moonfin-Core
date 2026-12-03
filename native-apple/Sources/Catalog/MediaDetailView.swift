@@ -86,7 +86,9 @@ struct MediaDetailView: View {
             actions
             #if os(iOS)
             if let server = catalog.server, server.session.kind != .plex {
-                if ["Book", "Photo"].contains(current.type) {
+                if current.type == "Book" {
+                    NativeBookReaderButton(server: server, item: current)
+                } else if current.type == "Photo" {
                     DocumentPreviewButton(server: server, item: current)
                 } else if current.type == "Series" {
                     SmartDownloadControl(library: downloads, session: server.session, series: current)
