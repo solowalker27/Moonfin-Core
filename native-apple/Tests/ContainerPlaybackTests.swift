@@ -55,6 +55,19 @@ final class ContainerPlaybackTests: XCTestCase {
         XCTAssertEqual(restarted.upcoming.map(\.id), [second.id, third.id])
     }
 
+    func testSelectingAnAlbumTrackQueuesWhatFollowsWithoutSeeking() throws {
+        let album = MediaItem(id: "album", name: "Album", type: "MusicAlbum")
+        let first = track("first", disc: 1, number: 1, position: 40_000_000)
+        let selected = track("selected", disc: 1, number: 2, position: 60_000_000)
+        let last = track("last", disc: 2, number: 1)
+        let plan = try XCTUnwrap(ContainerPlaybackPlanner.plan(
+            for: album, entries: [last, first, selected], resume: true, startingAt: selected.id
+        ))
+        XCTAssertEqual(plan.first.id, selected.id)
+        XCTAssertEqual(plan.resumeTicks, 0)
+        XCTAssertEqual(plan.upcoming.map(\.id), [last.id])
+    }
+
     // Flutter uses the playlist's order and resumes its partly watched item.
     func testPlaylistPreservesServerOrderAndRepeatsAfterTheResumePoint() throws {
         let playlist = MediaItem(id: "playlist", name: "Playlist", type: "Playlist")
