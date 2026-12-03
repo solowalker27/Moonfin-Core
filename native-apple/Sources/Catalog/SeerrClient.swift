@@ -78,11 +78,12 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
     let numberOfSeasons: Int?
     let seriesState: String?
     let onUserWatchlist: Bool?
+    private(set) var adult: Bool
     private let externalTVDBID: Int?
 
     enum CodingKeys: String, CodingKey {
         case tmdbID = "id", mediaType, title, seriesName = "name", overview, releaseDate
-        case firstAirDate, posterPath, mediaInfo, seasons, numberOfSeasons, onUserWatchlist, externalIds
+        case firstAirDate, posterPath, mediaInfo, seasons, numberOfSeasons, onUserWatchlist, externalIds, adult
         case seriesState = "status"
         case watchlistTMDbID = "tmdbId", watchlistMedia = "media"
     }
@@ -102,6 +103,7 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
         numberOfSeasons = nil
         seriesState = nil
         onUserWatchlist = nil
+        adult = media.adult == true
         externalTVDBID = nil
     }
 
@@ -118,6 +120,7 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
             throw DecodingError.dataCorruptedError(forKey: .tmdbID, in: values, debugDescription: "TMDb IDs must be positive.")
         }
         mediaType = try values.decodeIfPresent(String.self, forKey: .mediaType)
+        adult = try values.decodeIfPresent(Bool.self, forKey: .adult) ?? false
         title = try values.decodeIfPresent(String.self, forKey: .title)
         seriesName = try values.decodeIfPresent(String.self, forKey: .seriesName)
         overview = try values.decodeIfPresent(String.self, forKey: .overview)
@@ -143,6 +146,13 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
         if title != nil { return .movie }
         if seriesName != nil { return .tv }
         return nil
+    }
+
+    func preservingAdultSignal(from prior: Self) -> Self {
+        guard !adult, SeerrDiscoverContentPolicy.isAdult(prior) else { return self }
+        var title = self
+        title.adult = true
+        return title
     }
 
     var id: String { "\(kind?.rawValue ?? "other"):\(tmdbID)" }

@@ -136,6 +136,7 @@ private struct SeerrDiscoveryView: View {
     @Binding var term: String
     @Binding var submittedSearch: Bool
 
+    @AppStorage(SeerrDiscoveryPreferences.storageKey) private var preferenceData = Data()
     @State private var feed = Feed.trending
     @State private var movies = SeerrBrowseOptions()
     @State private var series = SeerrBrowseOptions()
@@ -226,6 +227,11 @@ private struct SeerrDiscoveryView: View {
                      options: search.isEmpty ? activeOptions : SeerrBrowseOptions())
     }
 
+    private var accountID: String { client.server.session.accountID }
+    private var visibleTitles: [SeerrTitle] {
+        SeerrDiscoveryPreferences(data: preferenceData).contentPolicy(accountID: accountID).visible(items)
+    }
+
     private var shelfNavigation: SeerrTitleNavigation {
         SeerrTitleNavigation(client: client, user: issueUser, watchlist: watchlist)
     }
@@ -234,7 +240,7 @@ private struct SeerrDiscoveryView: View {
         List {
             if query.term.isEmpty { discoverControls }
             Section(query.term.isEmpty ? feed.title : "Search Results") {
-                ForEach(items) { item in
+                ForEach(visibleTitles) { item in
                     NavigationLink {
                         SeerrTitleView(client: client, initial: item, issueUser: issueUser, sharedWatchlist: watchlist)
                     } label: {
@@ -250,7 +256,7 @@ private struct SeerrDiscoveryView: View {
                 Button("Try Again") { reload(page: items.isEmpty ? 1 : nextPage ?? 1) }
             } else if let nextPage {
                 Button("Load More") { reload(page: nextPage) }
-            } else if items.isEmpty {
+            } else if visibleTitles.isEmpty {
                 ContentUnavailableView(query.term.isEmpty ? "No Titles" : "No Search Results",
                                        systemImage: query.term.isEmpty ? "film" : "magnifyingglass")
             }
@@ -320,6 +326,12 @@ private struct SeerrDiscoveryView: View {
                 }
                 .accessibilityIdentifier("seerr.discovery.filters")
             }
+            NavigationLink {
+                SeerrDiscoverSettingsView(accountID: accountID)
+            } label: {
+                Label("Discover Settings", systemImage: "gearshape")
+            }
+            .accessibilityIdentifier("seerr.discovery.settings")
         }
     }
 

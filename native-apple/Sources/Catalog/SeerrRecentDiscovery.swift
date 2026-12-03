@@ -19,6 +19,7 @@ struct SeerrRecentMedia: Decodable, Sendable {
     let posterPath: String?
     let status: Int?
     let status4k: Int?
+    let adult: Bool?
 
     func title(kind: SeerrKind? = nil) -> SeerrTitle? {
         guard let tmdbId, tmdbId > 0, let kind = kind ?? mediaType.flatMap(SeerrKind.init(rawValue:)) else { return nil }
@@ -73,7 +74,7 @@ extension SeerrClient {
                         guard let kind = entry.kind,
                               let detail = try? await send(.detail(kind: kind, id: entry.tmdbID), as: SeerrTitle.self),
                               detail.id == entry.id else { return (index, nil) }
-                        return (index, detail)
+                        return (index, detail.preservingAdultSignal(from: entry))
                     }
                 }
                 for await (index, title) in group {

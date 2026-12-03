@@ -69,17 +69,23 @@ struct SeerrManagedHomeShelf: View {
     let shelf: SeerrManagedShelf
     let navigation: SeerrTitleNavigation
 
+    @AppStorage(SeerrDiscoveryPreferences.storageKey) private var preferenceData = Data()
     @State private var items: [SeerrTitle] = []
+
+    private var visibleItems: [SeerrTitle] {
+        SeerrDiscoveryPreferences(data: preferenceData).contentPolicy(accountID: navigation.client.server.session.accountID)
+            .visible(items)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             SeerrManagedShelfLink(shelf: shelf, navigation: navigation, onHome: true)
                 .font(.title2.bold())
                 .padding(.horizontal, CatalogLayout.inset)
-            if !items.isEmpty {
+            if !visibleItems.isEmpty {
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: CatalogLayout.spacing) {
-                        ForEach(items.prefix(10)) { item in
+                        ForEach(visibleItems.prefix(10)) { item in
                             navigation.titleLink(item)
                                 .frame(width: CatalogLayout.gridMinimum * 1.7, alignment: .leading)
                         }
@@ -119,14 +125,20 @@ struct SeerrPagedTitlesView: View {
     let moreIdentifier: String
     let endpoint: (Int) -> SeerrClient.Endpoint
 
+    @AppStorage(SeerrDiscoveryPreferences.storageKey) private var preferenceData = Data()
     @State private var results = SeerrPagedTitleResults()
     @State private var started = false
     @State private var loading = false
     @State private var error: String?
 
+    private var visibleItems: [SeerrTitle] {
+        SeerrDiscoveryPreferences(data: preferenceData).contentPolicy(accountID: navigation.client.server.session.accountID)
+            .visible(results.items)
+    }
+
     var body: some View {
         List {
-            ForEach(results.items) { navigation.titleLink($0) }
+            ForEach(visibleItems) { navigation.titleLink($0) }
             if loading || !started {
                 ProgressView("Loading Titles")
             } else if let error {
@@ -135,7 +147,7 @@ struct SeerrPagedTitlesView: View {
             } else if results.nextPage != nil {
                 Button("Load More") { Task { await load() } }
                     .accessibilityIdentifier(moreIdentifier)
-            } else if results.items.isEmpty {
+            } else if visibleItems.isEmpty {
                 ContentUnavailableView("No Titles", systemImage: "film")
             }
         }
