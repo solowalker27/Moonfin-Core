@@ -61,6 +61,19 @@ final class LiveSyncPlayTests: XCTestCase {
             first.player.rate > 0 && second.player.rate > 0
                 && first.navigationPosition > 9.25 && second.navigationPosition > 9.25
         }
+        await first.seekFromNavigation(to: 3)
+        try await eventually("The playing host recovered from a large local clock gap") {
+            first.player.rate > 0 && second.player.rate > 0 && second.navigationPosition > 10
+                && abs(first.navigationPosition - second.navigationPosition) < 0.75
+        }
+
+        await guest.recoverConnection()
+        XCTAssertEqual(guest.group?.id, created.id, guest.error ?? "The guest did not restore membership.")
+        try await eventually("The guest resumed in sync after reconnecting") {
+            first.player.rate > 0 && second.player.rate > 0
+                && abs(first.navigationPosition - second.navigationPosition) < 0.75
+        }
+
         await host.perform(.stop)
         try await eventually("Stopping cleared both players’ active selection") {
             host.selection == nil && guest.selection == nil
