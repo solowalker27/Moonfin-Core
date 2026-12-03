@@ -122,6 +122,36 @@ final class LiveSmartDownloadsTests: XCTestCase {
         _ = try await server.send(reset)
     }
 
+    @MainActor
+    func testRealJellyfinCreatesAPlayableMP4DownloadFromTheMobilePreset() async throws {
+        let (server, _, episodes) = try await fixture(requireDisposableServer: true)
+        let episode = try XCTUnwrap(episodes.first { $0.season == 1 && $0.number == 1 })
+        let sourceID = try await server.item(episode.id).mediaSources?.first?.id
+        let url = try server.downloadRequest(for: episode.id, mediaSourceID: sourceID, quality: .mobile360p)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let library = DownloadLibrary(folder: folder,
+                                      background: BackgroundDownloadSession(identifier: "org.moonfin.native.test.\(UUID())"))
+        library.download(itemID: episode.id, title: episode.title, accountID: server.session.accountID, request: url,
+                         runtimeTicks: episode.runtimeTicks, mediaType: "Episode", mediaSourceID: sourceID, quality: .mobile360p)
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(45)
+        while clock.now < deadline, !library.transfers.isEmpty, library.error == nil {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let saved = try XCTUnwrap(library.items(for: server.session.accountID).first, library.error ?? "The transfer did not finish.")
+        XCTAssertEqual(saved.quality, .mobile360p)
+        let asset = AVURLAsset(url: library.file(for: saved))
+        let playable = try await asset.load(.isPlayable)
+        XCTAssertTrue(playable)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let track = try XCTUnwrap(tracks.first)
+        let description = try await track.load(.formatDescriptions).first
+        XCTAssertEqual(description.map(CMFormatDescriptionGetMediaSubType), kCMVideoCodecType_H264)
+        let size = try await track.load(.naturalSize)
+        XCTAssertLessThanOrEqual(size.width, 640)
+    }
+
     private func fixture(requireDisposableServer: Bool = false) async throws -> (MediaServer, MediaItem, [SmartDownloadEpisode]) {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_LIVE_JELLYFIN_URL"],

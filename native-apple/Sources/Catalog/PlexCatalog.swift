@@ -15,6 +15,7 @@ enum PlexCatalog {
         struct Part {
             let key: String
             let offset: Double
+            var subtitles: [PlexSubtitleStream] = []
         }
 
         let sourceID: String?
@@ -191,7 +192,7 @@ enum PlexCatalog {
         guard let parts = source.parts, let first = parts.first else { throw MediaServerError.invalidResponse }
         if parts.count == 1 {
             let runtime = (source.duration ?? item.duration ?? first.duration).map { Double($0) / 1_000 }
-            return Playable(sourceID: source.id.map(String.init), parts: [Playable.Part(key: first.key, offset: 0)],
+            return Playable(sourceID: source.id.map(String.init), parts: [Playable.Part(key: first.key, offset: 0, subtitles: first.subtitles)],
                             runtime: runtime, mediaIndex: index)
         }
 
@@ -207,7 +208,7 @@ enum PlexCatalog {
         for (part, duration) in zip(parts, durations.compactMap { $0 }) {
             let total = offset.addingReportingOverflow(duration)
             guard !total.overflow else { throw MediaServerError.invalidResponse }
-            playableParts.append(Playable.Part(key: part.key, offset: Double(offset) / 1_000))
+            playableParts.append(Playable.Part(key: part.key, offset: Double(offset) / 1_000, subtitles: part.subtitles))
             offset = total.partialValue
         }
         return Playable(sourceID: source.id.map(String.init), parts: playableParts,
@@ -414,13 +415,18 @@ enum PlexCatalog {
     private struct Part: Decodable {
         let key: String
         let duration: Int64?
+        let subtitles: [PlexSubtitleStream]
 
-        enum CodingKeys: String, CodingKey { case key, duration }
+        enum CodingKeys: String, CodingKey {
+            case key, duration
+            case streams = "Stream"
+        }
 
         init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
             key = try fields.decode(String.self, forKey: .key)
             duration = try? fields.decode(Int64.self, forKey: .duration)
+            subtitles = (try? fields.decode([PlexSubtitleStream].self, forKey: .streams)) ?? []
         }
     }
 

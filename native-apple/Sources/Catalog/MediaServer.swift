@@ -298,9 +298,29 @@ struct MediaServer: Sendable {
         try await transport.download(for: request)
     }
 
-    func downloadRequest(for itemID: String, mediaSourceID: String? = nil) throws -> URLRequest {
-        let query = mediaSourceID.map { [URLQueryItem(name: "MediaSourceId", value: $0)] } ?? []
-        var request = try request(path: ["Items", itemID, "Download"], query: query)
+    func downloadRequest(for itemID: String, mediaSourceID: String? = nil,
+                         quality: OfflineDownloadQuality = .original) throws -> URLRequest {
+        guard session.kind != .plex else { throw MediaServerError.invalidResponse }
+        var query = mediaSourceID.map { [URLQueryItem(name: "MediaSourceId", value: $0)] } ?? []
+        let path: [String]
+        if let conversion = quality.conversion {
+            path = ["Videos", itemID, "stream.mp4"]
+            query += [
+                URLQueryItem(name: "Static", value: "false"),
+                URLQueryItem(name: "VideoCodec", value: "h264"),
+                URLQueryItem(name: "AudioCodec", value: "aac"),
+                URLQueryItem(name: "Container", value: "mp4"),
+                URLQueryItem(name: "VideoBitRate", value: String(conversion.videoBitRate)),
+                URLQueryItem(name: "AudioBitRate", value: String(conversion.audioBitRate)),
+                URLQueryItem(name: "MaxWidth", value: String(conversion.width)),
+                URLQueryItem(name: "AudioChannels", value: "2"),
+                URLQueryItem(name: "PlaySessionId", value: UUID().uuidString),
+                URLQueryItem(name: "DeviceId", value: session.deviceID)
+            ]
+        } else {
+            path = ["Items", itemID, "Download"]
+        }
+        var request = try request(path: path, query: query)
         request.setValue("*/*", forHTTPHeaderField: "Accept")
         return request
     }

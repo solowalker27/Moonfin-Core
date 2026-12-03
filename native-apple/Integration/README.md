@@ -12,7 +12,7 @@ Use `xcrun simctl list devices available` to find the iPhone simulator identifie
 
 The suite verifies authenticated catalog search and detail loading, direct playback with a real version-specific plugin export, cut and mute behavior in AVPlayer, a stop position persisted by Jellyfin, forced HLS transcoding, external SRT delivery during direct playback, embedded and dual external captions through an EDL skip, a downloaded caption rendered from disk, and ordinary playback for a title without an EDL. The server's minimum resume duration is lowered for the synthetic clips so Jellyfin persists their positions.
 
-Pass `--smart-downloads` to add a synthetic two-episode TV series. Its tests verify system-managed episode downloads, replacement, newer bookmark import, and outbound progress and completion from a reopened library.
+Pass `--smart-downloads` to add a synthetic two-episode TV series. Its tests verify system-managed episode downloads, a playable H.264 MP4 from the Mobile preset, replacement, newer bookmark import, and outbound progress and completion from a reopened library.
 
 Pass `--library-lists` to create and edit a private playlist on the disposable server. The test checks ordering, removal of the selected entry, and continued access to its original media.
 

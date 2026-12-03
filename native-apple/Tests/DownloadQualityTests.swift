@@ -18,7 +18,7 @@ final class DownloadQualityTests: XCTestCase {
             let query = Dictionary(uniqueKeysWithValues: values.compactMap { item in item.value.map { (item.name, $0) } })
             XCTAssertEqual(query["Static"], "false")
             XCTAssertEqual(query["MediaSourceId"], "cut + extras")
-            XCTAssertEqual(query["VideoCodec"], "hevc")
+            XCTAssertEqual(query["VideoCodec"], "h264")
             XCTAssertEqual(query["AudioCodec"], "aac")
             XCTAssertEqual(query["VideoBitRate"], "500000")
             XCTAssertEqual(query["AudioBitRate"], "64000")
@@ -57,7 +57,7 @@ final class DownloadQualityTests: XCTestCase {
         XCTAssertEqual(failure.mediaSourceID, "cut")
         XCTAssertEqual(failure.quality, .medium720p)
         let fixture = folder.appendingPathComponent("fixture.mp4")
-        try Data([1]).write(to: fixture)
+        try (Data([0, 0, 0, 16]) + Data("ftypisom0000".utf8)).write(to: fixture)
         reopened.retry(failure.id, accountID: "home", session: nil, localSource: fixture)
         for _ in 0..<50 where !reopened.transfers.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(reopened.items(for: "home").first?.quality, .medium720p)

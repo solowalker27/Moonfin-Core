@@ -1,0 +1,87 @@
+import Foundation
+
+enum PlexSubtitleFormat: Hashable, Sendable {
+    case subrip
+    case webvtt
+
+    init?(codec: String?) {
+        switch codec?.lowercased() {
+        case "srt", "subrip": self = .subrip
+        case "vtt", "webvtt": self = .webvtt
+        default: return nil
+        }
+    }
+}
+
+struct PlexSubtitleSource: Hashable, Sendable {
+    let path: String
+    let format: PlexSubtitleFormat
+
+    func url(base: URL) throws -> URL {
+        guard path.hasPrefix("/library/streams/") else { throw MediaServerError.invalidURL }
+        return try PlexCatalog.url(base: base, path: path)
+    }
+}
+
+struct PlexSubtitleStream: Decodable {
+    let track: PlaybackSubtitleTrack?
+    let selected: Bool
+    let canBurn: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case streamType, id, index, codec, format, key, selected, embeddedInVideo
+        case displayTitle, title, language, languageCode
+    }
+
+    private static let burnableCodecs: Set<String> = [
+        "srt", "subrip", "ass", "ssa", "mov_text", "tx3g", "pgs", "pgssub", "hdmv_pgs_subtitle",
+        "vobsub", "dvdsub", "dvd_subtitle", "dvb_subtitle", "dvbsub"
+    ]
+
+    init(from decoder: Decoder) throws {
+        guard let fields = try? decoder.container(keyedBy: CodingKeys.self),
+              Self.integer(.streamType, in: fields) == 3, !fields.contains(.embeddedInVideo) else {
+            track = nil
+            selected = false
+            canBurn = false
+            return
+        }
+        selected = (try? fields.decode(Bool.self, forKey: .selected)) == true || Self.integer(.selected, in: fields) == 1
+        let key = try? fields.decode(String.self, forKey: .key)
+        let codec = (try? fields.decode(String.self, forKey: .codec))?.lowercased()
+        let format = PlexSubtitleFormat(codec: codec)
+            ?? PlexSubtitleFormat(codec: try? fields.decode(String.self, forKey: .format))
+        canBurn = key == nil && codec.map(Self.burnableCodecs.contains) == true
+        if let key, let format, let id = Self.integer(.index, in: fields) ?? Self.integer(.id, in: fields), id >= 0 {
+            let label = [CodingKeys.displayTitle, .title, .language, .languageCode].lazy.compactMap { name -> String? in
+                guard let value = try? fields.decode(String.self, forKey: name)
+                    .trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
+                if name == .languageCode { return Locale.current.localizedString(forLanguageCode: value) ?? value }
+                return value
+            }.first
+            track = PlaybackSubtitleTrack(id: id, title: label ?? "Subtitle \(id)", plexSource: PlexSubtitleSource(path: key, format: format))
+        } else {
+            track = nil
+        }
+    }
+
+    private static func integer(_ key: CodingKeys, in fields: KeyedDecodingContainer<CodingKeys>) -> Int? {
+        if let number = try? fields.decode(Int.self, forKey: key) { return number }
+        return (try? fields.decode(String.self, forKey: key)).flatMap(Int.init)
+    }
+}
+
+struct PlexSubtitleClient {
+    let baseURL: URL
+    let deviceID: String
+    let token: String
+    var transport: PlexStreamClient.Transport = MediaServer.sendRequest
+
+    func load(_ source: PlexSubtitleSource, partOffset: Double) async throws -> PlaybackSubtitleCues {
+        let url = try source.url(base: baseURL)
+        var request = URLRequest(url: url, timeoutInterval: 20)
+        PlexLinkClient.configure(&request, deviceID: deviceID, token: token)
+        request.setValue("text/vtt, application/x-subrip, text/plain, */*", forHTTPHeaderField: "Accept")
+        return try await PlaybackSubtitleCues.plexSidecar(transport(request), format: source.format, offset: partOffset)
+    }
+}

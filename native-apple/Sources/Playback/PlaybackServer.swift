@@ -9,6 +9,7 @@ struct PlaybackServer {
         let runtime: Double?
         let method: String
         var externalSubtitles: [PlaybackSubtitleTrack] = []
+        var preferredExternalSubtitle: Int? = nil
         var information: PlaybackInformation? = nil
         var plexMedia: PlexCatalog.Playable?
         var partIndex = 0

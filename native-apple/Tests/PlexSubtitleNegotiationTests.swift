@@ -121,10 +121,10 @@ final class PlexSubtitleNegotiationTests: XCTestCase {
     }
 
     private static func metadata(_ stream: [String: Any]) throws -> Data {
-        try JSONSerialization.data(withJSONObject: [
-            "MediaContainer": ["Metadata": [["ratingKey": "42", "title": "Fixture", "Media":
-                [["id": 17, "Part": [["key": "/library/parts/2/part.mp4", "duration": 12000, "Stream": [stream]]]]]]]]
-        )
+        let part: [String: Any] = ["key": "/library/parts/2/part.mp4", "duration": 12000, "Stream": [stream]]
+        let media: [String: Any] = ["id": 17, "Part": [part]]
+        let item: [String: Any] = ["ratingKey": "42", "title": "Fixture", "Media": [media]]
+        return try JSONSerialization.data(withJSONObject: ["MediaContainer": ["Metadata": [item]]])
     }
 
     private static func query(_ url: URL) -> [String: String] {

@@ -5,6 +5,7 @@ struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
     let title: String
     var localFile: URL? = nil
     var supportsSecondary: Bool = true
+    var plexSource: PlexSubtitleSource? = nil
 
     struct MediaStreams: Decodable, Hashable, Sendable {
         let tracks: [PlaybackSubtitleTrack]
@@ -69,13 +70,56 @@ struct PlaybackSubtitleCues {
 
     static func decodeEvents(_ data: Data) throws -> Self {
         let events = try JSONDecoder().decode(Events.self, from: data)
-        let cues = events.entries.compactMap(\.cue).sorted { $0.start < $1.start }
+        return Self(cues: events.entries.compactMap(\.cue))
+    }
+
+    static func plexSidecar(_ data: Data, format: PlexSubtitleFormat, offset: Double) throws -> Self {
+        guard data.count <= maximumBytes else { throw PlaybackFailure("The subtitle text is too large.") }
+        guard let raw = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .windowsCP1252) else {
+            throw PlaybackFailure("Plex returned a subtitle with an unsupported text encoding.")
+        }
+        let normalized = raw.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "\u{FEFF}"))
+            .replacingOccurrences(of: #"\n[ \t]*\n+"#, with: "\n\n", options: .regularExpression)
+        let origin = offset.isFinite ? max(0, offset) : 0
+        let cues = normalized.components(separatedBy: "\n\n").compactMap { block -> Cue? in
+            let lines = block.components(separatedBy: "\n")
+            guard let first = lines.first?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+            if format == .webvtt,
+               first == "WEBVTT" || first.hasPrefix("WEBVTT ") || first == "NOTE" || first.hasPrefix("NOTE ") ||
+               first.hasPrefix("NOTE\t") || first == "STYLE" || first == "REGION" { return nil }
+            guard let index = lines.prefix(2).firstIndex(where: { $0.contains("-->") }) else { return nil }
+            let timing = lines[index].components(separatedBy: "-->")
+            guard timing.count == 2, let start = timestamp(timing[0], format: format),
+                  let endValue = timing[1].split(whereSeparator: \.isWhitespace).first,
+                  let end = timestamp(String(endValue), format: format), end > start,
+                  let cue = sanitized(lines.dropFirst(index + 1).joined(separator: "\n")) else { return nil }
+            return Cue(start: start + origin, end: end + origin, text: cue)
+        }
+        let result = Self(cues: cues)
+        guard !result.isEmpty else { throw PlaybackFailure("The selected subtitle has no readable captions.") }
+        return result
+    }
+
+    private init(cues: [Cue]) {
+        self.cues = cues.sorted { $0.start < $1.start }
         var maximum: Double = 0
-        let latestEnd = cues.map { cue in
+        latestEnd = self.cues.map { cue in
             maximum = max(maximum, cue.end)
             return maximum
         }
-        return Self(cues: cues, latestEnd: latestEnd)
+    }
+
+    private static func timestamp(_ raw: String, format: PlexSubtitleFormat) -> Double? {
+        let parts = raw.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 3 || (parts.count == 2 && format == .webvtt),
+              let minute = Int(parts[parts.count - 2]), (0..<60).contains(minute),
+              let second = Double(parts[parts.count - 1].replacingOccurrences(of: ",", with: ".")),
+              second.isFinite, (0..<60).contains(second) else { return nil }
+        let hour = parts.count == 3 ? Int(parts[0]) : 0
+        guard let hour, hour >= 0 else { return nil }
+        return Double(hour) * 3_600 + Double(minute) * 60 + second
     }
 
     static func readable(_ data: Data) throws -> Self {
@@ -127,19 +171,25 @@ struct PlaybackSubtitleCues {
                 cue = nil
                 return
             }
-            let cleaned = text
-                .replacingOccurrences(of: #"<br\s*/?>"#, with: "\n", options: [.regularExpression, .caseInsensitive])
-                .replacingOccurrences(of: #"<[^>]+>|\{\\[^}]*\}"#, with: "", options: .regularExpression)
-                .replacingOccurrences(of: #"\\[Nn]"#, with: "\n", options: .regularExpression)
-                .replacingOccurrences(of: "&lt;", with: "<")
-                .replacingOccurrences(of: "&gt;", with: ">")
-                .replacingOccurrences(of: "&nbsp;", with: " ")
-                .replacingOccurrences(of: "&quot;", with: "\"")
-                .replacingOccurrences(of: "&apos;", with: "'")
-                .replacingOccurrences(of: "&amp;", with: "&")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            cue = cleaned.isEmpty ? nil : Cue(start: Double(start) / 10_000_000, end: Double(end) / 10_000_000, text: cleaned)
+            cue = PlaybackSubtitleCues.sanitized(text).map {
+                Cue(start: Double(start) / 10_000_000, end: Double(end) / 10_000_000, text: $0)
+            }
         }
+    }
+
+    private static func sanitized(_ text: String) -> String? {
+        let cleaned = text
+            .replacingOccurrences(of: #"<br\s*/?>"#, with: "\n", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: #"<[^>]+>|\{\\[^}]*\}"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\\[Nn]"#, with: "\n", options: .regularExpression)
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&nbsp;", with: " ")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&apos;", with: "'")
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? nil : cleaned
     }
 
     private struct Cue {

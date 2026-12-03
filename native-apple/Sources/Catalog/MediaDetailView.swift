@@ -5,7 +5,7 @@ struct MediaDetailView: View {
     let item: MediaItem
     let play: (MediaItem) -> Void
     let open: (MediaItem) -> Void
-    var download: ((MediaItem) -> Void)? = nil
+    var download: ((MediaItem, OfflineDownloadQuality) -> Void)? = nil
     var playContainer: ((ContainerPlaybackPlan) -> Void)? = nil
     var syncPlay: SyncPlayCoordinator? = nil
 
@@ -18,6 +18,7 @@ struct MediaDetailView: View {
     @State private var message: String?
     @State private var loadingChildren = false
     @State private var updating = false
+    @State private var choosingDownloadQuality = false
     @State private var addingToList: LibraryListKind?
     @State private var editingList = false
     @State private var playbackPreparation: Task<Void, Never>?
@@ -72,11 +73,23 @@ struct MediaDetailView: View {
             }
         }
         .onDisappear { playbackPreparation?.cancel() }
+        .confirmationDialog("Download Quality", isPresented: $choosingDownloadQuality, titleVisibility: .visible) {
+            ForEach(OfflineDownloadQuality.allCases) { quality in
+                Button(quality.title) { downloadSelected(quality) }
+            }
+        }
         .alert("Media Details", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("OK", role: .cancel) { message = nil }
         } message: {
             Text(message ?? "")
         }
+    }
+
+    private func downloadSelected(_ quality: OfflineDownloadQuality) {
+        guard kidsModePolicy.allows(.download), kidsModePolicy.allows(current) else { return }
+        var selected = current
+        selected.preferredMediaSourceID = mediaSourceID
+        download?(selected, quality)
     }
 
     private var header: some View {
@@ -196,11 +209,13 @@ struct MediaDetailView: View {
         .disabled(updating)
         .accessibilityLabel(favorite ? "Remove from Favorites" : "Add to Favorites")
         .accessibilityIdentifier("detail.favorite")
-        if kidsModePolicy.allows(.download), let download, current.isPlayable || current.type == "Book" {
+        if kidsModePolicy.allows(.download), download != nil, current.isPlayable || current.type == "Book" {
             Button {
-                var selected = current
-                selected.preferredMediaSourceID = mediaSourceID
-                download(selected)
+                if OfflineDownloadQuality.canTranscode(kind: catalog.server?.session.kind, type: current.type) {
+                    choosingDownloadQuality = true
+                } else {
+                    downloadSelected(.original)
+                }
             } label: {
                 Label("Download", systemImage: "arrow.down.circle")
                     .labelStyle(.iconOnly)

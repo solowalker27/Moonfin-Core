@@ -319,6 +319,12 @@ final class NativePlayerSession {
         if let localFile = track.localFile, request.localURL != nil {
             return try PlaybackSubtitleCues.readable(Data(contentsOf: localFile, options: .mappedIfSafe))
         }
+        if let source = track.plexSource, request.serverKind == .plex, let deviceID = request.deviceID,
+           let server, let stream {
+            let client = PlexSubtitleClient(baseURL: server.baseURL, deviceID: deviceID, token: request.accessToken,
+                                            transport: server.plexTransport)
+            return try await client.load(source, partOffset: stream.partOffset)
+        }
         guard let baseURL = server?.baseURL, let sourceID = stream?.sourceID else {
             throw PlaybackFailure("The selected subtitle is unavailable.")
         }
@@ -459,6 +465,7 @@ final class NativePlayerSession {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: request.isAudio ? .default : .moviePlayback)
         player.replaceCurrentItem(with: item)
         externalSubtitleTracks = stream.externalSubtitles
+        if let preferred = stream.preferredExternalSubtitle { selectExternalSubtitle(preferred) }
         loadPlaybackInformation(from: item.asset, stream: stream, attempt: attempt)
         observe(item: item)
 
@@ -519,12 +526,26 @@ final class NativePlayerSession {
                 return
             }
 
+            let previousPrimary = externalSubtitleTracks.first { $0.id == selectedExternalSubtitle }
+            let previousSecondary = externalSubtitleTracks.first { $0.id == selectedSecondaryExternalSubtitle }
+            let followsPlexDefault = selectedExternalSubtitle == previous.preferredExternalSubtitle
+            selectExternalSubtitle(nil)
+            selectSecondaryExternalSubtitle(nil)
             release(stream: previous, from: server)
             stream = replacement
             timeline = PlaybackTimeline(policy: timeline.policy, offset: replacement.partOffset, duration: replacement.runtime)
             lastObservedPlaybackTime = nil
             let item = AVPlayerItem(url: replacement.url)
             player.replaceCurrentItem(with: item)
+            externalSubtitleTracks = replacement.externalSubtitles
+            if followsPlexDefault {
+                selectExternalSubtitle(replacement.preferredExternalSubtitle)
+            } else if let previousPrimary {
+                selectExternalSubtitle(matchingPlexSubtitle(previousPrimary)?.id)
+            }
+            if let previousSecondary {
+                selectSecondaryExternalSubtitle(matchingPlexSubtitle(previousSecondary)?.id)
+            }
             loadPlaybackInformation(from: item.asset, stream: replacement, attempt: attempt)
             observe(item: item)
 
@@ -544,6 +565,10 @@ final class NativePlayerSession {
             seeking = false
             playbackFailed(at: position)
         }
+    }
+
+    private func matchingPlexSubtitle(_ track: PlaybackSubtitleTrack) -> PlaybackSubtitleTrack? {
+        externalSubtitleTracks.first { $0.title == track.title && $0.plexSource?.format == track.plexSource?.format }
     }
 
     private func loadPlaybackInformation(from asset: AVAsset, stream: PlaybackServer.Stream, attempt: Int) {

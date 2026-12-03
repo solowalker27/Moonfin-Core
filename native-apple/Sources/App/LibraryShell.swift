@@ -392,14 +392,14 @@ struct MoonfinLibraryShell: View {
         return downloads.items(for: accountID).map(\.fileName)
     }
 
-    private func download(_ item: MediaItem) {
+    private func download(_ item: MediaItem, quality: OfflineDownloadQuality) {
         guard kidsModePolicy.allows(.download), kidsModePolicy.allows(item) else { return }
         if let session, session.kind == .plex {
             Task {
                 do {
                     let client = PlexDownloadClient(server: MediaServer(session: session))
                     let request = try await client.request(itemID: item.id, mediaSourceID: item.preferredMediaSourceID)
-                    saveDownload(item, request: request, useBackgroundTransfer: false)
+                    saveDownload(item, request: request, quality: .original, useBackgroundTransfer: false)
                 } catch {
                     downloads.error = error.localizedDescription
                 }
@@ -411,22 +411,24 @@ struct MoonfinLibraryShell: View {
             if demo, let url = Bundle.main.url(forResource: "Demo", withExtension: "mp4") {
                 request = URLRequest(url: url)
             } else if let session {
-                request = try MediaServer(session: session).downloadRequest(for: item.id, mediaSourceID: item.preferredMediaSourceID)
+                request = try MediaServer(session: session).downloadRequest(for: item.id, mediaSourceID: item.preferredMediaSourceID,
+                                                                            quality: quality)
             } else {
                 throw URLError(.fileDoesNotExist)
             }
-            saveDownload(item, request: request, useBackgroundTransfer: true)
+            saveDownload(item, request: request, quality: quality, useBackgroundTransfer: true)
         } catch {
             downloads.error = error.localizedDescription
         }
     }
 
-    private func saveDownload(_ item: MediaItem, request: URLRequest, useBackgroundTransfer: Bool) {
+    private func saveDownload(_ item: MediaItem, request: URLRequest, quality: OfflineDownloadQuality,
+                              useBackgroundTransfer: Bool) {
         downloads.download(
             itemID: item.id, title: item.name, accountID: accountID, request: request,
             runtimeTicks: demo ? 180_000_000 : item.runtimeTicks, mediaType: item.type, seriesID: item.seriesID,
             episodeMetadata: DownloadEpisodeMetadata(item), mediaSourceID: item.preferredMediaSourceID,
-            useBackgroundTransfer: useBackgroundTransfer
+            quality: quality, useBackgroundTransfer: useBackgroundTransfer
         )
     }
 

@@ -61,6 +61,13 @@ struct PlexStreamClient {
         }
         let part = media.parts[index]
         let multipart = media.parts.count > 1
+        let activeSubtitle = playback.isAudio ? nil : part.subtitles.first(where: \.selected)
+        var seenSubtitleIDs: Set<Int> = []
+        let externalSubtitles = playback.isAudio ? [] : part.subtitles.compactMap(\.track).filter { track in
+            guard let source = track.plexSource, (try? source.url(base: baseURL)) != nil else { return false }
+            return seenSubtitleIDs.insert(track.id).inserted
+        }
+        let preferredSubtitle = externalSubtitles.first(where: { $0 == activeSubtitle?.track })?.id
         // Each transcoder can stop independently while Plex keeps one movie timeline.
         let encoderID = transcode && multipart ? UUID().uuidString : nil
         let url: URL
@@ -68,7 +75,7 @@ struct PlexStreamClient {
             let prefix = Self.transcoder(isAudio: playback.isAudio)
             let query = transcodeQuery(itemID: playback.itemID, mediaIndex: media.mediaIndex, partIndex: index,
                                        isAudio: playback.isAudio, sessionID: encoderID ?? logicalSessionID,
-                                       bitrate: playback.maxStreamingBitrate)
+                                       bitrate: playback.maxStreamingBitrate, burnSubtitle: activeSubtitle?.canBurn == true)
             _ = try await send(PlexCatalog.Route(path: prefix + "/decision", query: query))
             url = try PlexCatalog.url(base: baseURL, path: prefix + "/start.m3u8", query: query, token: token)
         } else {
@@ -77,6 +84,7 @@ struct PlexStreamClient {
         let runtime = media.runtime ?? playback.runtimeTicks.map { Double($0) / 10_000_000 }
         return PlaybackServer.Stream(url: url, sourceID: media.sourceID, sessionID: logicalSessionID, liveStreamID: nil,
                                      runtime: runtime, method: transcode ? "Transcode" : "DirectPlay",
+                                     externalSubtitles: externalSubtitles, preferredExternalSubtitle: preferredSubtitle,
                                      plexMedia: multipart ? media : nil, partIndex: index, encoderSessionID: encoderID)
     }
 
@@ -98,11 +106,11 @@ struct PlexStreamClient {
     }
 
     func transcodeQuery(itemID: String, mediaIndex: Int, partIndex: Int = 0, isAudio: Bool,
-                        sessionID: String, bitrate: Int?) -> [URLQueryItem] {
+                        sessionID: String, bitrate: Int?, burnSubtitle: Bool = false) -> [URLQueryItem] {
         var values = [
             ("path", "/library/metadata/\(itemID)"), ("mediaIndex", String(mediaIndex)), ("partIndex", String(partIndex)),
             ("protocol", "hls"), ("fastSeek", "1"), ("directPlay", "0"), ("directStream", "1"),
-            ("directStreamAudio", "1"), ("subtitles", "none"), ("session", sessionID),
+            ("directStreamAudio", "1"), ("subtitles", burnSubtitle && !isAudio ? "burn" : "none"), ("session", sessionID),
             ("X-Plex-Session-Identifier", sessionID), ("X-Plex-Platform", "Generic"),
             ("X-Plex-Client-Profile-Extra", isAudio ? Self.audioProfile : Self.videoProfile)
         ]

@@ -13,6 +13,7 @@ struct FailedDownload: Codable, Identifiable {
     let episodeMetadata: DownloadEpisodeMetadata?
     let mediaSourceID: String?
     let reason: String
+    var quality: OfflineDownloadQuality? = nil
 }
 
 struct DownloadedMedia: Codable, Identifiable {
@@ -35,6 +36,7 @@ struct DownloadedMedia: Codable, Identifiable {
     var mediaSourceID: String? = nil
     var episodeMetadata: DownloadEpisodeMetadata? = nil
     var offlineCaptions: [OfflineSubtitleRecord]? = nil
+    var quality: OfflineDownloadQuality? = nil
 
     var isBook: Bool { mediaType == "Book" }
 
@@ -78,6 +80,7 @@ final class DownloadLibrary {
         var automatic: Bool
         let episodeMetadata: DownloadEpisodeMetadata?
         let mediaSourceID: String?
+        let quality: OfflineDownloadQuality?
 
         var id: String { "\(accountID)|\(itemID)" }
     }
@@ -170,7 +173,8 @@ final class DownloadLibrary {
     func download(
         itemID: String, title: String, accountID: String, request: URLRequest,
         runtimeTicks: Int64?, mediaType: String, seriesID: String? = nil, automatic: Bool = false,
-        episodeMetadata: DownloadEpisodeMetadata? = nil, mediaSourceID: String? = nil, useBackgroundTransfer: Bool = true
+        episodeMetadata: DownloadEpisodeMetadata? = nil, mediaSourceID: String? = nil,
+        quality: OfflineDownloadQuality = .original, useBackgroundTransfer: Bool = true
     ) {
         let id = "\(accountID)|\(itemID)"
         if let item = items.first(where: { $0.id == id }) {
@@ -191,7 +195,8 @@ final class DownloadLibrary {
         }
         let transfer = Transfer(accountID: accountID, itemID: itemID, title: title, runtimeTicks: runtimeTicks,
                                 mediaType: mediaType, seriesID: seriesID, automatic: automatic,
-                                episodeMetadata: episodeMetadata, mediaSourceID: mediaSourceID)
+                                episodeMetadata: episodeMetadata, mediaSourceID: mediaSourceID,
+                                quality: quality == .original ? nil : quality)
         let isLocal = request.url?.isFileURL == true
         begin(transfer)
         if !isLocal, useBackgroundTransfer, let background {
@@ -229,7 +234,7 @@ final class DownloadLibrary {
                 }
                 try Task.checkCancellation()
                 let current = transferDetails[id] ?? transfer
-                let name = fileName(for: UUID(), suggested: suggestedName)
+                let name = fileName(for: UUID(), suggested: current.quality == nil ? suggestedName : "download.mp4")
                 try finishDownload(current, source: source, fileName: name, copy: isLocal)
             } catch where Task.isCancelled {
                 return
@@ -272,7 +277,7 @@ final class DownloadLibrary {
         case .completed(let attempt, let source, let suggestedName):
             guard var record = pending[attempt], backgroundAttempts[record.transfer.id] == attempt else { return }
             do {
-                let name = fileName(for: attempt, suggested: suggestedName)
+                let name = fileName(for: attempt, suggested: record.transfer.quality == nil ? suggestedName : "download.mp4")
                 record.fileName = name
                 try setPending(record)
                 try finishDownload(record.transfer, source: source, fileName: name, copy: false)
@@ -317,7 +322,7 @@ final class DownloadLibrary {
             id: transfer.id, title: transfer.title, fileName: fileName, accountID: transfer.accountID,
             itemID: transfer.itemID, runtimeTicks: transfer.runtimeTicks, mediaType: transfer.mediaType,
             seriesID: transfer.seriesID, automaticallyDownloaded: transfer.automatic, downloadedAt: .now,
-            mediaSourceID: transfer.mediaSourceID, episodeMetadata: transfer.episodeMetadata
+            mediaSourceID: transfer.mediaSourceID, episodeMetadata: transfer.episodeMetadata, quality: transfer.quality
         )
         let destination = file(for: item)
         if let source {
@@ -326,6 +331,12 @@ final class DownloadLibrary {
         }
         do {
             guard !DownloadedMedia.available([item], in: folder).isEmpty else { throw URLError(.cannotDecodeContentData) }
+            if transfer.quality != nil {
+                let file = try FileHandle(forReadingFrom: destination)
+                defer { try? file.close() }
+                let prefix = try file.read(upToCount: 8)
+                guard prefix?.dropFirst(4) == Data("ftyp".utf8) else { throw URLError(.cannotDecodeContentData) }
+            }
             try setItems(items + [item])
         } catch {
             try? FileManager.default.removeItem(at: destination)
@@ -344,7 +355,7 @@ final class DownloadLibrary {
             let failure = FailedDownload(id: transfer.id, accountID: transfer.accountID, itemID: transfer.itemID,
                 title: transfer.title, runtimeTicks: transfer.runtimeTicks, mediaType: transfer.mediaType,
                 seriesID: transfer.seriesID, episodeMetadata: transfer.episodeMetadata,
-                mediaSourceID: transfer.mediaSourceID, reason: reason)
+                mediaSourceID: transfer.mediaSourceID, reason: reason, quality: transfer.quality)
             saveFailures(failedDownloads.filter { $0.id != transfer.id } + [failure])
         }
     }
@@ -372,7 +383,8 @@ final class DownloadLibrary {
         do {
             let request: URLRequest
             if let session, session.accountID == accountID {
-                request = try MediaServer(session: session).downloadRequest(for: failure.itemID, mediaSourceID: failure.mediaSourceID)
+                request = try MediaServer(session: session).downloadRequest(for: failure.itemID, mediaSourceID: failure.mediaSourceID,
+                                                                            quality: failure.quality ?? .original)
             } else if session == nil, let localSource, localSource.isFileURL {
                 request = URLRequest(url: localSource)
             } else { return }
@@ -386,7 +398,7 @@ final class DownloadLibrary {
         download(itemID: failure.itemID, title: failure.title, accountID: failure.accountID, request: request,
                  runtimeTicks: failure.runtimeTicks, mediaType: failure.mediaType, seriesID: failure.seriesID,
                  episodeMetadata: failure.episodeMetadata, mediaSourceID: failure.mediaSourceID,
-                 useBackgroundTransfer: useBackgroundTransfer)
+                 quality: failure.quality ?? .original, useBackgroundTransfer: useBackgroundTransfer)
     }
 
     func discardFailure(_ id: String, accountID: String) {
