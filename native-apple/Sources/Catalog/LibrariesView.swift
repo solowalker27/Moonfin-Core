@@ -104,10 +104,9 @@ struct LibraryItemsView: View {
     var genre: GenreCategory? = nil
     var genreScope: GenreScope? = nil
     @Environment(\.kidsModePolicy) private var kidsModePolicy
+    @AppStorage(LibraryBrowsingPreferences.storageKey) private var browsingData = Data()
 
     @State private var items: [MediaItem] = []
-    @State private var sort: LibrarySort = .title
-    @State private var filter: LibraryFilter?
     @State private var loading = false
     @State private var nextOffset = 0
     @State private var canLoadMore = false
@@ -121,7 +120,14 @@ struct LibraryItemsView: View {
     }
 
     private var title: String { genre?.name ?? library?.name ?? "Favorites" }
-    private var query: Query { Query(sort: sort, filter: filter ?? initialFilter) }
+    private var preferenceScope: LibraryBrowsingPreferences.Scope {
+        .init(accountID: catalog.server?.session.accountID ?? "demo", libraryID: library?.id, genreID: genre?.id,
+              restricted: kidsModePolicy.enabled)
+    }
+    private var options: LibraryBrowsingPreferences.Options {
+        LibraryBrowsingPreferences(data: browsingData).options(scope: preferenceScope, initialFilter: initialFilter)
+    }
+    private var query: Query { Query(sort: options.sort, filter: options.filter) }
 
     var body: some View {
         let visibleItems = kidsModePolicy.visibleItems(items)
@@ -141,11 +147,7 @@ struct LibraryItemsView: View {
                     ContentUnavailableView("No Titles", systemImage: "rectangle.stack", description: Text("Try another filter or add media to this library."))
                 }
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: CatalogLayout.gridMinimum), spacing: CatalogLayout.spacing, alignment: .top)], spacing: 22) {
-                    ForEach(visibleItems) { item in
-                        MediaTile(catalog: catalog, item: item, open: open)
-                    }
-                }
+                results(visibleItems)
                 if let error { Text(error).font(.footnote).foregroundStyle(.secondary) }
             }
             if canLoadMore {
@@ -171,17 +173,21 @@ struct LibraryItemsView: View {
                 .accessibilityIdentifier("catalog.genres")
             }
             Menu {
-                Picker("Sort By", selection: $sort) {
+                Picker("View As", selection: option(\.layout)) {
+                    ForEach(LibraryBrowsingPreferences.Layout.allCases) { Text($0.rawValue).tag($0) }
+                }
+                Picker("Sort By", selection: option(\.sort)) {
                     ForEach(LibrarySort.allCases) { Text($0.title).tag($0) }
                 }
                 if library != nil {
-                    Picker("Filter", selection: Binding(get: { query.filter }, set: { filter = $0 })) {
+                    Picker("Filter", selection: option(\.filter)) {
                         ForEach(LibraryFilter.allCases) { Text($0.title).tag($0) }
                     }
                 }
             } label: {
-                Label("Sort and Filter", systemImage: "line.3.horizontal.decrease")
+                Label("View Options", systemImage: "line.3.horizontal.decrease")
             }
+            .accessibilityIdentifier("catalog.view-options")
         }
         .task(id: query) {
             guard loadedQuery != query else { return }
@@ -201,6 +207,65 @@ struct LibraryItemsView: View {
             queryTask?.cancel()
             loading = false
         }
+    }
+
+    @ViewBuilder private func results(_ items: [MediaItem]) -> some View {
+        switch options.layout {
+        case .grid:
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: CatalogLayout.gridMinimum), spacing: CatalogLayout.spacing, alignment: .top)], spacing: 22) {
+                ForEach(items) { item in MediaTile(catalog: catalog, item: item, open: open) }
+            }
+        case .list:
+            LazyVStack(spacing: 8) {
+                ForEach(items) { item in
+                    let current = catalog.resolved(item)
+                    Button {
+                        open(current)
+                    } label: {
+                        HStack(spacing: 12) {
+                            MediaArtwork(catalog: catalog, item: current, wide: false)
+                                .frame(width: rowArtworkWidth, height: rowArtworkWidth * 1.35)
+                                .clipShape(.rect(cornerRadius: 7))
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(current.name).font(.headline)
+                                if !current.metadata.isEmpty {
+                                    Text(current.metadata).font(.subheadline).foregroundStyle(.secondary)
+                                }
+                            }
+                            .multilineTextAlignment(.leading)
+                            Spacer()
+                            Image(systemName: "chevron.right").foregroundStyle(.secondary).accessibilityHidden(true)
+                        }
+                        .padding(.vertical, 4)
+                        .contentShape(.rect)
+                    }
+                    #if os(tvOS)
+                    .buttonStyle(.card)
+                    #else
+                    .buttonStyle(.plain)
+                    #endif
+                    .accessibilityIdentifier("catalog.item.\(current.id)")
+                }
+            }
+        }
+    }
+
+    private var rowArtworkWidth: CGFloat {
+        #if os(tvOS)
+        70
+        #else
+        44
+        #endif
+    }
+
+    private func option<Value>(_ keyPath: WritableKeyPath<LibraryBrowsingPreferences.Options, Value>) -> Binding<Value> {
+        Binding(get: { options[keyPath: keyPath] }, set: { new in
+            var updated = options
+            updated[keyPath: keyPath] = new
+            var records = LibraryBrowsingPreferences(data: browsingData)
+            records.save(updated, scope: preferenceScope)
+            browsingData = records.data
+        })
     }
 
     private func loadFirstPage() {

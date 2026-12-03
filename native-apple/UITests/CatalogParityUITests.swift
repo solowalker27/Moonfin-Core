@@ -53,17 +53,27 @@ final class CatalogParityUITests: XCTestCase {
         destination("Libraries", in: app).tap()
         element("catalog.library.movies", in: app).tap()
         selectLayout("List", in: app)
-        XCTAssertTrue(element("catalog.layout.list", in: app).waitForExistence(timeout: 10))
+        assertRowWidth(for: "catalog.item.silent-coast", isList: true, in: app)
 
         app.terminate()
         app = launchDemo()
         destination("Libraries", in: app).tap()
         element("catalog.library.shows", in: app).tap()
-        XCTAssertTrue(element("catalog.layout.grid", in: app).waitForExistence(timeout: 10))
+        assertRowWidth(for: "catalog.item.harbor-lights", isList: false, in: app)
         app.navigationBars.buttons.firstMatch.tap()
         element("catalog.library.movies", in: app).tap()
-        XCTAssertTrue(element("catalog.layout.list", in: app).waitForExistence(timeout: 10))
+        assertRowWidth(for: "catalog.item.silent-coast", isList: true, in: app)
         selectLayout("Grid", in: app)
+    }
+
+    private func assertRowWidth(for identifier: String, isList: Bool, in app: XCUIApplication) {
+        let row = app.buttons[identifier]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        let threshold = app.frame.width * 0.75
+        let layout = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            isList ? row.frame.width > threshold : row.frame.width < threshold
+        }, object: row)
+        XCTAssertEqual(XCTWaiter.wait(for: [layout], timeout: 10), .completed)
     }
 
     private func selectLayout(_ layout: String, in app: XCUIApplication) {
