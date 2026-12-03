@@ -1,5 +1,15 @@
 import Foundation
 
+struct AudiobookPlaybackState: Equatable {
+    var position: Double = 0
+    var duration: Double?
+    var isPlaying = false
+
+    func remaining(at position: Double) -> Double? {
+        duration.map { max(0, $0 - position) }
+    }
+}
+
 enum AudiobookPlaybackSpeed {
     static let presets: [Double] = [0.5, 0.65, 0.8, 1, 1.25, 1.5, 1.75, 2]
     static let minimum = 0.25

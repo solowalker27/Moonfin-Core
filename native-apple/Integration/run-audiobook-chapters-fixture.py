@@ -2,6 +2,7 @@
 """Serve a synthetic chaptered audiobook through Jellyfin or Emby routes."""
 
 import argparse
+from base64 import b64decode
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 import json
@@ -14,6 +15,8 @@ import wave
 BOOK_ID = "fixture-audiobook"
 TOKEN = "audiobook-fixture-token"
 PLACES_PATH = f"/Moonfin/Bookmarks/{BOOK_ID}"
+COVER_PATH = f"/Items/{BOOK_ID}/Images/Primary"
+COVER = b64decode("iVBORw0KGgoAAAANSUhEUgAAADwAAABUCAIAAABROcMSAAABCUlEQVR42u3Yuw3CMBSF4TMJHSOwADVNlomYhzUYgYYdWARLkdIFJT43NnZ+6RTu/Mny417rdLk2F4EGDRo0aNCgQYMG3Sv68xyX8o/oH9xYugqLQ9wqL/bdqiI23aoldtzHQ5vibDdo0KBBg+4YzTNOlddnPd1q59Jqj9hqN85nDWjQoEMy3MfG0Ek8pRn0LN7Jrb3Fe7hBL4jD3SojjnWrmDjQrZLiKPdR0ZvEIW6db4OTDPEUZ1JVEZtu1RI77iOhQ8TZbvni9+uRPc5zy19jH73VLX9XhKA3uXtHL52kKPR6t/zrIhC90i3/gotFr3G7tUdKQmSPK9QeoEGDBg0aNGjQoEHHob+VPKwiS/BcEgAAAABJRU5ErkJggg==")
 RUNTIME = 45
 NARRATION = {"Id": "narration", "Container": "wav", "RunTimeTicks": RUNTIME * 10_000_000, "SupportsDirectPlay": True}
 CHAPTERS = [{"Name": name, "StartPositionTicks": seconds * 10_000_000}
@@ -32,6 +35,7 @@ def media():
 
 def book(include_chapters=False):
     item = {"Id": BOOK_ID, "Name": "The Evening Train", "Type": "AudioBook", "MediaType": "Audio",
+            "ImageTags": {"Primary": "fixture-cover"},
             "RunTimeTicks": NARRATION["RunTimeTicks"], "MediaSources": [dict(NARRATION)]}
     if include_chapters:
         item["Chapters"] = [{"Name": "Other Edition Intro", "StartPositionTicks": 0}]
@@ -102,6 +106,14 @@ class Fixture(BaseHTTPRequestHandler):
         elif path == f"/Audio/{BOOK_ID}/stream" and query.get("api_key") == [TOKEN]:
             if self.record("streams"):
                 self.audio()
+        elif path == COVER_PATH and (query.get("ApiKey") == [TOKEN] or query.get("api_key") == [TOKEN]):
+            if query.get("maxHeight") == ["720"] and not self.record("coverArtwork"):
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(COVER)))
+            self.end_headers()
+            self.wfile.write(COVER)
         elif not self.authorized():
             self.json(401, {})
         elif self.server.has_places and path == PLACES_PATH:

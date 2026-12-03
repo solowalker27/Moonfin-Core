@@ -74,6 +74,7 @@ final class NativePlayerSession {
     private(set) var marker: PlaybackServer.Segment?
     private(set) var navigation = PlaybackNavigationMetadata()
     private(set) var currentAudioChapter: PlaybackChapter?
+    private(set) var audiobookPlaybackState = AudiobookPlaybackState()
     private(set) var audiobookSpeed: Double = 1
     private(set) var audiobookSleepStatus: AudiobookSleepTimer.Status?
     private(set) var expiredAudiobookSleep: AudiobookSleepTimer.Setting?
@@ -863,6 +864,7 @@ final class NativePlayerSession {
         navigationResumeRate = nil
         navigation = PlaybackNavigationMetadata()
         currentAudioChapter = nil
+        audiobookPlaybackState = AudiobookPlaybackState()
         cancelAudiobookSleep()
         expiredAudiobookSleep = nil
         audiobookSleepFinishedAt = nil
@@ -1209,6 +1211,7 @@ final class NativePlayerSession {
         setEditMute(position.isMuted)
         updateAudioChapter(at: position.mediaTime)
         updateAudiobookSleep(position: position.mediaTime, playing: player.timeControlStatus == .playing)
+        updateAudiobookPlaybackState(at: position.mediaTime)
         if afterSeek { updateSubtitleText() }
         let activeMarker = segments.first { $0.range.contains(position.mediaTime) }
         if marker != activeMarker { marker = activeMarker }
@@ -1246,6 +1249,7 @@ final class NativePlayerSession {
                 updateAudioChapter(at: currentMediaTime)
                 updateSubtitleText()
                 if shouldResume && expiredAudiobookSleep == nil { player.playImmediately(atRate: resumeRate) }
+                updateAudiobookPlaybackState(at: currentMediaTime)
                 if canReportPosition { reportPosition(currentMediaTime) }
                 if startedReporting { reportProgress() }
                 return
@@ -1393,9 +1397,18 @@ final class NativePlayerSession {
     }
 
     private func playbackStarted(at time: Double) {
+        updateAudiobookPlaybackState(at: time)
         canReportPosition = onPosition != nil
         if canReportPosition { reportPosition(time) }
         beginReporting(at: time)
+    }
+
+    private func updateAudiobookPlaybackState(at position: Double) {
+        guard request.isAudio else { return }
+        let duration = navigationDuration
+        let state = AudiobookPlaybackState(position: min(position, duration ?? position), duration: duration,
+                                           isPlaying: player.timeControlStatus != .paused)
+        if audiobookPlaybackState != state { audiobookPlaybackState = state }
     }
 
     private func reportPosition(_ seconds: Double) {

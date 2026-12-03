@@ -15,6 +15,7 @@ struct FailedDownload: Codable, Identifiable {
     let reason: String
     var quality: OfflineDownloadQuality? = nil
     var chapters: [PlaybackChapter]? = nil
+    var coverArtwork: Data? = nil
 }
 
 struct DownloadedMedia: Codable, Identifiable {
@@ -84,6 +85,7 @@ final class DownloadLibrary {
         let mediaSourceID: String?
         let quality: OfflineDownloadQuality?
         let chapters: [PlaybackChapter]?
+        let coverArtwork: Data?
 
         var id: String { "\(accountID)|\(itemID)" }
     }
@@ -173,12 +175,25 @@ final class DownloadLibrary {
         folder.appendingPathComponent(item.fileName)
     }
 
+    func audiobookArtwork(for item: DownloadedMedia) -> URL? {
+        guard let url = artworkFile(for: item) else { return nil }
+        let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard values?.isRegularFile == true, values?.isSymbolicLink != true,
+              let size = values?.fileSize, (1...AudiobookArtwork.maximumBytes).contains(size) else { return nil }
+        return url
+    }
+
+    private func artworkFile(for item: DownloadedMedia) -> URL? {
+        guard item.fileName == URL(fileURLWithPath: item.fileName).lastPathComponent else { return nil }
+        return file(for: item).appendingPathExtension("artwork")
+    }
+
     func download(
         itemID: String, title: String, accountID: String, request: URLRequest,
         runtimeTicks: Int64?, mediaType: String, seriesID: String? = nil, automatic: Bool = false,
         episodeMetadata: DownloadEpisodeMetadata? = nil, mediaSourceID: String? = nil,
         quality: OfflineDownloadQuality = .original, useBackgroundTransfer: Bool = true,
-        chapters: [PlaybackChapter] = []
+        chapters: [PlaybackChapter] = [], coverArtwork: Data? = nil
     ) {
         let id = "\(accountID)|\(itemID)"
         if let item = items.first(where: { $0.id == id }) {
@@ -203,7 +218,8 @@ final class DownloadLibrary {
                                 mediaType: mediaType, seriesID: seriesID, automatic: automatic,
                                 episodeMetadata: episodeMetadata, mediaSourceID: mediaSourceID,
                                 quality: quality == .original ? nil : quality,
-                                chapters: savedChapters.isEmpty ? nil : savedChapters)
+                                chapters: savedChapters.isEmpty ? nil : savedChapters,
+                                coverArtwork: AudiobookArtwork.validated(coverArtwork))
         let isLocal = request.url?.isFileURL == true
         begin(transfer)
         if !isLocal, useBackgroundTransfer, let background {
@@ -333,6 +349,7 @@ final class DownloadLibrary {
             chapters: transfer.chapters
         )
         let destination = file(for: item)
+        let cover = artworkFile(for: item)
         if let source {
             if copy { try FileManager.default.copyItem(at: source, to: destination) }
             else { try FileManager.default.moveItem(at: source, to: destination) }
@@ -345,9 +362,13 @@ final class DownloadLibrary {
                 let prefix = try file.read(upToCount: 8)
                 guard prefix?.dropFirst(4) == Data("ftyp".utf8) else { throw URLError(.cannotDecodeContentData) }
             }
+            if let cover, let artwork = transfer.coverArtwork {
+                try? artwork.write(to: cover, options: .atomic)
+            }
             try setItems(items + [item])
         } catch {
             try? FileManager.default.removeItem(at: destination)
+            if let cover { try? FileManager.default.removeItem(at: cover) }
             throw error
         }
         discardFailure(transfer.id, accountID: transfer.accountID)
@@ -363,7 +384,8 @@ final class DownloadLibrary {
             let failure = FailedDownload(id: transfer.id, accountID: transfer.accountID, itemID: transfer.itemID,
                 title: transfer.title, runtimeTicks: transfer.runtimeTicks, mediaType: transfer.mediaType,
                 seriesID: transfer.seriesID, episodeMetadata: transfer.episodeMetadata,
-                mediaSourceID: transfer.mediaSourceID, reason: reason, quality: transfer.quality, chapters: transfer.chapters)
+                mediaSourceID: transfer.mediaSourceID, reason: reason, quality: transfer.quality, chapters: transfer.chapters,
+                coverArtwork: transfer.coverArtwork)
             saveFailures(failedDownloads.filter { $0.id != transfer.id } + [failure])
         }
     }
@@ -407,7 +429,7 @@ final class DownloadLibrary {
                  runtimeTicks: failure.runtimeTicks, mediaType: failure.mediaType, seriesID: failure.seriesID,
                  episodeMetadata: failure.episodeMetadata, mediaSourceID: failure.mediaSourceID,
                  quality: failure.quality ?? .original, useBackgroundTransfer: useBackgroundTransfer,
-                 chapters: failure.chapters ?? [])
+                 chapters: failure.chapters ?? [], coverArtwork: failure.coverArtwork)
     }
 
     func discardFailure(_ id: String, accountID: String) {
@@ -786,6 +808,7 @@ final class DownloadLibrary {
     private func removeFile(_ item: DownloadedMedia) {
         do {
             try FileManager.default.removeItem(at: file(for: item))
+            if let cover = artworkFile(for: item) { try? FileManager.default.removeItem(at: cover) }
             for caption in item.offlineCaptions ?? [] {
                 if let path = caption.file(in: folder, beside: item) { try? FileManager.default.removeItem(at: path) }
             }

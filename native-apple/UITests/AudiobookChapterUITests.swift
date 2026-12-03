@@ -49,11 +49,13 @@ final class AudiobookChapterUITests: XCTestCase {
         XCTAssertTrue(stored.waitForExistence(timeout: 20), app.debugDescription)
         let before = try await counts(at: url)
         XCTAssertGreaterThanOrEqual(before["chapterDetails", default: 0], 2)
+        XCTAssertGreaterThanOrEqual(before["coverArtwork", default: 0], 2)
         XCTAssertEqual(before["downloads"], 1)
         let (_, response) = try await URLSession.shared.data(from: url.appending(path: "_fixture/offline"))
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
 
         tap(stored, in: app)
+        XCTAssertTrue(app.images["playback.audio.cover"].waitForExistence(timeout: 12), app.debugDescription)
         assertChapter("Opening", in: app)
         tap(app.buttons["playback.audio.chapter.next"], in: app)
         assertChapter("Night Journey", in: app)

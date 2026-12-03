@@ -409,6 +409,25 @@ struct MediaServer: Sendable {
         return try? url(path: path, query: query)
     }
 
+    func audiobookArtwork(for item: MediaItem) -> URL? {
+        if session.kind == .plex { return artwork(for: item, wide: false) }
+        let owner: String
+        let tag: String
+        if let primary = item.imageTags?["Primary"], !primary.isEmpty {
+            owner = item.id
+            tag = primary
+        } else if let albumID = item.albumID, !albumID.isEmpty, let albumTag = item.albumArtworkTag, !albumTag.isEmpty {
+            owner = albumID
+            tag = albumTag
+        } else {
+            return nil
+        }
+        return try? url(path: ["Items", owner, "Images", "Primary"], query: [
+            URLQueryItem(name: "maxHeight", value: "720"), URLQueryItem(name: "quality", value: "88"),
+            URLQueryItem(name: "tag", value: tag), URLQueryItem(name: session.kind.artworkTokenParameter, value: session.token),
+        ])
+    }
+
     func photoArtwork(for item: MediaItem) -> URL? {
         if session.kind == .plex { return artwork(for: item, wide: false) }
         let query = [URLQueryItem(name: "maxWidth", value: "2400"),

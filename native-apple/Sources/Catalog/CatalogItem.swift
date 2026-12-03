@@ -79,6 +79,8 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
     var isMissing: Bool?
     var isPlaceholder: Bool?
     var album: String?
+    var albumID: String?
+    var albumArtworkTag: String?
     var artists: [String]?
     var genres: [String]?
     var tags: [String]?
@@ -108,6 +110,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
         case productionYear = "ProductionYear", officialRating = "OfficialRating", communityRating = "CommunityRating"
         case runtimeTicks = "RunTimeTicks", indexNumber = "IndexNumber", parentIndexNumber = "ParentIndexNumber"
         case seriesName = "SeriesName", seriesID = "SeriesId", album = "Album", artists = "Artists", genres = "Genres"
+        case albumID = "AlbumId", albumArtworkTag = "AlbumPrimaryImageTag"
         case seasonID = "SeasonId", premiereDate = "PremiereDate", locationType = "LocationType"
         case playlistEntryID = "PlaylistItemId", parentID = "ParentId"
         case remoteTrailers = "RemoteTrailers", providerIDs = "ProviderIds"

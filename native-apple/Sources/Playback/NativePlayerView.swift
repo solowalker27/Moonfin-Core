@@ -75,12 +75,15 @@ struct NativePlayerView: View {
     var body: some View {
         let offersNavigation = !synchronized && session.offersNavigation
         let hasPlaybackInformation = session.playbackInformation != nil
+        let showsNowPlaying = canUseAudiobookControls && !session.request.isLive
         ZStack {
             Color.black.ignoresSafeArea()
             playbackSurface
                 .ignoresSafeArea()
-                .allowsHitTesting(!synchronized && !session.isFinished && session.prompt == nil)
-                .accessibilityHidden(synchronized)
+                // Keep AVKit mounted while SwiftUI presents the audiobook controls.
+                .opacity(showsNowPlaying ? 0.001 : 1)
+                .allowsHitTesting(!showsNowPlaying && !synchronized && !session.isFinished && session.prompt == nil)
+                .accessibilityHidden(showsNowPlaying || synchronized)
                 .accessibilityIdentifier("playback-screen")
 
             if session.isLoading {
@@ -105,6 +108,12 @@ struct NativePlayerView: View {
                     .padding()
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
                 }
+            } else if showsNowPlaying, session.prompt == nil {
+                AudiobookNowPlayingView(session: session, hasNextAudioItem: hasNextAudioItem,
+                                        nextAudioItem: { _ = onQueueStep?(.next) },
+                                        showControls: { showsAudiobookControls = true })
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("playback-screen")
             }
         }
         .overlay(alignment: .topLeading) {
@@ -152,9 +161,11 @@ struct NativePlayerView: View {
                     if let client = PlaybackLyricsClient(playback: session.request) {
                         PlaybackLyricsButton(client: client, session: session)
                     }
-                    Text(session.request.title)
-                        .font(.headline)
-                        .lineLimit(1)
+                    if !showsNowPlaying {
+                        Text(session.request.title)
+                            .font(.headline)
+                            .lineLimit(1)
+                    }
                 }
             }
             .padding()
@@ -178,36 +189,7 @@ struct NativePlayerView: View {
                 .buttonStyle(.glass)
                 .padding(.horizontal)
                 .padding(.bottom, 64)
-            } else if canUseAudiobookControls, !session.isLoading, !session.isFinished, session.prompt == nil {
-                Button("Audiobook Controls", systemImage: "slider.horizontal.3") { showsAudiobookControls = true }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.glass)
-                    .controlSize(.large)
-                    .accessibilityIdentifier("playback.audio.controls")
-                    .padding(.horizontal)
-                    .padding(.bottom, 64)
             }
-        }
-        .overlay(alignment: .bottomLeading) {
-            VStack(alignment: .leading, spacing: 8) {
-                if canUseAudiobookControls, let timer = session.audiobookSleepStatus {
-                    Label {
-                        Text(Duration.seconds(timer.remainingSeconds), format: .time(pattern: .hourMinuteSecond))
-                    } icon: {
-                        Image(systemName: timer.isSuspended ? "pause" : "timer")
-                    }
-                    .font(.caption.monospacedDigit())
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(.regularMaterial, in: Capsule())
-                }
-                if offersNavigation, let chapter = session.currentAudioChapter {
-                    audioChapterControls(chapter)
-                }
-            }
-            .padding(.horizontal)
-            .padding(.trailing, canUseAudiobookControls ? 56 : 0)
-            .padding(.bottom, 64)
         }
         .overlay(alignment: .bottom) {
             if let syncPlay {
@@ -372,35 +354,6 @@ struct NativePlayerView: View {
     private func changeAudiobookSpeed(_ speed: Double) {
         session.setAudiobookSpeed(speed)
         audiobookDefaultSpeed = session.audiobookSpeed
-    }
-
-    private func audioChapterControls(_ chapter: PlaybackChapter) -> some View {
-        HStack(spacing: 12) {
-            Button("Previous chapter", systemImage: "backward.end") {
-                Task { await session.skipAudioChapter(forward: false) }
-            }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.glass)
-            .accessibilityIdentifier("playback.audio.chapter.previous")
-
-            Text(chapter.title)
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(2)
-                .accessibilityIdentifier("playback.audio.chapter.current")
-
-            Button("Next chapter", systemImage: "forward.end") {
-                if session.hasNextAudioChapter {
-                    Task { await session.skipAudioChapter(forward: true) }
-                } else {
-                    _ = onQueueStep?(.next)
-                }
-            }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.glass)
-            .disabled(!session.hasNextAudioChapter && !hasNextAudioItem)
-            .accessibilityIdentifier("playback.audio.chapter.next")
-        }
-        .controlSize(.large)
     }
 
     @ViewBuilder private var playbackSurface: some View {

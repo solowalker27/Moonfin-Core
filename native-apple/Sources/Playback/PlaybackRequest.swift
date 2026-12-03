@@ -23,6 +23,7 @@ struct PlaybackRequest: Identifiable {
     var offlineChapters: [PlaybackChapter] = []
     var isAudiobook = false
     var accountID: String?
+    var audiobookArtworkURL: URL?
 
     var id: String { (serverURL?.absoluteString ?? "") + "#" + itemID }
 
