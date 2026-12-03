@@ -40,6 +40,18 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
         let jellyfinMediaId: String?
         let seasons: [SeerrRequestSeasonAvailability]?
         let requests: [SeerrRequestCoverage]?
+        let downloadStatus: [SeerrDownloadItem]?
+        let downloadStatus4k: [SeerrDownloadItem]?
+
+        var tracksDownloads: Bool {
+            SeerrDownloadProgress.tracksMediaStatus(status) || SeerrDownloadProgress.tracksMediaStatus(status4k)
+        }
+
+        func downloadProgress(quality: SeerrRequestQuality) -> SeerrDownloadProgress? {
+            let qualityStatus = quality == .ultraHD ? status4k : status
+            guard SeerrDownloadProgress.tracksMediaStatus(qualityStatus) else { return nil }
+            return SeerrDownloadProgress.summarize(quality == .ultraHD ? downloadStatus4k : downloadStatus)
+        }
     }
 
     struct Season: Decodable, Identifiable, Sendable {

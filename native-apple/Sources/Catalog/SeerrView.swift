@@ -388,6 +388,19 @@ struct SeerrTitleView: View {
                 }
             }
 
+            if kidsModePolicy.allows(.requests), let media = title.mediaInfo {
+                let downloads = SeerrRequestQuality.allCases.compactMap { quality in
+                    media.downloadProgress(quality: quality).map { (quality, $0) }
+                }
+                if !downloads.isEmpty {
+                    Section("Downloads") {
+                        ForEach(downloads, id: \.0) { quality, progress in
+                            SeerrDownloadProgressView(progress: progress, quality: quality)
+                        }
+                    }
+                }
+            }
+
             if let requestPolicy {
                 SeerrRequestControls(policy: requestPolicy, requestSent: requestSent) { sheet = .request($0) }
             }
@@ -405,6 +418,13 @@ struct SeerrTitleView: View {
         }
         .navigationTitle(title.name)
         .task(id: requestRevision) { await load() }
+        .task(id: title.mediaInfo?.tracksDownloads == true) {
+            guard kidsModePolicy.allows(.requests), title.mediaInfo?.tracksDownloads == true else { return }
+            while !Task.isCancelled, title.mediaInfo?.tracksDownloads == true {
+                guard (try? await Task.sleep(for: SeerrDownloadProgress.refreshInterval)) != nil else { return }
+                await load(silently: true)
+            }
+        }
         .task { await loadRelated() }
         .task {
             let settings = try? await client.send(.publicSettings, as: SeerrPublicSettings.self)
@@ -471,16 +491,18 @@ struct SeerrTitleView: View {
         related[.similar] = similarPage
     }
 
-    private func load() async {
+    private func load(silently: Bool = false) async {
         guard let kind = initial.kind else { return }
+        let revision = requestRevision
         do {
             let data = try await client.send(.detail(kind: kind, id: initial.tmdbID), as: SeerrTitleDetails.self)
             try Task.checkCancellation()
+            guard revision == requestRevision else { return }
             detail = data
             if let itemID = data.title.mediaInfo?.jellyfinMediaId, !itemID.isEmpty {
                 availableItem = try? await client.server.item(itemID)
             }
-        } catch where !Task.isCancelled {
+        } catch where !Task.isCancelled && !silently {
             message = error.localizedDescription
         } catch {}
     }

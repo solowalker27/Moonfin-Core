@@ -11,6 +11,7 @@ ROOT = "/Moonfin/Seerr/Api"
 ACCOUNTS = {
     "viewer": {"id": 42, "displayName": "Fixture Viewer", "permissions": 32},
     "manager": {"id": 81, "displayName": "Fixture Manager", "permissions": 16},
+    "tracker": {"id": 77, "displayName": "Fixture Tracker", "permissions": 32},
 }
 OTHER = {"id": 88, "displayName": "Fellow Viewer"}
 ENTRIES = {
@@ -30,7 +31,19 @@ TITLES = {
         "onUserWatchlist": False,
     } for entry in ENTRIES.values()
 }
+DOWNLOAD_MEDIA = {
+    "tmdbId": 406, "title": "Download Study", "status": 3, "status4k": 4,
+    "downloadStatus": [{"downloadId": "standard", "size": 1000, "sizeLeft": 500}],
+    "downloadStatus4k": [{"downloadId": "ultra-hd", "size": 1000, "sizeLeft": 250}],
+}
+TITLES[("movie", 406)] = {
+    "id": 406, "mediaType": "movie", "title": "Download Study", "mediaInfo": DOWNLOAD_MEDIA,
+}
 STATES = {account: deepcopy(ENTRIES) for account in ACCOUNTS}
+STATES["tracker"] = {
+    33: {"id": 33, "type": "movie", "status": 2, "is4k": True,
+         "requestedBy": ACCOUNTS["tracker"], "media": deepcopy(DOWNLOAD_MEDIA)},
+}
 LOCK = Lock()
 
 
@@ -133,7 +146,9 @@ class Fixture(BaseHTTPRequestHandler):
         elif route.startswith("/request/") and route.rsplit("/", 1)[-1].isdigit():
             with LOCK:
                 entry = STATES[account].get(int(route.rsplit("/", 1)[-1]))
-                if entry is not None and (account == "manager" or entry["requestedBy"]["id"] == 42):
+                if entry is not None and (account == "manager" or entry["requestedBy"]["id"] == ACCOUNTS[account]["id"]):
+                    if account == "tracker":
+                        entry["media"]["downloadStatus4k"][0]["sizeLeft"] = 100
                     self.send(entry)
                 else:
                     self.send({}, 404)
@@ -149,7 +164,7 @@ class Fixture(BaseHTTPRequestHandler):
     def requests(self, account, query):
         owned = query.get("requestedBy")
         if (query.get("take") != ["25"] or query.get("sort") != ["added"]
-                or owned != (["42"] if account == "viewer" else None)):
+                or owned != (None if account == "manager" else [str(ACCOUNTS[account]["id"])])):
             self.send({"message": "Incorrect scope or paging query"}, 403)
             return
         filters = {"pending": 1, "approved": 2, "failed": 4}
@@ -157,7 +172,7 @@ class Fixture(BaseHTTPRequestHandler):
         skip = int(query.get("skip", ["0"])[0])
         with LOCK:
             entries = [entry for entry in STATES[account].values()
-                       if (not owned or entry["requestedBy"]["id"] == 42)
+                       if (not owned or entry["requestedBy"]["id"] == ACCOUNTS[account]["id"])
                        and (want is None or entry["status"] == want)]
             # A short first page still advertises the complete results count.
             self.send({"pageInfo": {"results": len(entries)}, "results": entries[skip:skip + 2]})

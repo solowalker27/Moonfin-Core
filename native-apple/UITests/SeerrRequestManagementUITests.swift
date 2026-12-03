@@ -64,6 +64,34 @@ final class SeerrRequestManagementUITests: XCTestCase {
     }
 
     @MainActor
+    func testShowsQualitySpecificDownloadProgressAndRefreshesTheOpenRequest() throws {
+        let app = try openRequests(username: "tracker")
+        let row = app.buttons["seerr.requests.row.33"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8), app.debugDescription)
+        let listProgress = row.descendants(matching: .any)["seerr.download.4k"].firstMatch
+        XCTAssertTrue(listProgress.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(listProgress.value as? String, "75%")
+        row.tap()
+        let detailProgress = app.descendants(matching: .any)["seerr.download.4k"].firstMatch
+        XCTAssertTrue(detailProgress.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(detailProgress.value as? String, "75%")
+        let refreshed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "90%"),
+                                                   object: detailProgress)
+        XCTAssertEqual(XCTWaiter.wait(for: [refreshed], timeout: 14), .completed, app.debugDescription)
+        XCTAssertFalse(app.descendants(matching: .any)["seerr.download.hd"].firstMatch.exists)
+
+        let title = app.buttons["seerr.requests.title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 8), app.debugDescription)
+        title.tap()
+        let standard = app.descendants(matching: .any)["seerr.download.hd"].firstMatch
+        let ultraHD = app.descendants(matching: .any)["seerr.download.4k"].firstMatch
+        XCTAssertTrue(standard.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(ultraHD.exists)
+        XCTAssertEqual(standard.value as? String, "50%")
+        XCTAssertEqual(ultraHD.value as? String, "75%")
+    }
+
+    @MainActor
     private func openRequests(username: String) throws -> XCUIApplication {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_SEERR_REQUEST_MANAGEMENT_FIXTURE_URL"],
               URL(string: address)?.host == "127.0.0.1" else {

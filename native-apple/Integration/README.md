@@ -70,7 +70,7 @@ Run `python3 native-apple/Integration/run-seerr-shelves-fixture.py` and set `TES
 
 Run `python3 native-apple/Integration/run-seerr-request-fixture.py` and set `TEST_RUNNER_MOONFIN_SEERR_REQUEST_FIXTURE_URL` to the printed URL for `MoonfinNativeUITests/SeerrRequestCreationUITests`. The signed iPhone fixture checks request permissions and quotas, then submits one eligible season to the configured 4K backend.
 
-Run `python3 native-apple/Integration/run-seerr-request-management-fixture.py` and set `TEST_RUNNER_MOONFIN_SEERR_REQUEST_MANAGEMENT_FIXTURE_URL` for `MoonfinNativeUITests/SeerrRequestManagementUITests`. The signed fixture covers owner cancellation, paging and server-backed filters, and the manager’s approve, decline and retry actions.
+Run `python3 native-apple/Integration/run-seerr-request-management-fixture.py` and set `TEST_RUNNER_MOONFIN_SEERR_REQUEST_MANAGEMENT_FIXTURE_URL` for `MoonfinNativeUITests/SeerrRequestManagementUITests`. The signed fixture covers owner cancellation, paging and server-backed filters, and the manager’s approve, decline and retry actions, and separate HD and 4K progress that refreshes in a request’s details.
 
 ## Release calendar progress fixture
 

@@ -118,6 +118,9 @@ struct SeerrRequestsView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
+                if let progress = entry.downloadProgress {
+                    SeerrDownloadProgressView(progress: progress, quality: entry.quality)
+                }
             }
             if entry.is4k == true {
                 Spacer(minLength: 4)
@@ -219,6 +222,7 @@ private struct SeerrRequestDetailView: View {
                     } label: {
                         SeerrTitleRow(item: title)
                     }
+                    .accessibilityIdentifier("seerr.requests.title")
                 } else {
                     Text(titleText).font(.headline)
                 }
@@ -237,6 +241,12 @@ private struct SeerrRequestDetailView: View {
                 }
                 if !entry.seasonNumbers.isEmpty {
                     LabeledContent("Seasons", value: entry.seasonNumbers.map(String.init).joined(separator: ", "))
+                }
+            }
+
+            if let progress = entry.downloadProgress {
+                Section("Download") {
+                    SeerrDownloadProgressView(progress: progress, quality: entry.quality)
                 }
             }
 
@@ -265,6 +275,7 @@ private struct SeerrRequestDetailView: View {
             if let message { Text(message).foregroundStyle(.secondary) }
         }
         .navigationTitle("Request Details")
+        .task(id: entry.tracksDownloads) { await trackDownload() }
         .alert(proposedAction?.title ?? "Confirm Request Action", isPresented: presentingAction,
                presenting: proposedAction) { action in
             Button(action == .cancel ? "Keep Request" : "Go Back", role: .cancel) {}
@@ -273,6 +284,15 @@ private struct SeerrRequestDetailView: View {
             }
         } message: { _ in
             Text(titleText)
+        }
+    }
+
+    private func trackDownload() async {
+        while !Task.isCancelled, entry.tracksDownloads {
+            guard (try? await Task.sleep(for: SeerrDownloadProgress.refreshInterval)) != nil else { return }
+            guard !waiting, !refreshNeeded else { continue }
+            let current = try? await client.send(.requestDetails(id: entry.id), as: SeerrRequestEntry.self)
+            if let current, !Task.isCancelled, !waiting, !refreshNeeded { entry = current }
         }
     }
 

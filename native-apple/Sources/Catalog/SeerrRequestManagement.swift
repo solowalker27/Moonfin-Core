@@ -102,15 +102,13 @@ struct SeerrRequestResults {
 
 struct SeerrRequestEntry: Decodable, Identifiable {
     struct Media: Decodable {
-        struct Download: Decodable {}
-
         let tmdbId: Int?
         let title: String?
         let name: String?
         let status: Int?
         let status4k: Int?
-        let downloadStatus: [Download]?
-        let downloadStatus4k: [Download]?
+        let downloadStatus: [SeerrDownloadItem]?
+        let downloadStatus4k: [SeerrDownloadItem]?
     }
 
     struct Season: Decodable {
@@ -127,7 +125,15 @@ struct SeerrRequestEntry: Decodable, Identifiable {
     let createdAt: String?
 
     var displayTitle: String { media?.title ?? media?.name ?? "\(type.title) Request" }
-    var qualityTitle: String { is4k == true ? "4K" : "Standard" }
+    var quality: SeerrRequestQuality { is4k == true ? .ultraHD : .hd }
+    var qualityTitle: String { quality == .ultraHD ? quality.title : "Standard" }
+    var qualityMediaStatus: Int? { quality == .ultraHD ? media?.status4k : media?.status }
+    var qualityDownloads: [SeerrDownloadItem]? { quality == .ultraHD ? media?.downloadStatus4k : media?.downloadStatus }
+    var tracksDownloads: Bool { status == 2 && SeerrDownloadProgress.tracksMediaStatus(qualityMediaStatus) }
+    var downloadProgress: SeerrDownloadProgress? {
+        guard status != 3, status != 4, SeerrDownloadProgress.tracksMediaStatus(qualityMediaStatus) else { return nil }
+        return SeerrDownloadProgress.summarize(qualityDownloads)
+    }
     var seasonNumbers: [Int] { Set((seasons ?? []).map(\.seasonNumber)).sorted() }
     var titleKey: String? {
         guard let mediaID = media?.tmdbId, mediaID > 0 else { return nil }
@@ -143,10 +149,8 @@ struct SeerrRequestEntry: Decodable, Identifiable {
     var displayStatus: SeerrRequestDisplayStatus {
         if status == 3 { return .declined }
         if status == 4 { return .failed }
-        let mediaStatus = is4k == true ? media?.status4k : media?.status
-        let downloads = is4k == true ? media?.downloadStatus4k : media?.downloadStatus
-        let downloading = downloads?.isEmpty == false
-        switch mediaStatus {
+        let downloading = qualityDownloads?.isEmpty == false
+        switch qualityMediaStatus {
         case 2: return .pending
         case 3: return downloading ? .processing : .requested
         case 4: return downloading ? .processing : .partiallyAvailable
