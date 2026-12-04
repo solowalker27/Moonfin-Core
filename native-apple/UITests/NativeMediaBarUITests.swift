@@ -378,6 +378,55 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
+    func testAuthenticatedExternalListUsesLibraryAndOutsideDestinationsWithoutPosterFallback() throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_MEDIA_BAR_EXTERNAL_FIXTURE_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the authenticated native Media Bar external sources fixture.")
+        }
+        continueAfterFailure = false
+        let app = launch(arguments: ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"])
+        let server = app.textFields["login.address"]
+        let username = app.textFields["login.username"]
+        tap(server, in: app)
+        server.typeText(url.appendingPathComponent("scope").absoluteString)
+        tap(username, in: app)
+        username.typeText("fixture-viewer")
+        tap(app.buttons["login.signIn"], in: app)
+
+        let featured = app.buttons["catalog.featured"]
+        XCTAssertTrue(featured.waitForExistence(timeout: 12))
+        XCTAssertEqual(featured.label, "Existing Featured Film")
+        tap(openMediaBarSetting(in: app), in: app)
+        let auto = app.switches["settings.mediaBar.autoAdvance"]
+        for _ in 0..<5 where !auto.isHittable { app.swipeUp() }
+        auto.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.5)).tap()
+        XCTAssertEqual(auto.value as? String, "0")
+        for _ in 0..<5 where !app.buttons["settings.mediaBar.sources"].isHittable { app.swipeDown() }
+        tap(app.buttons["settings.mediaBar.sources"], in: app)
+        tap(app.buttons["settings.mediaBar.externalLists"], in: app)
+        tap(app.buttons["settings.mediaBar.externalList.tmdb_popular_movies"], in: app)
+        tap(app.navigationBars["External Lists"].buttons.firstMatch, in: app)
+        tap(app.buttons["settings.mediaBar.sources.save"], in: app)
+        tap(app.navigationBars["Media Bar"].buttons.firstMatch, in: app)
+        openTab("Home", in: app)
+
+        let owned = "Owned External Premiere"
+        let outside = "Outside External Premiere"
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label IN %@", [owned, outside]), object: featured)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed)
+        if featured.label == outside {
+            tap(app.buttons["home.mediaBar.next"], in: app)
+        }
+        XCTAssertEqual(featured.label, owned)
+        verifyFeaturedTitleOpens(featured, title: owned, in: app)
+        tap(app.buttons["home.mediaBar.next"], in: app)
+        XCTAssertEqual(featured.label, outside)
+        tap(featured, in: app)
+        XCTAssertTrue(app.navigationBars[outside].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Exact outside chart details"].exists)
+    }
+
+    @MainActor
     func testAuthenticatedLocalTrailerRendersInsideHomeAndStopsWhenSelectionOrRouteChanges() throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_MEDIA_BAR_PREVIEW_FIXTURE_URL"],
               let url = URL(string: address), url.host == "127.0.0.1" else {

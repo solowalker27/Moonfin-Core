@@ -85,10 +85,10 @@ private struct NativeMediaBarPreview: View {
         VStack(alignment: .leading, spacing: 12) {
             if let featured = catalog.featured, let height = mode.cardHeight(relativeTo: 185) {
                 if mode.supportsMultipleTitles {
-                    NativeFeaturedMediaBar(catalog: catalog, titles: catalog.featuredTitles, mode: mode,
+                    NativeFeaturedMediaBar(catalog: catalog, titles: catalog.featuredTitles.map(NativeMediaBarSlide.local), mode: mode,
                                            height: height, inset: 8, open: nil, selection: $selection)
                 } else {
-                    NativeMediaBarCard(catalog: catalog, item: featured, mode: mode, height: height, inset: 14)
+                    NativeMediaBarCard(catalog: catalog, item: .local(featured), mode: mode, height: height, inset: 14)
                 }
             }
             NativeHomeRowsPreview(style: homeRowsStyle)

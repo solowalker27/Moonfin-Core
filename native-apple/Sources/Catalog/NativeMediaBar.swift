@@ -118,9 +118,30 @@ struct NativeMediaBarPreferences: Codable {
     }
 }
 
+struct NativeMediaBarArtwork: View {
+    let catalog: CatalogModel
+    let slide: NativeMediaBarSlide
+    let wide: Bool
+    var prominent = false
+
+    var body: some View {
+        switch slide {
+        case .local(let item):
+            MediaArtwork(catalog: catalog, item: item, wide: wide, prominent: prominent)
+        case .chart(let title, let backdrop, let owned, _):
+            if let owned, owned.backdropImageTags?.contains(where: { !$0.isEmpty }) == true {
+                MediaArtwork(catalog: catalog, item: owned, wide: wide, prominent: prominent)
+            } else {
+                ReleaseCalendarArtworkView(url: wide ? backdrop : title.posterURL ?? backdrop,
+                                           symbol: title.kind == .tv ? "tv" : "film")
+            }
+        }
+    }
+}
+
 struct NativeMediaBarCard: View {
     let catalog: CatalogModel
-    let item: MediaItem
+    let item: NativeMediaBarSlide
     let mode: NativeMediaBarMode
     let height: CGFloat
     let inset: CGFloat
@@ -141,7 +162,7 @@ struct NativeMediaBarCard: View {
     }
 
     private var standardCard: some View {
-        MediaArtwork(catalog: catalog, item: item, wide: true, prominent: true)
+        NativeMediaBarArtwork(catalog: catalog, slide: item, wide: true, prominent: true)
             .frame(height: height)
             .mediaBarPreviewVideo(previewPlayer)
             .overlay {

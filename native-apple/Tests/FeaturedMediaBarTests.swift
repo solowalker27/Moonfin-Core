@@ -25,7 +25,7 @@ final class FeaturedMediaBarTests: XCTestCase {
         selection.select("another-profile", from: [next, first])
         XCTAssertEqual(selection.active(in: [first, next])?.id, next.id)
         XCTAssertEqual(selection.active(in: [first])?.id, first.id)
-        XCTAssertNil(selection.active(in: []))
+        XCTAssertNil(selection.active(in: [MediaItem]()))
     }
 
     func testProfilesKeepTheTwoMultiTitleModesSeparateFromSingleFeaturedStyles() {

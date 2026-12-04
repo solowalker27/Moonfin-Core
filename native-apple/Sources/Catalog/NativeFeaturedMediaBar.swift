@@ -17,13 +17,13 @@ struct FeaturedMediaBarSelection {
         return featured
     }
 
-    func activeIndex(in titles: [MediaItem]) -> Int? {
+    func activeIndex<T: Identifiable>(in titles: [T]) -> Int? where T.ID == String {
         titles.firstIndex { $0.id == selectedID } ?? titles.indices.first
     }
 
-    func active(in titles: [MediaItem]) -> MediaItem? { activeIndex(in: titles).map { titles[$0] } }
+    func active<T: Identifiable>(in titles: [T]) -> T? where T.ID == String { activeIndex(in: titles).map { titles[$0] } }
 
-    func target(_ movement: Movement, in titles: [MediaItem], mode: NativeMediaBarMode) -> MediaItem? {
+    func target<T: Identifiable>(_ movement: Movement, in titles: [T], mode: NativeMediaBarMode) -> T? where T.ID == String {
         guard mode != .off, titles.count > 1, let index = activeIndex(in: titles) else { return nil }
         switch movement {
         case .previous:
@@ -36,13 +36,13 @@ struct FeaturedMediaBarSelection {
     }
 
     @discardableResult
-    mutating func move(_ movement: Movement, in titles: [MediaItem], mode: NativeMediaBarMode) -> Bool {
+    mutating func move<T: Identifiable>(_ movement: Movement, in titles: [T], mode: NativeMediaBarMode) -> Bool where T.ID == String {
         guard let item = target(movement, in: titles, mode: mode) else { return false }
         selectedID = item.id
         return true
     }
 
-    mutating func select(_ id: String, from titles: [MediaItem]) {
+    mutating func select<T: Identifiable>(_ id: String, from titles: [T]) where T.ID == String {
         guard titles.contains(where: { $0.id == id }) else { return }
         selectedID = id
     }
@@ -50,11 +50,11 @@ struct FeaturedMediaBarSelection {
 
 struct NativeFeaturedMediaBar: View {
     let catalog: CatalogModel
-    let titles: [MediaItem]
+    let titles: [NativeMediaBarSlide]
     let mode: NativeMediaBarMode
     let height: CGFloat
     let inset: CGFloat
-    var open: ((MediaItem) -> Void)?
+    var open: ((NativeMediaBarSlide) -> Void)?
     @Binding var selection: FeaturedMediaBarSelection
     var onFocusChanged: ((Bool) -> Void)? = nil
     var previewPlayer: AVPlayer? = nil
@@ -109,10 +109,10 @@ struct NativeFeaturedMediaBar: View {
         }
     }
 
-    private func titleButton(_ item: MediaItem, active: Bool, viewportWidth: CGFloat) -> some View {
+    private func titleButton(_ item: NativeMediaBarSlide, active: Bool, viewportWidth: CGFloat) -> some View {
         Button {
             if active {
-                open?(catalog.resolved(item))
+                open?(item)
             } else {
                 selection.select(item.id, from: titles)
             }
@@ -137,7 +137,7 @@ struct NativeFeaturedMediaBar: View {
     }
 
     @ViewBuilder
-    private func bookshelfTile(_ item: MediaItem, active: Bool, viewportWidth: CGFloat) -> some View {
+    private func bookshelfTile(_ item: NativeMediaBarSlide, active: Bool, viewportWidth: CGFloat) -> some View {
         let coverHeight = height * 0.88
         if active {
             let width = min(coverHeight * 0.72, max(112, viewportWidth * 0.52))
@@ -163,7 +163,7 @@ struct NativeFeaturedMediaBar: View {
         }
     }
 
-    private func galleryTile(_ item: MediaItem, active: Bool, viewportWidth: CGFloat) -> some View {
+    private func galleryTile(_ item: NativeMediaBarSlide, active: Bool, viewportWidth: CGFloat) -> some View {
         let available = max(140, viewportWidth - 2 * inset)
         let width = active ? (titles.count == 1 ? available : available * 0.68) : max(68, available * 0.22)
         return titleArtwork(item, wide: true, width: width, height: height * (active ? 0.94 : 0.79),
@@ -171,9 +171,9 @@ struct NativeFeaturedMediaBar: View {
             .clipShape(.rect(cornerRadius: active ? 20 : 12))
     }
 
-    private func titleArtwork(_ item: MediaItem, wide: Bool, width: CGFloat, height: CGFloat,
+    private func titleArtwork(_ item: NativeMediaBarSlide, wide: Bool, width: CGFloat, height: CGFloat,
                               titleFont: Font, previewPlayer: AVPlayer? = nil) -> some View {
-        MediaArtwork(catalog: catalog, item: item, wide: wide)
+        NativeMediaBarArtwork(catalog: catalog, slide: item, wide: wide)
             .frame(width: width, height: height)
             .mediaBarPreviewVideo(previewPlayer)
             .overlay {

@@ -265,7 +265,7 @@ private struct ExternalChartArtwork: View {
     }
 }
 
-private struct ExternalChartDetails: View {
+struct ExternalChartDetails: View {
     let title: ExternalChartTitle
     let client: ExternalChartsClient
     let showsUserRatings: Bool

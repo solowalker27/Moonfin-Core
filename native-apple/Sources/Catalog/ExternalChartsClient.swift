@@ -53,6 +53,29 @@ struct ExternalChartsClient: Sendable {
         return chart.sorting.apply(to: titles, order: chart.order)
     }
 
+    func mediaBarArtworkRequest(for title: ExternalChartTitle) throws -> URLRequest? {
+        guard title.backdropURL == nil else { return nil }
+        let id: URLQueryItem
+        if let tmdb = title.tmdbID, tmdb > 0 {
+            id = URLQueryItem(name: "tmdbId", value: String(tmdb))
+        } else if let imdb = title.imdbID?.validIMDbID {
+            id = URLQueryItem(name: "imdbId", value: imdb)
+        } else {
+            return nil
+        }
+        var request = try request(path: ["Moonfin", "Tmdb", "Details"], query: [
+            URLQueryItem(name: "type", value: title.kind.rawValue), id
+        ])
+        request.timeoutInterval = 10
+        return request
+    }
+
+    func mediaBarArtwork(for title: ExternalChartTitle) async throws -> URL? {
+        guard let request = try mediaBarArtworkRequest(for: title) else { return title.backdropURL }
+        let details = try JSONDecoder().decode(ExternalChartMediaBarDetails.self, from: await connection.send(request))
+        return details.backdrop
+    }
+
     func ownedTitles(_ titles: [ExternalChartTitle]) async throws -> [String: MediaItem] {
         guard !titles.isEmpty else { return [:] }
         let candidates: [MediaItem]
@@ -244,7 +267,7 @@ private enum ExternalChartLoadError: LocalizedError {
     var errorDescription: String? { "Moonbase couldn’t load this chart." }
 }
 
-struct ExternalChartTitle: Identifiable, Equatable, Sendable {
+struct ExternalChartTitle: Identifiable, Hashable, Sendable {
     let title: String
     let kind: SeerrKind
     let tmdbID: Int?
@@ -258,6 +281,7 @@ struct ExternalChartTitle: Identifiable, Equatable, Sendable {
     let popularity: Double?
     let overview: String?
     let genres: [String]
+    var backdropURL: URL? = nil
 
     var id: String { providerKeys[0] }
 
@@ -327,12 +351,14 @@ private struct ExternalChartRecord: Decodable {
         let localID = row.text("localItemId")
         guard tmdbID != nil || imdbID != nil || localID != nil else { entry = nil; return }
         entry = ExternalChartTitle(title: title, kind: kind, tmdbID: tmdbID, imdbID: imdbID, localItemID: localID,
-                                   posterURL: Self.poster(row.text("posterUrl") ?? row.text("poster_path")),
+                                   posterURL: Self.artwork(row.text("posterUrl") ?? row.text("poster_path"), size: "w500"),
                                    year: row.value("productionYear", as: Int.self) ?? row.value("year", as: Int.self),
                                    rating: row.text("officialRating"), userRating: row.text("userRating"),
                                    averageRating: row.value("rating", as: Double.self), popularity: row.value("popularity", as: Double.self),
                                    overview: row.text("overview"),
-                                   genres: row.value("genres", as: [String].self) ?? [])
+                                   genres: row.value("genres", as: [String].self) ?? [],
+                                   backdropURL: Self.artwork(row.text("backdropUrl") ?? row.text("backdropPath")
+                                                            ?? row.text("backdrop_path"), size: "w1280"))
     }
 
     private static func kind(for raw: String?) -> SeerrKind? {
@@ -343,10 +369,10 @@ private struct ExternalChartRecord: Decodable {
         }
     }
 
-    private static func poster(_ raw: String?) -> URL? {
+    static func artwork(_ raw: String?, size: String) -> URL? {
         guard let raw else { return nil }
         if raw.range(of: #"^/[A-Za-z0-9_.-]+\.(jpg|jpeg|png|webp)$"#, options: [.regularExpression, .caseInsensitive]) != nil {
-            return URL(string: "https://image.tmdb.org/t/p/w500" + raw)
+            return URL(string: "https://image.tmdb.org/t/p/" + size + raw)
         }
         guard let parts = URLComponents(string: raw), let scheme = parts.scheme?.lowercased(),
               ["https", "http"].contains(scheme), let host = parts.host, !host.isEmpty,
@@ -364,6 +390,15 @@ private struct ExternalChartRecord: Decodable {
             tmdb = id.flatMap { $0 > 0 ? $0 : nil }
             imdb = values.text("imdb")?.lowercased().validIMDbID
         }
+    }
+}
+
+private struct ExternalChartMediaBarDetails: Decodable {
+    let backdrop: URL?
+
+    init(from decoder: any Decoder) throws {
+        let details = try ExternalChartWire(decoder)
+        backdrop = ExternalChartRecord.artwork(details.text("backdropPath") ?? details.text("backdropUrl"), size: "w1280")
     }
 }
 

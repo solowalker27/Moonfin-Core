@@ -23,11 +23,18 @@ struct HomeView: View {
         let revision: Int
     }
 
+    private struct FeaturedExternalLoad: Equatable {
+        let context: MoonbaseFeatureContext
+        let charts: [ExternalChart]
+        let location: ExternalChartLocation
+    }
+
     private struct FeaturedSourceLoad: Equatable {
         let session: ServerSession
         let settings: NativeMediaBarSourceSettings
         let hidesWatched: Bool
         let revision: Int
+        let external: FeaturedExternalLoad?
     }
 
     private enum RecentHomeSection: Hashable {
@@ -103,7 +110,8 @@ struct HomeView: View {
     @AppStorage("mergeOpenServerLibraries") private var mergeOpenServerLibraries = false
     @State private var demoVisibility = HomeVisibility()
     @State private var featuredSelection = FeaturedMediaBarSelection()
-    @State private var featuredSource: (FeaturedSourceLoad, [MediaItem])?
+    @State private var featuredSource: (FeaturedSourceLoad, [NativeMediaBarSlide])?
+    @State private var featuredOutsideTitle: NativeMediaBarSlide?
     @State private var editingLayout = false
     @State private var supplements: [HomeSupplement: [MediaItem]] = [:]
     @State private var recommendations: [HomeRecommendationShelf] = []
@@ -140,13 +148,20 @@ struct HomeView: View {
         guard let settings = featuredSourceSettings, let session = catalog.server?.session,
               accounts.active == session, !kidsModePolicy.enabled, mediaBarMode != .off,
               layout.isEnabled(row: HomeLayout.featured, accountID: accountID) else { return nil }
+        let external: FeaturedExternalLoad?
+        if !settings.externalChartIDs.isEmpty, let context = discoverContext {
+            let candidates = ExternalChart.catalog + layout.externalRows(accountID: accountID).map(\.chart)
+            external = FeaturedExternalLoad(context: context, charts: candidates, location: ExternalChartLocation(locale))
+        } else {
+            external = nil
+        }
         return FeaturedSourceLoad(session: session, settings: settings,
                                   hidesWatched: settings.source.isDated && layout.latestOptions(accountID: accountID).hidesWatched,
-                                  revision: max(1, catalog.homeRevision))
+                                  revision: max(1, catalog.homeRevision), external: external)
     }
 
-    private var featuredTitles: [MediaItem] {
-        guard featuredSourceSettings != nil else { return catalog.featuredTitles }
+    private var featuredTitles: [NativeMediaBarSlide] {
+        guard featuredSourceSettings != nil else { return catalog.featuredTitles.map(NativeMediaBarSlide.local) }
         guard let featuredSourceLoad, let featuredSource, featuredSource.0 == featuredSourceLoad else { return [] }
         return featuredSource.1
     }
@@ -724,6 +739,13 @@ struct HomeView: View {
                                  await catalog.loadHome(force: true)
                              })
         }
+        .navigationDestination(item: $featuredOutsideTitle) { slide in
+            if case .chart(let title, _, _, let showsUserRatings) = slide, let context = discoverContext {
+                ExternalChartDetails(title: title,
+                                     client: ExternalChartsClient(context: context, libraryIndex: catalog.externalChartLibraryIndex),
+                                     showsUserRatings: showsUserRatings)
+            }
+        }
         .navigationDestination(item: $customGenre) { row in
             if !kidsModePolicy.enabled, case .genre(let libraryID, let genreID, let scope) = row.source,
                let library = catalog.libraries.first(where: { $0.id == libraryID }) {
@@ -1020,9 +1042,28 @@ struct HomeView: View {
             return
         }
         guard featuredSource?.0 != request else { return }
-        let titles = (try? await server.mediaBarTitles(request.settings, hidesWatched: request.hidesWatched)) ?? []
+        let outside: [NativeMediaBarSlide]
+        if let external = request.external, external.context.session == request.session {
+            let client = ExternalChartsClient(context: external.context, libraryIndex: catalog.externalChartLibraryIndex)
+            outside = (try? await NativeMediaBarExternalSources.load(settings: request.settings, charts: external.charts,
+                                                                      client: client, location: external.location)) ?? []
+        } else {
+            outside = []
+        }
         guard !Task.isCancelled, featuredSourceLoad == request else { return }
-        featuredSource = (request, titles)
+        let includesLibrary = outside.isEmpty || !request.settings.libraryIDs.isEmpty || !request.settings.collectionIDs.isEmpty
+        let local = includesLibrary ? ((try? await server.mediaBarTitles(request.settings, hidesWatched: request.hidesWatched)) ?? []) : []
+        guard !Task.isCancelled, featuredSourceLoad == request else { return }
+        featuredSource = (request, NativeMediaBarExternalSources.combine(library: local.map(NativeMediaBarSlide.local),
+                                                                         outside: outside, includesLibrary: includesLibrary))
+    }
+
+    private func openFeatured(_ slide: NativeMediaBarSlide) {
+        if let item = slide.localItem {
+            open(catalog.resolved(item))
+        } else if slide.chartTitle != nil, let context = discoverContext, context.session == catalog.server?.session {
+            featuredOutsideTitle = slide
+        }
     }
 
     private func featuredBar(height: CGFloat) -> some View {
@@ -1030,7 +1071,7 @@ struct HomeView: View {
         return NativeHomeMediaBar(catalog: catalog, titles: featuredTitles, mode: mediaBarMode,
                            height: height, inset: CatalogLayout.inset, options: preferences.rotation(for: accountID),
                            previewOptions: preferences.preview(for: accountID),
-                           browsingHome: allowsFeaturedRotation && !editingLayout, open: open, selection: $featuredSelection)
+                           browsingHome: allowsFeaturedRotation && !editingLayout, open: openFeatured, selection: $featuredSelection)
     }
 
     private var heroHeight: CGFloat {

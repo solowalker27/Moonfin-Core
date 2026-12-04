@@ -6,9 +6,11 @@ struct NativeMediaBarSourceView: View {
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @Environment(\.dismiss) private var dismiss
     @AppStorage(NativeMediaBarPreferences.storageKey) private var mediaBarData = Data()
+    @AppStorage(HomeLayout.storageKey) private var homeLayoutData = Data()
     @State private var settings: NativeMediaBarSourceSettings
     @State private var libraries: [MediaItem]?
     @State private var couldNotLoad = false
+    @State private var availableLists: (MoonbaseFeatureContext, [ExternalChart])?
 
     init(accounts: Accounts, session: ServerSession, settings: NativeMediaBarSourceSettings) {
         self.accounts = accounts
@@ -87,8 +89,21 @@ struct NativeMediaBarSourceView: View {
                     }
                 }
                 .accessibilityIdentifier("settings.mediaBar.collections")
+                if let availableLists, !availableLists.1.isEmpty {
+                    NavigationLink {
+                        NativeMediaBarExternalListPicker(accounts: accounts, context: availableLists.0,
+                                                         charts: availableLists.1, selection: $settings.externalChartIDs)
+                    } label: {
+                        LabeledContent("External Lists") {
+                            if !settings.externalChartIDs.isEmpty {
+                                Text("\(settings.externalChartIDs.count) selected")
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("settings.mediaBar.externalLists")
+                }
             } footer: {
-                Text("When you leave libraries and collections unselected, Moonfin uses all eligible libraries.")
+                Text("When you leave sources unselected, Moonfin uses all eligible libraries.")
             }
         }
         .navigationTitle("Media Bar Sources")
@@ -99,6 +114,7 @@ struct NativeMediaBarSourceView: View {
             }
         }
         .task(id: session) { await loadLibraries() }
+        .task(id: session) { await loadExternalLists() }
     }
 
     private func save() {
@@ -107,6 +123,15 @@ struct NativeMediaBarSourceView: View {
         preferences.setSourceSettings(settings, for: session.accountID)
         mediaBarData = preferences.data
         dismiss()
+    }
+
+    private func loadExternalLists() async {
+        guard accounts.active == session, !kidsModePolicy.enabled,
+              let context = accounts.featureMoonbaseContext(for: session) else { return }
+        let status = try? await ExternalChartsClient(context: context).availability()
+        guard !Task.isCancelled, accounts.active == session, let status else { return }
+        let custom = HomeLayout(data: homeLayoutData).externalRows(accountID: session.accountID).map(\.chart)
+        availableLists = (context, (ExternalChart.catalog + custom).filter { $0.isAvailable(status, kidsMode: kidsModePolicy) })
     }
 
     private func loadLibraries() async {
@@ -120,6 +145,44 @@ struct NativeMediaBarSourceView: View {
             guard !Task.isCancelled, accounts.active == session else { return }
             couldNotLoad = true
         }
+    }
+}
+
+private struct NativeMediaBarExternalListPicker: View {
+    let accounts: Accounts
+    let context: MoonbaseFeatureContext
+    let charts: [ExternalChart]
+    @Binding var selection: Set<String>
+    @State private var search = ""
+
+    var body: some View {
+        List {
+            ForEach(ExternalChart.Group.allCases) { group in
+                let visible = charts.filter {
+                    $0.group == group && (search.isEmpty || $0.title.localizedStandardContains(search))
+                }
+                if !visible.isEmpty {
+                    Section(LocalizedStringKey(group.rawValue)) {
+                        ForEach(visible) { chart in
+                            Button {
+                                guard accounts.active == context.session else { return }
+                                if !selection.insert(chart.id).inserted { selection.remove(chart.id) }
+                            } label: {
+                                HStack {
+                                    Text(LocalizedStringKey(chart.title))
+                                    Spacer()
+                                    if selection.contains(chart.id) { Image(systemName: "checkmark").accessibilityHidden(true) }
+                                }
+                            }
+                            .accessibilityAddTraits(selection.contains(chart.id) ? [.isSelected] : [])
+                            .accessibilityIdentifier("settings.mediaBar.externalList.\(chart.id)")
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("External Lists")
+        .searchable(text: $search, prompt: "Search External Lists")
     }
 }
 

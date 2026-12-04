@@ -4,7 +4,7 @@ import SwiftUI
 
 struct NativeMakDMediaBar: View {
     let catalog: CatalogModel
-    let item: MediaItem
+    let item: NativeMediaBarSlide
     let height: CGFloat
     let inset: CGFloat
     var previewPlayer: AVPlayer? = nil
@@ -12,7 +12,7 @@ struct NativeMakDMediaBar: View {
 
     var body: some View {
         let centered = sizeClass == .compact
-        MediaArtwork(catalog: catalog, item: item, wide: true, prominent: true)
+        NativeMediaBarArtwork(catalog: catalog, slide: item, wide: true, prominent: true)
             .frame(height: height)
             .mediaBarPreviewVideo(previewPlayer)
             .overlay {
@@ -21,7 +21,7 @@ struct NativeMakDMediaBar: View {
             }
             .overlay(alignment: centered ? .bottom : .bottomLeading) {
                 VStack(alignment: centered ? .center : .leading, spacing: 8) {
-                    NativeMediaBarTitle(name: item.name, url: catalog.server?.titleLogoArtwork(for: item),
+                    NativeMediaBarTitle(name: item.name, url: item.localItem.flatMap { catalog.server?.titleLogoArtwork(for: $0) },
                                         logoHeight: height * 0.38, logoAlignment: centered ? .center : .leading)
                     if !item.metadata.isEmpty {
                         Text(item.metadata).font(.subheadline.weight(.medium)).foregroundStyle(.white.opacity(0.86))
@@ -37,14 +37,14 @@ struct NativeMakDMediaBar: View {
 
 struct NativeAyaMediaBar: View {
     let catalog: CatalogModel
-    let item: MediaItem
+    let item: NativeMediaBarSlide
     let height: CGFloat
     let inset: CGFloat
     var previewPlayer: AVPlayer? = nil
 
     var body: some View {
         let frameWidth: CGFloat = 4
-        MediaArtwork(catalog: catalog, item: item, wide: true, prominent: true)
+        NativeMediaBarArtwork(catalog: catalog, slide: item, wide: true, prominent: true)
             .frame(height: height - 2 * frameWidth)
             .mediaBarPreviewVideo(previewPlayer)
             .overlay {
@@ -54,7 +54,7 @@ struct NativeAyaMediaBar: View {
                                startPoint: .topLeading, endPoint: .bottomTrailing)
             }
             .overlay(alignment: .topLeading) {
-                NativeMediaBarTitle(name: item.name, url: catalog.server?.titleLogoArtwork(for: item),
+                NativeMediaBarTitle(name: item.name, url: item.localItem.flatMap { catalog.server?.titleLogoArtwork(for: $0) },
                                     logoHeight: height * 0.30, logoAlignment: .leading)
                     .foregroundStyle(.white)
                     .padding(inset)

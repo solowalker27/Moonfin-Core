@@ -25,14 +25,14 @@ struct NativeHomeMediaBar: View {
     }
 
     let catalog: CatalogModel
-    let titles: [MediaItem]
+    let titles: [NativeMediaBarSlide]
     let mode: NativeMediaBarMode
     let height: CGFloat
     let inset: CGFloat
     let options: NativeMediaBarRotation
     let previewOptions: NativeMediaBarPreviewPreferences
     let browsingHome: Bool
-    let open: (MediaItem) -> Void
+    let open: (NativeMediaBarSlide) -> Void
     @Binding var selection: FeaturedMediaBarSelection
 
     @Environment(\.scenePhase) private var scenePhase
@@ -74,7 +74,7 @@ struct NativeHomeMediaBar: View {
             reduceMotion: reduceMotion, assistiveNavigation: assistiveNavigation)
         guard previewOptions.enabled, NativeMediaBarPreviewPolicy.supports(mode, mobile: mobile),
               availability.allowsPreview, let session = catalog.server?.session,
-              let id = selection.active(in: titles)?.id else { return nil }
+              let id = selection.active(in: titles)?.localItem?.id else { return nil }
         return NativeMediaBarPreviewPlayback.Selection(session: session, titleID: id, mode: mode,
                                                        playsAudio: previewOptions.playsAudio)
     }
@@ -115,7 +115,7 @@ struct NativeHomeMediaBar: View {
         }
         .onChange(of: previewSelection) { _, selected in preview.stop(unless: selected) }
         .task(id: previewSelection) {
-            guard let selected = previewSelection, let title = selection.active(in: titles) else { return }
+            guard let selected = previewSelection, let title = selection.active(in: titles)?.localItem else { return }
             let finished = await preview.show(selected, title: title, catalog: catalog)
             guard finished, !Task.isCancelled, previewSelection == selected, automaticRotation != nil else { return }
             move(.automatic)
@@ -129,7 +129,7 @@ struct NativeHomeMediaBar: View {
         }
     }
 
-    private func artwork(_ item: MediaItem) -> some View {
+    private func artwork(_ item: NativeMediaBarSlide) -> some View {
         Button {
             #if os(iOS)
             // The artwork button can receive its release alongside the drag.
@@ -137,7 +137,7 @@ struct NativeHomeMediaBar: View {
             if let lastArtworkSwipe,
                lastArtworkSwipe.duration(to: ContinuousClock().now) < .milliseconds(300) { return }
             #endif
-            open(catalog.resolved(item))
+            open(item)
         } label: {
             NativeMediaBarCard(catalog: catalog, item: item, mode: mode, height: height, inset: inset,
                                previewPlayer: previewPlayer)

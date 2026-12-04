@@ -45,7 +45,7 @@ final class NativeMediaBarRotationTests: XCTestCase {
         XCTAssertEqual(state.active(in: titles)?.id, "b")
         XCTAssertTrue(state.move(.automatic, in: titles, mode: .gallery))
         XCTAssertEqual(state.active(in: titles)?.id, "a")
-        XCTAssertFalse(state.move(.automatic, in: [], mode: .gallery))
+        XCTAssertFalse(state.move(.automatic, in: [MediaItem](), mode: .gallery))
     }
 
     func testRotationPausesOffscreenOffRouteAndDuringAccessibleInteraction() {

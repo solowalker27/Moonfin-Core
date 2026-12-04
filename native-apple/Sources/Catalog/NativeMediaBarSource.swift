@@ -33,16 +33,18 @@ struct NativeMediaBarSourceSettings: Codable, Equatable, Sendable {
     var libraryIDs: Set<String>
     var releaseDays: ReleaseDays
     var collectionIDs: Set<String>
+    var externalChartIDs: Set<String>
 
-    private enum CodingKeys: String, CodingKey { case source, content, libraryIDs, releaseDays, collectionIDs }
+    private enum CodingKeys: String, CodingKey { case source, content, libraryIDs, releaseDays, collectionIDs, externalChartIDs }
 
     init(source: Source = .random, content: Content = .both, libraryIDs: Set<String> = [],
-         releaseDays: ReleaseDays = .thirty, collectionIDs: Set<String> = []) {
+         releaseDays: ReleaseDays = .thirty, collectionIDs: Set<String> = [], externalChartIDs: Set<String> = []) {
         self.source = source
         self.content = content
         self.libraryIDs = libraryIDs
         self.releaseDays = releaseDays
         self.collectionIDs = collectionIDs
+        self.externalChartIDs = externalChartIDs
     }
 
     init(from decoder: Decoder) throws {
@@ -51,7 +53,8 @@ struct NativeMediaBarSourceSettings: Codable, Equatable, Sendable {
                   content: (try? fields.decode(Content.self, forKey: .content)) ?? .both,
                   libraryIDs: (try? fields.decode(Set<String>.self, forKey: .libraryIDs)) ?? [],
                   releaseDays: (try? fields.decode(ReleaseDays.self, forKey: .releaseDays)) ?? .thirty,
-                  collectionIDs: (try? fields.decode(Set<String>.self, forKey: .collectionIDs)) ?? [])
+                  collectionIDs: (try? fields.decode(Set<String>.self, forKey: .collectionIDs)) ?? [],
+                  externalChartIDs: (try? fields.decode(Set<String>.self, forKey: .externalChartIDs)) ?? [])
     }
 
     static func eligibleLibraries(in libraries: [MediaItem]) -> [MediaItem] {
