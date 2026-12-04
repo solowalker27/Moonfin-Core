@@ -82,6 +82,8 @@ enum PlexCatalog {
             case .newest: "addedAt:desc"
             case .released: "originallyAvailableAt:desc"
             case .rating: "audienceRating:desc"
+            case .lastPlayed: "lastViewedAt,titleSort"
+            case .lastPlayedDescending: "lastViewedAt:desc,titleSort:desc"
             }
             if path.hasSuffix("/all") {
                 parameters.append(URLQueryItem(name: "sort", value: order))

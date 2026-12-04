@@ -408,9 +408,7 @@ struct LibraryItemsView: View {
             Picker("View As", selection: option(\.layout)) {
                 ForEach(LibraryBrowsingPreferences.Layout.allCases) { Text($0.rawValue).tag($0) }
             }
-            Picker("Sort By", selection: option(\.sort)) {
-                ForEach(LibrarySort.allCases) { Text($0.title).tag($0) }
-            }
+            LibrarySortMenu(selection: option(\.sort))
             if alphabetApplies { Toggle("Show Alphabet", isOn: option(\.showsAlphabet)) }
             LibraryPlayedFilterMenu(filters: option(\.filters), showsFavoriteToggle: initialFilter != .favorite)
             LibraryVideoFilterMenu(qualities: videoQualityOptions, features: videoFeatureOptions,

@@ -75,7 +75,7 @@ struct StudioBrowser: Sendable {
             ("ExcludeItemTypes", "Playlist,Episode,Season,Folder"),
             (server.session.kind == .emby ? "GroupItemsIntoCollections" : "CollapseBoxSetItems", "false"),
             ("StartIndex", String(max(0, offset))), ("Limit", String(MediaServer.pageSize)),
-            ("SortBy", sort.rawValue), ("SortOrder", sort == .title ? "Ascending" : "Descending"),
+            ("SortBy", sort.mediaSortKey), ("SortOrder", sort.mediaSortOrder),
             ("Fields", sort.browseCardFields), ("EnableTotalRecordCount", "true")
         ]) + filters.requests(for: server.session.kind))
     }

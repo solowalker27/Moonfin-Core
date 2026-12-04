@@ -66,10 +66,19 @@ enum MediaServerError: LocalizedError {
 
 enum LibrarySort: String, CaseIterable, Identifiable {
     case title = "SortName", newest = "DateCreated", released = "PremiereDate", rating = "CommunityRating"
+    case lastPlayed = "DatePlayed,SortName", lastPlayedDescending = "DatePlayed,SortName:Descending"
 
     var id: Self { self }
 
-    var browseCardFields: String { self == .title ? "Overview,Genres,SortName" : "Overview,Genres" }
+    var isLastPlayed: Bool { self == .lastPlayed || self == .lastPlayedDescending }
+    var isDescending: Bool { self != .title && self != .lastPlayed }
+    var mediaSortKey: String { isLastPlayed ? Self.lastPlayed.rawValue : rawValue }
+    var mediaSortOrder: String { isDescending ? "Descending" : "Ascending" }
+
+    var browseCardFields: String {
+        if isLastPlayed { return "Overview,Genres,SortName,UserData" }
+        return self == .title ? "Overview,Genres,SortName" : "Overview,Genres"
+    }
 
     var title: String {
         switch self {
@@ -77,6 +86,7 @@ enum LibrarySort: String, CaseIterable, Identifiable {
         case .newest: "Date Added"
         case .released: "Release Date"
         case .rating: "Rating"
+        case .lastPlayed, .lastPlayedDescending: "Last Played"
         }
     }
 }
@@ -260,8 +270,8 @@ struct MediaServer: Sendable {
             return try get(user + ["Views"], ("IncludeHidden", isEmby ? nil : "true"))
         case .items(let parentID, let offset, let sort, let filter, let browseFilters):
             return try get(items, ("ParentId", parentID), ("Recursive", parentID == nil ? "true" : nil),
-                ("StartIndex", String(offset)), ("Limit", String(Self.pageSize)), ("SortBy", sort.rawValue),
-                ("SortOrder", sort == .title ? "Ascending" : "Descending"), ("Fields", sort.browseCardFields),
+                ("StartIndex", String(offset)), ("Limit", String(Self.pageSize)), ("SortBy", sort.mediaSortKey),
+                ("SortOrder", sort.mediaSortOrder), ("Fields", sort.browseCardFields),
                 ("EnableTotalRecordCount", "true"), extra: filter.queryItems(for: session.kind, browseFilters: browseFilters))
         case .search(let raw):
             guard let term = CatalogSearchTerm(raw) else { throw MediaServerError.invalidURL }
@@ -412,11 +422,12 @@ struct MediaServer: Sendable {
             let data = try await send(request)
             return try PlexCatalog.decodePage(data, endpoint: endpoint)
         }
-        let fields = "Overview,Genres,ProviderIds,SortName,OriginalTitle,DateCreated"
+        let basicFields = "Overview,Genres,ProviderIds,SortName,OriginalTitle,DateCreated"
+        let fields = sort.isLastPlayed ? basicFields + ",UserData" : basicFields
         let parameters: [(String, String?)] = [
             ("ParentId", libraryID), ("Recursive", "true"), ("IncludeItemTypes", itemType), ("Fields", fields),
             ("StartIndex", String(offset)), ("Limit", String(Self.pageSize)), ("EnableTotalRecordCount", "true"),
-            ("SortBy", sort.rawValue), ("SortOrder", sort == .title ? "Ascending" : "Descending"),
+            ("SortBy", sort.mediaSortKey), ("SortOrder", sort.mediaSortOrder),
         ]
         let query = parameters.compactMap { name, value in value.map { URLQueryItem(name: name, value: $0) } }
         let data = try await send(request(path: ["Users", session.userID, "Items"],

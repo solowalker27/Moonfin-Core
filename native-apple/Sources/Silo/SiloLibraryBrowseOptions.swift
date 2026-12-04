@@ -1,13 +1,15 @@
 import Foundation
 
 struct SiloLibraryBrowseOptions: Equatable, Sendable {
+    static let availableSorts: [LibrarySort] = [.title, .newest, .released, .rating]
+
     let sort: LibrarySort
     private let playedStatus: LibraryBrowseFilters.PlayedStatus
     private let favoritesOnly: Bool
     private let facetSelection: SiloLibraryFacetSelection
 
     init(sort: LibrarySort = .title, filters: LibraryBrowseFilters = .init(), facetSelection: SiloLibraryFacetSelection = .init()) {
-        self.sort = sort
+        self.sort = Self.availableSorts.contains(sort) ? sort : .title
         playedStatus = filters.playedStatus
         favoritesOnly = filters.favoritesOnly
         self.facetSelection = facetSelection
@@ -15,7 +17,7 @@ struct SiloLibraryBrowseOptions: Equatable, Sendable {
 
     var catalogSort: String {
         switch sort {
-        case .title: "title"
+        case .title, .lastPlayed, .lastPlayedDescending: "title"
         case .newest: "-added_at"
         case .released: "-release_date"
         case .rating: "-rating_tmdb"

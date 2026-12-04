@@ -272,9 +272,7 @@ struct FederatedLibraryBrowseView: View {
             Picker("View As", selection: preference(\.layout)) {
                 ForEach(LibraryBrowsingPreferences.Layout.allCases) { Text($0.rawValue).tag($0) }
             }
-            Picker("Sort By", selection: preference(\.sort)) {
-                ForEach(LibrarySort.allCases) { Text($0.title).tag($0) }
-            }
+            LibrarySortMenu(selection: preference(\.sort))
             if alphabetApplies { Toggle("Show Alphabet", isOn: preference(\.showsAlphabet)) }
             LibraryPlayedFilterMenu(filters: preference(\.filters))
             LibraryVideoFilterMenu(qualities: group.videoQualityOptions, features: group.videoFeatureOptions,

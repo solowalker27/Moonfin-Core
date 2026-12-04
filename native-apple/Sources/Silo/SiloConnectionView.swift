@@ -1088,7 +1088,7 @@ struct SiloCatalogView: View {
         if preferenceScope != nil {
             Menu("View Options", systemImage: "line.3.horizontal.decrease") {
                 Picker("Sort By", selection: option(\.sort)) {
-                    ForEach(LibrarySort.allCases) { Text($0.title).tag($0) }
+                    ForEach(SiloLibraryBrowseOptions.availableSorts) { Text($0.title).tag($0) }
                 }
                 if alphabetApplies { Toggle("Show Alphabet", isOn: option(\.showsAlphabet)) }
                 LibraryPlayedFilterMenu(filters: option(\.filters))

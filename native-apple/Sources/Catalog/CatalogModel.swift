@@ -210,6 +210,8 @@ final class CatalogModel {
         case .title: matching.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         case .newest, .released: matching.sorted { ($0.productionYear ?? 0) > ($1.productionYear ?? 0) }
         case .rating: matching.sorted { ($0.communityRating ?? 0) > ($1.communityRating ?? 0) }
+        case .lastPlayed, .lastPlayedDescending:
+            matching.sorted { LibraryLastPlayedOrdering.compare($0, $1, descending: sort.isDescending) == .orderedAscending }
         }
         return MediaPage(items: Array(sorted.dropFirst(offset).prefix(MediaServer.pageSize)), total: sorted.count)
     }

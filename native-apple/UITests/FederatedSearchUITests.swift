@@ -518,6 +518,56 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
+    func testMergedLastPlayedSortKeepsCrossProviderTiesAndRestoresTheDirection() throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_MERGED_LAST_PLAYED_FIXTURE"] == "1" else {
+            throw XCTSkip("Run this test with the authenticated Last Played fixture.")
+        }
+        let app = try launchWithTwoOpenServers(usingPublicProfiles: true, betaServerType: "Emby")
+        tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)
+        let merged = app.descendants(matching: .any)["catalog.merged-library.movies"].firstMatch
+        if !merged.waitForExistence(timeout: 3) {
+            tap(app.buttons["catalog.libraries.scope"])
+            tap(app.descendants(matching: .any)["Merge Movie and TV Libraries"].firstMatch)
+        }
+        tap(merged)
+        let recent = app.buttons["catalog.item.alpha-alpha-most-recent"]
+        let alphaTie = app.buttons["catalog.item.alpha-alpha-equal-play"]
+        let betaTie = app.buttons["catalog.item.beta-beta-equal-play"]
+        let alphaUnplayed = app.buttons["catalog.item.alpha-alpha-unplayed"]
+        let betaUnplayed = app.buttons["catalog.item.beta-beta-unplayed"]
+        XCTAssertTrue(recent.waitForExistence(timeout: 10), app.debugDescription)
+
+        showMergedLibraryFilter("View As", choice: "List", in: app)
+        tap(app.buttons["List"].firstMatch)
+        let options = app.buttons["catalog.merged.view-options"]
+        for choice in ["Most Recent First", "Oldest First"] {
+            tap(options)
+            if !app.buttons[choice].firstMatch.exists {
+                if !app.buttons["Last Played"].firstMatch.exists { tap(app.buttons["Sort By"].firstMatch) }
+                tap(app.buttons["Last Played"].firstMatch)
+            }
+            tap(app.buttons[choice].firstMatch)
+            if choice == "Most Recent First" {
+                XCTAssertTrue(recent.waitForExistence(timeout: 10), app.debugDescription)
+                XCTAssertTrue(alphaTie.exists)
+                XCTAssertTrue(betaTie.exists)
+                XCTAssertLessThan(recent.frame.midY, alphaTie.frame.midY)
+                XCTAssertLessThan(alphaTie.frame.midY, betaTie.frame.midY)
+            } else {
+                XCTAssertTrue(alphaUnplayed.waitForExistence(timeout: 10), app.debugDescription)
+                XCTAssertTrue(betaUnplayed.exists)
+                XCTAssertLessThan(alphaUnplayed.frame.midY, betaUnplayed.frame.midY)
+            }
+        }
+
+        tap(app.navigationBars.buttons.matching(identifier: "BackButton").firstMatch)
+        tap(merged)
+        XCTAssertTrue(alphaUnplayed.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(betaUnplayed.exists)
+        XCTAssertLessThan(alphaUnplayed.frame.midY, betaUnplayed.frame.midY)
+    }
+
+    @MainActor
     func testLibraryAlphabetJumpsThroughAuthenticatedTitlePages() throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_LIBRARY_ALPHABET_FIXTURE"] == "1" else {
             throw XCTSkip("Run this test with the local library alphabet fixture.")
