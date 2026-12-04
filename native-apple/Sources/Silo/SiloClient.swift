@@ -5,7 +5,7 @@ enum SiloClientError: LocalizedError {
     case profileRequired, pinRequired, invalidPIN, pinLocked, searchUnavailable
     case playbackUnavailable, incompatibleStream, invalidItem, invalidRating, invalidCatalogCursor
     case deviceSignInUnavailable, deviceSignInEnded, deviceSignInDenied, invalidDeviceCode
-    case qualityChangeUnavailable
+    case qualityChangeUnavailable, homeDismissalUnavailable
 
     var errorDescription: String? {
         switch self {
@@ -32,6 +32,7 @@ enum SiloClientError: LocalizedError {
         case .deviceSignInDenied: "The other device declined this sign-in."
         case .invalidDeviceCode: "Enter the eight-digit Silo sign-in code."
         case .qualityChangeUnavailable: "This Silo playback session can’t change video quality."
+        case .homeDismissalUnavailable: "Silo doesn’t have a matching Home entry to hide."
         }
     }
 }

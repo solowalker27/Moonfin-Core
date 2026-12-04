@@ -203,6 +203,8 @@ struct SiloTitle: Decodable, Identifiable, Sendable {
     let genres: [String]?
     let rating: String?
     let seriesTitle: String?
+    let seriesID: String?
+    let progressUpdatedAt: String?
     let seasonNumber: Int?
     let episodeNumber: Int?
     let poster: String?
@@ -223,6 +225,8 @@ struct SiloTitle: Decodable, Identifiable, Sendable {
         case title, overview, year, genres, versions, files, extras, cast, crew
         case rating = "content_rating"
         case seriesTitle = "series_title"
+        case seriesID = "series_id"
+        case progressUpdatedAt = "progress_updated_at"
         case seasonNumber = "season_number"
         case episodeNumber = "episode_number"
         case poster = "poster_url"
@@ -260,6 +264,8 @@ struct SiloTitle: Decodable, Identifiable, Sendable {
         genres = try values.decodeIfPresent([String].self, forKey: .genres)
         rating = try values.decodeIfPresent(String.self, forKey: .rating)
         seriesTitle = try values.decodeIfPresent(String.self, forKey: .seriesTitle)
+        seriesID = try? values.identifier(forKey: .seriesID)
+        progressUpdatedAt = try? values.decode(String.self, forKey: .progressUpdatedAt)
         seasonNumber = try values.decodeIfPresent(Int.self, forKey: .seasonNumber)
         episodeNumber = try values.decodeIfPresent(Int.self, forKey: .episodeNumber)
         let still = try values.decodeIfPresent(String.self, forKey: .still)

@@ -1,5 +1,17 @@
 import Foundation
 
+enum SiloHomeDismissal: String, Sendable {
+    case continueWatching = "continue_watching"
+    case nextUp = "next_up"
+
+    var actionTitle: String {
+        switch self {
+        case .continueWatching: String(localized: "Hide from Continue Watching")
+        case .nextUp: String(localized: "Hide from Next Up")
+        }
+    }
+}
+
 struct SiloHomeRows: Sendable {
     struct Section: Identifiable, Decodable, Sendable {
         let id: String
@@ -19,8 +31,8 @@ struct SiloHomeRows: Sendable {
         var rowID: String { SiloHomeRows.curatedRowID(id) }
     }
 
-    let resume: [SiloTitle]
-    let nextUp: [SiloTitle]
+    var resume: [SiloTitle]
+    var nextUp: [SiloTitle]
     var curated: [Section] = []
 
     static func scope(baseURL: URL, accountID: String, profileID: String) -> String {
@@ -34,8 +46,9 @@ struct SiloHomeRows: Sendable {
 }
 
 extension SiloClient {
-    func homeRows() async throws -> SiloHomeRows {
-        guard let profile = activeProfile else { throw SiloClientError.profileRequired }
+    func homeRows(forProfile expected: ProfileIdentity? = nil) async throws -> SiloHomeRows {
+        guard let profile = expected ?? activeProfile else { throw SiloClientError.profileRequired }
+        guard activeProfile == profile else { throw CancellationError() }
         let layout: SiloHomeLayout
         do {
             layout = try await decoded(["home", "layout"], forProfile: profile)
@@ -59,6 +72,66 @@ extension SiloClient {
         }
         return SiloHomeRows(resume: unique(watch), nextUp: unique(next),
                             curated: layout.sections.filter { !builtIn.contains($0.type) })
+    }
+
+    func dismissHomeTitle(_ title: SiloTitle, from row: SiloHomeDismissal, forProfile profile: ProfileIdentity) async throws {
+        guard activeProfile == profile else { throw CancellationError() }
+        try Task.checkCancellation()
+        let fields: [String: String]
+        switch row {
+        case .continueWatching:
+            guard [.movie, .episode].contains(title.kind), title.source != "next_up" else {
+                throw SiloClientError.homeDismissalUnavailable
+            }
+            let timestamp: String
+            if let stamp = title.progressUpdatedAt, !stamp.isEmpty {
+                timestamp = stamp
+            } else {
+                timestamp = try await progressTimestampForDismissal(title, forProfile: profile)
+            }
+            guard Self.isHomeProgressTimestamp(timestamp) else { throw SiloClientError.homeDismissalUnavailable }
+            fields = ["progress_updated_at": timestamp]
+        case .nextUp:
+            guard title.kind == .episode else { throw SiloClientError.homeDismissalUnavailable }
+            let inferred = Self.siloSeriesID(forEpisode: title.id)
+            guard let series = title.seriesID ?? inferred, !series.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  inferred == nil || inferred == series else { throw SiloClientError.homeDismissalUnavailable }
+            fields = ["series_id": series]
+        }
+        let body = try JSONEncoder().encode(fields)
+        try await send(["home", "dismissals", row.rawValue, title.id], method: "PUT", body: body, forProfile: profile)
+    }
+
+    private func progressTimestampForDismissal(_ title: SiloTitle, forProfile profile: ProfileIdentity) async throws -> String {
+        let layout: SiloHomeLayout = try await decoded(["home", "layout"], forProfile: profile)
+        for section in layout.sections where section.type == SiloHomeDismissal.continueWatching.rawValue {
+            let cards = try await homeItems(sectionID: section.id, profile: profile)
+            if let stamp = cards.first(where: { $0.id == title.id && $0.kind == title.kind && $0.source != "next_up" })?.progressUpdatedAt {
+                return stamp
+            }
+        }
+        throw SiloClientError.homeDismissalUnavailable
+    }
+
+    private static func isHomeProgressTimestamp(_ timestamp: String) -> Bool {
+        let dateTime = #"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"#
+        guard let match = timestamp.range(of: dateTime, options: .regularExpression), match == timestamp.startIndex..<timestamp.endIndex else {
+            return false
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.dateFormat = timestamp.contains(".") ? "yyyy-MM-dd'T'HH:mm:ss.SSSXXXXX" : "yyyy-MM-dd'T'HH:mm:ssXXXXX"
+        formatter.isLenient = false
+        return formatter.date(from: timestamp) != nil
+    }
+
+    private static func siloSeriesID(forEpisode episodeID: String) -> String? {
+        let parts = episodeID.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count >= 4, parts.first == "episode",
+              parts.suffix(2).allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy { (48...57).contains($0) } }) else { return nil }
+        let series = parts.dropFirst().dropLast(2).joined(separator: "-")
+        return series.isEmpty ? nil : "series-" + series
     }
 
     func curatedHomeItems(sectionID: String) async throws -> [SiloTitle] {

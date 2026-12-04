@@ -479,6 +479,10 @@ private struct SiloBrowserView: View {
     @State private var libraryNavigationProfile: SiloClient.ProfileIdentity?
     @State private var libraryLoadRevision = 0
     @State private var home: SiloHomeRows?
+    @State private var homeProfile: SiloClient.ProfileIdentity?
+    @State private var homeRequestRevision = 0
+    @State private var dismissalWork: Task<Void, Never>?
+    @State private var dismissalError: String?
     @State private var curatedItems: [String: [SiloTitle]] = [:]
     @State private var collectionSources: HomeCollectionSources?
     @State private var loadedCollections: (sources: HomeCollectionSources, cards: [SiloCollection])?
@@ -542,8 +546,8 @@ private struct SiloBrowserView: View {
                     if let home {
                         ForEach(visibleRows, id: \.self) { row in
                             switch row {
-                            case HomeLayout.resume: homeSection("Continue Watching", titles: home.resume)
-                            case HomeLayout.nextUp: homeSection("Next Up", titles: home.nextUp)
+                            case HomeLayout.resume: homeSection("Continue Watching", titles: home.resume, dismissal: .continueWatching)
+                            case HomeLayout.nextUp: homeSection("Next Up", titles: home.nextUp, dismissal: .nextUp)
                             case SiloHomeRows.collectionsRowID: homeCollectionSection
                             default:
                                 if let section = home.curated.first(where: { $0.rowID == row }) {
@@ -605,6 +609,15 @@ private struct SiloBrowserView: View {
             }
         }
         .searchable(text: $search, prompt: "Search Silo")
+        .alert("Couldn’t Hide Title", isPresented: Binding(
+            get: { dismissalError != nil },
+            set: { if !$0 { dismissalError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(dismissalError ?? "")
+        }
+        .onDisappear { dismissalWork?.cancel() }
         .sheet(isPresented: $editingHome) {
             HomeLayoutEditor(accountID: accountScope, rows: homeRows, includesRecommendations: false)
         }
@@ -643,7 +656,7 @@ private struct SiloBrowserView: View {
     }
 
     @ViewBuilder
-    private func homeSection(_ heading: String, titles: [SiloTitle]) -> some View {
+    private func homeSection(_ heading: String, titles: [SiloTitle], dismissal: SiloHomeDismissal? = nil) -> some View {
         if !titles.isEmpty {
             Section(heading) {
                 ForEach(titles) { title in
@@ -652,6 +665,43 @@ private struct SiloBrowserView: View {
                     } label: {
                         Label(title.title, systemImage: title.kind.symbol)
                     }
+                    .contextMenu {
+                        if let dismissal, let homeProfile {
+                            Button(dismissal.actionTitle, systemImage: "eye.slash") {
+                                hideHomeTitle(title, from: dismissal, forProfile: homeProfile)
+                            }
+                            .disabled(dismissalWork != nil)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func hideHomeTitle(_ title: SiloTitle, from row: SiloHomeDismissal, forProfile profile: SiloClient.ProfileIdentity) {
+        let visible = row == .continueWatching ? home?.resume : home?.nextUp
+        guard dismissalWork == nil, homeProfile == profile,
+              let current = visible?.first(where: { $0.id == title.id }), current.kind == title.kind,
+              current.progressUpdatedAt == title.progressUpdatedAt, current.seriesID == title.seriesID else { return }
+
+        dismissalWork = Task {
+            defer { dismissalWork = nil }
+            do {
+                try await client.dismissHomeTitle(title, from: row, forProfile: profile)
+                guard await client.activeProfile == profile, !Task.isCancelled, homeProfile == profile else { return }
+                switch row {
+                case .continueWatching: home?.resume.removeAll { $0.id == title.id }
+                case .nextUp: home?.nextUp.removeAll { $0.id == title.id }
+                }
+                await loadHomeRows(forProfile: profile, progressOnly: true)
+            } catch is CancellationError {
+                return
+            } catch {
+                if case SiloClientError.http(let status) = error, [409, 412, 422].contains(status) {
+                    await loadHomeRows(forProfile: profile, progressOnly: true)
+                }
+                if !Task.isCancelled, homeProfile == profile, !onSessionError(error) {
+                    dismissalError = error.localizedDescription
                 }
             }
         }
@@ -663,16 +713,25 @@ private struct SiloBrowserView: View {
         await shelves
     }
 
-    private func loadHomeRows() async {
+    private func loadHomeRows(forProfile expected: SiloClient.ProfileIdentity? = nil, progressOnly: Bool = false) async {
+        guard let profile = await client.activeProfile, expected == nil || expected == profile else { return }
+        homeRequestRevision += 1
+        let requested = homeRequestRevision
         do {
-            let updated = try await client.homeRows()
-            guard !Task.isCancelled else { return }
-            home = updated
-            revision += 1
+            let updated = try await client.homeRows(forProfile: profile)
+            guard await client.activeProfile == profile, !Task.isCancelled, requested == homeRequestRevision else { return }
+            homeProfile = profile
+            if progressOnly, home != nil {
+                home?.resume = updated.resume
+                home?.nextUp = updated.nextUp
+            } else {
+                home = updated
+                revision += 1
+            }
         } catch is CancellationError {
             return
         } catch {
-            _ = onSessionError(error)
+            if !Task.isCancelled, requested == homeRequestRevision { _ = onSessionError(error) }
         }
     }
 

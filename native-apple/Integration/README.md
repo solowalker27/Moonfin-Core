@@ -108,6 +108,8 @@ Run `python3 native-apple/Integration/run-silo-collection-edit-fixture.py` and u
 
 `python3 native-apple/Integration/run-silo-title-membership-fixture.py` starts the fixture for `SiloPlaybackUITests/testOpensConfirmedSiloTitleMembershipAndKeepsUnavailableTitleUsable`. Set `TEST_RUNNER_MOONFIN_SILO_TITLE_MEMBERSHIP_FIXTURE_URL` to the printed URL. The signed test opens an authorized personal collection from a title and checks that an unavailable membership lookup leaves title details usable. `SiloTitleMembershipTests` verifies confirmed matches, creator and library scope checks, the exact title query, and cancellation after title or profile changes.
 
+`python3 native-apple/Integration/run-silo-home-dismissals-fixture.py` starts the fixture for `SiloPlaybackUITests/testDismissesExactSiloHomeCardsAfterAStaleResponseAndPreservesOtherShelves`. Set `TEST_RUNNER_MOONFIN_SILO_HOME_DISMISSALS_FIXTURE_URL` to the printed URL. The signed test verifies that a stale Continue Watching dismissal refreshes the progress cards before a second explicit action. It then hides a Next Up episode using its series ID and checks that unrelated progress and curated shelves remain. `SiloHomeDismissalTests` covers exact arguments, timestamp lookup and validation, and cancellation after a profile change.
+
 Run `MoonfinNativeUITests/SiloCuratedHomeUITests` with the same fixture to verify discovering and enabling a server-curated section for the signed-in profile.
 
 ## Custom Home rows fixture

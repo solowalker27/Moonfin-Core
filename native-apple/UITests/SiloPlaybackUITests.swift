@@ -1506,6 +1506,95 @@ final class SiloPlaybackUITests: XCTestCase {
         let unexpected: Int
     }
 
+    @MainActor
+    func testDismissesExactSiloHomeCardsAfterAStaleResponseAndPreservesOtherShelves() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_HOME_DISMISSALS_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run the local Silo Home dismissal fixture.")
+        }
+        continueAfterFailure = false
+        func receipt() async throws -> SiloHomeDismissalReceipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/home-dismissals"))
+            return try JSONDecoder().decode(SiloHomeDismissalReceipt.self, from: data)
+        }
+
+        let app = signIntoCredentialFixture(at: address)
+        let resume = app.buttons["Dismiss This Movie"]
+        let next = app.buttons["Hide This Episode"]
+        let unrelatedResume = app.buttons["Keep Watching This Movie"]
+        let crossShelf = app.buttons["Same Show in Continue Watching"]
+        let unrelatedNext = app.buttons["Keep This Next Episode"]
+        let gem = app.buttons["Keep This Hidden Gem"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 8))
+        let edit = app.buttons["silo.editHome"]
+        for _ in 0..<4 where !edit.isHittable { app.swipeUp() }
+        tap(edit)
+        let row = app.switches["Hidden Gems"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        let toggle = row.switches.firstMatch
+        if toggle.exists { toggle.tap() }
+        else { row.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap() }
+        tap(app.buttons["Done"])
+        XCTAssertTrue(gem.waitForExistence(timeout: 8))
+        let before = try await receipt()
+        XCTAssertTrue(before.writes.isEmpty)
+
+        @MainActor
+        func hide(_ card: XCUIElement, action: String) {
+            for _ in 0..<4 where !card.isHittable { app.swipeDown() }
+            XCTAssertTrue(card.isHittable)
+            card.press(forDuration: 0.8)
+            let hide = app.buttons[action].firstMatch
+            XCTAssertTrue(hide.waitForExistence(timeout: 6), "The Silo Home card should offer its authenticated Hide action.")
+            tap(hide)
+        }
+
+        hide(resume, action: "Hide from Continue Watching")
+        let stale = app.alerts["Couldn’t Hide Title"]
+        XCTAssertTrue(stale.waitForExistence(timeout: 8))
+        tap(stale.buttons["OK"])
+        XCTAssertTrue(resume.exists)
+        let refreshed = try await receipt()
+        XCTAssertEqual(refreshed.writes, [
+            .init(path: "/api/v2/home/dismissals/continue_watching/movie-dismiss-target",
+                  body: ["progress_updated_at": "2026-10-14T20:15:00.125Z"], status: 409),
+        ])
+        XCTAssertGreaterThan(refreshed.watchReads, before.watchReads)
+        XCTAssertEqual(refreshed.curatedReads, before.curatedReads)
+
+        hide(resume, action: "Hide from Continue Watching")
+        XCTAssertTrue(resume.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(unrelatedResume.exists)
+        hide(next, action: "Hide from Next Up")
+        XCTAssertTrue(next.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(crossShelf.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(unrelatedNext.exists)
+        XCTAssertTrue(unrelatedResume.exists)
+        XCTAssertTrue(gem.exists)
+
+        let saved = try await receipt()
+        XCTAssertEqual(saved.writes, refreshed.writes + [
+            .init(path: "/api/v2/home/dismissals/continue_watching/movie-dismiss-target",
+                  body: ["progress_updated_at": "2026-10-14T20:16:12.500Z"], status: 204),
+            .init(path: "/api/v2/home/dismissals/next_up/episode-imdb-tt0472954-17-1",
+                  body: ["series_id": "series-imdb-tt0472954"], status: 204),
+        ])
+        XCTAssertEqual(saved.curatedReads, before.curatedReads)
+        XCTAssertEqual(saved.unexpected, 0)
+    }
+
+    private struct SiloHomeDismissalReceipt: Decodable {
+        struct Write: Decodable, Equatable {
+            let path: String
+            let body: [String: String]
+            let status: Int
+        }
+        let writes: [Write]
+        let watchReads: Int
+        let curatedReads: Int
+        let unexpected: Int
+    }
+
     private struct SiloCollectionsReceipt: Decodable {
         struct Page: Codable, Equatable {
             let source: String
