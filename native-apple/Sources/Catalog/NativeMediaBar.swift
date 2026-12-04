@@ -104,10 +104,10 @@ struct NativeMediaBarCard: View {
             .overlay(alignment: hasSideTitle ? .leading : .bottomLeading) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(item.name)
-                        .font((mode == .banner ? Font.title2 : .largeTitle).bold())
+                        .nativeThemeFont(mode == .banner ? .title2 : .largeTitle, weight: .bold)
                         .lineLimit(2)
                     if !item.metadata.isEmpty && !(mode == .banner && dynamicTypeSize.isAccessibilitySize) {
-                        Text(item.metadata).font(.subheadline.weight(.medium)).foregroundStyle(.white.opacity(0.86))
+                        Text(item.metadata).nativeThemeFont(.subheadline, weight: .medium).foregroundStyle(.white.opacity(0.86))
                     }
                 }
                 .multilineTextAlignment(.leading)

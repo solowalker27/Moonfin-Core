@@ -30,6 +30,19 @@ targetTemplates:
         CFBundleDisplayName: Moonfin
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UIAppFonts:
+          - Roboto-Regular.ttf
+          - Roboto-Medium.ttf
+          - Roboto-Bold.ttf
+          - Orbitron-Regular.ttf
+          - Orbitron-Bold.ttf
+          - Rajdhani-Regular.ttf
+          - Rajdhani-Bold.ttf
+          - NotoSans-Regular.ttf
+          - PressStart2P-Regular.ttf
+          - Literata-Regular.ttf
+          - Literata-SemiBold.ttf
+          - Jersey10-Regular.ttf
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
         NSLocalNetworkUsageDescription: Connect to your media server on your local network.
@@ -48,6 +61,9 @@ targets:
       - path: Sources
         excludes: [Games/LibretroHost, Reader/CLibArchive]
       - Resources
+      - path: ../assets/fonts
+        excludes: [NotoSansCJK-Regular.otf]
+        buildPhase: resources
       - path: ../ios/Runner/Assets.xcassets
       - path: ../native/libretro_host/libretro_host.c
       - path: ../ios/game_host/Classes/GameAudioOutput.swift
@@ -67,6 +83,9 @@ targets:
       - path: Sources
         excludes: [Games/LibretroHost, Reader/CLibArchive]
       - Resources
+      - path: ../assets/fonts
+        excludes: [NotoSansCJK-Regular.otf]
+        buildPhase: resources
       - path: ../tvos/Runner/Assets.xcassets
       - path: ../native/libretro_host/libretro_host.c
       - path: ../ios/game_host/Classes/GameAudioOutput.swift

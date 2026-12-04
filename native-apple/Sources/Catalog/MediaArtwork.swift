@@ -83,12 +83,12 @@ struct MediaTile: View {
                     }
                     .clipShape(.rect(cornerRadius: 13))
                 Text(current.name)
-                    .font(.subheadline.weight(.semibold))
+                    .nativeThemeFont(.subheadline, weight: .semibold)
                     .lineLimit(2)
                     .foregroundStyle(.primary)
                 if !current.metadata.isEmpty {
                     Text(current.metadata)
-                        .font(.caption)
+                        .nativeThemeFont(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
@@ -124,8 +124,9 @@ struct MediaShelf: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text(shelf.title)
-                    .font(.title2.bold())
+                    .nativeThemeFont(.title2, weight: .bold)
                     .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("catalog.shelf.heading.\(shelf.id)")
                 if let seeAll {
                     Spacer()
                     Button("See All", systemImage: "chevron.forward", action: seeAll)

@@ -703,7 +703,7 @@ struct MediaDetailView: View {
 
     private var title: some View {
         Text(current.name)
-            .font(.largeTitle.bold())
+            .nativeThemeFont(.largeTitle, weight: .bold)
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier("detail.style.\(detailStyle.rawValue)")
     }

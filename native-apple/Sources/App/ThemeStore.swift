@@ -84,13 +84,14 @@ struct CommunityTheme: Codable, Identifiable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, id, displayName, description, colors
+        case schemaVersion, id, displayName, description, colors, fontFamily
     }
 
     let id: String
     let displayName: String
     let description: String?
     let colors: Palette
+    let fontFamily: String?
 
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -104,6 +105,8 @@ struct CommunityTheme: Codable, Identifiable, Equatable, Sendable {
         displayName = name
         description = try fields.decodeIfPresent(String.self, forKey: .description)
         colors = try fields.decode(Palette.self, forKey: .colors)
+        let font = (try? fields.decode(String.self, forKey: .fontFamily))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        fontFamily = font?.isEmpty == false ? font : nil
     }
 
     func encode(to encoder: Encoder) throws {
@@ -113,8 +116,10 @@ struct CommunityTheme: Codable, Identifiable, Equatable, Sendable {
         try fields.encode(displayName, forKey: .displayName)
         try fields.encodeIfPresent(description, forKey: .description)
         try fields.encode(colors, forKey: .colors)
+        try fields.encodeIfPresent(fontFamily, forKey: .fontFamily)
     }
 
+    var nativeFontFamily: NativeCommunityThemeFont? { fontFamily.flatMap(NativeCommunityThemeFont.init(rawValue:)) }
     var usesDarkAppearance: Bool { colors.usesDarkAppearance }
     var nativeBackground: ThemeColor { colors.nativeBackground }
     var nativeTint: ThemeColor { colors.nativeTint }

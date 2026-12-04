@@ -115,15 +115,15 @@ struct HomeCarouselTitlePanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(item.name)
-                .font(.headline)
+                .nativeThemeFont(.headline)
             if !item.metadata.isEmpty {
                 Text(item.metadata)
-                    .font(.caption)
+                    .nativeThemeFont(.caption)
                     .foregroundStyle(.secondary)
             }
             if let overview = item.overview, !overview.isEmpty {
                 Text(overview)
-                    .font(.subheadline)
+                    .nativeThemeFont(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(3)
             }
