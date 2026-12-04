@@ -3,7 +3,7 @@ import Foundation
 enum SiloClientError: LocalizedError {
     case invalidResponse, notSilo, unsupportedAPI(Int), signedOut, http(Int)
     case profileRequired, pinRequired, invalidPIN, pinLocked, searchUnavailable
-    case playbackUnavailable, incompatibleStream, invalidItem, invalidRating
+    case playbackUnavailable, incompatibleStream, invalidItem, invalidRating, invalidCatalogCursor
     case deviceSignInUnavailable, deviceSignInEnded, deviceSignInDenied, invalidDeviceCode
     case qualityChangeUnavailable
 
@@ -26,6 +26,7 @@ enum SiloClientError: LocalizedError {
         case .incompatibleStream: "Silo couldn’t provide a stream this player can open."
         case .invalidItem: "This Silo item does not support that action."
         case .invalidRating: "Choose a rating from one to five stars."
+        case .invalidCatalogCursor: "The Silo catalog position expired. Reload this library to continue."
         case .deviceSignInUnavailable: "This server has disabled sign-in with a code."
         case .deviceSignInEnded: "This sign-in code has expired or was already used."
         case .deviceSignInDenied: "The other device declined this sign-in."
@@ -338,8 +339,23 @@ actor SiloClient {
             .map(\.element)
     }
 
-    func catalog(library: SiloLibrary? = nil, search: String? = nil, cursor: String? = nil) async throws -> SiloCatalogPage {
-        var query = [URLQueryItem(name: "image_size", value: "medium"), URLQueryItem(name: "limit", value: "100")]
+    static let catalogPageSize = 100
+
+    func libraryLetters(library: SiloLibrary, forProfile profile: ProfileIdentity) async throws -> SiloLibraryLetterIndex {
+        guard let type = library.catalogType else { throw SiloClientError.invalidItem }
+        let body = try JSONEncoder().encode(["library_id": library.id, "type": type, "order": "asc"])
+        return try await decoded(["catalog", "letters"], method: "POST", body: body, forProfile: profile)
+    }
+
+    func catalog(library: SiloLibrary? = nil, search: String? = nil, cursor: String? = nil, seek: Int? = nil,
+                 forProfile profile: ProfileIdentity? = nil) async throws -> SiloCatalogPage {
+        if let seek {
+            guard seek >= 0, cursor?.isEmpty == false, library != nil, search == nil, profile != nil else {
+                throw SiloClientError.invalidItem
+            }
+        }
+        var query = [URLQueryItem(name: "image_size", value: "medium"),
+                     URLQueryItem(name: "limit", value: String(Self.catalogPageSize))]
         if let library {
             guard let type = library.catalogType else { return SiloCatalogPage(items: []) }
             query += [URLQueryItem(name: "library_id", value: library.id),
@@ -355,7 +371,9 @@ actor SiloClient {
                       URLQueryItem(name: "type", value: capabilities.includesEpisodes == true ? "video_with_episodes" : "video")]
         }
         if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
-        return try await decoded(["catalog"], query: query)
+        // A Silo window cursor is signed over the original query, including its fixed limit.
+        if let seek { query.append(URLQueryItem(name: "seek", value: String(seek))) }
+        return try await decoded(["catalog"], query: query, forProfile: profile)
     }
 
     func detail(_ item: SiloTitle) async throws -> SiloTitle {
@@ -510,10 +528,28 @@ actor SiloClient {
                         throw SiloClientError.pinRequired
                     }
                 }
+                if (status == 400 || status == 422), request.url?.path.hasSuffix("/api/v2/catalog") == true,
+                   Self.isCatalogCursorProblem(data) {
+                    throw SiloClientError.invalidCatalogCursor
+                }
                 throw SiloClientError.http(status)
             }
             return data
         }
+    }
+
+    private static func isCatalogCursorProblem(_ data: Data) -> Bool {
+        struct Problem: Decodable {
+            struct Field: Decodable { let location: String? }
+            let code: String?
+            let errors: [Field]?
+        }
+        guard let problem = try? JSONDecoder().decode(Problem.self, from: data) else { return false }
+        if problem.code?.lowercased().contains("cursor") == true { return true }
+        return problem.errors?.contains { field in
+            guard let location = field.location?.lowercased() else { return false }
+            return location.hasSuffix(".cursor") || location.hasSuffix(".seek")
+        } == true
     }
 
     private func request(_ path: [String], query: [URLQueryItem], method: String, body: Data?,

@@ -142,6 +142,7 @@ struct SiloTitle: Decodable, Identifiable, Sendable {
     let id: String
     let kind: Kind
     let title: String
+    let catalogSortTitle: String
     let overview: String?
     let year: Int?
     let genres: [String]?
@@ -160,6 +161,7 @@ struct SiloTitle: Decodable, Identifiable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id = "content_id"
+        case sortTitle = "sort_title"
         case kind = "type"
         case title, overview, year, genres, versions, files
         case rating = "content_rating"
@@ -194,6 +196,8 @@ struct SiloTitle: Decodable, Identifiable, Sendable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.identifier(forKey: .id)
         title = try values.decode(String.self, forKey: .title)
+        let sortTitle = try? values.decode(String.self, forKey: .sortTitle)
+        catalogSortTitle = Self.sortTitle(title, supplied: sortTitle)
         overview = try values.decodeIfPresent(String.self, forKey: .overview)
         year = try values.decodeIfPresent(Int.self, forKey: .year)
         genres = try values.decodeIfPresent([String].self, forKey: .genres)
@@ -217,6 +221,16 @@ struct SiloTitle: Decodable, Identifiable, Sendable {
         let type = try values.decodeIfPresent(String.self, forKey: .kind) ?? String(id.prefix(while: { $0 != "-" }))
         kind = Kind(rawValue: type) ?? .unknown
     }
+
+    private static func sortTitle(_ title: String, supplied: String?) -> String {
+        if let supplied, !supplied.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return supplied }
+        let words = title.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+        guard words.count == 2 else { return title }
+        let article = words[0].lowercased()
+        guard ["the", "a", "an"].contains(article) else { return title }
+        let remainder = words[1].trimmingCharacters(in: .whitespacesAndNewlines)
+        return remainder.isEmpty ? title : "\(remainder), \(article.capitalized)"
+    }
 }
 
 struct SiloCatalogPage: Decodable, Sendable {
@@ -232,6 +246,17 @@ struct SiloCatalogPage: Decodable, Sendable {
 
     let items: [SiloTitle]
     private let page: Cursor?
+    private let window: String?
+
+    enum CodingKeys: String, CodingKey {
+        case items, page
+        case window = "window_cursor"
+    }
+
+    var windowCursor: String? {
+        guard let window, !window.isEmpty else { return nil }
+        return window
+    }
     var nextCursor: String? {
         guard page?.hasMore == true, let cursor = page?.nextCursor, !cursor.isEmpty else { return nil }
         return cursor
@@ -240,6 +265,25 @@ struct SiloCatalogPage: Decodable, Sendable {
     init(items: [SiloTitle]) {
         self.items = items
         page = nil
+        window = nil
+    }
+}
+
+struct SiloLibraryLetterIndex: Decodable, Sendable {
+    private struct Letter: Decodable, Sendable {
+        let letter: String
+        let position: Int
+    }
+
+    private let total: Int
+    private let letters: [Letter]
+
+    func position(of letter: String) -> Int? {
+        let bucket = letter.uppercased()
+        guard LibraryAlphabet.letters.contains(bucket) else { return nil }
+        return letters.first {
+            $0.letter.uppercased() == bucket && $0.position >= 0 && $0.position < total
+        }?.position
     }
 }
 

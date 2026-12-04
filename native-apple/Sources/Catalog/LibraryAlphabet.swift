@@ -9,8 +9,12 @@ enum LibraryAlphabet {
     }
 
     static func bucket(for item: MediaItem) -> String? {
-        let title = (item.sortName ?? item.name).trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalized = title.folding(options: .diacriticInsensitive, locale: Locale(identifier: "en_US_POSIX"))
+        bucket(forTitle: item.sortName ?? item.name)
+    }
+
+    static func bucket(forTitle title: String) -> String? {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = trimmed.folding(options: .diacriticInsensitive, locale: Locale(identifier: "en_US_POSIX"))
         guard let initial = normalized.uppercased().unicodeScalars.first else { return nil }
         switch initial {
         case "A"..."Z": return String(initial)
@@ -32,13 +36,20 @@ enum LibraryAlphabet {
     @MainActor
     static func findTarget<Row: Identifiable>(_ letter: String, rows: () -> [Row], item: (Row) -> MediaItem,
                                               loadNextPage: () async -> Bool, isCurrent: () -> Bool) async -> Row? {
+        await findTarget(letter, rows: rows, bucket: { bucket(for: item($0)) },
+                         loadNextPage: loadNextPage, isCurrent: isCurrent)
+    }
+
+    @MainActor
+    static func findTarget<Row: Identifiable>(_ letter: String, rows: () -> [Row], bucket: (Row) -> String?,
+                                              loadNextPage: () async -> Bool, isCurrent: () -> Bool) async -> Row? {
         var checked = Set<Row.ID>()
         let clock = ContinuousClock()
         let deadline = clock.now + .seconds(15)
         while !Task.isCancelled, isCurrent(), clock.now < deadline {
             let visible = rows()
             if letter == all { return visible.first }
-            if let match = visible.first(where: { checked.insert($0.id).inserted && bucket(for: item($0)) == letter }) {
+            if let match = visible.first(where: { checked.insert($0.id).inserted && bucket($0) == letter }) {
                 return match
             }
             guard await loadNextPage() else { return nil }

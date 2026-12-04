@@ -187,10 +187,95 @@ class Fixture(BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.do_GET()
 
+    def alphabet_reject(self, status=422):
+        with self.server.state_lock:
+            self.server.alphabet_rejected += 1
+        self.json({"code": "invalid_cursor" if status == 422 else "profile_verification_required"}, status)
+
+    def alphabet_catalog(self, query):
+        if not self.has_profile() or self.headers.get("X-Profile-Id") != "fixture-family":
+            self.alphabet_reject(403)
+            return
+        cursor = query.pop("cursor", None)
+        seek = query.pop("seek", None)
+        library = query.get("library_id")
+        expected = {"image_size": ["medium"], "limit": ["100"], "library_id": library, "type": ["movie"], "sort": ["title"]}
+        if query != expected or library not in (["1"], ["2"], ["3"]):
+            self.alphabet_reject()
+            return
+        if library == ["2"] and cursor == ["old-next"] and seek is None:
+            with self.server.state_lock:
+                self.server.next_libraries.append("2")
+            self.json({"items": [{"content_id": "movie-older-zebra", "type": "movie", "title": "Zebra Older Film"}],
+                       "page": {"has_more": False}})
+            return
+        if library == ["2"] and cursor is None and seek is None:
+            self.json({"items": [{"content_id": "movie-older-first", "type": "movie", "title": "A First Film"}],
+                       "page": {"has_more": True, "next_cursor": "old-next"}})
+            return
+        if library == ["3"]:
+            self.expiring_alphabet_catalog(cursor, seek)
+            return
+        if library != ["1"]:
+            self.alphabet_reject()
+            return
+        if cursor == ["movie-window"] and seek in (["100"], ["200"]):
+            offset = int(seek[0])
+            with self.server.state_lock:
+                self.server.seek_offsets.append(offset)
+        elif cursor is None and seek is None:
+            offset = 0
+        else:
+            self.alphabet_reject()
+            return
+        items = []
+        for index in range(offset, min(offset + 100, 260)):
+            if index == 0:
+                items.append({"content_id": "movie-first", "type": "movie", "title": "Another First Film"})
+            elif index == 205:
+                items.append({"content_id": "movie-zebra", "type": "movie", "title": "A Later Film", "sort_title": "Žebra"})
+            else:
+                prefix = "Before Film" if index < 205 else "Zeta Film"
+                items.append({"content_id": f"movie-{index}", "type": "movie", "title": f"{prefix} {index}"})
+        more = offset + 100 < 260
+        self.json({"items": items, "total": 260, "total_exact": True, "window_cursor": "movie-window",
+                   "page": {"has_more": more, "next_cursor": f"next-{offset + 100}" if more else None}})
+
+    def expiring_alphabet_catalog(self, cursor, seek):
+        if cursor == ["expiring-window"] and seek in (["100"], ["200"]):
+            with self.server.state_lock:
+                self.server.expired_window_asked = True
+            self.json({"code": "invalid_cursor"}, 422)
+        elif cursor is None and seek is None:
+            with self.server.state_lock:
+                refreshed = self.server.expired_window_asked
+                self.server.refreshed_window = refreshed
+            if refreshed:
+                self.json({"items": [{"content_id": "movie-fresh-first", "type": "movie", "title": "Fresh First Film"}],
+                           "page": {"has_more": True, "next_cursor": "fresh-next"}})
+            else:
+                earlier = [{"content_id": f"movie-expiring-{index}", "type": "movie", "title": f"Before Film {index}"}
+                           for index in range(100)]
+                earlier[0]["content_id"] = "movie-expiring-first"
+                self.json({"items": earlier, "window_cursor": "expiring-window",
+                           "page": {"has_more": True, "next_cursor": "expiring-next"}})
+        elif cursor == ["fresh-next"] and seek is None:
+            with self.server.state_lock:
+                self.server.next_libraries.append("3")
+            self.json({"items": [{"content_id": "movie-recovered-zebra", "type": "movie", "title": "Zebra Recovered"}],
+                       "page": {"has_more": False}})
+        else:
+            self.alphabet_reject()
+
     def do_GET(self):
         target = urlsplit(self.path)
         path = target.path
-        if path == "/fixture/playback":
+        if self.server.library_letters and path == "/fixture/library-letters":
+            with self.server.state_lock:
+                self.json({"letterRequests": self.server.letter_requests, "seekOffsets": self.server.seek_offsets,
+                           "nextLibraries": self.server.next_libraries, "refreshedWindow": self.server.refreshed_window,
+                           "rejected": self.server.alphabet_rejected})
+        elif path == "/fixture/playback":
             with self.server.state_lock:
                 self.json({"mediaRequests": self.server.media_requests, "position": self.server.position,
                            "replannedMediaRequests": self.server.replanned_media_requests,
@@ -219,7 +304,11 @@ class Fixture(BaseHTTPRequestHandler):
             with self.server.state_lock:
                 self.json({"items": [{"key": key, "value": value} for key, value in self.server.navigation[profile].items()]})
         elif path == "/api/v2/user/libraries" and self.has_profile():
-            if self.server.library_navigation:
+            if self.server.library_letters:
+                self.json({"items": [{"id": "1", "name": "Movies", "type": "movies", "sort_order": 1},
+                                     {"id": "2", "name": "Archive", "type": "movies", "sort_order": 2},
+                                     {"id": "3", "name": "Expired Window", "type": "movies", "sort_order": 3}]})
+            elif self.server.library_navigation:
                 names = {1: ("Movies", "movies"), 2: ("Shows", "series"), 3: ("Archive", "movies")}
                 include_hidden = parse_qs(target.query).get("include_hidden") == ["true"]
                 profile = self.headers["X-Profile-Id"]
@@ -239,6 +328,8 @@ class Fixture(BaseHTTPRequestHandler):
             self.json({"items": []})
         elif path == "/api/v2/home/sections/gems/items" and self.has_profile() and parse_qs(target.query) == {"image_size": ["medium"]}:
             self.json({"items": [self.profile_title()]})
+        elif self.server.library_letters and path == "/api/v2/catalog":
+            self.alphabet_catalog(parse_qs(target.query))
         elif path == "/api/v2/catalog" and self.has_profile():
             self.json({"items": [self.profile_title()], "page": {"has_more": False}})
         elif path == "/api/v2/catalog/items/movie-fixture" and self.has_profile():
@@ -303,6 +394,20 @@ class Fixture(BaseHTTPRequestHandler):
             self.response(204)
         elif path == "/api/v2/profiles/fixture-family/verify-pin" and self.has_account():
             self.json({"valid": True, "profile_token": "fixture-proof"} if body.get("pin") == "1234" else {"valid": False})
+        elif self.server.library_letters and path == "/api/v2/catalog/letters":
+            if not self.has_profile() or self.headers.get("X-Profile-Id") != "fixture-family":
+                self.alphabet_reject(403)
+                return
+            library = body.get("library_id")
+            if library not in ("1", "2", "3") or body != {"library_id": library, "type": "movie", "order": "asc"}:
+                self.alphabet_reject()
+                return
+            with self.server.state_lock:
+                self.server.letter_requests.append(f"fixture-family:{library}")
+            if library == "2":
+                self.json({"code": "not_found"}, 404)
+            else:
+                self.json({"total": 260, "letters": [{"letter": "Z", "position": 205, "count": 55}]})
         elif self.server.enable_remote_subtitles and path in ("/api/v2/subtitles/search", "/api/v2/subtitles/download"):
             self.remote_subtitles(path.rsplit("/", 1)[-1], body)
         elif path == "/api/v2/playback/start" and self.has_profile():
@@ -408,6 +513,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8098)
     parser.add_argument("--library-navigation", action="store_true")
+    parser.add_argument("--library-letters", action="store_true")
     parser.add_argument("--media", type=Path, default=Path(__file__).resolve().parents[1] / "Resources" / "Demo.mp4")
     parser.add_argument("--subtitles", action="store_true")
     parser.add_argument("--remote-subtitles", action="store_true")
@@ -427,6 +533,13 @@ def main():
         server.rejected_subtitle_requests = 0
         server.state_lock = threading.Lock()
         server.library_navigation = args.library_navigation
+        server.library_letters = args.library_letters
+        server.letter_requests = []
+        server.seek_offsets = []
+        server.next_libraries = []
+        server.alphabet_rejected = 0
+        server.expired_window_asked = False
+        server.refreshed_window = False
         server.navigation = {
             "fixture-family": {"ui.library_order": [1, 2, 3], "ui.disabled_library_ids": [3]},
             "fixture-open": {"ui.library_order": [], "ui.disabled_library_ids": []},
