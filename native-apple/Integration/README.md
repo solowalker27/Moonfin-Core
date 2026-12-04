@@ -86,6 +86,8 @@ Run `python3 native-apple/Integration/run-silo-audio-fixture.py` and set `TEST_R
 
 Run `python3 native-apple/Integration/run-silo-bitmap-subtitle-fixture.py` and set `TEST_RUNNER_MOONFIN_SILO_BITMAP_FIXTURE_URL` to its printed URL for `SiloPlaybackUITests/testRendersSiloBitmapInTheVideoAndTurnsItOffOnTheSameManifest`. FFmpeg creates a Matroska source with embedded PGS and two AAC tracks, then creates plain and burned HLS video from the same selected audio track. The signed iPhone test checks visible subtitle pixels, decodes audio from the fragments AVPlayer requested, and verifies that Off reloads the same manifest and keeps the original source position.
 
+Run `python3 native-apple/Integration/run-silo-credential-renewal-fixture.py` and use its printed URL for `TEST_RUNNER_MOONFIN_SILO_RENEWAL_FIXTURE_URL` to run `SiloPlaybackUITests/testRenewsSiloHLSCredentialsAndKeepsPausedSourcePositionAndTracks`. Start a fresh fixture for each run. The fixture expires an active HLS lease and rejects the original credentials. The signed test verifies refresh and one same-session replan while paused, then checks actual playback with the renewed lease, waveform, PGS pixels and source position. `SiloPlaybackCredentialRenewalTests` covers unchanged credentials, signed proxy and direct routes, and closed or changed profile scopes.
+
 Run `MoonfinNativeUITests/SiloCuratedHomeUITests` with the same fixture to verify discovering and enabling a server-curated section for the signed-in profile.
 
 ## Custom Home rows fixture

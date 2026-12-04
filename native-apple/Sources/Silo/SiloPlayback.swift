@@ -56,7 +56,7 @@ extension SiloClient {
                 reportedIndex: plan.selectedTracks?.subtitle?.index) ?? .empty : .empty
         return SiloPlaybackPlan(url: url, fileID: fileID, startSeconds: plan.timeline?.start ?? 0,
                                 timelineOffset: plan.timeline?.offset ?? 0,
-                                canChangeQuality: canReplan, supportsServerAudioSelection: isHLS && canReplan,
+                                canChangeQuality: canReplan, isHLS: isHLS, supportsServerAudioSelection: isHLS && canReplan,
                                 selectedAudioID: plan.selectedAudioID(for: fileID), subtitles: subtitles, selectedSubtitleID: subtitles.first { $0.id == selected }?.id,
                                 embeddedSubtitles: embedded)
     }
@@ -80,6 +80,7 @@ struct SiloPlaybackPlan: Sendable {
     let startSeconds: Double
     let timelineOffset: Double
     let canChangeQuality: Bool
+    let isHLS: Bool
     let supportsServerAudioSelection: Bool
     let selectedAudioID: String?
     let subtitles: [SiloSubtitleTrack]
@@ -105,6 +106,7 @@ actor SiloPlaybackSession {
     private var decision: SiloPlaybackDecision.Plan
     private var planAttemptID = UUID().uuidString.lowercased()
     private var isReplanning = false
+    private var credentialRenewalAttempt: UUID?
     private var bandwidthCap: Int?
     private var downloadingRemoteSubtitle = false
     private var sequence = 0
@@ -221,6 +223,17 @@ actor SiloPlaybackSession {
         guard stopping == nil, !isReplanning, currentPlan.subtitleRevision == plan.subtitleRevision else {
             throw CancellationError()
         }
+    }
+
+    func renewHLSAuthorization(for plan: SiloPlaybackPlan, playerSeconds: Double) async throws -> SiloPlaybackPlan? {
+        try checkPlan(plan)
+        guard plan.isHLS, plan.canChangeQuality, credentialRenewalAttempt != plan.subtitleRevision else { return nil }
+        // Only a URL that Moonfin authorized using its account token changes here. Signed URLs remain intact.
+        let renewedURL = try await client.streamURL(decision.stream.url, forProfile: profile)
+        try checkPlan(plan)
+        guard renewedURL != plan.url, credentialRenewalAttempt != plan.subtitleRevision else { return nil }
+        credentialRenewalAttempt = plan.subtitleRevision
+        return try await replan(.trackChange, playerSeconds: playerSeconds, ceiling: bandwidthCap, requiredFileID: plan.fileID)
     }
 
     func changeQuality(_ quality: SiloPlaybackQuality, playerSeconds: Double) async throws -> SiloPlaybackPlan {

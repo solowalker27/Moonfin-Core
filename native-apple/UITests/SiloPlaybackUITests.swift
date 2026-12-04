@@ -775,7 +775,7 @@ final class SiloPlaybackUITests: XCTestCase {
     }
 
     @MainActor
-    private func waitsForBitmapPixels(burned: Bool) async throws -> Bool {
+    private func waitsForBitmapPixels(burned: Bool, minimumYellow: Int = 160) async throws -> Bool {
         let width = 160
         let height = 320
         for _ in 0..<24 {
@@ -800,7 +800,7 @@ final class SiloPlaybackUITests: XCTestCase {
                     let red = Int(pixels[offset])
                     let green = Int(pixels[offset + 1])
                     let blue = Int(pixels[offset + 2])
-                    if red > 160, green > 160, blue < 100 { yellow += 1 }
+                    if red > minimumYellow, green > minimumYellow, blue < 100 { yellow += 1 }
                     if blue > red + 50, blue > green + 45 { navy += 1 }
                 }
             }
@@ -823,6 +823,121 @@ final class SiloPlaybackUITests: XCTestCase {
         let mediaRevisions: [Int]
         let sidecarReads: Int
         let position: Double?
+    }
+
+    @MainActor
+    func testRenewsSiloHLSCredentialsAndKeepsPausedSourcePositionAndTracks() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_RENEWAL_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run this opt-in test with the local Silo credential renewal fixture.")
+        }
+        continueAfterFailure = false
+        let fixture = address.appendingPathComponent("fixture/credentials")
+        func receipt() async throws -> CredentialRenewalReceipt {
+            let (data, _) = try await URLSession.shared.data(from: fixture)
+            return try JSONDecoder().decode(CredentialRenewalReceipt.self, from: data)
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+        let connect = app.descendants(matching: .any)["login.silo"].firstMatch
+        for _ in 0..<22 {
+            if connect.exists && connect.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        tap(connect)
+        type(address.absoluteString, into: app.textFields["silo.address"])
+        type("viewer", into: app.textFields["silo.username"])
+        type("fixture-password", into: app.secureTextFields["silo.password"])
+        tap(app.buttons["silo.signIn"])
+        let save = app.sheets["Save Password?"].buttons["Not Now"]
+        if save.exists { save.tap() }
+        tap(app.buttons["silo.profile.fixture-family"])
+        type("1234", into: app.secureTextFields["silo.pin"])
+        tap(app.buttons["silo.unlock"])
+        tap(app.buttons["silo.library.1"])
+        tap(app.buttons["silo.title.movie-fixture"])
+        tap(app.buttons["silo.play"])
+        XCTAssertTrue(app.buttons["silo.playback.close"].waitForExistence(timeout: 10))
+
+        let started = try await waitsForBitmapPixels(burned: true)
+        XCTAssertTrue(started)
+        let first = try await receipt()
+        XCTAssertEqual(first.starts, ["fixture-file"])
+        XCTAssertEqual(first.mediaRevisions, [0])
+        let pause = app.buttons["Pause"].firstMatch
+        if !pause.exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)).tap() }
+        XCTAssertTrue(pause.waitForExistence(timeout: 6))
+        var expiryRequest = URLRequest(url: fixture.appendingPathComponent("expire"))
+        expiryRequest.httpMethod = "POST"
+        let (_, expiry) = try await URLSession.shared.data(for: expiryRequest)
+        XCTAssertEqual((expiry as? HTTPURLResponse)?.statusCode, 204)
+        tap(pause)
+
+        var latest = try await receipt()
+        for _ in 0..<34 where latest.mediaRevisions != [0, 1] {
+            try await Task.sleep(for: .milliseconds(300))
+            latest = try await receipt()
+        }
+        XCTAssertEqual(latest.refreshes, 1, "Silo's authenticated reporting request should renew its credentials.")
+        XCTAssertEqual(latest.mediaRevisions, [0, 1], "The signed player must fetch the new authenticated HLS media after renewal.")
+        XCTAssertEqual(latest.starts, ["fixture-file"])
+        XCTAssertEqual(latest.replans.map(\.audio), [1])
+        XCTAssertEqual(latest.replans.map(\.subtitle), [7])
+        let pausedAt = try XCTUnwrap(latest.progress.first(where: \.paused)?.position)
+        let renewedAt = try XCTUnwrap(latest.replans.first?.position)
+        XCTAssertEqual(pausedAt, renewedAt, accuracy: 0.75)
+        let play = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", "Play", "silo.play")).firstMatch
+        if !play.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)).tap() }
+        XCTAssertTrue(play.waitForExistence(timeout: 6) && play.isHittable,
+                      "Credential renewal must keep the explicitly paused player paused.")
+        let pausedCaption = try await waitsForBitmapPixels(burned: true, minimumYellow: 110)
+        XCTAssertTrue(pausedCaption, "The renewed paused video must still show its dimmed PGS caption.")
+        let probe = address.appendingPathComponent("fixture/audio/probe/1")
+        let frequency = try await measureSiloAudio(probe)
+        XCTAssertEqual(frequency, 660, accuracy: 25)
+
+        tap(play)
+        var reported = try await receipt()
+        for _ in 0..<50 where !reported.progress.contains(where: { !$0.paused && $0.position > renewedAt + 0.5 }) {
+            try await Task.sleep(for: .milliseconds(300))
+            reported = try await receipt()
+        }
+        let playing = try XCTUnwrap(reported.progress.first { !$0.paused && $0.position > renewedAt + 0.5 },
+                                     "Native Play should advance the renewed source clock.")
+        let stillShowing = try await waitsForBitmapPixels(burned: true)
+        XCTAssertTrue(stillShowing, "The renewed HLS stream must still show decoded PGS pixels when playing.")
+        tap(app.buttons["silo.playback.close"])
+        for _ in 0..<30 {
+            let ended = try await receipt()
+            if let stop = ended.stop {
+                XCTAssertGreaterThanOrEqual(stop, playing.position)
+                XCTAssertLessThan(stop, playing.position + 15)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        XCTFail("The renewed playback session should close on its original source clock.")
+    }
+
+    private struct CredentialRenewalReceipt: Decodable {
+        struct Progress: Decodable {
+            let position: Double
+            let paused: Bool
+        }
+
+        struct Replan: Decodable {
+            let position: Double
+            let audio: Int
+            let subtitle: Int
+        }
+
+        let starts: [String]
+        let refreshes: Int
+        let progress: [Progress]
+        let replans: [Replan]
+        let mediaRevisions: [Int]
+        let stop: Double?
     }
 
     private struct AudioSwitchReceipt: Decodable {

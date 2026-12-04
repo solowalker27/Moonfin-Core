@@ -37,6 +37,7 @@ struct SiloPlayerView: View {
     @State private var subtitleCues: PlaybackSubtitleCues?
     @State private var remoteSubtitles: RemoteSubtitlePresentation?
     @State private var remoteSubtitleRefresh: Task<Bool, Error>?
+    @State private var credentialRenewal: Task<Void, Never>?
     @State private var itemObservation: NSKeyValueObservation?
     @State private var pauseObservation: NSKeyValueObservation?
     @State private var timeObserver: Any?
@@ -151,8 +152,7 @@ struct SiloPlayerView: View {
             }
             .buttonStyle(.glass)
             .labelStyle(.iconOnly)
-            .disabled(isPreparing || qualityOperation != nil || audioOperation != nil || subtitleChange != nil ||
-                      remoteSubtitleRefresh != nil || errorMessage != nil)
+            .disabled(isPreparing || isChangingPlaybackPlan || errorMessage != nil)
             .padding()
         }
         .sheet(item: $remoteSubtitles) { presentation in
@@ -240,19 +240,19 @@ struct SiloPlayerView: View {
             timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 10, preferredTimescale: 1_000),
                                                           queue: .main) { time in
                 Task { @MainActor in
-                    guard !didClose, qualityOperation == nil, audioOperation == nil, player.timeControlStatus == .playing,
+                    guard !didClose, !isChangingPlaybackPlan, player.timeControlStatus == .playing,
                           time.seconds.isFinite else { return }
                     hasPlayed = true
-                    try? await result.progress(playerSeconds: time.seconds, paused: false)
+                    await reportProgress(result, playerSeconds: time.seconds, paused: false)
                 }
             }
             pauseObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { observed, _ in
                 let status = observed.timeControlStatus
                 Task { @MainActor in
-                    guard !didClose, qualityOperation == nil, audioOperation == nil else { return }
+                    guard !didClose, !isChangingPlaybackPlan else { return }
                     if status == .playing { hasPlayed = true }
                     if status == .paused, hasPlayed {
-                        try? await result.progress(playerSeconds: player.currentTime().seconds, paused: true)
+                        await reportProgress(result, playerSeconds: player.currentTime().seconds, paused: true)
                     }
                 }
             }
@@ -269,8 +269,37 @@ struct SiloPlayerView: View {
         }
     }
 
+    private var isChangingPlaybackPlan: Bool {
+        qualityOperation != nil || audioOperation != nil || subtitleChange != nil ||
+            remoteSubtitleRefresh != nil || credentialRenewal != nil
+    }
+
+    private func reportProgress(_ playback: SiloPlaybackSession, playerSeconds: Double, paused: Bool) async {
+        let revision = activePlan?.subtitleRevision
+        do {
+            try await playback.progress(playerSeconds: playerSeconds, paused: paused)
+        } catch {
+            return
+        }
+        guard !didClose, !isPreparing, !isChangingPlaybackPlan, let plan = activePlan,
+              plan.subtitleRevision == revision, plan.isHLS, plan.canChangeQuality else { return }
+        let position = player.currentTime().seconds
+        credentialRenewal = Task {
+            defer { credentialRenewal = nil }
+            do {
+                guard let updated = try await playback.renewHLSAuthorization(for: plan, playerSeconds: position),
+                      !didClose, activePlan?.subtitleRevision == plan.subtitleRevision else { return }
+                await install(updated, autoPlay: player.timeControlStatus != .paused, subtitle: preferredSubtitle(for: updated))
+            } catch is CancellationError {
+                return
+            } catch {
+                if !didClose, activePlan?.subtitleRevision == plan.subtitleRevision, onSessionError(error) { dismiss() }
+            }
+        }
+    }
+
     private func changeQuality(_ selection: SiloPlaybackQuality) {
-        guard selection != quality, qualityOperation == nil, let playback else { return }
+        guard selection != quality, !isChangingPlaybackPlan, let playback else { return }
         let position = player.currentTime().seconds
         let wasPlaying = player.timeControlStatus != .paused
         qualityOperation = Task {
@@ -310,8 +339,7 @@ struct SiloPlayerView: View {
 
     private func changeAudio(_ track: SiloAudioTrack, for plan: SiloPlaybackPlan) {
         guard !didClose, let playback, activePlan?.subtitleRevision == plan.subtitleRevision,
-              track.id != plan.selectedAudioID, audioOperation == nil, qualityOperation == nil,
-              subtitleChange == nil, remoteSubtitleRefresh == nil else { return }
+              track.id != plan.selectedAudioID, !isChangingPlaybackPlan else { return }
         let position = player.currentTime().seconds
         let wasPlaying = player.timeControlStatus != .paused
         audioOperation = Task {
@@ -352,7 +380,7 @@ struct SiloPlayerView: View {
     private func applyRemoteSubtitle(_ saved: SiloRemoteSubtitleReceipt,
                                      presentation: RemoteSubtitlePresentation) async throws -> Bool {
         try Task.checkCancellation()
-        guard !didClose, activePlan?.subtitleRevision == presentation.id, remoteSubtitleRefresh == nil else {
+        guard !didClose, activePlan?.subtitleRevision == presentation.id, !isChangingPlaybackPlan else {
             throw CancellationError()
         }
         let position = player.currentTime().seconds
@@ -371,6 +399,7 @@ struct SiloPlayerView: View {
     }
 
     private func chooseLocalSubtitle(_ track: SiloSubtitleTrack?, for plan: SiloPlaybackPlan) {
+        guard !isChangingPlaybackPlan else { return }
         if plan.embeddedSubtitles.selected == nil {
             selectSubtitle(track, for: plan)
         } else {
@@ -381,8 +410,7 @@ struct SiloPlayerView: View {
     private func changeEmbeddedSubtitle(_ choice: SiloEmbeddedSubtitleTrack?, for plan: SiloPlaybackPlan,
                                         followedBy localTrack: SiloSubtitleTrack? = nil) {
         guard !didClose, let playback, activePlan?.subtitleRevision == plan.subtitleRevision,
-              subtitleChange == nil, qualityOperation == nil, remoteSubtitleRefresh == nil,
-              choice != plan.embeddedSubtitles.selected else { return }
+              !isChangingPlaybackPlan, choice != plan.embeddedSubtitles.selected else { return }
         let position = player.currentTime().seconds
         subtitleChange = Task {
             defer { subtitleChange = nil }
@@ -500,6 +528,7 @@ struct SiloPlayerView: View {
         subtitleOperation?.cancel()
         subtitleChange?.cancel()
         remoteSubtitleRefresh?.cancel()
+        credentialRenewal?.cancel()
         remoteSubtitles = nil
         subtitleCues = nil
         itemObservation = nil
