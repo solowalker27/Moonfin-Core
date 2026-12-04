@@ -9,6 +9,7 @@ struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
     var serverPath: String? = nil
 
     func matchesSourceMetadata(of other: PlaybackSubtitleTrack) -> Bool {
+        if let plexSource, let otherSource = other.plexSource { return plexSource == otherSource }
         if let serverPath, let otherPath = other.serverPath { return serverPath == otherPath }
         return title == other.title
     }

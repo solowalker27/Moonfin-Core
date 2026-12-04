@@ -10,16 +10,22 @@ struct RemoteSubtitleResult: Decodable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case id = "Id", name = "Name", author = "Author", provider = "ProviderName", language = "Language", format = "Format"
         case isoLanguage = "ThreeLetterISOLanguageName"
+        case plexID = "id", plexTitle = "title", plexProvider = "providerTitle"
+        case plexLanguage = "languageCode", plexFormat = "format"
     }
 
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
-        id = (try? fields.decode(String.self, forKey: .id))
-            ?? (try? fields.decode(Int.self, forKey: .id)).map(String.init) ?? ""
-        name = (try? fields.decode(String.self, forKey: .name)) ?? (try? fields.decode(String.self, forKey: .author))
-        provider = try? fields.decode(String.self, forKey: .provider)
-        language = (try? fields.decode(String.self, forKey: .isoLanguage)) ?? (try? fields.decode(String.self, forKey: .language))
-        format = try? fields.decode(String.self, forKey: .format)
+        func string(_ keys: CodingKeys...) -> String? {
+            keys.lazy.compactMap { try? fields.decode(String.self, forKey: $0) }.first
+        }
+        id = string(.id, .plexID) ?? [CodingKeys.id, .plexID].lazy.compactMap {
+            (try? fields.decode(Int.self, forKey: $0)).map(String.init)
+        }.first ?? ""
+        name = string(.name, .author, .plexTitle)
+        provider = string(.provider, .plexProvider)
+        language = string(.isoLanguage, .language, .plexLanguage)
+        format = string(.format, .plexFormat)
     }
 
     var label: String { name.flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "Subtitle") }
@@ -44,12 +50,18 @@ struct RemoteSubtitleDownloadClient {
     let server: MediaServer
     let itemID: String
     let sourceID: String
+    var plexPartID: Int? = nil
     var transport: @Sendable (URLRequest) async throws -> Data = MediaServer.sendRequest
 
     func hasPermission() async throws -> Bool {
         let session = server.session
-        guard (session.kind == .jellyfin || session.kind == .emby), !session.token.isEmpty,
-              !session.userID.isEmpty, !itemID.isEmpty, !sourceID.isEmpty else { return false }
+        guard !session.token.isEmpty, !session.userID.isEmpty, !itemID.isEmpty, !sourceID.isEmpty else { return false }
+        if session.kind == .plex {
+            guard Self.isPlexID(itemID), Self.isPlexID(sourceID) else { return false }
+            // Plex authorizes subtitle operations separately from original-file downloads.
+            _ = try await transport(server.request(path: []))
+            return true
+        }
         let user = session.kind == .emby ? session.userID : "Me"
         let data = try await transport(server.request(path: ["Users", user]))
         let account = try JSONDecoder().decode(Account.self, from: data)
@@ -62,10 +74,22 @@ struct RemoteSubtitleDownloadClient {
         }
         guard try await hasPermission() else { throw MediaServerError.http(403) }
         try Task.checkCancellation()
-        let data = try await transport(server.request(path: route + [language]))
+        let matches: [RemoteSubtitleResult]
+        if server.session.kind == .plex {
+            let code = try Self.plexLanguage(language)
+            let query = [URLQueryItem(name: "language", value: code)]
+            let data = try await transport(server.request(path: plexRoute, query: query))
+            matches = try JSONDecoder().decode(PlexSearchPage.self, from: data).container.streams ?? []
+        } else {
+            let data = try await transport(server.request(path: route + [language]))
+            matches = try JSONDecoder().decode([RemoteSubtitleResult].self, from: data)
+        }
         var seen = Set<String>()
-        let matches = try JSONDecoder().decode([RemoteSubtitleResult].self, from: data)
-        return matches.filter { !$0.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && seen.insert($0.id).inserted }
+        return matches.filter { result in
+            let valid = server.session.kind == .plex ? Self.isPlexID(result.id)
+                : !result.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            return valid && seen.insert(result.id).inserted
+        }
     }
 
     @MainActor
@@ -76,9 +100,7 @@ struct RemoteSubtitleDownloadClient {
         let before = try await sourceTracks()
         try checkCurrent(isCurrent)
         guard let before else { throw PlaybackFailure("The selected media version is no longer available.") }
-        guard !result.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw MediaServerError.invalidURL }
-
-        _ = try await transport(server.request(path: route + [result.id], method: "POST"))
+        _ = try await transport(downloadRequest(result.id))
         try checkCurrent(isCurrent)
         let deadline = ContinuousClock.now + .seconds(20)
         for attempt in 0...delays.count {
@@ -110,8 +132,28 @@ struct RemoteSubtitleDownloadClient {
     }
 
     private var route: [String] { ["Items", itemID, "RemoteSearch", "Subtitles"] }
+    private var plexItem: [String] { ["library", "metadata", itemID] }
+    private var plexRoute: [String] { plexItem + ["subtitles"] }
+
+    private func downloadRequest(_ id: String) throws -> URLRequest {
+        if server.session.kind == .plex {
+            guard Self.isPlexID(id) else { throw MediaServerError.invalidURL }
+            let query = [URLQueryItem(name: "key", value: "/library/streams/\(id)")]
+            return try server.request(path: plexRoute, query: query, method: "PUT")
+        }
+        guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw MediaServerError.invalidURL }
+        return try server.request(path: route + [id], method: "POST")
+    }
 
     private func sourceTracks() async throws -> [PlaybackSubtitleTrack]? {
+        if server.session.kind == .plex {
+            guard let plexPartID, plexPartID > 0 else { return nil }
+            var request = try server.request(path: plexItem)
+            request.timeoutInterval = 4
+            let data = try await transport(request)
+            return try PlexCatalog.decodeExternalSubtitles(data, itemID: itemID, sourceID: sourceID, partID: plexPartID,
+                                                           baseURL: server.session.baseURL)
+        }
         var request = try server.request(path: ["Users", server.session.userID, "Items", itemID], query: [
             URLQueryItem(name: "Fields", value: "MediaSources,MediaStreams"),
         ])
@@ -128,6 +170,34 @@ struct RemoteSubtitleDownloadClient {
     private func checkCurrent(_ isCurrent: () -> Bool) throws {
         try Task.checkCancellation()
         guard isCurrent() else { throw CancellationError() }
+    }
+
+    private static func isPlexID(_ id: String) -> Bool {
+        !id.isEmpty && id.utf8.allSatisfy { (48...57).contains($0) }
+    }
+
+    private static func plexLanguage(_ language: String) throws -> String {
+        let bibliographic = [
+            "alb": "sqi", "arm": "hye", "baq": "eus", "bur": "mya", "chi": "zho",
+            "cze": "ces", "dut": "nld", "fre": "fra", "geo": "kat", "ger": "deu",
+            "gre": "ell", "ice": "isl", "mac": "mkd", "mao": "mri", "may": "msa",
+            "per": "fas", "rum": "ron", "slo": "slk", "tib": "bod", "wel": "cym"
+        ]
+        let identifier = Locale.Language(identifier: bibliographic[language] ?? language)
+        guard let code = identifier.languageCode?.identifier(.alpha2), code.utf8.count == 2 else {
+            throw MediaServerError.invalidURL
+        }
+        return code
+    }
+
+    private struct PlexSearchPage: Decodable {
+        struct Container: Decodable {
+            let streams: [RemoteSubtitleResult]?
+            enum CodingKeys: String, CodingKey { case streams = "Stream" }
+        }
+
+        let container: Container
+        enum CodingKeys: String, CodingKey { case container = "MediaContainer" }
     }
 
     private struct Account: Decodable {
@@ -171,4 +241,5 @@ struct RemoteSubtitleDownloadTarget: Equatable, Identifiable {
     let id: ObjectIdentifier
     let generation: Int
     let sourceID: String
+    let plexPartID: Int?
 }

@@ -80,6 +80,14 @@ struct PlexSubtitleStream: Decodable {
         }
     }
 
+    static func externalTracks(_ streams: [PlexSubtitleStream], baseURL: URL) -> [PlaybackSubtitleTrack] {
+        var seen = Set<Int>()
+        return streams.compactMap(\.track).filter { track in
+            guard let source = track.plexSource, (try? source.url(base: baseURL)) != nil else { return false }
+            return seen.insert(track.id).inserted
+        }
+    }
+
     private static func integer(_ key: CodingKeys, in fields: KeyedDecodingContainer<CodingKeys>) -> Int? {
         if let number = try? fields.decode(Int.self, forKey: key) { return number }
         return (try? fields.decode(String.self, forKey: key)).flatMap(Int.init)

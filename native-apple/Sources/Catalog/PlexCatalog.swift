@@ -264,6 +264,15 @@ enum PlexCatalog {
         }
     }
 
+    static func decodeExternalSubtitles(_ data: Data, itemID: String, sourceID: String, partID: Int,
+                                        baseURL: URL) throws -> [PlaybackSubtitleTrack]? {
+        let items = try JSONDecoder().decode(Response.self, from: data).container?.metadata
+        guard let version = items?.first(where: { $0.ratingKey == itemID })?.media?.first(where: {
+            $0.id.map(String.init) == sourceID
+        }), let part = version.parts?.first(where: { $0.id == partID }) else { return nil }
+        return PlexSubtitleStream.externalTracks(part.subtitles, baseURL: baseURL)
+    }
+
     static func decodePlayback(_ data: Data, preferredID: String?, partDurations: [String: Int64] = [:]) throws -> Playable {
         guard let item = try JSONDecoder().decode(Response.self, from: data).container?.metadata?.first,
               let versions = item.media, !versions.isEmpty else { throw MediaServerError.invalidResponse }

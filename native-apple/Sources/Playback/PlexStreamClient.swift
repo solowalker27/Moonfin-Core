@@ -62,11 +62,7 @@ struct PlexStreamClient {
         let part = media.parts[index]
         let multipart = media.parts.count > 1
         let activeSubtitle = playback.isAudio ? nil : part.subtitles.first(where: \.selected)
-        var seenSubtitleIDs: Set<Int> = []
-        let externalSubtitles = playback.isAudio ? [] : part.subtitles.compactMap(\.track).filter { track in
-            guard let source = track.plexSource, (try? source.url(base: baseURL)) != nil else { return false }
-            return seenSubtitleIDs.insert(track.id).inserted
-        }
+        let externalSubtitles = playback.isAudio ? [] : PlexSubtitleStream.externalTracks(part.subtitles, baseURL: baseURL)
         let preferredSubtitle = externalSubtitles.first(where: { $0 == activeSubtitle?.track })?.id
         // Each transcoder can stop independently while Plex keeps one movie timeline.
         let encoderID = replacementEncoderID ?? (transcode && multipart ? UUID().uuidString : nil)

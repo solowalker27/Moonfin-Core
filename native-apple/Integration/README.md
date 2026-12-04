@@ -46,6 +46,8 @@ Run `python3 native-apple/Integration/run-remote-subtitle-fixture.py jellyfin` f
 
 Run `RemoteSubtitleDownloadUITests/testPrimaryTextTimingChangesWithoutLeavingThePlayingVersion` on the Jellyfin fixture to verify the signed iPhone delay controls, cue preview, and continuous playback of the selected version. `PrimarySubtitleDelayTests` exercises both timing directions on a paused AVPlayer item across an EDL cut and checks that the secondary caption stays in place.
 
+For Plex, run `python3 native-apple/Integration/run-plex-remote-subtitle-fixture.py` and set `MOONFIN_PLEX_REMOTE_SUBTITLE_FIXTURE_URL` in the app-hosted XCTest environment for `PlexRemoteSubtitleDownloadTests`. The signed test checks Plex authorization, saves a search result, and uses the matching text track on the active part of a split movie without replacing its player item or playback session. The stock Plex run depends on its subtitle service. [Plex On-Demand Subtitle Search](https://support.plex.tv/articles/subtitle-search/)
+
 ## Plex server-rendered subtitle switching
 
 Use a disposable Plex Movies library named `Moonfin Plex Subtitles` with a title named `Moonfin Subtitle Fixture`. Give its video embedded English and French subtitles. Run `LivePlexSubtitleTests/testPlexSwitchesEmbeddedSubtitlesAndKeepsPausedEditedPlaybackPosition` with `TEST_RUNNER_MOONFIN_LIVE_PLEX_SUBTITLES_URL` set to the loopback address and `TEST_RUNNER_MOONFIN_RUN_LIVE_PLEX_BURNED_SWITCH=1`.
