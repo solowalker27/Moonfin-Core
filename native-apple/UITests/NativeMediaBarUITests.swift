@@ -338,6 +338,86 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
+    func testAuthenticatedLocalTrailerRendersInsideHomeAndStopsWhenSelectionOrRouteChanges() throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_MEDIA_BAR_PREVIEW_FIXTURE_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the authenticated native Media Bar preview fixture.")
+        }
+        continueAfterFailure = false
+        let app = launch(arguments: ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"])
+        let server = app.textFields["login.address"]
+        let username = app.textFields["login.username"]
+        tap(server, in: app)
+        server.typeText(url.appendingPathComponent("scope").absoluteString)
+        tap(username, in: app)
+        username.typeText("fixture-viewer")
+        tap(app.buttons["login.signIn"], in: app)
+
+        let featured = app.buttons["catalog.featured"]
+        let playing = "Trailer playing"
+        XCTAssertTrue(featured.waitForExistence(timeout: 12))
+        XCTAssertNotEqual(featured.value as? String, playing)
+        let still = try magentaTrailerPixels(in: featured.screenshot())
+
+        tap(openMediaBarSetting(in: app), in: app)
+        let preview = app.switches["settings.mediaBar.preview"]
+        let audio = app.switches["settings.mediaBar.preview.audio"]
+        for _ in 0..<6 where !preview.isHittable { app.swipeUp() }
+        XCTAssertEqual(preview.value as? String, "0")
+        XCTAssertEqual(audio.value as? String, "0")
+        let switchPosition = app.frame.width >= 700 ? max(0.5, 1 - 34 / max(1, preview.frame.width)) : 0.91
+        preview.coordinate(withNormalizedOffset: CGVector(dx: switchPosition, dy: 0.5)).tap()
+        XCTAssertEqual(preview.value as? String, "1", preview.debugDescription)
+        let returnToSettings = app.navigationBars["Media Bar"].buttons.firstMatch
+        tap(returnToSettings, in: app)
+        openTab("Home", in: app)
+
+        func waitForTrailer() {
+            let visible = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", playing), object: featured)
+            XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 13), .completed)
+        }
+        XCTAssertEqual(featured.label, "First Gallery Film")
+        waitForTrailer()
+        XCTAssertGreaterThan(try magentaTrailerPixels(in: featured.screenshot()), still + 200)
+        tap(app.buttons["home.mediaBar.next"], in: app)
+        XCTAssertEqual(featured.label, "Next Gallery Film")
+        XCTAssertNotEqual(featured.value as? String, playing)
+        XCTAssertLessThan(try magentaTrailerPixels(in: featured.screenshot()), still + 80)
+        tap(app.buttons["home.mediaBar.previous"], in: app)
+        waitForTrailer()
+
+        openTab("Settings", in: app)
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 8))
+        openTab("Home", in: app)
+        waitForTrailer()
+        XCUIDevice.shared.press(.home)
+        let inBackground = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in app.state != .runningForeground },
+                                                      object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [inBackground], timeout: 6), .completed)
+        app.activate()
+        waitForTrailer()
+        verifyFeaturedTitleOpens(featured, title: "First Gallery Film", in: app)
+    }
+
+    @MainActor
+    private func magentaTrailerPixels(in screenshot: XCUIScreenshot) throws -> Int {
+        let image = try XCTUnwrap(screenshot.image.cgImage)
+        let dimensions = 70
+        var pixels = [UInt8](repeating: 0, count: dimensions * dimensions * 4)
+        try pixels.withUnsafeMutableBytes { data in
+            let context = try XCTUnwrap(CGContext(data: data.baseAddress, width: dimensions, height: dimensions,
+                bitsPerComponent: 8, bytesPerRow: dimensions * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: dimensions, height: dimensions))
+        }
+        var count = 0
+        for index in stride(from: 0, to: pixels.count, by: 4) {
+            if pixels[index] > 125 && pixels[index + 1] < 75 && pixels[index + 2] > 125 { count += 1 }
+        }
+        return count
+    }
+
+    @MainActor
     func testSingleArtworkModeSwipesAndKeepsTheSelectedTitleAcrossLayoutChanges() {
         continueAfterFailure = false
         let app = launch(arguments: ["--demo"])

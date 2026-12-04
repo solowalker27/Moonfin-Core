@@ -1026,9 +1026,10 @@ struct HomeView: View {
     }
 
     private func featuredBar(height: CGFloat) -> some View {
-        NativeHomeMediaBar(catalog: catalog, titles: featuredTitles, mode: mediaBarMode,
-                           height: height, inset: CatalogLayout.inset,
-                           options: NativeMediaBarPreferences(data: mediaBarData).rotation(for: accountID),
+        let preferences = NativeMediaBarPreferences(data: mediaBarData)
+        return NativeHomeMediaBar(catalog: catalog, titles: featuredTitles, mode: mediaBarMode,
+                           height: height, inset: CatalogLayout.inset, options: preferences.rotation(for: accountID),
+                           previewOptions: preferences.preview(for: accountID),
                            browsingHome: allowsFeaturedRotation && !editingLayout, open: open, selection: $featuredSelection)
     }
 

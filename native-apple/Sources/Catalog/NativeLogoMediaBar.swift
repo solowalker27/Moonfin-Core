@@ -1,3 +1,4 @@
+import AVFoundation
 import ImageIO
 import SwiftUI
 
@@ -6,12 +7,14 @@ struct NativeMakDMediaBar: View {
     let item: MediaItem
     let height: CGFloat
     let inset: CGFloat
+    var previewPlayer: AVPlayer? = nil
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
         let centered = sizeClass == .compact
         MediaArtwork(catalog: catalog, item: item, wide: true, prominent: true)
             .frame(height: height)
+            .mediaBarPreviewVideo(previewPlayer)
             .overlay {
                 LinearGradient(stops: [.init(color: .clear, location: 0.28), .init(color: .black.opacity(0.9), location: 1)],
                                startPoint: .top, endPoint: .bottom)
@@ -37,11 +40,13 @@ struct NativeAyaMediaBar: View {
     let item: MediaItem
     let height: CGFloat
     let inset: CGFloat
+    var previewPlayer: AVPlayer? = nil
 
     var body: some View {
         let frameWidth: CGFloat = 4
         MediaArtwork(catalog: catalog, item: item, wide: true, prominent: true)
             .frame(height: height - 2 * frameWidth)
+            .mediaBarPreviewVideo(previewPlayer)
             .overlay {
                 LinearGradient(stops: [.init(color: .black.opacity(0.78), location: 0),
                                        .init(color: .black.opacity(0.35), location: 0.37),

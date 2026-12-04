@@ -412,8 +412,10 @@ struct MediaServer: Sendable {
         return try JSONDecoder().decode(MediaPage.self, from: data)
     }
 
-    func page(_ endpoint: Endpoint) async throws -> MediaPage {
-        let data = try await send(request(for: endpoint))
+    func page(_ endpoint: Endpoint, timeout: TimeInterval? = nil) async throws -> MediaPage {
+        var request = try request(for: endpoint)
+        if let timeout { request.timeoutInterval = timeout }
+        let data = try await send(request)
         if session.kind == .plex { return try PlexCatalog.decodePage(data, endpoint: endpoint) }
         let decoder = JSONDecoder()
         if case .peopleSearch = endpoint {

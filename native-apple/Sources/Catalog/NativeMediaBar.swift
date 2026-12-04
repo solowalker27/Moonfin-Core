@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 
 enum NativeMediaBarMode: String, CaseIterable, Codable, Identifiable {
@@ -69,6 +70,7 @@ struct NativeMediaBarPreferences: Codable {
     private var pending: NativeMediaBarMode?
     private var rotationByProfile: [String: NativeMediaBarRotation]?
     private var sourcesByProfile: [String: NativeMediaBarSourceSettings]?
+    private var previewByProfile: [String: NativeMediaBarPreviewPreferences]?
 
     init(data: Data) {
         if let stored = try? JSONDecoder().decode(Self.self, from: data) { self = stored }
@@ -94,6 +96,14 @@ struct NativeMediaBarPreferences: Codable {
         sourcesByProfile = sources
     }
 
+    func preview(for accountID: String) -> NativeMediaBarPreviewPreferences { previewByProfile?[accountID] ?? .init() }
+
+    mutating func setPreview(_ preview: NativeMediaBarPreviewPreferences, for accountID: String) {
+        var preferences = previewByProfile ?? [:]
+        preferences[accountID] = preview
+        previewByProfile = preferences
+    }
+
     mutating func set(_ mode: NativeMediaBarMode, for accountID: String?) {
         if let accountID { profiles[accountID] = mode }
         else { pending = mode }
@@ -114,6 +124,7 @@ struct NativeMediaBarCard: View {
     let mode: NativeMediaBarMode
     let height: CGFloat
     let inset: CGFloat
+    var previewPlayer: AVPlayer? = nil
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
@@ -121,9 +132,9 @@ struct NativeMediaBarCard: View {
         case .moonfin, .banner:
             standardCard
         case .makd:
-            NativeMakDMediaBar(catalog: catalog, item: item, height: height, inset: inset)
+            NativeMakDMediaBar(catalog: catalog, item: item, height: height, inset: inset, previewPlayer: previewPlayer)
         case .aya:
-            NativeAyaMediaBar(catalog: catalog, item: item, height: height, inset: inset)
+            NativeAyaMediaBar(catalog: catalog, item: item, height: height, inset: inset, previewPlayer: previewPlayer)
         case .bookshelf, .gallery, .off:
             EmptyView()
         }
@@ -132,6 +143,7 @@ struct NativeMediaBarCard: View {
     private var standardCard: some View {
         MediaArtwork(catalog: catalog, item: item, wide: true, prominent: true)
             .frame(height: height)
+            .mediaBarPreviewVideo(previewPlayer)
             .overlay {
                 if hasSideTitle {
                     LinearGradient(colors: [.black.opacity(0.87), .black.opacity(0.18), .clear],

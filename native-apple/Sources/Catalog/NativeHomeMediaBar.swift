@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 
 struct FeaturedMediaBarRotationAvailability {
@@ -29,6 +30,7 @@ struct NativeHomeMediaBar: View {
     let height: CGFloat
     let inset: CGFloat
     let options: NativeMediaBarRotation
+    let previewOptions: NativeMediaBarPreviewPreferences
     let browsingHome: Bool
     let open: (MediaItem) -> Void
     @Binding var selection: FeaturedMediaBarSelection
@@ -42,6 +44,7 @@ struct NativeHomeMediaBar: View {
     @State private var visible = false
     @State private var railFocused = false
     @State private var manuallyPaused = false
+    @State private var preview = NativeMediaBarPreviewPlayback()
     #if os(iOS)
     @Environment(\.layoutDirection) private var layoutDirection
     @GestureState private var swiping = false
@@ -58,12 +61,35 @@ struct NativeHomeMediaBar: View {
         #endif
     }
 
+    private var previewSelection: NativeMediaBarPreviewPlayback.Selection? {
+        #if os(iOS)
+        let mobile = true
+        let pausesPreview = manuallyPaused || swiping
+        #else
+        let mobile = false
+        let pausesPreview = manuallyPaused
+        #endif
+        let availability = NativeMediaBarPreviewPolicy(visible: visible, browsingHome: browsingHome && atCatalogRoot,
+            foreground: scenePhase == .active, interactionPaused: pausesPreview,
+            reduceMotion: reduceMotion, assistiveNavigation: assistiveNavigation)
+        guard previewOptions.enabled, NativeMediaBarPreviewPolicy.supports(mode, mobile: mobile),
+              availability.allowsPreview, let session = catalog.server?.session,
+              let id = selection.active(in: titles)?.id else { return nil }
+        return NativeMediaBarPreviewPlayback.Selection(session: session, titleID: id, mode: mode,
+                                                       playsAudio: previewOptions.playsAudio)
+    }
+
+    private var previewPlayer: AVPlayer? {
+        guard let previewSelection, preview.playing == previewSelection else { return nil }
+        return preview.player
+    }
+
     private var automaticRotation: RotationRequest? {
         let availability = FeaturedMediaBarRotationAvailability(
             visible: visible, browsingHome: browsingHome && atCatalogRoot, foreground: scenePhase == .active,
             interactionPaused: interactionPaused, reduceMotion: reduceMotion, assistiveNavigation: assistiveNavigation
         )
-        guard options.autoAdvance, availability.allowsAutomaticAdvance,
+        guard options.autoAdvance, availability.allowsAutomaticAdvance, preview.opening == nil, preview.playing == nil,
               let current = selection.active(in: titles),
               let target = selection.target(.automatic, in: titles, mode: mode) else { return nil }
         return RotationRequest(current: current.id, next: target.id, mode: mode, interval: options.interval)
@@ -73,7 +99,8 @@ struct NativeHomeMediaBar: View {
         VStack(spacing: 6) {
             if mode.supportsMultipleTitles {
                 NativeFeaturedMediaBar(catalog: catalog, titles: titles, mode: mode, height: height, inset: inset,
-                                       open: open, selection: $selection, onFocusChanged: { railFocused = $0 })
+                                       open: open, selection: $selection, onFocusChanged: { railFocused = $0 },
+                                       previewPlayer: previewPlayer)
             } else if let active = selection.active(in: titles) {
                 artwork(active)
             }
@@ -82,7 +109,17 @@ struct NativeHomeMediaBar: View {
             }
         }
         .onScrollVisibilityChange(threshold: 0.5) { visible = $0 }
-        .onDisappear { visible = false }
+        .onDisappear {
+            visible = false
+            preview.stop()
+        }
+        .onChange(of: previewSelection) { _, selected in preview.stop(unless: selected) }
+        .task(id: previewSelection) {
+            guard let selected = previewSelection, let title = selection.active(in: titles) else { return }
+            let finished = await preview.show(selected, title: title, catalog: catalog)
+            guard finished, !Task.isCancelled, previewSelection == selected, automaticRotation != nil else { return }
+            move(.automatic)
+        }
         .task(id: automaticRotation) {
             guard let request = automaticRotation else { return }
             do { try await Task.sleep(for: .seconds(request.interval.rawValue)) }
@@ -102,7 +139,8 @@ struct NativeHomeMediaBar: View {
             #endif
             open(catalog.resolved(item))
         } label: {
-            NativeMediaBarCard(catalog: catalog, item: item, mode: mode, height: height, inset: inset)
+            NativeMediaBarCard(catalog: catalog, item: item, mode: mode, height: height, inset: inset,
+                               previewPlayer: previewPlayer)
         }
         #if os(tvOS)
         .buttonStyle(.card)
@@ -112,6 +150,7 @@ struct NativeHomeMediaBar: View {
         #endif
         .focused($focusedControl, equals: .artwork)
         .accessibilityLabel(item.name)
+        .accessibilityValue(previewPlayer != nil ? Text("Trailer playing") : Text(""))
         .accessibilityHint("Opens details")
         .accessibilityIdentifier("catalog.featured")
         .padding(.horizontal, inset)

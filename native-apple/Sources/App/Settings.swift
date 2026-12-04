@@ -73,6 +73,20 @@ struct MoonfinSettingsView: View {
         })
     }
 
+    private func mediaBarPreview<Value>(_ field: WritableKeyPath<NativeMediaBarPreviewPreferences, Value>) -> Binding<Value> {
+        let accountID = accounts.active?.accountID ?? "demo"
+        return Binding {
+            NativeMediaBarPreferences(data: mediaBarData).preview(for: accountID)[keyPath: field]
+        } set: { value in
+            guard accounts.active?.accountID == accountID, !kidsModePolicy.enabled else { return }
+            var preferences = NativeMediaBarPreferences(data: mediaBarData)
+            var preview = preferences.preview(for: accountID)
+            preview[keyPath: field] = value
+            preferences.setPreview(preview, for: accountID)
+            mediaBarData = preferences.data
+        }
+    }
+
     private var detailStyle: Binding<NativeDetailStyle> {
         let accountID = accounts.active?.accountID ?? NativeDetailStylePreferences.demoAccountID
         return Binding(get: {
@@ -305,6 +319,15 @@ struct MoonfinSettingsView: View {
                             #endif
                             .disabled(!mediaBarRotation(\.autoAdvance).wrappedValue)
                             .accessibilityIdentifier("settings.mediaBar.interval")
+                        }
+                        if accounts.active != nil, !kidsModePolicy.enabled {
+                            Section("Trailers") {
+                                Toggle("Trailer Preview", isOn: mediaBarPreview(\.enabled))
+                                    .accessibilityIdentifier("settings.mediaBar.preview")
+                                Toggle("Trailer Audio", isOn: mediaBarPreview(\.playsAudio))
+                                    .disabled(!mediaBarPreview(\.enabled).wrappedValue)
+                                    .accessibilityIdentifier("settings.mediaBar.preview.audio")
+                            }
                         }
                     }
                     .navigationTitle("Media Bar")

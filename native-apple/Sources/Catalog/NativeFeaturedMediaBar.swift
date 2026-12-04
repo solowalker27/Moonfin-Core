@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 
 struct FeaturedMediaBarSelection {
@@ -56,6 +57,7 @@ struct NativeFeaturedMediaBar: View {
     var open: ((MediaItem) -> Void)?
     @Binding var selection: FeaturedMediaBarSelection
     var onFocusChanged: ((Bool) -> Void)? = nil
+    var previewPlayer: AVPlayer? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(tvOS)
     @FocusState private var focused: String?
@@ -128,6 +130,7 @@ struct NativeFeaturedMediaBar: View {
         .buttonStyle(.plain)
         #endif
         .accessibilityLabel(item.name)
+        .accessibilityValue(active && previewPlayer != nil ? Text("Trailer playing") : Text(""))
         .accessibilityHint(active ? "Opens details" : "Shows in Media Bar")
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier(active ? "catalog.featured" : "home.mediaBar.\(mode.id).\(item.id)")
@@ -164,13 +167,15 @@ struct NativeFeaturedMediaBar: View {
         let available = max(140, viewportWidth - 2 * inset)
         let width = active ? (titles.count == 1 ? available : available * 0.68) : max(68, available * 0.22)
         return titleArtwork(item, wide: true, width: width, height: height * (active ? 0.94 : 0.79),
-                            titleFont: active ? .title2 : .caption)
+                            titleFont: active ? .title2 : .caption, previewPlayer: active ? previewPlayer : nil)
             .clipShape(.rect(cornerRadius: active ? 20 : 12))
     }
 
-    private func titleArtwork(_ item: MediaItem, wide: Bool, width: CGFloat, height: CGFloat, titleFont: Font) -> some View {
+    private func titleArtwork(_ item: MediaItem, wide: Bool, width: CGFloat, height: CGFloat,
+                              titleFont: Font, previewPlayer: AVPlayer? = nil) -> some View {
         MediaArtwork(catalog: catalog, item: item, wide: wide)
             .frame(width: width, height: height)
+            .mediaBarPreviewVideo(previewPlayer)
             .overlay {
                 LinearGradient(colors: [.clear, .black.opacity(0.2), .black.opacity(0.86)], startPoint: .top, endPoint: .bottom)
                     .accessibilityHidden(true)
