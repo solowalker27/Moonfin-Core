@@ -1079,6 +1079,61 @@ final class SiloPlaybackUITests: XCTestCase {
         let rejections: Int
     }
 
+    @MainActor
+    func testOpensSiloRelatedTitlesAndHidesUnavailableOrEmptyRecommendations() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_SIMILAR_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run this opt-in test with the local Silo recommendations fixture.")
+        }
+        continueAfterFailure = false
+        let fixture = address.appendingPathComponent("fixture/similar")
+        func receipt() async throws -> SiloSimilarReceipt {
+            let (data, _) = try await URLSession.shared.data(from: fixture)
+            return try JSONDecoder().decode(SiloSimilarReceipt.self, from: data)
+        }
+        func expectRequest(_ title: String) async throws {
+            var counters = try await receipt()
+            for _ in 0..<30 where !counters.requests.contains(title) {
+                try await Task.sleep(for: .milliseconds(200))
+                counters = try await receipt()
+            }
+            XCTAssertTrue(counters.requests.contains(title))
+            XCTAssertEqual(counters.rejections, 0)
+        }
+        let app = openCredentialFixtureTitle(at: address)
+        let shelf = app.staticTexts["More Like This"]
+        let related = app.descendants(matching: .any)["silo.related.movie-recommended-detail"].firstMatch
+        for _ in 0..<6 where !related.isHittable { app.swipeUp() }
+        XCTAssertTrue(related.waitForExistence(timeout: 8), "The authorized title should show its Silo More Like This row.")
+        XCTAssertTrue(shelf.exists)
+        XCTAssertTrue(related.label.contains("Related Feature"))
+        XCTAssertFalse(app.staticTexts["Self Recommendation"].exists)
+        XCTAssertFalse(app.staticTexts["Unsupported Book"].exists)
+        XCTAssertFalse(app.staticTexts["Duplicate Feature"].exists)
+        tap(related)
+        XCTAssertTrue(app.staticTexts["The recommended feature has its own authorized detail."].waitForExistence(timeout: 8))
+        try await expectRequest("movie-recommended-detail")
+        XCTAssertFalse(shelf.exists)
+        XCTAssertTrue(app.buttons["silo.play"].exists)
+        tap(app.navigationBars.buttons.firstMatch)
+
+        let series = app.descendants(matching: .any)["silo.related.series-recommended-detail"].firstMatch
+        for _ in 0..<6 where !series.isHittable { app.swipeUp() }
+        tap(series)
+        XCTAssertTrue(app.staticTexts["The recommended series still loads without more recommendations."].waitForExistence(timeout: 8))
+        try await expectRequest("series-recommended-detail")
+        XCTAssertFalse(shelf.exists)
+        let completed = try await receipt()
+        XCTAssertEqual(completed.opened, ["movie-recommended-detail", "series-recommended-detail"])
+        XCTAssertEqual(completed.rejections, 0)
+    }
+
+    private struct SiloSimilarReceipt: Decodable {
+        let requests: [String]
+        let opened: [String]
+        let rejections: Int
+    }
+
     private struct VersionReceipt: Decodable {
         let versionReads: Int
     }

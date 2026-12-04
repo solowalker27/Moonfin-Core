@@ -1184,11 +1184,19 @@ private struct SiloCatalogView: View {
 }
 
 struct SiloTitleView: View {
+    private struct SimilarRequest: Equatable {
+        let titleID: String
+        let profile: SiloClient.ProfileIdentity
+        let revision: Int
+    }
+
     let client: SiloClient
     let summary: SiloTitle
     let onSessionError: (any Error) -> Bool
     @State private var detail: SiloTitle?
     @State private var detailsProfile: SiloClient.ProfileIdentity?
+    @State private var detailRevision = 0
+    @State private var related: (request: SimilarRequest, titles: [SiloTitle])?
     @State private var children: [SiloTitle] = []
     @State private var loading = true
     @State private var error: String?
@@ -1197,6 +1205,12 @@ struct SiloTitleView: View {
     @State private var selectedFileID: String?
     @State private var updating = false
     @State private var updateError: String?
+
+    private var similarRequest: SimilarRequest? {
+        guard let detail, detail.id == summary.id, let detailsProfile,
+              [.movie, .series, .episode].contains(detail.kind) else { return nil }
+        return SimilarRequest(titleID: detail.id, profile: detailsProfile, revision: detailRevision)
+    }
 
     var body: some View {
         let title = detail ?? summary
@@ -1237,6 +1251,9 @@ struct SiloTitleView: View {
                         .accessibilityIdentifier("silo.title.\(child.id)")
                     }
                 }
+                if let related, related.request == similarRequest, !related.titles.isEmpty {
+                    SiloSimilarTitlesView(client: client, titles: related.titles, onSessionError: onSessionError)
+                }
                 if loading { ProgressView("Loading Details…") }
                 if let error { SiloLoadError(message: error) { Task { await load() } } }
             }
@@ -1257,6 +1274,9 @@ struct SiloTitleView: View {
             SiloPlayerView(client: client, presentation: selected, onSessionError: onSessionError)
         }
         .task { await load() }
+        .task(id: similarRequest) {
+            if let similarRequest { await loadSimilar(similarRequest) }
+        }
         .refreshable { await load() }
     }
 
@@ -1466,6 +1486,7 @@ struct SiloTitleView: View {
             if summary.kind != .season {
                 detail = try await client.detail(summary, forProfile: profile)
                 detailsProfile = profile
+                detailRevision += 1
             }
             let title = detail ?? summary
             children = try await client.children(of: title)
@@ -1474,6 +1495,22 @@ struct SiloTitleView: View {
             return
         } catch {
             if !onSessionError(error) { self.error = error.localizedDescription }
+        }
+    }
+
+    private func loadSimilar(_ expected: SimilarRequest) async {
+        do {
+            let titles = try await client.similarTitles(to: expected.titleID, forProfile: expected.profile)
+            let active = await client.activeProfile
+            guard !Task.isCancelled, expected == similarRequest, active == expected.profile else { return }
+            related = (expected, titles)
+        } catch is CancellationError {
+            return
+        } catch {
+            let active = await client.activeProfile
+            guard !Task.isCancelled, expected == similarRequest, active == expected.profile else { return }
+            related = nil
+            _ = onSessionError(error)
         }
     }
 
