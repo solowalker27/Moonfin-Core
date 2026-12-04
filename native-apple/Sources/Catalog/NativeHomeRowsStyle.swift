@@ -25,6 +25,10 @@ enum NativeHomeRowsStyle: String, CaseIterable, Identifiable {
         }
     }
 
+    func effectiveImageType(_ desired: NativeHomeRowImageType?, isAudio: Bool) -> NativeHomeRowImageType? {
+        self == .classic && !isAudio ? desired : nil
+    }
+
     struct Presentation {
         let wide: Bool
         let widthScale: CGFloat
@@ -43,7 +47,8 @@ struct NativeHomeMediaRow<Item: Identifiable, Tile: View>: View {
     let prefersWide: Bool
     let identifier: String
     let media: (Item) -> MediaItem
-    @ViewBuilder let tile: (Item, Bool) -> Tile
+    var imageType: NativeHomeRowImageType? = nil
+    @ViewBuilder let tile: (Item, Bool, NativeHomeRowImageType?) -> Tile
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var visible: Item.ID?
     #if os(tvOS)
@@ -52,12 +57,14 @@ struct NativeHomeMediaRow<Item: Identifiable, Tile: View>: View {
 
     var body: some View {
         let audioTypes: Set<String> = ["Audio", "AudioBook", "MusicAlbum", "MusicArtist"]
-        let presentation = style.presentation(prefersWide: prefersWide, isAudio: items.allSatisfy { audioTypes.contains(media($0).type) })
+        let isAudio = items.allSatisfy { audioTypes.contains(media($0).type) }
+        let artwork = style.effectiveImageType(imageType, isAudio: isAudio)
+        let presentation = style.presentation(prefersWide: artwork.map { $0 != .poster } ?? prefersWide, isAudio: isAudio)
         VStack(alignment: .leading, spacing: 12) {
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: CatalogLayout.spacing) {
                     ForEach(items) { item in
-                        card(item, presentation: presentation)
+                        card(item, presentation: presentation, artwork: artwork)
                     }
                 }
                 .scrollTargetLayout()
@@ -88,9 +95,11 @@ struct NativeHomeMediaRow<Item: Identifiable, Tile: View>: View {
     }
 
     @ViewBuilder
-    private func card(_ item: Item, presentation: NativeHomeRowsStyle.Presentation) -> some View {
+    private func card(_ item: Item, presentation: NativeHomeRowsStyle.Presentation,
+                      artwork: NativeHomeRowImageType?) -> some View {
         let width = presentation.wide ? CatalogLayout.wideShelfWidth(sizeClass) : CatalogLayout.posterWidth(sizeClass)
-        let content = tile(item, presentation.wide).frame(width: width * presentation.widthScale)
+        let widthScale = artwork == .banner ? 1.4 : presentation.widthScale
+        let content = tile(item, presentation.wide, artwork).frame(width: width * widthScale)
         #if os(tvOS)
         if presentation.showsDetails { content.focused($focused, equals: item.id) }
         else { content }

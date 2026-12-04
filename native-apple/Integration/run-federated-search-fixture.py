@@ -40,6 +40,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
     seasonal_suggestions = False
     media_bar_logo = False
     media_bar_layout = False
+    home_row_images = False
     seasonal_seerr_authorized = False
     seasonal_seerr_details = []
     seasonal_movie_requests = []
@@ -63,6 +64,18 @@ class FixtureHandler(BaseHTTPRequestHandler):
         server, path, query = target
         if path == "/System/Info/Public":
             self.reply({"ServerName": f"{server.title()} Fixture"})
+            return
+        if self.home_row_images and server == "scope" and path.startswith("/Items/row-art/Images/"):
+            image_type = path.rsplit("/", 1)[1]
+            tag = {"Primary": "row-poster", "Banner": "row-banner", "Thumb": "row-thumb"}.get(image_type)
+            if not tag or query.get("ApiKey") != ["scope-fixture-token"] or query.get("tag") != [tag]:
+                self.send_error(422)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(self.genre_png)))
+            self.end_headers()
+            self.wfile.write(self.genre_png)
             return
         if self.media_bar_layout and server == "scope" and path in (
                 "/Items/gallery-first/Images/Backdrop/0", "/Items/gallery-next/Images/Backdrop/0"):
@@ -137,6 +150,10 @@ class FixtureHandler(BaseHTTPRequestHandler):
             self.reply({"enabled": True, "authenticated": self.seasonal_seerr_authorized, "seerrUserId": 13})
         elif self.seasonal_suggestions and server == "scope" and path.startswith("/Moonfin/Seerr/Api/"):
             self.seasonal_seerr_api(path.removeprefix("/Moonfin/Seerr/Api/"))
+        elif self.home_row_images and server == "scope" and path == "/Users/fixture/Items/Latest":
+            self.page([] if "ParentId" in query else [self.row_artwork_film()])
+        elif self.home_row_images and server == "scope" and path == "/Users/fixture/Items/row-art":
+            self.reply(self.row_artwork_film())
         elif self.media_bar_layout and server == "scope" and path == "/Users/fixture/Items/Latest":
             self.page([self.gallery_film("first"), self.gallery_film("next")])
         elif self.media_bar_layout and server == "scope" and path in (
@@ -629,6 +646,11 @@ class FixtureHandler(BaseHTTPRequestHandler):
         return {"Id": item_id, "Name": f"{key.title()} Gallery Film", "Type": "Movie",
                 "BackdropImageTags": [f"{item_id}-art"]}
 
+    @staticmethod
+    def row_artwork_film():
+        return {"Id": "row-art", "Name": "Row Artwork Film", "Type": "Movie",
+                "ImageTags": {"Primary": "row-poster", "Thumb": "row-thumb", "Banner": "row-banner"}}
+
     def page(self, items):
         self.reply({"Items": items, "TotalRecordCount": len(items)})
 
@@ -661,6 +683,7 @@ if __name__ == "__main__":
     parser.add_argument("--seasonal-suggestions", action="store_true")
     parser.add_argument("--media-bar-logo", action="store_true")
     parser.add_argument("--media-bar-layout", action="store_true")
+    parser.add_argument("--home-row-images", action="store_true")
     args = parser.parse_args()
     FixtureHandler.latest_paging = args.latest_paging
     FixtureHandler.latest_visibility = args.latest_visibility
@@ -681,6 +704,7 @@ if __name__ == "__main__":
     FixtureHandler.seasonal_suggestions = args.seasonal_suggestions
     FixtureHandler.media_bar_logo = args.media_bar_logo
     FixtureHandler.media_bar_layout = args.media_bar_layout
+    FixtureHandler.home_row_images = args.home_row_images
     with ThreadingHTTPServer(("127.0.0.1", args.port), FixtureHandler) as server:
         print(f"MOONFIN_FEDERATED_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

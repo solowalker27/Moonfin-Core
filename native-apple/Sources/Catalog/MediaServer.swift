@@ -474,6 +474,23 @@ struct MediaServer: Sendable {
         return try? url(path: path, query: query)
     }
 
+    func homeRowArtwork(for item: MediaItem, type: NativeHomeRowImageType) -> URL? {
+        if type == .poster { return artwork(for: item, wide: false) }
+        if type == .thumb, ["Episode", "Video", "MusicVideo"].contains(item.type), item.imageTags?["Primary"] != nil {
+            return artwork(for: item, wide: false)
+        }
+        if session.kind == .plex { return artwork(for: item, wide: true) }
+        let kinds = type == .banner ? ["Banner", "Thumb"] : ["Thumb"]
+        if let kind = kinds.first(where: { item.imageTags?[$0]?.isEmpty == false }), let tag = item.imageTags?[kind] {
+            return try? url(path: ["Items", item.id, "Images", kind], query: [
+                URLQueryItem(name: "maxWidth", value: type == .banner ? "1600" : "1200"),
+                URLQueryItem(name: "quality", value: "88"), URLQueryItem(name: "tag", value: tag),
+                URLQueryItem(name: session.kind.artworkTokenParameter, value: session.token),
+            ])
+        }
+        return artwork(for: item, wide: type == .thumb || item.backdropImageTags?.isEmpty == false)
+    }
+
     func titleLogoArtwork(for item: MediaItem) -> URL? {
         guard let tag = item.imageTags?["Logo"]?.trimmingCharacters(in: .whitespacesAndNewlines),
               !tag.isEmpty else { return nil }

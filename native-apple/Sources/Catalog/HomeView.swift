@@ -279,10 +279,10 @@ struct HomeView: View {
                 guard let context = discoverContext, context.session == navigation.client.server.session,
                       context.companion == navigation.client.companion else { return }
                 seasonalSeerrDenial = SeasonalSeerrDenial(context: context)
-            }, open: open, rowStyle: rowStyle)
+            }, open: open, rowStyle: rowStyle, imageType: rowImageType(HomeLayout.seasonal))
         } else {
             let shelf = CatalogModel.Shelf(title: row.title, items: row.items.map(catalog.resolved), stableID: HomeLayout.seasonal)
-            MediaShelf(catalog: catalog, shelf: shelf, open: open, rowStyle: rowStyle)
+            MediaShelf(catalog: catalog, shelf: shelf, open: open, rowStyle: rowStyle, imageType: rowImageType(HomeLayout.seasonal))
         }
     }
 
@@ -407,6 +407,26 @@ struct HomeView: View {
     private var enabledSupplements: Set<HomeSupplement> {
         guard !kidsModePolicy.enabled else { return [] }
         return Set(HomeSupplement.allCases.filter { layout.isEnabled(row: $0.id, accountID: accountID) })
+    }
+
+    private var imageTypeRows: [HomeLayoutEditor.Row] {
+        guard rowStyle == .classic else { return [] }
+        let catalogRowIDs: Set<String> = [HomeLayout.resume, HomeLayout.nextUp, HomeLayout.latest,
+                                          HomeLayout.recentlyReleased, HomeLayout.rewatch, HomeLayout.seasonal]
+        let shelves = visibleShelves
+        let musicLibraries = Set(catalog.libraries.filter { ["music", "audiobooks"].contains($0.collectionType ?? "") }
+            .map { HomeLayout.latestInLibrary($0.id) })
+        return availableRows.filter { row in
+            if let shelf = shelves[row.id] {
+                return shelf.items.contains { !["Audio", "AudioBook", "MusicAlbum", "MusicArtist"].contains($0.type) }
+            }
+            if HomeLayout.isLatestInLibrary(row.id) { return !musicLibraries.contains(row.id) }
+            return catalogRowIDs.contains(row.id)
+        }
+    }
+
+    private func rowImageType(_ row: String) -> NativeHomeRowImageType? {
+        layout.imageType(row: row, accountID: accountID)
     }
 
     private var visibleShelves: [String: CatalogModel.Shelf] {
@@ -553,7 +573,7 @@ struct HomeView: View {
                                 FederatedHomeActivityShelf(title: isResume ? "Continue Watching" : "Next Up",
                                                            identifier: isResume ? "home.federated-resume" : "home.federated-next-up",
                                                            hits: hits, catalog: catalog, open: openFederatedHomeHit,
-                                                           hide: isResume ? hide : nil, rowStyle: rowStyle)
+                                                           hide: isResume ? hide : nil, rowStyle: rowStyle, imageType: rowImageType(row))
                             } else if let shelf = latest[row] {
                                 recentShelf(shelf, section: .added)
                             } else if row == HomeLayout.recentlyReleased {
@@ -569,7 +589,7 @@ struct HomeView: View {
                             } else if let shelf = shelves[row] {
                                 MediaShelf(catalog: catalog, shelf: shelf, open: open,
                                            hideFromContinueWatching: row == HomeLayout.resume && !kidsModePolicy.enabled ? hide : nil,
-                                           seeAll: customRows.first { $0.id == row }.map(customRowAction), rowStyle: rowStyle)
+                                           seeAll: customRows.first { $0.id == row }.map(customRowAction), rowStyle: rowStyle, imageType: rowImageType(row))
                             } else if let managed = seerrShelf(for: row), let navigation = seerrHome.navigation {
                                 SeerrManagedHomeShelf(shelf: managed, navigation: navigation)
                             } else if let chart = chart(for: row), let query = chartQuery {
@@ -638,7 +658,7 @@ struct HomeView: View {
             HomeLayoutEditor(accountID: accountID, rows: availableRows, customCatalog: catalog,
                              includesReleaseOptions: calendarAvailability != nil, externalRowsFeature: externalRowsFeature,
                              includesLatestOptions: catalog.server != nil, includesSeasonalOptions: includesSeasonalOptions,
-                             latestSettingsAccounts: accounts, onLatestSettingsSaved: {
+                             imageTypeRows: imageTypeRows, latestSettingsAccounts: accounts, onLatestSettingsSaved: {
                                  cancelLatestPages()
                                  recentShelves.removeAll()
                                  await catalog.loadHome(force: true)
@@ -869,7 +889,8 @@ struct HomeView: View {
     private func recentShelf(_ shelf: FederatedHomeLatest.Row, section: RecentHomeSection) -> some View {
         FederatedHomeLatestShelf(row: shelf, catalog: catalog, loading: federatedLatestPages[shelf.id] != nil,
                                  open: openFederatedHomeHit, browse: { browseLatestLibrary(shelf) },
-                                 loadMore: { loadMoreRecentShelf(shelf, section: section) }, rowStyle: rowStyle)
+                                 loadMore: { loadMoreRecentShelf(shelf, section: section) }, rowStyle: rowStyle,
+                                 imageType: rowImageType(section == .released ? HomeLayout.recentlyReleased : shelf.id))
     }
 
     private func loadRecentShelves(_ section: RecentHomeSection) async {
@@ -971,6 +992,7 @@ struct HomeLayoutEditor: View {
     var externalRowsFeature: ExternalHomeRowsFeature? = nil
     var includesLatestOptions = false
     var includesSeasonalOptions = false
+    var imageTypeRows: [Row] = []
     var latestSettingsAccounts: Accounts? = nil
     var onLatestSettingsSaved: (() async -> Void)? = nil
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
@@ -1051,6 +1073,16 @@ struct HomeLayoutEditor: View {
                             Label("External Rows", systemImage: "list.bullet.rectangle")
                         }
                         .accessibilityIdentifier("home.external-rows.manage")
+                    }
+                }
+                if !imageTypeRows.isEmpty {
+                    Section {
+                        NavigationLink {
+                            HomeRowImageTypesView(rows: imageTypeRows, accountID: accountID)
+                        } label: {
+                            Label("Image Type per Row", systemImage: "photo.on.rectangle")
+                        }
+                        .accessibilityIdentifier("home.imageTypes")
                     }
                 }
                 Section("Rows") {

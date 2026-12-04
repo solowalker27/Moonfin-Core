@@ -8,6 +8,7 @@ struct FederatedHomeLatestShelf: View {
     let browse: () -> Void
     let loadMore: () -> Void
     var rowStyle = NativeHomeRowsStyle.classic
+    var imageType: NativeHomeRowImageType? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -30,13 +31,13 @@ struct FederatedHomeLatestShelf: View {
                 }
             }
             .padding(.horizontal, CatalogLayout.inset)
-            NativeHomeMediaRow(items: row.cards, style: rowStyle, prefersWide: false, identifier: row.id, media: \.primary.item) { card, wide in
+            NativeHomeMediaRow(items: row.cards, style: rowStyle, prefersWide: false, identifier: row.id, media: \.primary.item, imageType: imageType) { card, wide, artwork in
                 let hit = card.primary
                 let count = Set(card.copies.map(\.session.accountID)).count
                 let source = count > 1 ? "\(count) servers" : hit.session.serverName
                 VStack(alignment: .leading, spacing: 5) {
                     MediaTile(catalog: hit.session == catalog.server?.session ? catalog : CatalogModel(session: hit.session),
-                              item: hit.item, wide: wide) { _ in open(hit) }
+                              item: hit.item, wide: wide, homeImageType: artwork) { _ in open(hit) }
                         .accessibilityHint(source)
                     Text(source).font(.caption).foregroundStyle(.secondary).lineLimit(1).accessibilityHidden(true)
                 }

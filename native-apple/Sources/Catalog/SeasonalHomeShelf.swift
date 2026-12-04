@@ -9,6 +9,7 @@ struct SeasonalHomeShelf: View {
     let denied: () -> Void
     let open: (MediaItem) -> Void
     let rowStyle: NativeHomeRowsStyle
+    var imageType: NativeHomeRowImageType? = nil
 
     private enum Card: Identifiable {
         case owned(MediaItem)
@@ -36,12 +37,12 @@ struct SeasonalHomeShelf: View {
                 .font(.title2.bold())
                 .accessibilityAddTraits(.isHeader)
                 .padding(.horizontal, CatalogLayout.inset)
-            NativeHomeMediaRow(items: cards, style: rowStyle, prefersWide: false, identifier: HomeLayout.seasonal, media: \.media) { card, wide in
+            NativeHomeMediaRow(items: cards, style: rowStyle, prefersWide: false, identifier: HomeLayout.seasonal, media: \.media, imageType: imageType) { card, wide, artwork in
                 switch card {
                 case .owned(let item):
-                    MediaTile(catalog: catalog, item: item, wide: wide, open: open)
+                    MediaTile(catalog: catalog, item: item, wide: wide, homeImageType: artwork, open: open)
                 case .suggestion(let suggestion):
-                    suggestionLink(suggestion, wide: wide)
+                    suggestionLink(suggestion, wide: wide, artwork: artwork)
                 }
             }
         }
@@ -50,13 +51,13 @@ struct SeasonalHomeShelf: View {
         #endif
     }
 
-    private func suggestionLink(_ suggestion: SeasonalHomeSuggestion, wide: Bool) -> some View {
+    private func suggestionLink(_ suggestion: SeasonalHomeSuggestion, wide: Bool, artwork: NativeHomeRowImageType?) -> some View {
         NavigationLink {
             SeasonalSeerrDestination(suggestion: suggestion, navigation: navigation, accounts: accounts, denied: denied)
         } label: {
             VStack(alignment: .leading, spacing: 6) {
                 Color.clear
-                    .aspectRatio(wide ? 16.0 / 9 : 2.0 / 3, contentMode: .fit)
+                    .aspectRatio(artwork?.aspectRatio ?? (wide ? 16.0 / 9 : 2.0 / 3), contentMode: .fit)
                     .overlay { ReleaseCalendarArtworkView(url: suggestion.artwork) }
                     .clipShape(.rect(cornerRadius: 13))
                 Text(suggestion.title.name).font(.subheadline.weight(.semibold)).lineLimit(2)

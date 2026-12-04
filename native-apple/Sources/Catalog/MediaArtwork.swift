@@ -5,12 +5,15 @@ struct MediaArtwork: View {
     let item: MediaItem
     var wide = false
     var prominent = false
+    var homeImageType: NativeHomeRowImageType? = nil
 
     var body: some View {
         GeometryReader { geometry in
             let size = geometry.size
             Group {
-                if let url = catalog.server?.artwork(for: item, wide: wide) {
+                if let server = catalog.server,
+                   let url = homeImageType.flatMap({ server.homeRowArtwork(for: item, type: $0) })
+                        ?? server.artwork(for: item, wide: wide) {
                     AsyncImage(url: url) { phase in
                         if let image = phase.image {
                             image.resizable().scaledToFill()
@@ -48,6 +51,7 @@ struct MediaTile: View {
     let catalog: CatalogModel
     let item: MediaItem
     var wide = false
+    var homeImageType: NativeHomeRowImageType? = nil
     let open: (MediaItem) -> Void
 
     var body: some View {
@@ -56,8 +60,8 @@ struct MediaTile: View {
         Button(action: activate) {
             VStack(alignment: .leading, spacing: 6) {
                 Color.clear
-                    .aspectRatio(wide ? 16 / 9.0 : aspectRatio, contentMode: .fit)
-                    .overlay { MediaArtwork(catalog: catalog, item: current, wide: wide) }
+                    .aspectRatio(homeImageType?.aspectRatio ?? (wide ? 16 / 9.0 : aspectRatio), contentMode: .fit)
+                    .overlay { MediaArtwork(catalog: catalog, item: current, wide: wide, homeImageType: homeImageType) }
                     .overlay(alignment: .topTrailing) {
                         if current.userData?.isFavorite == true {
                             Image(systemName: "heart.fill")
@@ -114,6 +118,7 @@ struct MediaShelf: View {
     var hideFromContinueWatching: ((MediaItem) -> Void)? = nil
     var seeAll: (() -> Void)? = nil
     var rowStyle = NativeHomeRowsStyle.classic
+    var imageType: NativeHomeRowImageType? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -129,8 +134,9 @@ struct MediaShelf: View {
             }
             .padding(.horizontal, CatalogLayout.inset)
             NativeHomeMediaRow(items: shelf.items, style: rowStyle, prefersWide: shelf.wide,
-                identifier: shelf.id.replacingOccurrences(of: "builtin:", with: ""), media: catalog.resolved) { item, wide in
-                MediaTile(catalog: catalog, item: item, wide: wide, open: open)
+                identifier: shelf.id.replacingOccurrences(of: "builtin:", with: ""), media: catalog.resolved,
+                imageType: imageType) { item, wide, artwork in
+                MediaTile(catalog: catalog, item: item, wide: wide, homeImageType: artwork, open: open)
                     .contextMenu {
                         if let hideFromContinueWatching {
                             Button("Hide from Continue Watching", systemImage: "eye.slash") {

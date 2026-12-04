@@ -29,6 +29,7 @@ struct HomeLayout {
         var genreOptions: FederatedHomeGenres.Options?
         var studioOptions: HomeStudioShelf.Options?
         var seasonalHomePreferences: SeasonalHomePreferences?
+        var imageTypes: [String: String]?
     }
 
     private var accounts: [String: AccountLayout]
@@ -46,6 +47,17 @@ struct HomeLayout {
     }
 
     static func isLatestInLibrary(_ row: String) -> Bool { row.hasPrefix("library:") }
+
+    func imageType(row: String, accountID: String) -> NativeHomeRowImageType? {
+        guard let value = accounts[accountID]?.imageTypes?[row] else { return nil }
+        return NativeHomeRowImageType(rawValue: value)
+    }
+
+    mutating func setImageType(_ type: NativeHomeRowImageType?, row: String, accountID: String) {
+        var images = accounts[accountID]?.imageTypes ?? [:]
+        images[row] = type?.rawValue
+        accounts[accountID, default: AccountLayout()].imageTypes = images.isEmpty ? nil : images
+    }
 
     func latestOptions(accountID: String) -> FederatedHomeLatest.Options {
         accounts[accountID]?.latestOptions ?? .init()
