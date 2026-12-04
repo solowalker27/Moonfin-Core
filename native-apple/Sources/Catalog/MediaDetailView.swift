@@ -45,6 +45,7 @@ struct MediaDetailView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.locale) private var locale
     @Environment(\.kidsModePolicy) private var kidsModePolicy
+    @Environment(\.featuredMediaBarPlaybackIntent) private var featuredPlaybackIntent
     @Environment(\.quickLookActions) private var quickLookActions
     #if os(iOS)
     @Environment(DownloadLibrary.self) private var downloads
@@ -872,15 +873,13 @@ struct MediaDetailView: View {
 
     @ViewBuilder private var primaryPlaybackAction: some View {
         if current.isPlayable {
-            Button { play(itemForPlayback) } label: {
+            Button(action: startPrimaryPlayback) {
                 Label(current.progress > 0 ? "Resume" : "Play", systemImage: "play.fill")
             }
             .buttonStyle(.borderedProminent)
             .accessibilityIdentifier("detail.play")
-        } else if let playContainer, let kind = ContainerPlaybackPlan.Kind(current) {
-            Button {
-                prepareContainerPlayback(onReady: playContainer)
-            } label: {
+        } else if playContainer != nil, let kind = ContainerPlaybackPlan.Kind(current) {
+            Button(action: startPrimaryPlayback) {
                 if playbackPreparation != nil {
                     ProgressView("Preparing Playback")
                 } else {
@@ -890,6 +889,16 @@ struct MediaDetailView: View {
             .buttonStyle(.borderedProminent)
             .disabled(playbackPreparation != nil)
             .accessibilityIdentifier("detail.play-container")
+        }
+    }
+
+    private func startPrimaryPlayback() {
+        featuredPlaybackIntent?.cancel(for: item.id)
+        guard kidsModePolicy.allows(current), kidsModePolicy.allows(.play) else { return }
+        if current.isPlayable {
+            play(itemForPlayback)
+        } else if let playContainer, ContainerPlaybackPlan.Kind(current) != nil {
+            prepareContainerPlayback(onReady: playContainer)
         }
     }
 
@@ -1157,6 +1166,10 @@ struct MediaDetailView: View {
             loaded.seasonContextID = item.seasonContextID
             loaded.seasonContextNumber = item.seasonContextNumber
             fetched = loaded
+            let accountID = catalog.server?.session.accountID ?? "demo"
+            if featuredPlaybackIntent?.take(authorized: loaded, accountID: accountID, policy: kidsModePolicy) == true {
+                startPrimaryPlayback()
+            }
         } catch where Task.isCancelled {
             return
         } catch {

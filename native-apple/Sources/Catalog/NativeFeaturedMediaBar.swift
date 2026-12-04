@@ -57,6 +57,7 @@ struct NativeFeaturedMediaBar: View {
     var open: ((NativeMediaBarSlide) -> Void)?
     @Binding var selection: FeaturedMediaBarSelection
     var onFocusChanged: ((Bool) -> Void)? = nil
+    var playbackAction: ((NativeMediaBarSlide) -> (() -> Void)?)? = nil
     var previewPlayer: AVPlayer? = nil
     var releaseBadges: [String: NativeMediaBarReleaseBadge] = [:]
     var ratingOptions = NativeMediaBarRatingPreferences()
@@ -142,6 +143,7 @@ struct NativeFeaturedMediaBar: View {
         .accessibilityHint(active ? "Opens details" : "Shows in Media Bar")
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier(active ? "catalog.featured" : "home.mediaBar.\(mode.id).\(item.id)")
+        .featuredPlaybackAction(active ? playbackAction?(item) : nil)
     }
 
     @ViewBuilder

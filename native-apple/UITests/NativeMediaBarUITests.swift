@@ -802,6 +802,87 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
+    func testAuthenticatedFeaturedPlayResumesAnOwnedMovieAndTheCorrectEpisodeThenReturnsToDetails() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_MEDIA_BAR_ACTIVATION_FIXTURE_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the authenticated native Media Bar activation fixture.")
+        }
+        continueAfterFailure = false
+        let app = launch(arguments: ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                                     "-resumePlayback", "YES"])
+        let server = app.textFields["login.address"]
+        let username = app.textFields["login.username"]
+        for _ in 0..<16 where !server.exists { app.swipeUp(velocity: .fast) }
+        tap(server, in: app)
+        server.typeText(url.appendingPathComponent("scope").absoluteString)
+        tap(username, in: app)
+        username.typeText("fixture-viewer")
+        tap(app.buttons["login.signIn"], in: app)
+
+        let featured = app.buttons["catalog.featured"]
+        let detailsBack = app.navigationBars["Details"].buttons["BackButton"]
+        let close = app.buttons["playback-close"]
+        let play = app.buttons["home.mediaBar.play"]
+        func verifyStarted(_ itemID: String, near expected: Int64) async throws {
+            let status = url.appending(path: "activation-state")
+            for _ in 0..<45 {
+                let (bytes, _) = try await URLSession.shared.data(from: status)
+                if let response = try JSONSerialization.jsonObject(with: bytes) as? [String: [String: Int64]],
+                   let actual = response["starts"]?[itemID] {
+                    XCTAssertEqual(Double(actual), Double(expected), accuracy: 12_000_000)
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(200))
+            }
+            XCTFail("The server did not receive the start report for \(itemID).")
+        }
+
+        XCTAssertTrue(featured.waitForExistence(timeout: 12))
+        tap(openMediaBarSetting(in: app), in: app)
+        let auto = app.switches["settings.mediaBar.autoAdvance"]
+        for _ in 0..<6 where !auto.isHittable { app.swipeUp() }
+        let dx = app.frame.width >= 700 ? max(0.5, 1 - 34 / max(1, auto.frame.width)) : 0.91
+        auto.coordinate(withNormalizedOffset: CGVector(dx: dx, dy: 0.5)).tap()
+        XCTAssertEqual(auto.value as? String, "0")
+        tap(app.navigationBars["Media Bar"].buttons.firstMatch, in: app)
+        openTab("Home", in: app)
+
+        XCTAssertEqual(featured.label, "First Gallery Film")
+        tap(featured, in: app)
+        XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 8))
+        XCTAssertFalse(close.exists)
+        tap(detailsBack, in: app)
+
+        featured.press(forDuration: 0.85)
+        tap(play, in: app)
+        XCTAssertTrue(close.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.buttons["playback.videoFit"].waitForExistence(timeout: 12), app.debugDescription)
+        try await verifyStarted("gallery-first", near: 30_000_000)
+        tap(close, in: app)
+        XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["First Gallery Film"].exists)
+        XCTAssertFalse(close.exists)
+        tap(detailsBack, in: app)
+
+        setHomeMode("makd", from: "Moonfin", in: app)
+        tap(app.buttons["home.mediaBar.next"], in: app)
+        XCTAssertEqual(featured.label, "Featured Fixture Series")
+        XCTAssertTrue(app.buttons["home.mediaBar.details"].exists)
+        tap(play, in: app)
+        let queue = app.buttons["playback.queue"]
+        XCTAssertTrue(queue.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertEqual(queue.value as? String, "Resume This Episode")
+        XCTAssertTrue(app.buttons["playback.videoFit"].waitForExistence(timeout: 12), app.debugDescription)
+        try await verifyStarted("featured-resume-episode", near: 70_000_000)
+        tap(close, in: app)
+        XCTAssertTrue(app.buttons["detail.play-container"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Featured Fixture Series"].exists)
+        XCTAssertFalse(close.exists)
+        tap(detailsBack, in: app)
+        XCTAssertEqual(featured.label, "Featured Fixture Series")
+    }
+
+    @MainActor
     private func mediaBarPixels(in screenshot: XCUIScreenshot) throws -> [UInt8] {
         let image = try XCTUnwrap(screenshot.image.cgImage)
         let dimensions = 70

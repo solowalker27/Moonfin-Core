@@ -111,6 +111,7 @@ struct HomeView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @Environment(\.catalogIsAtRoot) private var atCatalogRoot
+    @Environment(\.catalogPlayFeatured) private var catalogPlayFeatured
     @Environment(\.calendar) private var calendar
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.locale) private var locale
@@ -1137,13 +1138,20 @@ struct HomeView: View {
         }
     }
 
+    private func playFeatured(_ slide: NativeMediaBarSlide) {
+        guard let catalogPlayFeatured, catalog.isDemo || accounts.active == catalog.server?.session,
+              let item = NativeMediaBarActivation.playableItem(from: slide, policy: kidsModePolicy) else { return }
+        catalogPlayFeatured(.init(item: catalog.resolved(item), accountID: accountID))
+    }
+
     private func featuredBar(height: CGFloat) -> some View {
         let preferences = NativeMediaBarPreferences(data: mediaBarData)
         return NativeHomeMediaBar(catalog: catalog, titles: featuredTitles, mode: mediaBarMode,
                            height: height, inset: CatalogLayout.inset, options: preferences.rotation(for: accountID),
                            previewOptions: preferences.preview(for: accountID), releaseBadges: featuredReleaseBadges,
                            ratingOptions: preferences.ratingPresentation(for: accountID), ratingScores: featuredRatingScores,
-                           browsingHome: allowsFeaturedRotation && !editingLayout, open: openFeatured, selection: $featuredSelection)
+                           browsingHome: allowsFeaturedRotation && !editingLayout, open: openFeatured,
+                           play: catalogPlayFeatured == nil ? nil : playFeatured, selection: $featuredSelection)
     }
 
     private var heroHeight: CGFloat {

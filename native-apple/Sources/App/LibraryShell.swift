@@ -994,6 +994,10 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
                 .environment(\.remoteCatalogFocus, remoteEnabled && path.isEmpty ? remote : nil)
                 .environment(\.catalogIsAtRoot, path.isEmpty)
                 .navigationDestination(for: MediaItem.self, destination: destination)
+                .navigationDestination(for: NativeMediaBarActivation.Intent.self) { intent in
+                    destination(intent.item)
+                        .environment(\.featuredMediaBarPlaybackIntent, intent)
+                }
                 .navigationDestination(for: GenreCategory.self) { genre in
                     if let genreCatalog, !kidsModePolicy.enabled {
                         LibraryItemsView(catalog: genreCatalog, library: nil, open: open,
@@ -1002,6 +1006,7 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
                 }
         }
         .environment(\.catalogDetailDestination, { item in AnyView(destination(item)) })
+        .environment(\.catalogPlayFeatured, openAndPlayFeatured)
         .environment(\.quickLookLibraryLink, NativeQuickLookLibraryLink(offersPreview: offersQuickLook, open: open))
         .task {
             if let item = initialQuickLook {
@@ -1039,6 +1044,12 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
 
     private func offersQuickLook(_ item: MediaItem) -> Bool {
         kidsModePolicy.allows(item) && quickLookRouter?.style.opensQuickLook(for: item.type) == true
+    }
+
+    private func openAndPlayFeatured(_ intent: NativeMediaBarActivation.Intent) {
+        guard path.isEmpty,
+              NativeMediaBarActivation.playableItem(from: .local(intent.item), policy: kidsModePolicy) != nil else { return }
+        path.append(intent)
     }
 
     private func openPage(_ item: MediaItem) {

@@ -36,12 +36,14 @@ struct NativeHomeMediaBar: View {
     let ratingScores: [MediaBarMDBListClient.Title: MediaBarMDBListClient.Scores]
     let browsingHome: Bool
     let open: (NativeMediaBarSlide) -> Void
+    let play: ((NativeMediaBarSlide) -> Void)?
     @Binding var selection: FeaturedMediaBarSelection
 
     @AppStorage(CaptionAppearance.storageKey) private var captionAppearance = Data()
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.locale) private var locale
     @Environment(\.catalogIsAtRoot) private var atCatalogRoot
+    @Environment(\.kidsModePolicy) private var kidsModePolicy
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
@@ -105,7 +107,8 @@ struct NativeHomeMediaBar: View {
             Group {
                 if mode.supportsMultipleTitles {
                     NativeFeaturedMediaBar(catalog: catalog, titles: titles, mode: mode, height: height, inset: inset,
-                                           open: open, selection: $selection, onFocusChanged: { railFocused = $0 },
+                                           open: showDetails, selection: $selection, onFocusChanged: { railFocused = $0 },
+                                           playbackAction: playbackAction,
                                            previewPlayer: previewPlayer, releaseBadges: releaseBadges, ratingOptions: ratingOptions,
                                            ratingScores: ratingScores)
                 } else if let active = selection.active(in: titles) {
@@ -120,6 +123,11 @@ struct NativeHomeMediaBar: View {
                         .allowsHitTesting(false)
                 }
             }
+            #if os(iOS)
+            if NativeMediaBarActivation.showsVisibleActions(mode), let active = selection.active(in: titles) {
+                visibleActions(for: active)
+            }
+            #endif
             if titles.count > 1, let index = selection.activeIndex(in: titles) {
                 controls(index: index)
             }
@@ -155,7 +163,7 @@ struct NativeHomeMediaBar: View {
             if let lastArtworkSwipe,
                lastArtworkSwipe.duration(to: ContinuousClock().now) < .milliseconds(300) { return }
             #endif
-            open(item)
+            showDetails(item)
         } label: {
             NativeMediaBarCard(catalog: catalog, item: item, mode: mode, height: height, inset: inset,
                                previewPlayer: previewPlayer, releaseBadge: releaseBadges[item.id], ratings: ratings)
@@ -172,8 +180,39 @@ struct NativeHomeMediaBar: View {
                                                              playingTrailer: previewPlayer != nil, locale: locale))
         .accessibilityHint("Opens details")
         .accessibilityIdentifier("catalog.featured")
+        .featuredPlaybackAction(playbackAction(for: item))
         .padding(.horizontal, inset)
     }
+
+    private func showDetails(_ item: NativeMediaBarSlide) {
+        preview.stop()
+        open(item)
+    }
+
+    private func playbackAction(for item: NativeMediaBarSlide) -> (() -> Void)? {
+        guard let play, NativeMediaBarActivation.playableItem(from: item, policy: kidsModePolicy) != nil else { return nil }
+        return {
+            guard browsingHome, atCatalogRoot else { return }
+            preview.stop()
+            play(item)
+        }
+    }
+
+    #if os(iOS)
+    private func visibleActions(for item: NativeMediaBarSlide) -> some View {
+        HStack {
+            if let play = playbackAction(for: item) {
+                Button("Play", systemImage: "play.fill", action: play)
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("home.mediaBar.play")
+            }
+            Button("Details", systemImage: "info.circle") { showDetails(item) }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("home.mediaBar.details")
+        }
+        .padding(.horizontal, inset)
+    }
+    #endif
 
     private func controls(index: Int) -> some View {
         HStack(spacing: 10) {

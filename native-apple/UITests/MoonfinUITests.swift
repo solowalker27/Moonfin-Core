@@ -727,6 +727,24 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [focused], timeout: timeout), .completed, app.debugDescription)
     }
 
+    func testAppleTVPlayPauseStartsTheFocusedFeaturedTitleAndReturnsToItsDetails() {
+        let app = launchDemo()
+        let remote = XCUIRemote.shared
+        let featured = element("catalog.featured", in: app)
+        XCTAssertTrue(featured.waitForExistence(timeout: timeout))
+        if !featured.hasFocus { remote.press(.down) }
+        XCTAssertTrue(featured.hasFocus, app.debugDescription)
+        XCTAssertEqual(featured.label, movie)
+        remote.press(.playPause)
+
+        let close = element("playback-close", in: app)
+        XCTAssertTrue(close.waitForExistence(timeout: timeout), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(close.waitForNonExistence(timeout: timeout))
+        XCTAssertTrue(element("detail.play", in: app).waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(app.staticTexts[movie].exists)
+    }
+
     // test/ui/library_browse_grid_focus_test.dart and test/ui/navigation/playback_launcher_test.dart
     func testAppleTVRemoteOpensAndClosesFeaturedPlayback() {
         let app = launchDemo()
