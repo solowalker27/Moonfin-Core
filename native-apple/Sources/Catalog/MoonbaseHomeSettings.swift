@@ -139,6 +139,7 @@ struct MoonbaseHomeSettingsClient {
     enum Endpoint {
         case settings, resolved(MoonbaseHomeDeviceProfile), publish(MoonbaseHomeDeviceProfile, MoonbaseHomeSections)
         case publishRowImages(MoonbaseHomeDeviceProfile, MoonbaseHomeRowImages)
+        case publishRatingSources(MoonbaseHomeDeviceProfile, [NativeMediaBarRatingSource])
     }
 
     struct Receipt {
@@ -164,6 +165,8 @@ struct MoonbaseHomeSettingsClient {
             request = try profileRequest(profile, fields: ["homeSections": sections.items()])
         case .publishRowImages(let profile, let images):
             request = try profileRequest(profile, fields: [MoonbaseHomeRowImages.field: images.wire])
+        case .publishRatingSources(let profile, let sources):
+            request = try profileRequest(profile, fields: ["mediaBarMdblistRatingSources": sources.map(\.rawValue)])
         }
         if let authorization = request.value(forHTTPHeaderField: "Authorization"), authorization.hasPrefix("Emby ") {
             request.setValue("MediaBrowser " + authorization.dropFirst("Emby ".count), forHTTPHeaderField: "Authorization")

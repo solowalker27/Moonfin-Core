@@ -295,14 +295,14 @@ struct MediaServer: Sendable {
             return try get(items, ("Ids", ids.joined(separator: ",")), ("Limit", String(ids.count)), ("Fields", "UserData"))
         case .latest(let parentID):
             let path = session.userID.isEmpty ? ["Items", "Latest"] : items + ["Latest"]
-            return try get(path, ("ParentId", parentID), ("Limit", "18"), ("Fields", cardFields))
+            return try get(path, ("ParentId", parentID), ("Limit", "18"), ("Fields", cardFields + ",ProviderIds"))
         case .latestForHome(let parentID, let limit, let includeProviderIDs):
             let details = "Overview,Genres,UserData,DateCreated,SeriesId,SeriesName,SeriesPrimaryImageTag,ChildCount,ParentBackdropItemId,ParentBackdropImageTags"
             let fields = includeProviderIDs ? details + ",ProviderIds" : details
             return try get(items + ["Latest"], ("ParentId", parentID), ("Limit", String(limit)), ("Fields", fields),
                            ("EnableImageTypes", "Primary,Backdrop,Thumb,Banner,Logo"), ("ImageTypeLimit", "1"))
         case .mediaBar(let query):
-            let fields = "Overview,Genres,UserData"
+            let fields = "Overview,Genres,UserData,ProviderIds"
             let imageTypes = "Primary,Backdrop,Logo,Banner"
             switch query {
             case .titles(let parent, let types, let source, let now, let hidesWatched):

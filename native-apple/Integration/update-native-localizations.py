@@ -10,7 +10,7 @@ import re
 ROOT = Path(__file__).resolve().parents[2]
 CATALOG = ROOT / "native-apple" / "Resources" / "Localizable.xcstrings"
 LITERALS = re.compile(
-    r'\b(?:Text|Label|Button|Toggle|Tab|Picker|Section|Link|TextField|ContentUnavailableView|'
+    r'\b(?:Text|Label|Button|Toggle|Tab|Picker|Section|Link|TextField|ContentUnavailableView|LocalizedStringResource|'
     r'navigationTitle|alert|confirmationDialog|accessibilityLabel|accessibilityHint)\s*'
     r'\(\s*(?:title:\s*)?("(?:[^"\\\r\n]|\\.)*")'
 )

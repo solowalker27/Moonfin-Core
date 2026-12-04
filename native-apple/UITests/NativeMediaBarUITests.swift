@@ -430,6 +430,74 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
+    func testAuthenticatedMDBListMediaBarUsesTheChosenOrderAndKeepsServerRatingsWhenUnavailable() throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_MEDIA_BAR_MDBLIST_FIXTURE_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the authenticated Media Bar MDBList fixture.")
+        }
+        continueAfterFailure = false
+        let app = launch(arguments: ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"])
+        let server = app.textFields["login.address"]
+        let username = app.textFields["login.username"]
+        for _ in 0..<16 where !server.exists { app.swipeUp(velocity: .fast) }
+        tap(server, in: app)
+        server.typeText(url.appendingPathComponent("scope").absoluteString)
+        tap(username, in: app)
+        username.typeText("fixture-viewer")
+        tap(app.buttons["login.signIn"], in: app)
+
+        let featured = app.buttons["catalog.featured"]
+        XCTAssertTrue(featured.waitForExistence(timeout: 12))
+        XCTAssertEqual(featured.label, "Fixture Rated Movie")
+        let core = "Community Rating, 7.8 out of 10, Critic Rating, 91%"
+        XCTAssertEqual(featured.value as? String, core)
+
+        func flip(_ toggle: XCUIElement) {
+            let dx = app.frame.width >= 700 ? max(0.5, 1 - 34 / max(1, toggle.frame.width)) : 0.91
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: dx, dy: 0.5)).tap()
+        }
+
+        tap(openMediaBarSetting(in: app), in: app)
+        let auto = app.switches["settings.mediaBar.autoAdvance"]
+        for _ in 0..<6 where !auto.isHittable { app.swipeUp() }
+        flip(auto)
+        XCTAssertEqual(auto.value as? String, "0")
+        let additional = app.switches["settings.mediaBar.additionalRatings"]
+        for _ in 0..<6 where !additional.isHittable { app.swipeUp() }
+        XCTAssertEqual(additional.value as? String, "0")
+        flip(additional)
+        XCTAssertEqual(additional.value as? String, "1")
+        tap(app.buttons["settings.mediaBar.ratingSources"], in: app)
+
+        tap(app.buttons["settings.mediaBar.ratingSources.earlier.imdb"], in: app)
+        let letterboxd = app.switches["settings.mediaBar.ratingSources.enable.letterboxd"]
+        for _ in 0..<8 where !letterboxd.isHittable { app.swipeUp() }
+        flip(letterboxd)
+        XCTAssertEqual(letterboxd.value as? String, "1")
+        tap(app.buttons["settings.mediaBar.ratingSources.save"], in: app)
+        XCTAssertTrue(app.navigationBars["Media Bar"].waitForExistence(timeout: 8))
+        tap(app.navigationBars["Media Bar"].buttons.firstMatch, in: app)
+        openTab("Home", in: app)
+        let complete = "IMDb, 8.6 out of 10, " + core + ", Letterboxd, 4.1 out of 5"
+        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", complete), object: featured)
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 15), .completed)
+        XCTAssertEqual(featured.label, "Fixture Rated Movie")
+
+        tap(app.buttons["home.mediaBar.next"], in: app)
+        XCTAssertEqual(featured.label, "Fixture Ratings Unavailable")
+        XCTAssertEqual(featured.value as? String, "Community Rating, 6.2 out of 10, Critic Rating, 80%")
+        tap(app.buttons["home.mediaBar.previous"], in: app)
+        tap(openMediaBarSetting(in: app), in: app)
+        for _ in 0..<6 where !additional.isHittable { app.swipeUp() }
+        flip(additional)
+        XCTAssertEqual(additional.value as? String, "0")
+        tap(app.navigationBars["Media Bar"].buttons.firstMatch, in: app)
+        openTab("Home", in: app)
+        XCTAssertEqual(featured.value as? String, core)
+        verifyFeaturedTitleOpens(featured, title: "Fixture Rated Movie", in: app)
+    }
+
+    @MainActor
     func testAuthenticatedNewReleasesAttributeEpisodesToTheFeaturedSeriesAndKeepSelectionWhenDisabled() throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_MEDIA_BAR_RELEASES_FIXTURE_URL"],
               let url = URL(string: address), url.host == "127.0.0.1" else {

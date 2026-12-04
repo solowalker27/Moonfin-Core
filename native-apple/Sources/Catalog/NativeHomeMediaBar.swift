@@ -33,6 +33,7 @@ struct NativeHomeMediaBar: View {
     let previewOptions: NativeMediaBarPreviewPreferences
     let releaseBadges: [String: NativeMediaBarReleaseBadge]
     let ratingOptions: NativeMediaBarRatingPreferences
+    let ratingScores: [MediaBarMDBListClient.Title: MediaBarMDBListClient.Scores]
     let browsingHome: Bool
     let open: (NativeMediaBarSlide) -> Void
     @Binding var selection: FeaturedMediaBarSelection
@@ -103,7 +104,8 @@ struct NativeHomeMediaBar: View {
             if mode.supportsMultipleTitles {
                 NativeFeaturedMediaBar(catalog: catalog, titles: titles, mode: mode, height: height, inset: inset,
                                        open: open, selection: $selection, onFocusChanged: { railFocused = $0 },
-                                       previewPlayer: previewPlayer, releaseBadges: releaseBadges, ratingOptions: ratingOptions)
+                                       previewPlayer: previewPlayer, releaseBadges: releaseBadges, ratingOptions: ratingOptions,
+                                       ratingScores: ratingScores)
             } else if let active = selection.active(in: titles) {
                 artwork(active)
             }
@@ -133,7 +135,8 @@ struct NativeHomeMediaBar: View {
     }
 
     private func artwork(_ item: NativeMediaBarSlide) -> some View {
-        let ratings = NativeMediaBarRatingPresentation(slide: item, mode: mode, options: ratingOptions)
+        let additional = MediaBarMDBListClient.Title(item).flatMap { ratingScores[$0] } ?? [:]
+        let ratings = NativeMediaBarRatingPresentation(slide: item, mode: mode, options: ratingOptions, additional: additional)
         return Button {
             #if os(iOS)
             // The artwork button can receive its release alongside the drag.

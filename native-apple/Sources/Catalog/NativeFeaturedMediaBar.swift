@@ -60,6 +60,7 @@ struct NativeFeaturedMediaBar: View {
     var previewPlayer: AVPlayer? = nil
     var releaseBadges: [String: NativeMediaBarReleaseBadge] = [:]
     var ratingOptions = NativeMediaBarRatingPreferences()
+    var ratingScores: [MediaBarMDBListClient.Title: MediaBarMDBListClient.Scores] = [:]
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(tvOS)
@@ -113,7 +114,9 @@ struct NativeFeaturedMediaBar: View {
     }
 
     private func titleButton(_ item: NativeMediaBarSlide, active: Bool, viewportWidth: CGFloat) -> some View {
-        let ratings = active ? NativeMediaBarRatingPresentation(slide: item, mode: mode, options: ratingOptions) : nil
+        let additional = MediaBarMDBListClient.Title(item).flatMap { ratingScores[$0] } ?? [:]
+        let ratings = active ? NativeMediaBarRatingPresentation(slide: item, mode: mode, options: ratingOptions,
+                                                                additional: additional) : nil
         return Button {
             if active {
                 open?(item)

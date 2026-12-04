@@ -27,8 +27,8 @@ final class NativeMediaBarRatingTests: XCTestCase {
         let moonfin = try XCTUnwrap(NativeMediaBarRatingPresentation(slide: slide, mode: .moonfin, options: .init()))
         XCTAssertTrue(moonfin.showsLabels)
         XCTAssertTrue(moonfin.showsBadges)
-        XCTAssertEqual(moonfin.ratings.community, 7.8)
-        XCTAssertEqual(moonfin.ratings.critic, 91)
+        XCTAssertEqual(moonfin.scores.first(where: { $0.source == .community })?.value, 7.8)
+        XCTAssertEqual(moonfin.scores.first(where: { $0.source == .critics })?.value, 91)
         let plain = try XCTUnwrap(NativeMediaBarRatingPresentation(slide: slide, mode: .moonfin,
             options: .init(showsLabels: false, showsBadges: false)))
         XCTAssertEqual(plain.accessibilityDescription(locale: Locale(identifier: "en_US")),
@@ -51,7 +51,7 @@ final class NativeMediaBarRatingTests: XCTestCase {
         let owned = try MediaItem.ratedFixture(community: 6.4, critic: 88)
         let mapped = try XCTUnwrap(NativeMediaBarSlide.fromChart(chart, owned: owned, fallbackBackdrop: nil))
         let outside = try XCTUnwrap(NativeMediaBarSlide.fromChart(chart, owned: nil, fallbackBackdrop: nil))
-        XCTAssertEqual(NativeMediaBarRatingPresentation(slide: mapped, mode: .gallery, options: .init())?.ratings.community, 6.4)
+        XCTAssertEqual(NativeMediaBarRatingPresentation(slide: mapped, mode: .gallery, options: .init())?.scores.first(where: { $0.source == .community })?.value, 6.4)
         XCTAssertNil(NativeMediaBarRatingPresentation(slide: outside, mode: .gallery, options: .init()))
     }
 }

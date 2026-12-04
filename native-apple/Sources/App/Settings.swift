@@ -351,8 +351,21 @@ struct MoonfinSettingsView: View {
                             }
                         }
                         let mode = mediaBarMode.wrappedValue
-                        if mode.supportsRatingLabels || mode.supportsRatingBadges {
+                        if mode.supportsRatings {
                             Section("Ratings") {
+                                if !kidsModePolicy.enabled, let context = accounts.featureMoonbaseContext(for: accounts.active) {
+                                    let extra = mediaBarRatingPresentation(\.enablesAdditionalRatings)
+                                    Toggle("Additional Ratings", isOn: extra)
+                                        .accessibilityIdentifier("settings.mediaBar.additionalRatings")
+                                    if extra.wrappedValue {
+                                        NavigationLink("Rating Sources") {
+                                            NativeMediaBarRatingSourceEditor(accounts: accounts, context: context,
+                                                options: NativeMediaBarPreferences(data: mediaBarData)
+                                                    .ratingPresentation(for: context.session.accountID))
+                                        }
+                                        .accessibilityIdentifier("settings.mediaBar.ratingSources")
+                                    }
+                                }
                                 if mode.supportsRatingLabels {
                                     Toggle("Rating Labels", isOn: mediaBarRatingPresentation(\.showsLabels))
                                         .accessibilityIdentifier("settings.mediaBar.ratingLabels")

@@ -36,6 +36,14 @@ struct HomeView: View {
         let revision: Int
     }
 
+    private struct FeaturedRatingsLoad: Equatable {
+        let context: MoonbaseFeatureContext
+        let titles: [MediaBarMDBListClient.Title]
+        let sources: [NativeMediaBarRatingSource]
+        let sourceRevision: UUID?
+        let revision: Int
+    }
+
     private struct FeaturedSourceLoad: Equatable {
         let session: ServerSession
         let settings: NativeMediaBarSourceSettings
@@ -121,6 +129,7 @@ struct HomeView: View {
     @State private var featuredSource: (FeaturedSourceLoad, [NativeMediaBarSlide])?
     @State private var featuredOutsideTitle: NativeMediaBarSlide?
     @State private var featuredReleases: (FeaturedReleaseLoad, [String: NativeMediaBarReleaseBadge])?
+    @State private var featuredRatings: (FeaturedRatingsLoad, [MediaBarMDBListClient.Title: MediaBarMDBListClient.Scores])?
     @State private var editingLayout = false
     @State private var supplements: [HomeSupplement: [MediaItem]] = [:]
     @State private var recommendations: [HomeRecommendationShelf] = []
@@ -189,6 +198,25 @@ struct HomeView: View {
     private var featuredReleaseBadges: [String: NativeMediaBarReleaseBadge] {
         guard let featuredReleaseLoad, let featuredReleases, featuredReleases.0 == featuredReleaseLoad else { return [:] }
         return featuredReleases.1
+    }
+
+    private var featuredRatingsLoad: FeaturedRatingsLoad? {
+        guard allowsFeaturedRotation, atCatalogRoot, scenePhase == .active, !kidsModePolicy.enabled,
+              mediaBarMode.supportsRatings, layout.isEnabled(row: HomeLayout.featured, accountID: accountID),
+              let session = catalog.server?.session, accounts.active == session,
+              let context = accounts.featureMoonbaseContext(for: session) else { return nil }
+        let options = NativeMediaBarPreferences(data: mediaBarData).ratingPresentation(for: accountID)
+        guard options.requestsAdditionalScores else { return nil }
+        var seen = Set<MediaBarMDBListClient.Title>()
+        let titles = featuredTitles.compactMap(MediaBarMDBListClient.Title.init).filter { seen.insert($0).inserted }
+        guard !titles.isEmpty else { return nil }
+        return FeaturedRatingsLoad(context: context, titles: titles, sources: options.sources,
+                                   sourceRevision: options.sourceRevision, revision: max(1, catalog.homeRevision))
+    }
+
+    private var featuredRatingScores: [MediaBarMDBListClient.Title: MediaBarMDBListClient.Scores] {
+        guard let featuredRatingsLoad, let featuredRatings, featuredRatings.0 == featuredRatingsLoad else { return [:] }
+        return featuredRatings.1
     }
 
     private var pinnedLibraries: [MediaItem] { layout.pinned(in: catalog.libraries, accountID: accountID) }
@@ -784,6 +812,7 @@ struct HomeView: View {
         .task { await catalog.loadHome() }
         .task(id: featuredSourceLoad) { await loadFeaturedSource(featuredSourceLoad) }
         .task(id: featuredReleaseLoad) { await loadFeaturedReleases(featuredReleaseLoad) }
+        .task(id: featuredRatingsLoad) { await loadFeaturedRatings(featuredRatingsLoad) }
         .task(id: federatedActivityLoad(for: HomeLayout.resume)) {
             await loadFederatedActivity(federatedActivityLoad(for: HomeLayout.resume), row: HomeLayout.resume)
         }
@@ -1093,6 +1122,13 @@ struct HomeView: View {
         featuredReleases = (request, badges)
     }
 
+    private func loadFeaturedRatings(_ request: FeaturedRatingsLoad?) async {
+        guard let request, featuredRatings?.0 != request else { return }
+        let scores = await MediaBarMDBListClient(context: request.context).load(request.titles)
+        guard !Task.isCancelled, featuredRatingsLoad == request else { return }
+        featuredRatings = (request, scores)
+    }
+
     private func openFeatured(_ slide: NativeMediaBarSlide) {
         if let item = slide.localItem {
             open(catalog.resolved(item))
@@ -1106,7 +1142,7 @@ struct HomeView: View {
         return NativeHomeMediaBar(catalog: catalog, titles: featuredTitles, mode: mediaBarMode,
                            height: height, inset: CatalogLayout.inset, options: preferences.rotation(for: accountID),
                            previewOptions: preferences.preview(for: accountID), releaseBadges: featuredReleaseBadges,
-                           ratingOptions: preferences.ratingPresentation(for: accountID),
+                           ratingOptions: preferences.ratingPresentation(for: accountID), ratingScores: featuredRatingScores,
                            browsingHome: allowsFeaturedRotation && !editingLayout, open: openFeatured, selection: $featuredSelection)
     }
 
