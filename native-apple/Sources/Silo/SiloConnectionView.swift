@@ -547,6 +547,12 @@ private struct SiloBrowserView: View {
                             Label("Favorites", systemImage: "heart")
                         }
                         .accessibilityIdentifier("silo.favorites")
+                        NavigationLink {
+                            SiloCollectionsView(client: client, scope: .personal, onSessionError: onSessionError)
+                        } label: {
+                            Label("Collections", systemImage: "rectangle.stack")
+                        }
+                        .accessibilityIdentifier("silo.collections.personal")
                     }
                     Section("Libraries") {
                         if let libraryNavigationProfile {
@@ -709,17 +715,19 @@ private struct SiloFavoritesView: View {
     }
 }
 
-private struct SiloCatalogView: View {
+struct SiloCatalogView: View {
     enum Scope: Equatable {
         case library(SiloLibrary)
         case search(String)
         case favorites(SiloTitle.Kind)
+        case collection(SiloCollection)
     }
 
     let client: SiloClient
     let scope: Scope
     let onSessionError: (any Error) -> Bool
     var accountScope: String? = nil
+    var expectedProfile: SiloClient.ProfileIdentity? = nil
 
     @AppStorage(LibraryBrowsingPreferences.storageKey) private var browsingData = Data()
     #if os(iOS)
@@ -760,12 +768,16 @@ private struct SiloCatalogView: View {
         var nextCursor: String?
         var windowCursor: String?
         var fetchedCount = 0
+        private var collectionCursors = Set<String>()
 
-        mutating func append(_ page: SiloCatalogPage, consumedCursor: String?) {
+        mutating func append(_ page: SiloCatalogPage, consumedCursor: String?, collection: Bool = false) {
             var seen = Set(titles.map(\.id))
-            titles += page.items.filter { seen.insert($0.id).inserted }
+            let cards = collection ? page.items.filter { $0.kind != .unknown } : page.items
+            titles += cards.filter { seen.insert($0.id).inserted }
             fetchedCount += page.items.count
-            nextCursor = consumedCursor == page.nextCursor || page.items.isEmpty ? nil : page.nextCursor
+            if collection, let consumedCursor { collectionCursors.insert(consumedCursor) }
+            let repeatingCursor = page.nextCursor.map { collectionCursors.contains($0) } ?? false
+            nextCursor = consumedCursor == page.nextCursor || page.items.isEmpty || repeatingCursor ? nil : page.nextCursor
             windowCursor = page.windowCursor ?? windowCursor
         }
     }
@@ -864,7 +876,8 @@ private struct SiloCatalogView: View {
                 do { try await Task.sleep(for: .milliseconds(300)) }
                 catch { return }
             }
-            guard let selected = await client.activeProfile, !Task.isCancelled, requested == query else { return }
+            guard let selected = await client.activeProfile, !Task.isCancelled, requested == query,
+                  expectedProfile == nil || selected == expectedProfile else { return }
             if selected != profile || loadedQuery != requested { listing = nil }
             profile = selected
             loadedQuery = requested
@@ -885,6 +898,9 @@ private struct SiloCatalogView: View {
 
     private var catalogScroll: some View {
         ScrollView {
+            if case .collection(let collection) = scope {
+                collectionHeader(collection)
+            }
             if let listing = currentListing, !listing.titles.isEmpty {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 16)], spacing: 18) {
                     ForEach(listing.titles) { title in
@@ -892,13 +908,13 @@ private struct SiloCatalogView: View {
                     }
                 }
                 .padding()
-                if let cursor = listing.nextCursor {
-                    Button("Load More") { startLoading(cursor: cursor) }
-                        .disabled(loading)
-                        .padding(.bottom)
-                }
-            } else if let listing = currentListing, listing.titles.isEmpty, error == nil {
+            } else if let listing = currentListing, listing.titles.isEmpty, listing.nextCursor == nil, error == nil {
                 ContentUnavailableView("No Titles", systemImage: "rectangle.stack")
+            }
+            if let cursor = currentListing?.nextCursor {
+                Button("Load More") { startLoading(cursor: cursor) }
+                    .disabled(loading)
+                    .padding(.bottom)
             }
             if let error, loadedQuery == query {
                 SiloLoadError(message: error) { startLoading(cursor: currentListing?.nextCursor) }
@@ -924,6 +940,20 @@ private struct SiloCatalogView: View {
             }
         }
         #endif
+    }
+
+    private func collectionHeader(_ collection: SiloCollection) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let artwork = client.artworkURL(collection.backdrop ?? collection.poster) {
+                SiloArtwork(url: artwork, symbol: "rectangle.stack", aspect: 16 / 9)
+            }
+            if let description = collection.description { Text(description) }
+            if let count = collection.itemCountLabel {
+                Text(count).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: 840, alignment: .leading)
+        .padding(.horizontal)
     }
 
     private func titleLink(_ title: SiloTitle) -> some View {
@@ -957,6 +987,15 @@ private struct SiloCatalogView: View {
                 }
             }
             .accessibilityIdentifier("silo.library.view-options")
+            if case .library(let library) = scope, let profile {
+                NavigationLink {
+                    SiloCollectionsView(client: client, scope: .library(library.id), onSessionError: onSessionError,
+                                        expectedProfile: profile)
+                } label: {
+                    Label("Collections", systemImage: "rectangle.stack")
+                }
+                .accessibilityIdentifier("silo.collections.library.\(library.id)")
+            }
         }
         if canJump {
             Button("Jump to Letter", systemImage: "textformat.abc") { showsAlphabetPicker = true }
@@ -1065,8 +1104,10 @@ private struct SiloCatalogView: View {
     private func loadPage(cursor: String?, profile: SiloClient.ProfileIdentity, id: UUID) async throws {
         try await requireCurrent(id, profile: profile)
         let result: SiloCatalogPage
+        let isCollection: Bool
         switch scope {
         case .library(let library):
+            isCollection = false
             do {
                 result = try await client.catalog(library: library, cursor: cursor,
                                                   browseOptions: query.browseOptions, forProfile: profile)
@@ -1074,8 +1115,20 @@ private struct SiloCatalogView: View {
                 try await restartCatalog(profile: profile, id: id)
                 return
             }
-        case .search(let term): result = try await client.catalog(search: term, cursor: cursor, forProfile: profile)
-        case .favorites(let kind): result = try await client.favorites(kind: kind, cursor: cursor)
+        case .search(let term):
+            isCollection = false
+            result = try await client.catalog(search: term, cursor: cursor, forProfile: profile)
+        case .favorites(let kind):
+            isCollection = false
+            result = try await client.favorites(kind: kind, cursor: cursor)
+        case .collection(let collection):
+            isCollection = true
+            do {
+                result = try await client.collectionMembers(collection.id, cursor: cursor, forProfile: profile)
+            } catch SiloClientError.invalidCatalogCursor where cursor != nil {
+                try await restartCatalog(profile: profile, id: id)
+                return
+            }
         }
         try await requireCurrent(id, profile: profile)
         if cursor == nil {
@@ -1083,7 +1136,7 @@ private struct SiloCatalogView: View {
             letterIndex = nil
         }
         var updated = cursor == nil ? Listing() : (listing ?? Listing())
-        updated.append(result, consumedCursor: cursor)
+        updated.append(result, consumedCursor: cursor, collection: isCollection)
         listing = updated
     }
 

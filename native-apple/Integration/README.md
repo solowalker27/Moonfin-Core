@@ -98,6 +98,8 @@ Run `python3 native-apple/Integration/run-silo-people-search-fixture.py` and use
 
 Run `python3 native-apple/Integration/run-silo-similar-fixture.py` and use its printed URL for `TEST_RUNNER_MOONFIN_SILO_SIMILAR_FIXTURE_URL` to run `SiloPlaybackUITests/testOpensSiloRelatedTitlesAndHidesUnavailableOrEmptyRecommendations`. The signed iPhone opens a movie and a series through the authenticated More Like This shelf. It checks that unavailable and exhausted recommendations leave the selected title detail usable. `SiloSimilarTests` verifies the exact provider path and limits, supported and unique cards, plus cancellation after leaving a title or changing profiles.
 
+Run `python3 native-apple/Integration/run-silo-collections-fixture.py` and use its printed URL for `TEST_RUNNER_MOONFIN_SILO_COLLECTIONS_FIXTURE_URL` to run `SiloPlaybackUITests/testBrowsesSiloPersonalAndLibraryCollectionsWithSeparateMemberCursors`. The signed iPhone opens personal and curated library collections that share the same provider ID. It follows the correct member cursors, drops repeated results and opens the corresponding authorized title details. `SiloCollectionBrowsingTests` covers provider identity, opaque cursors, and canceled requests during a profile change.
+
 Run `MoonfinNativeUITests/SiloCuratedHomeUITests` with the same fixture to verify discovering and enabling a server-curated section for the signed-in profile.
 
 ## Custom Home rows fixture

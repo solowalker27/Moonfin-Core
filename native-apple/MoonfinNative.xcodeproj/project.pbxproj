@@ -152,6 +152,7 @@
 		208FD1865773AE110B0B0203 /* PlaybackUnpauseRewindUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F27CA124CAC1C810AA55F69 /* PlaybackUnpauseRewindUITests.swift */; };
 		20A01CD70CAC7C36E4A880F3 /* NativePDFReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = C90CD5B6B0549FBA9948945C /* NativePDFReader.swift */; };
 		211B2666DE2C829D12DDC3B4 /* SeerrRequestCreation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 943EE9E1E7B3A98A8D1E707A /* SeerrRequestCreation.swift */; };
+		214C43AB9B01E1F825BE583D /* SiloCollections.swift in Sources */ = {isa = PBXBuildFile; fileRef = 840668A03680182FAD5C1DC5 /* SiloCollections.swift */; };
 		21A941F9272B2B55F32FD56E /* NativeSetupDetailStyleView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17A04FDE5E56E2D2E6852B7A /* NativeSetupDetailStyleView.swift */; };
 		21B3E555BB0D6C1A8BD43B3F /* ReleaseCalendarCountdown.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFC71EFFCB086CF021A3D210 /* ReleaseCalendarCountdown.swift */; };
 		21E7F6D1FB2B18A05E24F34D /* LibriVoxDiscoveryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 830B5AEBF4FA0D017139EE3B /* LibriVoxDiscoveryView.swift */; };
@@ -196,6 +197,7 @@
 		29D2ADAE5CB4996DAD2EDC83 /* AdministrationLibraries.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65EA872C8C88A0086DAF3CC8 /* AdministrationLibraries.swift */; };
 		29EED5938D5AE3D9D6C86AE2 /* SyncPlayTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0C8BE46C885E050762896F9 /* SyncPlayTests.swift */; };
 		2A077592FAEE7D268DA7356D /* LibraryNavigationSettingsClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 428857A491E6908EA597C491 /* LibraryNavigationSettingsClient.swift */; };
+		2A128F9EE117AC980492A699 /* SiloCollections.swift in Sources */ = {isa = PBXBuildFile; fileRef = 840668A03680182FAD5C1DC5 /* SiloCollections.swift */; };
 		2A55086F68100D79B8E091E4 /* SiloLibraryBrowseOptionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFEC70FF3E6834EAA8B697E2 /* SiloLibraryBrowseOptionsTests.swift */; };
 		2A7E244AD7755529725F7531 /* ComicReadingLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F746082E50B7D8D34F344845 /* ComicReadingLayoutTests.swift */; };
 		2A955AD77E4A97D1AC913D83 /* ReleaseCalendarPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = 124F83A955BED1B66BED880E /* ReleaseCalendarPreferences.swift */; };
@@ -512,6 +514,7 @@
 		6D8F839F0F7AEA6F726404EE /* CatalogStudioSearchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C3594EA95E87D0BF2EF8DF7 /* CatalogStudioSearchTests.swift */; };
 		6DA1696BADC6E51FD7148657 /* LibriVoxPlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = 299C8E1CAB89619151A882AE /* LibriVoxPlayback.swift */; };
 		6DA95E61D2B818F08BB40D16 /* TitleChapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39DE2A25B9AE310A5A09D5E0 /* TitleChapter.swift */; };
+		6DC1E20C79BCE1F5B45C6FFF /* SiloCollectionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C56A0436E66801A1B5D3644F /* SiloCollectionsView.swift */; };
 		6E3668D42BED05BCD5821350 /* LibraryBrowsingPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = 115DD7C2922D7E43233B912E /* LibraryBrowsingPreferences.swift */; };
 		6E5DD779395728CE83877DE4 /* PlaybackLyrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = B24B6517C8A542F1D86F1E04 /* PlaybackLyrics.swift */; };
 		6E7B36D2C10CCF66EBCD1886 /* SeerrRequestCreationUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D9B634BF945B8E67105DB58 /* SeerrRequestCreationUITests.swift */; };
@@ -936,6 +939,7 @@
 		CA570F4AD31F8E2130D8845C /* FederatedLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBF07D6772F8378C024EF25C /* FederatedLibrary.swift */; };
 		CAA435A677151E20C2B775AE /* HomeStudiosTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C607EFC2C068F5D8418A324 /* HomeStudiosTests.swift */; };
 		CB72252C28108465568A7879 /* ExternalChartsClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9118185A30C4B2652D015AE8 /* ExternalChartsClient.swift */; };
+		CBBB98D75D52D4820ABFAF69 /* SiloCollectionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C56A0436E66801A1B5D3644F /* SiloCollectionsView.swift */; };
 		CBBC37F698FA1EE30A745584 /* MoonbaseWatchPartiesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7B8C26CBEEDA733FC653BD8 /* MoonbaseWatchPartiesView.swift */; };
 		CBBE64C06D4DD7BEE1C16D66 /* NativeMediaBarExternalSources.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE4AA5DBF802D87180717180 /* NativeMediaBarExternalSources.swift */; };
 		CBDABE1B4735731CE52C7FDD /* RewatchShelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = 809C908EC685059FE825051C /* RewatchShelf.swift */; };
@@ -1159,6 +1163,7 @@
 		FD3B5767798EB712D60CAE50 /* NativeTouchControllerMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2656BA6CD35D06A450B5E37B /* NativeTouchControllerMode.swift */; };
 		FE1B962A6BD8CBD802E39043 /* FederatedHomeActivityShelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A5ED7EAB13BFF44B9A9003E /* FederatedHomeActivityShelf.swift */; };
 		FEE4A76E76FF1F20144E221B /* NativeMediaBarSourceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 897E7336F4E999905ECA564E /* NativeMediaBarSourceView.swift */; };
+		FEF7897F3967669091FF9DEC /* SiloCollectionBrowsingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F040E5ACAE20F1DE337C7B68 /* SiloCollectionBrowsingTests.swift */; };
 		FEFA4162BF0F8E2649DE09BE /* HomeCustomRowsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BCBC4625F178820C523E0C4 /* HomeCustomRowsUITests.swift */; };
 		FF22C0D3773CA2A3675AA443 /* AudiobookSavedPlacesStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D75AAFF8B253120FA53BD27 /* AudiobookSavedPlacesStore.swift */; };
 		FF49D7E37F6C0BA9E3D8EB4E /* RommAccountModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CA3BDCB847A06D5554E87CB /* RommAccountModel.swift */; };
@@ -1554,6 +1559,7 @@
 		83947DD96F20770E3D07EA95 /* NativeHomeRowsStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeHomeRowsStyle.swift; sourceTree = "<group>"; };
 		83C59C642F1EA1AE9FDD80AB /* CinemaMode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CinemaMode.swift; sourceTree = "<group>"; };
 		8402381318C55F16ECD6ADA3 /* FederatedHomeGenres.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FederatedHomeGenres.swift; sourceTree = "<group>"; };
+		840668A03680182FAD5C1DC5 /* SiloCollections.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiloCollections.swift; sourceTree = "<group>"; };
 		841719944CB3207B1348C79D /* NativeThemeGlow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeThemeGlow.swift; sourceTree = "<group>"; };
 		8509B4FF6EFAD5D81E270C7A /* Rajdhani-Bold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Rajdhani-Bold.ttf"; sourceTree = "<group>"; };
 		86129817ECDE24964B3C9B5F /* RemoteControlTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteControlTests.swift; sourceTree = "<group>"; };
@@ -1749,6 +1755,7 @@
 		C45B251C8A15722865707301 /* PlaybackQueueUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackQueueUITests.swift; sourceTree = "<group>"; };
 		C49427593B45544B105CFC24 /* LiveTVTimeShift.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveTVTimeShift.swift; sourceTree = "<group>"; };
 		C4D6677A90B6853C435A38F7 /* ReleaseCalendarPreferencesUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReleaseCalendarPreferencesUITests.swift; sourceTree = "<group>"; };
+		C56A0436E66801A1B5D3644F /* SiloCollectionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiloCollectionsView.swift; sourceTree = "<group>"; };
 		C57A52260F9511444ED5BFA6 /* NativeThemeGlassTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeThemeGlassTests.swift; sourceTree = "<group>"; };
 		C5BACA2F09AAFCE87021BBC4 /* ReleaseCalendarCountdownTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReleaseCalendarCountdownTests.swift; sourceTree = "<group>"; };
 		C5E6371FC008B880A1AB81FF /* ThemeStoreUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThemeStoreUITests.swift; sourceTree = "<group>"; };
@@ -1859,6 +1866,7 @@
 		EED4BA608BEB09406112620E /* RemoteControlUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteControlUITests.swift; sourceTree = "<group>"; };
 		EF628CD9C58E55C25A945822 /* SiloPlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiloPlayerView.swift; sourceTree = "<group>"; };
 		EFA0D9686FBDA0722D2AEA01 /* MoonbaseWatchPartyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoonbaseWatchPartyTests.swift; sourceTree = "<group>"; };
+		F040E5ACAE20F1DE337C7B68 /* SiloCollectionBrowsingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiloCollectionBrowsingTests.swift; sourceTree = "<group>"; };
 		F0B0FF63E924D698242D5D6F /* LibraryVideoQuality.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryVideoQuality.swift; sourceTree = "<group>"; };
 		F10FF38415792D1CC2CCA307 /* NativeMediaTrackTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeMediaTrackTests.swift; sourceTree = "<group>"; };
 		F138B6BA64193B99EADA50EE /* HomeRowImageTypeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeRowImageTypeTests.swift; sourceTree = "<group>"; };
@@ -2278,6 +2286,7 @@
 				298F7CE4F8786A42B756D68A /* SiloAudioSelectionTests.swift */,
 				1081AE7E29B0529B631CEB1B /* SiloBitmapSubtitleTests.swift */,
 				7D613FDE02BB3A904119EE07 /* SiloClientTests.swift */,
+				F040E5ACAE20F1DE337C7B68 /* SiloCollectionBrowsingTests.swift */,
 				24FB669455556CD8827BBD05 /* SiloCuratedHomeTests.swift */,
 				2EDF54C5B9F71C518993970A /* SiloDeviceCodeTests.swift */,
 				410F684C7E1E4C83AB33E400 /* SiloEmbeddedSubtitleTests.swift */,
@@ -2445,6 +2454,8 @@
 			isa = PBXGroup;
 			children = (
 				AE51C3EC1E54B4948FC2549E /* SiloClient.swift */,
+				840668A03680182FAD5C1DC5 /* SiloCollections.swift */,
+				C56A0436E66801A1B5D3644F /* SiloCollectionsView.swift */,
 				7A1485C7490A7C0686D9FCAA /* SiloConnectionView.swift */,
 				621DFABE49624A9C79E6197D /* SiloCredentialStore.swift */,
 				15B5E82069B674E59702E744 /* SiloDeviceSignIn.swift */,
@@ -3574,6 +3585,8 @@
 				45F9945FB7574ABF6FF851B5 /* ServerMessagesView.swift in Sources */,
 				582CAA0E1AC2AF00AFAAD4E4 /* Settings.swift in Sources */,
 				0280FA9B0A7BA3467F347DCE /* SiloClient.swift in Sources */,
+				214C43AB9B01E1F825BE583D /* SiloCollections.swift in Sources */,
+				6DC1E20C79BCE1F5B45C6FFF /* SiloCollectionsView.swift in Sources */,
 				53364DAEE5AB1B0FFB990FD1 /* SiloConnectionView.swift in Sources */,
 				747864343ED368AB4582A3F3 /* SiloCredentialStore.swift in Sources */,
 				105CD3E30B30A106238B5CAA /* SiloDeviceSignIn.swift in Sources */,
@@ -3940,6 +3953,8 @@
 				30076F45E42753C3425171DC /* ServerMessagesView.swift in Sources */,
 				208C40DF392EB06FE3EEBAA8 /* Settings.swift in Sources */,
 				A15706EB61974C35F956829F /* SiloClient.swift in Sources */,
+				2A128F9EE117AC980492A699 /* SiloCollections.swift in Sources */,
+				CBBB98D75D52D4820ABFAF69 /* SiloCollectionsView.swift in Sources */,
 				D32BABBB7F57E90EFFB815A3 /* SiloConnectionView.swift in Sources */,
 				A82B80C57B889DD10C4075BB /* SiloCredentialStore.swift in Sources */,
 				53CC07D19434C1B45B0F45FD /* SiloDeviceSignIn.swift in Sources */,
@@ -4214,6 +4229,7 @@
 				A2099073DDEED4EB82DF23B0 /* SiloAudioSelectionTests.swift in Sources */,
 				407FC1FFEA83752492FC2125 /* SiloBitmapSubtitleTests.swift in Sources */,
 				1D8A6C9F96AF7AAEEAB9EE70 /* SiloClientTests.swift in Sources */,
+				FEF7897F3967669091FF9DEC /* SiloCollectionBrowsingTests.swift in Sources */,
 				B955C92A6B745932514C6D08 /* SiloCuratedHomeTests.swift in Sources */,
 				6FAA0FCA5061ECD978CF247D /* SiloDeviceCodeTests.swift in Sources */,
 				74DF66436DBF58820226D728 /* SiloEmbeddedSubtitleTests.swift in Sources */,

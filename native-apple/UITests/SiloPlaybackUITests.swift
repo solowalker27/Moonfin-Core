@@ -1134,6 +1134,76 @@ final class SiloPlaybackUITests: XCTestCase {
         let rejections: Int
     }
 
+    @MainActor
+    func testBrowsesSiloPersonalAndLibraryCollectionsWithSeparateMemberCursors() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_COLLECTIONS_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run this opt-in test with the local Silo collections fixture.")
+        }
+        continueAfterFailure = false
+        let app = signIntoCredentialFixture(at: address)
+        let personal = app.descendants(matching: .any)["silo.collections.personal"].firstMatch
+        XCTAssertTrue(personal.waitForExistence(timeout: 8), "The authorized Silo profile should have a Collections entry.")
+        tap(personal)
+        let personalCard = app.descendants(matching: .any)["silo.collection.personal.same-collection"].firstMatch
+        XCTAssertTrue(personalCard.waitForExistence(timeout: 8))
+        XCTAssertTrue(personalCard.label.contains("Weekend Films"))
+        XCTAssertFalse(app.staticTexts["Studio Collection"].exists)
+        tap(personalCard)
+        XCTAssertTrue(app.staticTexts["A personal list for the household profile."].waitForExistence(timeout: 8))
+        let first = app.descendants(matching: .any)["silo.title.movie-personal-first"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        let more = app.buttons["Load More"]
+        for _ in 0..<5 where !more.isHittable { app.swipeUp() }
+        tap(more)
+        let next = app.descendants(matching: .any)["silo.title.movie-personal-next"].firstMatch
+        XCTAssertTrue(next.waitForExistence(timeout: 8))
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "silo.title.movie-personal-first").count, 1)
+        XCTAssertFalse(more.exists)
+        tap(next)
+        XCTAssertTrue(app.staticTexts["A personal collection member opens its authorized title detail."].waitForExistence(timeout: 8))
+        tap(app.navigationBars.buttons.firstMatch)
+        tap(app.navigationBars.buttons.firstMatch)
+        tap(app.navigationBars.buttons.firstMatch)
+
+        tap(app.buttons["silo.library.1"])
+        let library = app.descendants(matching: .any)["silo.collections.library.1"].firstMatch
+        tap(library)
+        let curated = app.descendants(matching: .any)["silo.collection.library.1.same-collection"].firstMatch
+        XCTAssertTrue(curated.waitForExistence(timeout: 8))
+        XCTAssertTrue(curated.label.contains("Studio Collection"))
+        XCTAssertFalse(app.staticTexts["Weekend Films"].exists)
+        tap(curated)
+        XCTAssertTrue(app.staticTexts["A collection curated for this library."].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts["Personal First Film"].exists)
+        tap(app.descendants(matching: .any)["silo.title.movie-library-first"].firstMatch)
+        XCTAssertTrue(app.staticTexts["This curated collection member belongs to the selected library."].waitForExistence(timeout: 8))
+
+        let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/collections"))
+        let receipt = try JSONDecoder().decode(SiloCollectionsReceipt.self, from: data)
+        XCTAssertTrue(receipt.lists.contains("personal"))
+        XCTAssertEqual(receipt.lists.last, "library")
+        XCTAssertTrue(receipt.pages.contains(.init(source: "user_collection", id: "same-collection", library: nil, cursor: nil)))
+        XCTAssertTrue(receipt.pages.contains(.init(source: "user_collection", id: "same-collection", library: nil, cursor: "personal-next")))
+        XCTAssertEqual(receipt.pages.last, .init(source: "library_collection", id: "same-collection", library: "1", cursor: nil))
+        XCTAssertEqual(receipt.opened, ["movie-personal-next", "movie-library-first"])
+        XCTAssertEqual(receipt.rejections, 0)
+    }
+
+    private struct SiloCollectionsReceipt: Decodable {
+        struct Page: Codable, Equatable {
+            let source: String
+            let id: String
+            let library: String?
+            let cursor: String?
+        }
+
+        let lists: [String]
+        let pages: [Page]
+        let opened: [String]
+        let rejections: Int
+    }
+
     private struct VersionReceipt: Decodable {
         let versionReads: Int
     }
