@@ -278,7 +278,8 @@ struct FederatedLibraryBrowseView: View {
             if alphabetApplies { Toggle("Show Alphabet", isOn: preference(\.showsAlphabet)) }
             LibraryPlayedFilterMenu(filters: preference(\.filters))
             LibraryVideoFilterMenu(qualities: group.videoQualityOptions, features: group.videoFeatureOptions,
-                                   sources: group.videoSourceOptions, filters: preference(\.filters))
+                                   sources: group.videoSourceOptions, seriesStatuses: group.seriesStatusOptions,
+                                   filters: preference(\.filters))
             let facets = facetOptions.choices(for: facetSources)
             LibraryFacetFilterMenu(title: "Years", choices: facets.years, selection: preference(\.filters.years)) { String($0) }
             if !kidsModePolicy.enabled {

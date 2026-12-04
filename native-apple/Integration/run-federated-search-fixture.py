@@ -44,6 +44,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
     quality_filters = False
     feature_filters = False
     video_source_filters = False
+    series_status_filter = False
     trailer_fallback = False
     personal_rating = False
     search_games = False
@@ -283,12 +284,20 @@ class FixtureHandler(BaseHTTPRequestHandler):
                      {"Id": "books", "Name": f"{server.title()} Reading Room", "Type": "CollectionFolder", "CollectionType": "books"}]
             if server == "alpha" or self.recently_released and server == "scope":
                 views.append({"Id": "excluded", "Name": "Excluded Shelf", "Type": "CollectionFolder", "CollectionType": "movies"})
+            if self.series_status_filter and server in ("alpha", "beta"):
+                views.append({"Id": "series", "Name": f"{server.title()} Series", "Type": "CollectionFolder", "CollectionType": "tvshows"})
             if self.recently_released and server == "scope":
                 views += [{"Id": "premiere", "Name": "Premiere Cinema", "Type": "CollectionFolder", "CollectionType": "movies"},
                           {"Id": "series", "Name": "New Shows", "Type": "CollectionFolder", "CollectionType": "tvshows"}]
             self.page(views)
         elif self.recently_released and path == "/Users/fixture/Items" and query.get("SortBy") == ["PremiereDate"]:
             self.recent_release_items(server, query)
+        elif (self.series_status_filter and path in ("/Items/Filters", "/Items/Filters2")
+              and query.get("ParentId") == ["series"] and server in ("alpha", "beta")):
+            if query != {"UserId": ["fixture"], "ParentId": ["series"], "IncludeItemTypes": ["Series"]}:
+                self.send_error(422)
+                return
+            self.reply({})
         elif self.language_facets and path == "/Items/Filters2" and server in ("alpha", "beta"):
             if query.get("ParentId") == ["excluded"] and server == "alpha":
                 self.send_error(404)
@@ -455,6 +464,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
                 self.page([{"Id": "arrival-film", "Name": "Arrival Library Film", "Type": "Movie"}])
             else:
                 self.page([item] if term in item["Name"].casefold() else [])
+        elif self.series_status_filter and path == "/Users/fixture/Items" and query.get("ParentId") == ["series"]:
+            self.series_status_page(server, query)
         elif path == "/Users/fixture/Items" and query.get("ParentId") == ["movies"]:
             if self.merged_library_alphabet and server in ("alpha", "beta") and query.get("IncludeItemTypes") == ["Movie"]:
                 self.merged_alphabet_page(server, query)
@@ -794,6 +805,24 @@ class FixtureHandler(BaseHTTPRequestHandler):
         return {"Id": "row-art", "Name": "Row Artwork Film", "Type": "Movie",
                 "ImageTags": {"Primary": "row-poster", "Thumb": "row-thumb", "Banner": "row-banner"}}
 
+    def series_status_page(self, server, query):
+        statuses = [("Continuing", True), ("Ended", True)]
+        if server == "alpha":
+            statuses += [("Continuing", False), ("Unreleased", True)]
+        hd_key = "IsHd" if server == "alpha" else "IsHD"
+        wrong_hd_key = "IsHD" if server == "alpha" else "IsHd"
+        selected = query.get("SeriesStatus", [None])[0]
+        valid_statuses = {"Continuing", "Ended", "Unreleased"} if server == "alpha" else {"Continuing", "Ended"}
+        if (query.get("IncludeItemTypes") != ["Series"] or wrong_hd_key in query or
+                selected is not None and selected not in valid_statuses):
+            self.send_error(422)
+            return
+        hd = query.get(hd_key, [None])[0]
+        self.page([{"Id": f"{server}-series-{index}", "Name": f"{server.title()} {status} {'HD' if high else 'SD'}",
+                    "Type": "Series", "Status": status}
+                   for index, (status, high) in enumerate(statuses)
+                   if (selected is None or selected == status) and (hd is None or high == (hd == "true"))])
+
     def language_facet_page(self, server, query):
         if server == "alpha":
             rows = [("Alpha English and Spanish", 2019, "PG", "eng", "spa"),
@@ -965,6 +994,7 @@ if __name__ == "__main__":
     parser.add_argument("--quality-filters", action="store_true")
     parser.add_argument("--feature-filters", action="store_true")
     parser.add_argument("--video-source-filters", action="store_true")
+    parser.add_argument("--series-status-filter", action="store_true")
     parser.add_argument("--trailer-fallback", action="store_true")
     parser.add_argument("--personal-rating", action="store_true")
     parser.add_argument("--search-games", action="store_true")
@@ -994,9 +1024,10 @@ if __name__ == "__main__":
     FixtureHandler.quality_filters = args.quality_filters or FixtureHandler.feature_filters
     FixtureHandler.genre_facets = args.genre_facets or FixtureHandler.quality_filters
     FixtureHandler.tag_facets = args.tag_facets or FixtureHandler.genre_facets
-    FixtureHandler.language_facets = args.language_facets or FixtureHandler.tag_facets
+    FixtureHandler.language_facets = args.language_facets or FixtureHandler.tag_facets or args.series_status_filter
     FixtureHandler.content_rating_facets = args.content_rating_facets or FixtureHandler.language_facets
     FixtureHandler.video_source_filters = args.video_source_filters
+    FixtureHandler.series_status_filter = args.series_status_filter
     FixtureHandler.trailer_fallback = args.trailer_fallback
     FixtureHandler.personal_rating = args.personal_rating
     FixtureHandler.search_games = args.search_games

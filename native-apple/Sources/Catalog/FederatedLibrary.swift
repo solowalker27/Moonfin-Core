@@ -31,10 +31,15 @@ struct FederatedLibrary: Sendable {
             LibraryVideoSource.available(for: members.map(\.session.kind))
         }
 
+        var seriesStatusOptions: [LibrarySeriesStatus] {
+            LibrarySeriesStatus.available(for: members.map(\.session.kind), isSeries: kind == .shows)
+        }
+
         func supportedBrowseFilters(_ filters: LibraryBrowseFilters) -> LibraryBrowseFilters {
             filters.restrictingVideoQuality(to: videoQualityOptions)
                 .restrictingVideoFeatures(to: videoFeatureOptions)
                 .restrictingVideoSources(to: videoSourceOptions)
+                .restrictingSeriesStatus(to: seriesStatusOptions)
         }
     }
 

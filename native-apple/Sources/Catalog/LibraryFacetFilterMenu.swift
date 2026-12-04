@@ -70,10 +70,11 @@ struct LibraryVideoFilterMenu: View {
     let qualities: [LibraryVideoQuality]
     let features: [LibraryVideoFeature]
     let sources: [LibraryVideoSource]
+    let seriesStatuses: [LibrarySeriesStatus]
     @Binding var filters: LibraryBrowseFilters
 
     var body: some View {
-        if !qualities.isEmpty || !features.isEmpty || !sources.isEmpty {
+        if !qualities.isEmpty || !features.isEmpty || !sources.isEmpty || !seriesStatuses.isEmpty {
             Menu("Video") {
                 LibrarySupportedFilterMenu(title: "Quality", choices: qualities,
                                            selection: $filters.videoQuality) { $0.title }
@@ -81,6 +82,23 @@ struct LibraryVideoFilterMenu: View {
                                            selection: $filters.videoFeatures) { $0.title }
                 LibrarySupportedFilterMenu(title: "Source", choices: sources,
                                            selection: $filters.videoSources) { $0.title }
+                if !seriesStatuses.isEmpty {
+                    Menu("Series Status") {
+                        let selected = filters.seriesStatus.limited(to: seriesStatuses)
+                        ForEach(seriesStatuses) { status in
+                            Button {
+                                filters.seriesStatus = status
+                            } label: {
+                                if status == selected {
+                                    Label(status.rawValue, systemImage: "checkmark")
+                                } else {
+                                    Text(status.rawValue)
+                                }
+                            }
+                            .accessibilityAddTraits(status == selected ? .isSelected : [])
+                        }
+                    }
+                }
             }
         }
     }

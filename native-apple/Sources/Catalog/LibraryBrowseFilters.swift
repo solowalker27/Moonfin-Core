@@ -45,16 +45,18 @@ struct LibraryBrowseFilters: Codable, Equatable, Sendable {
     var videoQuality: Set<LibraryVideoQuality> = []
     var videoFeatures: Set<LibraryVideoFeature> = []
     var videoSources: Set<LibraryVideoSource> = []
+    var seriesStatus: LibrarySeriesStatus = .all
 
     private enum CodingKeys: String, CodingKey {
         case playedStatus, favoritesOnly, years, contentRatings, audioLanguages, subtitleLanguages
-        case tags, genres, videoQuality, videoFeatures, videoSources
+        case tags, genres, videoQuality, videoFeatures, videoSources, seriesStatus
     }
 
     init(playedStatus: PlayedStatus = .all, favoritesOnly: Bool = false, years: Set<Int> = [],
          contentRatings: Set<String> = [], audioLanguages: Set<String> = [], subtitleLanguages: Set<String> = [],
          tags: Set<String> = [], genres: Set<String> = [], videoQuality: Set<LibraryVideoQuality> = [],
-         videoFeatures: Set<LibraryVideoFeature> = [], videoSources: Set<LibraryVideoSource> = []) {
+         videoFeatures: Set<LibraryVideoFeature> = [], videoSources: Set<LibraryVideoSource> = [],
+         seriesStatus: LibrarySeriesStatus = .all) {
         self.playedStatus = playedStatus
         self.favoritesOnly = favoritesOnly
         self.years = years
@@ -66,6 +68,7 @@ struct LibraryBrowseFilters: Codable, Equatable, Sendable {
         self.videoQuality = videoQuality
         self.videoFeatures = videoFeatures
         self.videoSources = videoSources
+        self.seriesStatus = seriesStatus
     }
 
     init(from decoder: Decoder) throws {
@@ -81,6 +84,7 @@ struct LibraryBrowseFilters: Codable, Equatable, Sendable {
         videoQuality = try values.decodeIfPresent(Set<LibraryVideoQuality>.self, forKey: .videoQuality) ?? []
         videoFeatures = try values.decodeIfPresent(Set<LibraryVideoFeature>.self, forKey: .videoFeatures) ?? []
         videoSources = try values.decodeIfPresent(Set<LibraryVideoSource>.self, forKey: .videoSources) ?? []
+        seriesStatus = try values.decodeIfPresent(LibrarySeriesStatus.self, forKey: .seriesStatus) ?? .all
     }
 
     init(legacy filter: LibraryFilter) {
@@ -115,6 +119,12 @@ struct LibraryBrowseFilters: Codable, Equatable, Sendable {
     func restrictingVideoSources(to options: [LibraryVideoSource]) -> Self {
         var filters = self
         filters.videoSources.formIntersection(options)
+        return filters
+    }
+
+    func restrictingSeriesStatus(to options: [LibrarySeriesStatus]) -> Self {
+        var filters = self
+        filters.seriesStatus = seriesStatus.limited(to: options)
         return filters
     }
 
@@ -157,6 +167,7 @@ struct LibraryBrowseFilters: Codable, Equatable, Sendable {
         query += LibraryVideoQuality.query(for: kind, selection: videoQuality)
         query += LibraryVideoFeature.query(for: kind, selection: videoFeatures)
         query += LibraryVideoSource.query(for: kind, selection: videoSources)
+        if let status = seriesStatus.parameter(for: kind) { query.append(status) }
         return query
     }
 
@@ -166,6 +177,7 @@ struct LibraryBrowseFilters: Codable, Equatable, Sendable {
         guard contentRatings.isEmpty || item.officialRating.map(contentRatings.contains) == true else { return false }
         guard tags.isEmpty || !tags.isDisjoint(with: item.tags ?? []) else { return false }
         guard genres.isEmpty || !genres.isDisjoint(with: item.genres ?? []) else { return false }
+        guard seriesStatus == .all || (item.type == "Series" && item.status == seriesStatus.rawValue) else { return false }
         if !audioLanguages.isEmpty || !subtitleLanguages.isEmpty {
             let tracks = (item.mediaStreams?.tracks ?? []) + (item.mediaSources ?? []).flatMap { $0.mediaInformation?.tracks ?? [] }
             let audio = tracks.filter { $0.kind == .audio }.compactMap(\.language)

@@ -438,6 +438,45 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
+    func testMergedSeriesStatusKeepsHDAndOmitsUnreleasedForEmby() throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_MERGED_SERIES_STATUS_FIXTURE"] == "1" else {
+            throw XCTSkip("Run this test with the Jellyfin and Emby series status fixture.")
+        }
+        let app = try launchWithTwoOpenServers(usingPublicProfiles: true, betaServerType: "Emby")
+        tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)
+        let merged = app.descendants(matching: .any)["catalog.merged-library.tvshows"].firstMatch
+        if !merged.waitForExistence(timeout: 3) {
+            tap(app.buttons["catalog.libraries.scope"])
+            tap(app.descendants(matching: .any)["Merge Movie and TV Libraries"].firstMatch)
+        }
+        tap(merged)
+        let alphaContinuing = app.buttons["Alpha Continuing HD"]
+        let betaContinuing = app.buttons["Beta Continuing HD"]
+        let alphaEnded = app.buttons["Alpha Ended HD"]
+        let betaEnded = app.buttons["Beta Ended HD"]
+        let standard = app.buttons["Alpha Continuing SD"]
+        XCTAssertTrue(standard.waitForExistence(timeout: 10), app.debugDescription)
+
+        showMergedLibraryFilter("Quality", choice: "HD", in: app)
+        tap(app.buttons["HD"].firstMatch)
+        showMergedLibraryFilter("Series Status", choice: "Continuing", in: app)
+        XCTAssertFalse(app.buttons["Unreleased"].firstMatch.exists)
+        tap(app.buttons["Continuing"].firstMatch)
+        XCTAssertTrue(alphaContinuing.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(betaContinuing.exists)
+        XCTAssertFalse(standard.exists)
+        XCTAssertFalse(alphaEnded.exists)
+
+        showMergedLibraryFilter("Series Status", choice: "Ended", in: app)
+        tap(app.buttons["Ended"].firstMatch)
+        XCTAssertTrue(alphaEnded.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(betaEnded.exists)
+        XCTAssertFalse(alphaContinuing.exists)
+        XCTAssertFalse(betaContinuing.exists)
+        XCTAssertFalse(standard.exists)
+    }
+
+    @MainActor
     func testLibraryAlphabetJumpsThroughAuthenticatedTitlePages() throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_LIBRARY_ALPHABET_FIXTURE"] == "1" else {
             throw XCTSkip("Run this test with the local library alphabet fixture.")
@@ -1421,7 +1460,7 @@ final class FederatedSearchUITests: XCTestCase {
     private func showMergedLibraryFilter(_ group: String, choice: String, in app: XCUIApplication) {
         tap(app.buttons["catalog.merged.view-options"])
         if app.buttons[choice].firstMatch.exists { return }
-        if ["Quality", "Features", "Source"].contains(group), !app.buttons[group].firstMatch.exists {
+        if ["Quality", "Features", "Source", "Series Status"].contains(group), !app.buttons[group].firstMatch.exists {
             tap(app.buttons["Video"].firstMatch)
         }
         tap(app.buttons[group].firstMatch)
