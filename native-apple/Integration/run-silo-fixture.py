@@ -76,8 +76,26 @@ class Fixture(BaseHTTPRequestHandler):
                 {"id": "fixture-family", "name": "Family", "has_pin": True, "is_primary": True},
                 {"id": "fixture-open", "name": "Unprotected", "has_pin": False},
             ]})
+        elif path == "/api/v2/settings/values/effective" and self.has_profile() and self.server.library_navigation:
+            values = parse_qs(target.query)
+            if set(values.get("keys", [])) != {"ui.library_order", "ui.disabled_library_ids"}:
+                self.json({"code": "validation_failed"}, 422)
+                return
+            profile = self.headers["X-Profile-Id"]
+            with self.server.state_lock:
+                self.json({"items": [{"key": key, "value": value} for key, value in self.server.navigation[profile].items()]})
         elif path == "/api/v2/user/libraries" and self.has_profile():
-            self.json({"items": [{"id": "1", "name": "Movies", "type": "movies"}]})
+            if self.server.library_navigation:
+                names = {1: ("Movies", "movies"), 2: ("Shows", "series"), 3: ("Archive", "movies")}
+                include_hidden = parse_qs(target.query).get("include_hidden") == ["true"]
+                profile = self.headers["X-Profile-Id"]
+                with self.server.state_lock:
+                    hidden = self.server.navigation[profile]["ui.disabled_library_ids"]
+                    self.json({"items": [{"id": identifier, "name": names[identifier][0], "type": names[identifier][1],
+                                           "sort_order": identifier}
+                                         for identifier in (3, 2, 1) if include_hidden or identifier not in hidden]})
+            else:
+                self.json({"items": [{"id": "1", "name": "Movies", "type": "movies"}]})
         elif path == "/api/v2/home/layout" and self.has_profile():
             self.json({"sections": [
                 {"id": "watch", "section_type": "continue_watching", "title": "Continue Watching"},
@@ -101,6 +119,28 @@ class Fixture(BaseHTTPRequestHandler):
                 self.json({"code": "invalid_token"}, 401)
         else:
             self.json({"code": "not_found"}, 404)
+
+    def do_PUT(self):
+        route = urlsplit(self.path)
+        prefix = "/api/v2/settings/values/"
+        if not self.server.library_navigation or not route.path.startswith(prefix):
+            self.json({"code": "not_found"}, 404)
+            return
+        body = self.body()
+        if not self.has_profile() or self.headers["X-Profile-Id"] != "fixture-family":
+            self.json({"code": "profile_required"}, 403)
+            return
+        key = route.path.removeprefix(prefix)
+        value = body.get("value")
+        if (key not in {"ui.library_order", "ui.disabled_library_ids"} or
+                parse_qs(route.query) != {"scope": ["profile"]} or not isinstance(value, list) or
+                not all(type(identifier) is int and 1 <= identifier <= 3 for identifier in value)):
+            self.json({"code": "validation_failed"}, 422)
+            return
+        with self.server.state_lock:
+            self.server.navigation["fixture-family"][key] = value
+        self.log_message("Saved Silo navigation %s %s", key, value)
+        self.json({})
 
     def do_POST(self):
         path = urlsplit(self.path).path
@@ -212,11 +252,17 @@ class Fixture(BaseHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8098)
+    parser.add_argument("--library-navigation", action="store_true")
     parser.add_argument("--media", type=Path, default=Path(__file__).resolve().parents[1] / "Resources" / "Demo.mp4")
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", args.port), Fixture) as server:
         server.media = args.media.read_bytes()
         server.state_lock = threading.Lock()
+        server.library_navigation = args.library_navigation
+        server.navigation = {
+            "fixture-family": {"ui.library_order": [1, 2, 3], "ui.disabled_library_ids": [3]},
+            "fixture-open": {"ui.library_order": [], "ui.disabled_library_ids": []},
+        }
         server.position = None
         server.media_requests = 0
         server.replanned_media_requests = 0

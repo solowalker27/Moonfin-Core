@@ -466,6 +466,8 @@ private struct SiloBrowserView: View {
     let onSessionError: (any Error) -> Bool
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
     @State private var libraries: [SiloLibrary]?
+    @State private var libraryNavigationProfile: SiloClient.ProfileIdentity?
+    @State private var libraryLoadRevision = 0
     @State private var home: SiloHomeRows?
     @State private var curatedItems: [String: [SiloTitle]] = [:]
     @State private var revision = 0
@@ -523,6 +525,14 @@ private struct SiloBrowserView: View {
                         .accessibilityIdentifier("silo.favorites")
                     }
                     Section("Libraries") {
+                        if let libraryNavigationProfile {
+                            NavigationLink {
+                                libraryNavigationSettings(for: libraryNavigationProfile)
+                            } label: {
+                                Label("Library Navigation", systemImage: "slider.horizontal.3")
+                            }
+                            .accessibilityIdentifier("silo.library.navigation-settings")
+                        }
                         if let libraries {
                             if libraries.isEmpty {
                                 ContentUnavailableView("No Libraries", systemImage: "rectangle.stack",
@@ -610,13 +620,29 @@ private struct SiloBrowserView: View {
         }
     }
 
-    private func loadLibraries() async {
+    private func libraryNavigationSettings(for profile: SiloClient.ProfileIdentity) -> some View {
+        LibraryNavigationSettingsView(isActive: { libraryNavigationProfile == profile },
+            loadSettings: { try await client.libraryNavigationSettings(forProfile: profile) },
+            saveVisibility: { try await client.setLibraryNavigationVisible($0, libraryID: $1.id, forProfile: profile) },
+            saveOrder: { try await client.setLibraryNavigationOrder($0.map(\.id), forProfile: profile) },
+            onSaved: { _ in await loadLibraries(forProfile: profile) },
+            onSessionError: onSessionError)
+    }
+
+    private func loadLibraries(forProfile expected: SiloClient.ProfileIdentity? = nil) async {
+        guard let profile = await client.activeProfile, expected == nil || expected == profile else { return }
+        libraryLoadRevision += 1
+        let revision = libraryLoadRevision
         error = nil
         do {
-            libraries = try await client.libraries()
+            let updated = try await client.visibleNavigationLibraries(forProfile: profile)
+            guard await client.activeProfile == profile, !Task.isCancelled, libraryLoadRevision == revision else { return }
+            libraries = updated
+            libraryNavigationProfile = profile
         } catch is CancellationError {
             return
         } catch {
+            guard !Task.isCancelled, libraryLoadRevision == revision else { return }
             if !onSessionError(error) { self.error = error.localizedDescription }
         }
     }

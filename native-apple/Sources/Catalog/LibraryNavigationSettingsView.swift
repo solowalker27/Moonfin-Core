@@ -8,7 +8,8 @@ struct LibraryNavigationSettingsView: View {
     let loadSettings: @MainActor () async throws -> Snapshot
     let saveVisibility: @MainActor (Bool, MediaItem) async throws -> Configuration
     let saveOrder: @MainActor ([MediaItem]) async throws -> Configuration
-    let onSaved: @MainActor (Snapshot) -> Void
+    let onSaved: @MainActor (Snapshot) async -> Void
+    var onSessionError: @MainActor (any Error) -> Bool = { _ in false }
 
     @State private var settings: Snapshot?
     @State private var loadError: String?
@@ -98,7 +99,7 @@ struct LibraryNavigationSettingsView: View {
             let result = try await loadSettings()
             if isActive() && !Task.isCancelled { settings = result }
         } catch {
-            if isActive() && !Task.isCancelled { loadError = error.localizedDescription }
+            if isActive() && !Task.isCancelled && !onSessionError(error) { loadError = error.localizedDescription }
         }
     }
 
@@ -129,9 +130,9 @@ struct LibraryNavigationSettingsView: View {
                                                                        includeHidden: true)
                 let updated = Snapshot(libraries: ordered, configuration: configuration)
                 settings = updated
-                onSaved(updated)
+                await onSaved(updated)
             } catch {
-                if isActive() {
+                if isActive() && !onSessionError(error) {
                     settings = original
                     saveError = error.localizedDescription
                 }

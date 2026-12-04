@@ -325,8 +325,9 @@ actor SiloClient {
         searchCapabilities = nil
     }
 
-    func libraries() async throws -> [SiloLibrary] {
-        let result: SiloItems<SiloLibrary> = try await decoded(["user", "libraries"])
+    func libraries(includeHidden: Bool = false, forProfile expected: ProfileIdentity? = nil) async throws -> [SiloLibrary] {
+        let query = includeHidden ? [URLQueryItem(name: "include_hidden", value: "true")] : []
+        let result: SiloItems<SiloLibrary> = try await decoded(["user", "libraries"], query: query, forProfile: expected)
         return result.items.enumerated()
             .filter { $0.element.catalogType != nil }
             .sorted {
