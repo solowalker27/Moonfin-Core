@@ -28,6 +28,7 @@ struct SiloHomeRows: Sendable {
     }
 
     static let curatedPrefix = "silo:curated:"
+    static let collectionsRowID = "silo:collections"
 
     static func curatedRowID(_ id: String) -> String { curatedPrefix + id }
 }

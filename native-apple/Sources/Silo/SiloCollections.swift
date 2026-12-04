@@ -120,6 +120,43 @@ extension SiloClient {
         return cards.compactMap { $0.collection(in: scope) }.filter { seen.insert($0.id).inserted }
     }
 
+    func homeCollectionCards(visibleLibraryIDs: [String], forProfile profile: ProfileIdentity) async throws -> [SiloCollection] {
+        guard activeProfile == profile else { throw CancellationError() }
+        try Task.checkCancellation()
+
+        var uniqueIDs = Set<String>()
+        let scopes: [SiloCollection.Scope] = [.personal] + visibleLibraryIDs
+            .filter { uniqueIDs.insert($0).inserted }.map(SiloCollection.Scope.library)
+        return try await withThrowingTaskGroup(of: (Int, Result<[SiloCollection], any Error>).self) { group in
+            for (index, scope) in scopes.enumerated() {
+                group.addTask {
+                    do { return (index, .success(try await self.collections(in: scope, forProfile: profile))) }
+                    catch { return (index, .failure(error)) }
+                }
+            }
+            var results = [[SiloCollection]](repeating: [], count: scopes.count)
+            var sessionError: SiloClientError?
+            for try await (index, result) in group {
+                switch result {
+                case .success(let collections):
+                    results[index] = collections
+                case .failure(SiloClientError.pinRequired):
+                    if sessionError == nil { sessionError = .pinRequired }
+                    group.cancelAll()
+                case .failure(SiloClientError.signedOut):
+                    sessionError = .signedOut
+                    group.cancelAll()
+                case .failure:
+                    break
+                }
+            }
+            try Task.checkCancellation()
+            if let sessionError { throw sessionError }
+            guard activeProfile == profile else { throw CancellationError() }
+            return results.joined().sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        }
+    }
+
     func editableCollections(forProfile profile: ProfileIdentity) async throws -> [SiloCollection] {
         try await collections(in: .personal, forProfile: profile)
             .filter { $0.isEditable(by: profile) }

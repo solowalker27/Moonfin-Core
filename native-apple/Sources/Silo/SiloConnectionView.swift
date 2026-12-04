@@ -465,6 +465,12 @@ private struct SiloBrowserView: View {
         let revision: Int
     }
 
+    private struct HomeCollectionSources: Equatable {
+        let profile: SiloClient.ProfileIdentity
+        let libraryIDs: [String]
+        let libraryRevision: Int
+    }
+
     let client: SiloClient
     let accountScope: String
     let onSessionError: (any Error) -> Bool
@@ -474,6 +480,8 @@ private struct SiloBrowserView: View {
     @State private var libraryLoadRevision = 0
     @State private var home: SiloHomeRows?
     @State private var curatedItems: [String: [SiloTitle]] = [:]
+    @State private var collectionSources: HomeCollectionSources?
+    @State private var loadedCollections: (sources: HomeCollectionSources, cards: [SiloCollection])?
     @State private var revision = 0
     @State private var editingHome = false
     @State private var search = ""
@@ -482,7 +490,8 @@ private struct SiloBrowserView: View {
 
     private var homeRows: [HomeLayoutEditor.Row] {
         [HomeLayoutEditor.Row(id: HomeLayout.resume, title: "Continue Watching"),
-         HomeLayoutEditor.Row(id: HomeLayout.nextUp, title: "Next Up")] + (home?.curated ?? []).map {
+         HomeLayoutEditor.Row(id: HomeLayout.nextUp, title: "Next Up"),
+         HomeLayoutEditor.Row(id: SiloHomeRows.collectionsRowID, title: String(localized: "Collections"))] + (home?.curated ?? []).map {
             HomeLayoutEditor.Row(id: $0.rowID, title: $0.title)
         }
     }
@@ -495,6 +504,12 @@ private struct SiloBrowserView: View {
         let visible = Set(visibleRows)
         let ids = (home?.curated ?? []).filter { visible.contains($0.rowID) }.map(\.id)
         return CuratedLoad(sectionIDs: Set(ids), revision: revision)
+    }
+
+    private var homeCollectionRequest: HomeCollectionSources? {
+        guard let collectionSources, collectionSources.libraryRevision == libraryLoadRevision,
+              visibleRows.contains(SiloHomeRows.collectionsRowID) else { return nil }
+        return collectionSources
     }
 
     var body: some View {
@@ -529,6 +544,7 @@ private struct SiloBrowserView: View {
                             switch row {
                             case HomeLayout.resume: homeSection("Continue Watching", titles: home.resume)
                             case HomeLayout.nextUp: homeSection("Next Up", titles: home.nextUp)
+                            case SiloHomeRows.collectionsRowID: homeCollectionSection
                             default:
                                 if let section = home.curated.first(where: { $0.rowID == row }) {
                                     homeSection(section.title, titles: curatedItems[section.id] ?? [])
@@ -594,6 +610,36 @@ private struct SiloBrowserView: View {
         }
         .task { await loadHome() }
         .task(id: curatedLoad) { await loadCurated(curatedLoad) }
+        .task(id: homeCollectionRequest) {
+            if let requested = homeCollectionRequest { await loadHomeCollections(requested) }
+            else { loadedCollections = nil }
+        }
+    }
+
+    @ViewBuilder private var homeCollectionSection: some View {
+        if let loadedCollections, loadedCollections.sources == homeCollectionRequest, !loadedCollections.cards.isEmpty {
+            Section("Collections") {
+                ForEach(loadedCollections.cards) { collection in
+                    SiloCollectionLink(client: client, collection: collection, profile: loadedCollections.sources.profile,
+                                       onSessionError: onSessionError)
+                        .accessibilityIdentifier("silo.home.collection.\(collection.id.accessibilitySuffix)")
+                }
+            }
+        }
+    }
+
+    private func loadHomeCollections(_ requested: HomeCollectionSources) async {
+        do {
+            let cards = try await client.homeCollectionCards(visibleLibraryIDs: requested.libraryIDs, forProfile: requested.profile)
+            guard !Task.isCancelled, requested == homeCollectionRequest,
+                  await client.activeProfile == requested.profile, !Task.isCancelled,
+                  requested == homeCollectionRequest else { return }
+            loadedCollections = (requested, cards)
+        } catch is CancellationError {
+            return
+        } catch {
+            if !Task.isCancelled, requested == homeCollectionRequest { _ = onSessionError(error) }
+        }
     }
 
     @ViewBuilder
@@ -670,11 +716,15 @@ private struct SiloBrowserView: View {
             guard await client.activeProfile == profile, !Task.isCancelled, libraryLoadRevision == revision else { return }
             libraries = updated
             libraryNavigationProfile = profile
+            collectionSources = .init(profile: profile, libraryIDs: updated.map(\.id), libraryRevision: revision)
         } catch is CancellationError {
             return
         } catch {
-            guard !Task.isCancelled, libraryLoadRevision == revision else { return }
-            if !onSessionError(error) { self.error = error.localizedDescription }
+            guard !Task.isCancelled, libraryLoadRevision == revision, !onSessionError(error) else { return }
+            self.error = error.localizedDescription
+            if await client.activeProfile == profile, !Task.isCancelled, libraryLoadRevision == revision {
+                collectionSources = .init(profile: profile, libraryIDs: [], libraryRevision: revision)
+            }
         }
     }
 }

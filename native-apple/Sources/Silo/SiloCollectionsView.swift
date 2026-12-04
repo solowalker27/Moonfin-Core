@@ -37,24 +37,8 @@ struct SiloCollectionsView: View {
 
     private func collectionList(_ collections: [SiloCollection], profile: SiloClient.ProfileIdentity) -> some View {
         List(collections) { collection in
-            NavigationLink {
-                SiloCatalogView(client: client, scope: .collection(collection), onSessionError: onSessionError,
-                                expectedProfile: profile)
-                    .navigationTitle(collection.name)
-            } label: {
-                HStack(spacing: 12) {
-                    SiloArtwork(url: client.artworkURL(collection.poster ?? collection.backdrop),
-                                symbol: "rectangle.stack", aspect: 2 / 3)
-                        .frame(width: 44)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(collection.name)
-                        if let count = collection.itemCountLabel {
-                            Text(count).font(.subheadline).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
-            .accessibilityIdentifier("silo.collection.\(collection.id.accessibilitySuffix)")
+            SiloCollectionLink(client: client, collection: collection, profile: profile, onSessionError: onSessionError)
+                .accessibilityIdentifier("silo.collection.\(collection.id.accessibilitySuffix)")
         }
     }
 
@@ -81,5 +65,32 @@ struct SiloCollectionsView: View {
     private func isCurrent(_ profile: SiloClient.ProfileIdentity, revision requested: Int) async -> Bool {
         let active = await client.activeProfile
         return !Task.isCancelled && active == profile && revision == requested
+    }
+}
+
+struct SiloCollectionLink: View {
+    let client: SiloClient
+    let collection: SiloCollection
+    let profile: SiloClient.ProfileIdentity
+    let onSessionError: (any Error) -> Bool
+
+    var body: some View {
+        NavigationLink {
+            SiloCatalogView(client: client, scope: .collection(collection), onSessionError: onSessionError,
+                            expectedProfile: profile)
+                .navigationTitle(collection.name)
+        } label: {
+            HStack(spacing: 12) {
+                SiloArtwork(url: client.artworkURL(collection.poster ?? collection.backdrop),
+                            symbol: "rectangle.stack", aspect: 2 / 3)
+                    .frame(width: 44)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(collection.name)
+                    if let count = collection.itemCountLabel {
+                        Text(count).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
     }
 }

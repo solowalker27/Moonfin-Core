@@ -1371,6 +1371,76 @@ final class SiloPlaybackUITests: XCTestCase {
         let unexpected: Int
     }
 
+    @MainActor
+    func testEnablesSiloHomeCollectionsAndOpensExactPersonalAndCuratedTitles() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_HOME_COLLECTIONS_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run the local Silo Home Collections fixture.")
+        }
+        continueAfterFailure = false
+        func receipt() async throws -> SiloHomeCollectionsReceipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/home-collections"))
+            return try JSONDecoder().decode(SiloHomeCollectionsReceipt.self, from: data)
+        }
+
+        let app = signIntoCredentialFixture(at: address)
+        let edit = app.buttons["silo.editHome"]
+        let personal = app.descendants(matching: .any)["silo.home.collection.personal.same-home-id"].firstMatch
+        let curated = app.descendants(matching: .any)["silo.home.collection.library.1.same-home-id"].firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 8))
+        XCTAssertFalse(personal.exists)
+        let off = try await receipt()
+        XCTAssertTrue(off.collections.isEmpty)
+        tap(edit)
+
+        let row = app.switches["home.row.silo:collections"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 8), "Silo Edit Home should offer the optional Collections shelf.")
+        let toggle = row.switches.firstMatch
+        let value = toggle.exists ? toggle : row
+        XCTAssertEqual(value.value as? String, "0")
+        if toggle.exists { toggle.tap() }
+        else { row.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap() }
+        XCTAssertEqual(value.value as? String, "1")
+        tap(app.buttons["Done"])
+
+        XCTAssertTrue(curated.waitForExistence(timeout: 8))
+        XCTAssertTrue(personal.waitForExistence(timeout: 8))
+        XCTAssertTrue(personal.label.contains("Personal Home Collection"))
+        XCTAssertTrue(curated.label.contains("Curated Home Collection"))
+        XCTAssertFalse(app.buttons["silo.library.3"].exists)
+
+        tap(personal)
+        tap(app.descendants(matching: .any)["silo.title.movie-home-personal"].firstMatch)
+        XCTAssertTrue(app.staticTexts["The Home shelf used the personal collection scope."].waitForExistence(timeout: 8))
+        tap(app.navigationBars.buttons.firstMatch)
+        tap(app.navigationBars.buttons.firstMatch)
+        tap(curated)
+        tap(app.descendants(matching: .any)["silo.title.movie-home-curated"].firstMatch)
+        XCTAssertTrue(app.staticTexts["The Home shelf kept the curated library scope."].waitForExistence(timeout: 8))
+        let enabled = try await receipt()
+        XCTAssertEqual(Set(enabled.collections), [
+            "/api/v2/collections", "/api/v2/library/1/collections", "/api/v2/library/2/collections",
+        ])
+        XCTAssertEqual(enabled.members, ["user_collection", "library_collection"])
+        XCTAssertEqual(enabled.unexpected, 0)
+
+        tap(app.navigationBars.buttons.firstMatch)
+        tap(app.navigationBars.buttons.firstMatch)
+        tap(edit)
+        if toggle.exists { toggle.tap() }
+        else { row.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap() }
+        XCTAssertEqual(value.value as? String, "0")
+        tap(app.buttons["Done"])
+        XCTAssertTrue(curated.waitForNonExistence(timeout: 8))
+        XCTAssertFalse(personal.exists)
+    }
+
+    private struct SiloHomeCollectionsReceipt: Decodable {
+        let collections: [String]
+        let members: [String]
+        let unexpected: Int
+    }
+
     private struct SiloCollectionsReceipt: Decodable {
         struct Page: Codable, Equatable {
             let source: String
