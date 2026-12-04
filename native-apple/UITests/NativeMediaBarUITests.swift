@@ -79,6 +79,78 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
+    func testBookshelfAndGallerySelectAndOpenDistinctTitles() {
+        continueAfterFailure = false
+        let app = launch(arguments: ["--demo", "--fresh"])
+        let tablet = app.frame.width >= 700
+        if tablet { XCUIDevice.shared.orientation = .landscapeLeft }
+        defer { if tablet { XCUIDevice.shared.orientation = .portrait } }
+        openMediaBarSetup(in: app)
+        for (id, label) in [("gallery", "Gallery"), ("bookshelf", "Bookshelf")] {
+            selectSetupMediaBar(id, in: app)
+            let preview = element("setup.mediaBar.preview", in: app)
+            for _ in 0..<5 where !preview.exists { app.swipeDown() }
+            XCTAssertTrue(preview.waitForExistence(timeout: 8))
+            XCTAssertEqual(preview.value as? String, label)
+        }
+        for id in ["setup.mediaBar.continue", "setup.homeRows.continue", "setup.detailStyle.continue"] {
+            tap(app.buttons[id], in: app)
+        }
+
+        let featured = app.buttons["catalog.featured"]
+        XCTAssertTrue(featured.waitForExistence(timeout: 8))
+        XCTAssertEqual(featured.label, "The Silent Coast")
+        let spine = app.buttons["home.mediaBar.bookshelf.last-observatory"]
+        XCTAssertEqual(spine.label, "The Last Observatory")
+        XCTAssertGreaterThanOrEqual(spine.frame.width, 44)
+        tap(spine, in: app)
+        XCTAssertEqual(featured.label, "The Last Observatory")
+        verifyFeaturedTitleOpens(featured, title: "The Last Observatory", in: app)
+
+        setHomeMode("gallery", from: "Bookshelf", in: app)
+        XCTAssertEqual(featured.label, "The Last Observatory")
+        let artwork = app.buttons["home.mediaBar.gallery.harbor-lights"]
+        XCTAssertEqual(artwork.label, "Harbor Lights")
+        tap(artwork, in: app)
+        XCTAssertEqual(featured.label, "Harbor Lights")
+        verifyFeaturedTitleOpens(featured, title: "Harbor Lights", in: app)
+        setHomeMode("moonfin", from: "Gallery", in: app)
+    }
+
+    @MainActor
+    func testAuthenticatedGalleryUsesAdjacentArtworkFromTheSameCatalog() throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_MEDIA_BAR_LAYOUT_FIXTURE_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the authenticated Media Bar artwork fixture.")
+        }
+        continueAfterFailure = false
+        let app = launch(arguments: ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"])
+        let server = app.textFields["login.address"]
+        let username = app.textFields["login.username"]
+        tap(server, in: app)
+        server.typeText(url.appendingPathComponent("scope").absoluteString)
+        tap(username, in: app)
+        username.typeText("fixture-viewer")
+        tap(app.buttons["login.signIn"], in: app)
+        let featured = app.buttons["catalog.featured"]
+        XCTAssertTrue(featured.waitForExistence(timeout: 12))
+        XCTAssertEqual(featured.label, "First Gallery Film")
+        let setting = openMediaBarSetting(in: app)
+        tap(setting, in: app)
+        tap(app.buttons["settings.mediaBar.mode.gallery"], in: app)
+        app.terminate()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "lastUsed"]
+        app.launch()
+
+        let adjacent = app.buttons["home.mediaBar.gallery.gallery-next"]
+        XCTAssertTrue(adjacent.waitForExistence(timeout: 12))
+        XCTAssertEqual(adjacent.label, "Next Gallery Film")
+        tap(adjacent, in: app)
+        XCTAssertEqual(featured.label, "Next Gallery Film")
+        verifyFeaturedTitleOpens(featured, title: "Next Gallery Film", in: app)
+    }
+
+    @MainActor
     func testAuthenticatedMediaBarRendersTheExactServerTitleLogo() throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_MEDIA_BAR_LOGO_FIXTURE_URL"],
               let url = URL(string: address), url.host == "127.0.0.1" else {
@@ -109,9 +181,10 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
-    private func verifyFeaturedTitleOpens(_ featured: XCUIElement, in app: XCUIApplication) {
+    private func verifyFeaturedTitleOpens(_ featured: XCUIElement, title: String? = nil, in app: XCUIApplication) {
         tap(featured, in: app)
-        XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 8))
+        if let title { XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 8)) }
+        else { XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 8)) }
         let previewClose = app.buttons["detail.quickLook.close"]
         let back = app.navigationBars["Details"].buttons["BackButton"]
         tap(previewClose.exists ? previewClose : back, in: app)

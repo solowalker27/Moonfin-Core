@@ -1,0 +1,160 @@
+import SwiftUI
+
+struct FeaturedMediaBarSelection {
+    private var selectedID: String?
+
+    static func titles(in items: [MediaItem]) -> [MediaItem] {
+        var seen: Set<String> = []
+        var featured: [MediaItem] = []
+        for item in items where !item.id.isEmpty && (item.type == "Movie" || item.type == "Series") {
+            guard seen.insert(item.id).inserted else { continue }
+            featured.append(item)
+            if featured.count == 10 { break }
+        }
+        return featured
+    }
+
+    func active(in titles: [MediaItem]) -> MediaItem? {
+        titles.first { $0.id == selectedID } ?? titles.first
+    }
+
+    mutating func select(_ id: String, from titles: [MediaItem]) {
+        guard titles.contains(where: { $0.id == id }) else { return }
+        selectedID = id
+    }
+}
+
+struct NativeFeaturedMediaBar: View {
+    let catalog: CatalogModel
+    let titles: [MediaItem]
+    let mode: NativeMediaBarMode
+    let height: CGFloat
+    let inset: CGFloat
+    var open: ((MediaItem) -> Void)?
+    @Binding var selection: FeaturedMediaBarSelection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(tvOS)
+    @FocusState private var focused: String?
+    #endif
+
+    var body: some View {
+        GeometryReader { geometry in
+            if let active = selection.active(in: titles) {
+                ScrollViewReader { reader in
+                    ScrollView(.horizontal) {
+                        HStack(alignment: .center, spacing: 10) {
+                            ForEach(titles) { item in
+                                titleButton(item, active: item.id == active.id, viewportWidth: geometry.size.width)
+                            }
+                        }
+                        .padding(.horizontal, inset)
+                        .frame(minWidth: geometry.size.width, minHeight: height)
+                        .scrollTargetLayout()
+                    }
+                    .scrollIndicators(.hidden)
+                    .scrollTargetBehavior(.viewAligned)
+                    .onChange(of: [mode.id, active.id], initial: true) {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+                            reader.scrollTo(active.id, anchor: .center)
+                        }
+                    }
+                    #if os(tvOS)
+                    .focusSection()
+                    .onChange(of: focused) { _, id in
+                        if let id { selection.select(id, from: titles) }
+                    }
+                    #endif
+                }
+            }
+        }
+        .frame(height: height)
+        .background {
+            if mode == .bookshelf {
+                RoundedRectangle(cornerRadius: 20)
+                    .fill(.thinMaterial)
+                    .overlay(alignment: .bottom) {
+                        Capsule().fill(.quaternary).frame(height: 4).padding(.horizontal, inset)
+                    }
+                    .padding(.horizontal, inset)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private func titleButton(_ item: MediaItem, active: Bool, viewportWidth: CGFloat) -> some View {
+        Button {
+            if active {
+                open?(catalog.resolved(item))
+            } else {
+                selection.select(item.id, from: titles)
+            }
+        } label: {
+            if mode == .bookshelf {
+                bookshelfTile(item, active: active, viewportWidth: viewportWidth)
+            } else {
+                galleryTile(item, active: active, viewportWidth: viewportWidth)
+            }
+        }
+        #if os(tvOS)
+        .buttonStyle(.card)
+        .focused($focused, equals: item.id)
+        #else
+        .buttonStyle(.plain)
+        #endif
+        .accessibilityLabel(item.name)
+        .accessibilityHint(active ? "Opens details" : "Shows in Media Bar")
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityIdentifier(active ? "catalog.featured" : "home.mediaBar.\(mode.id).\(item.id)")
+    }
+
+    @ViewBuilder
+    private func bookshelfTile(_ item: MediaItem, active: Bool, viewportWidth: CGFloat) -> some View {
+        let coverHeight = height * 0.88
+        if active {
+            let width = min(coverHeight * 0.72, max(112, viewportWidth * 0.52))
+            titleArtwork(item, wide: false, width: width, height: coverHeight, titleFont: .headline)
+                .overlay(alignment: .leading) {
+                    LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: 9)
+                        .accessibilityHidden(true)
+                }
+                .clipShape(.rect(cornerRadius: 12))
+        } else {
+            let spineHeight = coverHeight * 0.88
+            RoundedRectangle(cornerRadius: 9)
+                .fill(.linearGradient(colors: [.accentColor.opacity(0.52), .accentColor.opacity(0.21), .secondary.opacity(0.3)],
+                                      startPoint: .leading, endPoint: .trailing))
+                .frame(width: max(44, spineHeight * 0.17), height: spineHeight)
+                .overlay {
+                    Text(item.name).font(.caption.weight(.semibold)).lineLimit(1)
+                        .frame(width: max(44, spineHeight - 18))
+                        .rotationEffect(.degrees(-90))
+                }
+                .clipShape(.rect(cornerRadius: 9))
+        }
+    }
+
+    private func galleryTile(_ item: MediaItem, active: Bool, viewportWidth: CGFloat) -> some View {
+        let available = max(140, viewportWidth - 2 * inset)
+        let width = active ? (titles.count == 1 ? available : available * 0.68) : max(68, available * 0.22)
+        return titleArtwork(item, wide: true, width: width, height: height * (active ? 0.94 : 0.79),
+                            titleFont: active ? .title2 : .caption)
+            .clipShape(.rect(cornerRadius: active ? 20 : 12))
+    }
+
+    private func titleArtwork(_ item: MediaItem, wide: Bool, width: CGFloat, height: CGFloat, titleFont: Font) -> some View {
+        MediaArtwork(catalog: catalog, item: item, wide: wide)
+            .frame(width: width, height: height)
+            .overlay {
+                LinearGradient(colors: [.clear, .black.opacity(0.2), .black.opacity(0.86)], startPoint: .top, endPoint: .bottom)
+                    .accessibilityHidden(true)
+            }
+            .overlay(alignment: .bottomLeading) {
+                Text(item.name)
+                    .font(titleFont.bold())
+                    .lineLimit(2)
+                    .foregroundStyle(.white)
+                    .padding(10)
+            }
+    }
+}

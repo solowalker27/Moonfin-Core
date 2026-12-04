@@ -79,11 +79,17 @@ private struct NativeMediaBarPreview: View {
     let mode: NativeMediaBarMode
     let homeRowsStyle: NativeHomeRowsStyle
     @State private var catalog = CatalogModel.demo()
+    @State private var selection = FeaturedMediaBarSelection()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let featured = catalog.featured, let height = mode.cardHeight(relativeTo: 185) {
-                NativeMediaBarCard(catalog: catalog, item: featured, mode: mode, height: height, inset: 14)
+                if mode.supportsMultipleTitles {
+                    NativeFeaturedMediaBar(catalog: catalog, titles: catalog.featuredTitles, mode: mode,
+                                           height: height, inset: 8, open: nil, selection: $selection)
+                } else {
+                    NativeMediaBarCard(catalog: catalog, item: featured, mode: mode, height: height, inset: 14)
+                }
             }
             NativeHomeRowsPreview(style: homeRowsStyle)
         }

@@ -1,14 +1,17 @@
 import SwiftUI
 
 enum NativeMediaBarMode: String, CaseIterable, Codable, Identifiable {
-    case moonfin, makd, banner, aya, off
+    case moonfin, makd, bookshelf, gallery, banner, aya, off
 
     var id: String { rawValue }
+    var supportsMultipleTitles: Bool { self == .bookshelf || self == .gallery }
 
     var title: Text {
         switch self {
         case .moonfin: Text("Moonfin")
         case .makd: Text("MakD")
+        case .bookshelf: Text("Bookshelf")
+        case .gallery: Text("Gallery")
         case .banner: Text("Banner")
         case .aya: Text("Aya")
         case .off: Text("Off")
@@ -19,6 +22,8 @@ enum NativeMediaBarMode: String, CaseIterable, Codable, Identifiable {
         switch self {
         case .moonfin: Text("Large featured artwork with the title and details over it.")
         case .makd: Text("Large artwork with the title logo up front.")
+        case .bookshelf: Text("Browse titles by their spines and turn a cover face out.")
+        case .gallery: Text("Expand a featured title with more artwork beside it.")
         case .banner: Text("A shorter banner leaves more room for your Home rows.")
         case .aya: Text("Featured artwork in a framed panel above your rows.")
         case .off: Text("Home starts with your rows.")
@@ -27,7 +32,7 @@ enum NativeMediaBarMode: String, CaseIterable, Codable, Identifiable {
 
     func cardHeight(relativeTo fullHeight: CGFloat) -> CGFloat? {
         switch self {
-        case .moonfin, .makd: fullHeight
+        case .moonfin, .makd, .bookshelf, .gallery: fullHeight
         case .banner: fullHeight * 0.58
         case .aya: fullHeight * 0.84
         case .off: nil
@@ -79,7 +84,7 @@ struct NativeMediaBarCard: View {
             NativeMakDMediaBar(catalog: catalog, item: item, height: height, inset: inset)
         case .aya:
             NativeAyaMediaBar(catalog: catalog, item: item, height: height, inset: inset)
-        case .off:
+        case .bookshelf, .gallery, .off:
             EmptyView()
         }
     }

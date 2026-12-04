@@ -14,7 +14,8 @@ final class CatalogModel {
     let server: MediaServer?
     let externalChartLibraryIndex = ExternalChartLibraryIndex()
     private(set) var libraries: [MediaItem] = []
-    private(set) var featured: MediaItem?
+    private(set) var featuredTitles: [MediaItem] = []
+    var featured: MediaItem? { featuredTitles.first }
     private(set) var shelves: [Shelf] = []
     private(set) var homeError: String?
     private(set) var libraryError: String?
@@ -43,7 +44,7 @@ final class CatalogModel {
     private init() {
         server = nil
         libraries = Self.demoLibraries
-        featured = Self.demoMovie
+        featuredTitles = [Self.demoMovie, Self.demoSeries, Self.demoFilm]
         shelves = [
             Shelf(title: "Continue Watching", items: [Self.demoEpisode], wide: true, stableID: HomeLayout.resume),
             Shelf(title: "Recently Added", items: [Self.demoMovie, Self.demoSeries, Self.demoFilm], stableID: HomeLayout.latest),
@@ -126,7 +127,7 @@ final class CatalogModel {
         }
         guard !Task.isCancelled else { return }
         updated.append(contentsOf: libraryShelves)
-        featured = (latestItems + libraryShelves.flatMap(\.items)).first { ["Movie", "Series"].contains($0.type) }
+        featuredTitles = FeaturedMediaBarSelection.titles(in: latestItems + libraryShelves.flatMap(\.items))
         shelves = updated
         homeError = updated.isEmpty && continuing == nil && next == nil && recentlyAdded == nil
             ? (libraryError ?? "Moonfin couldn’t load the server’s home rows.") : nil

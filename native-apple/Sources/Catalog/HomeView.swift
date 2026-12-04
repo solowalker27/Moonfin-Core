@@ -87,6 +87,7 @@ struct HomeView: View {
     @AppStorage("calendarSpoilerSafe") private var hidesReleaseSpoilers = false
     @AppStorage("mergeOpenServerLibraries") private var mergeOpenServerLibraries = false
     @State private var demoVisibility = HomeVisibility()
+    @State private var featuredSelection = FeaturedMediaBarSelection()
     @State private var editingLayout = false
     @State private var supplements: [HomeSupplement: [MediaItem]] = [:]
     @State private var recommendations: [HomeRecommendationShelf] = []
@@ -538,7 +539,13 @@ struct HomeView: View {
                     LazyVStack(alignment: .leading, spacing: 24) {
                         ForEach(rows, id: \.self) { row in
                             if row == HomeLayout.featured, let featured = catalog.featured, let mediaBarHeight {
-                                hero(featured, height: mediaBarHeight)
+                                if mediaBarMode.supportsMultipleTitles {
+                                    NativeFeaturedMediaBar(catalog: catalog, titles: catalog.featuredTitles, mode: mediaBarMode,
+                                                           height: mediaBarHeight, inset: CatalogLayout.inset, open: open,
+                                                           selection: $featuredSelection)
+                                } else {
+                                    hero(featured, height: mediaBarHeight)
+                                }
                             } else if row == HomeLayout.pinnedLibraries {
                                 pinnedShelf
                             } else if let hits = activity[row] {
