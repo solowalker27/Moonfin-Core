@@ -24,6 +24,12 @@ struct SiloCollection: Identifiable, Equatable, Sendable {
     let itemCount: Int?
     let poster: String?
     let backdrop: String?
+    fileprivate let collectionType: String?
+    fileprivate let creatorProfileID: String?
+
+    fileprivate func isEditable(by profile: SiloClient.ProfileIdentity) -> Bool {
+        id.scope == .personal && collectionType == "manual" && creatorProfileID == profile.id
+    }
 
     var itemCountLabel: String? {
         itemCount.map { $0 == 1 ? String(localized: "1 Title") : String(localized: "\($0) Titles") }
@@ -55,12 +61,16 @@ private struct SiloCollectionEnvelope: Decodable {
         let itemCount: Int?
         let poster: String?
         let backdrop: String?
+        let collectionType: String?
+        let creatorProfileID: String?
 
         private enum CodingKeys: String, CodingKey {
             case id, title, name, description
             case itemCount = "item_count"
             case poster = "poster_url"
             case backdrop = "backdrop_url"
+            case collectionType = "collection_type"
+            case creatorProfileID = "creator_profile_id"
         }
 
         init(from decoder: Decoder) throws {
@@ -72,12 +82,15 @@ private struct SiloCollectionEnvelope: Decodable {
             itemCount = (try? fields?.decode(Int.self, forKey: .itemCount)).flatMap { $0 >= 0 ? $0 : nil }
             poster = Self.content(try? fields?.decode(String.self, forKey: .poster))
             backdrop = Self.content(try? fields?.decode(String.self, forKey: .backdrop))
+            collectionType = try? fields?.decode(String.self, forKey: .collectionType)
+            creatorProfileID = try? fields?.identifier(forKey: .creatorProfileID)
         }
 
         func collection(in scope: SiloCollection.Scope) -> SiloCollection? {
             guard let id, Self.content(id) != nil, let name = title ?? self.name else { return nil }
             return SiloCollection(id: .init(scope: scope, providerID: id), name: name, description: description,
-                                  itemCount: itemCount, poster: poster, backdrop: backdrop)
+                                  itemCount: itemCount, poster: poster, backdrop: backdrop,
+                                  collectionType: collectionType, creatorProfileID: creatorProfileID)
         }
 
         private static func content(_ value: String?) -> String? {
@@ -101,6 +114,32 @@ extension SiloClient {
         }
         var seen = Set<SiloCollection.ID>()
         return cards.compactMap { $0.collection(in: scope) }.filter { seen.insert($0.id).inserted }
+    }
+
+    func editableCollections(forProfile profile: ProfileIdentity) async throws -> [SiloCollection] {
+        try await collections(in: .personal, forProfile: profile)
+            .filter { $0.isEditable(by: profile) }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    func createCollection(named name: String, forProfile profile: ProfileIdentity) async throws -> SiloCollection {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw SiloClientError.invalidItem }
+        let body = try JSONEncoder().encode(["name": name, "collection_type": "manual"])
+        let data = try await send(["collections"], method: "POST", body: body, retryUnauthorized: false, forProfile: profile)
+        guard let card = try? JSONDecoder().decode(SiloCollectionEnvelope.Card.self, from: data),
+              let collection = card.collection(in: .personal), collection.isEditable(by: profile) else {
+            throw SiloClientError.invalidResponse
+        }
+        return collection
+    }
+
+    func addTitle(_ titleID: String, to collection: SiloCollection, forProfile profile: ProfileIdentity) async throws {
+        guard collection.isEditable(by: profile), !titleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw SiloClientError.invalidItem
+        }
+        let body = try JSONEncoder().encode(["position": 0])
+        try await send(["collections", collection.id.providerID, "items", titleID], method: "PUT", body: body, forProfile: profile)
     }
 
     func collectionMembers(_ collection: SiloCollection.ID, cursor: String?, forProfile profile: ProfileIdentity) async throws -> SiloCatalogPage {

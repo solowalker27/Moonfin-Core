@@ -1190,6 +1190,79 @@ final class SiloPlaybackUITests: XCTestCase {
         XCTAssertEqual(receipt.rejections, 0)
     }
 
+    @MainActor
+    func testAddsSiloTitleToExistingAndNewAuthorizedCollections() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_COLLECTION_EDIT_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run the local Silo collection-edit fixture.")
+        }
+        continueAfterFailure = false
+        func receipt() async throws -> SiloCollectionEditReceipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/collection-edit"))
+            return try JSONDecoder().decode(SiloCollectionEditReceipt.self, from: data)
+        }
+
+        let app = openCredentialFixtureTitle(at: address)
+        let add = app.buttons["silo.collection.add"]
+        XCTAssertTrue(add.waitForExistence(timeout: 8), "An authorized Silo movie needs Add to Collection.")
+        let showCreate = app.buttons["silo.collection.create"]
+        let createName = app.textFields["silo.collection.create.name"]
+        let cancel = app.buttons["silo.collection.cancel"]
+        let existing = app.buttons["silo.collection.add.owned-open"]
+
+        tap(add)
+        XCTAssertTrue(existing.waitForExistence(timeout: 8))
+        for denied in ["Smart Picks", "Imported Picks", "Shared Picks"] {
+            XCTAssertFalse(app.buttons[denied].exists)
+            XCTAssertFalse(app.staticTexts[denied].exists)
+        }
+        tap(showCreate)
+        XCTAssertTrue(createName.waitForExistence(timeout: 8))
+        tap(cancel)
+        let canceled = try await receipt()
+        XCTAssertTrue(canceled.writes.isEmpty)
+
+        tap(add)
+        tap(app.buttons["silo.collection.add.owned-locked"])
+        XCTAssertTrue(app.descendants(matching: .any)["silo.collection.error"].firstMatch.waitForExistence(timeout: 8))
+        tap(existing)
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 8))
+
+        tap(add)
+        tap(showCreate)
+        type("Rainy Night", into: createName)
+        tap(app.buttons["silo.collection.create.save"])
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 8))
+
+        tap(app.navigationBars.buttons.firstMatch)
+        tap(app.navigationBars.buttons.firstMatch)
+        tap(app.descendants(matching: .any)["silo.collections.personal"].firstMatch)
+        let created = app.descendants(matching: .any)["silo.collection.personal.created"].firstMatch
+        tap(created)
+        XCTAssertTrue(app.descendants(matching: .any)["silo.title.movie-fixture"].firstMatch.waitForExistence(timeout: 8))
+        let saved = try await receipt()
+        XCTAssertEqual(saved.writes, [
+            .init(method: "PUT", collection: "owned-locked", status: 409),
+            .init(method: "PUT", collection: "owned-open", status: 204),
+            .init(method: "POST", collection: "created", status: 201),
+            .init(method: "PUT", collection: "created", status: 204),
+        ])
+        XCTAssertEqual(saved.readBack, ["created"])
+        XCTAssertEqual(saved.unexpected, 0)
+    }
+
+    private struct SiloCollectionEditReceipt: Decodable {
+        struct Write: Decodable, Equatable {
+            let method: String
+            let collection: String
+            let status: Int
+        }
+
+        let writes: [Write]
+        let readBack: [String]
+        let unexpected: Int
+    }
+
     private struct SiloCollectionsReceipt: Decodable {
         struct Page: Codable, Equatable {
             let source: String

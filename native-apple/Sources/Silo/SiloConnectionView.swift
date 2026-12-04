@@ -1258,6 +1258,7 @@ struct SiloTitleView: View {
     @State private var selectedFileID: String?
     @State private var updating = false
     @State private var updateError: String?
+    @State private var showingAddToCollection = false
 
     private var similarRequest: SimilarRequest? {
         guard let detail, detail.id == summary.id, let detailsProfile,
@@ -1322,6 +1323,11 @@ struct SiloTitleView: View {
             Button("OK", role: .cancel) { updateError = nil }
         } message: {
             Text(updateError ?? "")
+        }
+        .sheet(isPresented: $showingAddToCollection) {
+            if let detail, let detailsProfile {
+                SiloAddToCollectionView(client: client, titleID: detail.id, profile: detailsProfile, onSessionError: onSessionError)
+            }
         }
         .fullScreenCover(item: $presentation, onDismiss: { Task { await load() } }) { selected in
             SiloPlayerView(client: client, presentation: selected, onSessionError: onSessionError)
@@ -1501,6 +1507,13 @@ struct SiloTitleView: View {
                 }
             }
             .accessibilityIdentifier("silo.rating")
+            if let detail, detail.id == summary.id, detailsProfile != nil,
+               [.movie, .series, .episode].contains(detail.kind) {
+                Button("Add to Collection", systemImage: "rectangle.stack.badge.plus") {
+                    showingAddToCollection = true
+                }
+                .accessibilityIdentifier("silo.collection.add")
+            }
         }
         .buttonStyle(.bordered)
         .labelStyle(.iconOnly)
