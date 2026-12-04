@@ -44,6 +44,7 @@ private struct SiloCollectionEnvelope: Decodable {
     let items: [Card]?
     let collections: [Card]?
     let libraryID: String?
+    let isLibraryScoped: Bool
 
     private enum CodingKeys: String, CodingKey {
         case items, collections
@@ -55,6 +56,12 @@ private struct SiloCollectionEnvelope: Decodable {
         items = try fields.decodeIfPresent([Card].self, forKey: .items)
         collections = try fields.decodeIfPresent([Card].self, forKey: .collections)
         libraryID = try? fields.identifier(forKey: .libraryID)
+        isLibraryScoped = fields.contains(.libraryID) && (try? fields.decodeNil(forKey: .libraryID)) != true
+    }
+
+    static func distinctCollections(_ cards: [Card], in scope: SiloCollection.Scope) -> [SiloCollection] {
+        var seen = Set<SiloCollection.ID>()
+        return cards.compactMap { $0.collection(in: scope) }.filter { seen.insert($0.id).inserted }
     }
 
     struct Card: Decodable {
@@ -67,6 +74,9 @@ private struct SiloCollectionEnvelope: Decodable {
         let backdrop: String?
         let collectionType: String?
         let creatorProfileID: String?
+        let containsTitle: Bool?
+        let isLibraryScoped: Bool
+        let hasCreatorProfile: Bool
 
         private enum CodingKeys: String, CodingKey {
             case id, title, name, description
@@ -75,6 +85,8 @@ private struct SiloCollectionEnvelope: Decodable {
             case backdrop = "backdrop_url"
             case collectionType = "collection_type"
             case creatorProfileID = "creator_profile_id"
+            case containsTitle = "contains"
+            case libraryID = "library_id"
         }
 
         init(from decoder: Decoder) throws {
@@ -88,6 +100,13 @@ private struct SiloCollectionEnvelope: Decodable {
             backdrop = Self.content(try? fields?.decode(String.self, forKey: .backdrop))
             collectionType = try? fields?.decode(String.self, forKey: .collectionType)
             creatorProfileID = try? fields?.identifier(forKey: .creatorProfileID)
+            containsTitle = try? fields?.decode(Bool.self, forKey: .containsTitle)
+            isLibraryScoped = fields?.contains(.libraryID) == true && (try? fields?.decodeNil(forKey: .libraryID)) != true
+            hasCreatorProfile = fields?.contains(.creatorProfileID) == true && (try? fields?.decodeNil(forKey: .creatorProfileID)) != true
+        }
+
+        func confirmsMembership(for profile: SiloClient.ProfileIdentity) -> Bool {
+            containsTitle == true && !isLibraryScoped && (!hasCreatorProfile || creatorProfileID == profile.id)
         }
 
         func collection(in scope: SiloCollection.Scope) -> SiloCollection? {
@@ -116,8 +135,17 @@ extension SiloClient {
             if let reported = envelope.libraryID, reported != libraryID { throw SiloClientError.invalidResponse }
             cards = envelope.collections ?? []
         }
-        var seen = Set<SiloCollection.ID>()
-        return cards.compactMap { $0.collection(in: scope) }.filter { seen.insert($0.id).inserted }
+        return SiloCollectionEnvelope.distinctCollections(cards, in: scope)
+    }
+
+    func collectionsContainingTitle(_ titleID: String, forProfile profile: ProfileIdentity) async throws -> [SiloCollection] {
+        guard !titleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw SiloClientError.invalidItem }
+        let response: SiloCollectionEnvelope = try await decoded(
+            ["collections"], query: [URLQueryItem(name: "contains_item", value: titleID)], forProfile: profile
+        )
+        guard !response.isLibraryScoped else { throw SiloClientError.invalidResponse }
+        let confirmed = (response.items ?? []).filter { $0.confirmsMembership(for: profile) }
+        return SiloCollectionEnvelope.distinctCollections(confirmed, in: .personal)
     }
 
     func homeCollectionCards(visibleLibraryIDs: [String], forProfile profile: ProfileIdentity) async throws -> [SiloCollection] {

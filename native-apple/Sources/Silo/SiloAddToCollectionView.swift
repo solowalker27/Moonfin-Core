@@ -5,6 +5,7 @@ struct SiloAddToCollectionView: View {
     let titleID: String
     let profile: SiloClient.ProfileIdentity
     let onSessionError: (any Error) -> Bool
+    let onAdded: () -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var collections: [SiloCollection]?
@@ -120,6 +121,7 @@ struct SiloAddToCollectionView: View {
             do {
                 try await operation()
                 try Task.checkCancellation()
+                onAdded()
                 dismiss()
             } catch {
                 await show(error)

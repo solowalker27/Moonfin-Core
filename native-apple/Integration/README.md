@@ -106,6 +106,8 @@ Run `python3 native-apple/Integration/run-silo-collection-edit-fixture.py` and u
 
 `python3 native-apple/Integration/run-silo-home-collections-fixture.py` starts the fixture for `SiloPlaybackUITests/testEnablesSiloHomeCollectionsAndOpensExactPersonalAndCuratedTitles`. Use the printed URL for `TEST_RUNNER_MOONFIN_SILO_HOME_COLLECTIONS_FIXTURE_URL`. The signed iPhone enables the optional shelf, opens personal and visible-library collections that share a provider ID, and disables the shelf again. The fixture rejects hidden-library collection requests and makes one visible source unavailable. `SiloHomeCollectionTests` verifies account-local visibility, partial results, and late profile or task cancellation.
 
+`python3 native-apple/Integration/run-silo-title-membership-fixture.py` starts the fixture for `SiloPlaybackUITests/testOpensConfirmedSiloTitleMembershipAndKeepsUnavailableTitleUsable`. Set `TEST_RUNNER_MOONFIN_SILO_TITLE_MEMBERSHIP_FIXTURE_URL` to the printed URL. The signed test opens an authorized personal collection from a title and checks that an unavailable membership lookup leaves title details usable. `SiloTitleMembershipTests` verifies confirmed matches, creator and library scope checks, the exact title query, and cancellation after title or profile changes.
+
 Run `MoonfinNativeUITests/SiloCuratedHomeUITests` with the same fixture to verify discovering and enabling a server-curated section for the signed-in profile.
 
 ## Custom Home rows fixture

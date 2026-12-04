@@ -36,6 +36,9 @@ class CollectionRemovalFixture(BASE["Fixture"]):
             with self.server.state_lock:
                 self.json({"writes": self.server.writes, "pages": self.server.pages,
                            "unexpected": self.server.unexpected})
+        elif (route.path == COLLECTIONS and self.authorized()
+              and query == {"contains_item": [TARGET["content_id"]]}):
+            self.json({"items": []})
         elif route.path == COLLECTIONS:
             if not self.authorized() or query:
                 self.reject()

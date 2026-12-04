@@ -36,7 +36,7 @@ class CollectionEditFixture(BASE["Fixture"]):
                 self.json({"writes": self.server.writes, "readBack": self.server.read_back,
                            "unexpected": self.server.unexpected})
         elif route.path == COLLECTIONS:
-            if not self.authorized() or query:
+            if not self.authorized() or query not in ({}, {"contains_item": [TITLE["content_id"]]}):
                 self.reject()
                 return
             with self.server.state_lock:
@@ -47,6 +47,9 @@ class CollectionEditFixture(BASE["Fixture"]):
                          card("shared", "Shared Picks", creator="fixture-open")]
                 if self.server.created:
                     cards.append(card("created", self.server.created, count=len(self.server.members["created"])))
+                if query:
+                    for entry in cards:
+                        entry["contains"] = TITLE in self.server.members.get(entry["id"], [])
                 self.json({"items": cards, "groups": []})
         elif route.path == "/api/v2/library/1/collections":
             self.reject()

@@ -39,6 +39,9 @@ class HomeCollectionsFixture(BASE["Fixture"]):
         elif path == "/api/v2/settings/values/effective" and self.authorized():
             self.json({"items": [{"key": "ui.library_order", "value": [2, 3, 1]},
                                  {"key": "ui.disabled_library_ids", "value": [3]}]})
+        elif (path == "/api/v2/collections" and self.authorized()
+              and query in ({"contains_item": [PERSONAL["content_id"]]}, {"contains_item": [CURATED["content_id"]]})):
+            self.json({"items": []})
         elif path == "/api/v2/collections" or path.startswith("/api/v2/library/") and path.endswith("/collections"):
             if not self.authorized() or query:
                 self.reject()

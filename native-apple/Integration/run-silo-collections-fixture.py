@@ -32,6 +32,9 @@ class CollectionsFixture(BASE["Fixture"]):
             with self.server.state_lock:
                 self.json({"lists": self.server.collection_lists, "pages": self.server.collection_pages,
                            "opened": self.server.opened_titles, "rejections": self.server.rejections})
+        elif (path == "/api/v2/collections" and self.authorized()
+              and query in ({"contains_item": [SECOND["content_id"]]}, {"contains_item": [LIBRARY["content_id"]]})):
+            self.json({"items": []})
         elif path in ("/api/v2/collections", "/api/v2/library/1/collections"):
             self.collections(path, query)
         elif path == "/api/v2/catalog" and "collection_id" in query:

@@ -1348,9 +1348,14 @@ struct SiloCatalogView: View {
 }
 
 struct SiloTitleView: View {
-    private struct SimilarRequest: Equatable {
+    private struct TitleSectionRequest: Equatable {
         let titleID: String
         let profile: SiloClient.ProfileIdentity
+        let revision: Int
+    }
+
+    private struct MembershipRequest: Equatable {
+        let title: TitleSectionRequest
         let revision: Int
     }
 
@@ -1360,7 +1365,9 @@ struct SiloTitleView: View {
     @State private var detail: SiloTitle?
     @State private var detailsProfile: SiloClient.ProfileIdentity?
     @State private var detailRevision = 0
-    @State private var related: (request: SimilarRequest, titles: [SiloTitle])?
+    @State private var related: (request: TitleSectionRequest, titles: [SiloTitle])?
+    @State private var memberships: (request: MembershipRequest, collections: [SiloCollection])?
+    @State private var membershipRevision = 0
     @State private var children: [SiloTitle] = []
     @State private var loading = true
     @State private var error: String?
@@ -1371,10 +1378,14 @@ struct SiloTitleView: View {
     @State private var updateError: String?
     @State private var showingAddToCollection = false
 
-    private var similarRequest: SimilarRequest? {
+    private var titleSectionRequest: TitleSectionRequest? {
         guard let detail, detail.id == summary.id, let detailsProfile,
               [.movie, .series, .episode].contains(detail.kind) else { return nil }
-        return SimilarRequest(titleID: detail.id, profile: detailsProfile, revision: detailRevision)
+        return TitleSectionRequest(titleID: detail.id, profile: detailsProfile, revision: detailRevision)
+    }
+
+    private var membershipRequest: MembershipRequest? {
+        titleSectionRequest.map { MembershipRequest(title: $0, revision: membershipRevision) }
     }
 
     var body: some View {
@@ -1398,6 +1409,7 @@ struct SiloTitleView: View {
                 if title.kind != .unknown {
                     actions(for: title)
                 }
+                collectionMembershipSection
                 if let detail, let detailsProfile, !detail.credits.isEmpty {
                     creditSections(for: detail, profile: detailsProfile)
                 }
@@ -1416,7 +1428,7 @@ struct SiloTitleView: View {
                         .accessibilityIdentifier("silo.title.\(child.id)")
                     }
                 }
-                if let related, related.request == similarRequest, !related.titles.isEmpty {
+                if let related, related.request == titleSectionRequest, !related.titles.isEmpty {
                     SiloSimilarTitlesView(client: client, titles: related.titles, onSessionError: onSessionError)
                 }
                 if loading { ProgressView("Loading Details…") }
@@ -1437,17 +1449,35 @@ struct SiloTitleView: View {
         }
         .sheet(isPresented: $showingAddToCollection) {
             if let detail, let detailsProfile {
-                SiloAddToCollectionView(client: client, titleID: detail.id, profile: detailsProfile, onSessionError: onSessionError)
+                SiloAddToCollectionView(client: client, titleID: detail.id, profile: detailsProfile, onSessionError: onSessionError) {
+                    membershipRevision += 1
+                }
             }
         }
         .fullScreenCover(item: $presentation, onDismiss: { Task { await load() } }) { selected in
             SiloPlayerView(client: client, presentation: selected, onSessionError: onSessionError)
         }
         .task { await load() }
-        .task(id: similarRequest) {
-            if let similarRequest { await loadSimilar(similarRequest) }
+        .task(id: titleSectionRequest) {
+            if let titleSectionRequest { await loadSimilar(titleSectionRequest) }
+        }
+        .task(id: membershipRequest) {
+            if let membershipRequest { await loadCollectionMemberships(membershipRequest) }
         }
         .refreshable { await load() }
+    }
+
+    @ViewBuilder private var collectionMembershipSection: some View {
+        if let memberships, memberships.request == membershipRequest, !memberships.collections.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Collection Membership").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                ForEach(memberships.collections) { collection in
+                    SiloCollectionLink(client: client, collection: collection, profile: memberships.request.title.profile,
+                                       onSessionError: onSessionError)
+                        .accessibilityIdentifier("silo.membership.\(collection.id.accessibilitySuffix)")
+                }
+            }
+        }
     }
 
     private func playButtons(for title: SiloTitle) -> some View {
@@ -1675,18 +1705,34 @@ struct SiloTitleView: View {
         }
     }
 
-    private func loadSimilar(_ expected: SimilarRequest) async {
+    private func loadSimilar(_ expected: TitleSectionRequest) async {
         do {
             let titles = try await client.similarTitles(to: expected.titleID, forProfile: expected.profile)
             let active = await client.activeProfile
-            guard !Task.isCancelled, expected == similarRequest, active == expected.profile else { return }
+            guard !Task.isCancelled, expected == titleSectionRequest, active == expected.profile else { return }
             related = (expected, titles)
         } catch is CancellationError {
             return
         } catch {
             let active = await client.activeProfile
-            guard !Task.isCancelled, expected == similarRequest, active == expected.profile else { return }
+            guard !Task.isCancelled, expected == titleSectionRequest, active == expected.profile else { return }
             related = nil
+            _ = onSessionError(error)
+        }
+    }
+
+    private func loadCollectionMemberships(_ expected: MembershipRequest) async {
+        do {
+            let profile = expected.title.profile
+            let collections = try await client.collectionsContainingTitle(expected.title.titleID, forProfile: profile)
+            let active = await client.activeProfile
+            guard !Task.isCancelled, expected == membershipRequest, active == profile else { return }
+            memberships = (expected, collections)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled, expected == membershipRequest else { return }
+            memberships = nil
             _ = onSessionError(error)
         }
     }

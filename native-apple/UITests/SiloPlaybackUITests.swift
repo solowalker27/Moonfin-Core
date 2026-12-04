@@ -1233,6 +1233,9 @@ final class SiloPlaybackUITests: XCTestCase {
         type("Rainy Night", into: createName)
         tap(app.buttons["silo.collection.create.save"])
         XCTAssertTrue(cancel.waitForNonExistence(timeout: 8))
+        let newMembership = app.descendants(matching: .any)["silo.membership.personal.created"].firstMatch
+        for _ in 0..<3 where !newMembership.exists { app.swipeUp() }
+        XCTAssertTrue(newMembership.waitForExistence(timeout: 8), "The open title should refresh its memberships after adding.")
 
         tap(app.navigationBars.buttons.firstMatch)
         tap(app.navigationBars.buttons.firstMatch)
@@ -1437,6 +1440,68 @@ final class SiloPlaybackUITests: XCTestCase {
 
     private struct SiloHomeCollectionsReceipt: Decodable {
         let collections: [String]
+        let members: [String]
+        let unexpected: Int
+    }
+
+    @MainActor
+    func testOpensConfirmedSiloTitleMembershipAndKeepsUnavailableTitleUsable() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_TITLE_MEMBERSHIP_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run the local Silo title-membership fixture.")
+        }
+        continueAfterFailure = false
+        func receipt() async throws -> SiloTitleMembershipReceipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/title-memberships"))
+            return try JSONDecoder().decode(SiloTitleMembershipReceipt.self, from: data)
+        }
+
+        let app = openCredentialFixtureTitle(at: address)
+        let section = app.staticTexts["Collection Membership"]
+        for _ in 0..<3 where !section.exists { app.swipeUp() }
+        XCTAssertTrue(section.waitForExistence(timeout: 8), "The authorized movie should show confirmed collection membership.")
+        let owned = app.descendants(matching: .any)["silo.membership.personal.movie-club"].firstMatch
+        XCTAssertTrue(owned.waitForExistence(timeout: 8))
+        XCTAssertTrue(owned.label.contains("Movie Club"))
+        XCTAssertTrue(app.descendants(matching: .any)["silo.membership.personal.legacy-list"].firstMatch.exists)
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "silo.membership.personal.movie-club").count, 1)
+        for denied in ["False Membership", "Missing Membership", "Inexact Membership", "Foreign Collection",
+                       "Foreign Duplicate", "Curated Collection"] {
+            XCTAssertFalse(app.staticTexts[denied].exists)
+            XCTAssertFalse(app.buttons[denied].exists)
+        }
+        let beforeOpen = try await receipt()
+        XCTAssertTrue(beforeOpen.members.isEmpty)
+        XCTAssertTrue(beforeOpen.lookups.contains(.init(title: "movie-fixture", status: 200)))
+
+        tap(owned)
+        tap(app.descendants(matching: .any)["silo.title.movie-membership-sibling"].firstMatch)
+        XCTAssertTrue(app.staticTexts["The title membership link used the authorized personal collection."].waitForExistence(timeout: 8))
+        tap(app.navigationBars.buttons.firstMatch)
+        tap(app.navigationBars.buttons.firstMatch)
+        tap(app.navigationBars.buttons.firstMatch)
+        tap(app.descendants(matching: .any)["silo.title.movie-membership-unavailable"].firstMatch)
+        XCTAssertTrue(app.staticTexts["The details remain available when Silo cannot check memberships."].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["silo.play"].exists)
+        var final = try await receipt()
+        for _ in 0..<16 where !final.lookups.contains(.init(title: "movie-membership-unavailable", status: 503)) {
+            try await Task.sleep(for: .milliseconds(250))
+            final = try await receipt()
+        }
+        XCTAssertTrue(final.lookups.contains(.init(title: "movie-membership-unavailable", status: 503)))
+        XCTAssertFalse(section.exists)
+        XCTAssertFalse(owned.exists)
+        XCTAssertEqual(final.members, ["movie-club"])
+        XCTAssertEqual(final.unexpected, 0)
+    }
+
+    private struct SiloTitleMembershipReceipt: Decodable {
+        struct Lookup: Decodable, Equatable {
+            let title: String
+            let status: Int
+        }
+
+        let lookups: [Lookup]
         let members: [String]
         let unexpected: Int
     }
