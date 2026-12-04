@@ -131,7 +131,6 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
     var sortName: String?
     var originalTitle: String?
     var dateCreated: String?
-    var criticRating: Double?
 
     enum CodingKeys: String, CodingKey {
         case id = "Id", name = "Name", type = "Type", collectionType = "CollectionType", overview = "Overview"
@@ -146,7 +145,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
         case playlistEntryID = "PlaylistItemId", parentID = "ParentId"
         case guid = "Guid"
         case remoteTrailers = "RemoteTrailers", providerIDs = "ProviderIds", extraKind = "ExtraType"
-        case sortName = "SortName", originalTitle = "OriginalTitle", dateCreated = "DateCreated", criticRating = "CriticRating"
+        case sortName = "SortName", originalTitle = "OriginalTitle", dateCreated = "DateCreated"
         case isVirtualItem = "IsVirtualItem", isMissing = "IsMissing", isPlaceholder = "IsPlaceholder"
         case tags = "Tags", studios = "Studios"
         case people = "People", childCount = "ChildCount", imageTags = "ImageTags", backdropImageTags = "BackdropImageTags"
