@@ -251,6 +251,96 @@ final class SiloPlaybackUITests: XCTestCase {
         tap(app.buttons["silo.playback.close"])
     }
 
+    @MainActor
+    func testReplansSiloEmbeddedCaptionsAndOffOnTheCurrentHLSClock() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_EMBEDDED_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run this opt-in test with the local Silo embedded subtitle fixture.")
+        }
+        let fixture = address.appendingPathComponent("fixture/embedded")
+        func receipt() async throws -> EmbeddedSubtitleReceipt {
+            let (data, _) = try await URLSession.shared.data(from: fixture)
+            return try JSONDecoder().decode(EmbeddedSubtitleReceipt.self, from: data)
+        }
+        let before = try await receipt()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+        let connect = app.descendants(matching: .any)["login.silo"].firstMatch
+        for _ in 0..<22 {
+            if connect.exists && connect.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        tap(connect)
+        type(address.absoluteString, into: app.textFields["silo.address"])
+        type("viewer", into: app.textFields["silo.username"])
+        type("fixture-password", into: app.secureTextFields["silo.password"])
+        tap(app.buttons["silo.signIn"])
+        let save = app.sheets["Save Password?"].buttons["Not Now"]
+        if save.exists { save.tap() }
+        tap(app.buttons["silo.profile.fixture-family"])
+        type("1234", into: app.secureTextFields["silo.pin"])
+        tap(app.buttons["silo.unlock"])
+        tap(app.buttons["silo.library.1"])
+        tap(app.buttons["silo.title.movie-fixture"])
+        tap(app.buttons["silo.play"])
+        XCTAssertTrue(app.buttons["silo.playback.close"].waitForExistence(timeout: 10))
+
+        let menu = app.descendants(matching: .any)["silo.playback.subtitles"].firstMatch
+        tap(menu)
+        XCTAssertFalse(app.buttons["Wrong-file track"].exists)
+        XCTAssertFalse(app.buttons["Unsupported bitmap"].exists)
+        let original = try await receipt()
+        XCTAssertEqual(original.mediaRevisions, [0])
+        XCTAssertTrue(original.subtitleRequests.isEmpty)
+        tap(app.buttons["Embedded English"])
+        XCTAssertTrue(app.staticTexts["English extracted cue"].waitForExistence(timeout: 16))
+        XCTAssertFalse(app.staticTexts["French extracted cue"].exists)
+        tap(menu)
+        tap(app.buttons["Embedded French"])
+        XCTAssertTrue(app.staticTexts["French extracted cue"].waitForExistence(timeout: 16))
+        XCTAssertFalse(app.staticTexts["English extracted cue"].exists)
+        tap(menu)
+        tap(app.buttons["Off"])
+        var positions = try await receipt()
+        for _ in 0..<30 where positions.mediaRevisions != [0, 1, 2, 3] {
+            try await Task.sleep(for: .milliseconds(300))
+            positions = try await receipt()
+        }
+        XCTAssertEqual(positions.mediaRevisions, [0, 1, 2, 3])
+        XCTAssertEqual(Array(positions.openedFiles.dropFirst(before.openedFiles.count)), ["fixture-file"])
+        XCTAssertEqual(positions.replans.map(\.index), [3, 5, nil])
+        XCTAssertEqual(positions.subtitleRequests, [3, 5])
+        XCTAssertEqual(positions.replans.map(\.position), positions.replans.map(\.position).sorted())
+        XCTAssertGreaterThan(positions.replans.first?.position ?? 0, 82)
+        XCTAssertFalse(app.staticTexts["French extracted cue"].exists)
+        tap(app.buttons["silo.playback.close"])
+        for _ in 0..<30 {
+            let stopped = try await receipt()
+            if let sourcePosition = stopped.position {
+                XCTAssertGreaterThanOrEqual(sourcePosition, positions.replans.last?.position ?? .infinity)
+                XCTAssertEqual(stopped.mediaRevisions, [0, 1, 2, 3])
+                return
+            }
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        XCTFail("The Silo session should stop at its original source position.")
+    }
+
+    private struct EmbeddedSubtitleReceipt: Decodable {
+        struct Replan: Decodable {
+            let index: Int?
+            let position: Double
+        }
+
+        let openedFiles: [String]
+        let replans: [Replan]
+        let mediaRevisions: [Int]
+        let subtitleRequests: [Int]
+        let position: Double?
+    }
+
     private struct RemoteSubtitleReceipt: Decodable {
         let remoteFixture: Bool
         let remoteSearches: Int

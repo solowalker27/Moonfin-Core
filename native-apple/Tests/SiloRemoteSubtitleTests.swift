@@ -22,6 +22,20 @@ final class SiloRemoteSubtitleTests: XCTestCase {
         XCTAssertEqual(receipt.replans, 1)
     }
 
+    func testRemoteSavedCaptionClearsAnActiveEmbeddedTrackAndPreservesTheStoredID() async throws {
+        let transport = SiloRemoteSubtitleTransport(startsWithEmbeddedSubtitle: true)
+        let session = try await open(transport)
+        let current = try await session.changeQuality(.mbps4, playerSeconds: 5)
+        XCTAssertEqual(current.embeddedSubtitles.selected?.id, "file:7342:subtitle:4")
+        let choices = try await session.searchRemoteSubtitles(language: "eng", for: current)
+        let confirmation = try await session.downloadRemoteSubtitle(try XCTUnwrap(choices.first),
+                                                                   for: current, delays: [.zero])
+        let result = try await session.refreshRemoteSubtitle(try XCTUnwrap(confirmation), for: current, playerSeconds: 8)
+        XCTAssertNil(result.plan.embeddedSubtitles.selected)
+        XCTAssertEqual(result.track?.storedID, "saved-59")
+        XCTAssertEqual(result.plan.fileID, current.fileID)
+    }
+
     func testRemoteSubtitleAbsenceUsesBoundedReadOnlyPollingAndDoesNotReplan() async throws {
         let transport = SiloRemoteSubtitleTransport(appears: false)
         let session = try await open(transport)
@@ -124,14 +138,16 @@ private actor SiloRemoteSubtitleTransport {
     let saveStatus: Int
     let gate: RemoteSubtitleSaveGate?
     let replacementFileID: String
+    let startsWithEmbeddedSubtitle: Bool
     private(set) var receipt = (downloads: 0, listings: 0, replans: 0, stops: 0)
 
     init(appears: Bool = true, saveStatus: Int = 200, gate: RemoteSubtitleSaveGate? = nil,
-         replacementFileID: String = "7342") {
+         replacementFileID: String = "7342", startsWithEmbeddedSubtitle: Bool = false) {
         self.appears = appears
         self.saveStatus = saveStatus
         self.gate = gate
         self.replacementFileID = replacementFileID
+        self.startsWithEmbeddedSubtitle = startsWithEmbeddedSubtitle
     }
 
     func respond(to request: URLRequest) async throws -> (Data, Int) {
@@ -204,7 +220,7 @@ private actor SiloRemoteSubtitleTransport {
     }
 
     private func plan(_ id: String, publishesSubtitle: Bool = false, effectiveFileID: String = "7342") -> (Data, Int) {
-        let subtitle = publishesSubtitle ? """
+        var subtitle = publishesSubtitle ? """
         ,"subtitle":{"mode":"off","inventory":[
           {"source":"downloaded","combined_index":0,"track_id":"file:7342:subtitle:0","delivery":"sidecar","label":"Film",
            "url":"/api/v2/stream/session-1/subtitles/0.vtt?file_id=7342&downloaded_subtitle_id=saved-37"},
@@ -213,11 +229,22 @@ private actor SiloRemoteSubtitleTransport {
           {"source":"external","combined_index":7,"track_id":"file:7342:subtitle:7","delivery":"sidecar","label":"Film",
            "url":"/api/v2/stream/session-1/subtitles/7.vtt?file_id=7342&downloaded_subtitle_id=saved-59"}]}
         """ : ""
+        let embedded = startsWithEmbeddedSubtitle && !publishesSubtitle
+        let selection = embedded ? #","subtitle":{"id":"file:7342:subtitle:4","index":4}"# : ""
+        let delivery = startsWithEmbeddedSubtitle ? "server_remux_hls" : "original_http"
+        let container = startsWithEmbeddedSubtitle ? "hls" : "mp4"
+        if embedded {
+            subtitle = """
+            ,"subtitle":{"mode":"render","track_id":"file:7342:subtitle:4","inventory":[
+              {"source":"embedded","combined_index":4,"track_id":"file:7342:subtitle:4","delivery":"sidecar",
+               "codec":"subrip","label":"Embedded","url":"/api/v2/stream/session-1/subtitles/4.vtt?file_id=7342"}]}
+            """
+        }
         return json("""
-        {"outcome":"playable","session_id":"session-1","playback_plan":{"delivery":"original_http","plan_id":"\(id)",
+        {"outcome":"playable","session_id":"session-1","playback_plan":{"delivery":"\(delivery)","plan_id":"\(id)",
          "plan_attempt_key":"v3:\(id)","effective_media_file_id":"\(effectiveFileID)",
-         "selected_tracks":{"audio":{"id":"file:7342:audio:0","index":0}},
-         "stream":{"url":"/api/v2/stream/session-1?st=signed","container":"mp4"},
+         "selected_tracks":{"audio":{"id":"file:7342:audio:0","index":0}\(selection)},
+         "stream":{"url":"/api/v2/stream/session-1?st=signed","container":"\(container)"},
          "timeline":{"player_start_seconds":0,"timeline_offset_seconds":20}\(subtitle)}}
         """)
     }

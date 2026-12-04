@@ -454,9 +454,11 @@ actor SiloClient {
         }
     }
 
-    func subtitleData(_ track: SiloSubtitleTrack, forProfile profile: ProfileIdentity) async throws -> Data {
+    func subtitleData(_ track: SiloSubtitleTrack, forProfile profile: ProfileIdentity,
+                      timeout: TimeInterval? = nil) async throws -> Data {
         try await send(scope: .profile, forProfile: profile) { access, selected in
             var request = request(url: track.url, method: "GET", body: nil, access: access, profile: selected)
+            if let timeout { request.timeoutInterval = timeout }
             request.setValue("text/vtt, text/plain, application/x-subrip, */*", forHTTPHeaderField: "Accept")
             return request
         }

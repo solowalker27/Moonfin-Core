@@ -15,6 +15,21 @@ struct SiloSubtitleTrack: Identifiable, Equatable, Sendable {
     }
 }
 
+struct SiloEmbeddedSubtitleTrack: Identifiable, Equatable, Sendable {
+    let id: String
+    let index: Int
+    let title: String
+}
+
+struct SiloEmbeddedSubtitles: Sendable {
+    static let empty = Self(choices: [], selected: nil, sidecar: nil, missingSidecar: false)
+
+    let choices: [SiloEmbeddedSubtitleTrack]
+    let selected: SiloEmbeddedSubtitleTrack?
+    let sidecar: SiloSubtitleTrack?
+    let missingSidecar: Bool
+}
+
 struct SiloSubtitleInventory: Decodable, Sendable {
     let mode: String?
     let trackID: String?
@@ -29,6 +44,7 @@ struct SiloSubtitleInventory: Decodable, Sendable {
         let trackID: String?
         let index: Int?
         let source: String?
+        let codec: String?
         let delivery: String?
         let label: String?
         let language: String?
@@ -36,7 +52,7 @@ struct SiloSubtitleInventory: Decodable, Sendable {
         let syncKey: String?
 
         enum CodingKeys: String, CodingKey {
-            case source, delivery, label, language, url
+            case source, codec, delivery, label, language, url
             case trackID = "track_id"
             case index = "combined_index"
             case syncKey = "sync_key"
@@ -47,6 +63,7 @@ struct SiloSubtitleInventory: Decodable, Sendable {
             trackID = try? fields?.decode(String.self, forKey: .trackID)
             index = try? fields?.decode(Int.self, forKey: .index)
             source = try? fields?.decode(String.self, forKey: .source)
+            codec = try? fields?.decode(String.self, forKey: .codec)
             delivery = try? fields?.decode(String.self, forKey: .delivery)
             label = try? fields?.decode(String.self, forKey: .label)
             language = try? fields?.decode(String.self, forKey: .language)
@@ -54,15 +71,29 @@ struct SiloSubtitleInventory: Decodable, Sendable {
             syncKey = try? fields?.decode(String.self, forKey: .syncKey)
         }
 
-        func track(client: SiloClient, sessionID: String, fileID: String) -> SiloSubtitleTrack? {
-            guard delivery == "sidecar", source == "external" || source == "downloaded", let index, index >= 0,
-                  let trackID, trackID == "file:\(fileID):subtitle:\(index)", let url,
+        func embeddedTrack(fileID: String) -> SiloEmbeddedSubtitleTrack? {
+            guard source == "embedded", delivery == "sidecar", let codec = codec?.lowercased(),
+                  TextSubtitleFormat(sidecarExtension: codec) != nil || ["mov_text", "tx3g"].contains(codec),
+                  let index, let id = validatedID(fileID: fileID) else { return nil }
+            return SiloEmbeddedSubtitleTrack(id: id, index: index, title: title)
+        }
+
+        private func validatedID(fileID: String) -> String? {
+            guard let index, index >= 0, let trackID, trackID == "file:\(fileID):subtitle:\(index)" else { return nil }
+            return trackID
+        }
+
+        private var title: String {
+            let name = label?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return name.flatMap { $0.isEmpty ? nil : $0 }
+                ?? language.flatMap { Locale.current.localizedString(forLanguageCode: $0) }
+                ?? String(localized: "Subtitle \(index ?? 0)")
+        }
+
+        func sidecar(client: SiloClient, sessionID: String, fileID: String) -> SiloSubtitleTrack? {
+            guard delivery == "sidecar", let index, let trackID = validatedID(fileID: fileID), let url,
                   let address = client.subtitleURL(url, sessionID: sessionID, fileID: fileID, index: index),
                   let format = TextSubtitleFormat(sidecarExtension: address.pathExtension) else { return nil }
-            let name = label?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let title = name.flatMap { $0.isEmpty ? nil : $0 }
-                ?? language.flatMap { Locale.current.localizedString(forLanguageCode: $0) }
-                ?? String(localized: "Subtitle \(index)")
             let storedIDs = URLComponents(url: address, resolvingAgainstBaseURL: false)?.queryItems?
                 .filter { $0.name == "downloaded_subtitle_id" } ?? []
             let storedID = source == "downloaded" && storedIDs.count == 1 ? storedIDs.first?.value : nil
@@ -71,9 +102,24 @@ struct SiloSubtitleInventory: Decodable, Sendable {
     }
 
     func tracks(client: SiloClient, sessionID: String, fileID: String) -> [SiloSubtitleTrack] {
-        let tracks = (inventory ?? []).compactMap { $0.track(client: client, sessionID: sessionID, fileID: fileID) }
+        let tracks = (inventory ?? []).filter { $0.source == "external" || $0.source == "downloaded" }
+            .compactMap { $0.sidecar(client: client, sessionID: sessionID, fileID: fileID) }
         let counts = Dictionary(grouping: tracks, by: \.id)
         return tracks.filter { counts[$0.id]?.count == 1 }
+    }
+
+    func embeddedSubtitles(client: SiloClient, sessionID: String, fileID: String) -> SiloEmbeddedSubtitles {
+        let entries = inventory ?? []
+        let candidates = entries.compactMap { $0.embeddedTrack(fileID: fileID) }
+        let counts = Dictionary(grouping: entries.compactMap(\.trackID), by: \.self)
+        let choices = candidates.filter { counts[$0.id]?.count == 1 }
+        let selected = mode == "render" || mode == "burn_in" ? choices.first { $0.id == trackID } : nil
+        let rendersSidecar = mode == "render" && selected != nil
+        let sidecar = rendersSidecar
+            ? entries.first { $0.trackID == selected?.id }?.sidecar(client: client, sessionID: sessionID, fileID: fileID)
+            : nil
+        return SiloEmbeddedSubtitles(choices: choices, selected: selected, sidecar: sidecar,
+                                     missingSidecar: rendersSidecar && sidecar == nil)
     }
 }
 

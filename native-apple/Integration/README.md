@@ -80,6 +80,8 @@ Pass `--subtitles` and use the same environment variable for `SiloPlaybackUITest
 
 Pass `--remote-subtitles` and run `SiloPlaybackUITests/testDownloadsRemoteSiloCaptionForTheEffectiveFileAndActivatesItDuringPlayback` to verify remote search, a single save, and activation as a native caption. The fixture resolves an alternate file, returns overlapping provider result IDs and a differently numbered sidecar, and verifies that the saved subtitle ID is the one shown by the active player. `SiloRemoteSubtitleTests` covers bounded polling, source and profile changes, and preserving the current quality ceiling.
 
+Run `python3 native-apple/Integration/run-silo-embedded-subtitle-fixture.py` and set `TEST_RUNNER_MOONFIN_SILO_EMBEDDED_FIXTURE_URL` to its printed URL for `SiloPlaybackUITests/testReplansSiloEmbeddedCaptionsAndOffOnTheCurrentHLSClock`. The fixture uses FFmpeg HLS to exercise switching between two server-extracted text tracks and turning them off in the same session. It checks the effective file, original source position, exact subtitle requests and HLS media across each change.
+
 Run `MoonfinNativeUITests/SiloCuratedHomeUITests` with the same fixture to verify discovering and enabling a server-curated section for the signed-in profile.
 
 ## Custom Home rows fixture
