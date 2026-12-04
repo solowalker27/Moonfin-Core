@@ -13,9 +13,9 @@ final class NativeMediaBarUITests: XCTestCase {
         openMediaBarSetup(in: app)
         let preview = element("setup.mediaBar.preview", in: app)
         XCTAssertTrue(preview.waitForExistence(timeout: 8))
-        tap(app.buttons["setup.mediaBar.mode.moonfin"], in: app)
+        selectSetupMediaBar("moonfin", in: app)
         XCTAssertEqual(preview.value as? String, "Moonfin")
-        tap(app.buttons["setup.mediaBar.mode.banner"], in: app)
+        selectSetupMediaBar("banner", in: app)
         XCTAssertEqual(preview.value as? String, "Banner")
         tap(app.buttons["setup.mediaBar.continue"], in: app)
         tap(app.buttons["setup.homeRows.back"], in: app)
@@ -42,6 +42,79 @@ final class NativeMediaBarUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Continue Watching"].waitForExistence(timeout: 8))
         XCTAssertFalse(featured.exists)
         setHomeMode("moonfin", from: "Off", in: app)
+        XCTAssertTrue(featured.waitForExistence(timeout: 8))
+    }
+
+    @MainActor
+    func testMakDAndAyaPreviewRetainTheirFeaturedTitleActions() {
+        continueAfterFailure = false
+        let app = launch(arguments: ["--demo", "--fresh"])
+        let tablet = app.frame.width >= 700
+        if tablet { XCUIDevice.shared.orientation = .landscapeLeft }
+        defer { if tablet { XCUIDevice.shared.orientation = .portrait } }
+        openMediaBarSetup(in: app)
+        let preview = element("setup.mediaBar.preview", in: app)
+        XCTAssertTrue(preview.waitForExistence(timeout: 8))
+        for (id, label) in [("makd", "MakD"), ("aya", "Aya")] {
+            selectSetupMediaBar(id, in: app)
+            for _ in 0..<5 where !preview.exists { app.swipeDown() }
+            XCTAssertTrue(preview.waitForExistence(timeout: 8))
+            XCTAssertEqual(preview.value as? String, label)
+        }
+        for id in ["setup.mediaBar.continue", "setup.homeRows.continue", "setup.detailStyle.continue"] {
+            tap(app.buttons[id], in: app)
+        }
+        let featured = app.buttons["catalog.featured"]
+        XCTAssertTrue(featured.waitForExistence(timeout: 8))
+        XCTAssertEqual(featured.label, "The Silent Coast")
+        let ayaHeight = featured.frame.height
+        verifyFeaturedTitleOpens(featured, in: app)
+
+        setHomeMode("makd", from: "Aya", in: app)
+        XCTAssertTrue(featured.waitForExistence(timeout: 8))
+        XCTAssertEqual(featured.label, "The Silent Coast")
+        XCTAssertGreaterThan(featured.frame.height, ayaHeight)
+        verifyFeaturedTitleOpens(featured, in: app)
+        setHomeMode("moonfin", from: "MakD", in: app)
+    }
+
+    @MainActor
+    func testAuthenticatedMediaBarRendersTheExactServerTitleLogo() throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_MEDIA_BAR_LOGO_FIXTURE_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the local authenticated title logo fixture.")
+        }
+        continueAfterFailure = false
+        let app = launch(arguments: ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"])
+        let server = app.textFields["login.address"]
+        let username = app.textFields["login.username"]
+        tap(server, in: app)
+        server.typeText(url.appendingPathComponent("scope").absoluteString)
+        tap(username, in: app)
+        username.typeText("fixture-viewer")
+        tap(app.buttons["login.signIn"], in: app)
+        let featured = app.buttons["catalog.featured"]
+        XCTAssertTrue(featured.waitForExistence(timeout: 12))
+        XCTAssertEqual(featured.label, "Regular Home Film")
+        let setting = openMediaBarSetting(in: app)
+        tap(setting, in: app)
+        tap(app.buttons["settings.mediaBar.mode.makd"], in: app)
+        app.terminate()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "lastUsed"]
+        app.launch()
+        let logo = element("home.mediaBar.titleLogo", in: app)
+        XCTAssertTrue(logo.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertEqual(featured.label, "Regular Home Film")
+        verifyFeaturedTitleOpens(featured, in: app)
+    }
+
+    @MainActor
+    private func verifyFeaturedTitleOpens(_ featured: XCUIElement, in app: XCUIApplication) {
+        tap(featured, in: app)
+        XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 8))
+        let previewClose = app.buttons["detail.quickLook.close"]
+        let back = app.navigationBars["Details"].buttons["BackButton"]
+        tap(previewClose.exists ? previewClose : back, in: app)
         XCTAssertTrue(featured.waitForExistence(timeout: 8))
     }
 
@@ -93,6 +166,20 @@ final class NativeMediaBarUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["catalog.item.regular-home"].waitForExistence(timeout: 12))
         XCTAssertFalse(featured.exists)
+    }
+
+    @MainActor
+    private func selectSetupMediaBar(_ mode: String, in app: XCUIApplication) {
+        let option = app.buttons["setup.mediaBar.mode.\(mode)"]
+        let footer = app.buttons["setup.mediaBar.skip"]
+        for _ in 0..<6 {
+            if option.exists, option.frame.maxY <= footer.frame.minY, option.isHittable {
+                option.tap()
+                return
+            }
+            app.swipeUp()
+        }
+        XCTFail("The \(mode) option was not visible above the setup controls.")
     }
 
     @MainActor

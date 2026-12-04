@@ -1,14 +1,16 @@
 import SwiftUI
 
 enum NativeMediaBarMode: String, CaseIterable, Codable, Identifiable {
-    case moonfin, banner, off
+    case moonfin, makd, banner, aya, off
 
     var id: String { rawValue }
 
     var title: Text {
         switch self {
         case .moonfin: Text("Moonfin")
+        case .makd: Text("MakD")
         case .banner: Text("Banner")
+        case .aya: Text("Aya")
         case .off: Text("Off")
         }
     }
@@ -16,15 +18,18 @@ enum NativeMediaBarMode: String, CaseIterable, Codable, Identifiable {
     var hint: Text {
         switch self {
         case .moonfin: Text("Large featured artwork with the title and details over it.")
+        case .makd: Text("Large artwork with the title logo up front.")
         case .banner: Text("A shorter banner leaves more room for your Home rows.")
+        case .aya: Text("Featured artwork in a framed panel above your rows.")
         case .off: Text("Home starts with your rows.")
         }
     }
 
     func cardHeight(relativeTo fullHeight: CGFloat) -> CGFloat? {
         switch self {
-        case .moonfin: fullHeight
+        case .moonfin, .makd: fullHeight
         case .banner: fullHeight * 0.58
+        case .aya: fullHeight * 0.84
         case .off: nil
         }
     }
@@ -67,6 +72,19 @@ struct NativeMediaBarCard: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
+        switch mode {
+        case .moonfin, .banner:
+            standardCard
+        case .makd:
+            NativeMakDMediaBar(catalog: catalog, item: item, height: height, inset: inset)
+        case .aya:
+            NativeAyaMediaBar(catalog: catalog, item: item, height: height, inset: inset)
+        case .off:
+            EmptyView()
+        }
+    }
+
+    private var standardCard: some View {
         MediaArtwork(catalog: catalog, item: item, wide: true, prominent: true)
             .frame(height: height)
             .overlay {

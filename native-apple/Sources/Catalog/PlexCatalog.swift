@@ -395,6 +395,11 @@ enum PlexCatalog {
     }
 
     private struct Entry: Decodable {
+        struct Artwork: Decodable {
+            let type: String?
+            let url: String?
+        }
+
         let ratingKey: String?
         let playlistItemID: NumericID?
         let librarySectionID: NumericID?
@@ -440,6 +445,7 @@ enum PlexCatalog {
         let label: [Tag]?
         let studio: String?
         let chapters: [Chapter]?
+        let images: [Artwork]?
 
         enum CodingKeys: String, CodingKey {
             case ratingKey, title, type, summary, reason, thumb, art, parentThumb, grandparentArt, year
@@ -449,6 +455,7 @@ enum PlexCatalog {
             case addedAt, titleSort, originalTitle, guid = "Guid"
             case media = "Media", extras = "Extras", genre = "Genre", role = "Role"
             case director = "Director", writer = "Writer", label = "Label", studio, chapters = "Chapter"
+            case images = "Image"
         }
 
         var isTrailer: Bool { subtype == "trailer" || extraType == 1 }
@@ -471,7 +478,13 @@ enum PlexCatalog {
             case "folder": "Folder"
             default: "Video"
             }
-            let cover = thumb ?? parentThumb
+            var imageTags: [String: String] = [:]
+            imageTags["Primary"] = thumb ?? parentThumb
+            let inheritsArtwork = itemType == "Season" || itemType == "Episode"
+            if let logo = images?.first(where: { $0.type == "clearLogo" })?.url,
+               !inheritsArtwork || logo.hasPrefix("/library/metadata/\(id)/") {
+                imageTags["Logo"] = logo
+            }
             let backdrop = art ?? grandparentArt
             let credits = people(role, kind: "Actor") + people(director, kind: "Director") + people(writer, kind: "Writer")
             let watched = if itemType == "Series", let leafCount, leafCount > 0, let viewedLeafCount {
@@ -489,7 +502,7 @@ enum PlexCatalog {
                 genres: genre?.compactMap(\.tag), tags: label?.compactMap(\.tag),
                 studios: studio.map { [MediaItem.Studio(name: $0)] }, chapters: chapters?.compactMap(\.mediaChapter),
                 people: credits.isEmpty ? nil : credits, childCount: childCount,
-                imageTags: cover.map { ["Primary": $0] }, backdropImageTags: backdrop.map { [$0] },
+                imageTags: imageTags.isEmpty ? nil : imageTags, backdropImageTags: backdrop.map { [$0] },
                 userData: MediaItem.UserData(positionTicks: ticks(viewOffset), isFavorite: userRating == 10,
                                              played: watched, rating: userRating, lastPlayedDate: watchDate),
                 mediaSources: media?.compactMap { source in

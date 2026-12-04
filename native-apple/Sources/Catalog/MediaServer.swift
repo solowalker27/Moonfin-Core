@@ -474,6 +474,18 @@ struct MediaServer: Sendable {
         return try? url(path: path, query: query)
     }
 
+    func titleLogoArtwork(for item: MediaItem) -> URL? {
+        guard let tag = item.imageTags?["Logo"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !tag.isEmpty else { return nil }
+        if session.kind == .plex {
+            return try? PlexCatalog.url(base: session.baseURL, path: tag, token: session.token)
+        }
+        return try? url(path: ["Items", item.id, "Images", "Logo"], query: [
+            URLQueryItem(name: "maxWidth", value: "600"), URLQueryItem(name: "tag", value: tag),
+            URLQueryItem(name: session.kind.artworkTokenParameter, value: session.token),
+        ])
+    }
+
     func audiobookArtwork(for item: MediaItem) -> URL? {
         if session.kind == .plex { return artwork(for: item, wide: false) }
         let owner: String
