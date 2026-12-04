@@ -22,6 +22,8 @@ Pass `--sync-play` to use two authenticated device sessions to create and join a
 
 Pass `--aether-compatibility` to prepare the opt-in signed iPhone build and add a Matroska title to the live server. The test resolves the authenticated direct stream, decodes video, pauses and seeks, and checks that Jellyfin stores the final source position. The EDL suite runs in the same build.
 
+Pass `--remote-subtitles` to install a synthetic subtitle provider alongside the EDL plugin. Its signed iPhone test asks stock Jellyfin to save the caption, waits for the chosen source to publish its track, then confirms the edited AVPlayer item renders it without replacement.
+
 The standard test scheme skips the live suites unless the environment is configured. The runner passes the generated credentials to a separate test launch and prints the XCTest result bundle path.
 
 ## Cinema Mode
@@ -37,6 +39,10 @@ Use a disposable, unclaimed Plex Media Server with a local Movies library named 
 Set `MOONFIN_LIVE_PLEX_URL` to that fixture's loopback address in the Xcode test environment and run `LivePlexPlaybackTests`. The suite checks libraries, item details and search, direct playback at a resume position, timeline persistence, and universal HLS playback. Plex cloud PIN and authenticated server discovery use separate fixture tests.
 
 The direct-play and universal HLS tests passed on an iPhone 18 Pro simulator against unclaimed ARM64 Plex Media Server 1.43.6.11212.
+
+## Remote subtitle download
+
+Run `python3 native-apple/Integration/run-remote-subtitle-fixture.py jellyfin` for Jellyfin, or substitute `emby` for Emby. Pass the printed loopback address to `RemoteSubtitleDownloadUITests` as `TEST_RUNNER_MOONFIN_REMOTE_SUBTITLE_FIXTURE_URL`. For Emby, set `TEST_RUNNER_MOONFIN_REMOTE_SUBTITLE_FIXTURE_PROVIDER=emby`. Pass `--deny` to the fixture and set `TEST_RUNNER_MOONFIN_REMOTE_SUBTITLE_FIXTURE_DENIED=1` to check the denied policy. The signed iPhone test selects a version, downloads through the authenticated provider route, waits for the subtitle on that version, and renders the cue during the existing playback session. The Jellyfin fixture also requires the selected version’s edit list.
 
 ## Plex server-rendered subtitle switching
 

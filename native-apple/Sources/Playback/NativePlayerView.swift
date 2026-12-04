@@ -3,6 +3,7 @@ import SwiftUI
 
 struct NativePlayerView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.kidsModePolicy) private var kidsModePolicy
     @AppStorage(CaptionAppearance.storageKey) private var captionAppearanceData = Data()
     @AppStorage(CaptionProfiles.alternateKey) private var hdrCaptionAppearanceData = Data()
     @AppStorage(CaptionProfiles.separateHDRKey) private var separatesHDRCaptionAppearance = false
@@ -11,6 +12,8 @@ struct NativePlayerView: View {
     @State private var session: NativePlayerSession
     @State private var showsNavigation = false
     @State private var showsPlaybackInformation = false
+    @State private var approvedSubtitleSource: RemoteSubtitleDownloadTarget?
+    @State private var subtitleDownload: RemoteSubtitleDownloadTarget?
     @State private var showsAudiobookControls = false
     @State private var showsLiveChannels = false
     @State private var showsLiveGuide = false
@@ -32,6 +35,14 @@ struct NativePlayerView: View {
     let watchParty: MoonbaseWatchPartyPlayer?
     private var synchronized: Bool { syncPlay != nil || watchParty != nil }
     private var canUseAudiobookControls: Bool { !synchronized && session.offersAudiobookControls }
+    private var subtitleSource: RemoteSubtitleDownloadTarget? {
+        guard !synchronized, !kidsModePolicy.enabled else { return nil }
+        return session.remoteSubtitleTarget
+    }
+    private var canDownloadSubtitles: Bool {
+        guard let subtitleSource else { return false }
+        return approvedSubtitleSource == subtitleSource
+    }
     private var hasCompatibilityPlayback: Bool {
         #if MOONFIN_AETHER_COMPATIBILITY
         return session.compatibilityPlayback != nil
@@ -93,6 +104,21 @@ struct NativePlayerView: View {
 
     var body: some View {
         playerBody
+            .task(id: subtitleSource) {
+                guard let target = subtitleSource, let client = session.remoteSubtitleClient(for: target),
+                      (try? await client.hasPermission()) == true, !Task.isCancelled, subtitleSource == target else { return }
+                approvedSubtitleSource = target
+            }
+            .onChange(of: subtitleSource) { _, current in
+                if subtitleDownload != current { subtitleDownload = nil }
+            }
+            .sheet(item: $subtitleDownload) { target in
+                if let client = session.remoteSubtitleClient(for: target) {
+                    RemoteSubtitleDownloadView(client: client, isCurrent: { subtitleSource == target }) { track in
+                        session.selectDownloadedSubtitle(track, for: target)
+                    }
+                }
+            }
             .simultaneousGesture(TapGesture().onEnded { revealCinemaSkip() },
                                  including: session.request.cinemaPreroll == .skippable ? .all : .none)
             .task(id: showsCinemaSkip && session.isCinemaPrerollPlaying ? cinemaSkipReveal : nil) {
@@ -204,8 +230,9 @@ struct NativePlayerView: View {
                     NativeAudioTrackMenu(session: session)
                 }
                 if !session.isFinished, session.prompt == nil,
-                   !session.externalSubtitleTracks.isEmpty || !session.embeddedSubtitleTracks.isEmpty || !session.burnedSubtitleTracks.isEmpty {
-                    NativeSubtitleMenu(session: session)
+                   canDownloadSubtitles || !session.externalSubtitleTracks.isEmpty || !session.embeddedSubtitleTracks.isEmpty
+                    || !session.burnedSubtitleTracks.isEmpty {
+                    NativeSubtitleMenu(session: session, download: canDownloadSubtitles ? { subtitleDownload = subtitleSource } : nil)
                 }
                 if session.offersStreamingQuality { streamingQualityMenu }
                 if hasPlaybackInformation {

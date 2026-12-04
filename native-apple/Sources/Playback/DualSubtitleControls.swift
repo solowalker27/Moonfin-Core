@@ -35,6 +35,7 @@ struct NativeSubtitleMenu: View {
     }
 
     let session: NativePlayerSession
+    var download: (() -> Void)? = nil
     @State private var showsSecondarySettings = false
 
     var body: some View {
@@ -76,6 +77,10 @@ struct NativeSubtitleMenu: View {
                     }
                 }
                 .accessibilityIdentifier("playback.secondarySubtitle")
+            }
+            if let download {
+                Button("Download Subtitles", systemImage: "arrow.down.circle", action: download)
+                    .accessibilityIdentifier("playback.subtitles.download")
             }
         } label: {
             Label("Subtitles", systemImage: "captions.bubble")

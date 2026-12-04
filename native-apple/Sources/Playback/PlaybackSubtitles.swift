@@ -6,6 +6,12 @@ struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
     var localFile: URL? = nil
     var supportsSecondary: Bool = true
     var plexSource: PlexSubtitleSource? = nil
+    var serverPath: String? = nil
+
+    func matchesSourceMetadata(of other: PlaybackSubtitleTrack) -> Bool {
+        if let serverPath, let otherPath = other.serverPath { return serverPath == otherPath }
+        return title == other.title
+    }
 
     struct MediaStreams: Decodable, Hashable, Sendable {
         let tracks: [PlaybackSubtitleTrack]
@@ -23,7 +29,7 @@ struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
         enum CodingKeys: String, CodingKey {
             case type = "Type", index = "Index", codec = "Codec", isExternal = "IsExternal"
             case deliveryMethod = "DeliveryMethod", isText = "IsTextSubtitleStream"
-            case title = "Title", displayTitle = "DisplayTitle", language = "Language"
+            case title = "Title", displayTitle = "DisplayTitle", language = "Language", path = "Path"
         }
 
         private static let secondaryCodecs: Set<String> = ["subrip", "srt", "vtt", "webvtt"]
@@ -54,8 +60,9 @@ struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
                 if key == .language { return Locale.current.localizedString(forLanguageCode: label) ?? label }
                 return label
             }.first
+            let path = (try? fields.decode(String.self, forKey: .path)).flatMap { $0.isEmpty ? nil : $0 }
             track = PlaybackSubtitleTrack(id: index, title: name ?? "Subtitle \(index)",
-                                          supportsSecondary: codec.map(Self.secondaryCodecs.contains) == true)
+                                          supportsSecondary: codec.map(Self.secondaryCodecs.contains) == true, serverPath: path)
         }
     }
 }

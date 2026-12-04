@@ -23,6 +23,7 @@ AETHER_SUITE = "MoonfinNativeTests/AetherCompatibilityTests/testLiveJellyfinNego
 SMART_SUITE = "MoonfinNativeTests/LiveSmartDownloadsTests"
 LISTS_SUITE = "MoonfinNativeTests/LiveLibraryListsTests"
 SYNCPLAY_SUITE = "MoonfinNativeTests/LiveSyncPlayTests"
+REMOTE_SUBTITLE_SUITE = "MoonfinNativeTests/LiveRemoteSubtitleDownloadTests"
 SMART_SERIES = "Moonfin Smart Fixture"
 EDL_TITLE = "Moonfin EDL Fixture"
 PLAIN_TITLE = "Moonfin Plain Fixture"
@@ -229,9 +230,10 @@ class Jellyfin:
 def test_run(device, work, result, environment, include_aether, resume_rewind=False):
     destination = "id=" + device
     derived_data = work / "DerivedData"
-    suites = [f"-only-testing:{EDL_SUITE}"]
+    remote_subtitles = environment.get("MOONFIN_LIVE_JELLYFIN_REMOTE_SUBTITLES") == "1"
+    suites = [f"-only-testing:{REMOTE_SUBTITLE_SUITE if remote_subtitles else EDL_SUITE}"]
     project = NATIVE / "MoonfinNative.xcodeproj"
-    signing = ["CODE_SIGNING_ALLOWED=NO"]
+    signing = [] if remote_subtitles else ["CODE_SIGNING_ALLOWED=NO"]
     if resume_rewind:
         # The catalog test uses a seeded bookmark the regular playback cases intentionally reset.
         suites = [f"-only-testing:{RESUME_SUITE}"]
@@ -285,9 +287,12 @@ def main():
     arguments.add_argument("--library-lists", action="store_true", help="Also verify playlist editing against the synthetic movie library")
     arguments.add_argument("--sync-play", action="store_true", help="Also verify shared playback with two Jellyfin sessions")
     arguments.add_argument("--aether-compatibility", action="store_true", help="Also verify Aether playback against a real Jellyfin Matroska title")
+    arguments.add_argument("--remote-subtitles", action="store_true",
+                           help="Install a synthetic subtitle provider and verify in-session download and activation")
     arguments.add_argument("--resume-rewind", action="store_true", help="Verify signed catalog Resume against a seeded bookmark and real EDL")
     options = arguments.parse_args()
-    if options.resume_rewind and (options.smart_downloads or options.library_lists or options.sync_play or options.aether_compatibility):
+    if options.resume_rewind and any((options.smart_downloads, options.library_lists, options.sync_play,
+                                      options.aether_compatibility, options.remote_subtitles)):
         arguments.error("--resume-rewind runs its own fixture; run the other opt-in suites separately.")
     source = options.plugin_source.resolve()
     if not (source / "src/Jellyfin.Plugin.Edl/Jellyfin.Plugin.Edl.csproj").is_file():
@@ -312,11 +317,24 @@ def main():
             "mkdir /build && cp -R /source/src /build/ && "
             "dotnet publish /build/src/Jellyfin.Plugin.Edl/Jellyfin.Plugin.Edl.csproj -c Release -o /out",
         )
+        if options.remote_subtitles:
+            subtitle_source = NATIVE / "Integration/RemoteSubtitleProvider"
+            subtitle_plugin = plugin.parent / "SubtitleFixture"
+            subtitle_plugin.mkdir()
+            run(
+                "docker", "run", "--rm", "--mount", f"type=bind,source={subtitle_source},target=/source,readonly",
+                "--mount", f"type=bind,source={subtitle_plugin},target=/out",
+                "mcr.microsoft.com/dotnet/sdk:10.0", "sh", "-c",
+                "cp -R /source /build && dotnet publish /build/TestSubtitles.csproj -c Release -o /out",
+            )
+        media_target = f"type=bind,source={media},target=/media"
+        if not options.remote_subtitles:
+            media_target += ",readonly"
         container = run(
             "docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
             "--mount", f"type=bind,source={root / 'config'},target=/config",
             "--mount", f"type=bind,source={cache},target=/cache",
-            "--mount", f"type=bind,source={media},target=/media,readonly",
+            "--mount", media_target,
             "ghcr.io/jellyfin/jellyfin:12.4", capture=True,
         ).strip()
         try:
@@ -328,6 +346,8 @@ def main():
                 credentials["MOONFIN_LIVE_LIBRARY_LISTS"] = "1"
             if options.sync_play:
                 credentials["MOONFIN_LIVE_SYNCPLAY"] = "1"
+            if options.remote_subtitles:
+                credentials["MOONFIN_LIVE_JELLYFIN_REMOTE_SUBTITLES"] = "1"
             test_run(options.device, root, result.absolute(), credentials, options.aether_compatibility, options.resume_rewind)
         finally:
             run("docker", "stop", container, capture=True)

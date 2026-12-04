@@ -818,6 +818,37 @@ final class NativePlayerSession {
         updateSubtitleText()
     }
 
+    var remoteSubtitleTarget: RemoteSubtitleDownloadTarget? {
+        guard request.serverKind == .jellyfin || request.serverKind == .emby,
+              !request.isAudio, !request.isLive, !startsPaused, request.cinemaPreroll == nil,
+              request.localURL == nil, !request.accessToken.isEmpty, !isLoading, !isFinished, prompt == nil,
+              !isChangingStreamingQuality, let item = player.currentItem,
+              let stream, stream.method == "DirectPlay", let sourceID = stream.sourceID, !sourceID.isEmpty else { return nil }
+        return RemoteSubtitleDownloadTarget(id: ObjectIdentifier(item), generation: generation, sourceID: sourceID)
+    }
+
+    func remoteSubtitleClient(for target: RemoteSubtitleDownloadTarget) -> RemoteSubtitleDownloadClient? {
+        guard remoteSubtitleTarget == target, let baseURL = request.serverURL, let kind = request.serverKind,
+              let deviceID = request.deviceID, !request.userID.isEmpty else { return nil }
+        let account = ServerSession(baseURL: baseURL, serverName: kind.name, kind: kind, userID: request.userID,
+                                    userName: "", token: request.accessToken, deviceID: deviceID)
+        guard request.accountID == account.accountID else { return nil }
+        return RemoteSubtitleDownloadClient(server: MediaServer(session: account), itemID: request.itemID, sourceID: target.sourceID)
+    }
+
+    func selectDownloadedSubtitle(_ download: DownloadedSubtitleSelection, for target: RemoteSubtitleDownloadTarget) -> Bool {
+        guard remoteSubtitleTarget == target, !Task.isCancelled else { return false }
+        let previousSecondary = externalSubtitleTracks.first { $0.id == selectedSecondaryExternalSubtitle }
+        externalSubtitleTracks = download.tracks
+        selectExternalSubtitle(download.track.id)
+        if let previousSecondary {
+            let matching = secondarySubtitleTracks.filter { $0.matchesSourceMetadata(of: previousSecondary) }
+            let refreshedID = matching.count == 1 ? matching.first?.id : nil
+            if refreshedID != selectedSecondaryExternalSubtitle { selectSecondaryExternalSubtitle(refreshedID) }
+        }
+        return true
+    }
+
     private func resetExternalSubtitles() {
         selectExternalSubtitle(nil)
         selectSecondaryExternalSubtitle(nil)
