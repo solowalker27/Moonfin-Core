@@ -53,3 +53,13 @@ struct LibraryLanguageFilterMenu: View {
         }
     }
 }
+
+struct LibraryVideoQualityFilterMenu: View {
+    let choices: [LibraryVideoQuality]
+    @Binding var selection: Set<LibraryVideoQuality>
+
+    var body: some View {
+        let availableSelection = Binding(get: { selection.intersection(choices) }, set: { selection = $0 })
+        LibraryFacetFilterMenu(title: "Quality", choices: choices, selection: availableSelection) { $0.title }
+    }
+}

@@ -19,6 +19,9 @@ struct FederatedLibrary: Sendable {
         let kind: Kind
         let members: [Member]
         var id: Kind { kind }
+        var videoQualityOptions: [LibraryVideoQuality] {
+            LibraryVideoQuality.available(for: members.map(\.session.kind))
+        }
     }
 
     struct Discovery: Sendable {
@@ -131,10 +134,11 @@ struct FederatedLibrary: Sendable {
             self.sort = sort
             self.filter = filter
             self.pageSize = pageSize
+            let availableFilters = browseFilters?.restrictingVideoQuality(to: group.videoQualityOptions)
             self.loadPage = loadPage ?? { member, offset, sort, filter in
                 try await MediaServer(session: member.session).federatedLibraryItems(
                     libraryID: member.libraryID, itemType: group.kind.itemType, offset: offset, sort: sort, filter: filter,
-                    browseFilters: browseFilters
+                    browseFilters: availableFilters
                 )
             }
             cursors = group.members.map { Cursor(member: $0) }

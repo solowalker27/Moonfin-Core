@@ -296,9 +296,16 @@ struct LibraryItemsView: View {
     private var options: LibraryBrowsingPreferences.Options {
         LibraryBrowsingPreferences(data: browsingData).options(scope: preferenceScope, initialFilter: initialFilter)
     }
+    private var videoQualityOptions: [LibraryVideoQuality] {
+        guard !kidsModePolicy.enabled, let kind = catalog.server?.session.kind,
+              LibraryVideoQuality.supports(scope: genreScope, collectionType: library?.collectionType) else { return [] }
+        return LibraryVideoQuality.available(for: [kind])
+    }
+
     private var query: Query {
-        Query(sort: options.sort, filters: options.filters, session: catalog.server?.session, libraryID: library?.id,
-              genre: genre, genreScope: genreScope, studioName: studio?.name, restricted: kidsModePolicy.enabled)
+        let filters = options.filters.restrictingVideoQuality(to: videoQualityOptions)
+        return Query(sort: options.sort, filters: filters, session: catalog.server?.session, libraryID: library?.id,
+                     genre: genre, genreScope: genreScope, studioName: studio?.name, restricted: kidsModePolicy.enabled)
     }
     private var alphabetApplies: Bool { LibraryAlphabet.applies(sort: options.sort, genreScope: genreScope) }
     private var showsAlphabet: Bool { alphabetApplies && options.showsAlphabet }
@@ -388,6 +395,7 @@ struct LibraryItemsView: View {
             }
             if alphabetApplies { Toggle("Show Alphabet", isOn: option(\.showsAlphabet)) }
             LibraryPlayedFilterMenu(filters: option(\.filters), showsFavoriteToggle: initialFilter != .favorite)
+            LibraryVideoQualityFilterMenu(choices: videoQualityOptions, selection: option(\.filters.videoQuality))
             let facets = facetOptions.choices(for: facetSources)
             LibraryFacetFilterMenu(title: "Years", choices: facets.years, selection: option(\.filters.years)) { String($0) }
             if !kidsModePolicy.enabled {

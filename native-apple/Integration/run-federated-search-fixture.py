@@ -41,6 +41,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
     language_facets = False
     tag_facets = False
     genre_facets = False
+    quality_filters = False
     trailer_fallback = False
     personal_rating = False
     search_games = False
@@ -813,6 +814,13 @@ class FixtureHandler(BaseHTTPRequestHandler):
                     "Beta English and Spanish": "Festival"}
         if self.genre_facets:
             row_tags["Alpha Unselected Genre"] = "Classic, Restored"
+        hd_key = "IsHd" if server == "alpha" else "IsHD"
+        if self.quality_filters and (("IsHD" if server == "alpha" else "IsHd") in query or
+                                     server == "beta" and "Is4K" in query):
+            self.send_error(422)
+            return
+        hd = query.get(hd_key, [None])[0]
+        hd_titles = {"Alpha English and Spanish", "Beta English and Spanish", "Alpha Japanese Audio"}
         genres = query.get("Genres", [""])[0].split("|")
         row_genres = {"Alpha English and Spanish": "Action, Adventure",
                       "Beta English and Spanish": "Drama",
@@ -827,7 +835,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
                    and ("AudioLanguages" not in query or spoken in audio)
                    and ("SubtitleLanguages" not in query or subtitle in subtitles)
                    and ("Tags" not in query or row_tags.get(name, "Archive") in tags)
-                   and ("Genres" not in query or row_genres.get(name, "Mystery") in genres)])
+                   and ("Genres" not in query or row_genres.get(name, "Mystery") in genres)
+                   and (not self.quality_filters or hd is None or (name in hd_titles) == (hd == "true"))])
 
     def content_rating_page(self, server, query):
         rows = [("G", 2019), ("PG", 2019)] if server == "alpha" else [("R", 2026)]
@@ -922,6 +931,7 @@ if __name__ == "__main__":
     parser.add_argument("--language-facets", action="store_true")
     parser.add_argument("--tag-facets", action="store_true")
     parser.add_argument("--genre-facets", action="store_true")
+    parser.add_argument("--quality-filters", action="store_true")
     parser.add_argument("--trailer-fallback", action="store_true")
     parser.add_argument("--personal-rating", action="store_true")
     parser.add_argument("--search-games", action="store_true")
@@ -947,10 +957,11 @@ if __name__ == "__main__":
     FixtureHandler.library_alphabet = args.library_alphabet
     FixtureHandler.merged_library_alphabet = args.merged_library_alphabet
     FixtureHandler.year_facets = args.year_facets
-    FixtureHandler.tag_facets = args.tag_facets or args.genre_facets
+    FixtureHandler.genre_facets = args.genre_facets or args.quality_filters
+    FixtureHandler.tag_facets = args.tag_facets or FixtureHandler.genre_facets
     FixtureHandler.language_facets = args.language_facets or FixtureHandler.tag_facets
     FixtureHandler.content_rating_facets = args.content_rating_facets or FixtureHandler.language_facets
-    FixtureHandler.genre_facets = args.genre_facets
+    FixtureHandler.quality_filters = args.quality_filters
     FixtureHandler.trailer_fallback = args.trailer_fallback
     FixtureHandler.personal_rating = args.personal_rating
     FixtureHandler.search_games = args.search_games

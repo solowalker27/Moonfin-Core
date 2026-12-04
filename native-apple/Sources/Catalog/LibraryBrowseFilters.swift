@@ -42,14 +42,15 @@ struct LibraryBrowseFilters: Codable, Equatable, Sendable {
     var subtitleLanguages: Set<String> = []
     var tags: Set<String> = []
     var genres: Set<String> = []
+    var videoQuality: Set<LibraryVideoQuality> = []
 
     private enum CodingKeys: String, CodingKey {
-        case playedStatus, favoritesOnly, years, contentRatings, audioLanguages, subtitleLanguages, tags, genres
+        case playedStatus, favoritesOnly, years, contentRatings, audioLanguages, subtitleLanguages, tags, genres, videoQuality
     }
 
     init(playedStatus: PlayedStatus = .all, favoritesOnly: Bool = false, years: Set<Int> = [],
          contentRatings: Set<String> = [], audioLanguages: Set<String> = [], subtitleLanguages: Set<String> = [],
-         tags: Set<String> = [], genres: Set<String> = []) {
+         tags: Set<String> = [], genres: Set<String> = [], videoQuality: Set<LibraryVideoQuality> = []) {
         self.playedStatus = playedStatus
         self.favoritesOnly = favoritesOnly
         self.years = years
@@ -58,6 +59,7 @@ struct LibraryBrowseFilters: Codable, Equatable, Sendable {
         self.subtitleLanguages = subtitleLanguages
         self.tags = tags
         self.genres = genres
+        self.videoQuality = videoQuality
     }
 
     init(from decoder: Decoder) throws {
@@ -70,6 +72,7 @@ struct LibraryBrowseFilters: Codable, Equatable, Sendable {
         subtitleLanguages = try values.decodeIfPresent(Set<String>.self, forKey: .subtitleLanguages) ?? []
         tags = try values.decodeIfPresent(Set<String>.self, forKey: .tags) ?? []
         genres = try values.decodeIfPresent(Set<String>.self, forKey: .genres) ?? []
+        videoQuality = try values.decodeIfPresent(Set<LibraryVideoQuality>.self, forKey: .videoQuality) ?? []
     }
 
     init(legacy filter: LibraryFilter) {
@@ -87,6 +90,12 @@ struct LibraryBrowseFilters: Codable, Equatable, Sendable {
         case .played: .played
         case .all, .inProgress: favoritesOnly ? .favorite : .all
         }
+    }
+
+    func restrictingVideoQuality(to options: [LibraryVideoQuality]) -> Self {
+        var filters = self
+        filters.videoQuality.formIntersection(options)
+        return filters
     }
 
     func requests(for kind: ServerKind) -> [URLQueryItem] {
@@ -125,6 +134,7 @@ struct LibraryBrowseFilters: Codable, Equatable, Sendable {
             query.append(URLQueryItem(name: kind == .plex ? "genre" : "Genres",
                                       value: selectedGenres.joined(separator: kind == .plex ? "," : "|")))
         }
+        query += LibraryVideoQuality.query(for: kind, selection: videoQuality)
         return query
     }
 

@@ -321,6 +321,51 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
+    func testMergedVideoQualityUsesBothProvidersAndRestoresResultsWhenHDAndSDCancel() throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_MERGED_VIDEO_QUALITY_FIXTURE"] == "1" else {
+            throw XCTSkip("Run this test with the two-provider video quality fixture.")
+        }
+        let app = try launchWithTwoOpenServers(usingPublicProfiles: true, betaServerType: "Emby")
+        tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)
+        let merged = app.descendants(matching: .any)["catalog.merged-library.movies"].firstMatch
+        if !merged.waitForExistence(timeout: 3) {
+            tap(app.buttons["catalog.libraries.scope"])
+            tap(app.descendants(matching: .any)["Merge Movie and TV Libraries"].firstMatch)
+        }
+        tap(merged)
+        let alpha = app.buttons["Alpha English and Spanish"]
+        let beta = app.buttons["Beta English and Spanish"]
+        let standard = app.buttons["Alpha Unselected Genre"]
+        XCTAssertTrue(alpha.waitForExistence(timeout: 10), app.debugDescription)
+
+        let options = app.buttons["catalog.merged.view-options"]
+        for (group, choice) in [("Audio Language", "English"), ("Tags", "Classic, Restored"), ("Tags", "Festival")] {
+            tap(options)
+            if !app.buttons[choice].firstMatch.exists { tap(app.buttons[group].firstMatch) }
+            tap(app.buttons[choice].firstMatch)
+        }
+        XCTAssertTrue(standard.waitForExistence(timeout: 10), app.debugDescription)
+        tap(options)
+        tap(app.buttons["Quality"].firstMatch)
+        XCTAssertTrue(app.buttons["SD"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["3D"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["4K"].firstMatch.exists)
+        tap(app.buttons["HD"].firstMatch)
+        XCTAssertTrue(standard.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(alpha.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(beta.exists)
+        XCTAssertFalse(standard.exists)
+
+        tap(options)
+        if !app.buttons["SD"].firstMatch.exists { tap(app.buttons["Quality"].firstMatch) }
+        tap(app.buttons["SD"].firstMatch)
+        XCTAssertTrue(standard.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(beta.exists)
+        XCTAssertFalse(app.buttons["Alpha Japanese Audio"].exists)
+        XCTAssertFalse(app.buttons["Alpha French Subtitles"].exists)
+    }
+
+    @MainActor
     func testLibraryAlphabetJumpsThroughAuthenticatedTitlePages() throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_LIBRARY_ALPHABET_FIXTURE"] == "1" else {
             throw XCTSkip("Run this test with the local library alphabet fixture.")
@@ -1301,7 +1346,8 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
-    private func launchWithTwoOpenServers(usingPublicProfiles: Bool = false) throws -> XCUIApplication {
+    private func launchWithTwoOpenServers(usingPublicProfiles: Bool = false,
+                                          betaServerType: String? = nil) throws -> XCUIApplication {
         let url = try fixtureURL()
         let app = launchChooser()
         signIn(on: url.appendingPathComponent("alpha"), with: app, usingPublicProfiles: usingPublicProfiles)
@@ -1317,7 +1363,8 @@ final class FederatedSearchUITests: XCTestCase {
         }
         XCTAssertTrue(settingsBar.waitForExistence(timeout: 8), app.debugDescription)
         tap(app.buttons["Switch or Add Account"])
-        signIn(on: url.appendingPathComponent("beta"), with: app, usingPublicProfiles: usingPublicProfiles)
+        signIn(on: url.appendingPathComponent("beta"), with: app, usingPublicProfiles: usingPublicProfiles,
+               serverType: betaServerType)
         return app
     }
 
@@ -1361,19 +1408,26 @@ final class FederatedSearchUITests: XCTestCase {
 
     @MainActor
     private func signIn(on address: URL, with app: XCUIApplication, password: String? = "fixture-password",
-                        usingPublicProfiles: Bool = false) {
+                        usingPublicProfiles: Bool = false, serverType: String? = nil) {
         let addressField = app.textFields["login.address"]
         scrollTo(addressField, in: app)
+        if let serverType {
+            let type = app.buttons["login.type"]
+            scrollTo(type, in: app)
+            tap(type)
+            tap(app.buttons[serverType].firstMatch)
+            scrollTo(addressField, in: app)
+        }
         tap(addressField)
         addressField.typeText(address.absoluteString)
         if usingPublicProfiles {
             XCTAssertEqual(addressField.value as? String, address.absoluteString)
             let browse = app.buttons["login.publicProfiles"]
-            scrollTo(browse, in: app)
+            scrollTo(browse, in: app, aboveKeyboard: true)
             tap(browse)
             let profile = app.buttons["fixture-viewer"]
             if !profile.waitForExistence(timeout: 3) {
-                scrollTo(browse, in: app)
+                scrollTo(browse, in: app, aboveKeyboard: true)
                 browse.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.5)).tap()
             }
             XCTAssertTrue(profile.waitForExistence(timeout: 10), app.debugDescription)
@@ -1418,10 +1472,21 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
-    private func scrollTo(_ element: XCUIElement, in app: XCUIApplication) {
+    private func scrollTo(_ element: XCUIElement, in app: XCUIApplication, aboveKeyboard: Bool = false) {
         for _ in 0..<18 {
-            if element.exists, element.isHittable { return }
-            app.swipeUp()
+            let keyboard = app.keyboards.firstMatch
+            if aboveKeyboard, keyboard.exists {
+                let window = app.frame
+                let keyboardTop = keyboard.frame.minY
+                if element.exists, element.isHittable, element.frame.midY < keyboardTop - 12 { return }
+                let startY = max(0.35, (keyboardTop - window.minY - 40) / window.height)
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: startY))
+                let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.25))
+                start.press(forDuration: 0.05, thenDragTo: end)
+            } else {
+                if element.exists, element.isHittable { return }
+                app.swipeUp()
+            }
         }
     }
 
