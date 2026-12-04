@@ -445,9 +445,12 @@ actor SiloClient {
 
     @discardableResult
     func send(_ path: [String], query: [URLQueryItem] = [], method: String = "GET",
-              body: Data? = nil, scope: Scope = .profile, forProfile expectedProfile: ProfileIdentity? = nil) async throws -> Data {
-        try await send(scope: scope, forProfile: expectedProfile) { access, profile in
-            try request(path, query: query, method: method, body: body, access: access, profile: profile)
+              body: Data? = nil, scope: Scope = .profile, retryUnauthorized: Bool = true,
+              timeout: TimeInterval? = nil, forProfile expectedProfile: ProfileIdentity? = nil) async throws -> Data {
+        try await send(scope: scope, retryUnauthorized: retryUnauthorized, forProfile: expectedProfile) { access, profile in
+            var request = try request(path, query: query, method: method, body: body, access: access, profile: profile)
+            if let timeout { request.timeoutInterval = timeout }
+            return request
         }
     }
 
@@ -459,7 +462,7 @@ actor SiloClient {
         }
     }
 
-    private func send(scope: Scope, forProfile expectedProfile: ProfileIdentity?,
+    private func send(scope: Scope, retryUnauthorized: Bool = true, forProfile expectedProfile: ProfileIdentity?,
                       makeRequest: (String?, ProfileScope?) throws -> URLRequest) async throws -> Data {
         if let expectedProfile, activeProfile != expectedProfile { throw CancellationError() }
         let generation = loginGeneration
@@ -483,7 +486,7 @@ actor SiloClient {
             }
         }
         try checkContext()
-        var needsRefresh = true
+        var needsRefresh = retryUnauthorized
         var token = auth?.access
         while true {
             let request = try makeRequest(token, selected)

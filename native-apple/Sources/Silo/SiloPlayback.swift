@@ -91,7 +91,9 @@ actor SiloPlaybackSession {
     private var currentPlan: SiloPlaybackPlan
     private var decision: SiloPlaybackDecision.Plan
     private var planAttemptID = UUID().uuidString.lowercased()
-    private var changingQuality = false
+    private var isReplanning = false
+    private var bandwidthCap: Int?
+    private var downloadingRemoteSubtitle = false
     private var sequence = 0
     private var stopping: Task<Void, Error>?
 
@@ -108,23 +110,68 @@ actor SiloPlaybackSession {
     }
 
     func loadSubtitle(_ track: SiloSubtitleTrack, for plan: SiloPlaybackPlan) async throws -> PlaybackSubtitleCues {
-        guard stopping == nil, !changingQuality, currentPlan.subtitleRevision == plan.subtitleRevision,
+        guard stopping == nil, !isReplanning, currentPlan.subtitleRevision == plan.subtitleRevision,
               currentPlan.subtitles.contains(track) else { throw CancellationError() }
         let data = try await client.subtitleData(track, forProfile: profile)
         guard stopping == nil, currentPlan.subtitleRevision == plan.subtitleRevision else { throw CancellationError() }
         return try PlaybackSubtitleCues.sidecar(data, format: track.format, offset: 0)
     }
 
+    func searchRemoteSubtitles(language: String, for plan: SiloPlaybackPlan) async throws -> [SiloRemoteSubtitleChoice] {
+        try checkSubtitlePlan(plan)
+        let results = try await client.searchRemoteSubtitles(language: language, fileID: plan.fileID, forProfile: profile)
+        try checkSubtitlePlan(plan)
+        var seen = Set<SiloRemoteSubtitleChoice.ID>()
+        return results.map { SiloRemoteSubtitleChoice(result: $0, planRevision: plan.subtitleRevision) }
+            .filter { seen.insert($0.id).inserted }
+    }
+
+    func downloadRemoteSubtitle(_ choice: SiloRemoteSubtitleChoice, for plan: SiloPlaybackPlan,
+                                delays: [Duration] = RemoteSubtitleDownloadClient.appearanceDelays) async throws -> SiloRemoteSubtitleReceipt? {
+        try checkSubtitlePlan(plan)
+        guard !downloadingRemoteSubtitle, choice.planRevision == plan.subtitleRevision else { throw CancellationError() }
+        downloadingRemoteSubtitle = true
+        defer { downloadingRemoteSubtitle = false }
+        let id = try await client.downloadRemoteSubtitle(choice.result, fileID: plan.fileID, delays: delays,
+                                                         forProfile: profile) { try await self.checkSubtitlePlan(plan) }
+        try checkSubtitlePlan(plan)
+        return id.map { SiloRemoteSubtitleReceipt(id: $0, planRevision: plan.subtitleRevision) }
+    }
+
+    func refreshRemoteSubtitle(_ saved: SiloRemoteSubtitleReceipt, for plan: SiloPlaybackPlan,
+                               playerSeconds: Double) async throws -> SiloRemoteSubtitleActivation {
+        try checkSubtitlePlan(plan)
+        guard saved.planRevision == plan.subtitleRevision else { throw CancellationError() }
+        let updated = try await replan(.trackChange, playerSeconds: playerSeconds, ceiling: bandwidthCap,
+                                       requiredFileID: plan.fileID)
+        let matches = updated.subtitles.filter { $0.storedID == saved.id }
+        return SiloRemoteSubtitleActivation(plan: updated, track: matches.count == 1 ? matches.first : nil)
+    }
+
+    private func checkSubtitlePlan(_ plan: SiloPlaybackPlan) throws {
+        try Task.checkCancellation()
+        guard stopping == nil, !isReplanning, currentPlan.subtitleRevision == plan.subtitleRevision else {
+            throw CancellationError()
+        }
+    }
+
     func changeQuality(_ quality: SiloPlaybackQuality, playerSeconds: Double) async throws -> SiloPlaybackPlan {
+        let updated = try await replan(.qualityChange, playerSeconds: playerSeconds, ceiling: quality.ceiling)
+        bandwidthCap = quality.ceiling
+        return updated
+    }
+
+    private func replan(_ operation: SiloPlaybackRequest.Operation, playerSeconds: Double,
+                        ceiling: Int?, requiredFileID: String? = nil) async throws -> SiloPlaybackPlan {
         guard currentPlan.canChangeQuality, let id = decision.planID, let key = decision.attemptKey else {
             throw SiloClientError.qualityChangeUnavailable
         }
-        guard stopping == nil, !changingQuality else { throw CancellationError() }
-        changingQuality = true
-        defer { changingQuality = false }
+        guard stopping == nil, !isReplanning else { throw CancellationError() }
+        isReplanning = true
+        defer { isReplanning = false }
         let position = currentPlan.sourcePosition(playerSeconds.isFinite ? playerSeconds : currentPlan.startSeconds)
-        let body = try SiloPlaybackRequest.qualityChange(start: start, planID: id, attemptKey: key,
-            planAttemptID: planAttemptID, position: position, selectedTracks: decision.selectedTracks, quality: quality)
+        let body = try SiloPlaybackRequest.replan(start: start, operation: operation, planID: id, attemptKey: key,
+            planAttemptID: planAttemptID, position: position, selectedTracks: decision.selectedTracks, ceiling: ceiling)
         let result: SiloPlaybackDecision
         do {
             result = try await client.decoded(["playback", sessionID, "replan"], method: "POST", body: body, forProfile: profile)
@@ -143,6 +190,10 @@ actor SiloPlaybackSession {
               let next = result.plan, next.id == nil || next.id == sessionID else {
             throw SiloClientError.playbackUnavailable
         }
+        if let requiredFileID, let effectiveFileID = next.effectiveFileID, effectiveFileID != requiredFileID {
+            try? await stop(playerSeconds: nil)
+            throw SiloClientError.playbackUnavailable
+        }
         let media = try await client.playerPlan(next, sessionID: sessionID, fallbackFileID: currentPlan.fileID, forProfile: profile)
         guard stopping == nil else { throw CancellationError() }
         decision = next
@@ -152,12 +203,12 @@ actor SiloPlaybackSession {
     }
 
     func progress(playerSeconds: Double, paused: Bool) async throws {
-        guard stopping == nil, !changingQuality, playerSeconds.isFinite else { return }
+        guard stopping == nil, !isReplanning, playerSeconds.isFinite else { return }
         let body = try sample(playerSeconds: playerSeconds, paused: paused)
         do {
             try await client.send(["playback", sessionID, "progress"], method: "POST", body: body, forProfile: profile)
         } catch SiloClientError.http(409) {
-            guard stopping == nil, !changingQuality else { return }
+            guard stopping == nil, !isReplanning else { return }
             try await client.send(["playback", sessionID, "progress"], method: "POST",
                 body: sample(playerSeconds: playerSeconds, paused: paused), forProfile: profile)
         }
@@ -306,16 +357,20 @@ fileprivate struct SiloPlaybackDecision: Decodable {
 }
 
 private enum SiloPlaybackRequest {
-    static func qualityChange(start: Data, planID: String, attemptKey: String, planAttemptID: String,
-                              position: Double, selectedTracks: SiloPlaybackDecision.Tracks?,
-                              quality: SiloPlaybackQuality) throws -> Data {
+    enum Operation: String {
+        case qualityChange = "quality_change"
+        case trackChange = "track_change"
+    }
+
+    static func replan(start: Data, operation: Operation, planID: String, attemptKey: String, planAttemptID: String,
+                       position: Double, selectedTracks: SiloPlaybackDecision.Tracks?, ceiling: Int?) throws -> Data {
         guard let initial = try JSONSerialization.jsonObject(with: start) as? [String: Any] else {
             throw SiloClientError.invalidResponse
         }
         let echoed = ["protocol_version", "client_features", "playback_attempt_id", "metered",
                       "client_capabilities", "client_playback_context", "installation_id"]
         var body = initial.filter { echoed.contains($0.key) }
-        body["operation"] = "quality_change"
+        body["operation"] = operation.rawValue
         body["quality_preference"] = "auto"
         body["replan_request_id"] = UUID().uuidString.lowercased()
         body["failed_plan_id"] = planID
@@ -324,7 +379,7 @@ private enum SiloPlaybackRequest {
         body["attempted_plan_keys"] = [String]()
         body["attempt_count"] = 1
         body["position_seconds"] = position
-        body["bandwidth_cap_kbps"] = quality.ceiling
+        body["bandwidth_cap_kbps"] = ceiling
         let tracks = selectedTracks ?? SiloPlaybackDecision.Tracks(audio: nil, subtitle: nil)
         body["selected_tracks"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(tracks))
         return try JSONSerialization.data(withJSONObject: body)

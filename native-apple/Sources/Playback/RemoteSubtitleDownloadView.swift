@@ -1,28 +1,34 @@
 import SwiftUI
 
-struct RemoteSubtitleDownloadView: View {
+protocol RemoteSubtitleListItem: Identifiable {
+    var label: String { get }
+    var details: String { get }
+}
+
+private let remoteSubtitleLanguageCodes = [
+    "ara", "bul", "chi", "hrv", "cze", "dan", "dut", "eng", "est", "fin", "fre", "ger", "gre", "heb", "hin", "hun",
+    "ind", "ita", "jpn", "kor", "lav", "lit", "may", "nor", "pol", "por", "rum", "rus", "srp", "slo", "slv", "spa",
+    "swe", "tam", "tel", "tha", "tur", "ukr", "vie"
+]
+
+struct RemoteSubtitleDownloadView<Match: RemoteSubtitleListItem, Selection>: View {
     @Environment(\.dismiss) private var dismiss
     @State private var language = "eng"
-    @State private var results: [RemoteSubtitleResult] = []
-    @State private var downloaded: RemoteSubtitleResult?
+    @State private var results: [Match] = []
+    @State private var downloaded: Match?
     @State private var isSearching = true
     @State private var outcome: String?
 
-    let client: RemoteSubtitleDownloadClient
+    let searchProvider: @MainActor (String) async throws -> [Match]
+    let download: @MainActor (Match) async throws -> Selection?
     let isCurrent: @MainActor () -> Bool
-    let activate: @MainActor (DownloadedSubtitleSelection) -> Bool
-
-    private static let languageCodes = [
-        "ara", "bul", "chi", "hrv", "cze", "dan", "dut", "eng", "est", "fin", "fre", "ger", "gre", "heb", "hin", "hun",
-        "ind", "ita", "jpn", "kor", "lav", "lit", "may", "nor", "pol", "por", "rum", "rus", "srp", "slo", "slv", "spa",
-        "swe", "tam", "tel", "tha", "tur", "ukr", "vie"
-    ]
+    let activate: @MainActor (Selection) async throws -> Bool
 
     var body: some View {
         NavigationStack {
             List {
                 Picker("Language", selection: $language) {
-                    ForEach(Self.languageCodes.sorted { languageLabel($0).localizedCompare(languageLabel($1)) == .orderedAscending },
+                    ForEach(remoteSubtitleLanguageCodes.sorted { languageLabel($0).localizedCompare(languageLabel($1)) == .orderedAscending },
                             id: \.self) { code in
                         Text(languageLabel(code)).tag(code)
                     }
@@ -69,7 +75,7 @@ struct RemoteSubtitleDownloadView: View {
         outcome = nil
         results = []
         do {
-            let matches = try await client.search(language: language)
+            let matches = try await searchProvider(language)
             guard !Task.isCancelled, isCurrent() else { return }
             results = matches
         } catch {
@@ -79,12 +85,12 @@ struct RemoteSubtitleDownloadView: View {
         isSearching = false
     }
 
-    private func install(_ result: RemoteSubtitleResult) async {
+    private func install(_ result: Match) async {
         outcome = nil
         do {
-            let track = try await client.download(result, isCurrent: isCurrent)
+            let track = try await download(result)
             guard !Task.isCancelled, isCurrent() else { return }
-            if let track, activate(track) { dismiss() }
+            if let track, try await activate(track) { dismiss() }
             else { outcome = String(localized: "The subtitle hasn’t appeared in this version yet.") }
         } catch is CancellationError {
             return
@@ -93,5 +99,14 @@ struct RemoteSubtitleDownloadView: View {
             outcome = (error as? LocalizedError)?.errorDescription ?? String(localized: "The subtitle download failed.")
         }
         downloaded = nil
+    }
+}
+
+extension RemoteSubtitleDownloadView where Match == RemoteSubtitleResult, Selection == DownloadedSubtitleSelection {
+    init(client: RemoteSubtitleDownloadClient, isCurrent: @escaping @MainActor () -> Bool,
+         activate: @escaping @MainActor (DownloadedSubtitleSelection) -> Bool) {
+        self.init(searchProvider: { try await client.search(language: $0) },
+                  download: { try await client.download($0, isCurrent: isCurrent) },
+                  isCurrent: isCurrent, activate: { activate($0) })
     }
 }

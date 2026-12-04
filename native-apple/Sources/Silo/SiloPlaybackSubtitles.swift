@@ -6,8 +6,10 @@ struct SiloSubtitleTrack: Identifiable, Equatable, Sendable {
     let syncKey: String?
     let url: URL
     let format: TextSubtitleFormat
+    let storedID: String?
 
     func matches(_ previous: Self) -> Bool {
+        if storedID != nil || previous.storedID != nil { return storedID == previous.storedID }
         if let syncKey, let previousKey = previous.syncKey { return syncKey == previousKey }
         return syncKey == nil && previous.syncKey == nil && id == previous.id
     }
@@ -61,7 +63,10 @@ struct SiloSubtitleInventory: Decodable, Sendable {
             let title = name.flatMap { $0.isEmpty ? nil : $0 }
                 ?? language.flatMap { Locale.current.localizedString(forLanguageCode: $0) }
                 ?? String(localized: "Subtitle \(index)")
-            return SiloSubtitleTrack(id: trackID, title: title, syncKey: syncKey, url: address, format: format)
+            let storedIDs = URLComponents(url: address, resolvingAgainstBaseURL: false)?.queryItems?
+                .filter { $0.name == "downloaded_subtitle_id" } ?? []
+            let storedID = source == "downloaded" && storedIDs.count == 1 ? storedIDs.first?.value : nil
+            return SiloSubtitleTrack(id: trackID, title: title, syncKey: syncKey, url: address, format: format, storedID: storedID)
         }
     }
 

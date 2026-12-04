@@ -78,6 +78,8 @@ Run `python3 native-apple/Integration/run-silo-fixture.py` to serve the local ac
 
 Pass `--subtitles` and use the same environment variable for `SiloPlaybackUITests/testSelectsSiloSidecarsOnTheSourceClockAndAcrossPlansAndProfiles`. The signed in-player test verifies that the PIN-protected profile can select a text sidecar, that a quality replan retains the requested caption on the source timeline, that Off clears it, and that switching profiles opens the newly authorized file and its captions. `SiloPlaybackSubtitleTests` checks the published URL scope and rejects responses from a retired plan or profile.
 
+Pass `--remote-subtitles` and run `SiloPlaybackUITests/testDownloadsRemoteSiloCaptionForTheEffectiveFileAndActivatesItDuringPlayback` to verify remote search, a single save, and activation as a native caption. The fixture resolves an alternate file, returns overlapping provider result IDs and a differently numbered sidecar, and verifies that the saved subtitle ID is the one shown by the active player. `SiloRemoteSubtitleTests` covers bounded polling, source and profile changes, and preserving the current quality ceiling.
+
 Run `MoonfinNativeUITests/SiloCuratedHomeUITests` with the same fixture to verify discovering and enabling a server-curated section for the signed-in profile.
 
 ## Custom Home rows fixture

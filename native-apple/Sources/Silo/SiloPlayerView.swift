@@ -8,6 +8,12 @@ struct SiloPlayerPresentation: Identifiable {
 }
 
 struct SiloPlayerView: View {
+    private struct RemoteSubtitlePresentation: Identifiable {
+        let playback: SiloPlaybackSession
+        let plan: SiloPlaybackPlan
+        var id: UUID { plan.subtitleRevision }
+    }
+
     let client: SiloClient
     let presentation: SiloPlayerPresentation
     let onSessionError: (any Error) -> Bool
@@ -25,6 +31,8 @@ struct SiloPlayerView: View {
     @State private var subtitleOperation: Task<Void, Never>?
     @State private var subtitleError: String?
     @State private var subtitleCues: PlaybackSubtitleCues?
+    @State private var remoteSubtitles: RemoteSubtitlePresentation?
+    @State private var remoteSubtitleRefresh: Task<Bool, Error>?
     @State private var itemObservation: NSKeyValueObservation?
     @State private var pauseObservation: NSKeyValueObservation?
     @State private var timeObserver: Any?
@@ -82,7 +90,7 @@ struct SiloPlayerView: View {
                     }
                     .accessibilityIdentifier("silo.playback.quality")
                 }
-                if let activePlan, !activePlan.subtitles.isEmpty {
+                if let activePlan, let playback, !activePlan.subtitles.isEmpty || activePlan.canChangeQuality {
                     Menu("Subtitles", systemImage: "captions.bubble") {
                         Button {
                             selectSubtitle(nil, for: activePlan)
@@ -98,14 +106,37 @@ struct SiloPlayerView: View {
                                 else { Text(track.title) }
                             }
                         }
+                        if activePlan.canChangeQuality {
+                            Button("Download Subtitles", systemImage: "arrow.down.circle") {
+                                remoteSubtitles = RemoteSubtitlePresentation(playback: playback, plan: activePlan)
+                            }
+                        }
                     }
                     .accessibilityIdentifier("silo.playback.subtitles")
                 }
             }
             .buttonStyle(.glass)
             .labelStyle(.iconOnly)
-            .disabled(isPreparing || qualityOperation != nil || errorMessage != nil)
+            .disabled(isPreparing || qualityOperation != nil || remoteSubtitleRefresh != nil || errorMessage != nil)
             .padding()
+        }
+        .sheet(item: $remoteSubtitles) { presentation in
+            RemoteSubtitleDownloadView(
+                searchProvider: { language in
+                    try await withRemoteSubtitleSession {
+                        try await presentation.playback.searchRemoteSubtitles(language: language, for: presentation.plan)
+                    }
+                },
+                download: { choice in
+                    try await withRemoteSubtitleSession {
+                        try await presentation.playback.downloadRemoteSubtitle(choice, for: presentation.plan)
+                    }
+                },
+                isCurrent: { !didClose && activePlan?.subtitleRevision == presentation.id },
+                activate: { saved in
+                    try await withRemoteSubtitleSession { try await applyRemoteSubtitle(saved, presentation: presentation) }
+                }
+            )
         }
         .alert("Couldn’t Load Subtitle", isPresented: Binding(
             get: { subtitleError != nil },
@@ -218,23 +249,56 @@ struct SiloPlayerView: View {
         }
     }
 
-    private func install(_ plan: SiloPlaybackPlan, autoPlay: Bool) async {
+    private func withRemoteSubtitleSession<Value>(_ operation: () async throws -> Value) async throws -> Value {
+        do {
+            return try await operation()
+        } catch {
+            if onSessionError(error) {
+                close()
+                dismiss()
+                throw CancellationError()
+            }
+            throw error
+        }
+    }
+
+    private func applyRemoteSubtitle(_ saved: SiloRemoteSubtitleReceipt,
+                                     presentation: RemoteSubtitlePresentation) async throws -> Bool {
+        try Task.checkCancellation()
+        guard !didClose, activePlan?.subtitleRevision == presentation.id, remoteSubtitleRefresh == nil else {
+            throw CancellationError()
+        }
+        let position = player.currentTime().seconds
+        // The player owns the replan once sent so closing the sheet cannot leave its session on an older plan.
+        let refresh = Task {
+            defer { remoteSubtitleRefresh = nil }
+            let result = try await presentation.playback.refreshRemoteSubtitle(saved, for: presentation.plan,
+                                                                               playerSeconds: position)
+            guard !didClose, activePlan?.subtitleRevision == presentation.id else { throw CancellationError() }
+            let plan = result.plan
+            if plan.url == presentation.plan.url, plan.timelineOffset == presentation.plan.timelineOffset,
+               player.currentItem != nil {
+                let track = result.track ?? preferredSubtitle(for: plan)
+                activePlan = plan
+                selectSubtitle(track, for: plan)
+            } else {
+                await install(plan, autoPlay: player.timeControlStatus != .paused, subtitleOverride: result.track)
+            }
+            return result.track != nil
+        }
+        remoteSubtitleRefresh = refresh
+        return try await refresh.value
+    }
+
+    private func install(_ plan: SiloPlaybackPlan, autoPlay: Bool, subtitleOverride: SiloSubtitleTrack? = nil) async {
         isPreparing = true
         errorMessage = nil
         itemObservation = nil
         let item = AVPlayerItem(url: plan.url)
-        let preferredSubtitle: SiloSubtitleTrack?
-        if activePlan?.fileID != plan.fileID {
-            preferredSubtitle = plan.subtitles.first { $0.id == plan.selectedSubtitleID }
-        } else if let subtitle {
-            let matches = plan.subtitles.filter { $0.matches(subtitle) }
-            preferredSubtitle = matches.count == 1 ? matches.first : nil
-        } else {
-            preferredSubtitle = nil
-        }
+        let track = subtitleOverride ?? preferredSubtitle(for: plan)
         activePlan = plan
         player.replaceCurrentItem(with: item)
-        selectSubtitle(preferredSubtitle, for: plan)
+        selectSubtitle(track, for: plan)
         itemObservation = item.observe(\.status, options: [.initial, .new]) { observed, _ in
             let status = observed.status
             let message = observed.error?.localizedDescription
@@ -254,6 +318,15 @@ struct SiloPlayerView: View {
             _ = await player.seek(to: start, toleranceBefore: .zero, toleranceAfter: .zero)
         }
         if autoPlay, !didClose { player.play() }
+    }
+
+    private func preferredSubtitle(for plan: SiloPlaybackPlan) -> SiloSubtitleTrack? {
+        if activePlan?.fileID != plan.fileID {
+            return plan.subtitles.first { $0.id == plan.selectedSubtitleID }
+        }
+        guard let subtitle else { return nil }
+        let matches = plan.subtitles.filter { $0.matches(subtitle) }
+        return matches.count == 1 ? matches.first : nil
     }
 
     private func selectSubtitle(_ track: SiloSubtitleTrack?, for plan: SiloPlaybackPlan) {
@@ -286,6 +359,8 @@ struct SiloPlayerView: View {
         didClose = true
         qualityOperation?.cancel()
         subtitleOperation?.cancel()
+        remoteSubtitleRefresh?.cancel()
+        remoteSubtitles = nil
         subtitleCues = nil
         itemObservation = nil
         pauseObservation = nil

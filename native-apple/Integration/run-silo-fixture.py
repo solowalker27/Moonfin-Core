@@ -23,6 +23,15 @@ TITLE = {
 }
 
 
+REMOTE_MATCH = {"id": "os-123", "provider": "opensubtitles", "release_name": "Fixture English Online",
+                "format": "srt", "language": "en", "hearing_impaired": True, "downloads": 5120, "score": 9.5}
+REMOTE_STORED = {k: v for k, v in REMOTE_MATCH.items() if k not in ("downloads", "id")}
+REMOTE_STORED.update({"id": "saved-59", "media_file_id": "fixture-remote-file", "created_at": "2026-01-02T03:04:05.000Z",
+                      "timing": {"offset_ms": 0, "scale": 1}})
+REMOTE_STORED_DECOY = {**REMOTE_STORED, "id": "saved-37"}
+REMOTE_OTHER_FILE = {**REMOTE_STORED, "media_file_id": "foreign-file"}
+
+
 class Fixture(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -61,13 +70,77 @@ class Fixture(BaseHTTPRequestHandler):
             return {**TITLE, "versions": [{"file_id": "fixture-open-file", "resolution": "480p"}]}
         return TITLE
 
+    def active_file(self):
+        if self.server.enable_remote_subtitles and self.headers.get("X-Profile-Id") == "fixture-family":
+            return "fixture-remote-file"
+        return self.profile_title()["versions"][0]["file_id"]
+
+    def remote_subtitles(self, operation, body=None):
+        if not self.has_profile() or self.headers.get("X-Profile-Id") != "fixture-family":
+            self.json({"code": "subtitle_access_denied"}, 403)
+            return
+        with self.server.state_lock:
+            if operation == "search":
+                if body != {"media_file_id": "fixture-remote-file", "languages": ["en"]}:
+                    self.json({"code": "validation_failed"}, 422)
+                    return
+                self.server.remote_searches += 1
+                self.json({"results": [REMOTE_MATCH, {**REMOTE_MATCH, "provider": "subdl", "release_name": "Other provider"}],
+                           "warnings": []})
+            elif operation == "download":
+                expected = {k: REMOTE_MATCH[k] for k in ("provider", "language", "release_name", "score", "hearing_impaired")}
+                expected.update({"media_file_id": "fixture-remote-file", "subtitle_id": "os-123"})
+                if body != expected or self.server.remote_saved:
+                    self.json({"code": "validation_failed"}, 422)
+                    return
+                self.server.remote_saved = True
+                self.server.remote_downloads += 1
+                self.json({"subtitle": REMOTE_STORED})
+            else:
+                self.server.remote_listings += 1
+                stored = [REMOTE_STORED_DECOY, REMOTE_OTHER_FILE]
+                if self.server.remote_saved and self.server.remote_listings >= 2:
+                    stored.append(REMOTE_STORED)
+                self.json({"subtitles": stored})
+
+    def remote_subtitle_replan(self, body):
+        before_tracks = {"audio": {"id": "file:fixture-remote-file:audio:0", "index": 0}}
+        with self.server.state_lock:
+            position = body.get("position_seconds", 0)
+            if (not self.server.remote_saved or self.server.remote_listings < 2 or self.server.remote_replans
+                    or body.get("failed_plan_id") != "fixture-plan-1" or body.get("plan_attempt_key") != "v3:fixture-plan-1"
+                    or body.get("selected_tracks") != before_tracks or not 21 < position < 100):
+                self.json({"code": "validation_failed"}, 422)
+                return
+            self.server.remote_replans += 1
+            self.server.remote_replan_position = position
+        root = "/api/v2/stream/fixture-session/subtitles/"
+        file_id = "fixture-remote-file"
+        inventory = []
+        for ordinal, stored in ((0, REMOTE_STORED_DECOY), (6, REMOTE_STORED)):
+            inventory.append({
+                "track_id": f"file:{file_id}:subtitle:{ordinal}", "combined_index": ordinal,
+                "source": "downloaded", "delivery": "sidecar", "codec": "srt",
+                "label": stored["release_name"], "language": "en",
+                "forced": False, "default": False, "hearing_impaired": True,
+                "url": f"{root}{ordinal}.vtt?file_id={file_id}&downloaded_subtitle_id={stored['id']}",
+            })
+        self.json({"outcome": "playable", "session_id": "fixture-session", "playback_plan": {
+            "delivery": "original_http", "plan_id": "fixture-plan-remote",
+            "plan_attempt_key": "v3:fixture-plan-remote", "selected_tracks": before_tracks,
+            "effective_media_file_id": file_id,
+            "subtitle": {"mode": "off", "inventory": inventory},
+            "stream": {"url": "/api/v2/stream/fixture-session?st=fixture-signed", "container": "mp4"},
+            "timeline": {"player_start_seconds": position - 20, "timeline_offset_seconds": 20},
+        }})
+
     def subtitle_inventory(self, replaced=False):
         if not self.server.enable_subtitles:
             return None
         family = self.headers.get("X-Profile-Id") == "fixture-family"
         variant = "family-2" if replaced else ("family-1" if family else "open-1")
         root = "/api/v2/stream/fixture-session/subtitles/"
-        file_id = self.profile_title()["versions"][0]["file_id"]
+        file_id = self.active_file()
         index = 0 if family else 2
         label = "English (external)" if family else "French (external)"
         selected = f"file:{file_id}:subtitle:{index}"
@@ -90,7 +163,14 @@ class Fixture(BaseHTTPRequestHandler):
             "family-2": (0, "fixture-family", "00:00:20.000", "00:00:49.500", "Family replacement cue"),
             "open-1": (2, "fixture-open", "00:00:00.000", "00:00:19.500", "Open profile cue"),
         }.get(variant)
-        file_id = self.profile_title()["versions"][0]["file_id"]
+        file_id = self.active_file()
+        stored = query.get("downloaded_subtitle_id")
+        if self.server.enable_remote_subtitles and stored in (["saved-59"], ["saved-37"]):
+            variant = stored[0]
+            record = (6 if variant == "saved-59" else 0, "fixture-family", "00:00:21.000", "00:01:10.000",
+                      "Downloaded Silo cue" if variant == "saved-59" else "Incorrect Silo cue")
+        if self.server.enable_remote_subtitles and variant == "family-1":
+            record = (0, "fixture-family", "00:00:20.000", "00:01:10.000", "Family sidecar cue")
         with self.server.state_lock:
             if (not record or not self.has_profile() or query.get("token") is not None
                     or path.rsplit("/", 1)[-1] != f"{record[0]}.vtt"
@@ -117,7 +197,10 @@ class Fixture(BaseHTTPRequestHandler):
                            "qualityCap": self.server.quality_cap, "replanPosition": self.server.replan_position,
                            "subtitleFixture": self.server.enable_subtitles, "subtitleRequests": self.server.subtitle_requests,
                            "rejectedSubtitleRequests": self.server.rejected_subtitle_requests,
-                           "startFiles": self.server.start_files})
+                           "startFiles": self.server.start_files,
+                           "remoteFixture": self.server.enable_remote_subtitles, "remoteSearches": self.server.remote_searches,
+                           "remoteDownloads": self.server.remote_downloads, "remoteListings": self.server.remote_listings,
+                           "remoteReplans": self.server.remote_replans, "remoteReplanPosition": self.server.remote_replan_position})
         elif path == "/api/v2/system/info":
             self.json({"api_major": 2, "server_version": "fixture"})
         elif path == "/api/v2/auth/device/capability" and not self.has_account():
@@ -168,7 +251,9 @@ class Fixture(BaseHTTPRequestHandler):
                 self.media(replanned=query.get("v") == ["2"])
             else:
                 self.json({"code": "invalid_token"}, 401)
-        elif self.server.enable_subtitles and path.startswith("/api/v2/stream/fixture-session/subtitles/"):
+        elif self.server.enable_remote_subtitles and path == "/api/v2/subtitles/fixture-remote-file":
+            self.remote_subtitles("list")
+        elif (self.server.enable_subtitles or self.server.enable_remote_subtitles) and path.startswith("/api/v2/stream/fixture-session/subtitles/"):
             self.subtitle(path, parse_qs(target.query))
         else:
             self.json({"code": "not_found"}, 404)
@@ -218,6 +303,8 @@ class Fixture(BaseHTTPRequestHandler):
             self.response(204)
         elif path == "/api/v2/profiles/fixture-family/verify-pin" and self.has_account():
             self.json({"valid": True, "profile_token": "fixture-proof"} if body.get("pin") == "1234" else {"valid": False})
+        elif self.server.enable_remote_subtitles and path in ("/api/v2/subtitles/search", "/api/v2/subtitles/download"):
+            self.remote_subtitles(path.rsplit("/", 1)[-1], body)
         elif path == "/api/v2/playback/start" and self.has_profile():
             file_id = self.profile_title()["versions"][0]["file_id"]
             if body.get("file_id") != file_id or body.get("protocol_version") != 3:
@@ -230,6 +317,9 @@ class Fixture(BaseHTTPRequestHandler):
                 self.server.quality_cap = None
                 self.server.replan_position = None
                 self.server.position = None
+                self.server.remote_saved = False
+                self.server.remote_listings = 0
+                self.server.remote_replans = 0
             self.json({
                 "outcome": "playable",
                 "session_id": "fixture-session",
@@ -237,13 +327,19 @@ class Fixture(BaseHTTPRequestHandler):
                     "delivery": "original_http",
                     "plan_id": "fixture-plan-1",
                     "plan_attempt_key": "v3:fixture-plan-1",
-                    "selected_tracks": {},
+                    "selected_tracks": {"audio": {"id": "file:fixture-remote-file:audio:0", "index": 0}}
+                    if self.active_file() == "fixture-remote-file" else {},
+                    "effective_media_file_id": self.active_file(),
                     "subtitle": self.subtitle_inventory(),
                     "stream": {"url": "/api/v2/stream/fixture-session?st=fixture-signed", "container": "mp4", "headers": {}},
-                    "timeline": {"player_start_seconds": 0, "timeline_offset_seconds": 0},
+                    "timeline": {"player_start_seconds": 0,
+                                 "timeline_offset_seconds": 20 if self.active_file() == "fixture-remote-file" else 0},
                 },
             }, 201)
         elif path == "/api/v2/playback/fixture-session/replan" and self.has_profile():
+            if self.active_file() == "fixture-remote-file" and body.get("operation") == "track_change":
+                self.remote_subtitle_replan(body)
+                return
             if (body.get("operation") != "quality_change" or body.get("failed_plan_id") != "fixture-plan-1"
                     or body.get("plan_attempt_key") != "v3:fixture-plan-1" or "position_seconds" not in body):
                 self.json({"code": "validation_failed"}, 422)
@@ -259,6 +355,7 @@ class Fixture(BaseHTTPRequestHandler):
                     "plan_id": "fixture-plan-2",
                     "plan_attempt_key": "v3:fixture-plan-2",
                     "selected_tracks": {},
+                    "effective_media_file_id": self.active_file(),
                     "subtitle": self.subtitle_inventory(replaced=True),
                     "stream": {"url": "/api/v2/stream/fixture-session?st=fixture-signed&v=2", "container": "mp4", "headers": {}},
                     "timeline": {"player_start_seconds": 0 if self.server.enable_subtitles else body["position_seconds"],
@@ -313,10 +410,18 @@ def main():
     parser.add_argument("--library-navigation", action="store_true")
     parser.add_argument("--media", type=Path, default=Path(__file__).resolve().parents[1] / "Resources" / "Demo.mp4")
     parser.add_argument("--subtitles", action="store_true")
+    parser.add_argument("--remote-subtitles", action="store_true")
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", args.port), Fixture) as server:
         server.media = args.media.read_bytes()
         server.enable_subtitles = args.subtitles
+        server.enable_remote_subtitles = args.remote_subtitles
+        server.remote_saved = False
+        server.remote_searches = 0
+        server.remote_downloads = 0
+        server.remote_listings = 0
+        server.remote_replans = 0
+        server.remote_replan_position = None
         server.subtitle_requests = []
         server.start_files = []
         server.rejected_subtitle_requests = 0

@@ -189,6 +189,81 @@ final class SiloPlaybackUITests: XCTestCase {
         tap(app.buttons["silo.playback.close"])
     }
 
+    @MainActor
+    func testDownloadsRemoteSiloCaptionForTheEffectiveFileAndActivatesItDuringPlayback() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_FIXTURE_URL"],
+              let address = URL(string: input) else {
+            throw XCTSkip("Run this opt-in test with the local Silo remote subtitle fixture.")
+        }
+        let fixture = address.appendingPathComponent("fixture/playback")
+        func receipt() async throws -> RemoteSubtitleReceipt {
+            let (data, _) = try await URLSession.shared.data(from: fixture)
+            let counters = try JSONDecoder().decode(RemoteSubtitleReceipt.self, from: data)
+            guard counters.remoteFixture else { throw XCTSkip("Run with --remote-subtitles.") }
+            return counters
+        }
+        let before = try await receipt()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+
+        let connect = app.descendants(matching: .any)["login.silo"].firstMatch
+        for _ in 0..<22 {
+            if connect.exists && connect.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        tap(connect)
+        type(address.absoluteString, into: app.textFields["silo.address"])
+        type("viewer", into: app.textFields["silo.username"])
+        type("fixture-password", into: app.secureTextFields["silo.password"])
+        tap(app.buttons["silo.signIn"])
+        let save = app.sheets["Save Password?"].buttons["Not Now"]
+        if save.exists { save.tap() }
+        tap(app.buttons["silo.profile.fixture-family"])
+        type("1234", into: app.secureTextFields["silo.pin"])
+        tap(app.buttons["silo.unlock"])
+        tap(app.buttons["silo.library.1"])
+        tap(app.buttons["silo.title.movie-fixture"])
+        tap(app.buttons["silo.play"])
+        XCTAssertTrue(app.buttons["silo.playback.close"].waitForExistence(timeout: 10))
+        let menu = app.descendants(matching: .any)["silo.playback.subtitles"].firstMatch
+        tap(menu)
+        tap(app.buttons["Download Subtitles"])
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Other provider")).firstMatch.waitForExistence(timeout: 10))
+        tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Fixture English Online")).firstMatch)
+        XCTAssertTrue(app.staticTexts["Downloaded Silo cue"].waitForExistence(timeout: 20))
+        XCTAssertFalse(app.staticTexts["Incorrect Silo cue"].exists)
+
+        let after = try await receipt()
+        XCTAssertEqual(after.remoteSearches - before.remoteSearches, 1)
+        XCTAssertEqual(after.remoteDownloads - before.remoteDownloads, 1)
+        XCTAssertEqual(after.remoteListings, 2)
+        XCTAssertEqual(after.remoteReplans, 1)
+        XCTAssertGreaterThan(after.remoteReplanPosition ?? 0, 21)
+        XCTAssertGreaterThan(after.mediaRequests, 0)
+        XCTAssertEqual(after.replannedMediaRequests, 0)
+        XCTAssertEqual(Array(after.startFiles.dropFirst(before.startFiles.count)), ["fixture-file"])
+        XCTAssertEqual(Array(after.subtitleRequests.dropFirst(before.subtitleRequests.count)), ["saved-59"])
+        tap(menu)
+        tap(app.buttons["Off"])
+        XCTAssertFalse(app.staticTexts["Downloaded Silo cue"].exists)
+        tap(app.buttons["silo.playback.close"])
+    }
+
+    private struct RemoteSubtitleReceipt: Decodable {
+        let remoteFixture: Bool
+        let remoteSearches: Int
+        let remoteDownloads: Int
+        let remoteListings: Int
+        let remoteReplans: Int
+        let remoteReplanPosition: Double?
+        let mediaRequests: Int
+        let replannedMediaRequests: Int
+        let startFiles: [String]
+        let subtitleRequests: [String]
+    }
+
     private struct SubtitleReceipt: Decodable {
         let subtitleFixture: Bool
         let mediaRequests: Int

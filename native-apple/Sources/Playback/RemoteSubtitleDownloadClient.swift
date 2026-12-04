@@ -1,6 +1,6 @@
 import Foundation
 
-struct RemoteSubtitleResult: Decodable, Identifiable {
+struct RemoteSubtitleResult: Decodable, RemoteSubtitleListItem {
     let id: String
     let name: String?
     let provider: String?
@@ -177,6 +177,11 @@ struct RemoteSubtitleDownloadClient {
     }
 
     private static func plexLanguage(_ language: String) throws -> String {
+        guard let code = twoLetterLanguage(language) else { throw MediaServerError.invalidURL }
+        return code
+    }
+
+    static func twoLetterLanguage(_ language: String) -> String? {
         let bibliographic = [
             "alb": "sqi", "arm": "hye", "baq": "eus", "bur": "mya", "chi": "zho",
             "cze": "ces", "dut": "nld", "fre": "fra", "geo": "kat", "ger": "deu",
@@ -184,9 +189,7 @@ struct RemoteSubtitleDownloadClient {
             "per": "fas", "rum": "ron", "slo": "slk", "tib": "bod", "wel": "cym"
         ]
         let identifier = Locale.Language(identifier: bibliographic[language] ?? language)
-        guard let code = identifier.languageCode?.identifier(.alpha2), code.utf8.count == 2 else {
-            throw MediaServerError.invalidURL
-        }
+        guard let code = identifier.languageCode?.identifier(.alpha2), code.utf8.count == 2 else { return nil }
         return code
     }
 
