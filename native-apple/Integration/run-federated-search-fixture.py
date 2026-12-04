@@ -39,6 +39,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
     year_facets = False
     content_rating_facets = False
     language_facets = False
+    tag_facets = False
     trailer_fallback = False
     personal_rating = False
     search_games = False
@@ -293,10 +294,12 @@ class FixtureHandler(BaseHTTPRequestHandler):
                 return
             if server == "alpha":
                 self.reply({"AudioLanguages": [{"Value": "eng", "Name": "English"}, {"Value": "jpn", "Name": "Japanese"}],
-                            "SubtitleLanguages": [{"Value": "spa", "Name": "Spanish"}, {"Value": "fra", "Name": "French"}]})
+                            "SubtitleLanguages": [{"Value": "spa", "Name": "Spanish"}, {"Value": "fra", "Name": "French"}],
+                            "Tags": ["Ignored Modern Alpha"] if self.tag_facets else []})
             else:
                 self.reply({"AudioLanguages": [{"Value": "eng", "Name": "English"}],
-                            "SubtitleLanguages": [{"Value": "spa", "Name": "Spanish"}]})
+                            "SubtitleLanguages": [{"Value": "spa", "Name": "Spanish"}],
+                            "Tags": ["Festival"] if self.tag_facets else []})
         elif self.content_rating_facets and path == "/Items/Filters" and server in ("alpha", "beta"):
             if query.get("ParentId") == ["excluded"] and server == "alpha":
                 self.send_error(503)
@@ -305,7 +308,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
                 self.send_error(422)
                 return
             if server == "alpha":
-                self.reply({"Years": [2019, 2024], "OfficialRatings": ["G", "PG"]})
+                self.reply({"Years": [2019, 2024], "OfficialRatings": ["G", "PG"],
+                            "Tags": ["Classic, Restored", "Archive"] if self.tag_facets else []})
             else:
                 self.reply({"Years": [2024, 2026], "OfficialRatings": ["PG", "R"]})
         elif self.year_facets and path == "/Items/Filters" and server in ("alpha", "beta"):
@@ -797,13 +801,19 @@ class FixtureHandler(BaseHTTPRequestHandler):
         ratings = query.get("OfficialRatings", [""])[0].split("|")
         audio = query.get("AudioLanguages", [""])[0].split(",")
         subtitles = query.get("SubtitleLanguages", [""])[0].split(",")
+        tags = query.get("Tags", [""])[0].split("|")
+        row_tags = {"Alpha English and Spanish": "Classic, Restored",
+                    "Alpha Japanese Audio": "Classic, Restored",
+                    "Beta English and Spanish": "Festival"}
         self.page([{"Id": f"{server}-dialogue-{index}", "Name": name, "Type": "Movie",
-                    "ProductionYear": year, "OfficialRating": rating}
+                    "ProductionYear": year, "OfficialRating": rating,
+                    "Tags": [row_tags.get(name, "Archive")] if self.tag_facets else []}
                    for index, (name, year, rating, spoken, subtitle) in enumerate(rows)
                    if ("Years" not in query or str(year) in years)
                    and ("OfficialRatings" not in query or rating in ratings)
                    and ("AudioLanguages" not in query or spoken in audio)
-                   and ("SubtitleLanguages" not in query or subtitle in subtitles)])
+                   and ("SubtitleLanguages" not in query or subtitle in subtitles)
+                   and ("Tags" not in query or row_tags.get(name, "Archive") in tags)])
 
     def content_rating_page(self, server, query):
         rows = [("G", 2019), ("PG", 2019)] if server == "alpha" else [("R", 2026)]
@@ -896,6 +906,7 @@ if __name__ == "__main__":
     parser.add_argument("--year-facets", action="store_true")
     parser.add_argument("--content-rating-facets", action="store_true")
     parser.add_argument("--language-facets", action="store_true")
+    parser.add_argument("--tag-facets", action="store_true")
     parser.add_argument("--trailer-fallback", action="store_true")
     parser.add_argument("--personal-rating", action="store_true")
     parser.add_argument("--search-games", action="store_true")
@@ -921,8 +932,9 @@ if __name__ == "__main__":
     FixtureHandler.library_alphabet = args.library_alphabet
     FixtureHandler.merged_library_alphabet = args.merged_library_alphabet
     FixtureHandler.year_facets = args.year_facets
-    FixtureHandler.content_rating_facets = args.content_rating_facets or args.language_facets
-    FixtureHandler.language_facets = args.language_facets
+    FixtureHandler.content_rating_facets = args.content_rating_facets or args.language_facets or args.tag_facets
+    FixtureHandler.language_facets = args.language_facets or args.tag_facets
+    FixtureHandler.tag_facets = args.tag_facets
     FixtureHandler.trailer_fallback = args.trailer_fallback
     FixtureHandler.personal_rating = args.personal_rating
     FixtureHandler.search_games = args.search_games

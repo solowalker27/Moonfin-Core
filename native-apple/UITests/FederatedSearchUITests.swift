@@ -256,6 +256,37 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
+    func testMergedCatalogTagsUseLegacyAndModernProvidersAndKeepLanguageSelection() throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_MERGED_TAG_FACETS_FIXTURE"] == "1" else {
+            throw XCTSkip("Run this test with the local Tags fixture.")
+        }
+        let app = try launchWithTwoOpenServers(usingPublicProfiles: true)
+        tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)
+        let merged = app.descendants(matching: .any)["catalog.merged-library.movies"].firstMatch
+        if !merged.waitForExistence(timeout: 3) {
+            tap(app.buttons["catalog.libraries.scope"])
+            tap(app.descendants(matching: .any)["Merge Movie and TV Libraries"].firstMatch)
+        }
+        tap(merged)
+        let alpha = app.buttons["Alpha English and Spanish"]
+        let beta = app.buttons["Beta English and Spanish"]
+        XCTAssertTrue(alpha.waitForExistence(timeout: 10), app.debugDescription)
+
+        let options = app.buttons["catalog.merged.view-options"]
+        for (group, choice) in [("Audio Language", "English"), ("Tags", "Classic, Restored"), ("Tags", "Festival")] {
+            tap(options)
+            if !app.buttons[choice].firstMatch.exists { tap(app.buttons[group].firstMatch) }
+            if group == "Tags" { XCTAssertFalse(app.buttons["Ignored Modern Alpha"].exists) }
+            tap(app.buttons[choice].firstMatch)
+        }
+        XCTAssertTrue(alpha.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(beta.exists)
+        for filtered in ["Alpha Japanese Audio", "Alpha French Subtitles", "Alpha Newer Dialogue", "Beta Mature Dialogue"] {
+            XCTAssertFalse(app.buttons[filtered].exists, filtered)
+        }
+    }
+
+    @MainActor
     func testLibraryAlphabetJumpsThroughAuthenticatedTitlePages() throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_LIBRARY_ALPHABET_FIXTURE"] == "1" else {
             throw XCTSkip("Run this test with the local library alphabet fixture.")
