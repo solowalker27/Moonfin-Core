@@ -959,6 +959,60 @@ final class SiloPlaybackUITests: XCTestCase {
         let watchUpdates: Int
     }
 
+    @MainActor
+    func testOpensSiloCastAndLoadsOwnedFilmographyPages() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_PEOPLE_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run this opt-in test with the local Silo person fixture.")
+        }
+        continueAfterFailure = false
+        let app = openCredentialFixtureTitle(at: address)
+        let lead = app.descendants(matching: .any)["silo.credit.cast.123004"].firstMatch
+        for _ in 0..<6 where !lead.isHittable { app.swipeUp() }
+        XCTAssertTrue(lead.waitForExistence(timeout: 8), "The authenticated title should show its lead cast credit.")
+        XCTAssertTrue(lead.label.contains("Alex Vale"))
+        XCTAssertTrue(lead.label.contains("Captain Meridian"))
+        XCTAssertTrue(app.staticTexts["Cast"].exists)
+        XCTAssertFalse(app.staticTexts["Duplicate Lead"].exists)
+        XCTAssertFalse(app.staticTexts["Camera Only"].exists)
+        XCTAssertFalse(app.buttons["Unlinked Narrator"].exists)
+        tap(lead)
+        XCTAssertTrue(app.navigationBars["Alex Vale"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Captain Meridian led the second expedition."].waitForExistence(timeout: 8))
+        let birthplace = app.descendants(matching: .any)["silo.person.birthplace"].firstMatch
+        XCTAssertTrue(birthplace.waitForExistence(timeout: 5))
+        let renderedBirthplace = birthplace.label.contains("Cedar Point") ||
+            (birthplace.value as? String)?.contains("Cedar Point") == true || birthplace.staticTexts["Cedar Point"].exists
+        XCTAssertTrue(renderedBirthplace, "The native birthplace row should expose the verified provider value.")
+        XCTAssertTrue(app.staticTexts["Filmography"].exists)
+        let first = app.descendants(matching: .any)["silo.person.title.movie-crew-first"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        let loadMore = app.buttons["silo.person.more"]
+        for _ in 0..<5 where !loadMore.isHittable { app.swipeUp() }
+        tap(loadMore)
+        let second = app.descendants(matching: .any)["silo.person.title.movie-crew-next"].firstMatch
+        XCTAssertTrue(second.waitForExistence(timeout: 8))
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "silo.person.title.movie-crew-first").count, 1)
+        XCTAssertFalse(app.staticTexts["Season Container"].exists)
+        XCTAssertFalse(loadMore.exists, "A repeated cursor must not leave an endless Load More action.")
+        for _ in 0..<5 where !second.isHittable { app.swipeUp() }
+        tap(second)
+        XCTAssertTrue(app.staticTexts["The profile's older expedition is available in the local library."].waitForExistence(timeout: 8))
+        let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/people"))
+        let receipt = try JSONDecoder().decode(SiloPeopleReceipt.self, from: data)
+        XCTAssertEqual(receipt.people, ["123004"])
+        XCTAssertEqual(receipt.cursors, [nil, "older-person-page"])
+        XCTAssertEqual(receipt.openedTitles, ["movie-crew-next"])
+        XCTAssertEqual(receipt.rejections, 0)
+    }
+
+    private struct SiloPeopleReceipt: Decodable {
+        let people: [String]
+        let cursors: [String?]
+        let openedTitles: [String]
+        let rejections: Int
+    }
+
     private struct VersionReceipt: Decodable {
         let versionReads: Int
     }

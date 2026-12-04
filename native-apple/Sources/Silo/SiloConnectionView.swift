@@ -1159,7 +1159,7 @@ private struct SiloCatalogView: View {
     }
 }
 
-private struct SiloTitleView: View {
+struct SiloTitleView: View {
     let client: SiloClient
     let summary: SiloTitle
     let onSessionError: (any Error) -> Bool
@@ -1194,6 +1194,9 @@ private struct SiloTitleView: View {
                 }
                 if title.kind != .unknown {
                     actions(for: title)
+                }
+                if let detail, let detailsProfile, !detail.credits.isEmpty {
+                    creditSections(for: detail, profile: detailsProfile)
                 }
                 if let detail, let detailsProfile, !detail.localExtras.isEmpty {
                     extraSections(for: detail, profile: detailsProfile)
@@ -1274,6 +1277,49 @@ private struct SiloTitleView: View {
             if selectedFileID == fileID { Label(name, systemImage: "checkmark") }
             else { Text(name) }
         }
+    }
+
+    private func creditSections(for title: SiloTitle, profile: SiloClient.ProfileIdentity) -> some View {
+        VStack(alignment: .leading, spacing: 18) {
+            creditSection("Cast", credits: title.credits.filter { $0.kind == .cast }, profile: profile)
+            creditSection("Crew", credits: title.credits.filter { $0.kind != .cast }, profile: profile)
+        }
+    }
+
+    @ViewBuilder
+    private func creditSection(_ heading: LocalizedStringKey, credits: [SiloPersonCredit],
+                               profile: SiloClient.ProfileIdentity) -> some View {
+        if !credits.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(heading).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                ForEach(credits) { credit in
+                    if let personID = credit.personID {
+                        NavigationLink {
+                            SiloPersonView(client: client, credit: credit, personID: personID, profile: profile,
+                                           onSessionError: onSessionError)
+                        } label: {
+                            creditLabel(credit)
+                        }
+                        .accessibilityLabel(Text("\(credit.name), \(credit.role ?? credit.kind.title)"))
+                        .accessibilityIdentifier("silo.credit.\(credit.kind.rawValue).\(personID)")
+                    } else {
+                        creditLabel(credit)
+                    }
+                }
+            }
+        }
+    }
+
+    private func creditLabel(_ credit: SiloPersonCredit) -> some View {
+        HStack(spacing: 12) {
+            SiloArtwork(url: client.artworkURL(credit.photo), symbol: "person.fill", aspect: 2 / 3)
+                .frame(width: 36)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(credit.name)
+                Text(credit.role ?? credit.kind.title).font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func extraSections(for parent: SiloTitle, profile: SiloClient.ProfileIdentity) -> some View {
@@ -1426,7 +1472,7 @@ private struct SiloTitleView: View {
     }
 }
 
-private struct SiloArtwork: View {
+struct SiloArtwork: View {
     let url: URL?
     let symbol: String
     let aspect: CGFloat

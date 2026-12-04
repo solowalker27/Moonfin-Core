@@ -92,6 +92,8 @@ Run `python3 native-apple/Integration/run-silo-version-fixture.py` and use its p
 
 Run `python3 native-apple/Integration/run-silo-extras-fixture.py` and use its printed URL for `TEST_RUNNER_MOONFIN_SILO_EXTRAS_FIXTURE_URL` to run `SiloPlaybackUITests/testPlaysSiloLocalTrailerAndFeatureWithoutChangingParentWatchStateOrEdition`. The signed iPhone plays the trailer and special feature from the authenticated parent’s advertised files. It checks real AVPlayer media and separate Stop requests, then resumes the originally chosen parent edition at its saved position. `SiloLocalExtrasTests` covers categories, malformed or unauthorized entries, and rejection and cleanup of a plan for a different file.
 
+Run `python3 native-apple/Integration/run-silo-people-fixture.py` and use its printed URL for `TEST_RUNNER_MOONFIN_SILO_PEOPLE_FIXTURE_URL` to run `SiloPlaybackUITests/testOpensSiloCastAndLoadsOwnedFilmographyPages`. The signed iPhone opens a credited person from an authorized title, reads their biography and birthplace, uses the person’s profile-scoped filmography cursor, and opens a title from the next page. `SiloPeopleTests` covers billing order, cast and crew deduplication, verified identities, and cancellation when a profile changes during a page request.
+
 Run `MoonfinNativeUITests/SiloCuratedHomeUITests` with the same fixture to verify discovering and enabling a server-curated section for the signed-in profile.
 
 ## Custom Home rows fixture
