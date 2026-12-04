@@ -29,6 +29,11 @@ enum NativeBuiltInTheme: String, CaseIterable, Identifiable {
         )
     }
 
+    var cardAppearance: ThemeCardAppearance? {
+        guard self == .eightBitHero else { return nil }
+        return ThemeCardAppearance(border: .init(color: ThemeColor(hex: "#566C86")!, width: 2), radius: nil)
+    }
+
     func apply(to defaults: UserDefaults = .standard) {
         defaults.set(rawValue, forKey: Self.storageKey)
         guard let data = defaults.data(forKey: ThemeStoreLibrary.storageKey) else { return }

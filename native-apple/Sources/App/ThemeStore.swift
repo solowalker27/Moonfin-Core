@@ -106,7 +106,7 @@ struct CommunityTheme: Codable, Identifiable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, id, displayName, description, colors, fontFamily, textGlow, borders, isGlass
+        case schemaVersion, id, displayName, description, colors, fontFamily, textGlow, borders, isGlass, isPixel
     }
 
     let id: String
@@ -117,6 +117,7 @@ struct CommunityTheme: Codable, Identifiable, Equatable, Sendable {
     let textGlow: [ThemeTextGlow]
     let cardAppearance: ThemeCardAppearance?
     let isGlass: Bool
+    let isPixel: Bool
 
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -136,6 +137,7 @@ struct CommunityTheme: Codable, Identifiable, Equatable, Sendable {
         guard textGlow.count <= ThemeTextGlow.maximumLayers else { throw ThemeStoreError.invalidTheme }
         cardAppearance = try fields.decodeIfPresent(ThemeCardAppearance.self, forKey: .borders)
         isGlass = try fields.decodeIfPresent(Bool.self, forKey: .isGlass) ?? false
+        isPixel = try fields.decodeIfPresent(Bool.self, forKey: .isPixel) ?? false
     }
 
     func encode(to encoder: Encoder) throws {
@@ -149,6 +151,7 @@ struct CommunityTheme: Codable, Identifiable, Equatable, Sendable {
         if !textGlow.isEmpty { try fields.encode(textGlow, forKey: .textGlow) }
         try fields.encodeIfPresent(cardAppearance, forKey: .borders)
         if isGlass { try fields.encode(true, forKey: .isGlass) }
+        if isPixel { try fields.encode(true, forKey: .isPixel) }
     }
 
     var nativeFontFamily: NativeCommunityThemeFont? { fontFamily.flatMap(NativeCommunityThemeFont.init(rawValue:)) }

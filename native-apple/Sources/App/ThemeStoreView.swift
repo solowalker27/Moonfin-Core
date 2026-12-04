@@ -15,12 +15,14 @@ struct NativeThemeStyle: ViewModifier {
 
     func body(content: Content) -> some View {
         let palette = communityTheme?.colors ?? builtInTheme.palette(isDark: colorScheme == .dark)
+        let card = communityTheme == nil ? builtInTheme.cardAppearance : communityTheme?.cardAppearance
         content
             .tint(palette?.nativeTint.color)
             .environment(\.nativeThemePalette, palette)
             .environment(\.nativeThemeFontFamily, communityTheme?.nativeFontFamily)
             .environment(\.nativeThemeTextGlow, communityTheme?.textGlow ?? [])
-            .environment(\.nativeThemeCardAppearance, communityTheme?.cardAppearance)
+            .environment(\.nativeThemeCardAppearance, card)
+            .environment(\.nativeThemeUsesPixel, NativePixelArtworkFrame.usesPixel(community: communityTheme, builtIn: builtInTheme))
             .environment(\.nativeThemeUsesGlass, NativeThemeBackdrop.usesGlass(community: communityTheme, builtIn: builtInTheme))
             .font(communityTheme?.nativeFontFamily?.font(.body))
     }
@@ -154,7 +156,7 @@ private struct ThemeStoreDetailView: View {
                             .listRowInsets(EdgeInsets())
                     }
                 }
-                if theme.cardAppearance?.hasFrame == true {
+                if theme.isPixel || theme.cardAppearance?.hasFrame == true {
                     Section("Card Preview") {
                         ThemeCardPreview(theme: theme)
                             .listRowInsets(EdgeInsets())

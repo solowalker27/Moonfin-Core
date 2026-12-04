@@ -171,25 +171,77 @@ final class ThemeStoreUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Details"].waitForExistence(timeout: 8))
     }
 
+    func testSavedPixelThemeDrawsHardFramesInPreviewAndTappableHomeArtwork() throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_THEME_PIXEL_FIXTURE"] == "1" else {
+            throw XCTSkip("Run with the simulator’s saved community Pixel fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "-homeRowsStyle", "v1"]
+        app.launch()
+        openStore(app)
+        let saved = app.buttons["themeStore.saved.pixel_sample"]
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        saved.tap()
+        let preview = app.descendants(matching: .any)["themeStore.card.preview"].firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 8))
+        try checkPixelFrame(in: preview)
+
+        let apply = app.buttons["Apply Theme"]
+        if !apply.isHittable { app.swipeUp() }
+        XCTAssertTrue(apply.isHittable)
+        apply.tap()
+        XCTAssertTrue(app.staticTexts["Active Theme"].waitForExistence(timeout: 8))
+        app.tabBars.buttons["Home"].tap()
+        let card = app.buttons["catalog.item.silent-coast"].firstMatch
+        for _ in 0..<5 where !card.isHittable { app.swipeUp() }
+        XCTAssertTrue(card.isHittable)
+        if card.frame.maxY > app.frame.maxY * 0.86 {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.77))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.52)))
+        }
+        XCTAssertTrue(card.isHittable)
+        try checkPixelFrame(in: card)
+        card.tap()
+        XCTAssertTrue(app.navigationBars["Details"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["The Silent Coast"].firstMatch.waitForExistence(timeout: 8))
+    }
+
+    private func checkPixelFrame(in element: XCUIElement) throws {
+        let image = try XCTUnwrap(element.screenshot().image.cgImage)
+        let scale = CGFloat(image.width) / element.frame.width
+        let y = Int(Double(image.height) * 0.31)
+        let stripe = try [4.35, 4.65, 5.0, 5.35, 5.65].map { distance in
+            try pixel(in: image, x: image.width - Int(distance * scale), y: y)
+        }
+        XCTAssertTrue(stripe.contains { $0.red > 190 && $0.green < 65 && $0.blue > 190 },
+                      "\(element.identifier) inset stroke \(stripe)")
+        let shadow = try pixel(in: image, x: image.width - Int(2 * scale), y: y)
+        XCTAssertLessThan(max(shadow.red, shadow.green, shadow.blue), 110)
+        XCTAssertLessThan(abs(shadow.red - shadow.blue), 20)
+    }
+
     private func blueVariation(in screenshot: XCUIScreenshot, row: Double, inset: Double) throws -> Int {
         let image = try XCTUnwrap(screenshot.image.cgImage)
         let y = Int(Double(image.height) * row)
-        func blueBias(at fraction: Double) throws -> Int {
-            let x = Int(Double(image.width) * fraction)
-            let sample = try XCTUnwrap(image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)))
-            var rgba = [UInt8](repeating: 0, count: 4)
-            let drew = rgba.withUnsafeMutableBytes { bytes in
-                guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-                      let context = CGContext(data: bytes.baseAddress, width: 1, height: 1,
-                                              bitsPerComponent: 8, bytesPerRow: 4, space: colorSpace,
-                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
-                context.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-                return true
-            }
-            XCTAssertTrue(drew)
-            return Int(rgba[2]) - Int(rgba[0])
+        let left = try pixel(in: image, x: Int(Double(image.width) * inset), y: y)
+        let right = try pixel(in: image, x: Int(Double(image.width) * (1 - inset)), y: y)
+        return (right.blue - right.red) - (left.blue - left.red)
+    }
+
+    private func pixel(in image: CGImage, x: Int, y: Int) throws -> (red: Int, green: Int, blue: Int) {
+        let sample = try XCTUnwrap(image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)))
+        var rgba = [UInt8](repeating: 0, count: 4)
+        let drew = rgba.withUnsafeMutableBytes { bytes in
+            guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+                  let context = CGContext(data: bytes.baseAddress, width: 1, height: 1,
+                                          bitsPerComponent: 8, bytesPerRow: 4, space: colorSpace,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return true
         }
-        return try blueBias(at: 1 - inset) - blueBias(at: inset)
+        XCTAssertTrue(drew)
+        return (Int(rgba[0]), Int(rgba[1]), Int(rgba[2]))
     }
 
     private func cyanPixels(in screenshot: XCUIScreenshot) throws -> Int {

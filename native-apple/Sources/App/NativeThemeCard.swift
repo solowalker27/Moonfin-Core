@@ -7,6 +7,11 @@ struct ThemeCardAppearance: Codable, Equatable, Sendable {
 
         var isVisible: Bool { width > 0 && color.opacity > 0 }
 
+        init(color: ThemeColor, width: Double) {
+            self.color = color
+            self.width = width
+        }
+
         init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
             color = try fields.decodeIfPresent(ThemeColor.self, forKey: .color) ?? ThemeColor(hex: "#00000000")!
@@ -73,6 +78,7 @@ struct ThemeCardAppearance: Codable, Equatable, Sendable {
 
 extension EnvironmentValues {
     @Entry var nativeThemeCardAppearance: ThemeCardAppearance? = nil
+    @Entry var nativeThemeUsesPixel: Bool = false
 }
 
 extension View {
@@ -84,9 +90,12 @@ extension View {
 private struct NativeThemeCardFrame: ViewModifier {
     let defaultCornerRadius: CGFloat
     @Environment(\.nativeThemeCardAppearance) private var appearance
+    @Environment(\.nativeThemeUsesPixel) private var usesPixel
 
     func body(content: Content) -> some View {
-        if let appearance, appearance.hasFrame {
+        if usesPixel {
+            content.modifier(NativePixelArtworkFrame(border: appearance?.border))
+        } else if let appearance, appearance.hasFrame {
             let radii = appearance.radius?.cornerRadii
                 ?? RectangleCornerRadii(topLeading: defaultCornerRadius, bottomLeading: defaultCornerRadius,
                                        bottomTrailing: defaultCornerRadius, topTrailing: defaultCornerRadius)
@@ -123,6 +132,7 @@ struct ThemeCardPreview: View {
             .frame(height: 94)
             .nativeThemeCardFrame(defaultCornerRadius: 13)
             .environment(\.nativeThemeCardAppearance, theme.cardAppearance)
+            .environment(\.nativeThemeUsesPixel, theme.isPixel)
             .environment(\.colorScheme, theme.usesDarkAppearance ? .dark : .light)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Card artwork")
