@@ -1106,6 +1106,7 @@ struct HomeView: View {
         return NativeHomeMediaBar(catalog: catalog, titles: featuredTitles, mode: mediaBarMode,
                            height: height, inset: CatalogLayout.inset, options: preferences.rotation(for: accountID),
                            previewOptions: preferences.preview(for: accountID), releaseBadges: featuredReleaseBadges,
+                           ratingOptions: preferences.ratingPresentation(for: accountID),
                            browsingHome: allowsFeaturedRotation && !editingLayout, open: openFeatured, selection: $featuredSelection)
     }
 

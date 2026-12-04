@@ -27,9 +27,8 @@ struct NativeMediaBarReleaseBadge: Equatable, Sendable {
         }
     }
 
-    static func accessibilityValue(badge: NativeMediaBarReleaseBadge?, playingTrailer: Bool) -> String {
-        let label = badge.map { [$0.title, $0.detail].compactMap { $0 }.joined(separator: ", ") }
-        return [label, playingTrailer ? String(localized: "Trailer playing") : nil].compactMap { $0 }.joined(separator: ", ")
+    var accessibilityDescription: String {
+        [title, detail].compactMap { $0 }.joined(separator: ", ")
     }
 
     private struct AiredEpisode {

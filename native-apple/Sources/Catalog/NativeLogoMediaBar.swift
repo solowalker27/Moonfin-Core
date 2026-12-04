@@ -9,6 +9,7 @@ struct NativeMakDMediaBar: View {
     let inset: CGFloat
     var previewPlayer: AVPlayer? = nil
     var releaseBadge: NativeMediaBarReleaseBadge? = nil
+    var ratings: NativeMediaBarRatingPresentation? = nil
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
@@ -28,6 +29,7 @@ struct NativeMakDMediaBar: View {
                     if !item.metadata.isEmpty {
                         Text(item.metadata).font(.subheadline.weight(.medium)).foregroundStyle(.white.opacity(0.86))
                     }
+                    if let ratings { NativeMediaBarRatingsRow(presentation: ratings) }
                 }
                 .multilineTextAlignment(centered ? .center : .leading)
                 .foregroundStyle(.white)

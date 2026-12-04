@@ -8,6 +8,16 @@ enum NativeMediaBarMode: String, CaseIterable, Codable, Identifiable {
     var supportsMultipleTitles: Bool { self == .bookshelf || self == .gallery }
     var supportsReleaseBadges: Bool { self != .bookshelf && self != .off }
 
+    var supportsRatings: Bool {
+        switch self {
+        case .moonfin, .makd, .gallery, .banner: true
+        case .bookshelf, .aya, .off: false
+        }
+    }
+
+    var supportsRatingLabels: Bool { supportsRatings && self != .banner }
+    var supportsRatingBadges: Bool { self == .moonfin || self == .makd }
+
     var title: Text {
         switch self {
         case .moonfin: Text("Moonfin")
@@ -73,6 +83,7 @@ struct NativeMediaBarPreferences: Codable {
     private var sourcesByProfile: [String: NativeMediaBarSourceSettings]?
     private var previewByProfile: [String: NativeMediaBarPreviewPreferences]?
     private var releaseBadgesByProfile: [String: Bool]?
+    private var ratingPresentationByProfile: [String: NativeMediaBarRatingPreferences]?
 
     init(data: Data) {
         if let stored = try? JSONDecoder().decode(Self.self, from: data) { self = stored }
@@ -112,6 +123,16 @@ struct NativeMediaBarPreferences: Codable {
         var preferences = releaseBadgesByProfile ?? [:]
         preferences[accountID] = enabled
         releaseBadgesByProfile = preferences
+    }
+
+    func ratingPresentation(for accountID: String) -> NativeMediaBarRatingPreferences {
+        ratingPresentationByProfile?[accountID] ?? .init()
+    }
+
+    mutating func setRatingPresentation(_ settings: NativeMediaBarRatingPreferences, for accountID: String) {
+        var preferences = ratingPresentationByProfile ?? [:]
+        preferences[accountID] = settings
+        ratingPresentationByProfile = preferences
     }
 
     mutating func set(_ mode: NativeMediaBarMode, for accountID: String?) {
@@ -182,6 +203,7 @@ struct NativeMediaBarCard: View {
     let inset: CGFloat
     var previewPlayer: AVPlayer? = nil
     var releaseBadge: NativeMediaBarReleaseBadge? = nil
+    var ratings: NativeMediaBarRatingPresentation? = nil
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
@@ -190,7 +212,7 @@ struct NativeMediaBarCard: View {
             standardCard
         case .makd:
             NativeMakDMediaBar(catalog: catalog, item: item, height: height, inset: inset, previewPlayer: previewPlayer,
-                               releaseBadge: releaseBadge)
+                               releaseBadge: releaseBadge, ratings: ratings)
         case .aya:
             NativeAyaMediaBar(catalog: catalog, item: item, height: height, inset: inset, previewPlayer: previewPlayer,
                                releaseBadge: releaseBadge)
@@ -222,6 +244,7 @@ struct NativeMediaBarCard: View {
                     if !item.metadata.isEmpty && !(mode == .banner && dynamicTypeSize.isAccessibilitySize) {
                         Text(item.metadata).nativeThemeFont(.subheadline, weight: .medium).foregroundStyle(.white.opacity(0.86))
                     }
+                    if let ratings { NativeMediaBarRatingsRow(presentation: ratings) }
                 }
                 .multilineTextAlignment(.leading)
                 .foregroundStyle(.white)

@@ -59,6 +59,8 @@ struct NativeFeaturedMediaBar: View {
     var onFocusChanged: ((Bool) -> Void)? = nil
     var previewPlayer: AVPlayer? = nil
     var releaseBadges: [String: NativeMediaBarReleaseBadge] = [:]
+    var ratingOptions = NativeMediaBarRatingPreferences()
+    @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(tvOS)
     @FocusState private var focused: String?
@@ -111,7 +113,8 @@ struct NativeFeaturedMediaBar: View {
     }
 
     private func titleButton(_ item: NativeMediaBarSlide, active: Bool, viewportWidth: CGFloat) -> some View {
-        Button {
+        let ratings = active ? NativeMediaBarRatingPresentation(slide: item, mode: mode, options: ratingOptions) : nil
+        return Button {
             if active {
                 open?(item)
             } else {
@@ -121,7 +124,7 @@ struct NativeFeaturedMediaBar: View {
             if mode == .bookshelf {
                 bookshelfTile(item, active: active, viewportWidth: viewportWidth)
             } else {
-                galleryTile(item, active: active, viewportWidth: viewportWidth)
+                galleryTile(item, active: active, viewportWidth: viewportWidth, ratings: ratings)
             }
         }
         #if os(tvOS)
@@ -131,8 +134,8 @@ struct NativeFeaturedMediaBar: View {
         .buttonStyle(.plain)
         #endif
         .accessibilityLabel(item.name)
-        .accessibilityValue(NativeMediaBarReleaseBadge.accessibilityValue(badge: active ? releaseBadges[item.id] : nil,
-                                                                          playingTrailer: active && previewPlayer != nil))
+        .accessibilityValue(nativeMediaBarAccessibilityValue(release: active ? releaseBadges[item.id] : nil, ratings: ratings,
+                                                             playingTrailer: active && previewPlayer != nil, locale: locale))
         .accessibilityHint(active ? "Opens details" : "Shows in Media Bar")
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier(active ? "catalog.featured" : "home.mediaBar.\(mode.id).\(item.id)")
@@ -165,18 +168,20 @@ struct NativeFeaturedMediaBar: View {
         }
     }
 
-    private func galleryTile(_ item: NativeMediaBarSlide, active: Bool, viewportWidth: CGFloat) -> some View {
+    private func galleryTile(_ item: NativeMediaBarSlide, active: Bool, viewportWidth: CGFloat,
+                             ratings: NativeMediaBarRatingPresentation?) -> some View {
         let available = max(140, viewportWidth - 2 * inset)
         let width = active ? (titles.count == 1 ? available : available * 0.68) : max(68, available * 0.22)
         return titleArtwork(item, wide: true, width: width, height: height * (active ? 0.94 : 0.79),
                             titleFont: active ? .title2 : .caption, previewPlayer: active ? previewPlayer : nil,
-                            releaseBadge: active ? releaseBadges[item.id] : nil)
+                            releaseBadge: active ? releaseBadges[item.id] : nil, ratings: ratings)
             .clipShape(.rect(cornerRadius: active ? 20 : 12))
     }
 
     private func titleArtwork(_ item: NativeMediaBarSlide, wide: Bool, width: CGFloat, height: CGFloat,
                               titleFont: Font, previewPlayer: AVPlayer? = nil,
-                              releaseBadge: NativeMediaBarReleaseBadge? = nil) -> some View {
+                              releaseBadge: NativeMediaBarReleaseBadge? = nil,
+                              ratings: NativeMediaBarRatingPresentation? = nil) -> some View {
         NativeMediaBarArtwork(catalog: catalog, slide: item, wide: wide)
             .frame(width: width, height: height)
             .mediaBarPreviewVideo(previewPlayer)
@@ -188,6 +193,7 @@ struct NativeFeaturedMediaBar: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(item.name).font(titleFont.bold()).lineLimit(2)
                     if let releaseBadge { NativeMediaBarReleaseLine(badge: releaseBadge) }
+                    if let ratings { NativeMediaBarRatingsRow(presentation: ratings) }
                 }
                 .foregroundStyle(.white)
                 .padding(10)

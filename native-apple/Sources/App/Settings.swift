@@ -73,6 +73,20 @@ struct MoonfinSettingsView: View {
         })
     }
 
+    private func mediaBarRatingPresentation(_ field: WritableKeyPath<NativeMediaBarRatingPreferences, Bool>) -> Binding<Bool> {
+        let accountID = accounts.active?.accountID ?? "demo"
+        return Binding {
+            NativeMediaBarPreferences(data: mediaBarData).ratingPresentation(for: accountID)[keyPath: field]
+        } set: { value in
+            guard (accounts.active?.accountID ?? "demo") == accountID else { return }
+            var preferences = NativeMediaBarPreferences(data: mediaBarData)
+            var ratings = preferences.ratingPresentation(for: accountID)
+            ratings[keyPath: field] = value
+            preferences.setRatingPresentation(ratings, for: accountID)
+            mediaBarData = preferences.data
+        }
+    }
+
     private var mediaBarReleaseBadges: Binding<Bool> {
         let accountID = accounts.active?.accountID ?? "demo"
         return Binding {
@@ -334,6 +348,19 @@ struct MoonfinSettingsView: View {
                             if accounts.active != nil, !kidsModePolicy.enabled {
                                 Toggle("New Release Badges", isOn: mediaBarReleaseBadges)
                                     .accessibilityIdentifier("settings.mediaBar.releaseBadges")
+                            }
+                        }
+                        let mode = mediaBarMode.wrappedValue
+                        if mode.supportsRatingLabels || mode.supportsRatingBadges {
+                            Section("Ratings") {
+                                if mode.supportsRatingLabels {
+                                    Toggle("Rating Labels", isOn: mediaBarRatingPresentation(\.showsLabels))
+                                        .accessibilityIdentifier("settings.mediaBar.ratingLabels")
+                                }
+                                if mode.supportsRatingBadges {
+                                    Toggle("Rating Badges", isOn: mediaBarRatingPresentation(\.showsBadges))
+                                        .accessibilityIdentifier("settings.mediaBar.ratingBadges")
+                                }
                             }
                         }
                         if accounts.active != nil, !kidsModePolicy.enabled {

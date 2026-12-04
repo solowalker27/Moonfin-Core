@@ -88,7 +88,9 @@ private struct NativeMediaBarPreview: View {
                     NativeFeaturedMediaBar(catalog: catalog, titles: catalog.featuredTitles.map(NativeMediaBarSlide.local), mode: mode,
                                            height: height, inset: 8, open: nil, selection: $selection)
                 } else {
-                    NativeMediaBarCard(catalog: catalog, item: .local(featured), mode: mode, height: height, inset: 14)
+                    let slide = NativeMediaBarSlide.local(featured)
+                    NativeMediaBarCard(catalog: catalog, item: slide, mode: mode, height: height, inset: 14,
+                                       ratings: NativeMediaBarRatingPresentation(slide: slide, mode: mode, options: .init()))
                 }
             }
             NativeHomeRowsPreview(style: homeRowsStyle)

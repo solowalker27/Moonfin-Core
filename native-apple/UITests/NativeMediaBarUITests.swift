@@ -378,6 +378,58 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
+    func testAuthenticatedMediaBarRatingsUseExactServerScoresAndKeepAccessibleNamesWithoutBadges() throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_MEDIA_BAR_RATINGS_FIXTURE_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the authenticated native Media Bar ratings fixture.")
+        }
+        continueAfterFailure = false
+        let app = launch(arguments: ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"])
+        let server = app.textFields["login.address"]
+        let username = app.textFields["login.username"]
+        for _ in 0..<16 where !server.exists { app.swipeUp(velocity: .fast) }
+        tap(server, in: app)
+        server.typeText(url.appendingPathComponent("scope").absoluteString)
+        tap(username, in: app)
+        username.typeText("fixture-viewer")
+        tap(app.buttons["login.signIn"], in: app)
+
+        let featured = app.buttons["catalog.featured"]
+        XCTAssertTrue(featured.waitForExistence(timeout: 12))
+        let valid = "Fixture Rated Movie"
+        XCTAssertEqual(featured.label, valid)
+        let spoken = "Community Rating, 7.8 out of 10, Critic Rating, 91%"
+        XCTAssertEqual(featured.value as? String, spoken)
+        let withBadges = try mediaBarPixels(in: featured.screenshot())
+
+        tap(openMediaBarSetting(in: app), in: app)
+        let auto = app.switches["settings.mediaBar.autoAdvance"]
+        for _ in 0..<6 where !auto.isHittable { app.swipeUp() }
+        auto.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.5)).tap()
+        XCTAssertEqual(auto.value as? String, "0")
+        for identifier in ["settings.mediaBar.ratingLabels", "settings.mediaBar.ratingBadges"] {
+            let toggle = app.switches[identifier]
+            for _ in 0..<6 where !toggle.isHittable { app.swipeUp() }
+            XCTAssertEqual(toggle.value as? String, "1")
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.5)).tap()
+            XCTAssertEqual(toggle.value as? String, "0")
+        }
+        tap(app.navigationBars["Media Bar"].buttons.firstMatch, in: app)
+        openTab("Home", in: app)
+        XCTAssertEqual(featured.label, valid)
+        XCTAssertEqual(featured.value as? String, spoken)
+        let bare = try mediaBarPixels(in: featured.screenshot())
+        let changed = zip(withBadges, bare).filter { abs(Int($0) - Int($1)) > 28 }.count
+        XCTAssertGreaterThan(changed, 65)
+
+        tap(app.buttons["home.mediaBar.next"], in: app)
+        XCTAssertEqual(featured.label, "Fixture Invalid Rating")
+        XCTAssertFalse((featured.value as? String ?? "").contains("Rating"))
+        tap(app.buttons["home.mediaBar.previous"], in: app)
+        verifyFeaturedTitleOpens(featured, title: valid, in: app)
+    }
+
+    @MainActor
     func testAuthenticatedNewReleasesAttributeEpisodesToTheFeaturedSeriesAndKeepSelectionWhenDisabled() throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_MEDIA_BAR_RELEASES_FIXTURE_URL"],
               let url = URL(string: address), url.host == "127.0.0.1" else {
@@ -597,7 +649,7 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
-    private func magentaTrailerPixels(in screenshot: XCUIScreenshot) throws -> Int {
+    private func mediaBarPixels(in screenshot: XCUIScreenshot) throws -> [UInt8] {
         let image = try XCTUnwrap(screenshot.image.cgImage)
         let dimensions = 70
         var pixels = [UInt8](repeating: 0, count: dimensions * dimensions * 4)
@@ -607,6 +659,12 @@ final class NativeMediaBarUITests: XCTestCase {
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
             context.draw(image, in: CGRect(x: 0, y: 0, width: dimensions, height: dimensions))
         }
+        return pixels
+    }
+
+    @MainActor
+    private func magentaTrailerPixels(in screenshot: XCUIScreenshot) throws -> Int {
+        let pixels = try mediaBarPixels(in: screenshot)
         var count = 0
         for index in stride(from: 0, to: pixels.count, by: 4) {
             if pixels[index] > 125 && pixels[index + 1] < 75 && pixels[index + 2] > 125 { count += 1 }

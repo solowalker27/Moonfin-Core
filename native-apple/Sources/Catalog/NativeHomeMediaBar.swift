@@ -32,11 +32,13 @@ struct NativeHomeMediaBar: View {
     let options: NativeMediaBarRotation
     let previewOptions: NativeMediaBarPreviewPreferences
     let releaseBadges: [String: NativeMediaBarReleaseBadge]
+    let ratingOptions: NativeMediaBarRatingPreferences
     let browsingHome: Bool
     let open: (NativeMediaBarSlide) -> Void
     @Binding var selection: FeaturedMediaBarSelection
 
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.locale) private var locale
     @Environment(\.catalogIsAtRoot) private var atCatalogRoot
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
@@ -101,7 +103,7 @@ struct NativeHomeMediaBar: View {
             if mode.supportsMultipleTitles {
                 NativeFeaturedMediaBar(catalog: catalog, titles: titles, mode: mode, height: height, inset: inset,
                                        open: open, selection: $selection, onFocusChanged: { railFocused = $0 },
-                                       previewPlayer: previewPlayer, releaseBadges: releaseBadges)
+                                       previewPlayer: previewPlayer, releaseBadges: releaseBadges, ratingOptions: ratingOptions)
             } else if let active = selection.active(in: titles) {
                 artwork(active)
             }
@@ -131,7 +133,8 @@ struct NativeHomeMediaBar: View {
     }
 
     private func artwork(_ item: NativeMediaBarSlide) -> some View {
-        Button {
+        let ratings = NativeMediaBarRatingPresentation(slide: item, mode: mode, options: ratingOptions)
+        return Button {
             #if os(iOS)
             // The artwork button can receive its release alongside the drag.
             guard !swiping else { return }
@@ -141,7 +144,7 @@ struct NativeHomeMediaBar: View {
             open(item)
         } label: {
             NativeMediaBarCard(catalog: catalog, item: item, mode: mode, height: height, inset: inset,
-                               previewPlayer: previewPlayer, releaseBadge: releaseBadges[item.id])
+                               previewPlayer: previewPlayer, releaseBadge: releaseBadges[item.id], ratings: ratings)
         }
         #if os(tvOS)
         .buttonStyle(.card)
@@ -151,8 +154,8 @@ struct NativeHomeMediaBar: View {
         #endif
         .focused($focusedControl, equals: .artwork)
         .accessibilityLabel(item.name)
-        .accessibilityValue(NativeMediaBarReleaseBadge.accessibilityValue(badge: releaseBadges[item.id],
-                                                                          playingTrailer: previewPlayer != nil))
+        .accessibilityValue(nativeMediaBarAccessibilityValue(release: releaseBadges[item.id], ratings: ratings,
+                                                             playingTrailer: previewPlayer != nil, locale: locale))
         .accessibilityHint("Opens details")
         .accessibilityIdentifier("catalog.featured")
         .padding(.horizontal, inset)
