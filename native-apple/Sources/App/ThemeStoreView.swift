@@ -21,17 +21,22 @@ struct NativeThemeStyle: ViewModifier {
             .environment(\.nativeThemeFontFamily, communityTheme?.nativeFontFamily)
             .environment(\.nativeThemeTextGlow, communityTheme?.textGlow ?? [])
             .environment(\.nativeThemeCardAppearance, communityTheme?.cardAppearance)
+            .environment(\.nativeThemeUsesGlass, NativeThemeBackdrop.usesGlass(community: communityTheme, builtIn: builtInTheme))
             .font(communityTheme?.nativeFontFamily?.font(.body))
     }
 }
 
 struct NativeThemeCanvas: ViewModifier {
     @Environment(\.nativeThemePalette) private var palette
+    @Environment(\.nativeThemeUsesGlass) private var usesGlass
 
     func body(content: Content) -> some View {
         content.background {
             if let palette {
-                palette.nativeBackground.color.ignoresSafeArea()
+                NativeThemeBackdrop(palette: palette, isGlass: usesGlass)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
         }
     }
@@ -140,6 +145,12 @@ private struct ThemeStoreDetailView: View {
                 if theme.nativeFontFamily != nil || !theme.textGlow.isEmpty {
                     Section("Typography Preview") {
                         ThemeTypographyPreview(theme: theme)
+                            .listRowInsets(EdgeInsets())
+                    }
+                }
+                if theme.isGlass {
+                    Section("Background Preview") {
+                        ThemeGlassPreview(theme: theme)
                             .listRowInsets(EdgeInsets())
                     }
                 }

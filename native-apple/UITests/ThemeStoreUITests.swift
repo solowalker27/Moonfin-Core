@@ -138,6 +138,60 @@ final class ThemeStoreUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["The Silent Coast"].firstMatch.waitForExistence(timeout: 8))
     }
 
+    func testSavedGlassThemePaintsAStaticBloomBehindLiveHome() throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_THEME_GLASS_FIXTURE"] == "1" else {
+            throw XCTSkip("Run with the simulator’s saved community Glass fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "-homeRowsStyle", "v1",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let featured = app.buttons["catalog.featured"]
+        XCTAssertTrue(featured.waitForExistence(timeout: 10))
+        let baseline = try blueVariation(in: app.screenshot(), row: 0.15, inset: 0.025)
+
+        openStore(app)
+        let saved = app.buttons["themeStore.saved.glass_sample"]
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        saved.tap()
+        let preview = app.descendants(matching: .any)["themeStore.glass.preview"].firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 8))
+        XCTAssertGreaterThan(try blueVariation(in: preview.screenshot(), row: 0.16, inset: 0.12), 9)
+
+        let apply = app.buttons["Apply Theme"]
+        if !apply.isHittable { app.swipeUp() }
+        XCTAssertTrue(apply.isHittable)
+        apply.tap()
+        XCTAssertTrue(app.staticTexts["Active Theme"].waitForExistence(timeout: 8))
+        app.tabBars.buttons["Home"].tap()
+        XCTAssertTrue(featured.waitForExistence(timeout: 8))
+        XCTAssertGreaterThan(try blueVariation(in: app.screenshot(), row: 0.15, inset: 0.025), baseline + 12)
+        featured.tap()
+        XCTAssertTrue(app.navigationBars["Details"].waitForExistence(timeout: 8))
+    }
+
+    private func blueVariation(in screenshot: XCUIScreenshot, row: Double, inset: Double) throws -> Int {
+        let image = try XCTUnwrap(screenshot.image.cgImage)
+        let y = Int(Double(image.height) * row)
+        func blueBias(at fraction: Double) throws -> Int {
+            let x = Int(Double(image.width) * fraction)
+            let sample = try XCTUnwrap(image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)))
+            var rgba = [UInt8](repeating: 0, count: 4)
+            let drew = rgba.withUnsafeMutableBytes { bytes in
+                guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+                      let context = CGContext(data: bytes.baseAddress, width: 1, height: 1,
+                                              bitsPerComponent: 8, bytesPerRow: 4, space: colorSpace,
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+                context.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                return true
+            }
+            XCTAssertTrue(drew)
+            return Int(rgba[2]) - Int(rgba[0])
+        }
+        return try blueBias(at: 1 - inset) - blueBias(at: inset)
+    }
+
     private func cyanPixels(in screenshot: XCUIScreenshot) throws -> Int {
         try matchingPixels(in: screenshot) { red, green, blue in red < 100 && green > 130 && blue > 130 }
     }

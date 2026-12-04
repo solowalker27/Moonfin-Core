@@ -188,6 +188,7 @@ struct NativeBuiltInThemeChoices: View {
 private struct NativeThemePreview: View {
     let name: Text
     @Environment(\.nativeThemePalette) private var palette
+    @Environment(\.nativeThemeUsesGlass) private var usesGlass
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -228,7 +229,8 @@ private struct NativeThemePreview: View {
         .background {
             let shape = RoundedRectangle(cornerRadius: 22)
             if let palette {
-                shape.fill(palette.nativeBackground.color)
+                NativeThemeBackdrop(palette: palette, isGlass: usesGlass)
+                    .clipShape(shape)
             } else {
                 shape.fill(.background)
             }
