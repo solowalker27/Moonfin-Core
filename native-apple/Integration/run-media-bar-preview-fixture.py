@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serve a generated trailer over authenticated Jellyfin-compatible HTTP."""
+"""Serve a generated multitrack trailer over authenticated Jellyfin-compatible HTTP."""
 
 import argparse
 import json
@@ -103,10 +103,18 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="moonfin-trailer-preview-") as scratch:
         movie = Path(scratch) / "preview.mp4"
+        english = Path(scratch) / "en.srt"
+        french = Path(scratch) / "fr.srt"
+        english.write_text("1\n00:00:00,000 --> 00:00:34,900\nPREVIEW CAPTIONS\n", encoding="utf-8")
+        french.write_text("1\n00:00:00,000 --> 00:00:34,900\nSOUS-TITRES DE LA BANDE-ANNONCE\n", encoding="utf-8")
         subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error",
                         "-f", "lavfi", "-i", "color=c=magenta:s=320x180:r=24",
                         "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100",
+                        "-i", str(english), "-i", str(french),
+                        "-map", "0:v:0", "-map", "1:a:0", "-map", "2:s:0", "-map", "3:s:0",
                         "-t", "35", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                        "-c:s", "mov_text", "-metadata:s:s:0", "language=eng",
+                        "-metadata:s:s:1", "language=fra", "-disposition:s:0", "0", "-disposition:s:1", "0",
                         "-movflags", "+faststart", str(movie)], check=True)
         PreviewFixture.video = movie.read_bytes()
         with ThreadingHTTPServer(("127.0.0.1", args.port), PreviewFixture) as server:

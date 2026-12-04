@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 @testable import MoonfinNative
 
@@ -13,6 +14,86 @@ final class NativeMediaBarPreviewTests: XCTestCase {
         XCTAssertEqual(loaded.preview(for: "other"), .init(enabled: false, playsAudio: true))
         XCTAssertEqual(loaded.preview(for: "foreign"), .init(enabled: false, playsAudio: false))
         XCTAssertEqual(loaded.mode(for: "viewer"), .gallery)
+    }
+
+    func testTrailerVolumeAndCaptionsAreBackwardCompatibleAndProfileScoped() {
+        let old = Data(#"{"profiles":{"viewer":"gallery"},"previewByProfile":{"viewer":{"enabled":true,"playsAudio":false}}}"#.utf8)
+        var preferences = NativeMediaBarPreferences(data: old)
+        XCTAssertEqual(preferences.preview(for: "viewer"), .init(enabled: true, playsAudio: false,
+                                                                 volumePercent: 100, showsCaptions: false))
+        preferences.setPreview(.init(enabled: true, playsAudio: true, volumePercent: 35, showsCaptions: true), for: "viewer")
+        let stored = NativeMediaBarPreferences(data: preferences.data)
+        XCTAssertEqual(stored.preview(for: "viewer"), .init(enabled: true, playsAudio: true,
+                                                            volumePercent: 35, showsCaptions: true))
+        XCTAssertEqual(stored.preview(for: "other"), .init(enabled: false, playsAudio: false,
+                                                           volumePercent: 100, showsCaptions: false))
+        XCTAssertEqual(stored.mode(for: "viewer"), .gallery)
+
+        let outOfRange = Data(#"{"profiles":{},"previewByProfile":{"high":{"volumePercent":120},"low":{"volumePercent":-8}}}"#.utf8)
+        let clamped = NativeMediaBarPreferences(data: outOfRange)
+        XCTAssertEqual(clamped.preview(for: "high").volumePercent, 100)
+        XCTAssertEqual(clamped.preview(for: "low").volumePercent, 0)
+    }
+
+    @MainActor
+    func testVolumeAndMuteApplyOnlyToThePreviewPlayer() {
+        let preview = AVPlayer()
+        let fullTitle = AVPlayer()
+        NativeMediaBarPreviewOutput.applyAudio(.init(volumePercent: 35), to: preview)
+        XCTAssertTrue(preview.isMuted)
+        XCTAssertEqual(preview.volume, 0.35, accuracy: 0.001)
+
+        NativeMediaBarPreviewOutput.applyAudio(.init(playsAudio: true, volumePercent: 35), to: preview)
+        XCTAssertFalse(preview.isMuted)
+        XCTAssertEqual(preview.volume, 0.35, accuracy: 0.001)
+        NativeMediaBarPreviewOutput.applyAudio(.init(playsAudio: true, volumePercent: 0), to: preview)
+        XCTAssertEqual(preview.volume, 0, accuracy: 0.001)
+        XCTAssertFalse(fullTitle.isMuted)
+        XCTAssertEqual(fullTitle.volume, 1, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testRealTrailerSelectsThePreferredCaptionAndClearsItWhenDisabled() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_MEDIA_BAR_PREVIEW_FIXTURE_URL"],
+              let base = URL(string: address), base.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the authenticated Media Bar trailer fixture.")
+        }
+        let source = base.appending(path: "scope/Videos/preview-trailer/stream")
+        var parts = try XCTUnwrap(URLComponents(url: source, resolvingAgainstBaseURL: false))
+        parts.queryItems = [URLQueryItem(name: "api_key", value: "scope-fixture-token"),
+                            URLQueryItem(name: "Static", value: "true"),
+                            URLQueryItem(name: "MediaSourceId", value: "preview-source"),
+                            URLQueryItem(name: "PlaySessionId", value: "preview-session")]
+        let item = AVPlayerItem(url: try XCTUnwrap(parts.url))
+        var renderedText: String?
+        let captions = NativeMediaBarCaptionOutput { renderedText = $0 }
+        item.add(captions.output)
+        let player = AVPlayer(playerItem: item)
+        defer {
+            player.pause()
+            item.remove(captions.output)
+        }
+        player.isMuted = true
+
+        let available = try await item.asset.loadMediaSelectionGroup(for: .legible)
+        let group = try XCTUnwrap(available)
+        let expected = try XCTUnwrap(group.options.first {
+            $0.locale?.language.languageCode?.identifier == "fr" && !$0.hasMediaCharacteristic(.containsOnlyForcedSubtitles)
+        })
+        await NativeMediaBarPreviewOutput.selectCaptions(true, on: item, preferredLanguages: ["fr-CA"])
+        player.play()
+        let deadline = ContinuousClock.now + .seconds(6)
+        repeat {
+            if item.currentMediaSelection.selectedMediaOption(in: group) == expected,
+               item.currentTime().seconds > 0, renderedText == "SOUS-TITRES DE LA BANDE-ANNONCE" { break }
+            try await Task.sleep(for: .milliseconds(75))
+        } while .now < deadline
+        XCTAssertEqual(item.currentMediaSelection.selectedMediaOption(in: group), expected)
+        XCTAssertGreaterThan(item.currentTime().seconds, 0)
+        XCTAssertEqual(renderedText, "SOUS-TITRES DE LA BANDE-ANNONCE")
+        await NativeMediaBarPreviewOutput.selectCaptions(false, on: item)
+        XCTAssertNil(item.currentMediaSelection.selectedMediaOption(in: group))
+        XCTAssertTrue(player.currentItem === item)
     }
 
     func testMobileAndTVRespectFlutterLayoutEligibility() {

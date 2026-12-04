@@ -717,6 +717,91 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
+    func testAuthenticatedTrailerVolumeAndCaptionsApplyInsideHomeWithoutStartingTheTitle() throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_MEDIA_BAR_PREVIEW_FIXTURE_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the authenticated native Media Bar preview fixture.")
+        }
+        continueAfterFailure = false
+        let app = launch(arguments: ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"])
+        let server = app.textFields["login.address"]
+        let username = app.textFields["login.username"]
+        for _ in 0..<16 where !server.exists { app.swipeUp(velocity: .fast) }
+        tap(server, in: app)
+        server.typeText(url.appendingPathComponent("scope").absoluteString)
+        tap(username, in: app)
+        username.typeText("fixture-viewer")
+        tap(app.buttons["login.signIn"], in: app)
+
+        let featured = app.buttons["catalog.featured"]
+        XCTAssertTrue(featured.waitForExistence(timeout: 12))
+        let still = try magentaTrailerPixels(in: featured.screenshot())
+        let auto = app.switches["settings.mediaBar.autoAdvance"]
+        let preview = app.switches["settings.mediaBar.preview"]
+        let audio = app.switches["settings.mediaBar.preview.audio"]
+        let captions = app.switches["settings.mediaBar.preview.captions"]
+        let volume = app.sliders["settings.mediaBar.preview.volume"]
+
+        func reveal(_ element: XCUIElement) {
+            for _ in 0..<8 where !element.isHittable { app.swipeUp() }
+            XCTAssertTrue(element.isHittable, element.debugDescription)
+        }
+
+        func flip(_ toggle: XCUIElement) {
+            reveal(toggle)
+            let dx = app.frame.width >= 700 ? max(0.5, 1 - 34 / max(1, toggle.frame.width)) : 0.91
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: dx, dy: 0.5)).tap()
+        }
+
+        func returnHome() {
+            tap(app.navigationBars["Media Bar"].buttons.firstMatch, in: app)
+            openTab("Home", in: app)
+            let playing = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Trailer playing"),
+                                                      object: featured)
+            XCTAssertEqual(XCTWaiter.wait(for: [playing], timeout: 13), .completed)
+            XCTAssertEqual(featured.label, "First Gallery Film")
+        }
+
+        tap(openMediaBarSetting(in: app), in: app)
+        flip(auto)
+        XCTAssertEqual(auto.value as? String, "0")
+        flip(preview)
+        XCTAssertEqual(preview.value as? String, "1")
+        reveal(captions)
+        XCTAssertEqual(audio.value as? String, "0")
+        XCTAssertEqual(captions.value as? String, "0")
+        reveal(volume)
+        XCTAssertEqual(volume.value as? String, "100%")
+        volume.adjust(toNormalizedSliderPosition: 0.35)
+        let chosenVolume = try XCTUnwrap(volume.value as? String)
+        XCTAssertNotEqual(chosenVolume, "100%")
+        XCTAssertEqual(audio.value as? String, "0")
+        returnHome()
+        let captionText = app.staticTexts["home.mediaBar.preview.caption"]
+        XCTAssertFalse(captionText.exists)
+        let withoutCaptions = featured.screenshot()
+        XCTAssertGreaterThan(try magentaTrailerPixels(in: withoutCaptions), still + 200)
+
+        tap(openMediaBarSetting(in: app), in: app)
+        reveal(volume)
+        XCTAssertEqual(volume.value as? String, chosenVolume)
+        flip(audio)
+        XCTAssertEqual(audio.value as? String, "1")
+        flip(captions)
+        XCTAssertEqual(captions.value as? String, "1")
+        returnHome()
+        XCTAssertTrue(captionText.waitForExistence(timeout: 8))
+        XCTAssertEqual(captionText.label, "PREVIEW CAPTIONS")
+        let withCaptions = featured.screenshot()
+        XCTAssertGreaterThan(try magentaTrailerPixels(in: withCaptions), still + 200)
+        let before = try mediaBarPixels(in: withoutCaptions)
+        let after = try mediaBarPixels(in: withCaptions)
+        let changed = zip(before, after).filter { abs(Int($0) - Int($1)) > 35 }.count
+        XCTAssertGreaterThan(changed, 12, "The selected subtitle should appear in the trailer video.")
+        verifyFeaturedTitleOpens(featured, title: "First Gallery Film", in: app)
+    }
+
+    @MainActor
     private func mediaBarPixels(in screenshot: XCUIScreenshot) throws -> [UInt8] {
         let image = try XCTUnwrap(screenshot.image.cgImage)
         let dimensions = 70

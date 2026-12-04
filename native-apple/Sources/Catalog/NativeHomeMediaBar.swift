@@ -38,6 +38,7 @@ struct NativeHomeMediaBar: View {
     let open: (NativeMediaBarSlide) -> Void
     @Binding var selection: FeaturedMediaBarSelection
 
+    @AppStorage(CaptionAppearance.storageKey) private var captionAppearance = Data()
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.locale) private var locale
     @Environment(\.catalogIsAtRoot) private var atCatalogRoot
@@ -80,7 +81,7 @@ struct NativeHomeMediaBar: View {
               availability.allowsPreview, let session = catalog.server?.session,
               let id = selection.active(in: titles)?.localItem?.id else { return nil }
         return NativeMediaBarPreviewPlayback.Selection(session: session, titleID: id, mode: mode,
-                                                       playsAudio: previewOptions.playsAudio)
+                                                       options: previewOptions)
     }
 
     private var previewPlayer: AVPlayer? {
@@ -101,13 +102,23 @@ struct NativeHomeMediaBar: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            if mode.supportsMultipleTitles {
-                NativeFeaturedMediaBar(catalog: catalog, titles: titles, mode: mode, height: height, inset: inset,
-                                       open: open, selection: $selection, onFocusChanged: { railFocused = $0 },
-                                       previewPlayer: previewPlayer, releaseBadges: releaseBadges, ratingOptions: ratingOptions,
-                                       ratingScores: ratingScores)
-            } else if let active = selection.active(in: titles) {
-                artwork(active)
+            Group {
+                if mode.supportsMultipleTitles {
+                    NativeFeaturedMediaBar(catalog: catalog, titles: titles, mode: mode, height: height, inset: inset,
+                                           open: open, selection: $selection, onFocusChanged: { railFocused = $0 },
+                                           previewPlayer: previewPlayer, releaseBadges: releaseBadges, ratingOptions: ratingOptions,
+                                           ratingScores: ratingScores)
+                } else if let active = selection.active(in: titles) {
+                    artwork(active)
+                }
+            }
+            .overlay(alignment: mode == .aya ? .bottom : .top) {
+                if previewPlayer != nil, let caption = preview.caption {
+                    NativeCaptionText(text: caption, appearance: CaptionAppearance(data: captionAppearance))
+                        .padding(12)
+                        .accessibilityIdentifier("home.mediaBar.preview.caption")
+                        .allowsHitTesting(false)
+                }
             }
             if titles.count > 1, let index = selection.activeIndex(in: titles) {
                 controls(index: index)

@@ -2,8 +2,77 @@ import AVFoundation
 import SwiftUI
 
 struct NativeMediaBarPreviewPreferences: Codable, Equatable, Sendable {
-    var enabled = false
-    var playsAudio = false
+    var enabled: Bool
+    var playsAudio: Bool
+    var volumePercent: Int
+    var showsCaptions: Bool
+
+    private enum CodingKeys: String, CodingKey { case enabled, playsAudio, volumePercent, showsCaptions }
+
+    init(enabled: Bool = false, playsAudio: Bool = false, volumePercent: Int = 100, showsCaptions: Bool = false) {
+        self.enabled = enabled
+        self.playsAudio = playsAudio
+        self.volumePercent = min(100, max(0, volumePercent))
+        self.showsCaptions = showsCaptions
+    }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(enabled: (try? fields.decode(Bool.self, forKey: .enabled)) ?? false,
+                  playsAudio: (try? fields.decode(Bool.self, forKey: .playsAudio)) ?? false,
+                  volumePercent: (try? fields.decode(Int.self, forKey: .volumePercent)) ?? 100,
+                  showsCaptions: (try? fields.decode(Bool.self, forKey: .showsCaptions)) ?? false)
+    }
+}
+
+@MainActor
+enum NativeMediaBarPreviewOutput {
+    static func applyAudio(_ options: NativeMediaBarPreviewPreferences, to player: AVPlayer) {
+        player.isMuted = !options.playsAudio
+        player.volume = Float(min(100, max(0, options.volumePercent))) / 100
+    }
+
+    static func selectCaptions(_ enabled: Bool, on item: AVPlayerItem,
+                               preferredLanguages: [String] = Locale.preferredLanguages) async {
+        guard let group = try? await item.asset.loadMediaSelectionGroup(for: .legible), !Task.isCancelled else { return }
+        if !enabled {
+            if group.allowsEmptySelection { item.select(nil, in: group) }
+            return
+        }
+
+        let playable = AVMediaSelectionGroup.playableMediaSelectionOptions(from: group.options)
+        let full = playable.filter { !$0.hasMediaCharacteristic(.containsOnlyForcedSubtitles) }
+        let options = full.isEmpty ? playable : full
+        let preferred = AVMediaSelectionGroup.mediaSelectionOptions(from: options,
+            filteredAndSortedAccordingToPreferredLanguages: preferredLanguages)
+        let defaultOption = group.defaultOption.flatMap { options.contains($0) ? $0 : nil }
+        if let option = preferred.first ?? defaultOption ?? options.first {
+            item.select(option, in: group)
+        }
+    }
+}
+
+@MainActor
+final class NativeMediaBarCaptionOutput: NSObject, AVPlayerItemLegibleOutputPushDelegate {
+    let output = AVPlayerItemLegibleOutput()
+    private let receive: (String?) -> Void
+
+    init(receive: @escaping (String?) -> Void) {
+        self.receive = receive
+        super.init()
+        output.suppressesPlayerRendering = true
+        output.setDelegate(self, queue: .main)
+    }
+
+    nonisolated func legibleOutput(_ output: AVPlayerItemLegibleOutput, didOutputAttributedStrings strings: [NSAttributedString],
+                                   nativeSampleBuffers: [Any], forItemTime itemTime: CMTime) {
+        let text = strings.map(\.string).joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        Task { @MainActor [weak self] in self?.receive(text.isEmpty ? nil : text) }
+    }
+
+    nonisolated func outputSequenceWasFlushed(_ output: AVPlayerItemOutput) {
+        Task { @MainActor [weak self] in self?.receive(nil) }
+    }
 }
 
 struct NativeMediaBarPreviewPolicy {
@@ -55,12 +124,13 @@ final class NativeMediaBarPreviewPlayback {
         let session: ServerSession
         let titleID: String
         let mode: NativeMediaBarMode
-        let playsAudio: Bool
+        let options: NativeMediaBarPreviewPreferences
     }
 
     let player = AVPlayer()
     private(set) var opening: Selection?
     private(set) var playing: Selection?
+    private(set) var caption: String?
     private var generation: UUID?
 
     func show(_ selection: Selection, title: MediaItem, catalog: CatalogModel) async -> Bool {
@@ -106,9 +176,28 @@ final class NativeMediaBarPreviewPlayback {
             let item = hls?.item ?? certificate?.item ?? AVPlayerItem(url: resolved.url)
             try ensureCurrent(generation)
             let remaining = NativeMediaBarPreviewPolicy.waitBeforeReveal(elapsed: started.duration(to: .now))
-            player.isMuted = !selection.playsAudio
+            let captionOutput: NativeMediaBarCaptionOutput? = if selection.options.showsCaptions {
+                NativeMediaBarCaptionOutput { [weak self] text in
+                    guard let self, self.generation == generation else { return }
+                    self.caption = text
+                }
+            } else {
+                nil
+            }
+            if let captionOutput { item.add(captionOutput.output) }
+            defer {
+                if let captionOutput {
+                    captionOutput.output.setDelegate(nil, queue: nil)
+                    item.remove(captionOutput.output)
+                }
+            }
+            NativeMediaBarPreviewOutput.applyAudio(selection.options, to: player)
             player.allowsExternalPlayback = false
             player.replaceCurrentItem(with: item)
+            let captions = Task {
+                await NativeMediaBarPreviewOutput.selectCaptions(selection.options.showsCaptions, on: item)
+            }
+            defer { captions.cancel() }
             try await Task.sleep(for: remaining)
             try ensureCurrent(generation)
             player.play()
@@ -123,6 +212,7 @@ final class NativeMediaBarPreviewPlayback {
         generation = nil
         opening = nil
         playing = nil
+        caption = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
     }

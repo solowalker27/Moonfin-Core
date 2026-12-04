@@ -113,6 +113,32 @@ struct MoonfinSettingsView: View {
         }
     }
 
+    @ViewBuilder private var mediaBarTrailerVolume: some View {
+        let selection = mediaBarPreview(\.volumePercent)
+        #if os(tvOS)
+        Picker("Trailer Volume", selection: selection) {
+            ForEach(Array(stride(from: 0, through: 100, by: 5)), id: \.self) { amount in
+                Text(Double(amount) / 100, format: .percent).tag(amount)
+            }
+        }
+        .accessibilityIdentifier("settings.mediaBar.preview.volume")
+        #else
+        let amount = Binding { Double(selection.wrappedValue) } set: { selection.wrappedValue = Int($0) }
+        let percent = Text(amount.wrappedValue / 100, format: .percent)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("Trailer Volume")
+                Spacer()
+                percent.monospacedDigit().foregroundStyle(.secondary)
+            }
+            .accessibilityHidden(true)
+            Slider(value: amount, in: 0...100, step: 5) { Text("Trailer Volume") }
+                .accessibilityValue(percent)
+                .accessibilityIdentifier("settings.mediaBar.preview.volume")
+        }
+        #endif
+    }
+
     private var detailStyle: Binding<NativeDetailStyle> {
         let accountID = accounts.active?.accountID ?? NativeDetailStylePreferences.demoAccountID
         return Binding(get: {
@@ -383,6 +409,9 @@ struct MoonfinSettingsView: View {
                                 Toggle("Trailer Audio", isOn: mediaBarPreview(\.playsAudio))
                                     .disabled(!mediaBarPreview(\.enabled).wrappedValue)
                                     .accessibilityIdentifier("settings.mediaBar.preview.audio")
+                                mediaBarTrailerVolume
+                                Toggle("Trailer Captions", isOn: mediaBarPreview(\.showsCaptions))
+                                    .accessibilityIdentifier("settings.mediaBar.preview.captions")
                             }
                         }
                     }
