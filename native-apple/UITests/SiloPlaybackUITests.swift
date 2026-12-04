@@ -1013,12 +1013,86 @@ final class SiloPlaybackUITests: XCTestCase {
         let rejections: Int
     }
 
+    @MainActor
+    func testSearchesSiloPeopleWithoutLosingTitlesAndOpensTheExistingPersonPage() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_PEOPLE_SEARCH_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run this opt-in test with the local Silo People search fixture.")
+        }
+        continueAfterFailure = false
+        let fixture = address.appendingPathComponent("fixture/people-search")
+        func receipt() async throws -> SiloPeopleSearchReceipt {
+            let (data, _) = try await URLSession.shared.data(from: fixture)
+            return try JSONDecoder().decode(SiloPeopleSearchReceipt.self, from: data)
+        }
+        let app = signIntoCredentialFixture(at: address)
+        let search = app.searchFields.firstMatch
+        if !search.isHittable { app.swipeDown() }
+        type("blocked", into: search)
+        let title = app.buttons["silo.title.movie-blocked-title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 8))
+        let scopes = app.segmentedControls["silo.search.scope"]
+        let people = scopes.buttons["People"]
+        let titles = scopes.buttons["Titles"]
+        XCTAssertTrue(people.waitForExistence(timeout: 8), "The normal Silo search should have a People's result scope.")
+        tap(people)
+        XCTAssertTrue(app.staticTexts["People Search Unavailable"].waitForExistence(timeout: 8))
+        tap(titles)
+        XCTAssertTrue(title.waitForExistence(timeout: 8), "An unavailable People route must leave title results accessible.")
+
+        tap(search)
+        search.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 7) + "ale")
+        tap(people)
+        var calls = try await receipt()
+        for _ in 0..<30 where !calls.queries.contains("ale") {
+            try await Task.sleep(for: .milliseconds(150))
+            calls = try await receipt()
+        }
+        XCTAssertTrue(calls.queries.contains("ale"))
+        tap(search)
+        search.typeText("x")
+        let match = app.buttons["silo.search.person.123004"]
+        XCTAssertTrue(match.waitForExistence(timeout: 8), "The latest exact-search person should replace the held query.")
+        let (_, release) = try await URLSession.shared.data(from: fixture.appendingPathComponent("release"))
+        XCTAssertEqual((release as? HTTPURLResponse)?.statusCode, 204)
+        XCTAssertFalse(app.staticTexts["Stale Search Credit"].exists)
+        XCTAssertFalse(app.staticTexts["Duplicate Person"].exists)
+        XCTAssertFalse(app.staticTexts["Missing Identity"].exists)
+        tap(match)
+        XCTAssertTrue(app.navigationBars["Alex Vale"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Captain Meridian led the second expedition."].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.descendants(matching: .any)["silo.person.title.movie-crew-first"].firstMatch.waitForExistence(timeout: 8))
+        let completed = try await receipt()
+        XCTAssertTrue(completed.queries.contains("blocked"))
+        XCTAssertTrue(completed.queries.contains("alex"))
+        XCTAssertTrue(completed.titleQueries.contains("blocked"))
+        XCTAssertEqual(completed.people, ["123004"])
+        XCTAssertEqual(completed.cursors, [nil])
+        XCTAssertEqual(completed.rejections, 0)
+    }
+
+    private struct SiloPeopleSearchReceipt: Decodable {
+        let queries: [String]
+        let titleQueries: [String]
+        let people: [String]
+        let cursors: [String?]
+        let rejections: Int
+    }
+
     private struct VersionReceipt: Decodable {
         let versionReads: Int
     }
 
     @MainActor
     private func openCredentialFixtureTitle(at address: URL) -> XCUIApplication {
+        let app = signIntoCredentialFixture(at: address)
+        tap(app.buttons["silo.library.1"])
+        tap(app.buttons["silo.title.movie-fixture"])
+        return app
+    }
+
+    @MainActor
+    private func signIntoCredentialFixture(at address: URL) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
         app.launch()
@@ -1037,8 +1111,6 @@ final class SiloPlaybackUITests: XCTestCase {
         tap(app.buttons["silo.profile.fixture-family"])
         type("1234", into: app.secureTextFields["silo.pin"])
         tap(app.buttons["silo.unlock"])
-        tap(app.buttons["silo.library.1"])
-        tap(app.buttons["silo.title.movie-fixture"])
         return app
     }
 

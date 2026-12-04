@@ -373,7 +373,7 @@ actor SiloClient {
         if let search {
             let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !term.isEmpty else { return SiloCatalogPage(items: []) }
-            let capabilities = try await catalogSearchCapabilities()
+            let capabilities = try await catalogSearchCapabilities(forProfile: profile)
             guard capabilities.allowed != false else { throw SiloClientError.searchUnavailable }
             query += [URLQueryItem(name: "q", value: term),
                       URLQueryItem(name: "type", value: capabilities.includesEpisodes == true ? "video_with_episodes" : "video")]
@@ -382,6 +382,24 @@ actor SiloClient {
         // A Silo window cursor is signed over the original query, including its fixed limit.
         if let seek { query.append(URLQueryItem(name: "seek", value: String(seek))) }
         return try await decoded(["catalog"], query: query, forProfile: profile)
+    }
+
+    func searchPeople(_ search: String, limit: Int? = nil, forProfile profile: ProfileIdentity) async throws -> [SiloPerson] {
+        let capabilities = try await catalogSearchCapabilities(forProfile: profile)
+        guard capabilities.allowsPeopleSearch else { throw SiloClientError.searchUnavailable }
+        var query: [URLQueryItem] = []
+        let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !term.isEmpty { query.append(URLQueryItem(name: "q", value: term)) }
+        if let limit, limit > 0 { query.append(URLQueryItem(name: "limit", value: String(min(limit, 100)))) }
+        if capabilities.peopleMediaScope == true {
+            query.append(URLQueryItem(name: "media_scope", value: capabilities.includesEpisodes == true ? "video_with_episodes" : "video"))
+        }
+        do {
+            let results: SiloPeopleSearchResults = try await decoded(["catalog", "people"], query: query, forProfile: profile)
+            return results.people
+        } catch SiloClientError.http(403), SiloClientError.http(404) {
+            throw SiloClientError.searchUnavailable
+        }
     }
 
     func detail(_ item: SiloTitle, forProfile profile: ProfileIdentity? = nil) async throws -> SiloTitle {
@@ -689,21 +707,32 @@ actor SiloClient {
 
     private struct SearchCapabilities: Decodable {
         let allowed: Bool?
+        let state: String?
         let includesEpisodes: Bool?
+        let peopleMediaScope: Bool?
+
+        var allowsPeopleSearch: Bool {
+            if let state { return state == "available" && allowed == true }
+            return allowed != false
+        }
+
         enum CodingKeys: String, CodingKey {
-            case allowed
+            case allowed, state
             case includesEpisodes = "video_with_episodes_scope"
+            case peopleMediaScope = "people_media_scope"
         }
     }
 
-    private func catalogSearchCapabilities() async throws -> SearchCapabilities {
+    private func catalogSearchCapabilities(forProfile profile: ProfileIdentity?) async throws -> SearchCapabilities {
+        try Task.checkCancellation()
+        if let profile, activeProfile != profile { throw CancellationError() }
         if let (capabilities, expires) = searchCapabilities, expires > Date() { return capabilities }
         do {
-            let capabilities: SearchCapabilities = try await decoded(["catalog", "search", "capabilities"])
+            let capabilities: SearchCapabilities = try await decoded(["catalog", "search", "capabilities"], forProfile: profile)
             searchCapabilities = (capabilities, Date().addingTimeInterval(600))
             return capabilities
         } catch SiloClientError.http(404), SiloClientError.invalidResponse {
-            return SearchCapabilities(allowed: nil, includesEpisodes: nil)
+            return SearchCapabilities(allowed: nil, state: nil, includesEpisodes: nil, peopleMediaScope: nil)
         }
     }
 }

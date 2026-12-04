@@ -86,7 +86,7 @@ struct SiloPersonCredit: Identifiable, Sendable {
     }
 }
 
-struct SiloPerson: Decodable, Sendable {
+struct SiloPerson: Decodable, Identifiable, Sendable {
     let id: String
     let name: String
     let biography: String?
@@ -116,6 +116,23 @@ struct SiloPerson: Decodable, Sendable {
         let format = Date.ISO8601FormatStyle(timeZone: .gmt).year().month().day().dateSeparator(.dash)
         birthDate = (try? fields.decode(String.self, forKey: .birthDate)).flatMap { try? format.parse($0) }
         deathDate = (try? fields.decode(String.self, forKey: .deathDate)).flatMap { try? format.parse($0) }
+    }
+}
+
+struct SiloPeopleSearchResults: Decodable {
+    private struct Entry: Decodable {
+        let person: SiloPerson?
+
+        init(from decoder: Decoder) throws {
+            person = try? SiloPerson(from: decoder)
+        }
+    }
+
+    private let items: [Entry]?
+
+    var people: [SiloPerson] {
+        var seen = Set<String>()
+        return (items ?? []).compactMap(\.person).filter { seen.insert($0.id).inserted }
     }
 }
 

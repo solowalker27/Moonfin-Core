@@ -456,6 +456,10 @@ struct SiloConnectionView: View {
 }
 
 private struct SiloBrowserView: View {
+    private enum SearchScope {
+        case titles, people
+    }
+
     private struct CuratedLoad: Equatable {
         let sectionIDs: Set<String>
         let revision: Int
@@ -473,6 +477,7 @@ private struct SiloBrowserView: View {
     @State private var revision = 0
     @State private var editingHome = false
     @State private var search = ""
+    @State private var searchScope = SearchScope.titles
     @State private var error: String?
 
     private var homeRows: [HomeLayoutEditor.Row] {
@@ -496,8 +501,27 @@ private struct SiloBrowserView: View {
         Group {
             let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
             if !term.isEmpty {
-                SiloCatalogView(client: client, scope: .search(term), onSessionError: onSessionError)
-                    .id(term)
+                VStack(spacing: 8) {
+                    Picker("Search Scope", selection: $searchScope) {
+                        Text("Titles").tag(SearchScope.titles)
+                        Text("People").tag(SearchScope.people)
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("silo.search.scope")
+                    .padding(.horizontal)
+
+                    ZStack {
+                        SiloCatalogView(client: client, scope: .search(term), onSessionError: onSessionError)
+                            .id(term)
+                            .opacity(searchScope == .titles ? 1 : 0)
+                            .allowsHitTesting(searchScope == .titles)
+                            .accessibilityHidden(searchScope != .titles)
+                        if searchScope == .people {
+                            SiloPeopleSearchView(client: client, term: term, onSessionError: onSessionError)
+                                .id(term)
+                        }
+                    }
+                }
             } else {
                 List {
                     if let home {
@@ -1295,8 +1319,8 @@ struct SiloTitleView: View {
                 ForEach(credits) { credit in
                     if let personID = credit.personID {
                         NavigationLink {
-                            SiloPersonView(client: client, credit: credit, personID: personID, profile: profile,
-                                           onSessionError: onSessionError)
+                            SiloPersonView(client: client, name: credit.name, photo: credit.photo, personID: personID,
+                                           profile: profile, onSessionError: onSessionError)
                         } label: {
                             creditLabel(credit)
                         }

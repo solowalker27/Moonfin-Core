@@ -7,7 +7,8 @@ struct SiloPersonView: View {
     }
 
     let client: SiloClient
-    let credit: SiloPersonCredit
+    let name: String
+    let photo: String?
     let personID: String
     let profile: SiloClient.ProfileIdentity
     let onSessionError: (any Error) -> Bool
@@ -25,7 +26,7 @@ struct SiloPersonView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
-                SiloArtwork(url: client.artworkURL(person?.photo ?? credit.photo), symbol: "person.crop.rectangle", aspect: 2 / 3)
+                SiloArtwork(url: client.artworkURL(person?.photo ?? photo), symbol: "person.crop.rectangle", aspect: 2 / 3)
                     .frame(width: 120)
                 if let person { personDetails(person) }
                 Text("Filmography").font(.title2.bold()).accessibilityAddTraits(.isHeader)
@@ -54,7 +55,7 @@ struct SiloPersonView: View {
             .padding()
             .frame(maxWidth: .infinity)
         }
-        .navigationTitle(person?.name ?? credit.name)
+        .navigationTitle(person?.name ?? name)
         .task(id: request) { await load(request) }
     }
 
