@@ -21,6 +21,7 @@ struct LibraryBrowsingPreferences {
         var sort: LibrarySort
         var filters: LibraryBrowseFilters
         var layout: Layout
+        var showsAlphabet = false
 
         var filter: LibraryFilter {
             get { filters.legacy }
@@ -33,6 +34,7 @@ struct LibraryBrowsingPreferences {
         let filter: String
         let layout: Layout
         let filters: LibraryBrowseFilters?
+        let showsAlphabet: Bool?
     }
 
     private var libraryOptions: [String: Saved]
@@ -49,13 +51,15 @@ struct LibraryBrowsingPreferences {
         let filter = saved.flatMap { LibraryFilter(rawValue: $0.filter) } ?? initialFilter
         var filters = saved?.filters ?? LibraryBrowseFilters(legacy: filter)
         if initialFilter == .favorite { filters.favoritesOnly = true }
-        return Options(sort: sort, filters: filters, layout: saved?.layout ?? .grid)
+        return Options(sort: sort, filters: filters, layout: saved?.layout ?? .grid,
+                       showsAlphabet: saved?.showsAlphabet ?? false)
     }
 
     mutating func save(_ options: Options, scope: Scope) {
         guard let name = key(scope) else { return }
         libraryOptions[name] = Saved(sort: options.sort.rawValue, filter: options.filter.rawValue,
-                                     layout: options.layout, filters: options.filters)
+                                     layout: options.layout, filters: options.filters,
+                                     showsAlphabet: options.showsAlphabet)
     }
 
     private func key(_ scope: Scope) -> String? {

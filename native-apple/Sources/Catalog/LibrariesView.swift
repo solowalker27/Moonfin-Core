@@ -249,6 +249,14 @@ struct LibraryItemsView: View {
     var studio: MediaItem? = nil
     var genreScope: GenreScope? = nil
     @Environment(\.kidsModePolicy) private var kidsModePolicy
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    #else
+    @FocusState private var focusedItem: String?
+    @State private var deferredTVLetter: (letter: String, query: Query)?
+    #endif
     @AppStorage(LibraryBrowsingPreferences.storageKey) private var browsingData = Data()
 
     @State private var items: [MediaItem] = []
@@ -259,10 +267,25 @@ struct LibraryItemsView: View {
     @State private var queryTask: Task<Void, Never>?
     @State private var loadedQuery: Query?
     @State private var yearOptions = LibraryYearOptions()
+    @State private var showsAlphabetPicker = false
+    @State private var jumpRequestID: UUID?
+    @State private var scrollTarget: ScrollTarget?
 
-    private struct Query: Equatable {
+    struct Query: Equatable {
         let sort: LibrarySort
         let filters: LibraryBrowseFilters
+        let session: ServerSession?
+        let libraryID: String?
+        var genre: GenreCategory?
+        var genreScope: GenreScope?
+        var studioName: String?
+        var restricted = false
+    }
+
+    private struct ScrollTarget: Equatable {
+        let requestID: UUID
+        let itemID: String
+        let query: Query
     }
 
     private var title: String { genre?.name ?? studio?.name ?? library?.name ?? "Favorites" }
@@ -273,7 +296,12 @@ struct LibraryItemsView: View {
     private var options: LibraryBrowsingPreferences.Options {
         LibraryBrowsingPreferences(data: browsingData).options(scope: preferenceScope, initialFilter: initialFilter)
     }
-    private var query: Query { Query(sort: options.sort, filters: options.filters) }
+    private var query: Query {
+        Query(sort: options.sort, filters: options.filters, session: catalog.server?.session, libraryID: library?.id,
+              genre: genre, genreScope: genreScope, studioName: studio?.name, restricted: kidsModePolicy.enabled)
+    }
+    private var alphabetApplies: Bool { LibraryAlphabet.applies(sort: options.sort, genreScope: genreScope) }
+    private var showsAlphabet: Bool { alphabetApplies && options.showsAlphabet }
 
     private var yearSources: [LibraryYearFacets.Source] {
         guard !kidsModePolicy.enabled, let session = catalog.server?.session else { return [] }
@@ -282,8 +310,113 @@ struct LibraryItemsView: View {
         return [.init(session: session, parentID: library?.id, itemTypes: scope?.itemTypes)]
     }
 
+    private var visibleItems: [MediaItem] {
+        loadedQuery == query ? kidsModePolicy.visibleItems(items) : []
+    }
+    private var canJump: Bool {
+        showsAlphabet && loadedQuery == query && (!visibleItems.isEmpty || canLoadMore)
+    }
+
     var body: some View {
-        let visibleItems = loadedQuery == query ? kidsModePolicy.visibleItems(items) : []
+        ScrollViewReader { proxy in
+            catalogScroll
+                .task(id: scrollTarget) {
+                    guard let target = scrollTarget else { return }
+                    await Task.yield()
+                    guard !Task.isCancelled, target == scrollTarget, target.query == query, showsAlphabet else { return }
+                    proxy.scrollTo(target.itemID, anchor: .top)
+                    #if os(tvOS)
+                    await Task.yield()
+                    if !Task.isCancelled, target == scrollTarget { focusedItem = target.itemID }
+                    #endif
+                }
+        }
+        .navigationTitle(title)
+        #if os(iOS)
+        .toolbar { browseActions }
+        #endif
+        #if os(tvOS)
+        .sheet(isPresented: $showsAlphabetPicker, onDismiss: {
+            guard let selection = deferredTVLetter else { return }
+            deferredTVLetter = nil
+            if selection.query == query { jump(selection.letter) }
+        }) { alphabetPicker }
+        #endif
+        .task(id: yearSources) { await yearOptions.load(sources: yearSources) }
+        .task(id: query) {
+            guard loadedQuery != query else { return }
+            cancelBrowseWork()
+            loadedQuery = nil
+            items = []
+            nextOffset = 0
+            canLoadMore = false
+            await loadPage(offset: 0, query: query)
+        }
+        #if os(iOS)
+        .refreshable {
+            loadFirstPage()
+            await queryTask?.value
+        }
+        #endif
+        .onChange(of: showsAlphabet) { _, enabled in
+            guard !enabled else { return }
+            if jumpRequestID != nil { cancelBrowseWork() }
+            showsAlphabetPicker = false
+            scrollTarget = nil
+        }
+        .onDisappear { cancelBrowseWork() }
+    }
+
+    @ViewBuilder private var browseActions: some View {
+        if let library, library.collectionType == "photos", items.contains(where: { $0.type == "Photo" }) {
+            PhotoGalleryButton(catalog: catalog, album: library)
+        }
+        if genre == nil, let library, let scope = GenreScope.library(library.collectionType) {
+            NavigationLink {
+                LibraryGenresView(catalog: catalog, library: library, initialScope: scope, open: open)
+            } label: {
+                Label("Genres", systemImage: "square.grid.2x2")
+            }
+            .accessibilityIdentifier("catalog.genres")
+        }
+        Menu {
+            Picker("View As", selection: option(\.layout)) {
+                ForEach(LibraryBrowsingPreferences.Layout.allCases) { Text($0.rawValue).tag($0) }
+            }
+            Picker("Sort By", selection: option(\.sort)) {
+                ForEach(LibrarySort.allCases) { Text($0.title).tag($0) }
+            }
+            if alphabetApplies { Toggle("Show Alphabet", isOn: option(\.showsAlphabet)) }
+            LibraryPlayedFilterMenu(filters: option(\.filters), showsFavoriteToggle: initialFilter != .favorite)
+            LibraryYearFilterMenu(choices: yearOptions.choices(for: yearSources), selection: option(\.filters.years))
+        } label: {
+            Label("View Options", systemImage: "line.3.horizontal.decrease")
+        }
+        .accessibilityIdentifier("catalog.view-options")
+        if canJump {
+            Button("Jump to Letter", systemImage: "textformat.abc") { showsAlphabetPicker = true }
+                .accessibilityIdentifier("catalog.alphabet.jump")
+                #if os(iOS)
+                .popover(isPresented: $showsAlphabetPicker, arrowEdge: .top) {
+                    alphabetPicker.presentationDetents([.medium])
+                }
+                #endif
+        }
+    }
+
+    private var alphabetPicker: some View {
+        LibraryAlphabetPicker { letter in
+            #if os(tvOS)
+            deferredTVLetter = (letter, query)
+            showsAlphabetPicker = false
+            #else
+            showsAlphabetPicker = false
+            jump(letter)
+            #endif
+        }
+    }
+
+    private var catalogScroll: some View {
         ScrollView {
             if let error, items.isEmpty {
                 ContentUnavailableView {
@@ -306,99 +439,81 @@ struct LibraryItemsView: View {
             if canLoadMore, loadedQuery == query {
                 Button("Load More") { loadMore() }
                     .buttonStyle(.bordered)
-                    .disabled(loading)
+                    .disabled(loading || jumpRequestID != nil)
                     .padding(.top)
             }
         }
         .contentMargins(.horizontal, CatalogLayout.inset, for: .scrollContent)
         .contentMargins(.bottom, CatalogLayout.inset, for: .scrollContent)
-        .navigationTitle(title)
-        .toolbar {
-            if let library, library.collectionType == "photos", items.contains(where: { $0.type == "Photo" }) {
-                PhotoGalleryButton(catalog: catalog, album: library)
-            }
-            if genre == nil, let library, let scope = GenreScope.library(library.collectionType) {
-                NavigationLink {
-                    LibraryGenresView(catalog: catalog, library: library, initialScope: scope, open: open)
-                } label: {
-                    Label("Genres", systemImage: "square.grid.2x2")
-                }
-                .accessibilityIdentifier("catalog.genres")
-            }
-            Menu {
-                Picker("View As", selection: option(\.layout)) {
-                    ForEach(LibraryBrowsingPreferences.Layout.allCases) { Text($0.rawValue).tag($0) }
-                }
-                Picker("Sort By", selection: option(\.sort)) {
-                    ForEach(LibrarySort.allCases) { Text($0.title).tag($0) }
-                }
-                LibraryPlayedFilterMenu(filters: option(\.filters), showsFavoriteToggle: initialFilter != .favorite)
-                LibraryYearFilterMenu(choices: yearOptions.choices(for: yearSources), selection: option(\.filters.years))
-            } label: {
-                Label("View Options", systemImage: "line.3.horizontal.decrease")
-            }
-            .accessibilityIdentifier("catalog.view-options")
+        #if os(tvOS)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            HStack(spacing: CatalogLayout.spacing) { browseActions }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, CatalogLayout.inset)
+                .padding(.vertical, 8)
+                .focusSection()
         }
-        .task(id: yearSources) { await yearOptions.load(sources: yearSources) }
-        .task(id: query) {
-            guard loadedQuery != query else { return }
-            queryTask?.cancel()
-            items = []
-            nextOffset = 0
-            canLoadMore = false
-            await loadPage(offset: 0, query: query)
-        }
-        #if os(iOS)
-        .refreshable {
-            queryTask?.cancel()
-            await loadPage(offset: 0, query: query)
+        #else
+        .safeAreaInset(edge: .trailing, spacing: 0) {
+            if canJump, horizontalSizeClass == .compact, !dynamicTypeSize.isAccessibilitySize, !voiceOverEnabled {
+                LibraryAlphabetRail(jump: jump)
+                    .padding(.trailing, 4)
+            }
         }
         #endif
-        .onDisappear {
-            queryTask?.cancel()
-            loading = false
-        }
     }
 
     @ViewBuilder private func results(_ items: [MediaItem]) -> some View {
         switch options.layout {
         case .grid:
             LazyVGrid(columns: [GridItem(.adaptive(minimum: CatalogLayout.gridMinimum), spacing: CatalogLayout.spacing, alignment: .top)], spacing: 22) {
-                ForEach(items) { item in MediaTile(catalog: catalog, item: item, open: open) }
+                ForEach(items) { item in
+                    browseTile(id: item.id) { MediaTile(catalog: catalog, item: item, open: open) }
+                }
             }
         case .list:
             LazyVStack(spacing: 8) {
                 ForEach(items) { item in
                     let current = catalog.resolved(item)
-                    Button {
-                        open(current)
-                    } label: {
-                        HStack(spacing: 12) {
-                            MediaArtwork(catalog: catalog, item: current, wide: false)
-                                .frame(width: rowArtworkWidth, height: rowArtworkWidth * 1.35)
-                                .clipShape(.rect(cornerRadius: 7))
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(current.name).font(.headline)
-                                if !current.metadata.isEmpty {
-                                    Text(current.metadata).font(.subheadline).foregroundStyle(.secondary)
+                    browseTile(id: item.id) {
+                        Button {
+                            open(current)
+                        } label: {
+                            HStack(spacing: 12) {
+                                MediaArtwork(catalog: catalog, item: current, wide: false)
+                                    .frame(width: rowArtworkWidth, height: rowArtworkWidth * 1.35)
+                                    .clipShape(.rect(cornerRadius: 7))
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(current.name).font(.headline)
+                                    if !current.metadata.isEmpty {
+                                        Text(current.metadata).font(.subheadline).foregroundStyle(.secondary)
+                                    }
                                 }
+                                .multilineTextAlignment(.leading)
+                                Spacer()
+                                Image(systemName: "chevron.right").foregroundStyle(.secondary).accessibilityHidden(true)
                             }
-                            .multilineTextAlignment(.leading)
-                            Spacer()
-                            Image(systemName: "chevron.right").foregroundStyle(.secondary).accessibilityHidden(true)
+                            .padding(.vertical, 4)
+                            .contentShape(.rect)
                         }
-                        .padding(.vertical, 4)
-                        .contentShape(.rect)
+                        #if os(tvOS)
+                        .buttonStyle(.card)
+                        #else
+                        .buttonStyle(.plain)
+                        #endif
+                        .accessibilityIdentifier("catalog.item.\(current.id)")
                     }
-                    #if os(tvOS)
-                    .buttonStyle(.card)
-                    #else
-                    .buttonStyle(.plain)
-                    #endif
-                    .accessibilityIdentifier("catalog.item.\(current.id)")
                 }
             }
         }
+    }
+
+    private func browseTile<Content: View>(id: String, @ViewBuilder content: () -> Content) -> some View {
+        #if os(tvOS)
+        content().focused($focusedItem, equals: id).id(id)
+        #else
+        content().id(id)
+        #endif
     }
 
     private var rowArtworkWidth: CGFloat {
@@ -419,38 +534,71 @@ struct LibraryItemsView: View {
         })
     }
 
-    private func loadFirstPage() {
+    private func cancelBrowseWork() {
         queryTask?.cancel()
-        queryTask = Task { await loadPage(offset: 0, query: query) }
+        jumpRequestID = nil
+        scrollTarget = nil
+        loading = false
+    }
+
+    private func loadFirstPage() {
+        cancelBrowseWork()
+        let current = query
+        queryTask = Task { _ = await loadPage(offset: 0, query: current) }
     }
 
     private func loadMore() {
-        guard loadedQuery == query, !loading else { return }
-        queryTask = Task { await loadPage(offset: nextOffset, query: query) }
+        guard loadedQuery == query, !loading, jumpRequestID == nil else { return }
+        let current = query
+        let offset = nextOffset
+        queryTask = Task { _ = await loadPage(offset: offset, query: current) }
     }
 
-    private func loadPage(offset: Int, query: Query) async {
-        guard query == self.query, library.map(kidsModePolicy.allows) ?? true,
-              studio == nil || !kidsModePolicy.enabled else { return }
+    private func jump(_ letter: String) {
+        guard canJump else { return }
+        cancelBrowseWork()
+        let current = query
+        let requestID = UUID()
+        jumpRequestID = requestID
+        queryTask = Task {
+            defer {
+                if jumpRequestID == requestID { jumpRequestID = nil }
+            }
+            let itemID = await LibraryAlphabet.find(letter, items: { visibleItems }, loadNextPage: {
+                guard canLoadMore else { return false }
+                return await loadPage(offset: nextOffset, query: current)
+            }, isCurrent: {
+                jumpRequestID == requestID && current == query && showsAlphabet
+            })
+            if let itemID { scrollTarget = ScrollTarget(requestID: requestID, itemID: itemID, query: current) }
+        }
+    }
+
+    @discardableResult
+    private func loadPage(offset: Int, query: Query) async -> Bool {
+        guard !Task.isCancelled, query == self.query, library.map(kidsModePolicy.allows) ?? true,
+              studio == nil || !kidsModePolicy.enabled else { return false }
         loading = true
         error = nil
         defer { if !Task.isCancelled { loading = false } }
         do {
             let result = try await catalog.browse(parent: library, offset: offset, sort: query.sort,
-                                                  filter: .all, genre: genre, genreScope: genreScope, browseFilters: query.filters,
-                                                  studioName: studio?.name)
+                                                  filter: .all, genre: query.genre, genreScope: query.genreScope,
+                                                  browseFilters: query.filters, studioName: query.studioName)
             try Task.checkCancellation()
-            guard query == self.query else { return }
+            guard query == self.query else { return false }
             let existing = offset == 0 ? [] : items
             var seen = Set(existing.map(\.id))
             items = existing + result.items.filter { seen.insert($0.id).inserted }
             loadedQuery = query
             nextOffset = offset + result.items.count
             canLoadMore = !result.items.isEmpty && (result.total.map { nextOffset < $0 } ?? (result.items.count >= MediaServer.pageSize))
+            return true
         } catch where Task.isCancelled {
         } catch {
             if query == self.query { self.error = error.localizedDescription }
         }
+        return false
     }
 }
 

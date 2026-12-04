@@ -671,6 +671,62 @@ final class MoonfinUITests: XCTestCase {
         return code
     }
     #elseif os(tvOS)
+    func testAppleTVRemoteCanJumpToFirstLibraryTitle() {
+        let app = launchDemo()
+        let remote = XCUIRemote.shared
+        func hasFocus(_ control: XCUIElement) -> Bool {
+            guard control.exists else { return false }
+            let focusHost = control.otherElements.firstMatch
+            return control.hasFocus || (focusHost.exists && focusHost.hasFocus)
+        }
+
+        let home = element("Home", in: app)
+        let libraries = element("Libraries", in: app)
+        XCTAssertTrue(home.waitForExistence(timeout: timeout), app.debugDescription)
+        for _ in 0..<5 where !home.hasFocus && !libraries.hasFocus { remote.press(.up) }
+        if !libraries.hasFocus { remote.press(.right) }
+        XCTAssertTrue(libraries.hasFocus, app.debugDescription)
+
+        let movies = app.cells["Movies"].firstMatch
+        if !movies.waitForExistence(timeout: 2) { remote.press(.select) }
+        XCTAssertTrue(movies.waitForExistence(timeout: timeout), app.debugDescription)
+        for _ in 0..<3 where !movies.hasFocus { remote.press(.down) }
+        XCTAssertTrue(movies.hasFocus, app.debugDescription)
+        remote.press(.select)
+
+        let options = element("catalog.view-options", in: app)
+        let genres = element("catalog.genres", in: app)
+        let jump = element("catalog.alphabet.jump", in: app)
+        XCTAssertTrue(options.waitForExistence(timeout: timeout), app.debugDescription)
+        for _ in 0..<3 where !hasFocus(options) && !hasFocus(genres) && !hasFocus(jump) { remote.press(.up) }
+        if !jump.exists {
+            if !hasFocus(options) { remote.press(.right) }
+            XCTAssertTrue(hasFocus(options), app.debugDescription)
+            remote.press(.select)
+
+            let showAlphabet = app.cells.containing(.other, identifier: "Show Alphabet").firstMatch
+            XCTAssertTrue(showAlphabet.waitForExistence(timeout: timeout), app.debugDescription)
+            for _ in 0..<8 where !showAlphabet.hasFocus { remote.press(.down) }
+            XCTAssertTrue(showAlphabet.hasFocus, app.debugDescription)
+            remote.press(.select)
+        }
+
+        XCTAssertTrue(jump.waitForExistence(timeout: timeout), app.debugDescription)
+        for _ in 0..<3 where !hasFocus(jump) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(jump), app.debugDescription)
+        remote.press(.select)
+
+        let firstTitle = element("catalog.alphabet.pick.ALL", in: app)
+        XCTAssertTrue(firstTitle.waitForExistence(timeout: timeout), app.debugDescription)
+        for _ in 0..<6 where !hasFocus(firstTitle) { remote.press(.down) }
+        XCTAssertTrue(hasFocus(firstTitle), app.debugDescription)
+        remote.press(.select)
+
+        let title = element("catalog.item.last-observatory", in: app)
+        let focused = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in title.hasFocus }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [focused], timeout: timeout), .completed, app.debugDescription)
+    }
+
     // test/ui/library_browse_grid_focus_test.dart and test/ui/navigation/playback_launcher_test.dart
     func testAppleTVRemoteOpensAndClosesFeaturedPlayback() {
         let app = launchDemo()

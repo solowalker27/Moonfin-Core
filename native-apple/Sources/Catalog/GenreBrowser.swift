@@ -169,7 +169,7 @@ struct GenreBrowser: Sendable {
             ("ParentId", parentID), ("Recursive", "true"), ("IncludeItemTypes", scope.itemTypes),
             ("GenreIds", genre.id), ("StartIndex", String(max(0, offset))), ("Limit", String(MediaServer.pageSize)),
             ("SortBy", sort.rawValue), ("SortOrder", sort == .title ? "Ascending" : "Descending"),
-            ("Fields", "Overview,Genres"), ("EnableTotalRecordCount", "true")
+            ("Fields", sort.browseCardFields), ("EnableTotalRecordCount", "true")
         ])
         return try server.request(path: ["Users", server.session.userID, "Items"],
                                   query: parameters + filter.queryItems(for: server.session.kind, browseFilters: browseFilters))

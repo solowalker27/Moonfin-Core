@@ -76,7 +76,7 @@ struct StudioBrowser: Sendable {
             (server.session.kind == .emby ? "GroupItemsIntoCollections" : "CollapseBoxSetItems", "false"),
             ("StartIndex", String(max(0, offset))), ("Limit", String(MediaServer.pageSize)),
             ("SortBy", sort.rawValue), ("SortOrder", sort == .title ? "Ascending" : "Descending"),
-            ("Fields", "Overview,Genres"), ("EnableTotalRecordCount", "true")
+            ("Fields", sort.browseCardFields), ("EnableTotalRecordCount", "true")
         ]) + filters.requests(for: server.session.kind))
     }
 

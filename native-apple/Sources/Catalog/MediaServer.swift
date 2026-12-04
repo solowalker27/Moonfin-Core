@@ -69,6 +69,8 @@ enum LibrarySort: String, CaseIterable, Identifiable {
 
     var id: Self { self }
 
+    var browseCardFields: String { self == .title ? "Overview,Genres,SortName" : "Overview,Genres" }
+
     var title: String {
         switch self {
         case .title: "Title"
@@ -258,7 +260,7 @@ struct MediaServer: Sendable {
         case .items(let parentID, let offset, let sort, let filter, let browseFilters):
             return try get(items, ("ParentId", parentID), ("Recursive", parentID == nil ? "true" : nil),
                 ("StartIndex", String(offset)), ("Limit", String(Self.pageSize)), ("SortBy", sort.rawValue),
-                ("SortOrder", sort == .title ? "Ascending" : "Descending"), ("Fields", cardFields),
+                ("SortOrder", sort == .title ? "Ascending" : "Descending"), ("Fields", sort.browseCardFields),
                 ("EnableTotalRecordCount", "true"), extra: filter.queryItems(for: session.kind, browseFilters: browseFilters))
         case .search(let raw):
             guard let term = CatalogSearchTerm(raw) else { throw MediaServerError.invalidURL }

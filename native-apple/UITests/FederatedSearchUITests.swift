@@ -187,6 +187,70 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
+    func testLibraryAlphabetJumpsThroughAuthenticatedTitlePages() throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_LIBRARY_ALPHABET_FIXTURE"] == "1" else {
+            throw XCTSkip("Run this test with the local library alphabet fixture.")
+        }
+        let fixture = try fixtureURL()
+        let app = launchChooser()
+        signIn(on: fixture.appendingPathComponent("scope"), with: app, password: nil)
+        tap(tab("Libraries", in: app))
+        tap(app.buttons["catalog.library.movies"])
+
+        let first = app.buttons["catalog.item.alphabet-symbol"]
+        XCTAssertTrue(first.waitForExistence(timeout: 10), app.debugDescription)
+        let later = app.buttons["catalog.item.alphabet-accent"]
+        XCTAssertFalse(later.exists)
+        let options = app.buttons["catalog.view-options"]
+        let jump = app.buttons["catalog.alphabet.jump"]
+        XCTAssertFalse(jump.exists)
+        tap(options)
+        tap(app.descendants(matching: .any)["Show Alphabet"].firstMatch)
+
+        let scrub = app.buttons["catalog.alphabet.rail.Z"]
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            tap(scrub)
+        } else {
+            XCTAssertFalse(scrub.exists)
+            tap(jump)
+            let letter = app.buttons["catalog.alphabet.pick.Z"]
+            XCTAssertTrue(letter.waitForExistence(timeout: 8) && letter.isHittable, app.debugDescription)
+            letter.tap()
+        }
+        XCTAssertTrue(later.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(later.isHittable, app.debugDescription)
+        XCTAssertEqual(later.label, "A Later Film")
+
+        tap(jump)
+        tap(app.buttons["catalog.alphabet.pick.#"])
+        XCTAssertTrue(first.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(first.isHittable, app.debugDescription)
+
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            let from = app.buttons["catalog.alphabet.rail.A"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            let to = scrub.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            from.press(forDuration: 0.05, thenDragTo: to)
+            let revealed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in later.isHittable }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [revealed], timeout: 8), .completed, app.debugDescription)
+        }
+
+        tap(options)
+        let dateAdded = app.buttons["Date Added"].firstMatch
+        if !dateAdded.exists { tap(app.buttons["Sort By"].firstMatch) }
+        tap(dateAdded)
+        XCTAssertTrue(app.buttons["catalog.item.alphabet-newest"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(jump.waitForNonExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(scrub.exists)
+        XCTAssertFalse(later.exists)
+    }
+
+    @MainActor
+    private func tab(_ name: String, in app: XCUIApplication) -> XCUIElement {
+        let compact = app.tabBars.buttons[name]
+        return compact.exists ? compact : app.buttons[name].firstMatch
+    }
+
+    @MainActor
     func testLibraryFavoriteAndInProgressFiltersCombineAcrossPages() throws {
         let fixture = try fixtureURL()
         let app = launchChooser()
@@ -1121,7 +1185,7 @@ final class FederatedSearchUITests: XCTestCase {
             let postponePasswordSave = app.sheets["Save Password?"].buttons["Not Now"]
             if postponePasswordSave.waitForExistence(timeout: 3) { postponePasswordSave.tap() }
         }
-        XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 12))
+        XCTAssertTrue(tab("Home", in: app).waitForExistence(timeout: 12))
     }
 
     @MainActor

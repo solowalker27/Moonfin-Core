@@ -32,6 +32,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
         "iVBORw0KGgoAAAANSUhEUgAAACAAAAAwCAIAAAD/zu84AAAAL0lEQVR4nO3NQQkAAAgEsGtlGBua0hQ+hMH+S/WcikAgEAgEAoFAIBAIBAKB4FOwEoVoagzW84YAAAAASUVORK5CYII="
     )
     library_filters = False
+    library_alphabet = False
     year_facets = False
     trailer_fallback = False
     personal_rating = False
@@ -396,6 +397,9 @@ class FixtureHandler(BaseHTTPRequestHandler):
                         "Type": "Movie", "ProductionYear": year}
                 self.page([item] if str(year) in selected else [])
                 return
+            if self.library_alphabet and server == "scope":
+                self.alphabet_page(query)
+                return
             if self.library_filters and server == "scope":
                 if query.get("Filters") == ["IsResumable"] and query.get("IsFavorite") == ["true"]:
                     first = {"Id": "combined-1", "Name": "Favorite in Progress First", "Type": "Movie"}
@@ -680,6 +684,29 @@ class FixtureHandler(BaseHTTPRequestHandler):
         return {"Id": "row-art", "Name": "Row Artwork Film", "Type": "Movie",
                 "ImageTags": {"Primary": "row-poster", "Thumb": "row-thumb", "Banner": "row-banner"}}
 
+    def alphabet_page(self, query):
+        sort = query.get("SortBy")
+        offset = query.get("StartIndex")
+        if sort == ["DateCreated"] and offset == ["0"] and query.get("SortOrder") == ["Descending"]:
+            self.page([{"Id": "alphabet-newest", "Name": "Newest Film", "Type": "Movie"}])
+            return
+        fields = query.get("Fields", [""])[0].split(",")
+        if sort != ["SortName"] or query.get("SortOrder") != ["Ascending"] or "SortName" not in fields:
+            self.send_error(422)
+            return
+        first = [{"Id": "alphabet-symbol", "Name": "42nd Street", "Type": "Movie"}]
+        first += [{"Id": f"alphabet-before-{index}", "Name": f"Before Film {index:02}", "Type": "Movie"}
+                  for index in range(35)]
+        second = [{"Id": "alphabet-accent", "Name": "A Later Film", "Type": "Movie", "SortName": "Žebra"}]
+        second += [{"Id": f"alphabet-after-{index}", "Name": f"Zeta Film {index:02}", "Type": "Movie"}
+                   for index in range(35)]
+        if offset == ["0"]:
+            self.reply({"Items": first, "TotalRecordCount": len(first) + len(second)})
+        elif offset == [str(len(first))]:
+            self.reply({"Items": second, "TotalRecordCount": len(first) + len(second)})
+        else:
+            self.send_error(422)
+
     def page(self, items):
         self.reply({"Items": items, "TotalRecordCount": len(items)})
 
@@ -704,6 +731,7 @@ if __name__ == "__main__":
     parser.add_argument("--recently-released", action="store_true")
     parser.add_argument("--home-genre-artwork", action="store_true")
     parser.add_argument("--library-filters", action="store_true")
+    parser.add_argument("--library-alphabet", action="store_true")
     parser.add_argument("--year-facets", action="store_true")
     parser.add_argument("--trailer-fallback", action="store_true")
     parser.add_argument("--personal-rating", action="store_true")
@@ -726,6 +754,7 @@ if __name__ == "__main__":
     FixtureHandler.title_studios = args.title_studios
     FixtureHandler.recently_released = args.recently_released
     FixtureHandler.library_filters = args.library_filters
+    FixtureHandler.library_alphabet = args.library_alphabet
     FixtureHandler.year_facets = args.year_facets
     FixtureHandler.trailer_fallback = args.trailer_fallback
     FixtureHandler.personal_rating = args.personal_rating
