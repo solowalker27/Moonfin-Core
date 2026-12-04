@@ -65,3 +65,23 @@ struct LibrarySupportedFilterMenu<Value: Comparable & Hashable>: View {
         LibraryFacetFilterMenu(title: title, choices: choices, selection: availableSelection, label: label)
     }
 }
+
+struct LibraryVideoFilterMenu: View {
+    let qualities: [LibraryVideoQuality]
+    let features: [LibraryVideoFeature]
+    let sources: [LibraryVideoSource]
+    @Binding var filters: LibraryBrowseFilters
+
+    var body: some View {
+        if !qualities.isEmpty || !features.isEmpty || !sources.isEmpty {
+            Menu("Video") {
+                LibrarySupportedFilterMenu(title: "Quality", choices: qualities,
+                                           selection: $filters.videoQuality) { $0.title }
+                LibrarySupportedFilterMenu(title: "Features", choices: features,
+                                           selection: $filters.videoFeatures) { $0.title }
+                LibrarySupportedFilterMenu(title: "Source", choices: sources,
+                                           selection: $filters.videoSources) { $0.title }
+            }
+        }
+    }
+}

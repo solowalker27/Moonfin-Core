@@ -80,8 +80,7 @@ struct FederatedLibraryBrowseView: View {
     }
 
     private var query: Query {
-        let filters = options.filters.restrictingVideoQuality(to: group.videoQualityOptions)
-            .restrictingVideoFeatures(to: group.videoFeatureOptions)
+        let filters = group.supportedBrowseFilters(options.filters)
         return Query(allowed: isAuthorized,
                      options: LoadOptions(group: group, filters: filters, sort: options.sort, retryRequest: retryRequest),
                      search: search.trimmingCharacters(in: .whitespacesAndNewlines), pageRequest: pageRequest)
@@ -278,10 +277,8 @@ struct FederatedLibraryBrowseView: View {
             }
             if alphabetApplies { Toggle("Show Alphabet", isOn: preference(\.showsAlphabet)) }
             LibraryPlayedFilterMenu(filters: preference(\.filters))
-            LibrarySupportedFilterMenu(title: "Quality", choices: group.videoQualityOptions,
-                                       selection: preference(\.filters.videoQuality)) { $0.title }
-            LibrarySupportedFilterMenu(title: "Features", choices: group.videoFeatureOptions,
-                                       selection: preference(\.filters.videoFeatures)) { $0.title }
+            LibraryVideoFilterMenu(qualities: group.videoQualityOptions, features: group.videoFeatureOptions,
+                                   sources: group.videoSourceOptions, filters: preference(\.filters))
             let facets = facetOptions.choices(for: facetSources)
             LibraryFacetFilterMenu(title: "Years", choices: facets.years, selection: preference(\.filters.years)) { String($0) }
             if !kidsModePolicy.enabled {

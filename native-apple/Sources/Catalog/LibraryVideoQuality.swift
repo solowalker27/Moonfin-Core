@@ -26,7 +26,7 @@ enum LibraryVideoQuality: String, CaseIterable, Codable, Comparable, Sendable {
             switch quality {
             case .sd, .hd: true
             case .uhd: !kinds.contains(.emby)
-            case .threeD: !kinds.contains(.plex)
+            case .threeD: kinds.allSatisfy(\.supportsExtraVideoLibraryFilters)
             }
         }
     }

@@ -43,6 +43,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
     genre_facets = False
     quality_filters = False
     feature_filters = False
+    video_source_filters = False
     trailer_fallback = False
     personal_rating = False
     search_games = False
@@ -804,6 +805,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
             if self.feature_filters:
                 rows += [("Alpha Subtitles Without Trailer", 2019, "PG", "eng", "spa"),
                          ("Alpha Trailer Without Theme Song", 2019, "PG", "eng", "spa")]
+            if self.video_source_filters:
+                rows.append(("Alpha ISO Copy", 2019, "PG", "eng", "spa"))
         else:
             rows = [("Beta English and Spanish", 2019, "PG", "eng", "spa"),
                     ("Beta Mature Dialogue", 2019, "R", "eng", "spa")]
@@ -834,6 +837,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
             return
         row_features = {
             "Alpha English and Spanish": feature_flags,
+            "Alpha ISO Copy": feature_flags,
             "Beta English and Spanish": feature_flags,
             "Alpha Subtitles Without Trailer": {"HasSubtitles", "HasThemeSong"},
             "Alpha Trailer Without Theme Song": {"HasSubtitles", "HasTrailer"},
@@ -841,6 +845,11 @@ class FixtureHandler(BaseHTTPRequestHandler):
         }
         if self.feature_filters:
             hd_titles.update(row_features)
+        formats = set(query.get("VideoTypes", [""])[0].split(","))
+        if self.video_source_filters and "VideoTypes" in query and not formats.issubset({"Dvd", "BluRay", "Iso"}):
+            self.send_error(422)
+            return
+        row_formats = {"Alpha English and Spanish": "Dvd", "Beta English and Spanish": "BluRay", "Alpha ISO Copy": "Iso"}
         genres = query.get("Genres", [""])[0].split("|")
         row_genres = {"Alpha English and Spanish": "Action, Adventure",
                       "Beta English and Spanish": "Drama",
@@ -857,7 +866,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
                    and ("Tags" not in query or row_tags.get(name, "Archive") in tags)
                    and ("Genres" not in query or row_genres.get(name, "Mystery") in genres)
                    and (not self.quality_filters or hd is None or (name in hd_titles) == (hd == "true"))
-                   and (not self.feature_filters or requested_features.issubset(row_features.get(name, ())))])
+                   and (not self.feature_filters or requested_features.issubset(row_features.get(name, ())))
+                   and (not self.video_source_filters or "VideoTypes" not in query or row_formats.get(name) in formats)])
 
     def content_rating_page(self, server, query):
         rows = [("G", 2019), ("PG", 2019)] if server == "alpha" else [("R", 2026)]
@@ -954,6 +964,7 @@ if __name__ == "__main__":
     parser.add_argument("--genre-facets", action="store_true")
     parser.add_argument("--quality-filters", action="store_true")
     parser.add_argument("--feature-filters", action="store_true")
+    parser.add_argument("--video-source-filters", action="store_true")
     parser.add_argument("--trailer-fallback", action="store_true")
     parser.add_argument("--personal-rating", action="store_true")
     parser.add_argument("--search-games", action="store_true")
@@ -979,12 +990,13 @@ if __name__ == "__main__":
     FixtureHandler.library_alphabet = args.library_alphabet
     FixtureHandler.merged_library_alphabet = args.merged_library_alphabet
     FixtureHandler.year_facets = args.year_facets
-    FixtureHandler.quality_filters = args.quality_filters or args.feature_filters
+    FixtureHandler.feature_filters = args.feature_filters or args.video_source_filters
+    FixtureHandler.quality_filters = args.quality_filters or FixtureHandler.feature_filters
     FixtureHandler.genre_facets = args.genre_facets or FixtureHandler.quality_filters
     FixtureHandler.tag_facets = args.tag_facets or FixtureHandler.genre_facets
     FixtureHandler.language_facets = args.language_facets or FixtureHandler.tag_facets
     FixtureHandler.content_rating_facets = args.content_rating_facets or FixtureHandler.language_facets
-    FixtureHandler.feature_filters = args.feature_filters
+    FixtureHandler.video_source_filters = args.video_source_filters
     FixtureHandler.trailer_fallback = args.trailer_fallback
     FixtureHandler.personal_rating = args.personal_rating
     FixtureHandler.search_games = args.search_games

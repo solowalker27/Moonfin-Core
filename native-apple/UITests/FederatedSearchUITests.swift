@@ -345,8 +345,7 @@ final class FederatedSearchUITests: XCTestCase {
             tap(app.buttons[choice].firstMatch)
         }
         XCTAssertTrue(standard.waitForExistence(timeout: 10), app.debugDescription)
-        tap(options)
-        tap(app.buttons["Quality"].firstMatch)
+        showMergedLibraryFilter("Quality", choice: "HD", in: app)
         XCTAssertTrue(app.buttons["SD"].firstMatch.exists)
         XCTAssertTrue(app.buttons["3D"].firstMatch.exists)
         XCTAssertFalse(app.buttons["4K"].firstMatch.exists)
@@ -356,8 +355,7 @@ final class FederatedSearchUITests: XCTestCase {
         XCTAssertTrue(beta.exists)
         XCTAssertFalse(standard.exists)
 
-        tap(options)
-        if !app.buttons["SD"].firstMatch.exists { tap(app.buttons["Quality"].firstMatch) }
+        showMergedLibraryFilter("Quality", choice: "SD", in: app)
         tap(app.buttons["SD"].firstMatch)
         XCTAssertTrue(standard.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(beta.exists)
@@ -385,14 +383,12 @@ final class FederatedSearchUITests: XCTestCase {
         let withoutThemeSong = app.buttons["Alpha Trailer Without Theme Song"]
         XCTAssertTrue(alpha.waitForExistence(timeout: 10), app.debugDescription)
 
-        let options = app.buttons["catalog.merged.view-options"]
         for (group, choice) in [("Audio Language", "English"), ("Quality", "HD"), ("Features", "Subtitles"),
                                 ("Features", "Trailers"), ("Features", "Theme Songs")] {
             if group == "Features", choice == "Subtitles" {
                 XCTAssertTrue(withoutTrailer.waitForExistence(timeout: 10), app.debugDescription)
             }
-            tap(options)
-            if !app.buttons[choice].firstMatch.exists { tap(app.buttons[group].firstMatch) }
+            showMergedLibraryFilter(group, choice: choice, in: app)
             if group == "Features" {
                 XCTAssertTrue(app.buttons["Extras"].firstMatch.exists)
                 XCTAssertTrue(app.buttons["Theme Videos"].firstMatch.exists)
@@ -406,6 +402,39 @@ final class FederatedSearchUITests: XCTestCase {
         XCTAssertFalse(withoutThemeSong.exists)
         XCTAssertFalse(app.buttons["Alpha Unselected Genre"].exists)
         XCTAssertFalse(app.buttons["Alpha Japanese Audio"].exists)
+    }
+
+    @MainActor
+    func testMergedVideoSourcesPreserveFeaturesQualityAndAudioAcrossJellyfinAndEmby() throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_MERGED_VIDEO_SOURCES_FIXTURE"] == "1" else {
+            throw XCTSkip("Run this test with the two-provider DVD, Blu-ray and ISO fixture.")
+        }
+        let app = try launchWithTwoOpenServers(usingPublicProfiles: true, betaServerType: "Emby")
+        tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)
+        let merged = app.descendants(matching: .any)["catalog.merged-library.movies"].firstMatch
+        if !merged.waitForExistence(timeout: 3) {
+            tap(app.buttons["catalog.libraries.scope"])
+            tap(app.descendants(matching: .any)["Merge Movie and TV Libraries"].firstMatch)
+        }
+        tap(merged)
+        let alpha = app.buttons["Alpha English and Spanish"]
+        let beta = app.buttons["Beta English and Spanish"]
+        let iso = app.buttons["Alpha ISO Copy"]
+        XCTAssertTrue(alpha.waitForExistence(timeout: 10), app.debugDescription)
+
+        for (group, choice) in [("Audio Language", "English"), ("Quality", "HD"), ("Features", "Subtitles"),
+                                ("Source", "DVD"), ("Source", "Blu-ray")] {
+            if choice == "DVD" { XCTAssertTrue(iso.waitForExistence(timeout: 10), app.debugDescription) }
+            showMergedLibraryFilter(group, choice: choice, in: app)
+            if group == "Source" { XCTAssertTrue(app.buttons["ISO"].firstMatch.exists) }
+            tap(app.buttons[choice].firstMatch)
+        }
+        XCTAssertTrue(alpha.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(beta.exists)
+        XCTAssertFalse(iso.exists)
+        XCTAssertFalse(app.buttons["Alpha Unselected Genre"].exists)
+        XCTAssertFalse(app.buttons["Alpha Japanese Audio"].exists)
+        XCTAssertFalse(app.buttons["Beta Trailer Without Subtitles"].exists)
     }
 
     @MainActor
@@ -1386,6 +1415,16 @@ final class FederatedSearchUITests: XCTestCase {
         }
         XCTAssertEqual(toggle.value as? String, "1", app.debugDescription)
         tap(app.buttons["Done"])
+    }
+
+    @MainActor
+    private func showMergedLibraryFilter(_ group: String, choice: String, in app: XCUIApplication) {
+        tap(app.buttons["catalog.merged.view-options"])
+        if app.buttons[choice].firstMatch.exists { return }
+        if ["Quality", "Features", "Source"].contains(group), !app.buttons[group].firstMatch.exists {
+            tap(app.buttons["Video"].firstMatch)
+        }
+        tap(app.buttons[group].firstMatch)
     }
 
     @MainActor

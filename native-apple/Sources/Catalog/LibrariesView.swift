@@ -304,10 +304,12 @@ struct LibraryItemsView: View {
 
     private var videoQualityOptions: [LibraryVideoQuality] { LibraryVideoQuality.available(for: videoProviders) }
     private var videoFeatureOptions: [LibraryVideoFeature] { LibraryVideoFeature.available(for: videoProviders) }
+    private var videoSourceOptions: [LibraryVideoSource] { LibraryVideoSource.available(for: videoProviders) }
 
     private var query: Query {
         let filters = options.filters.restrictingVideoQuality(to: videoQualityOptions)
             .restrictingVideoFeatures(to: videoFeatureOptions)
+            .restrictingVideoSources(to: videoSourceOptions)
         return Query(sort: options.sort, filters: filters, session: catalog.server?.session, libraryID: library?.id,
                      genre: genre, genreScope: genreScope, studioName: studio?.name, restricted: kidsModePolicy.enabled)
     }
@@ -399,10 +401,8 @@ struct LibraryItemsView: View {
             }
             if alphabetApplies { Toggle("Show Alphabet", isOn: option(\.showsAlphabet)) }
             LibraryPlayedFilterMenu(filters: option(\.filters), showsFavoriteToggle: initialFilter != .favorite)
-            LibrarySupportedFilterMenu(title: "Quality", choices: videoQualityOptions,
-                                       selection: option(\.filters.videoQuality)) { $0.title }
-            LibrarySupportedFilterMenu(title: "Features", choices: videoFeatureOptions,
-                                       selection: option(\.filters.videoFeatures)) { $0.title }
+            LibraryVideoFilterMenu(qualities: videoQualityOptions, features: videoFeatureOptions,
+                                   sources: videoSourceOptions, filters: option(\.filters))
             let facets = facetOptions.choices(for: facetSources)
             LibraryFacetFilterMenu(title: "Years", choices: facets.years, selection: option(\.filters.years)) { String($0) }
             if !kidsModePolicy.enabled {

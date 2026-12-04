@@ -26,7 +26,7 @@ enum LibraryVideoFeature: String, CaseIterable, Codable, Comparable, Sendable {
     }
 
     static func available(for kinds: [ServerKind]) -> [Self] {
-        !kinds.isEmpty && !kinds.contains(.plex) ? allCases : []
+        !kinds.isEmpty && kinds.allSatisfy(\.supportsExtraVideoLibraryFilters) ? allCases : []
     }
 
     static func query(for kind: ServerKind, selection: Set<Self>) -> [URLQueryItem] {
@@ -34,4 +34,8 @@ enum LibraryVideoFeature: String, CaseIterable, Codable, Comparable, Sendable {
             URLQueryItem(name: $0.parameter, value: "true")
         }
     }
+}
+
+extension ServerKind {
+    var supportsExtraVideoLibraryFilters: Bool { self != .plex }
 }

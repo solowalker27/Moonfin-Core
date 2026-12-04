@@ -44,16 +44,17 @@ struct LibraryBrowseFilters: Codable, Equatable, Sendable {
     var genres: Set<String> = []
     var videoQuality: Set<LibraryVideoQuality> = []
     var videoFeatures: Set<LibraryVideoFeature> = []
+    var videoSources: Set<LibraryVideoSource> = []
 
     private enum CodingKeys: String, CodingKey {
         case playedStatus, favoritesOnly, years, contentRatings, audioLanguages, subtitleLanguages
-        case tags, genres, videoQuality, videoFeatures
+        case tags, genres, videoQuality, videoFeatures, videoSources
     }
 
     init(playedStatus: PlayedStatus = .all, favoritesOnly: Bool = false, years: Set<Int> = [],
          contentRatings: Set<String> = [], audioLanguages: Set<String> = [], subtitleLanguages: Set<String> = [],
          tags: Set<String> = [], genres: Set<String> = [], videoQuality: Set<LibraryVideoQuality> = [],
-         videoFeatures: Set<LibraryVideoFeature> = []) {
+         videoFeatures: Set<LibraryVideoFeature> = [], videoSources: Set<LibraryVideoSource> = []) {
         self.playedStatus = playedStatus
         self.favoritesOnly = favoritesOnly
         self.years = years
@@ -64,6 +65,7 @@ struct LibraryBrowseFilters: Codable, Equatable, Sendable {
         self.genres = genres
         self.videoQuality = videoQuality
         self.videoFeatures = videoFeatures
+        self.videoSources = videoSources
     }
 
     init(from decoder: Decoder) throws {
@@ -78,6 +80,7 @@ struct LibraryBrowseFilters: Codable, Equatable, Sendable {
         genres = try values.decodeIfPresent(Set<String>.self, forKey: .genres) ?? []
         videoQuality = try values.decodeIfPresent(Set<LibraryVideoQuality>.self, forKey: .videoQuality) ?? []
         videoFeatures = try values.decodeIfPresent(Set<LibraryVideoFeature>.self, forKey: .videoFeatures) ?? []
+        videoSources = try values.decodeIfPresent(Set<LibraryVideoSource>.self, forKey: .videoSources) ?? []
     }
 
     init(legacy filter: LibraryFilter) {
@@ -106,6 +109,12 @@ struct LibraryBrowseFilters: Codable, Equatable, Sendable {
     func restrictingVideoFeatures(to options: [LibraryVideoFeature]) -> Self {
         var filters = self
         filters.videoFeatures.formIntersection(options)
+        return filters
+    }
+
+    func restrictingVideoSources(to options: [LibraryVideoSource]) -> Self {
+        var filters = self
+        filters.videoSources.formIntersection(options)
         return filters
     }
 
@@ -147,6 +156,7 @@ struct LibraryBrowseFilters: Codable, Equatable, Sendable {
         }
         query += LibraryVideoQuality.query(for: kind, selection: videoQuality)
         query += LibraryVideoFeature.query(for: kind, selection: videoFeatures)
+        query += LibraryVideoSource.query(for: kind, selection: videoSources)
         return query
     }
 
