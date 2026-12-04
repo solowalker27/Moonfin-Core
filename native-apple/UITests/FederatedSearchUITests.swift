@@ -366,6 +366,49 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
+    func testMergedVideoFeaturesComposeWithQualityAndAudioOnJellyfinAndEmby() throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_MERGED_VIDEO_FEATURES_FIXTURE"] == "1" else {
+            throw XCTSkip("Run this test with the two-provider video Features fixture.")
+        }
+        let app = try launchWithTwoOpenServers(usingPublicProfiles: true, betaServerType: "Emby")
+        tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)
+        let merged = app.descendants(matching: .any)["catalog.merged-library.movies"].firstMatch
+        if !merged.waitForExistence(timeout: 3) {
+            tap(app.buttons["catalog.libraries.scope"])
+            tap(app.descendants(matching: .any)["Merge Movie and TV Libraries"].firstMatch)
+        }
+        tap(merged)
+        let alpha = app.buttons["Alpha English and Spanish"]
+        let beta = app.buttons["Beta English and Spanish"]
+        let withoutTrailer = app.buttons["Alpha Subtitles Without Trailer"]
+        let withoutSubtitles = app.buttons["Beta Trailer Without Subtitles"]
+        let withoutThemeSong = app.buttons["Alpha Trailer Without Theme Song"]
+        XCTAssertTrue(alpha.waitForExistence(timeout: 10), app.debugDescription)
+
+        let options = app.buttons["catalog.merged.view-options"]
+        for (group, choice) in [("Audio Language", "English"), ("Quality", "HD"), ("Features", "Subtitles"),
+                                ("Features", "Trailers"), ("Features", "Theme Songs")] {
+            if group == "Features", choice == "Subtitles" {
+                XCTAssertTrue(withoutTrailer.waitForExistence(timeout: 10), app.debugDescription)
+            }
+            tap(options)
+            if !app.buttons[choice].firstMatch.exists { tap(app.buttons[group].firstMatch) }
+            if group == "Features" {
+                XCTAssertTrue(app.buttons["Extras"].firstMatch.exists)
+                XCTAssertTrue(app.buttons["Theme Videos"].firstMatch.exists)
+            }
+            tap(app.buttons[choice].firstMatch)
+        }
+        XCTAssertTrue(alpha.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(beta.exists)
+        XCTAssertFalse(withoutSubtitles.exists)
+        XCTAssertFalse(withoutTrailer.exists)
+        XCTAssertFalse(withoutThemeSong.exists)
+        XCTAssertFalse(app.buttons["Alpha Unselected Genre"].exists)
+        XCTAssertFalse(app.buttons["Alpha Japanese Audio"].exists)
+    }
+
+    @MainActor
     func testLibraryAlphabetJumpsThroughAuthenticatedTitlePages() throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_LIBRARY_ALPHABET_FIXTURE"] == "1" else {
             throw XCTSkip("Run this test with the local library alphabet fixture.")
