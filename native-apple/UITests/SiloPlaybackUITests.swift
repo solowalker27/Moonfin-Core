@@ -178,6 +178,78 @@ final class SiloPlaybackUITests: XCTestCase {
     }
 
     @MainActor
+    func testSiloLibrarySortAndRulesPreserveTheAlphabetQuery() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1",
+              ProcessInfo.processInfo.environment["MOONFIN_SILO_BROWSE_OPTIONS_FIXTURE"] == "1" else {
+            throw XCTSkip("Run this test with the local Silo library browse-options fixture.")
+        }
+        struct Receipt: Decodable {
+            let sortedCatalogs: [String]
+            let filteredLetters: Int
+            let filteredSeeks: [Int]
+            let rejected: Int
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+        let connect = app.descendants(matching: .any)["login.silo"].firstMatch
+        for _ in 0..<16 where !connect.isHittable { app.swipeUp(velocity: .fast) }
+        tap(connect)
+        type(address.absoluteString, into: app.textFields["silo.address"])
+        type("viewer", into: app.textFields["silo.username"])
+        type("fixture-password", into: app.secureTextFields["silo.password"])
+        tap(app.buttons["silo.signIn"])
+        tap(app.buttons["silo.profile.fixture-family"])
+        type("1234", into: app.secureTextFields["silo.pin"])
+        tap(app.buttons["silo.unlock"])
+        tap(app.buttons["silo.library.1"])
+
+        let options = app.buttons["silo.library.view-options"]
+        let jump = app.buttons["catalog.alphabet.jump"]
+        XCTAssertTrue(app.buttons["silo.title.movie-title-order"].waitForExistence(timeout: 10), app.debugDescription)
+        tap(options)
+        tap(app.descendants(matching: .any)["Show Alphabet"].firstMatch)
+        XCTAssertTrue(jump.waitForExistence(timeout: 8))
+
+        func choose(_ option: String, from section: String) {
+            tap(options)
+            let choice = app.buttons[option].firstMatch
+            if !choice.exists { tap(app.buttons[section].firstMatch) }
+            tap(choice)
+        }
+        for (sort, title) in [("Date Added", "newest"), ("Release Date", "released"), ("Rating", "rated")] {
+            choose(sort, from: "Sort By")
+            XCTAssertTrue(app.buttons["silo.title.movie-\(title)"].waitForExistence(timeout: 10), app.debugDescription)
+            XCTAssertTrue(jump.waitForNonExistence(timeout: 5))
+        }
+        choose("Title", from: "Sort By")
+        XCTAssertTrue(jump.waitForExistence(timeout: 8))
+        choose("Played", from: "Filter")
+        XCTAssertTrue(app.buttons["silo.title.movie-watched"].waitForExistence(timeout: 10), app.debugDescription)
+        choose("Unplayed", from: "Filter")
+        XCTAssertTrue(app.buttons["silo.title.movie-unwatched"].waitForExistence(timeout: 10), app.debugDescription)
+        choose("In Progress", from: "Filter")
+        XCTAssertTrue(app.buttons["silo.title.movie-resumable"].waitForExistence(timeout: 10), app.debugDescription)
+        tap(options)
+        tap(app.descendants(matching: .any)["Favorites Only"].firstMatch)
+
+        let target = app.buttons["silo.title.movie-rules-zebra"]
+        XCTAssertTrue(app.buttons["silo.title.movie-rules-first"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(target.exists)
+        tap(app.buttons["catalog.alphabet.rail.Z"])
+        XCTAssertTrue(target.waitForExistence(timeout: 12) && target.isHittable, app.debugDescription)
+
+        let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/library-browse-options"))
+        let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+        XCTAssertEqual(receipt.sortedCatalogs, ["-added_at", "-release_date", "-rating_tmdb"])
+        XCTAssertEqual(receipt.filteredLetters, 1)
+        XCTAssertEqual(receipt.filteredSeeks.sorted(), [100, 200])
+        XCTAssertEqual(receipt.rejected, 0)
+    }
+
+    @MainActor
     func testSelectsSiloSidecarsOnTheSourceClockAndAcrossPlansAndProfiles() async throws {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_FIXTURE_URL"],
               let address = URL(string: input) else {

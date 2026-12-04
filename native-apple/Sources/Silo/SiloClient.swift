@@ -341,14 +341,15 @@ actor SiloClient {
 
     static let catalogPageSize = 100
 
-    func libraryLetters(library: SiloLibrary, forProfile profile: ProfileIdentity) async throws -> SiloLibraryLetterIndex {
-        guard let type = library.catalogType else { throw SiloClientError.invalidItem }
-        let body = try JSONEncoder().encode(["library_id": library.id, "type": type, "order": "asc"])
+    func libraryLetters(library: SiloLibrary, browseOptions: SiloLibraryBrowseOptions = .init(),
+                        forProfile profile: ProfileIdentity) async throws -> SiloLibraryLetterIndex {
+        guard browseOptions.sort == .title, let type = library.catalogType else { throw SiloClientError.invalidItem }
+        let body = try browseOptions.letterIndexBody(libraryID: library.id, type: type)
         return try await decoded(["catalog", "letters"], method: "POST", body: body, forProfile: profile)
     }
 
     func catalog(library: SiloLibrary? = nil, search: String? = nil, cursor: String? = nil, seek: Int? = nil,
-                 forProfile profile: ProfileIdentity? = nil) async throws -> SiloCatalogPage {
+                 browseOptions: SiloLibraryBrowseOptions = .init(), forProfile profile: ProfileIdentity? = nil) async throws -> SiloCatalogPage {
         if let seek {
             guard seek >= 0, cursor?.isEmpty == false, library != nil, search == nil, profile != nil else {
                 throw SiloClientError.invalidItem
@@ -360,7 +361,8 @@ actor SiloClient {
             guard let type = library.catalogType else { return SiloCatalogPage(items: []) }
             query += [URLQueryItem(name: "library_id", value: library.id),
                       URLQueryItem(name: "type", value: type),
-                      URLQueryItem(name: "sort", value: "title")]
+                      URLQueryItem(name: "sort", value: browseOptions.catalogSort)]
+            if let groups = try browseOptions.catalogGroups() { query.append(URLQueryItem(name: "groups", value: groups)) }
         }
         if let search {
             let term = search.trimmingCharacters(in: .whitespacesAndNewlines)

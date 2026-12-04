@@ -32,6 +32,13 @@ REMOTE_STORED_DECOY = {**REMOTE_STORED, "id": "saved-37"}
 REMOTE_OTHER_FILE = {**REMOTE_STORED, "media_file_id": "foreign-file"}
 
 
+def library_rule(field, value):
+    return {"match": "any", "rules": [{"field": field, "op": "is", "value": value}]}
+
+
+RESUMABLE_FAVORITES = [library_rule("in_progress", True), library_rule("favorited", True)]
+
+
 class Fixture(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -192,6 +199,72 @@ class Fixture(BaseHTTPRequestHandler):
             self.server.alphabet_rejected += 1
         self.json({"code": "invalid_cursor" if status == 422 else "profile_verification_required"}, status)
 
+    def browse_options_catalog(self, query):
+        if not self.has_profile() or self.headers.get("X-Profile-Id") != "fixture-family":
+            self.alphabet_reject(403)
+            return
+        cursor = query.pop("cursor", None)
+        seek = query.pop("seek", None)
+        sort = query.pop("sort", [None])[0]
+        encoded = query.pop("groups", [None])[0]
+        try:
+            groups = json.loads(encoded) if encoded else []
+        except ValueError:
+            self.alphabet_reject()
+            return
+        if query != {"image_size": ["medium"], "limit": ["100"], "library_id": ["1"], "type": ["movie"]}:
+            self.alphabet_reject()
+            return
+        if sort == "title" and groups == RESUMABLE_FAVORITES:
+            if cursor == ["filtered-window"] and seek in (["100"], ["200"]):
+                offset = int(seek[0])
+                with self.server.state_lock:
+                    self.server.filtered_seeks.append(offset)
+            elif cursor is None and seek is None:
+                offset = 0
+            else:
+                self.alphabet_reject()
+                return
+            items = []
+            for index in range(offset, min(offset + 100, 260)):
+                if index == 0:
+                    items.append({"content_id": "movie-rules-first", "type": "movie", "title": "A First Film"})
+                elif index == 205:
+                    items.append({"content_id": "movie-rules-zebra", "type": "movie", "title": "A Scoped Film", "sort_title": "Žebra"})
+                else:
+                    prefix = "Before Film" if index < 205 else "Zeta Film"
+                    items.append({"content_id": f"movie-rules-{index}", "type": "movie", "title": f"{prefix} {index}"})
+            more = offset + 100 < 260
+            self.json({"items": items, "total": 260, "total_exact": True, "window_cursor": "filtered-window",
+                       "page": {"has_more": more, "next_cursor": f"next-filtered-{offset + 100}" if more else None}})
+            return
+        if cursor is not None or seek is not None:
+            self.alphabet_reject()
+            return
+
+        label = None
+        if not groups:
+            sort_titles = {"title": ("title-order", "Initial Film"), "-added_at": ("newest", "Newest Film"),
+                           "-release_date": ("released", "Released Film"), "-rating_tmdb": ("rated", "Best Rated Film")}
+            label = sort_titles.get(sort)
+            if label and sort != "title":
+                with self.server.state_lock:
+                    self.server.sorted_catalogs.append(sort)
+        elif sort == "title":
+            for rule, identifier, name in [
+                    (library_rule("watched", True), "watched", "Watched Film"),
+                    (library_rule("watched", False), "unwatched", "Unwatched Film"),
+                    (library_rule("in_progress", True), "resumable", "Resumable Film")]:
+                if groups == [rule]:
+                    label = identifier, name
+                    break
+        if label is None:
+            self.alphabet_reject()
+            return
+        identifier, name = label
+        self.json({"items": [{"content_id": f"movie-{identifier}", "type": "movie", "title": name}],
+                   "page": {"has_more": False}})
+
     def alphabet_catalog(self, query):
         if not self.has_profile() or self.headers.get("X-Profile-Id") != "fixture-family":
             self.alphabet_reject(403)
@@ -270,7 +343,11 @@ class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
         target = urlsplit(self.path)
         path = target.path
-        if self.server.library_letters and path == "/fixture/library-letters":
+        if self.server.library_browse_options and path == "/fixture/library-browse-options":
+            with self.server.state_lock:
+                self.json({"sortedCatalogs": self.server.sorted_catalogs, "filteredLetters": self.server.filtered_letters,
+                           "filteredSeeks": self.server.filtered_seeks, "rejected": self.server.alphabet_rejected})
+        elif self.server.library_letters and path == "/fixture/library-letters":
             with self.server.state_lock:
                 self.json({"letterRequests": self.server.letter_requests, "seekOffsets": self.server.seek_offsets,
                            "nextLibraries": self.server.next_libraries, "refreshedWindow": self.server.refreshed_window,
@@ -328,6 +405,8 @@ class Fixture(BaseHTTPRequestHandler):
             self.json({"items": []})
         elif path == "/api/v2/home/sections/gems/items" and self.has_profile() and parse_qs(target.query) == {"image_size": ["medium"]}:
             self.json({"items": [self.profile_title()]})
+        elif self.server.library_browse_options and path == "/api/v2/catalog":
+            self.browse_options_catalog(parse_qs(target.query))
         elif self.server.library_letters and path == "/api/v2/catalog":
             self.alphabet_catalog(parse_qs(target.query))
         elif path == "/api/v2/catalog" and self.has_profile():
@@ -394,6 +473,16 @@ class Fixture(BaseHTTPRequestHandler):
             self.response(204)
         elif path == "/api/v2/profiles/fixture-family/verify-pin" and self.has_account():
             self.json({"valid": True, "profile_token": "fixture-proof"} if body.get("pin") == "1234" else {"valid": False})
+        elif self.server.library_browse_options and path == "/api/v2/catalog/letters":
+            if not self.has_profile() or self.headers.get("X-Profile-Id") != "fixture-family":
+                self.alphabet_reject(403)
+                return
+            if body != {"library_id": "1", "type": "movie", "order": "asc", "groups": RESUMABLE_FAVORITES}:
+                self.alphabet_reject()
+                return
+            with self.server.state_lock:
+                self.server.filtered_letters += 1
+            self.json({"total": 260, "letters": [{"letter": "Z", "position": 205, "count": 55}]})
         elif self.server.library_letters and path == "/api/v2/catalog/letters":
             if not self.has_profile() or self.headers.get("X-Profile-Id") != "fixture-family":
                 self.alphabet_reject(403)
@@ -514,6 +603,7 @@ def main():
     parser.add_argument("--port", type=int, default=8098)
     parser.add_argument("--library-navigation", action="store_true")
     parser.add_argument("--library-letters", action="store_true")
+    parser.add_argument("--library-browse-options", action="store_true")
     parser.add_argument("--media", type=Path, default=Path(__file__).resolve().parents[1] / "Resources" / "Demo.mp4")
     parser.add_argument("--subtitles", action="store_true")
     parser.add_argument("--remote-subtitles", action="store_true")
@@ -534,6 +624,10 @@ def main():
         server.state_lock = threading.Lock()
         server.library_navigation = args.library_navigation
         server.library_letters = args.library_letters
+        server.library_browse_options = args.library_browse_options
+        server.sorted_catalogs = []
+        server.filtered_letters = 0
+        server.filtered_seeks = []
         server.letter_requests = []
         server.seek_offsets = []
         server.next_libraries = []

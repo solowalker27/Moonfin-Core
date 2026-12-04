@@ -704,10 +704,10 @@ private struct SiloCatalogView: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     #else
     @FocusState private var focusedTitle: String?
-    @State private var deferredTVLetter: String?
+    @State private var deferredTVLetter: (letter: String, query: Query, profile: SiloClient.ProfileIdentity)?
     #endif
     @State private var profile: SiloClient.ProfileIdentity?
-    @State private var loadedScope: Scope?
+    @State private var loadedQuery: Query?
     @State private var listing: Listing?
     @State private var loadedLetterIndex = false
     @State private var letterIndex: SiloLibraryLetterIndex?
@@ -719,6 +719,11 @@ private struct SiloCatalogView: View {
     @State private var cursorRestartedForRequest: UUID?
     @State private var scrollTarget: ScrollTarget?
     @State private var showsAlphabetPicker = false
+
+    private struct Query: Equatable {
+        let scope: Scope
+        let browseOptions: SiloLibraryBrowseOptions
+    }
 
     private struct Listing {
         var titles: [SiloTitle] = []
@@ -746,22 +751,33 @@ private struct SiloCatalogView: View {
         return .init(accountID: accountScope, libraryID: library.id, genreID: nil)
     }
 
-    private var alphabetPreference: Binding<Bool> {
+    private var options: LibraryBrowsingPreferences.Options {
+        guard let preferenceScope else { return .init(sort: .title, filters: .init(), layout: .grid) }
+        return LibraryBrowsingPreferences(data: browsingData).options(scope: preferenceScope, initialFilter: .all)
+    }
+
+    private func option<Value>(_ keyPath: WritableKeyPath<LibraryBrowsingPreferences.Options, Value>) -> Binding<Value> {
         Binding {
-            guard let preferenceScope else { return false }
-            return LibraryBrowsingPreferences(data: browsingData).options(scope: preferenceScope, initialFilter: .all).showsAlphabet
-        } set: { enabled in
+            options[keyPath: keyPath]
+        } set: { value in
             guard let preferenceScope else { return }
+            var updated = options
+            updated[keyPath: keyPath] = value
             var preferences = LibraryBrowsingPreferences(data: browsingData)
-            var options = preferences.options(scope: preferenceScope, initialFilter: .all)
-            options.showsAlphabet = enabled
-            preferences.save(options, scope: preferenceScope)
+            preferences.save(updated, scope: preferenceScope)
             browsingData = preferences.data
         }
     }
 
-    private var showsAlphabet: Bool { alphabetPreference.wrappedValue }
-    private var canJump: Bool { showsAlphabet && profile != nil && listing?.titles.isEmpty == false }
+    private var query: Query {
+        let current = options
+        return Query(scope: scope, browseOptions: .init(sort: current.sort, filters: current.filters))
+    }
+
+    private var alphabetApplies: Bool { preferenceScope != nil && options.sort == .title }
+    private var showsAlphabet: Bool { alphabetApplies && options.showsAlphabet }
+    private var currentListing: Listing? { loadedQuery == query ? listing : nil }
+    private var canJump: Bool { showsAlphabet && profile != nil && currentListing?.titles.isEmpty == false }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -782,20 +798,21 @@ private struct SiloCatalogView: View {
         .toolbar { alphabetControls }
         #else
         .sheet(isPresented: $showsAlphabetPicker, onDismiss: {
-            guard let letter = deferredTVLetter else { return }
+            guard let selection = deferredTVLetter else { return }
             deferredTVLetter = nil
-            jump(letter)
+            if selection.query == query, selection.profile == profile { jump(selection.letter) }
         }) { alphabetPicker }
         #endif
-        .task(id: scope) {
-            if case .search = scope {
+        .task(id: query) {
+            let requested = query
+            if case .search = requested.scope {
                 do { try await Task.sleep(for: .milliseconds(300)) }
                 catch { return }
             }
-            guard let selected = await client.activeProfile, !Task.isCancelled else { return }
-            if selected != profile || loadedScope != scope { listing = nil }
+            guard let selected = await client.activeProfile, !Task.isCancelled, requested == query else { return }
+            if selected != profile || loadedQuery != requested { listing = nil }
             profile = selected
-            loadedScope = scope
+            loadedQuery = requested
             if listing == nil { await load(cursor: nil, profile: selected, id: beginWork()) }
         }
         .refreshable {
@@ -812,7 +829,7 @@ private struct SiloCatalogView: View {
 
     private var catalogScroll: some View {
         ScrollView {
-            if let listing, !listing.titles.isEmpty {
+            if let listing = currentListing, !listing.titles.isEmpty {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 16)], spacing: 18) {
                     ForEach(listing.titles) { title in
                         titleLink(title)
@@ -824,12 +841,12 @@ private struct SiloCatalogView: View {
                         .disabled(loading)
                         .padding(.bottom)
                 }
-            } else if let listing, listing.titles.isEmpty, error == nil {
+            } else if let listing = currentListing, listing.titles.isEmpty, error == nil {
                 ContentUnavailableView("No Titles", systemImage: "rectangle.stack")
             }
-            if let error {
-                SiloLoadError(message: error) { startLoading(cursor: listing?.nextCursor) }
-            } else if loading || listing == nil {
+            if let error, loadedQuery == query {
+                SiloLoadError(message: error) { startLoading(cursor: currentListing?.nextCursor) }
+            } else if loading || currentListing == nil {
                 ProgressView("Loading Titles…").padding()
             }
         }
@@ -873,7 +890,11 @@ private struct SiloCatalogView: View {
     @ViewBuilder private var alphabetControls: some View {
         if preferenceScope != nil {
             Menu("View Options", systemImage: "line.3.horizontal.decrease") {
-                Toggle("Show Alphabet", isOn: alphabetPreference)
+                Picker("Sort By", selection: option(\.sort)) {
+                    ForEach(LibrarySort.allCases) { Text($0.title).tag($0) }
+                }
+                if alphabetApplies { Toggle("Show Alphabet", isOn: option(\.showsAlphabet)) }
+                LibraryPlayedFilterMenu(filters: option(\.filters))
             }
             .accessibilityIdentifier("silo.library.view-options")
         }
@@ -891,7 +912,7 @@ private struct SiloCatalogView: View {
     private var alphabetPicker: some View {
         LibraryAlphabetPicker { letter in
             #if os(tvOS)
-            deferredTVLetter = letter
+            if let profile { deferredTVLetter = (letter, query, profile) }
             #else
             jump(letter)
             #endif
@@ -924,21 +945,21 @@ private struct SiloCatalogView: View {
 
     private func requireCurrent(_ id: UUID, profile expected: SiloClient.ProfileIdentity) async throws {
         try Task.checkCancellation()
-        guard id == requestID, loadedScope == scope, profile == expected,
-              await client.activeProfile == expected, id == requestID else {
+        guard id == requestID, loadedQuery == query, profile == expected,
+              await client.activeProfile == expected, id == requestID, loadedQuery == query else {
             throw CancellationError()
         }
         try Task.checkCancellation()
     }
 
     private func report(_ error: any Error, id: UUID) {
-        if id == requestID, !Task.isCancelled, !(error is CancellationError), !onSessionError(error) {
+        if id == requestID, loadedQuery == query, !Task.isCancelled, !(error is CancellationError), !onSessionError(error) {
             self.error = error.localizedDescription
         }
     }
 
     private func startLoading(cursor: String?) {
-        guard let profile, !loading else { return }
+        guard let profile, loadedQuery == query, !loading else { return }
         let id = beginWork()
         work = Task { await load(cursor: cursor, profile: profile, id: id) }
     }
@@ -958,7 +979,8 @@ private struct SiloCatalogView: View {
         switch scope {
         case .library(let library):
             do {
-                result = try await client.catalog(library: library, cursor: cursor, forProfile: profile)
+                result = try await client.catalog(library: library, cursor: cursor,
+                                                  browseOptions: query.browseOptions, forProfile: profile)
             } catch SiloClientError.invalidCatalogCursor where cursor != nil {
                 try await restartCatalog(profile: profile, id: id)
                 return
@@ -986,13 +1008,15 @@ private struct SiloCatalogView: View {
 
     private func jump(_ letter: String) {
         guard canJump, let profile, case .library(let library) = scope else { return }
+        let browseOptions = query.browseOptions
         let id = beginWork(jump: true)
         work = Task {
             defer { endWork(id) }
             do {
                 let matches = { (title: SiloTitle) in LibraryAlphabet.bucket(forTitle: title.catalogSortTitle) == letter }
                 if letter != LibraryAlphabet.all, listing?.titles.contains(where: matches) != true {
-                    try await prepareWindow(for: letter, library: library, profile: profile, id: id)
+                    try await prepareWindow(for: letter, library: library, browseOptions: browseOptions,
+                                            profile: profile, id: id)
                 }
                 let found = await LibraryAlphabet.findTarget(letter, rows: { listing?.titles ?? [] },
                     bucket: { LibraryAlphabet.bucket(forTitle: $0.catalogSortTitle) }, loadNextPage: {
@@ -1004,7 +1028,7 @@ private struct SiloCatalogView: View {
                             report(error, id: id)
                             return false
                         }
-                    }, isCurrent: { id == requestID && showsAlphabet })
+                    }, isCurrent: { id == requestID && loadedQuery == query && showsAlphabet })
                 let target = cursorRestartedForRequest == id ? listing?.titles.first(where: matches) : found
                 if let target {
                     try await requireCurrent(id, profile: profile)
@@ -1016,15 +1040,15 @@ private struct SiloCatalogView: View {
         }
     }
 
-    private func prepareWindow(for letter: String, library: SiloLibrary,
+    private func prepareWindow(for letter: String, library: SiloLibrary, browseOptions: SiloLibraryBrowseOptions,
                                profile: SiloClient.ProfileIdentity, id: UUID) async throws {
         if !loadedLetterIndex {
             do {
-                let index = try await client.libraryLetters(library: library, forProfile: profile)
+                let index = try await client.libraryLetters(library: library, browseOptions: browseOptions, forProfile: profile)
                 try await requireCurrent(id, profile: profile)
                 letterIndex = index
             } catch {
-                if id == requestID, !Task.isCancelled, onSessionError(error) { throw CancellationError() }
+                if id == requestID, loadedQuery == query, !Task.isCancelled, onSessionError(error) { throw CancellationError() }
                 try await requireCurrent(id, profile: profile)
             }
             loadedLetterIndex = true
@@ -1041,7 +1065,8 @@ private struct SiloCatalogView: View {
                 pages = try await withThrowingTaskGroup(of: (Int, SiloCatalogPage).self) { group in
                     for offset in offsets {
                         group.addTask {
-                            let page = try await client.catalog(library: library, cursor: window, seek: offset, forProfile: profile)
+                            let page = try await client.catalog(library: library, cursor: window, seek: offset,
+                                                                browseOptions: browseOptions, forProfile: profile)
                             return (offset, page)
                         }
                     }
@@ -1053,7 +1078,7 @@ private struct SiloCatalogView: View {
                 try await restartCatalog(profile: profile, id: id)
                 return
             } catch {
-                if id == requestID, !Task.isCancelled, onSessionError(error) { throw CancellationError() }
+                if id == requestID, loadedQuery == query, !Task.isCancelled, onSessionError(error) { throw CancellationError() }
                 try await requireCurrent(id, profile: profile)
                 return
             }
