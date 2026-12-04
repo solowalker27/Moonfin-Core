@@ -1055,7 +1055,8 @@ struct HomeView: View {
         let local = includesLibrary ? ((try? await server.mediaBarTitles(request.settings, hidesWatched: request.hidesWatched)) ?? []) : []
         guard !Task.isCancelled, featuredSourceLoad == request else { return }
         featuredSource = (request, NativeMediaBarExternalSources.combine(library: local.map(NativeMediaBarSlide.local),
-                                                                         outside: outside, includesLibrary: includesLibrary))
+                                                                         outside: outside, includesLibrary: includesLibrary,
+                                                                         count: request.settings.itemCount))
     }
 
     private func openFeatured(_ slide: NativeMediaBarSlide) {

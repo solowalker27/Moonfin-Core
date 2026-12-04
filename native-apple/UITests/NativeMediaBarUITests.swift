@@ -378,6 +378,58 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
+    func testAuthenticatedMediaBarAppliesGenreExclusionsBeforeTheRequestedTitleCount() throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_MEDIA_BAR_FILTERS_FIXTURE_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the authenticated native Media Bar count and genre fixture.")
+        }
+        continueAfterFailure = false
+        let app = launch(arguments: ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"])
+        let server = app.textFields["login.address"]
+        let username = app.textFields["login.username"]
+        for _ in 0..<16 where !server.exists { app.swipeUp(velocity: .fast) }
+        tap(server, in: app)
+        server.typeText(url.appendingPathComponent("scope").absoluteString)
+        tap(username, in: app)
+        username.typeText("fixture-viewer")
+        tap(app.buttons["login.signIn"], in: app)
+
+        let featured = app.buttons["catalog.featured"]
+        XCTAssertTrue(featured.waitForExistence(timeout: 12))
+        XCTAssertEqual(featured.label, "Existing Featured Film")
+        tap(openMediaBarSetting(in: app), in: app)
+        let auto = app.switches["settings.mediaBar.autoAdvance"]
+        for _ in 0..<5 where !auto.isHittable { app.swipeUp() }
+        auto.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.5)).tap()
+        XCTAssertEqual(auto.value as? String, "0")
+        for _ in 0..<5 where !app.buttons["settings.mediaBar.sources"].isHittable { app.swipeDown() }
+        tap(app.buttons["settings.mediaBar.sources"], in: app)
+        tap(element("settings.mediaBar.source", in: app), in: app)
+        tap(app.buttons["Recently Released"], in: app)
+        tap(element("settings.mediaBar.count", in: app), in: app)
+        tap(app.buttons["5"], in: app)
+        tap(element("settings.mediaBar.library.primary", in: app), in: app)
+        tap(app.buttons["settings.mediaBar.excludedGenres"], in: app)
+        tap(app.buttons["settings.mediaBar.genre.Horror"], in: app)
+        tap(app.navigationBars["Excluded Genres"].buttons.firstMatch, in: app)
+        tap(app.buttons["settings.mediaBar.sources.save"], in: app)
+        tap(app.navigationBars["Media Bar"].buttons.firstMatch, in: app)
+        openTab("Home", in: app)
+
+        let films = [2, 3, 5, 6, 7].map { "Filter Fixture Film \($0)" }
+        let loaded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", films[0]), object: featured)
+        XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 15), .completed)
+        let position = app.staticTexts["home.mediaBar.position"]
+        for (index, title) in films.enumerated() {
+            XCTAssertEqual(featured.label, title)
+            XCTAssertEqual(position.label, "\(index + 1) of 5")
+            tap(app.buttons["home.mediaBar.next"], in: app)
+        }
+        XCTAssertEqual(featured.label, films[0])
+        verifyFeaturedTitleOpens(featured, title: films[0], in: app)
+    }
+
+    @MainActor
     func testAuthenticatedExternalListUsesLibraryAndOutsideDestinationsWithoutPosterFallback() throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_MEDIA_BAR_EXTERNAL_FIXTURE_URL"],
               let url = URL(string: address), url.host == "127.0.0.1" else {

@@ -20,6 +20,10 @@ struct NativeMediaBarSourceSettings: Codable, Equatable, Sendable {
         }
     }
 
+    enum ItemCount: Int, Codable, CaseIterable, Sendable {
+        case five = 5, ten = 10, fifteen = 15, twenty = 20, twentyFive = 25, thirty = 30
+    }
+
     enum ReleaseDays: Int, Codable, CaseIterable, Sendable {
         case seven = 7, fourteen = 14, thirty = 30, sixty = 60, ninety = 90
 
@@ -34,17 +38,22 @@ struct NativeMediaBarSourceSettings: Codable, Equatable, Sendable {
     var releaseDays: ReleaseDays
     var collectionIDs: Set<String>
     var externalChartIDs: Set<String>
+    var itemCount: ItemCount
+    var excludedGenres: Set<String>
 
-    private enum CodingKeys: String, CodingKey { case source, content, libraryIDs, releaseDays, collectionIDs, externalChartIDs }
+    private enum CodingKeys: String, CodingKey { case source, content, libraryIDs, releaseDays, collectionIDs, externalChartIDs, itemCount, excludedGenres }
 
     init(source: Source = .random, content: Content = .both, libraryIDs: Set<String> = [],
-         releaseDays: ReleaseDays = .thirty, collectionIDs: Set<String> = [], externalChartIDs: Set<String> = []) {
+         releaseDays: ReleaseDays = .thirty, collectionIDs: Set<String> = [], externalChartIDs: Set<String> = [],
+         itemCount: ItemCount = .ten, excludedGenres: Set<String> = []) {
         self.source = source
         self.content = content
         self.libraryIDs = libraryIDs
         self.releaseDays = releaseDays
         self.collectionIDs = collectionIDs
         self.externalChartIDs = externalChartIDs
+        self.itemCount = itemCount
+        self.excludedGenres = excludedGenres
     }
 
     init(from decoder: Decoder) throws {
@@ -54,7 +63,9 @@ struct NativeMediaBarSourceSettings: Codable, Equatable, Sendable {
                   libraryIDs: (try? fields.decode(Set<String>.self, forKey: .libraryIDs)) ?? [],
                   releaseDays: (try? fields.decode(ReleaseDays.self, forKey: .releaseDays)) ?? .thirty,
                   collectionIDs: (try? fields.decode(Set<String>.self, forKey: .collectionIDs)) ?? [],
-                  externalChartIDs: (try? fields.decode(Set<String>.self, forKey: .externalChartIDs)) ?? [])
+                  externalChartIDs: (try? fields.decode(Set<String>.self, forKey: .externalChartIDs)) ?? [],
+                  itemCount: (try? fields.decode(ItemCount.self, forKey: .itemCount)) ?? .ten,
+                  excludedGenres: (try? fields.decode(Set<String>.self, forKey: .excludedGenres)) ?? [])
     }
 
     static func eligibleLibraries(in libraries: [MediaItem]) -> [MediaItem] {
@@ -94,11 +105,18 @@ struct NativeMediaBarSourceSettings: Codable, Equatable, Sendable {
         return selected.isEmpty ? available : selected
     }
 
-    static func eligibleTitles(in items: [MediaItem], types: [String], hidesWatched: Bool) -> [MediaItem] {
+    static func includesGenres(_ genres: [String]?, excluding names: Set<String>) -> Bool {
+        guard !names.isEmpty, let genres else { return true }
+        return genres.allSatisfy { !names.contains($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    }
+
+    static func eligibleTitles(in items: [MediaItem], types: [String], hidesWatched: Bool,
+                               excludedGenres: Set<String> = []) -> [MediaItem] {
         var seen = Set<String>()
         return items.filter { item in
             guard !item.id.isEmpty, types.contains(item.type),
-                  item.backdropImageTags?.contains(where: { !$0.isEmpty }) == true else { return false }
+                  item.backdropImageTags?.contains(where: { !$0.isEmpty }) == true,
+                  includesGenres(item.genres, excluding: excludedGenres) else { return false }
             let watched = item.userData?.played == true ||
                 (item.type == "Series" && (item.childCount.map { $0 > 0 } ?? true)
                     && item.userData?.unplayedItemCount.map { $0 <= 0 } == true)
@@ -159,6 +177,13 @@ enum NativeMediaBarQuery: Sendable {
 }
 
 extension MediaServer {
+    func mediaBarGenreNames() async throws -> [String] {
+        let libraries = session.kind == .plex ? try await navigationLibraries() : []
+        let available = try await GenreBrowser(server: self).allGenres(libraries: libraries)
+        let names = available.map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return Set(names.filter { !$0.isEmpty }).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
     func mediaBarCollections() async throws -> [MediaItem] {
         let lists = try await LibraryListsClient(server: self).lists(.collection, limit: NativeMediaBarQuery.collectionLimit)
         return Array(NativeMediaBarSourceSettings.eligibleCollections(in: lists).prefix(NativeMediaBarQuery.collectionLimit))
@@ -171,7 +196,8 @@ extension MediaServer {
         let libraries = settings.libraryIDs.isEmpty && hasSelectedCollections ? [] : try await navigationLibraries()
         let parents = settings.parents(libraries: libraries, collections: collections)
         let ordered = settings.source == .random || settings.source == .newReleases ? parents.shuffled() : parents
-        let recent = try await mediaBarBatches(ordered) { parent in
+        let minimumPool = settings.itemCount.rawValue * 2
+        let recent = try await mediaBarBatches(ordered, minimumPool: minimumPool) { parent in
             let itemTypes = settings.itemTypes(in: parent)
             if settings.source == .newReleases {
                 guard itemTypes.contains("Series") else { return [] }
@@ -182,29 +208,31 @@ extension MediaServer {
                 let series = try await page(.mediaBar(.series(ids: ids))).items
                 let allowed = Set(ids)
                 return NativeMediaBarSourceSettings.eligibleTitles(in: series.filter { allowed.contains($0.id) },
-                                                                   types: ["Series"], hidesWatched: false)
+                                                                   types: ["Series"], hidesWatched: false,
+                                                                   excludedGenres: settings.excludedGenres)
             }
             return try await mediaBarTitles(in: parent, types: itemTypes, source: settings.source,
-                                           now: now, hidesWatched: hidesWatched)
+                                           now: now, hidesWatched: hidesWatched, excludedGenres: settings.excludedGenres)
         }
         let items: [MediaItem]
         if settings.source == .newReleases && recent.items.isEmpty {
-            items = try await mediaBarBatches(recent.accessible) { parent in
+            items = try await mediaBarBatches(recent.accessible, minimumPool: minimumPool) { parent in
                 try await mediaBarTitles(in: parent, types: settings.itemTypes(in: parent), source: .random,
-                                         now: now, hidesWatched: false)
+                                         now: now, hidesWatched: false, excludedGenres: settings.excludedGenres)
             }.items
         } else {
             items = recent.items
         }
-        return FeaturedMediaBarSelection.titles(in: items)
+        return FeaturedMediaBarSelection.titles(in: items, limit: settings.itemCount)
     }
 
     private func mediaBarTitles(in parent: MediaItem, types: [String], source: NativeMediaBarSourceSettings.Source,
-                                now: Date, hidesWatched: Bool) async throws -> [MediaItem] {
+                                now: Date, hidesWatched: Bool, excludedGenres: Set<String>) async throws -> [MediaItem] {
         let items = try await page(.mediaBar(.titles(parent: .init(parent), types: types, source: source,
                                                     now: now, hidesWatched: hidesWatched))).items
         let eligible = NativeMediaBarSourceSettings.eligibleTitles(in: items, types: types,
-                                                                   hidesWatched: hidesWatched && source.isDated)
+                                                                   hidesWatched: hidesWatched && source.isDated,
+                                                                   excludedGenres: excludedGenres)
         switch source {
         case .random: return eligible.shuffled()
         case .recentlyReleased:
@@ -215,7 +243,7 @@ extension MediaServer {
         }
     }
 
-    private func mediaBarBatches(_ parents: [MediaItem],
+    private func mediaBarBatches(_ parents: [MediaItem], minimumPool: Int,
                                  load: @escaping @Sendable (MediaItem) async throws -> [MediaItem]) async throws
         -> (items: [MediaItem], accessible: [MediaItem]) {
         var result: [MediaItem] = []
@@ -246,7 +274,7 @@ extension MediaServer {
                 result += items
                 accessible.append(parents[index])
             }
-            if Set(result.map(\.id)).count >= 20 { break }
+            if Set(result.map(\.id)).count >= minimumPool { break }
         }
         try Task.checkCancellation()
         return (result, accessible)

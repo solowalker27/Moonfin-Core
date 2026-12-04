@@ -50,33 +50,36 @@ enum NativeMediaBarSlide: Identifiable, Hashable, Sendable {
 }
 
 enum NativeMediaBarExternalSources {
-    private static let slideLimit = 10
-
     static func selectedCharts(from charts: [ExternalChart], settings: NativeMediaBarSourceSettings,
                                availability: ExternalChartsAvailability, kidsMode: KidsModePolicy) -> [ExternalChart] {
         charts.filter { settings.externalChartIDs.contains($0.id) && $0.isAvailable(availability, kidsMode: kidsMode) }
     }
 
-    static func eligible(_ titles: [ExternalChartTitle], content: NativeMediaBarSourceSettings.Content) -> [ExternalChartTitle] {
+    static func eligible(_ titles: [ExternalChartTitle], content: NativeMediaBarSourceSettings.Content,
+                         excludedGenres: Set<String> = []) -> [ExternalChartTitle] {
         var seen = Set<String>()
-        return titles.filter { content.itemTypes.contains($0.libraryType) && seen.insert($0.id).inserted }
+        return titles.filter {
+            content.itemTypes.contains($0.libraryType)
+                && NativeMediaBarSourceSettings.includesGenres($0.genres, excluding: excludedGenres)
+                && seen.insert($0.id).inserted
+        }
     }
 
-    static func candidates(_ batches: [([ExternalChartTitle], Bool)], content: NativeMediaBarSourceSettings.Content)
-        -> [(title: ExternalChartTitle, showsUserRatings: Bool)] {
+    static func candidates(_ batches: [([ExternalChartTitle], Bool)], content: NativeMediaBarSourceSettings.Content,
+                           excludedGenres: Set<String> = []) -> [(title: ExternalChartTitle, showsUserRatings: Bool)] {
         var seen = Set<String>()
         return batches.flatMap { items, showsUserRatings in
-            eligible(items, content: content).filter { seen.insert($0.id).inserted }
+            eligible(items, content: content, excludedGenres: excludedGenres).filter { seen.insert($0.id).inserted }
                 .map { ($0, showsUserRatings) }
         }
     }
 
     static func combine(library: [NativeMediaBarSlide], outside: [NativeMediaBarSlide],
-                        includesLibrary: Bool) -> [NativeMediaBarSlide] {
-        if outside.isEmpty { return library }
+                        includesLibrary: Bool, count: NativeMediaBarSourceSettings.ItemCount = .ten) -> [NativeMediaBarSlide] {
+        if outside.isEmpty { return Array(library.prefix(count.rawValue)) }
         let pool = includesLibrary ? (library + outside).shuffled() : outside
         var seen = Set<String>()
-        return Array(pool.filter { seen.insert($0.id).inserted }.prefix(slideLimit))
+        return Array(pool.filter { seen.insert($0.id).inserted }.prefix(count.rawValue))
     }
 
     static func load(settings: NativeMediaBarSourceSettings, charts: [ExternalChart], client: ExternalChartsClient,
@@ -91,7 +94,10 @@ enum NativeMediaBarExternalSources {
             let items = (try? await client.load(chart: chart, region: location.region, language: location.language)) ?? []
             batches.append((items, chart.showsUserRatings))
         }
-        let pool = Array(candidates(batches, content: settings.content).shuffled().prefix(slideLimit * 2))
+        let excluded = settings.excludedGenres
+        let slideLimit = settings.itemCount.rawValue
+        let pool = Array(candidates(batches, content: settings.content, excludedGenres: excluded)
+            .shuffled().prefix(slideLimit * 2))
         var slides: [NativeMediaBarSlide] = []
         for start in stride(from: 0, to: pool.count, by: 4) {
             try Task.checkCancellation()
@@ -101,13 +107,17 @@ enum NativeMediaBarExternalSources {
                     let (title, showsUserRatings) = pool[position]
                     group.addTask {
                         let owned = try? await client.ownedTitle(title)
-                        if let slide = NativeMediaBarSlide.fromChart(title, owned: owned, fallbackBackdrop: nil,
-                                                                     showsUserRatings: showsUserRatings) {
-                            return (position, slide)
+                        guard NativeMediaBarSourceSettings.includesGenres(owned?.genres, excluding: excluded),
+                              !Task.isCancelled else { return (position, nil) }
+                        let slide = NativeMediaBarSlide.fromChart(title, owned: owned, fallbackBackdrop: nil,
+                                                                   showsUserRatings: showsUserRatings)
+                        let needsGenres = !excluded.isEmpty && title.genres.isEmpty
+                        guard availability.tmdb, slide == nil || needsGenres else { return (position, slide) }
+                        let details = try? await client.mediaBarDetails(for: title, requiresGenres: needsGenres)
+                        guard NativeMediaBarSourceSettings.includesGenres(details?.genres, excluding: excluded) else {
+                            return (position, nil)
                         }
-                        guard availability.tmdb, !Task.isCancelled else { return (position, nil) }
-                        let artwork = try? await client.mediaBarArtwork(for: title)
-                        return (position, NativeMediaBarSlide.fromChart(title, owned: owned, fallbackBackdrop: artwork,
+                        return (position, NativeMediaBarSlide.fromChart(title, owned: owned, fallbackBackdrop: details?.backdrop,
                                                                         showsUserRatings: showsUserRatings))
                     }
                 }
@@ -121,6 +131,6 @@ enum NativeMediaBarExternalSources {
             if slides.count >= slideLimit { break }
         }
         try Task.checkCancellation()
-        return combine(library: [], outside: slides, includesLibrary: false)
+        return combine(library: [], outside: slides, includesLibrary: false, count: settings.itemCount)
     }
 }

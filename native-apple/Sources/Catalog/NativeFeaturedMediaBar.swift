@@ -6,13 +6,13 @@ struct FeaturedMediaBarSelection {
 
     private var selectedID: String?
 
-    static func titles(in items: [MediaItem]) -> [MediaItem] {
+    static func titles(in items: [MediaItem], limit: NativeMediaBarSourceSettings.ItemCount = .ten) -> [MediaItem] {
         var seen: Set<String> = []
         var featured: [MediaItem] = []
         for item in items where !item.id.isEmpty && (item.type == "Movie" || item.type == "Series") {
             guard seen.insert(item.id).inserted else { continue }
             featured.append(item)
-            if featured.count == 10 { break }
+            if featured.count == limit.rawValue { break }
         }
         return featured
     }

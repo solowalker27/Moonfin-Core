@@ -50,6 +50,15 @@ struct NativeMediaBarSourceView: View {
                 .pickerStyle(.menu)
                 #endif
                 .accessibilityIdentifier("settings.mediaBar.content")
+                Picker("Title Count", selection: $settings.itemCount) {
+                    ForEach(NativeMediaBarSourceSettings.ItemCount.allCases, id: \.self) { count in
+                        Text(count.rawValue, format: .number.grouping(.never)).tag(count)
+                    }
+                }
+                #if os(iOS)
+                .pickerStyle(.menu)
+                #endif
+                .accessibilityIdentifier("settings.mediaBar.count")
             }
             Section {
                 if couldNotLoad {
@@ -105,6 +114,18 @@ struct NativeMediaBarSourceView: View {
             } footer: {
                 Text("When you leave sources unselected, Moonfin uses all eligible libraries.")
             }
+            Section {
+                NavigationLink {
+                    NativeMediaBarGenrePicker(accounts: accounts, session: session, selection: $settings.excludedGenres)
+                } label: {
+                    LabeledContent("Excluded Genres") {
+                        if !settings.excludedGenres.isEmpty {
+                            Text("\(settings.excludedGenres.count) excluded")
+                        }
+                    }
+                }
+                .accessibilityIdentifier("settings.mediaBar.excludedGenres")
+            }
         }
         .navigationTitle("Media Bar Sources")
         .toolbar {
@@ -141,6 +162,58 @@ struct NativeMediaBarSourceView: View {
             let available = try await MediaServer(session: session).navigationLibraries()
             guard !Task.isCancelled, accounts.active == session else { return }
             libraries = NativeMediaBarSourceSettings.eligibleLibraries(in: available)
+        } catch {
+            guard !Task.isCancelled, accounts.active == session else { return }
+            couldNotLoad = true
+        }
+    }
+}
+
+private struct NativeMediaBarGenrePicker: View {
+    let accounts: Accounts
+    let session: ServerSession
+    @Binding var selection: Set<String>
+    @State private var genres: [String]?
+    @State private var couldNotLoad = false
+    @State private var search = ""
+
+    var body: some View {
+        List {
+            if couldNotLoad {
+                Button("Retry Loading Genres") { Task { await loadGenres() } }
+            } else if let genres {
+                if genres.isEmpty { Text("No genres").foregroundStyle(.secondary) }
+                let visible = search.isEmpty ? genres : genres.filter { $0.localizedStandardContains(search) }
+                ForEach(visible, id: \.self) { name in
+                    Button {
+                        guard accounts.active == session else { return }
+                        if !selection.insert(name).inserted { selection.remove(name) }
+                    } label: {
+                        HStack {
+                            Text(name)
+                            Spacer()
+                            if selection.contains(name) { Image(systemName: "checkmark").accessibilityHidden(true) }
+                        }
+                    }
+                    .accessibilityAddTraits(selection.contains(name) ? [.isSelected] : [])
+                    .accessibilityIdentifier("settings.mediaBar.genre.\(name)")
+                }
+            } else {
+                ProgressView("Loading Genres")
+            }
+        }
+        .navigationTitle("Excluded Genres")
+        .searchable(text: $search, prompt: "Search Genres")
+        .task(id: session) { await loadGenres() }
+    }
+
+    private func loadGenres() async {
+        guard accounts.active == session else { return }
+        couldNotLoad = false
+        do {
+            let available = try await MediaServer(session: session).mediaBarGenreNames()
+            guard !Task.isCancelled, accounts.active == session else { return }
+            genres = available
         } catch {
             guard !Task.isCancelled, accounts.active == session else { return }
             couldNotLoad = true

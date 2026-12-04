@@ -53,8 +53,8 @@ struct ExternalChartsClient: Sendable {
         return chart.sorting.apply(to: titles, order: chart.order)
     }
 
-    func mediaBarArtworkRequest(for title: ExternalChartTitle) throws -> URLRequest? {
-        guard title.backdropURL == nil else { return nil }
+    func mediaBarArtworkRequest(for title: ExternalChartTitle, requiresGenres: Bool = false) throws -> URLRequest? {
+        guard title.backdropURL == nil || (requiresGenres && title.genres.isEmpty) else { return nil }
         let id: URLQueryItem
         if let tmdb = title.tmdbID, tmdb > 0 {
             id = URLQueryItem(name: "tmdbId", value: String(tmdb))
@@ -70,10 +70,9 @@ struct ExternalChartsClient: Sendable {
         return request
     }
 
-    func mediaBarArtwork(for title: ExternalChartTitle) async throws -> URL? {
-        guard let request = try mediaBarArtworkRequest(for: title) else { return title.backdropURL }
-        let details = try JSONDecoder().decode(ExternalChartMediaBarDetails.self, from: await connection.send(request))
-        return details.backdrop
+    func mediaBarDetails(for title: ExternalChartTitle, requiresGenres: Bool) async throws -> ExternalChartMediaBarDetails? {
+        guard let request = try mediaBarArtworkRequest(for: title, requiresGenres: requiresGenres) else { return nil }
+        return try JSONDecoder().decode(ExternalChartMediaBarDetails.self, from: await connection.send(request))
     }
 
     func ownedTitles(_ titles: [ExternalChartTitle]) async throws -> [String: MediaItem] {
@@ -393,12 +392,14 @@ private struct ExternalChartRecord: Decodable {
     }
 }
 
-private struct ExternalChartMediaBarDetails: Decodable {
+struct ExternalChartMediaBarDetails: Decodable {
     let backdrop: URL?
+    let genres: [String]
 
     init(from decoder: any Decoder) throws {
         let details = try ExternalChartWire(decoder)
         backdrop = ExternalChartRecord.artwork(details.text("backdropPath") ?? details.text("backdropUrl"), size: "w1280")
+        genres = details.value("genres", as: [String].self) ?? []
     }
 }
 
