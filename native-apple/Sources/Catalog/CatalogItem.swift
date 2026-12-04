@@ -122,6 +122,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
     var mediaSources: [Source]?
     var mediaStreams: PlaybackInformation.MediaStreams?
     var preferredMediaSourceID: String?
+    var preferredTrackSelection: PlaybackTrackSelection?
     var playlistEntryID: String?
     var parentID: String?
     var guid: String?

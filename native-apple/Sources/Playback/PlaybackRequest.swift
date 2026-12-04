@@ -26,6 +26,7 @@ struct PlaybackRequest: Identifiable {
     var audiobookArtworkURL: URL?
     var unpauseRewind: PlaybackRewindInterval = .disabled
     var cinemaPreroll: CinemaPreroll? = nil
+    var trackSelection: PlaybackTrackSelection? = nil
 
     var id: String { (serverURL?.absoluteString ?? "") + "#" + itemID }
 

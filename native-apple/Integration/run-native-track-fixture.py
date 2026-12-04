@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 from tempfile import TemporaryDirectory
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 
 ITEM = "11111111111111111111111111111111"
@@ -22,7 +22,7 @@ TITLE = {"Id": ITEM, "Name": "Native Track Fixture", "Type": "Movie", "RunTimeTi
 def fixture_media(folder):
     movie = folder / "tracks.mp4"
     captions = []
-    for language, text in [("english", "English embedded caption"), ("french", "French embedded caption")]:
+    for language, text in [("english", "English embedded caption"), ("french", "Bonjour")]:
         path = folder / f"{language}.srt"
         path.write_text(f"1\n00:00:03,000 --> 00:00:30,000\n{text}\n")
         captions.append(path)
@@ -41,6 +41,49 @@ def fixture_media(folder):
         "-c:a", "aac", "-c:s", "mov_text", "-movflags", "+faststart", str(movie),
     ], check=True)
     return movie.read_bytes()
+
+
+def fixture_renditions(folder):
+    # Portable bitmap of BONJOUR, so this fixture can burn in the caption without libass.
+    caption_rows = [
+        "1110 0110 1001 0011 0110 1001 1110",
+        "1001 1001 1101 0001 1001 1001 1001",
+        "1001 1001 1101 0001 1001 1001 1001",
+        "1110 1001 1011 0001 1001 1001 1110",
+        "1001 1001 1011 0001 1001 1001 1010",
+        "1001 1001 1001 1001 1001 1001 1001",
+        "1110 0110 1001 0110 0110 0110 1001",
+    ]
+    caption = folder / "french-caption.pgm"
+    pixels = bytes(255 if bit == "1" else 0 for row in caption_rows for bit in row)
+    caption.write_bytes(f"P5\n{len(caption_rows[0])} {len(caption_rows)}\n255\n".encode() + pixels)
+    commands = {
+        "japanese-off.mp4": ["-map", "0:v:0", "-map", "0:a:1", "-c", "copy"],
+        "french.mp4": ["-loop", "1", "-framerate", "12", "-i", caption.name, "-filter_complex",
+                       "[1:v]scale=iw*3:ih*3:flags=neighbor[caption];"
+                       "[0:v][caption]overlay=(W-w)/2:H-h-20:enable='between(t,3,30)'[video]",
+                       "-map", "[video]", "-map", "0:a:0", "-c:v", "libx264", "-preset", "ultrafast",
+                       "-pix_fmt", "yuv420p", "-c:a", "copy", "-shortest"],
+    }
+    renditions = {}
+    query = urlencode({"api_key": TOKEN, "MediaSourceId": ALTERNATE, "PlaySessionId": SESSION})
+    for name, arguments in commands.items():
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "tracks.mp4", *arguments,
+                        "-movflags", "+faststart", name], cwd=folder, check=True)
+        prefix = Path(name).stem
+        playlist = f"{prefix}.m3u8"
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", name, "-c", "copy", "-f", "hls",
+                        "-hls_time", "3", "-hls_playlist_type", "vod", "-hls_segment_filename", f"{prefix}-%02d.ts",
+                        playlist], cwd=folder, check=True)
+        lines = (folder / playlist).read_text().splitlines()
+        local_urls = []
+        for line in lines:
+            if line and not line.startswith("#"):
+                renditions[line] = (folder / line).read_bytes()
+                line += "?" + query
+            local_urls.append(line)
+        renditions[playlist] = ("\n".join(local_urls) + "\n").encode()
+    return renditions
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -63,19 +106,20 @@ class Fixture(BaseHTTPRequestHandler):
     def authorized(self):
         return f'Token="{TOKEN}"' in self.headers.get("Authorization", "")
 
-    def serve_movie(self):
-        media = self.server.movie
+    def serve_movie(self, media=None, mime="video/mp4"):
+        if media is None:
+            media = self.server.movie
         headers = {"Accept-Ranges": "bytes"}
         requested = self.headers.get("Range")
         match = re.fullmatch(r"bytes=(\d+)-(\d*)", requested or "")
         if not match:
-            return self.reply(200, media, "video/mp4", headers)
+            return self.reply(200, media, mime, headers)
         start = int(match[1])
         end = min(int(match[2]) if match[2] else len(media) - 1, len(media) - 1)
         if start > end:
             return self.reply(416, headers={"Content-Range": f"bytes */{len(media)}"})
         headers["Content-Range"] = f"bytes {start}-{end}/{len(media)}"
-        self.reply(206, media[start:end + 1], "video/mp4", headers)
+        self.reply(206, media[start:end + 1], mime, headers)
 
     def do_HEAD(self):
         self.do_GET()
@@ -87,6 +131,14 @@ class Fixture(BaseHTTPRequestHandler):
             return self.serve_movie()
         if route.path == "/System/Info/Public":
             return self.data({"ServerName": "Native Track Fixture"})
+        if self.server.premiere_tracks and route.path.startswith(f"/Videos/{ITEM}/"):
+            name = route.path.rsplit("/", 1)[-1]
+            rendition = self.server.renditions.get(name)
+            if (rendition and query.get("api_key") == [TOKEN] and query.get("PlaySessionId") == [SESSION]
+                    and query.get("MediaSourceId") == [ALTERNATE]):
+                mime = "application/vnd.apple.mpegurl" if name.endswith(".m3u8") else "video/mp2t"
+                return self.serve_movie(rendition, mime)
+            return self.reply(422)
         if route.path == f"/Videos/{ITEM}/stream" and query.get("api_key") == [TOKEN]:
             expected_source = ALTERNATE if self.server.premiere_media else SOURCE
             if query.get("PlaySessionId") == [SESSION] and query.get("MediaSourceId") == [expected_source]:
@@ -114,6 +166,8 @@ class Fixture(BaseHTTPRequestHandler):
         if not self.authorized():
             return self.reply(401)
         if route == f"/Items/{ITEM}/PlaybackInfo":
+            if self.server.premiere_tracks:
+                return self.play_track_choices(payload)
             source = ALTERNATE if self.server.premiere_media else SOURCE
             if self.server.premiere_media and payload.get("MediaSourceId") != source:
                 return self.reply(422)
@@ -124,9 +178,25 @@ class Fixture(BaseHTTPRequestHandler):
             return self.reply(204)
         self.reply(404)
 
+    def play_track_choices(self, payload):
+        if (payload.get("MediaSourceId") != ALTERNATE or payload.get("EnableDirectPlay") is not False
+                or payload.get("EnableDirectStream") is not False):
+            return self.reply(422)
+        audio, subtitle = payload.get("AudioStreamIndex"), payload.get("SubtitleStreamIndex")
+        if audio == 2 and subtitle == -1 and "AlwaysBurnInSubtitleWhenTranscoding" not in payload:
+            rendition = "japanese-off.m3u8"
+        elif audio is None and subtitle == 4 and payload.get("AlwaysBurnInSubtitleWhenTranscoding") is True:
+            rendition = "french.m3u8"
+        else:
+            return self.reply(422)
+        return self.data({"PlaySessionId": SESSION, "MediaSources": [{
+            "Id": ALTERNATE, "Container": "mp4", "SupportsDirectPlay": False,
+            "TranscodingUrl": f"/Videos/{ITEM}/{rendition}", "RunTimeTicks": TITLE["RunTimeTicks"],
+        }]})
+
     def premiere_title(self):
         video = {"Type": "Video", "Index": 0, "Codec": "h264", "Width": 320, "Height": 180, "RealFrameRate": 12}
-        return {**TITLE, "CommunityRating": 7.8, "CriticRating": 82, "MediaSources": [
+        title = {**TITLE, "CommunityRating": 7.8, "CriticRating": 82, "MediaSources": [
             {"Id": SOURCE, "Name": "Standard", "Container": "mp4", "Size": len(self.server.movie),
              "MediaStreams": [video, {"Type": "Audio", "Index": 1, "Codec": "aac", "Title": "Standard English",
                                        "Language": "eng", "Channels": 1}]},
@@ -135,16 +205,31 @@ class Fixture(BaseHTTPRequestHandler):
                                        "Language": "jpn", "Channels": 1},
                               {"Type": "Subtitle", "Index": 3, "Codec": "mov_text", "Language": "eng"}]},
         ]}
+        if self.server.premiere_tracks:
+            title["MediaSources"][0]["MediaStreams"].append(
+                {"Type": "Subtitle", "Index": 3, "Codec": "mov_text", "Title": "Standard English Captions", "Language": "eng"})
+            title["MediaSources"][1]["MediaStreams"].insert(1,
+                {"Type": "Audio", "Index": 1, "Codec": "aac", "Title": "Alternate English",
+                 "Language": "eng", "Channels": 1, "IsDefault": True})
+            title["MediaSources"][1]["MediaStreams"].append(
+                {"Type": "Subtitle", "Index": 4, "Codec": "mov_text", "Title": "French Captions", "Language": "fra"})
+            title["Chapters"] = [{"Name": "Opening", "StartPositionTicks": 0}]
+        return title
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--premiere-media", action="store_true")
+    parser.add_argument("--premiere-tracks", action="store_true")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="moonfin-native-tracks-") as work:
         with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
-            server.movie = fixture_media(Path(work))
-            server.premiere_media = args.premiere_media
+            folder = Path(work)
+            server.movie = fixture_media(folder)
+            server.premiere_media = args.premiere_media or args.premiere_tracks
+            server.premiere_tracks = args.premiere_tracks
+            if args.premiere_tracks:
+                server.renditions = fixture_renditions(folder)
             print(f"MOONFIN_NATIVE_TRACK_FIXTURE_URL=http://127.0.0.1:{server.server_port}", flush=True)
             server.serve_forever()
 

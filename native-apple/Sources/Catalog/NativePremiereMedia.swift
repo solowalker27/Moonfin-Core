@@ -17,6 +17,7 @@ struct NativeTitleRatings {
 }
 
 struct NativeTitleMediaDetails {
+    let sourceID: String?
     let sourceName: String?
     let container: String?
     let bitRate: Int?
@@ -32,6 +33,7 @@ struct NativeTitleMediaDetails {
         let primary = item.mediaSources?.first
         let source = item.mediaSources?.first { $0.id == sourceID } ?? primary
         let information = source?.mediaInformation
+        self.sourceID = source?.id
         sourceName = Self.nonempty(source?.name)
         container = Self.nonempty(information?.container ?? source?.container)?.uppercased()
         bitRate = information?.bitRate
@@ -91,6 +93,7 @@ struct NativePremiereMediaSections<Version: View>: View {
     let details: NativeTitleMediaDetails?
     let showsVersions: Bool
     let version: Version
+    var trackSelection: Binding<PlaybackTrackSelection>?
     @Environment(\.locale) private var locale
 
     var body: some View {
@@ -98,6 +101,7 @@ struct NativePremiereMediaSections<Version: View>: View {
             section("Audio and Subtitles", id: "tracks") {
                 VStack(alignment: .leading, spacing: 14) {
                     version
+                    trackPickers
                     trackGroup("Audio", tracks: details?.audio ?? [])
                     trackGroup("Subtitles", tracks: details?.subtitles ?? [])
                 }
@@ -121,6 +125,53 @@ struct NativePremiereMediaSections<Version: View>: View {
         }
     }
 
+    @ViewBuilder private var trackPickers: some View {
+        if let trackSelection, let details {
+            if !details.audio.isEmpty {
+                Picker("Audio", selection: trackSelection.audioIndex) {
+                    Text("Automatic").tag(Int?.none)
+                    ForEach(details.audio) { track in
+                        Text(choiceName(track, among: details.audio)).tag(Optional(track.id))
+                    }
+                }
+                #if os(iOS)
+                .pickerStyle(.menu)
+                #endif
+                .accessibilityIdentifier("detail.premiere.audio")
+            }
+            if !details.subtitles.isEmpty {
+                Picker("Subtitles", selection: trackSelection.subtitles) {
+                    Text("Automatic").tag(PlaybackSubtitleChoice.automatic)
+                    Text("Off").tag(PlaybackSubtitleChoice.off)
+                    ForEach(details.subtitles) { track in
+                        Text(choiceName(track, among: details.subtitles)).tag(PlaybackSubtitleChoice.track(track.id))
+                    }
+                }
+                #if os(iOS)
+                .pickerStyle(.menu)
+                #endif
+                .accessibilityIdentifier("detail.premiere.subtitles")
+            }
+        }
+    }
+
+    private func choiceName(_ track: PlaybackInformation.Track, among tracks: [PlaybackInformation.Track]) -> String {
+        let label = trackDescription(track).title
+        guard tracks.filter({ trackDescription($0).title == label }).count > 1 else { return label }
+        return String(localized: "\(label) (Track \(track.id))", locale: locale)
+    }
+
+    private func trackDescription(_ track: PlaybackInformation.Track) -> (title: String, details: String) {
+        let language = track.language.map { locale.localizedString(forLanguageCode: $0) ?? $0 }
+        let channels = track.channelLayout ?? track.channels.map { String(localized: "\($0) channels", locale: locale) }
+        let suppliedTitle = track.title ?? track.displayTitle
+        let facts = [language, track.codec, channels].compactMap { $0 }
+        let name = suppliedTitle ?? facts.joined(separator: " ")
+        let metadata = suppliedTitle == nil ? [] : facts
+        let detail = metadata + (track.isForced ? [String(localized: "Forced", locale: locale)] : [])
+        return (name.isEmpty ? String(localized: "Track \(track.id)", locale: locale) : name, detail.joined(separator: " · "))
+    }
+
     private func section<Content: View>(_ title: LocalizedStringKey, id: String,
                                         @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -139,16 +190,11 @@ struct NativePremiereMediaSections<Version: View>: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(title).font(.headline).accessibilityAddTraits(.isHeader)
                 ForEach(tracks) { track in
-                    let language = track.language.map { locale.localizedString(forLanguageCode: $0) ?? $0 }
-                    let channels = track.channelLayout ?? track.channels.map { String(localized: "\($0) channels") }
-                    let suppliedTitle = track.title ?? track.displayTitle
-                    let name = suppliedTitle ?? [language, track.codec, channels].compactMap { $0 }.joined(separator: " ")
-                    let metadata = suppliedTitle == nil ? [] : [language, track.codec, channels].compactMap { $0 }
-                    let detail = metadata + (track.isForced ? [String(localized: "Forced")] : [])
+                    let description = trackDescription(track)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(name.isEmpty ? String(localized: "Track \(track.id)") : name)
-                        if !detail.isEmpty {
-                            Text(detail.joined(separator: " · ")).font(.subheadline).foregroundStyle(.secondary)
+                        Text(description.title)
+                        if !description.details.isEmpty {
+                            Text(description.details).font(.subheadline).foregroundStyle(.secondary)
                         }
                     }
                 }

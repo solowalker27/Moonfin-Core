@@ -71,7 +71,17 @@ struct PlaybackServer {
                  allowsMatroska: Bool = false, sourceID: String? = nil, quality: StreamingQuality? = nil,
                  timeout: TimeInterval = 180) async throws -> Stream {
         if let plex { return try await plex.resolve(request, forceTranscoding: forceTranscoding, initialTime: initialTime) }
-        let requestedSource = sourceID ?? request.mediaSourceID
+        let preferredTracks = request.trackSelection.flatMap { selection in
+            (request.serverKind == .jellyfin || request.serverKind == .emby) && !request.isLive && selection.isExplicit ? selection : nil
+        }
+        let requestedSource = sourceID ?? request.mediaSourceID ?? preferredTracks?.sourceID
+        let selectedTracks: PlaybackTrackSelection? = preferredTracks.flatMap { selection in
+            guard let requestedSource, let selectedSource = selection.sourceID,
+                  selectedSource.caseInsensitiveCompare(requestedSource) == .orderedSame else { return nil }
+            return selection
+        }
+        // A static file does not let AVFoundation resolve a provider stream index.
+        let requiresTranscoding = forceTranscoding || selectedTracks != nil
         let bitrate: Int? = if request.isLive, quality == .automatic {
             request.maxStreamingBitrate
         } else if let quality {
@@ -81,16 +91,31 @@ struct PlaybackServer {
         }
         var profile = Self.negotiationProfile(allowsMatroska: allowsMatroska)
         if quality != nil, let bitrate { profile["MaxStreamingBitrate"] = bitrate }
+        if selectedTracks?.subtitles.needsEncoding == true,
+           let subtitles = profile["SubtitleProfiles"] as? [[String: String]] {
+            profile["SubtitleProfiles"] = subtitles.map { entry in
+                var encoded = entry
+                encoded["Method"] = "Encode"
+                return encoded
+            }
+        }
         var payload: [String: Any] = [
             "UserId": request.userID,
-            "EnableDirectPlay": !forceTranscoding && !request.isLive,
-            "EnableDirectStream": !forceTranscoding,
+            "EnableDirectPlay": !requiresTranscoding && !request.isLive,
+            "EnableDirectStream": !requiresTranscoding,
             "EnableTranscoding": true,
             "AutoOpenLiveStream": request.isLive,
             "DeviceProfile": profile
         ]
         payload["MediaSourceId"] = requestedSource
         payload["MaxStreamingBitrate"] = bitrate
+        if let selectedTracks {
+            if let audioIndex = selectedTracks.audioIndex, audioIndex >= 0 { payload["AudioStreamIndex"] = audioIndex }
+            payload["SubtitleStreamIndex"] = selectedTracks.subtitles.serverIndex
+            if selectedTracks.subtitles.needsEncoding, request.serverKind == .jellyfin {
+                payload["AlwaysBurnInSubtitleWhenTranscoding"] = true
+            }
+        }
         var playbackQuery = [URLQueryItem(name: "userId", value: request.userID)]
         if quality != nil {
             let ticks = Int64(exactly: ((initialTime ?? 0) * 10_000_000).rounded()) ?? 0
@@ -109,6 +134,7 @@ struct PlaybackServer {
 
         let info = try JSONDecoder().decode(PlaybackInfo.self, from: data)
         guard info.errorCode == nil else {
+            if selectedTracks != nil { throw Self.selectedTrackFailure }
             throw PlaybackFailure("The server could not prepare a compatible stream.")
         }
         let candidate: Source?
@@ -124,13 +150,14 @@ struct PlaybackServer {
         let directPath = baseURL.appending(component: basename).appending(component: request.itemID).appending(component: "stream")
 
         do {
-            if source.supportsDirectPlay == true, !request.isLive, !forceTranscoding {
+            if source.supportsDirectPlay == true, !request.isLive, !requiresTranscoding {
                 urlAndMethod = (directPath.appending(queryItems: [URLQueryItem(name: "Static", value: "true")]), "DirectPlay")
             } else if let transcoding = source.transcodingURL {
                 urlAndMethod = (try resolveServerURL(transcoding), "Transcode")
-            } else if let direct = source.directStreamURL, !forceTranscoding {
+            } else if let direct = source.directStreamURL, !requiresTranscoding {
                 urlAndMethod = (try resolveServerURL(direct), "DirectStream")
             } else {
+                if selectedTracks != nil { throw Self.selectedTrackFailure }
                 throw PlaybackFailure("The server did not provide a stream compatible with the native player.")
             }
         } catch {
@@ -147,6 +174,9 @@ struct PlaybackServer {
         var query = streamURL.queryItems ?? []
         // Keep the player timeline aligned with the media. AVPlayer resumes by seeking.
         query.removeAll { $0.name.caseInsensitiveCompare("StartTimeTicks") == .orderedSame }
+        if let selectedTracks {
+            try Self.apply(selectedTracks, source: source.id, to: &query)
+        }
         func appendIfAbsent(_ name: String, _ value: String?) {
             guard let value, !value.isEmpty, !query.contains(where: {
                 $0.name.caseInsensitiveCompare(name) == .orderedSame
@@ -173,6 +203,32 @@ struct PlaybackServer {
                 ? source.mediaStreams?.tracks ?? [] : [],
             information: PlaybackInformation(method: urlAndMethod.1, streamURL: finalURL, source: source.information)
         )
+    }
+
+    private static var selectedTrackFailure: PlaybackFailure {
+        PlaybackFailure("The server could not apply the selected tracks.")
+    }
+
+    private static func apply(_ tracks: PlaybackTrackSelection, source: String, to query: inout [URLQueryItem]) throws {
+        var required = [URLQueryItem(name: "MediaSourceId", value: source)]
+        if let index = tracks.audioIndex, index >= 0 {
+            required.append(URLQueryItem(name: "AudioStreamIndex", value: String(index)))
+        }
+        if let index = tracks.subtitles.serverIndex {
+            required.append(URLQueryItem(name: "SubtitleStreamIndex", value: String(index)))
+        }
+        if tracks.subtitles.needsEncoding {
+            required.append(URLQueryItem(name: "SubtitleMethod", value: "Encode"))
+        }
+        guard !query.contains(where: { $0.name.caseInsensitiveCompare("Static") == .orderedSame
+            && ["true", "1"].contains($0.value?.lowercased() ?? "") }) else { throw selectedTrackFailure }
+        for field in required {
+            let existing = query.filter { $0.name.caseInsensitiveCompare(field.name) == .orderedSame }
+            guard existing.allSatisfy({ $0.value?.caseInsensitiveCompare(field.value ?? "") == .orderedSame }) else {
+                throw selectedTrackFailure
+            }
+            if existing.isEmpty { query.append(field) }
+        }
     }
 
     func resolveQuality(_ choice: StreamingQuality, replacing stream: Stream, position: Double) async throws -> Stream {

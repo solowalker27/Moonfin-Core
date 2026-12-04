@@ -19,6 +19,7 @@ struct MediaDetailView: View {
     @State private var discoveredTrailer: (TrailerLookup, TrailerChoice)?
     @State private var reviews: [TitleReview] = []
     @State private var mediaSourceID: String?
+    @State private var trackSelection = PlaybackTrackSelection()
     @State private var message: String?
     @State private var loadingChildren = false
     @State private var updating = false
@@ -112,6 +113,13 @@ struct MediaDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .task(id: item.id) { await load() }
+        .onChange(of: item.id) {
+            trackSelection = PlaybackTrackSelection()
+            trackSelection.changeSource(to: premiereSourceDetails?.sourceID)
+        }
+        .onChange(of: premiereSourceDetails?.sourceID, initial: true) { _, sourceID in
+            trackSelection.changeSource(to: sourceID)
+        }
         .onChange(of: detailStyle) {
             titleSectionSelection = NativeTitleSectionSelection()
             titleSectionSelection.update(visibleTitleSections)
@@ -290,7 +298,8 @@ struct MediaDetailView: View {
                         if current.hasChildren { childSection }
                         if !kidsModePolicy.enabled {
                             NativePremiereMediaSections(details: premiereSourceDetails, showsVersions: canChooseVersion,
-                                version: mediaVersionPicker.accessibilityIdentifier("detail.premiere.version"))
+                                version: mediaVersionPicker.accessibilityIdentifier("detail.premiere.version"),
+                                trackSelection: canChoosePremiereTracks ? $trackSelection : nil)
                                 .padding(.horizontal, CatalogLayout.inset)
                                 #if os(tvOS)
                                 .focusSection()
@@ -335,6 +344,12 @@ struct MediaDetailView: View {
 
     private var premiereSourceDetails: NativeTitleMediaDetails? {
         NativeTitleMediaDetails(item: current, sourceID: mediaSourceID)
+    }
+
+    private var canChoosePremiereTracks: Bool {
+        guard detailStyle == .premiere, current.isPlayable, !kidsModePolicy.enabled, syncPlay?.group == nil,
+              premiereSourceDetails?.sourceID?.isEmpty == false, let kind = catalog.server?.session.kind else { return false }
+        return kind == .jellyfin || kind == .emby
     }
 
     private var hasPremiereSections: Bool {
@@ -788,11 +803,7 @@ struct MediaDetailView: View {
 
     @ViewBuilder private var primaryPlaybackAction: some View {
         if current.isPlayable {
-            Button {
-                var selected = current
-                selected.preferredMediaSourceID = mediaSourceID
-                play(selected)
-            } label: {
+            Button { play(itemForPlayback) } label: {
                 Label(current.progress > 0 ? "Resume" : "Play", systemImage: "play.fill")
             }
             .buttonStyle(.borderedProminent)
@@ -811,6 +822,18 @@ struct MediaDetailView: View {
             .disabled(playbackPreparation != nil)
             .accessibilityIdentifier("detail.play-container")
         }
+    }
+
+    private var itemForPlayback: MediaItem {
+        var selected = current
+        selected.preferredMediaSourceID = mediaSourceID
+        if canChoosePremiereTracks, let details = premiereSourceDetails,
+           let choices = trackSelection.validated(for: details.sourceID, audio: details.audio.map(\.id),
+                                                   subtitles: details.subtitles.map(\.id)) {
+            selected.preferredMediaSourceID = choices.sourceID
+            selected.preferredTrackSelection = choices
+        }
+        return selected
     }
 
     @ViewBuilder private var secondaryActionButtons: some View {
@@ -898,9 +921,8 @@ struct MediaDetailView: View {
     }
 
     private func restart() {
-        var restarting = current
+        var restarting = itemForPlayback
         restarting.userData?.positionTicks = 0
-        restarting.preferredMediaSourceID = mediaSourceID
         play(restarting)
     }
 

@@ -1,0 +1,41 @@
+import Foundation
+
+enum PlaybackSubtitleChoice: Hashable, Sendable {
+    case automatic, off, track(Int)
+
+    var serverIndex: Int? {
+        switch self {
+        case .automatic: nil
+        case .off: -1
+        case .track(let index): index >= 0 ? index : nil
+        }
+    }
+
+    var needsEncoding: Bool { (serverIndex ?? -1) >= 0 }
+}
+
+struct PlaybackTrackSelection: Hashable, Sendable {
+    private(set) var sourceID: String?
+    var audioIndex: Int?
+    var subtitles = PlaybackSubtitleChoice.automatic
+
+    var isExplicit: Bool { (audioIndex ?? -1) >= 0 || subtitles.serverIndex != nil }
+
+    mutating func changeSource(to id: String?) {
+        let next = id?.isEmpty == false ? id : nil
+        guard sourceID != next else { return }
+        sourceID = next
+        audioIndex = nil
+        subtitles = .automatic
+    }
+
+    func validated(for id: String?, audio: [Int], subtitles subtitleIndices: [Int]) -> Self? {
+        guard let id, sourceID == id else { return nil }
+        var selection = self
+        if let audioIndex, audioIndex < 0 || !audio.contains(audioIndex) { selection.audioIndex = nil }
+        if case .track(let index) = subtitles, index < 0 || !subtitleIndices.contains(index) {
+            selection.subtitles = .automatic
+        }
+        return selection.isExplicit ? selection : nil
+    }
+}

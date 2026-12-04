@@ -581,7 +581,7 @@ struct MoonfinLibraryShell: View {
     }
 
     private func makeRequest(for item: MediaItem, startAtBeginning: Bool = false, synchronized: Bool = false) -> PlaybackRequest {
-        makeRequest(
+        var request = makeRequest(
             itemID: item.id, title: item.name,
             resumeTicks: !demo && resume && !startAtBeginning ? item.userData?.positionTicks ?? 0 : 0,
             runtimeTicks: demo ? 180_000_000 : item.runtimeTicks,
@@ -591,6 +591,8 @@ struct MoonfinLibraryShell: View {
             audiobookArtworkURL: item.shouldSaveAudiobookChapters
                 ? session.flatMap { MediaServer(session: $0).audiobookArtwork(for: item) } : nil
         )
+        if !synchronized { request.trackSelection = item.preferredTrackSelection }
+        return request
     }
 
     private func play(
