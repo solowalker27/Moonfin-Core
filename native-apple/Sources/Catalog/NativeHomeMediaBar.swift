@@ -1,0 +1,185 @@
+import SwiftUI
+
+struct FeaturedMediaBarRotationAvailability {
+    var visible: Bool
+    var browsingHome: Bool
+    var foreground: Bool
+    var interactionPaused: Bool
+    var reduceMotion: Bool
+    var assistiveNavigation: Bool
+
+    var allowsAutomaticAdvance: Bool {
+        visible && browsingHome && foreground && !interactionPaused && !reduceMotion && !assistiveNavigation
+    }
+}
+
+struct NativeHomeMediaBar: View {
+    private enum Control: Hashable { case artwork, previous, next, rotation }
+
+    private struct RotationRequest: Equatable {
+        let current: String
+        let next: String
+        let mode: NativeMediaBarMode
+        let interval: NativeMediaBarRotation.Interval
+    }
+
+    let catalog: CatalogModel
+    let titles: [MediaItem]
+    let mode: NativeMediaBarMode
+    let height: CGFloat
+    let inset: CGFloat
+    let options: NativeMediaBarRotation
+    let browsingHome: Bool
+    let open: (MediaItem) -> Void
+    @Binding var selection: FeaturedMediaBarSelection
+
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.catalogIsAtRoot) private var atCatalogRoot
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
+    @FocusState private var focusedControl: Control?
+    @State private var visible = false
+    @State private var railFocused = false
+    @State private var manuallyPaused = false
+    #if os(iOS)
+    @Environment(\.layoutDirection) private var layoutDirection
+    @GestureState private var swiping = false
+    @State private var lastArtworkSwipe: ContinuousClock.Instant?
+    #endif
+
+    private var assistiveNavigation: Bool { voiceOver || switchControl }
+    private var interactionPaused: Bool {
+        let controlsInUse = manuallyPaused || focusedControl != nil || railFocused
+        #if os(iOS)
+        return controlsInUse || swiping
+        #else
+        return controlsInUse
+        #endif
+    }
+
+    private var automaticRotation: RotationRequest? {
+        let availability = FeaturedMediaBarRotationAvailability(
+            visible: visible, browsingHome: browsingHome && atCatalogRoot, foreground: scenePhase == .active,
+            interactionPaused: interactionPaused, reduceMotion: reduceMotion, assistiveNavigation: assistiveNavigation
+        )
+        guard options.autoAdvance, availability.allowsAutomaticAdvance,
+              let current = selection.active(in: titles),
+              let target = selection.target(.automatic, in: titles, mode: mode) else { return nil }
+        return RotationRequest(current: current.id, next: target.id, mode: mode, interval: options.interval)
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            if mode.supportsMultipleTitles {
+                NativeFeaturedMediaBar(catalog: catalog, titles: titles, mode: mode, height: height, inset: inset,
+                                       open: open, selection: $selection, onFocusChanged: { railFocused = $0 })
+            } else if let active = selection.active(in: titles) {
+                artwork(active)
+            }
+            if titles.count > 1, let index = selection.activeIndex(in: titles) {
+                controls(index: index)
+            }
+        }
+        .onScrollVisibilityChange(threshold: 0.5) { visible = $0 }
+        .onDisappear { visible = false }
+        .task(id: automaticRotation) {
+            guard let request = automaticRotation else { return }
+            do { try await Task.sleep(for: .seconds(request.interval.rawValue)) }
+            catch { return }
+            guard !Task.isCancelled, request == automaticRotation else { return }
+            move(.automatic)
+        }
+    }
+
+    private func artwork(_ item: MediaItem) -> some View {
+        Button {
+            #if os(iOS)
+            // The artwork button can receive its release alongside the drag.
+            guard !swiping else { return }
+            if let lastArtworkSwipe,
+               lastArtworkSwipe.duration(to: ContinuousClock().now) < .milliseconds(300) { return }
+            #endif
+            open(catalog.resolved(item))
+        } label: {
+            NativeMediaBarCard(catalog: catalog, item: item, mode: mode, height: height, inset: inset)
+        }
+        #if os(tvOS)
+        .buttonStyle(.card)
+        #else
+        .buttonStyle(.plain)
+        .simultaneousGesture(sidewaysSwipe, including: titles.count > 1 ? .all : .none)
+        #endif
+        .focused($focusedControl, equals: .artwork)
+        .accessibilityLabel(item.name)
+        .accessibilityHint("Opens details")
+        .accessibilityIdentifier("catalog.featured")
+        .padding(.horizontal, inset)
+    }
+
+    private func controls(index: Int) -> some View {
+        HStack(spacing: 10) {
+            Button { move(.previous) } label: {
+                Image(systemName: "chevron.backward").frame(minWidth: 44, minHeight: 44)
+            }
+            .focused($focusedControl, equals: .previous)
+            .disabled(selection.target(.previous, in: titles, mode: mode) == nil)
+            .accessibilityLabel("Previous Featured Title")
+            .accessibilityIdentifier("home.mediaBar.previous")
+
+            Text("\(index + 1) of \(titles.count)")
+                .font(.footnote.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("home.mediaBar.position")
+
+            Button { move(.next) } label: {
+                Image(systemName: "chevron.forward").frame(minWidth: 44, minHeight: 44)
+            }
+            .focused($focusedControl, equals: .next)
+            .accessibilityLabel("Next Featured Title")
+            .accessibilityIdentifier("home.mediaBar.next")
+
+            if options.autoAdvance && !reduceMotion && !assistiveNavigation {
+                Button { manuallyPaused.toggle() } label: {
+                    Image(systemName: manuallyPaused ? "play.fill" : "pause.fill").frame(minWidth: 44, minHeight: 44)
+                }
+                .focused($focusedControl, equals: .rotation)
+                .accessibilityLabel(manuallyPaused ? "Resume Featured Titles" : "Pause Featured Titles")
+                .accessibilityIdentifier("home.mediaBar.pause")
+            }
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.circle)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, inset)
+    }
+
+    private func move(_ movement: FeaturedMediaBarSelection.Movement) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+            _ = selection.move(movement, in: titles, mode: mode)
+        }
+    }
+
+    #if os(iOS)
+    private var sidewaysSwipe: some Gesture {
+        DragGesture(minimumDistance: 24)
+            .updating($swiping) { drag, active, _ in
+                active = isSideways(drag.translation)
+            }
+            .onChanged { drag in
+                if isSideways(drag.translation) { lastArtworkSwipe = ContinuousClock().now }
+            }
+            .onEnded { drag in
+                guard isSideways(drag.translation) else { return }
+                lastArtworkSwipe = ContinuousClock().now
+                let movesForward = layoutDirection == .leftToRight
+                    ? drag.translation.width < 0 : drag.translation.width > 0
+                move(movesForward ? .next : .previous)
+            }
+    }
+
+    private func isSideways(_ translation: CGSize) -> Bool {
+        abs(translation.width) > max(32, abs(translation.height) * 1.2)
+    }
+    #endif
+}

@@ -60,6 +60,19 @@ struct MoonfinSettingsView: View {
         })
     }
 
+    private func mediaBarRotation<Value>(_ field: WritableKeyPath<NativeMediaBarRotation, Value>) -> Binding<Value> {
+        let accountID = accounts.active?.accountID ?? "demo"
+        return Binding(get: {
+            NativeMediaBarPreferences(data: mediaBarData).rotation(for: accountID)[keyPath: field]
+        }, set: { value in
+            var preferences = NativeMediaBarPreferences(data: mediaBarData)
+            var rotation = preferences.rotation(for: accountID)
+            rotation[keyPath: field] = value
+            preferences.setRotation(rotation, for: accountID)
+            mediaBarData = preferences.data
+        })
+    }
+
     private var detailStyle: Binding<NativeDetailStyle> {
         let accountID = accounts.active?.accountID ?? NativeDetailStylePreferences.demoAccountID
         return Binding(get: {
@@ -270,6 +283,20 @@ struct MoonfinSettingsView: View {
                 NavigationLink {
                     List {
                         NativeMediaBarChoices(selection: mediaBarMode, accessibilityPrefix: "settings.mediaBar.mode")
+                        Section("Behavior") {
+                            Toggle("Auto-Advance", isOn: mediaBarRotation(\.autoAdvance))
+                                .accessibilityIdentifier("settings.mediaBar.autoAdvance")
+                            Picker("Auto-Advance Interval", selection: mediaBarRotation(\.interval)) {
+                                ForEach(NativeMediaBarRotation.Interval.allCases, id: \.self) { interval in
+                                    Text("\(interval.rawValue) seconds").tag(interval)
+                                }
+                            }
+                            #if os(iOS)
+                            .pickerStyle(.menu)
+                            #endif
+                            .disabled(!mediaBarRotation(\.autoAdvance).wrappedValue)
+                            .accessibilityIdentifier("settings.mediaBar.interval")
+                        }
                     }
                     .navigationTitle("Media Bar")
                 } label: {

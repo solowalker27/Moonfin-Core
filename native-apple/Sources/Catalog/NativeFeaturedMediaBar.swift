@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct FeaturedMediaBarSelection {
+    enum Movement { case previous, next, automatic }
+
     private var selectedID: String?
 
     static func titles(in items: [MediaItem]) -> [MediaItem] {
@@ -14,8 +16,29 @@ struct FeaturedMediaBarSelection {
         return featured
     }
 
-    func active(in titles: [MediaItem]) -> MediaItem? {
-        titles.first { $0.id == selectedID } ?? titles.first
+    func activeIndex(in titles: [MediaItem]) -> Int? {
+        titles.firstIndex { $0.id == selectedID } ?? titles.indices.first
+    }
+
+    func active(in titles: [MediaItem]) -> MediaItem? { activeIndex(in: titles).map { titles[$0] } }
+
+    func target(_ movement: Movement, in titles: [MediaItem], mode: NativeMediaBarMode) -> MediaItem? {
+        guard mode != .off, titles.count > 1, let index = activeIndex(in: titles) else { return nil }
+        switch movement {
+        case .previous:
+            return index > 0 ? titles[index - 1] : nil
+        case .automatic where mode == .bookshelf && index == titles.count - 1:
+            return nil
+        case .next, .automatic:
+            return titles[(index + 1) % titles.count]
+        }
+    }
+
+    @discardableResult
+    mutating func move(_ movement: Movement, in titles: [MediaItem], mode: NativeMediaBarMode) -> Bool {
+        guard let item = target(movement, in: titles, mode: mode) else { return false }
+        selectedID = item.id
+        return true
     }
 
     mutating func select(_ id: String, from titles: [MediaItem]) {
@@ -32,6 +55,7 @@ struct NativeFeaturedMediaBar: View {
     let inset: CGFloat
     var open: ((MediaItem) -> Void)?
     @Binding var selection: FeaturedMediaBarSelection
+    var onFocusChanged: ((Bool) -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(tvOS)
     @FocusState private var focused: String?
@@ -62,7 +86,9 @@ struct NativeFeaturedMediaBar: View {
                     .focusSection()
                     .onChange(of: focused) { _, id in
                         if let id { selection.select(id, from: titles) }
+                        onFocusChanged?(id != nil)
                     }
+                    .onDisappear { onFocusChanged?(false) }
                     #endif
                 }
             }

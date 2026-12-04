@@ -395,7 +395,9 @@ struct MoonfinLibraryShell: View {
                                   initialGenre: initialFederatedGenre, genreCatalog: catalog,
                                   initialDetailStyle: preferredDetailStyle,
                                   detail: detail, remote: homeRemote, remoteEnabled: remoteControlActive) { open in
-                    HomeView(catalog: catalog, accounts: accounts, open: open)
+                    HomeView(catalog: catalog, accounts: accounts,
+                             allowsFeaturedRotation: selectedTab == .home && playback == nil && quickLook == nil && !screensaverShowing,
+                             open: open)
                         .toolbar {
                             if !kidsModePolicy.enabled {
                                 #if os(iOS)
@@ -990,6 +992,7 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
         NavigationStack(path: $path) {
             content(open)
                 .environment(\.remoteCatalogFocus, remoteEnabled && path.isEmpty ? remote : nil)
+                .environment(\.catalogIsAtRoot, path.isEmpty)
                 .navigationDestination(for: MediaItem.self, destination: destination)
                 .navigationDestination(for: GenreCategory.self) { genre in
                     if let genreCatalog, !kidsModePolicy.enabled {
@@ -1046,4 +1049,5 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
 
 extension EnvironmentValues {
     @Entry var catalogDetailDestination: (@MainActor (MediaItem) -> AnyView)? = nil
+    @Entry var catalogIsAtRoot: Bool = true
 }

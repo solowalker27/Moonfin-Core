@@ -77,6 +77,7 @@ struct HomeView: View {
 
     let catalog: CatalogModel
     let accounts: Accounts
+    let allowsFeaturedRotation: Bool
     let open: (MediaItem) -> Void
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.kidsModePolicy) private var kidsModePolicy
@@ -594,14 +595,8 @@ struct HomeView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 24) {
                         ForEach(rows, id: \.self) { row in
-                            if row == HomeLayout.featured, let featured = catalog.featured, let mediaBarHeight {
-                                if mediaBarMode.supportsMultipleTitles {
-                                    NativeFeaturedMediaBar(catalog: catalog, titles: catalog.featuredTitles, mode: mediaBarMode,
-                                                           height: mediaBarHeight, inset: CatalogLayout.inset, open: open,
-                                                           selection: $featuredSelection)
-                                } else {
-                                    hero(featured, height: mediaBarHeight)
-                                }
+                            if row == HomeLayout.featured, let mediaBarHeight {
+                                featuredBar(height: mediaBarHeight)
                             } else if row == HomeLayout.pinnedLibraries {
                                 pinnedShelf
                             } else if let hits = activity[row] {
@@ -991,21 +986,11 @@ struct HomeView: View {
         }
     }
 
-    private func hero(_ item: MediaItem, height: CGFloat) -> some View {
-        Button {
-            open(catalog.resolved(item))
-        } label: {
-            NativeMediaBarCard(catalog: catalog, item: item, mode: mediaBarMode, height: height, inset: CatalogLayout.inset)
-        }
-        #if os(tvOS)
-        .buttonStyle(.card)
-        #else
-        .buttonStyle(.plain)
-        #endif
-        .accessibilityLabel(item.name)
-        .accessibilityHint("Opens details")
-        .accessibilityIdentifier("catalog.featured")
-        .padding(.horizontal, CatalogLayout.inset)
+    private func featuredBar(height: CGFloat) -> some View {
+        NativeHomeMediaBar(catalog: catalog, titles: catalog.featuredTitles, mode: mediaBarMode,
+                           height: height, inset: CatalogLayout.inset,
+                           options: NativeMediaBarPreferences(data: mediaBarData).rotation(for: accountID),
+                           browsingHome: allowsFeaturedRotation && !editingLayout, open: open, selection: $featuredSelection)
     }
 
     private var heroHeight: CGFloat {

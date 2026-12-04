@@ -40,11 +40,34 @@ enum NativeMediaBarMode: String, CaseIterable, Codable, Identifiable {
     }
 }
 
+struct NativeMediaBarRotation: Codable, Equatable {
+    enum Interval: Int, Codable, CaseIterable {
+        case fiveSeconds = 5, tenSeconds = 10, fifteenSeconds = 15, thirtySeconds = 30
+    }
+
+    private enum CodingKeys: String, CodingKey { case autoAdvance, interval }
+
+    var autoAdvance: Bool
+    var interval: Interval
+
+    init(autoAdvance: Bool = true, interval: Interval = .tenSeconds) {
+        self.autoAdvance = autoAdvance
+        self.interval = interval
+    }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        autoAdvance = (try? fields.decode(Bool.self, forKey: .autoAdvance)) ?? true
+        interval = (try? fields.decode(Interval.self, forKey: .interval)) ?? .tenSeconds
+    }
+}
+
 struct NativeMediaBarPreferences: Codable {
     static let storageKey = "mediaBarModeByAccount"
 
     private var profiles: [String: NativeMediaBarMode] = [:]
     private var pending: NativeMediaBarMode?
+    private var rotationByProfile: [String: NativeMediaBarRotation]?
 
     init(data: Data) {
         if let stored = try? JSONDecoder().decode(Self.self, from: data) { self = stored }
@@ -53,6 +76,14 @@ struct NativeMediaBarPreferences: Codable {
     var data: Data { (try? JSONEncoder().encode(self)) ?? Data() }
 
     func mode(for accountID: String) -> NativeMediaBarMode { profiles[accountID] ?? .moonfin }
+
+    func rotation(for accountID: String) -> NativeMediaBarRotation { rotationByProfile?[accountID] ?? .init() }
+
+    mutating func setRotation(_ rotation: NativeMediaBarRotation, for accountID: String) {
+        var preferences = rotationByProfile ?? [:]
+        preferences[accountID] = rotation
+        rotationByProfile = preferences
+    }
 
     mutating func set(_ mode: NativeMediaBarMode, for accountID: String?) {
         if let accountID { profiles[accountID] = mode }

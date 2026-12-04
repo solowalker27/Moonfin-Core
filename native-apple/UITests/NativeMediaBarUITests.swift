@@ -242,6 +242,81 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
+    func testAuthenticatedMediaBarRotatesPausesAwayFromHomeAndOpensTheSelectedItem() throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_MEDIA_BAR_ROTATION_FIXTURE_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the authenticated Media Bar rotation fixture.")
+        }
+        continueAfterFailure = false
+        let app = launch(arguments: ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"])
+        let server = app.textFields["login.address"]
+        let username = app.textFields["login.username"]
+        tap(server, in: app)
+        server.typeText(url.appendingPathComponent("scope").absoluteString)
+        tap(username, in: app)
+        username.typeText("fixture-viewer")
+        tap(app.buttons["login.signIn"], in: app)
+
+        let featured = app.buttons["catalog.featured"]
+        XCTAssertTrue(featured.waitForExistence(timeout: 12))
+        tap(openMediaBarSetting(in: app), in: app)
+        let auto = app.switches["settings.mediaBar.autoAdvance"]
+        for _ in 0..<5 where !auto.isHittable { app.swipeUp() }
+        XCTAssertTrue(auto.isHittable)
+        XCTAssertEqual(auto.value as? String, "1")
+        tap(element("settings.mediaBar.interval", in: app), in: app)
+        tap(app.buttons["5 seconds"], in: app)
+        openTab("Home", in: app)
+
+        let first = "First Gallery Film"
+        let second = "Next Gallery Film"
+        XCTAssertTrue(featured.waitForExistence(timeout: 8))
+        let starting = featured.label
+        XCTAssertTrue([first, second].contains(starting))
+        let rotated = starting == first ? second : first
+        let change = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", rotated), object: featured)
+        XCTAssertEqual(XCTWaiter.wait(for: [change], timeout: 8), .completed)
+
+        openTab("Settings", in: app)
+        let intervalElapsed = expectation(description: "A full slide interval elapsed away from Home")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5.5) { intervalElapsed.fulfill() }
+        wait(for: [intervalElapsed], timeout: 7)
+        openTab("Home", in: app)
+        XCTAssertEqual(featured.label, rotated)
+        let resumes = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", starting), object: featured)
+        XCTAssertEqual(XCTWaiter.wait(for: [resumes], timeout: 8), .completed)
+
+        tap(app.buttons["home.mediaBar.pause"], in: app)
+        XCTAssertEqual(app.buttons["home.mediaBar.pause"].label, "Resume Featured Titles")
+        tap(app.buttons["home.mediaBar.next"], in: app)
+        XCTAssertEqual(featured.label, rotated)
+        verifyFeaturedTitleOpens(featured, title: rotated, in: app)
+    }
+
+    @MainActor
+    func testSingleArtworkModeSwipesAndKeepsTheSelectedTitleAcrossLayoutChanges() {
+        continueAfterFailure = false
+        let app = launch(arguments: ["--demo"])
+        let featured = app.buttons["catalog.featured"]
+        XCTAssertTrue(featured.waitForExistence(timeout: 8))
+        tap(app.buttons["home.mediaBar.pause"], in: app)
+        XCTAssertEqual(featured.label, "The Silent Coast")
+        XCTAssertFalse(app.buttons["home.mediaBar.previous"].isEnabled)
+        XCTAssertGreaterThanOrEqual(app.buttons["home.mediaBar.next"].frame.height, 44)
+        featured.swipeLeft()
+        let details = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true"),
+                                                 object: app.navigationBars["Details"])
+        details.isInverted = true
+        XCTAssertEqual(XCTWaiter.wait(for: [details], timeout: 1), .completed)
+        XCTAssertEqual(featured.label, "Harbor Lights")
+        setHomeMode("banner", from: "Moonfin", in: app)
+        XCTAssertEqual(featured.label, "Harbor Lights")
+        tap(app.buttons["home.mediaBar.previous"], in: app)
+        XCTAssertEqual(featured.label, "The Silent Coast")
+        verifyFeaturedTitleOpens(featured, title: "The Silent Coast", in: app)
+    }
+
+    @MainActor
     private func selectSetupMediaBar(_ mode: String, in app: XCUIApplication) {
         let option = app.buttons["setup.mediaBar.mode.\(mode)"]
         let footer = app.buttons["setup.mediaBar.skip"]
