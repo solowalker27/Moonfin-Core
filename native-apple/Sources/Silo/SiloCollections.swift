@@ -27,12 +27,16 @@ struct SiloCollection: Identifiable, Equatable, Sendable {
     fileprivate let collectionType: String?
     fileprivate let creatorProfileID: String?
 
-    fileprivate func isEditable(by profile: SiloClient.ProfileIdentity) -> Bool {
+    func isEditable(by profile: SiloClient.ProfileIdentity) -> Bool {
         id.scope == .personal && collectionType == "manual" && creatorProfileID == profile.id
     }
 
     var itemCountLabel: String? {
-        itemCount.map { $0 == 1 ? String(localized: "1 Title") : String(localized: "\($0) Titles") }
+        itemCount.map(Self.itemCountLabel)
+    }
+
+    static func itemCountLabel(_ count: Int) -> String {
+        count == 1 ? String(localized: "1 Title") : String(localized: "\(count) Titles")
     }
 }
 
@@ -135,11 +139,21 @@ extension SiloClient {
     }
 
     func addTitle(_ titleID: String, to collection: SiloCollection, forProfile profile: ProfileIdentity) async throws {
+        let path = try collectionItemPath(titleID, collection: collection, profile: profile)
+        let body = try JSONEncoder().encode(["position": 0])
+        try await send(path, method: "PUT", body: body, forProfile: profile)
+    }
+
+    func removeTitle(_ titleID: String, from collection: SiloCollection, forProfile profile: ProfileIdentity) async throws {
+        let path = try collectionItemPath(titleID, collection: collection, profile: profile)
+        try await send(path, method: "DELETE", forProfile: profile)
+    }
+
+    private func collectionItemPath(_ titleID: String, collection: SiloCollection, profile: ProfileIdentity) throws -> [String] {
         guard collection.isEditable(by: profile), !titleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw SiloClientError.invalidItem
         }
-        let body = try JSONEncoder().encode(["position": 0])
-        try await send(["collections", collection.id.providerID, "items", titleID], method: "PUT", body: body, forProfile: profile)
+        return ["collections", collection.id.providerID, "items", titleID]
     }
 
     func collectionMembers(_ collection: SiloCollection.ID, cursor: String?, forProfile profile: ProfileIdentity) async throws -> SiloCatalogPage {

@@ -102,6 +102,8 @@ Run `python3 native-apple/Integration/run-silo-collections-fixture.py` and use i
 
 Run `python3 native-apple/Integration/run-silo-collection-edit-fixture.py` and use its printed URL for `TEST_RUNNER_MOONFIN_SILO_COLLECTION_EDIT_FIXTURE_URL` to run `SiloPlaybackUITests/testAddsSiloTitleToExistingAndNewAuthorizedCollections`. The signed iPhone verifies canceling a draft, the server refusing a change, adding to a personal manual collection, and creating a collection once before adding and reading back the title. `SiloCollectionMutationTests` checks exact profile ownership and request paths, cancellation, and handling an ambiguous create response.
 
+`python3 native-apple/Integration/run-silo-collection-removal-fixture.py` starts the fixture for `SiloPlaybackUITests/testRemovesSiloMemberOnlyAfterConfirmationAndRefreshesItsCollection`. Set `TEST_RUNNER_MOONFIN_SILO_COLLECTION_REMOVAL_FIXTURE_URL` to the printed URL. The signed iPhone confirms that Cancel sends no write and server refusal keeps the paged shelf intact. Successful removal reloads only the open collection. The title remains in a shared collection and in a library collection with the same provider ID.
+
 Run `MoonfinNativeUITests/SiloCuratedHomeUITests` with the same fixture to verify discovering and enabling a server-curated section for the signed-in profile.
 
 ## Custom Home rows fixture

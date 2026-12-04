@@ -18,6 +18,10 @@ final class SiloCollectionMutationTests: XCTestCase {
                 try await client.addTitle("movie-exact", to: collection, forProfile: profile)
                 XCTFail("Only the profile's own manual personal collections can be changed.")
             } catch SiloClientError.invalidItem {}
+            do {
+                try await client.removeTitle("movie-exact", from: collection, forProfile: profile)
+                XCTFail("Removal must reject smart, imported, shared and library scope before sending DELETE.")
+            } catch SiloClientError.invalidItem {}
         }
         try await client.addTitle("movie-exact", to: try XCTUnwrap(available.first), forProfile: profile)
         let writes = await fixture.writes
@@ -68,20 +72,61 @@ final class SiloCollectionMutationTests: XCTestCase {
                 let created = try await client.createCollection(named: "Rainy Night", forProfile: profile)
                 try await client.addTitle("movie-exact", to: created, forProfile: profile)
             }
-            await fixture.waitForCreate()
+            await fixture.waitForWrite()
             if switchProfile {
                 try await client.selectProfile(.init(id: "other", name: "Other", hasPIN: false,
                                                       isPrimary: false, isChild: false), pin: nil)
             } else {
                 pending.cancel()
             }
-            await fixture.releaseCreate()
+            await fixture.releaseWrite()
             do {
                 try await pending.value
                 XCTFail("A late create response cannot continue the write after leaving the title or profile.")
             } catch is CancellationError {}
             let writes = await fixture.writes
             XCTAssertEqual(writes.map(\.method), ["POST"])
+        }
+    }
+
+    func testRemoveSendsAnExactBodylessDELETEAndPreservesServerRefusal() async throws {
+        let fixture = SiloCollectionEditTransport()
+        let (client, profile) = try await signedIn(fixture)
+        let entitled = try await client.editableCollections(forProfile: profile)
+        let owned = try XCTUnwrap(entitled.first)
+        do {
+            try await client.removeTitle("movie/exact", from: owned, forProfile: profile)
+            XCTFail("The caller must see the server refusal before changing the shelf.")
+        } catch SiloClientError.http(409) {}
+        let writes = await fixture.writes
+        XCTAssertEqual(writes, [.init(method: "DELETE", path: "/root/api/v2/collections/own-a/items/movie%2Fexact",
+                                      body: "")])
+    }
+
+    func testRemovalCannotCrossAChangedProfileOrApplyAnAbandonedResponse() async throws {
+        for switchesBeforeRequest in [true, false] {
+            let fixture = SiloCollectionEditTransport(holdsRemoval: !switchesBeforeRequest)
+            let (client, profile) = try await signedIn(fixture)
+            let entitled = try await client.editableCollections(forProfile: profile)
+            let owned = try XCTUnwrap(entitled.first)
+            if switchesBeforeRequest {
+                try await client.selectProfile(.init(id: "other", name: "Other", hasPIN: false,
+                                                      isPrimary: false, isChild: false), pin: nil)
+                try await client.selectProfile(.init(id: "family", name: "Family", hasPIN: true,
+                                                      isPrimary: true, isChild: false), pin: "1234")
+            }
+            let operation = Task { try await client.removeTitle("movie-exact", from: owned, forProfile: profile) }
+            if !switchesBeforeRequest {
+                await fixture.waitForWrite()
+                operation.cancel()
+                await fixture.releaseWrite()
+            }
+            do {
+                try await operation.value
+                XCTFail("Retired profile selections and canceled views cannot accept removal results.")
+            } catch is CancellationError {}
+            let writes = await fixture.writes
+            XCTAssertEqual(writes.count, switchesBeforeRequest ? 0 : 1)
         }
     }
 
@@ -105,28 +150,31 @@ private actor SiloCollectionEditTransport {
 
     private(set) var writes: [Write] = []
     private(set) var refreshes = 0
-    private var create: CheckedContinuation<Void, Never>?
+    private var heldWrite: CheckedContinuation<Void, Never>?
     private var arrived: CheckedContinuation<Void, Never>?
     private var rejectFirstAdd: Bool
     private let createStatus: Int
     private let createdOwner: String
     private let holdsCreate: Bool
+    private let holdsRemoval: Bool
 
-    init(rejectFirstAdd: Bool = false, createStatus: Int = 201, createdOwner: String = "family", holdsCreate: Bool = false) {
+    init(rejectFirstAdd: Bool = false, createStatus: Int = 201, createdOwner: String = "family",
+         holdsCreate: Bool = false, holdsRemoval: Bool = false) {
         self.rejectFirstAdd = rejectFirstAdd
         self.createStatus = createStatus
         self.createdOwner = createdOwner
         self.holdsCreate = holdsCreate
+        self.holdsRemoval = holdsRemoval
     }
 
-    func waitForCreate() async {
-        if create != nil { return }
+    func waitForWrite() async {
+        if heldWrite != nil { return }
         await withCheckedContinuation { arrived = $0 }
     }
 
-    func releaseCreate() {
-        create?.resume()
-        create = nil
+    func releaseWrite() {
+        heldWrite?.resume()
+        heldWrite = nil
     }
 
     func answer(_ request: URLRequest) async throws -> (Data, Int) {
@@ -160,16 +208,20 @@ private actor SiloCollectionEditTransport {
             return json(#"{"library_id":"1","collections":[{"id":"own-a","title":"Curated","collection_type":"manual","creator_profile_id":"family"}]}"#)
         case ("POST", "/root/api/v2/collections"):
             try record(request, url: url, method: method)
-            if holdsCreate {
-                await withCheckedContinuation { continuation in
-                    create = continuation
-                    arrived?.resume()
-                    arrived = nil
-                }
-            }
+            if holdsCreate { await holdWrite() }
             return json("""
             {"id":"new/list","name":"Rainy Night","collection_type":"manual","creator_profile_id":"\(createdOwner)"}
             """, status: createStatus)
+        case ("DELETE", _):
+            XCTAssertNil(request.httpBody)
+            XCTAssertNil(url.query())
+            let path = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath)
+            writes.append(.init(method: method, path: path, body: ""))
+            if holdsRemoval {
+                await holdWrite()
+                return (Data(), 204)
+            }
+            return json(#"{"code":"collection_not_manual"}"#, status: 409)
         case ("PUT", _):
             try record(request, url: url, method: method)
             if rejectFirstAdd {
@@ -180,6 +232,14 @@ private actor SiloCollectionEditTransport {
         default:
             XCTFail("Unexpected Silo collection request \(method) \(url.path).")
             throw URLError(.unsupportedURL)
+        }
+    }
+
+    private func holdWrite() async {
+        await withCheckedContinuation { continuation in
+            heldWrite = continuation
+            arrived?.resume()
+            arrived = nil
         }
     }
 

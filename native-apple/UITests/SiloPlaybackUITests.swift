@@ -1251,6 +1251,114 @@ final class SiloPlaybackUITests: XCTestCase {
         XCTAssertEqual(saved.unexpected, 0)
     }
 
+    @MainActor
+    func testRemovesSiloMemberOnlyAfterConfirmationAndRefreshesItsCollection() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_COLLECTION_REMOVAL_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run the local Silo collection-removal fixture.")
+        }
+        continueAfterFailure = false
+        func receipt() async throws -> SiloCollectionRemovalReceipt {
+            let url = address.appendingPathComponent("fixture/collection-removal")
+            let (data, _) = try await URLSession.shared.data(from: url)
+            return try JSONDecoder().decode(SiloCollectionRemovalReceipt.self, from: data)
+        }
+
+        let app = signIntoCredentialFixture(at: address)
+        tap(app.descendants(matching: .any)["silo.collections.personal"].firstMatch)
+        tap(app.descendants(matching: .any)["silo.collection.personal.owned"].firstMatch)
+        let member = app.descendants(matching: .any)["silo.title.movie-fixture"].firstMatch
+        let survivor = app.descendants(matching: .any)["silo.title.movie-kept"].firstMatch
+        XCTAssertTrue(member.waitForExistence(timeout: 8))
+        tap(app.buttons["Load More"])
+        XCTAssertTrue(survivor.waitForExistence(timeout: 8))
+
+        @MainActor
+        func prompt() {
+            XCTAssertTrue(member.isHittable)
+            member.press(forDuration: 0.8)
+            let removeAction = app.buttons["Remove from Collection"].firstMatch
+            XCTAssertTrue(removeAction.waitForExistence(timeout: 6), "The owned manual collection needs a contextual removal action.")
+            tap(removeAction)
+            XCTAssertTrue(app.alerts["Remove from Collection?"].waitForExistence(timeout: 8))
+        }
+
+        prompt()
+        tap(app.alerts["Remove from Collection?"].buttons["Cancel"])
+        XCTAssertTrue(member.exists)
+        var state = try await receipt()
+        XCTAssertEqual(state.pages.count, 2)
+        XCTAssertTrue(state.writes.isEmpty)
+
+        prompt()
+        tap(app.alerts["Remove from Collection?"].buttons["Remove"])
+        let rejection = app.alerts["Couldn’t Remove Title"]
+        XCTAssertTrue(rejection.waitForExistence(timeout: 8))
+        tap(rejection.buttons["OK"])
+        XCTAssertTrue(member.exists)
+        XCTAssertTrue(survivor.exists)
+        state = try await receipt()
+        XCTAssertEqual(state.pages.count, 2)
+        XCTAssertEqual(state.writes, [.init(collection: "owned", title: "movie-fixture", status: 409)])
+
+        prompt()
+        tap(app.alerts["Remove from Collection?"].buttons["Remove"])
+        XCTAssertTrue(member.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(survivor.exists)
+        XCTAssertTrue(app.staticTexts["1 Title"].waitForExistence(timeout: 8))
+        state = try await receipt()
+        XCTAssertEqual(state.pages, [
+            .init(source: "user_collection", collection: "owned", cursor: nil),
+            .init(source: "user_collection", collection: "owned", cursor: "second"),
+            .init(source: "user_collection", collection: "owned", cursor: nil),
+        ])
+        XCTAssertEqual(state.writes, [
+            .init(collection: "owned", title: "movie-fixture", status: 409),
+            .init(collection: "owned", title: "movie-fixture", status: 204),
+        ])
+
+        tap(app.navigationBars.buttons.firstMatch)
+        tap(app.descendants(matching: .any)["silo.collection.personal.shared"].firstMatch)
+        XCTAssertTrue(member.waitForExistence(timeout: 8))
+        member.press(forDuration: 0.8)
+        XCTAssertFalse(app.buttons["Remove from Collection"].exists)
+        if app.navigationBars["Fixture Movie"].exists { tap(app.navigationBars.buttons.firstMatch) }
+        tap(app.navigationBars.buttons.firstMatch)
+        tap(app.navigationBars.buttons.firstMatch)
+
+        tap(app.buttons["silo.library.1"])
+        tap(app.descendants(matching: .any)["silo.collections.library.1"].firstMatch)
+        tap(app.descendants(matching: .any)["silo.collection.library.1.owned"].firstMatch)
+        XCTAssertTrue(member.waitForExistence(timeout: 8))
+        member.press(forDuration: 0.8)
+        XCTAssertFalse(app.buttons["Remove from Collection"].exists)
+        let final = try await receipt()
+        XCTAssertEqual(final.writes, state.writes)
+        XCTAssertEqual(Array(final.pages.suffix(2)), [
+            .init(source: "user_collection", collection: "shared", cursor: nil),
+            .init(source: "library_collection", collection: "owned", cursor: nil),
+        ])
+        XCTAssertEqual(final.unexpected, 0)
+    }
+
+    private struct SiloCollectionRemovalReceipt: Decodable {
+        struct Write: Decodable, Equatable {
+            let collection: String
+            let title: String
+            let status: Int
+        }
+
+        struct Page: Decodable, Equatable {
+            let source: String
+            let collection: String
+            let cursor: String?
+        }
+
+        let writes: [Write]
+        let pages: [Page]
+        let unexpected: Int
+    }
+
     private struct SiloCollectionEditReceipt: Decodable {
         struct Write: Decodable, Equatable {
             let method: String

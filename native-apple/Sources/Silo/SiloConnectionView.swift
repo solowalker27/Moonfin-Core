@@ -752,6 +752,16 @@ struct SiloCatalogView: View {
     @State private var cursorRestartedForRequest: UUID?
     @State private var scrollTarget: ScrollTarget?
     @State private var showsAlphabetPicker = false
+    @State private var pendingRemoval: CollectionRemoval?
+    @State private var removalWork: Task<Void, Never>?
+    @State private var removalError: String?
+    @State private var removedMemberCount = 0
+
+    private struct CollectionRemoval {
+        let title: SiloTitle
+        let collection: SiloCollection
+        let profile: SiloClient.ProfileIdentity
+    }
 
     private struct Query: Equatable {
         let scope: Scope
@@ -893,7 +903,31 @@ struct SiloCatalogView: View {
                 if jumping { cancelWork() }
             }
         }
-        .onDisappear { cancelWork() }
+        .alert("Remove from Collection?", isPresented: Binding(
+            get: { pendingRemoval != nil },
+            set: { if !$0 { pendingRemoval = nil } }
+        ), presenting: pendingRemoval) { removal in
+            Button("Cancel", role: .cancel) {}
+            Button("Remove", role: .destructive) { removeMember(removal) }
+        } message: { removal in
+            Text("Remove \(removal.title.title) from \(removal.collection.name)?")
+        }
+        .alert("Couldn’t Remove Title", isPresented: Binding(
+            get: { removalError != nil },
+            set: { if !$0 { removalError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(removalError ?? "")
+        }
+        .onDisappear {
+            cancelWork()
+            if let removalWork {
+                removalWork.cancel()
+                listing = nil
+            }
+            pendingRemoval = nil
+        }
     }
 
     private var catalogScroll: some View {
@@ -948,8 +982,8 @@ struct SiloCatalogView: View {
                 SiloArtwork(url: artwork, symbol: "rectangle.stack", aspect: 16 / 9)
             }
             if let description = collection.description { Text(description) }
-            if let count = collection.itemCountLabel {
-                Text(count).foregroundStyle(.secondary)
+            if let count = collection.itemCount {
+                Text(SiloCollection.itemCountLabel(max(0, count - removedMemberCount))).foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: 840, alignment: .leading)
@@ -967,10 +1001,37 @@ struct SiloCatalogView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .accessibilityIdentifier("silo.title.\(title.id)")
+        .contextMenu {
+            if case .collection(let collection) = scope, let profile, collection.isEditable(by: profile) {
+                Button("Remove from Collection", systemImage: "minus.circle", role: .destructive) {
+                    pendingRemoval = CollectionRemoval(title: title, collection: collection, profile: profile)
+                }
+                .disabled(removalWork != nil)
+            }
+        }
         #if os(tvOS)
         .focused($focusedTitle, equals: title.id)
         #endif
         .id(title.id)
+    }
+
+    private func removeMember(_ removal: CollectionRemoval) {
+        guard removalWork == nil, profile == removal.profile, scope == .collection(removal.collection),
+              currentListing?.titles.contains(where: { $0.id == removal.title.id }) == true else { return }
+        removalWork = Task {
+            defer { removalWork = nil }
+            do {
+                try await client.removeTitle(removal.title.id, from: removal.collection, forProfile: removal.profile)
+                guard await client.activeProfile == removal.profile, !Task.isCancelled else { return }
+                listing?.titles.removeAll { $0.id == removal.title.id }
+                listing?.nextCursor = nil
+                removedMemberCount += 1
+                await load(cursor: nil, profile: removal.profile, id: beginWork())
+            } catch {
+                guard !Task.isCancelled, !(error is CancellationError), !onSessionError(error) else { return }
+                removalError = error.localizedDescription
+            }
+        }
     }
 
     @ViewBuilder private var alphabetControls: some View {
