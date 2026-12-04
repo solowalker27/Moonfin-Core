@@ -94,6 +94,7 @@ final class NativePlayerSession {
     private(set) var isChangingStreamingQuality = false
     var streamingQualityError: String?
     private(set) var selectedExternalSubtitle: Int?
+    private(set) var primarySubtitleDelayMilliseconds = 0
     private(set) var subtitleText: String?
     private(set) var selectedSecondaryExternalSubtitle: Int?
     private(set) var secondarySubtitleText: String?
@@ -232,7 +233,9 @@ final class NativePlayerSession {
     func start(transcode: Bool = false) async {
         let initialTime = fallbackPosition ?? Double(max(0, request.resumeTicks)) / 10_000_000
         let activeSourceID = qualityOverride == nil ? nil : stream?.sourceID
+        let subtitleDelay = primarySubtitleDelayMilliseconds
         stop()
+        primarySubtitleDelayMilliseconds = subtitleDelay
         let attempt = generation
         forceTranscoding = transcode
         isLoading = true
@@ -813,6 +816,20 @@ final class NativePlayerSession {
         }
     }
 
+    var offersPrimarySubtitleDelay: Bool {
+        selectedExternalSubtitle != nil && !request.isAudio && !isLoading && !isFinished && prompt == nil
+    }
+
+    func setPrimarySubtitleDelay(_ milliseconds: Int) {
+        guard offersPrimarySubtitleDelay else { return }
+        primarySubtitleDelayMilliseconds = milliseconds
+        updateSubtitleText()
+    }
+
+    var primarySubtitlePreview: PrimarySubtitleCuePreview? {
+        subtitleCues?.preview(at: currentMediaTime, delayMilliseconds: primarySubtitleDelayMilliseconds)
+    }
+
     func setSecondarySubtitleDelay(_ value: Double) {
         secondarySubtitleDelay = SecondarySubtitleRules.delay(value)
         updateSubtitleText()
@@ -852,6 +869,7 @@ final class NativePlayerSession {
     private func resetExternalSubtitles() {
         selectExternalSubtitle(nil)
         selectSecondaryExternalSubtitle(nil)
+        primarySubtitleDelayMilliseconds = 0
         secondarySubtitleDelay = 0
         externalSubtitleTracks = []
     }
@@ -901,7 +919,7 @@ final class NativePlayerSession {
             let playerTime = currentTime
             let position = timeline.resolve(playerTime: playerTime)
             if !position.isFinished, position.playerTime <= playerTime {
-                primary = subtitleCues?.text(at: position.mediaTime)
+                primary = subtitleCues?.text(at: position.mediaTime - Double(primarySubtitleDelayMilliseconds) / 1_000)
                 secondary = secondarySubtitleCues?.text(
                     at: SecondarySubtitleRules.cueTime(mediaTime: position.mediaTime, delay: secondarySubtitleDelay)
                 )

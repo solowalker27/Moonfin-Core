@@ -67,6 +67,21 @@ struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
     }
 }
 
+struct PrimarySubtitleCuePreview {
+    static let duration: Double = 10
+
+    struct Bar {
+        let left: Double
+        let width: Double
+        let text: String
+        let active: Bool
+    }
+
+    let start: Double
+    let playhead: Double
+    let bars: [Bar]
+}
+
 struct PlaybackSubtitleCues {
     static let maximumBytes = 4 * 1_048_576
 
@@ -155,6 +170,40 @@ struct PlaybackSubtitleCues {
             if seconds < cues[index].end { active.append(cues[index].text) }
         }
         return active.isEmpty ? nil : active.reversed().joined(separator: "\n")
+    }
+
+    func preview(at position: Double, delayMilliseconds: Int) -> PrimarySubtitleCuePreview {
+        let duration = PrimarySubtitleCuePreview.duration
+        let sourcePosition = position.isFinite ? max(0, position) : 0
+        let start = max(0, sourcePosition - duration / 2)
+        let end = start + duration
+        let delay = Double(delayMilliseconds) / 1_000
+
+        let first = firstCueEnding(after: start - delay)
+        var bars: [PrimarySubtitleCuePreview.Bar] = []
+        for cue in cues[first...] {
+            let from = cue.start + delay
+            if from >= end { break }
+            let to = cue.end + delay
+            guard to > start else { continue }
+            let left = (max(start, from) - start) / duration
+            let width = (min(end, to) - start) / duration - left
+            let active = from <= sourcePosition && sourcePosition < to
+            bars.append(.init(left: left, width: max(0.004, width),
+                              text: cue.text.replacingOccurrences(of: "\n", with: " "), active: active))
+        }
+        return PrimarySubtitleCuePreview(start: start, playhead: (sourcePosition - start) / duration, bars: bars)
+    }
+
+    private func firstCueEnding(after time: Double) -> Int {
+        var lower = 0
+        var upper = latestEnd.count
+        while lower < upper {
+            let middle = lower + (upper - lower) / 2
+            if latestEnd[middle] <= time { lower = middle + 1 }
+            else { upper = middle }
+        }
+        return lower
     }
 
     private struct Events: Decodable {

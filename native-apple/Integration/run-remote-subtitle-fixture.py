@@ -73,6 +73,9 @@ class Fixture(SHARED["Fixture"]):
                 {**VERSIONS[0], "MediaStreams": [NEW]},
                 {**VERSIONS[1], "MediaStreams": [OLD] + ([NEW] if ready else [])},
             ]})
+        if path == f"/Videos/{ITEM}/{SOURCE}/Subtitles/4/Stream.js":
+            return self.data({"TrackEvents": [{"StartPositionTicks": 80_000_000, "EndPositionTicks": 440_000_000,
+                                               "Text": "Existing caption from the selected version"}]})
         if path.startswith(f"/Videos/{ITEM}/") and path.endswith("/Subtitles/9/Stream.js"):
             if path != f"/Videos/{ITEM}/{SOURCE}/Subtitles/9/Stream.js" or self.server.polls < 2:
                 return self.reply(422)

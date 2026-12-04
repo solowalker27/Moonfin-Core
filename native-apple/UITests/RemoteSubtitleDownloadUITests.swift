@@ -45,6 +45,37 @@ final class RemoteSubtitleDownloadUITests: XCTestCase {
         XCTAssertTrue(state.downloads.isEmpty)
     }
 
+    @MainActor
+    func testPrimaryTextTimingChangesWithoutLeavingThePlayingVersion() async throws {
+        let address = try fixtureAddress()
+        let app = openPlayer(address)
+        let subtitles = app.buttons["playback.externalSubtitles"]
+        tap(subtitles)
+        tap(app.buttons["Existing English"])
+        let caption = app.staticTexts["playback.subtitleText"]
+        XCTAssertTrue(caption.waitForExistence(timeout: 10))
+
+        tap(subtitles)
+        tap(app.buttons["playback.primarySubtitleDelay.open"])
+        let value = app.staticTexts["playback.primarySubtitleDelay.value"]
+        XCTAssertTrue(value.waitForExistence(timeout: 5))
+        tap(app.buttons["playback.primarySubtitleDelay.later"])
+        XCTAssertEqual(value.label, "+100 ms")
+        let earlier = app.buttons["playback.primarySubtitleDelay.earlier"]
+        tap(earlier)
+        tap(earlier)
+        XCTAssertEqual(value.label, "-100 ms")
+        tap(app.buttons["playback.primarySubtitleDelay.reset"])
+        XCTAssertEqual(value.label, "0 ms")
+        XCTAssertTrue(app.otherElements["playback.primarySubtitleDelay.timeline"].exists
+                      || app.staticTexts["playback.primarySubtitleDelay.timeline"].exists)
+        XCTAssertTrue(caption.exists)
+        tap(app.buttons["playback.primarySubtitleDelay.done"])
+        XCTAssertTrue(app.buttons["playback-close"].exists)
+        let state = try await fixtureState(address)
+        XCTAssertEqual(state.sessions, 1)
+    }
+
     private struct State: Decodable {
         let searches: [String]
         let downloads: [String]

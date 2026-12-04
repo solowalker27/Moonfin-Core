@@ -14,6 +14,7 @@ struct NativePlayerView: View {
     @State private var showsPlaybackInformation = false
     @State private var approvedSubtitleSource: RemoteSubtitleDownloadTarget?
     @State private var subtitleDownload: RemoteSubtitleDownloadTarget?
+    @State private var showsPrimarySubtitleDelay = false
     @State private var showsAudiobookControls = false
     @State private var showsLiveChannels = false
     @State private var showsLiveGuide = false
@@ -128,6 +129,9 @@ struct NativePlayerView: View {
                     cinemaSkipHidden = true
                 } catch {}
             }
+            .onChange(of: session.offersPrimarySubtitleDelay) { _, available in
+                if !available { showsPrimarySubtitleDelay = false }
+            }
             .onChange(of: session.isFinished) { _, finished in
                 guard finished else { return }
                 if session.request.cinemaPreroll != nil { advanceCinemaPreroll() }
@@ -232,7 +236,10 @@ struct NativePlayerView: View {
                 if !session.isFinished, session.prompt == nil,
                    canDownloadSubtitles || !session.externalSubtitleTracks.isEmpty || !session.embeddedSubtitleTracks.isEmpty
                     || !session.burnedSubtitleTracks.isEmpty {
-                    NativeSubtitleMenu(session: session, download: canDownloadSubtitles ? { subtitleDownload = subtitleSource } : nil)
+                    NativeSubtitleMenu(
+                        session: session, download: canDownloadSubtitles ? { subtitleDownload = subtitleSource } : nil,
+                        adjustPrimaryDelay: { showsPrimarySubtitleDelay = true }
+                    )
                 }
                 if session.offersStreamingQuality { streamingQualityMenu }
                 if hasPlaybackInformation {
@@ -263,6 +270,9 @@ struct NativePlayerView: View {
             .padding()
             .padding(.trailing, session.request.isAudio ? 56 : 0)
             .padding(.top, usesPictureInPictureSurface ? 44 : 0)
+            .opacity(showsPrimarySubtitleDelay ? 0 : 1)
+            .allowsHitTesting(!showsPrimarySubtitleDelay)
+            .accessibilityHidden(showsPrimarySubtitleDelay)
         }
         .overlay(alignment: .topTrailing) {
             HStack {
@@ -313,6 +323,13 @@ struct NativePlayerView: View {
                 standard: captionAppearanceData, alternate: hdrCaptionAppearanceData, separateHDR: separatesHDRCaptionAppearance
             ).appearance(isHDR: session.playbackInformation?.usesHDRCaptionProfile == true))
         }
+        .overlay(alignment: .top) {
+            if showsPrimarySubtitleDelay {
+                PrimarySubtitleDelayPanel(session: session) { showsPrimarySubtitleDelay = false }
+                    .padding(.horizontal)
+                    .padding(.top, usesPictureInPictureSurface ? 48 : 4)
+            }
+        }
         .preferredColorScheme(.dark)
         #if os(iOS)
         .focusable(interactions: .edit)
@@ -329,7 +346,10 @@ struct NativePlayerView: View {
         .onKeyPress(phases: [.down, .repeat], action: handleKeyboard)
         #endif
         #if os(tvOS)
-        .onExitCommand(perform: close)
+        .onExitCommand {
+            if showsPrimarySubtitleDelay { showsPrimarySubtitleDelay = false }
+            else { close() }
+        }
         #endif
         .sheet(isPresented: $showsNavigation, onDismiss: session.resumeAfterNavigation) {
             PlaybackNavigationView(session: session)
@@ -564,7 +584,9 @@ struct NativePlayerView: View {
         if key.phase == .repeat, !action.acceptsRepeat { return .handled }
 
         switch action {
-        case .close: close()
+        case .close:
+            if showsPrimarySubtitleDelay { showsPrimarySubtitleDelay = false }
+            else { close() }
         case .information:
             guard session.playbackInformation != nil else { return .ignored }
             showsPlaybackInformation = true

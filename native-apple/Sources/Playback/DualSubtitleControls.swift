@@ -36,6 +36,7 @@ struct NativeSubtitleMenu: View {
 
     let session: NativePlayerSession
     var download: (() -> Void)? = nil
+    var adjustPrimaryDelay: (() -> Void)? = nil
     @State private var showsSecondarySettings = false
 
     var body: some View {
@@ -77,6 +78,10 @@ struct NativeSubtitleMenu: View {
                     }
                 }
                 .accessibilityIdentifier("playback.secondarySubtitle")
+            }
+            if session.offersPrimarySubtitleDelay, let adjustPrimaryDelay {
+                Button("Subtitle Delay", systemImage: "timer", action: adjustPrimaryDelay)
+                    .accessibilityIdentifier("playback.primarySubtitleDelay.open")
             }
             if let download {
                 Button("Download Subtitles", systemImage: "arrow.down.circle", action: download)

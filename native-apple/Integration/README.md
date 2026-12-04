@@ -44,6 +44,8 @@ The direct-play and universal HLS tests passed on an iPhone 18 Pro simulator aga
 
 Run `python3 native-apple/Integration/run-remote-subtitle-fixture.py jellyfin` for Jellyfin, or substitute `emby` for Emby. Pass the printed loopback address to `RemoteSubtitleDownloadUITests` as `TEST_RUNNER_MOONFIN_REMOTE_SUBTITLE_FIXTURE_URL`. For Emby, set `TEST_RUNNER_MOONFIN_REMOTE_SUBTITLE_FIXTURE_PROVIDER=emby`. Pass `--deny` to the fixture and set `TEST_RUNNER_MOONFIN_REMOTE_SUBTITLE_FIXTURE_DENIED=1` to check the denied policy. The signed iPhone test selects a version, downloads through the authenticated provider route, waits for the subtitle on that version, and renders the cue during the existing playback session. The Jellyfin fixture also requires the selected version’s edit list.
 
+Run `RemoteSubtitleDownloadUITests/testPrimaryTextTimingChangesWithoutLeavingThePlayingVersion` on the Jellyfin fixture to verify the signed iPhone delay controls, cue preview, and continuous playback of the selected version. `PrimarySubtitleDelayTests` exercises both timing directions on a paused AVPlayer item across an EDL cut and checks that the secondary caption stays in place.
+
 ## Plex server-rendered subtitle switching
 
 Use a disposable Plex Movies library named `Moonfin Plex Subtitles` with a title named `Moonfin Subtitle Fixture`. Give its video embedded English and French subtitles. Run `LivePlexSubtitleTests/testPlexSwitchesEmbeddedSubtitlesAndKeepsPausedEditedPlaybackPosition` with `TEST_RUNNER_MOONFIN_LIVE_PLEX_SUBTITLES_URL` set to the loopback address and `TEST_RUNNER_MOONFIN_RUN_LIVE_PLEX_BURNED_SWITCH=1`.
