@@ -46,17 +46,18 @@ struct LibraryBrowseFilters: Codable, Equatable, Sendable {
     var videoFeatures: Set<LibraryVideoFeature> = []
     var videoSources: Set<LibraryVideoSource> = []
     var seriesStatus: LibrarySeriesStatus = .all
+    var myRating: LibraryMyRating = .all
 
     private enum CodingKeys: String, CodingKey {
         case playedStatus, favoritesOnly, years, contentRatings, audioLanguages, subtitleLanguages
-        case tags, genres, videoQuality, videoFeatures, videoSources, seriesStatus
+        case tags, genres, videoQuality, videoFeatures, videoSources, seriesStatus, myRating
     }
 
     init(playedStatus: PlayedStatus = .all, favoritesOnly: Bool = false, years: Set<Int> = [],
          contentRatings: Set<String> = [], audioLanguages: Set<String> = [], subtitleLanguages: Set<String> = [],
          tags: Set<String> = [], genres: Set<String> = [], videoQuality: Set<LibraryVideoQuality> = [],
          videoFeatures: Set<LibraryVideoFeature> = [], videoSources: Set<LibraryVideoSource> = [],
-         seriesStatus: LibrarySeriesStatus = .all) {
+         seriesStatus: LibrarySeriesStatus = .all, myRating: LibraryMyRating = .all) {
         self.playedStatus = playedStatus
         self.favoritesOnly = favoritesOnly
         self.years = years
@@ -69,6 +70,7 @@ struct LibraryBrowseFilters: Codable, Equatable, Sendable {
         self.videoFeatures = videoFeatures
         self.videoSources = videoSources
         self.seriesStatus = seriesStatus
+        self.myRating = myRating
     }
 
     init(from decoder: Decoder) throws {
@@ -85,6 +87,7 @@ struct LibraryBrowseFilters: Codable, Equatable, Sendable {
         videoFeatures = try values.decodeIfPresent(Set<LibraryVideoFeature>.self, forKey: .videoFeatures) ?? []
         videoSources = try values.decodeIfPresent(Set<LibraryVideoSource>.self, forKey: .videoSources) ?? []
         seriesStatus = try values.decodeIfPresent(LibrarySeriesStatus.self, forKey: .seriesStatus) ?? .all
+        myRating = try values.decodeIfPresent(LibraryMyRating.self, forKey: .myRating) ?? .all
     }
 
     init(legacy filter: LibraryFilter) {
@@ -128,13 +131,22 @@ struct LibraryBrowseFilters: Codable, Equatable, Sendable {
         return filters
     }
 
+    func restrictingMyRating(to options: [LibraryMyRating]) -> Self {
+        var filters = self
+        filters.myRating = myRating.limited(to: options)
+        return filters
+    }
+
     func requests(for kind: ServerKind) -> [URLQueryItem] {
         var query: [URLQueryItem] = []
         if kind == .plex {
             if let played = playedStatus.plexParameter { query.append(played) }
             if favoritesOnly { query.append(URLQueryItem(name: "userRating", value: "10")) }
         } else {
-            if let played = playedStatus.mediaParameter { query.append(URLQueryItem(name: "Filters", value: played)) }
+            let mediaFilters = [playedStatus.mediaParameter, myRating.mediaParameter].compactMap { $0 }
+            if !mediaFilters.isEmpty {
+                query.append(URLQueryItem(name: "Filters", value: mediaFilters.joined(separator: ",")))
+            }
             if favoritesOnly { query.append(URLQueryItem(name: "IsFavorite", value: "true")) }
         }
         let selectedYears = years.filter(LibraryBrowseFacets.isYear).sorted().map(String.init)
@@ -173,6 +185,7 @@ struct LibraryBrowseFilters: Codable, Equatable, Sendable {
 
     func includes(_ item: MediaItem) -> Bool {
         guard !favoritesOnly || item.userData?.isFavorite == true else { return false }
+        guard myRating.includes(item.userData?.likes) else { return false }
         guard years.isEmpty || item.productionYear.map(years.contains) == true else { return false }
         guard contentRatings.isEmpty || item.officialRating.map(contentRatings.contains) == true else { return false }
         guard tags.isEmpty || !tags.isDisjoint(with: item.tags ?? []) else { return false }

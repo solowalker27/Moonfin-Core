@@ -285,8 +285,8 @@ struct FederatedLibraryBrowseView: View {
             if !kidsModePolicy.enabled {
                 LibraryFacetFilterMenu(title: "Genres", choices: facets.genres,
                                        selection: preference(\.filters.genres)) { $0 }
-                LibraryFacetFilterMenu(title: "Content Ratings", choices: facets.contentRatings,
-                                       selection: preference(\.filters.contentRatings)) { $0 }
+                LibraryRatingFilterMenu(contentRatings: facets.contentRatings, myRatings: group.myRatingOptions,
+                                        filters: preference(\.filters))
                 LibraryFacetFilterMenu(title: "Tags", choices: facets.tags,
                                        selection: preference(\.filters.tags)) { $0 }
                 LibraryLanguageFilterMenu(title: "Audio Language", choices: facets.audioLanguages,

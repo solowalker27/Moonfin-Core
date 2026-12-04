@@ -206,18 +206,15 @@ final class FederatedSearchUITests: XCTestCase {
         XCTAssertTrue(beta.exists)
         XCTAssertTrue(removed.exists)
 
-        let options = app.buttons["catalog.merged.view-options"]
         for rating in ["PG", "R"] {
-            tap(options)
-            if !app.buttons[rating].firstMatch.exists { tap(app.buttons["Content Ratings"].firstMatch) }
+            showMergedLibraryFilter("Content Ratings", choice: rating, in: app)
             tap(app.buttons[rating].firstMatch)
         }
         XCTAssertTrue(alpha.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(beta.exists)
         XCTAssertFalse(removed.exists)
 
-        tap(options)
-        if !app.buttons["2019"].firstMatch.exists { tap(app.buttons["Years"].firstMatch) }
+        showMergedLibraryFilter("Years", choice: "2019", in: app)
         tap(app.buttons["2019"].firstMatch)
         XCTAssertTrue(beta.waitForNonExistence(timeout: 10))
         XCTAssertTrue(alpha.waitForExistence(timeout: 10), app.debugDescription)
@@ -241,11 +238,9 @@ final class FederatedSearchUITests: XCTestCase {
         let beta = app.buttons["Beta English and Spanish"]
         XCTAssertTrue(alpha.waitForExistence(timeout: 10), app.debugDescription)
 
-        let options = app.buttons["catalog.merged.view-options"]
         for (group, choice) in [("Content Ratings", "PG"), ("Years", "2019"),
                                 ("Audio Language", "English"), ("Subtitle Language", "Spanish")] {
-            tap(options)
-            if !app.buttons[choice].firstMatch.exists { tap(app.buttons[group].firstMatch) }
+            showMergedLibraryFilter(group, choice: choice, in: app)
             tap(app.buttons[choice].firstMatch)
         }
         XCTAssertTrue(alpha.waitForExistence(timeout: 10), app.debugDescription)
@@ -474,6 +469,52 @@ final class FederatedSearchUITests: XCTestCase {
         XCTAssertFalse(alphaContinuing.exists)
         XCTAssertFalse(betaContinuing.exists)
         XCTAssertFalse(standard.exists)
+    }
+
+    @MainActor
+    func testMergedMyRatingComposesWithUnplayedAndRestoresTheProfilePreference() throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_MERGED_MY_RATING_FIXTURE"] == "1" else {
+            throw XCTSkip("Run this test with the authenticated Like and Dislike fixture.")
+        }
+        let app = try launchWithTwoOpenServers(usingPublicProfiles: true, betaServerType: "Emby")
+        tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)
+        let merged = app.descendants(matching: .any)["catalog.merged-library.movies"].firstMatch
+        if !merged.waitForExistence(timeout: 3) {
+            tap(app.buttons["catalog.libraries.scope"])
+            tap(app.descendants(matching: .any)["Merge Movie and TV Libraries"].firstMatch)
+        }
+        tap(merged)
+        let alphaLiked = app.buttons["Alpha Liked Unplayed"]
+        let betaLiked = app.buttons["Beta Liked Unplayed"]
+        let alphaDisliked = app.buttons["Alpha Disliked Unplayed"]
+        let betaDisliked = app.buttons["Beta Disliked Unplayed"]
+        let played = app.buttons["Alpha Liked Played"]
+        let unrated = app.buttons["Beta Unrated Unplayed"]
+        XCTAssertTrue(alphaLiked.waitForExistence(timeout: 10), app.debugDescription)
+
+        for (group, choice) in [("Filter", "Unplayed"), ("Content Ratings", "PG"), ("My Rating", "Like")] {
+            showMergedLibraryFilter(group, choice: choice, in: app)
+            tap(app.buttons[choice].firstMatch)
+        }
+        XCTAssertTrue(alphaLiked.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(betaLiked.exists)
+        XCTAssertFalse(played.exists)
+        XCTAssertFalse(unrated.exists)
+        XCTAssertFalse(alphaDisliked.exists)
+
+        showMergedLibraryFilter("My Rating", choice: "Dislike", in: app)
+        tap(app.buttons["Dislike"].firstMatch)
+        XCTAssertTrue(alphaDisliked.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(betaDisliked.exists)
+        XCTAssertFalse(alphaLiked.exists)
+
+        tap(app.navigationBars.buttons.matching(identifier: "BackButton").firstMatch)
+        tap(merged)
+        XCTAssertTrue(alphaDisliked.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(betaDisliked.exists)
+        XCTAssertFalse(alphaLiked.exists)
+        XCTAssertFalse(played.exists)
+        XCTAssertFalse(unrated.exists)
     }
 
     @MainActor
@@ -1462,6 +1503,9 @@ final class FederatedSearchUITests: XCTestCase {
         if app.buttons[choice].firstMatch.exists { return }
         if ["Quality", "Features", "Source", "Series Status"].contains(group), !app.buttons[group].firstMatch.exists {
             tap(app.buttons["Video"].firstMatch)
+        }
+        if ["Content Ratings", "My Rating"].contains(group), !app.buttons[group].firstMatch.exists {
+            tap(app.buttons["Ratings"].firstMatch)
         }
         tap(app.buttons[group].firstMatch)
     }

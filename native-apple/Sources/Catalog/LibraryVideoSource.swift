@@ -16,7 +16,7 @@ enum LibraryVideoSource: String, CaseIterable, Codable, Comparable, Sendable {
     }
 
     static func available(for kinds: [ServerKind]) -> [Self] {
-        !kinds.isEmpty && kinds.allSatisfy(\.supportsExtraVideoLibraryFilters) ? allCases : []
+        !kinds.isEmpty && kinds.allSatisfy(\.supportsExtraLibraryFilters) ? allCases : []
     }
 
     static func query(for kind: ServerKind, selection: Set<Self>) -> [URLQueryItem] {

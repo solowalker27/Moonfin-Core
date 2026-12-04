@@ -311,11 +311,17 @@ struct LibraryItemsView: View {
     }
 
 
+    private var myRatingOptions: [LibraryMyRating] {
+        guard !kidsModePolicy.enabled, let kind = catalog.server?.session.kind else { return [] }
+        return LibraryMyRating.available(for: [kind])
+    }
+
     private var query: Query {
         let filters = options.filters.restrictingVideoQuality(to: videoQualityOptions)
             .restrictingVideoFeatures(to: videoFeatureOptions)
             .restrictingVideoSources(to: videoSourceOptions)
             .restrictingSeriesStatus(to: seriesStatusOptions)
+            .restrictingMyRating(to: myRatingOptions)
         return Query(sort: options.sort, filters: filters, session: catalog.server?.session, libraryID: library?.id,
                      genre: genre, genreScope: genreScope, studioName: studio?.name, restricted: kidsModePolicy.enabled)
     }
@@ -415,8 +421,8 @@ struct LibraryItemsView: View {
             if !kidsModePolicy.enabled {
                 LibraryFacetFilterMenu(title: "Genres", choices: facets.genres,
                                        selection: option(\.filters.genres)) { $0 }
-                LibraryFacetFilterMenu(title: "Content Ratings", choices: facets.contentRatings,
-                                       selection: option(\.filters.contentRatings)) { $0 }
+                LibraryRatingFilterMenu(contentRatings: facets.contentRatings, myRatings: myRatingOptions,
+                                        filters: option(\.filters))
                 LibraryFacetFilterMenu(title: "Tags", choices: facets.tags,
                                        selection: option(\.filters.tags)) { $0 }
                 LibraryLanguageFilterMenu(title: "Audio Language", choices: facets.audioLanguages,

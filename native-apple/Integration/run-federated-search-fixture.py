@@ -45,6 +45,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
     feature_filters = False
     video_source_filters = False
     series_status_filter = False
+    my_rating_filter = False
     trailer_fallback = False
     personal_rating = False
     search_games = False
@@ -470,6 +471,9 @@ class FixtureHandler(BaseHTTPRequestHandler):
             if self.merged_library_alphabet and server in ("alpha", "beta") and query.get("IncludeItemTypes") == ["Movie"]:
                 self.merged_alphabet_page(server, query)
                 return
+            if self.my_rating_filter and server in ("alpha", "beta"):
+                self.my_rating_page(server, query)
+                return
             if self.language_facets and server in ("alpha", "beta"):
                 self.language_facet_page(server, query)
                 return
@@ -805,6 +809,21 @@ class FixtureHandler(BaseHTTPRequestHandler):
         return {"Id": "row-art", "Name": "Row Artwork Film", "Type": "Movie",
                 "ImageTags": {"Primary": "row-poster", "Thumb": "row-thumb", "Banner": "row-banner"}}
 
+    def my_rating_page(self, server, query):
+        rows = [("Liked Unplayed", True, False), ("Disliked Unplayed", False, False),
+                ("Liked Played", True, True), ("Unrated Unplayed", None, False)]
+        raw_filters = query.get("Filters", [])
+        filters = raw_filters[0].split(",") if raw_filters else []
+        if len(raw_filters) > 1 or any(value not in {"IsUnplayed", "Likes", "Dislikes"} for value in filters):
+            self.send_error(422)
+            return
+        self.page([{"Id": f"{server}-rated-{index}", "Name": f"{server.title()} {name}", "Type": "Movie",
+                    "OfficialRating": "PG", "UserData": {"Likes": likes, "Played": played}}
+                   for index, (name, likes, played) in enumerate(rows)
+                   if ("IsUnplayed" not in filters or not played)
+                   and ("Likes" not in filters or likes is True)
+                   and ("Dislikes" not in filters or likes is False)])
+
     def series_status_page(self, server, query):
         statuses = [("Continuing", True), ("Ended", True)]
         if server == "alpha":
@@ -995,6 +1014,7 @@ if __name__ == "__main__":
     parser.add_argument("--feature-filters", action="store_true")
     parser.add_argument("--video-source-filters", action="store_true")
     parser.add_argument("--series-status-filter", action="store_true")
+    parser.add_argument("--my-rating-filter", action="store_true")
     parser.add_argument("--trailer-fallback", action="store_true")
     parser.add_argument("--personal-rating", action="store_true")
     parser.add_argument("--search-games", action="store_true")
@@ -1024,10 +1044,12 @@ if __name__ == "__main__":
     FixtureHandler.quality_filters = args.quality_filters or FixtureHandler.feature_filters
     FixtureHandler.genre_facets = args.genre_facets or FixtureHandler.quality_filters
     FixtureHandler.tag_facets = args.tag_facets or FixtureHandler.genre_facets
-    FixtureHandler.language_facets = args.language_facets or FixtureHandler.tag_facets or args.series_status_filter
+    FixtureHandler.language_facets = (args.language_facets or FixtureHandler.tag_facets or
+                                      args.series_status_filter or args.my_rating_filter)
     FixtureHandler.content_rating_facets = args.content_rating_facets or FixtureHandler.language_facets
     FixtureHandler.video_source_filters = args.video_source_filters
     FixtureHandler.series_status_filter = args.series_status_filter
+    FixtureHandler.my_rating_filter = args.my_rating_filter
     FixtureHandler.trailer_fallback = args.trailer_fallback
     FixtureHandler.personal_rating = args.personal_rating
     FixtureHandler.search_games = args.search_games

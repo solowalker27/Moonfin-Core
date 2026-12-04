@@ -82,22 +82,49 @@ struct LibraryVideoFilterMenu: View {
                                            selection: $filters.videoFeatures) { $0.title }
                 LibrarySupportedFilterMenu(title: "Source", choices: sources,
                                            selection: $filters.videoSources) { $0.title }
-                if !seriesStatuses.isEmpty {
-                    Menu("Series Status") {
-                        let selected = filters.seriesStatus.limited(to: seriesStatuses)
-                        ForEach(seriesStatuses) { status in
-                            Button {
-                                filters.seriesStatus = status
-                            } label: {
-                                if status == selected {
-                                    Label(status.rawValue, systemImage: "checkmark")
-                                } else {
-                                    Text(status.rawValue)
-                                }
-                            }
-                            .accessibilityAddTraits(status == selected ? .isSelected : [])
+                LibraryChoiceFilterMenu(title: "Series Status", choices: seriesStatuses,
+                                        selection: $filters.seriesStatus) { $0.rawValue }
+            }
+        }
+    }
+}
+
+struct LibraryRatingFilterMenu: View {
+    let contentRatings: [String]
+    let myRatings: [LibraryMyRating]
+    @Binding var filters: LibraryBrowseFilters
+
+    var body: some View {
+        if !contentRatings.isEmpty || !filters.contentRatings.isEmpty || !myRatings.isEmpty {
+            Menu("Ratings") {
+                LibraryFacetFilterMenu(title: "Content Ratings", choices: contentRatings,
+                                       selection: $filters.contentRatings) { $0 }
+                LibraryChoiceFilterMenu(title: "My Rating", choices: myRatings, selection: $filters.myRating) { $0.rawValue }
+            }
+        }
+    }
+}
+
+private struct LibraryChoiceFilterMenu<Choice: Identifiable & Equatable>: View {
+    let title: String
+    let choices: [Choice]
+    @Binding var selection: Choice
+    let label: (Choice) -> String
+
+    var body: some View {
+        if let selected = choices.contains(selection) ? selection : choices.first {
+            Menu(title) {
+                ForEach(choices) { choice in
+                    Button {
+                        selection = choice
+                    } label: {
+                        if selected == choice {
+                            Label(label(choice), systemImage: "checkmark")
+                        } else {
+                            Text(label(choice))
                         }
                     }
+                    .accessibilityAddTraits(selected == choice ? .isSelected : [])
                 }
             }
         }

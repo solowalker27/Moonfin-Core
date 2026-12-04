@@ -13,7 +13,7 @@ enum LibrarySeriesStatus: String, CaseIterable, Codable, Identifiable, Sendable 
     }
 
     static func available(for kinds: [ServerKind], isSeries: Bool) -> [Self] {
-        guard isSeries, !kinds.isEmpty, kinds.allSatisfy(\.supportsExtraVideoLibraryFilters) else { return [] }
+        guard isSeries, !kinds.isEmpty, kinds.allSatisfy(\.supportsExtraLibraryFilters) else { return [] }
         return kinds.allSatisfy { $0 == .jellyfin } ? allCases : [.all, .continuing, .ended]
     }
 

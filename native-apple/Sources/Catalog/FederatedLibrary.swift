@@ -35,11 +35,16 @@ struct FederatedLibrary: Sendable {
             LibrarySeriesStatus.available(for: members.map(\.session.kind), isSeries: kind == .shows)
         }
 
+        var myRatingOptions: [LibraryMyRating] {
+            LibraryMyRating.available(for: members.map(\.session.kind))
+        }
+
         func supportedBrowseFilters(_ filters: LibraryBrowseFilters) -> LibraryBrowseFilters {
             filters.restrictingVideoQuality(to: videoQualityOptions)
                 .restrictingVideoFeatures(to: videoFeatureOptions)
                 .restrictingVideoSources(to: videoSourceOptions)
                 .restrictingSeriesStatus(to: seriesStatusOptions)
+                .restrictingMyRating(to: myRatingOptions)
         }
     }
 
