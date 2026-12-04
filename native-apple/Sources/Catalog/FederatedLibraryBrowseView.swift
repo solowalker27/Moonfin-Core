@@ -24,7 +24,7 @@ struct FederatedLibraryBrowseView: View {
     @State private var retryRequest = 0
     @State private var search = ""
     @State private var foreignSelection: FederatedSearch.Hit?
-    @State private var yearOptions = LibraryYearOptions()
+    @State private var facetOptions = LibraryBrowseFacetOptions()
     @State private var showsAlphabetPicker = false
     @State private var pendingJump: JumpRequest?
     @State private var completedJumpID: UUID?
@@ -74,7 +74,7 @@ struct FederatedLibraryBrowseView: View {
         return !kidsModePolicy.enabled && group.members.allSatisfy { sources.contains($0.session) }
     }
 
-    private var yearSources: [LibraryYearFacets.Source] {
+    private var facetSources: [LibraryBrowseFacets.Source] {
         guard isAuthorized else { return [] }
         return group.members.map { .init(session: $0.session, parentID: $0.libraryID, itemTypes: group.kind.itemType) }
     }
@@ -148,7 +148,7 @@ struct FederatedLibraryBrowseView: View {
         }
         .onDisappear { resetAlphabetJump() }
         .task(id: loadRequest) { await fetch(loadRequest) }
-        .task(id: yearSources) { await yearOptions.load(sources: yearSources) }
+        .task(id: facetSources) { await facetOptions.load(sources: facetSources) }
     }
 
     private var catalogScroll: some View {
@@ -276,7 +276,12 @@ struct FederatedLibraryBrowseView: View {
             }
             if alphabetApplies { Toggle("Show Alphabet", isOn: preference(\.showsAlphabet)) }
             LibraryPlayedFilterMenu(filters: preference(\.filters))
-            LibraryYearFilterMenu(choices: yearOptions.choices(for: yearSources), selection: preference(\.filters.years))
+            let facets = facetOptions.choices(for: facetSources)
+            LibraryFacetFilterMenu(title: "Years", choices: facets.years, selection: preference(\.filters.years)) { String($0) }
+            if !kidsModePolicy.enabled {
+                LibraryFacetFilterMenu(title: "Content Ratings", choices: facets.contentRatings,
+                                       selection: preference(\.filters.contentRatings)) { $0 }
+            }
         }
         .accessibilityIdentifier("catalog.merged.view-options")
         if canJump {

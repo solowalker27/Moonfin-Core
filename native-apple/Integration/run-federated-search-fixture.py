@@ -37,6 +37,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
     merged_alphabet_pending = Event()
     merged_alphabet_released = Event()
     year_facets = False
+    content_rating_facets = False
     trailer_fallback = False
     personal_rating = False
     search_games = False
@@ -279,6 +280,17 @@ class FixtureHandler(BaseHTTPRequestHandler):
             self.page(views)
         elif self.recently_released and path == "/Users/fixture/Items" and query.get("SortBy") == ["PremiereDate"]:
             self.recent_release_items(server, query)
+        elif self.content_rating_facets and path == "/Items/Filters" and server in ("alpha", "beta"):
+            if query.get("ParentId") == ["excluded"] and server == "alpha":
+                self.send_error(503)
+                return
+            if query != {"UserId": ["fixture"], "ParentId": ["movies"], "IncludeItemTypes": ["Movie"]}:
+                self.send_error(422)
+                return
+            if server == "alpha":
+                self.reply({"Years": [2019, 2024], "OfficialRatings": ["G", "PG"]})
+            else:
+                self.reply({"Years": [2024, 2026], "OfficialRatings": ["PG", "R"]})
         elif self.year_facets and path == "/Items/Filters" and server in ("alpha", "beta"):
             if query.get("UserId") != ["fixture"] or query.get("ParentId") != ["movies"] or query.get("IncludeItemTypes") != ["Movie"]:
                 self.send_error(422)
@@ -418,6 +430,9 @@ class FixtureHandler(BaseHTTPRequestHandler):
         elif path == "/Users/fixture/Items" and query.get("ParentId") == ["movies"]:
             if self.merged_library_alphabet and server in ("alpha", "beta") and query.get("IncludeItemTypes") == ["Movie"]:
                 self.merged_alphabet_page(server, query)
+                return
+            if self.content_rating_facets and server in ("alpha", "beta"):
+                self.content_rating_page(server, query)
                 return
             if self.year_facets and server in ("alpha", "beta") and "Years" in query:
                 year = 2019 if server == "alpha" else 2026
@@ -748,6 +763,15 @@ class FixtureHandler(BaseHTTPRequestHandler):
         return {"Id": "row-art", "Name": "Row Artwork Film", "Type": "Movie",
                 "ImageTags": {"Primary": "row-poster", "Thumb": "row-thumb", "Banner": "row-banner"}}
 
+    def content_rating_page(self, server, query):
+        rows = [("G", 2019), ("PG", 2019)] if server == "alpha" else [("R", 2026)]
+        years = query.get("Years", [""])[0].split(",")
+        ratings = query.get("OfficialRatings", [""])[0].split("|")
+        self.page([{"Id": f"{server}-{rating}", "Name": f"{server.title()} {rating} Movie",
+                    "Type": "Movie", "ProductionYear": year, "OfficialRating": rating}
+                   for rating, year in rows if ("Years" not in query or str(year) in years)
+                   and ("OfficialRatings" not in query or rating in ratings)])
+
     def merged_alphabet_page(self, server, query):
         fields = query.get("Fields", [""])[0].split(",")
         if (query.get("Recursive") != ["true"] or query.get("SortBy") != ["SortName"] or
@@ -828,6 +852,7 @@ if __name__ == "__main__":
     parser.add_argument("--library-alphabet", action="store_true")
     parser.add_argument("--merged-library-alphabet", action="store_true")
     parser.add_argument("--year-facets", action="store_true")
+    parser.add_argument("--content-rating-facets", action="store_true")
     parser.add_argument("--trailer-fallback", action="store_true")
     parser.add_argument("--personal-rating", action="store_true")
     parser.add_argument("--search-games", action="store_true")
@@ -853,6 +878,7 @@ if __name__ == "__main__":
     FixtureHandler.library_alphabet = args.library_alphabet
     FixtureHandler.merged_library_alphabet = args.merged_library_alphabet
     FixtureHandler.year_facets = args.year_facets
+    FixtureHandler.content_rating_facets = args.content_rating_facets
     FixtureHandler.trailer_fallback = args.trailer_fallback
     FixtureHandler.personal_rating = args.personal_rating
     FixtureHandler.search_games = args.search_games

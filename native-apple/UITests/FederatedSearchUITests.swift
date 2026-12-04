@@ -187,6 +187,44 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
+    func testMergedContentRatingsComeFromAuthorizedLibrariesAndCombineWithYears() throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_MERGED_CONTENT_RATINGS_FIXTURE"] == "1" else {
+            throw XCTSkip("Run this test with the local Content Ratings fixture.")
+        }
+        let app = try launchWithTwoOpenServers()
+        tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)
+        let merged = app.descendants(matching: .any)["catalog.merged-library.movies"].firstMatch
+        if !merged.waitForExistence(timeout: 3) {
+            tap(app.buttons["catalog.libraries.scope"])
+            tap(app.descendants(matching: .any)["Merge Movie and TV Libraries"].firstMatch)
+        }
+        tap(merged)
+        let alpha = app.buttons["Alpha PG Movie"]
+        let beta = app.buttons["Beta R Movie"]
+        let removed = app.buttons["Alpha G Movie"]
+        XCTAssertTrue(alpha.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(beta.exists)
+        XCTAssertTrue(removed.exists)
+
+        let options = app.buttons["catalog.merged.view-options"]
+        for rating in ["PG", "R"] {
+            tap(options)
+            if !app.buttons[rating].firstMatch.exists { tap(app.buttons["Content Ratings"].firstMatch) }
+            tap(app.buttons[rating].firstMatch)
+        }
+        XCTAssertTrue(alpha.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(beta.exists)
+        XCTAssertFalse(removed.exists)
+
+        tap(options)
+        if !app.buttons["2019"].firstMatch.exists { tap(app.buttons["Years"].firstMatch) }
+        tap(app.buttons["2019"].firstMatch)
+        XCTAssertTrue(beta.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(alpha.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(removed.exists)
+    }
+
+    @MainActor
     func testLibraryAlphabetJumpsThroughAuthenticatedTitlePages() throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_LIBRARY_ALPHABET_FIXTURE"] == "1" else {
             throw XCTSkip("Run this test with the local library alphabet fixture.")

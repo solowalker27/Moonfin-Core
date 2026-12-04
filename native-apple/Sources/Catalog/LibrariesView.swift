@@ -266,7 +266,7 @@ struct LibraryItemsView: View {
     @State private var error: String?
     @State private var queryTask: Task<Void, Never>?
     @State private var loadedQuery: Query?
-    @State private var yearOptions = LibraryYearOptions()
+    @State private var facetOptions = LibraryBrowseFacetOptions()
     @State private var showsAlphabetPicker = false
     @State private var jumpRequestID: UUID?
     @State private var scrollTarget: ScrollTarget?
@@ -303,7 +303,7 @@ struct LibraryItemsView: View {
     private var alphabetApplies: Bool { LibraryAlphabet.applies(sort: options.sort, genreScope: genreScope) }
     private var showsAlphabet: Bool { alphabetApplies && options.showsAlphabet }
 
-    private var yearSources: [LibraryYearFacets.Source] {
+    private var facetSources: [LibraryBrowseFacets.Source] {
         guard !kidsModePolicy.enabled, let session = catalog.server?.session else { return [] }
         if session.kind == .plex, library == nil { return [] }
         let scope = studio == nil ? (genreScope ?? library.flatMap { GenreScope.library($0.collectionType) }) : .moviesAndShows
@@ -342,7 +342,7 @@ struct LibraryItemsView: View {
             if selection.query == query { jump(selection.letter) }
         }) { alphabetPicker }
         #endif
-        .task(id: yearSources) { await yearOptions.load(sources: yearSources) }
+        .task(id: facetSources) { await facetOptions.load(sources: facetSources) }
         .task(id: query) {
             guard loadedQuery != query else { return }
             cancelBrowseWork()
@@ -388,7 +388,12 @@ struct LibraryItemsView: View {
             }
             if alphabetApplies { Toggle("Show Alphabet", isOn: option(\.showsAlphabet)) }
             LibraryPlayedFilterMenu(filters: option(\.filters), showsFavoriteToggle: initialFilter != .favorite)
-            LibraryYearFilterMenu(choices: yearOptions.choices(for: yearSources), selection: option(\.filters.years))
+            let facets = facetOptions.choices(for: facetSources)
+            LibraryFacetFilterMenu(title: "Years", choices: facets.years, selection: option(\.filters.years)) { String($0) }
+            if !kidsModePolicy.enabled {
+                LibraryFacetFilterMenu(title: "Content Ratings", choices: facets.contentRatings,
+                                       selection: option(\.filters.contentRatings)) { $0 }
+            }
         } label: {
             Label("View Options", systemImage: "line.3.horizontal.decrease")
         }
