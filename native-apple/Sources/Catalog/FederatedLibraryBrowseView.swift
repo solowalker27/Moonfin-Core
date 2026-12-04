@@ -281,6 +281,10 @@ struct FederatedLibraryBrowseView: View {
             if !kidsModePolicy.enabled {
                 LibraryFacetFilterMenu(title: "Content Ratings", choices: facets.contentRatings,
                                        selection: preference(\.filters.contentRatings)) { $0 }
+                LibraryLanguageFilterMenu(title: "Audio Language", choices: facets.audioLanguages,
+                                          selection: preference(\.filters.audioLanguages))
+                LibraryLanguageFilterMenu(title: "Subtitle Language", choices: facets.subtitleLanguages,
+                                          selection: preference(\.filters.subtitleLanguages))
             }
         }
         .accessibilityIdentifier("catalog.merged.view-options")

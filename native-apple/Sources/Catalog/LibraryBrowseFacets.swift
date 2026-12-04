@@ -10,46 +10,73 @@ struct LibraryBrowseFacets: Sendable {
     struct Values: Equatable, Sendable {
         var years: [Int] = []
         var contentRatings: [String] = []
+        var audioLanguages: [Language] = []
+        var subtitleLanguages: [Language] = []
     }
 
-    enum Facet: String, Sendable {
+    struct Language: Equatable, Sendable {
+        let value: String
+        let label: String
+    }
+
+    enum Facet: String, CaseIterable, Sendable {
         case years = "year"
         case contentRatings = "contentRating"
+        case audioLanguages = "audioLanguage"
+        case subtitleLanguages = "subtitleLanguage"
+
+        var isLanguage: Bool { self == .audioLanguages || self == .subtitleLanguages }
     }
 
     typealias Loader = @Sendable (Source) async throws -> Values
     let load: Loader
 
-    init(load: @escaping Loader = { source in try await Self.loadSource(source) }) {
+    init(load: @escaping Loader = { source in await Self.loadSource(source) }) {
         self.load = load
     }
 
     func available(in sources: [Source], authorized: [ServerSession]) async throws -> Values {
         let authorizedSources = sources.filter { authorized.contains($0.session) }
-        let values = await withTaskGroup(of: Values.self) { tasks in
-            for source in authorizedSources {
-                tasks.addTask { (try? await load(source)) ?? Values() }
+        let results = await withTaskGroup(of: (Int, Values).self) { tasks in
+            for (index, source) in authorizedSources.enumerated() {
+                tasks.addTask { (index, (try? await load(source)) ?? Values()) }
             }
-            var years = Set<Int>()
-            var ratings = Set<String>()
-            for await values in tasks {
-                years.formUnion(values.years)
-                ratings.formUnion(values.contentRatings)
-            }
-            return Values(years: years.filter(Self.isYear).sorted(),
-                          contentRatings: ratings.filter { !$0.isEmpty }.sorted())
+            var results = Array(repeating: Values(), count: authorizedSources.count)
+            for await (index, values) in tasks { results[index] = values }
+            return results
         }
         try Task.checkCancellation()
-        return values
+        return Self.union(results)
     }
 
-    private static func loadSource(_ source: Source) async throws -> Values {
-        if source.session.kind != .plex {
-            return try await loadFacet(.years, from: source)
+    private static func loadSource(_ source: Source) async -> Values {
+        // Jellyfin and Emby share one legacy response and one language response.
+        let facets: [Facet] = source.session.kind == .plex ? Facet.allCases : [.years, .audioLanguages]
+        return await withTaskGroup(of: Values?.self) { tasks in
+            for facet in facets {
+                tasks.addTask { try? await loadFacet(facet, from: source) }
+            }
+            var results: [Values] = []
+            for await result in tasks {
+                if let result { results.append(result) }
+            }
+            return union(results)
         }
-        async let years = try? loadFacet(.years, from: source)
-        async let ratings = try? loadFacet(.contentRatings, from: source)
-        return await Values(years: years?.years ?? [], contentRatings: ratings?.contentRatings ?? [])
+    }
+
+    private static func union(_ values: [Values]) -> Values {
+        Values(years: Set(values.flatMap(\.years).filter(isYear)).sorted(),
+               contentRatings: Set(values.flatMap(\.contentRatings).filter { !$0.isEmpty }).sorted(),
+               audioLanguages: languageUnion(values.flatMap(\.audioLanguages)),
+               subtitleLanguages: languageUnion(values.flatMap(\.subtitleLanguages)))
+    }
+
+    private static func languageUnion(_ languages: [Language]) -> [Language] {
+        let byValue = Dictionary(languages.map { ($0.value, $0) }, uniquingKeysWith: { _, last in last })
+        return byValue.values.sorted {
+            if $0.label == $1.label { return $0.value < $1.value }
+            return $0.label < $1.label
+        }
     }
 
     private static func loadFacet(_ facet: Facet, from source: Source) async throws -> Values {
@@ -75,23 +102,39 @@ struct LibraryBrowseFacets: Sendable {
         let values = [("UserId", Optional(source.session.userID)), ("ParentId", source.parentID),
                       ("IncludeItemTypes", source.itemTypes)]
         let query = values.compactMap { name, value in value.map { URLQueryItem(name: name, value: $0) } }
-        return try server.request(path: ["Items", "Filters"], query: query)
+        return try server.request(path: ["Items", facet.isLanguage ? "Filters2" : "Filters"], query: query)
     }
 
     static func decode(_ data: Data, kind: ServerKind, facet: Facet) throws -> Values {
         let decoder = JSONDecoder()
+        let values: Values
         if kind == .plex {
             let entries = try decoder.decode(PlexResponse.self, from: data).container.directory ?? []
             switch facet {
             case .years:
-                return Values(years: Set(entries.compactMap { $0.key?.value }.filter(isYear)).sorted())
+                values = Values(years: entries.compactMap(\.year))
             case .contentRatings:
-                return Values(contentRatings: Set(entries.compactMap(\.title).filter { !$0.isEmpty }).sorted())
+                values = Values(contentRatings: entries.compactMap(\.title))
+            case .audioLanguages:
+                values = Values(audioLanguages: entries.compactMap { language(value: $0.key, label: $0.title) })
+            case .subtitleLanguages:
+                values = Values(subtitleLanguages: entries.compactMap { language(value: $0.key, label: $0.title) })
             }
+        } else if facet.isLanguage {
+            let response = try decoder.decode(LanguageResponse.self, from: data)
+            values = Values(audioLanguages: response.audio.compactMap(\.language),
+                            subtitleLanguages: response.subtitles.compactMap(\.language))
+        } else {
+            let response = try decoder.decode(MediaResponse.self, from: data)
+            values = Values(years: response.years.compactMap(\.value),
+                            contentRatings: response.ratings.compactMap(\.value))
         }
-        let response = try decoder.decode(MediaResponse.self, from: data)
-        return Values(years: Set(response.years.compactMap(\.value).filter(isYear)).sorted(),
-                      contentRatings: Set(response.ratings.compactMap(\.value).filter { !$0.isEmpty }).sorted())
+        return union([values])
+    }
+
+    private static func language(value: String?, label: String?) -> Language? {
+        guard let value, !value.isEmpty else { return nil }
+        return Language(value: value, label: label.flatMap { $0.isEmpty ? nil : $0 } ?? value)
     }
 
     static func isYear(_ value: Int) -> Bool { (1...9999).contains(value) }
@@ -126,6 +169,32 @@ struct LibraryBrowseFacets: Sendable {
         }
     }
 
+    private struct LanguageResponse: Decodable {
+        let audio: [Entry]
+        let subtitles: [Entry]
+
+        enum CodingKeys: String, CodingKey { case audio = "AudioLanguages", subtitles = "SubtitleLanguages" }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            audio = (try? container.decode([Entry].self, forKey: .audio)) ?? []
+            subtitles = (try? container.decode([Entry].self, forKey: .subtitles)) ?? []
+        }
+
+        struct Entry: Decodable {
+            let language: Language?
+
+            enum CodingKeys: String, CodingKey { case value = "Value", label = "Name" }
+
+            init(from decoder: Decoder) throws {
+                let container = try? decoder.container(keyedBy: CodingKeys.self)
+                let value = try? container?.decode(String.self, forKey: .value)
+                let label = try? container?.decode(String.self, forKey: .label)
+                language = LibraryBrowseFacets.language(value: value, label: label)
+            }
+        }
+    }
+
     private struct PlexResponse: Decodable {
         let container: Container
         enum CodingKeys: String, CodingKey { case container = "MediaContainer" }
@@ -136,15 +205,18 @@ struct LibraryBrowseFacets: Sendable {
         }
 
         struct Entry: Decodable {
-            let key: Year?
+            let key: String?
+            let year: Int?
             let title: String?
 
             enum CodingKeys: String, CodingKey { case key, title }
 
             init(from decoder: Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                key = try? container.decode(Year.self, forKey: .key)
-                title = try? container.decode(String.self, forKey: .title)
+                let container = try? decoder.container(keyedBy: CodingKeys.self)
+                let rawKey = try? container?.decode(String.self, forKey: .key)
+                key = rawKey
+                year = rawKey.flatMap(Int.init) ?? (try? container?.decode(Int.self, forKey: .key))
+                title = try? container?.decode(String.self, forKey: .title)
             }
         }
     }

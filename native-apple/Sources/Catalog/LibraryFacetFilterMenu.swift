@@ -25,7 +25,7 @@ struct LibraryFacetFilterMenu<Value: Comparable & Hashable>: View {
     let label: (Value) -> String
 
     var body: some View {
-        let available = Set(choices).union(selection).sorted()
+        let available = choices + selection.subtracting(choices).sorted()
         if !available.isEmpty {
             Menu(title) {
                 ForEach(available, id: \.self) { value in
@@ -37,6 +37,19 @@ struct LibraryFacetFilterMenu<Value: Comparable & Hashable>: View {
                     Button("Clear \(title)") { selection.removeAll() }
                 }
             }
+        }
+    }
+}
+
+struct LibraryLanguageFilterMenu: View {
+    let title: String
+    let choices: [LibraryBrowseFacets.Language]
+    @Binding var selection: Set<String>
+
+    var body: some View {
+        let labels = Dictionary(uniqueKeysWithValues: choices.map { ($0.value, $0.label) })
+        LibraryFacetFilterMenu(title: title, choices: choices.map(\.value), selection: $selection) { value in
+            labels[value] ?? value
         }
     }
 }

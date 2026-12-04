@@ -393,6 +393,10 @@ struct LibraryItemsView: View {
             if !kidsModePolicy.enabled {
                 LibraryFacetFilterMenu(title: "Content Ratings", choices: facets.contentRatings,
                                        selection: option(\.filters.contentRatings)) { $0 }
+                LibraryLanguageFilterMenu(title: "Audio Language", choices: facets.audioLanguages,
+                                          selection: option(\.filters.audioLanguages))
+                LibraryLanguageFilterMenu(title: "Subtitle Language", choices: facets.subtitleLanguages,
+                                          selection: option(\.filters.subtitleLanguages))
             }
         } label: {
             Label("View Options", systemImage: "line.3.horizontal.decrease")

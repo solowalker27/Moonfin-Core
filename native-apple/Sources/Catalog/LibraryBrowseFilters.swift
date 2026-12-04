@@ -38,17 +38,21 @@ struct LibraryBrowseFilters: Codable, Equatable, Sendable {
     var favoritesOnly = false
     var years: Set<Int> = []
     var contentRatings: Set<String> = []
+    var audioLanguages: Set<String> = []
+    var subtitleLanguages: Set<String> = []
 
     private enum CodingKeys: String, CodingKey {
-        case playedStatus, favoritesOnly, years, contentRatings
+        case playedStatus, favoritesOnly, years, contentRatings, audioLanguages, subtitleLanguages
     }
 
     init(playedStatus: PlayedStatus = .all, favoritesOnly: Bool = false, years: Set<Int> = [],
-         contentRatings: Set<String> = []) {
+         contentRatings: Set<String> = [], audioLanguages: Set<String> = [], subtitleLanguages: Set<String> = []) {
         self.playedStatus = playedStatus
         self.favoritesOnly = favoritesOnly
         self.years = years
         self.contentRatings = contentRatings
+        self.audioLanguages = audioLanguages
+        self.subtitleLanguages = subtitleLanguages
     }
 
     init(from decoder: Decoder) throws {
@@ -57,6 +61,8 @@ struct LibraryBrowseFilters: Codable, Equatable, Sendable {
         favoritesOnly = try values.decodeIfPresent(Bool.self, forKey: .favoritesOnly) ?? false
         years = try values.decodeIfPresent(Set<Int>.self, forKey: .years) ?? []
         contentRatings = try values.decodeIfPresent(Set<String>.self, forKey: .contentRatings) ?? []
+        audioLanguages = try values.decodeIfPresent(Set<String>.self, forKey: .audioLanguages) ?? []
+        subtitleLanguages = try values.decodeIfPresent(Set<String>.self, forKey: .subtitleLanguages) ?? []
     }
 
     init(legacy filter: LibraryFilter) {
@@ -94,6 +100,14 @@ struct LibraryBrowseFilters: Codable, Equatable, Sendable {
             query.append(URLQueryItem(name: kind == .plex ? "contentRating" : "OfficialRatings",
                                       value: selectedRatings.joined(separator: kind == .plex ? "," : "|")))
         }
+        let languageParameters = [
+            (kind == .plex ? "audioLanguage" : "AudioLanguages", audioLanguages),
+            (kind == .plex ? "subtitleLanguage" : "SubtitleLanguages", subtitleLanguages),
+        ]
+        for (name, languages) in languageParameters {
+            let selected = languages.filter { !$0.isEmpty }.sorted()
+            if !selected.isEmpty { query.append(URLQueryItem(name: name, value: selected.joined(separator: ","))) }
+        }
         return query
     }
 
@@ -101,6 +115,13 @@ struct LibraryBrowseFilters: Codable, Equatable, Sendable {
         guard !favoritesOnly || item.userData?.isFavorite == true else { return false }
         guard years.isEmpty || item.productionYear.map(years.contains) == true else { return false }
         guard contentRatings.isEmpty || item.officialRating.map(contentRatings.contains) == true else { return false }
+        if !audioLanguages.isEmpty || !subtitleLanguages.isEmpty {
+            let tracks = (item.mediaStreams?.tracks ?? []) + (item.mediaSources ?? []).flatMap { $0.mediaInformation?.tracks ?? [] }
+            let audio = tracks.filter { $0.kind == .audio }.compactMap(\.language)
+            let subtitles = tracks.filter { $0.kind == .subtitle }.compactMap(\.language)
+            guard audioLanguages.isEmpty || !audioLanguages.isDisjoint(with: audio) else { return false }
+            guard subtitleLanguages.isEmpty || !subtitleLanguages.isDisjoint(with: subtitles) else { return false }
+        }
         switch playedStatus {
         case .all: return true
         case .unplayed: return item.userData?.played != true

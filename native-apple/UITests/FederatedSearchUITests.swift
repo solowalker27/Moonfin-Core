@@ -225,6 +225,37 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
+    func testMergedAudioAndSubtitleLanguagesUseProviderValuesAlongsideYearsAndRatings() throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_MERGED_LANGUAGE_FACETS_FIXTURE"] == "1" else {
+            throw XCTSkip("Run this test with the local language filters fixture.")
+        }
+        let app = try launchWithTwoOpenServers(usingPublicProfiles: true)
+        tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)
+        let merged = app.descendants(matching: .any)["catalog.merged-library.movies"].firstMatch
+        if !merged.waitForExistence(timeout: 3) {
+            tap(app.buttons["catalog.libraries.scope"])
+            tap(app.descendants(matching: .any)["Merge Movie and TV Libraries"].firstMatch)
+        }
+        tap(merged)
+        let alpha = app.buttons["Alpha English and Spanish"]
+        let beta = app.buttons["Beta English and Spanish"]
+        XCTAssertTrue(alpha.waitForExistence(timeout: 10), app.debugDescription)
+
+        let options = app.buttons["catalog.merged.view-options"]
+        for (group, choice) in [("Content Ratings", "PG"), ("Years", "2019"),
+                                ("Audio Language", "English"), ("Subtitle Language", "Spanish")] {
+            tap(options)
+            if !app.buttons[choice].firstMatch.exists { tap(app.buttons[group].firstMatch) }
+            tap(app.buttons[choice].firstMatch)
+        }
+        XCTAssertTrue(alpha.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(beta.exists)
+        for filtered in ["Alpha Japanese Audio", "Alpha French Subtitles", "Alpha Newer Dialogue", "Beta Mature Dialogue"] {
+            XCTAssertFalse(app.buttons[filtered].exists, filtered)
+        }
+    }
+
+    @MainActor
     func testLibraryAlphabetJumpsThroughAuthenticatedTitlePages() throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_LIBRARY_ALPHABET_FIXTURE"] == "1" else {
             throw XCTSkip("Run this test with the local library alphabet fixture.")
@@ -1205,10 +1236,10 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
-    private func launchWithTwoOpenServers() throws -> XCUIApplication {
+    private func launchWithTwoOpenServers(usingPublicProfiles: Bool = false) throws -> XCUIApplication {
         let url = try fixtureURL()
         let app = launchChooser()
-        signIn(on: url.appendingPathComponent("alpha"), with: app)
+        signIn(on: url.appendingPathComponent("alpha"), with: app, usingPublicProfiles: usingPublicProfiles)
         let settings = app.tabBars.buttons["Settings"].firstMatch
         for _ in 0..<4 where !settings.isHittable { app.swipeDown() }
         XCTAssertTrue(settings.isHittable, app.debugDescription)
@@ -1221,7 +1252,7 @@ final class FederatedSearchUITests: XCTestCase {
         }
         XCTAssertTrue(settingsBar.waitForExistence(timeout: 8), app.debugDescription)
         tap(app.buttons["Switch or Add Account"])
-        signIn(on: url.appendingPathComponent("beta"), with: app)
+        signIn(on: url.appendingPathComponent("beta"), with: app, usingPublicProfiles: usingPublicProfiles)
         return app
     }
 
@@ -1264,26 +1295,41 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
-    private func signIn(on address: URL, with app: XCUIApplication, password: String? = "fixture-password") {
+    private func signIn(on address: URL, with app: XCUIApplication, password: String? = "fixture-password",
+                        usingPublicProfiles: Bool = false) {
         let addressField = app.textFields["login.address"]
-        let username = app.textFields["login.username"]
         scrollTo(addressField, in: app)
         tap(addressField)
         addressField.typeText(address.absoluteString)
-        scrollTo(username, in: app)
-        tap(username)
-        username.typeText("fixture-viewer")
-        if let password {
-            let field = app.secureTextFields["login.password"]
-            scrollTo(field, in: app)
-            tap(field)
-            field.typeText(password)
+        if usingPublicProfiles {
+            let browse = app.buttons["login.publicProfiles"]
+            scrollTo(browse, in: app)
+            tap(browse)
+            let profile = app.buttons["fixture-viewer"]
+            tap(profile)
+            if address.lastPathComponent == "alpha" {
+                let pin = app.secureTextFields["profilePIN.verify"]
+                tap(pin)
+                pin.typeText("4821")
+                tap(app.buttons["Unlock"])
+            }
+        } else {
+            let username = app.textFields["login.username"]
+            scrollTo(username, in: app)
+            tap(username)
+            username.typeText("fixture-viewer")
+            if let password {
+                let field = app.secureTextFields["login.password"]
+                scrollTo(field, in: app)
+                tap(field)
+                field.typeText(password)
+            }
+            let signIn = app.buttons["login.signIn"]
+            scrollTo(signIn, in: app)
+            tap(signIn)
         }
-        let signIn = app.buttons["login.signIn"]
-        scrollTo(signIn, in: app)
-        tap(signIn)
         XCTAssertTrue(addressField.waitForNonExistence(timeout: 12))
-        if password != nil {
+        if password != nil && !usingPublicProfiles {
             let postponePasswordSave = app.sheets["Save Password?"].buttons["Not Now"]
             if postponePasswordSave.waitForExistence(timeout: 3) { postponePasswordSave.tap() }
         }

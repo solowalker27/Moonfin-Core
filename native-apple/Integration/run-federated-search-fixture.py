@@ -38,6 +38,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
     merged_alphabet_released = Event()
     year_facets = False
     content_rating_facets = False
+    language_facets = False
     trailer_fallback = False
     personal_rating = False
     search_games = False
@@ -86,6 +87,9 @@ class FixtureHandler(BaseHTTPRequestHandler):
         server, path, query = target
         if path == "/System/Info/Public":
             self.reply({"ServerName": f"{server.title()} Fixture"})
+            return
+        if self.language_facets and server in ("alpha", "beta") and path == "/Users/Public":
+            self.reply([{"Id": "fixture", "Name": "fixture-viewer", "HasPassword": False}])
             return
         if self.home_row_images and server == "scope" and path.startswith("/Items/row-art/Images/"):
             image_type = path.rsplit("/", 1)[1]
@@ -280,6 +284,19 @@ class FixtureHandler(BaseHTTPRequestHandler):
             self.page(views)
         elif self.recently_released and path == "/Users/fixture/Items" and query.get("SortBy") == ["PremiereDate"]:
             self.recent_release_items(server, query)
+        elif self.language_facets and path == "/Items/Filters2" and server in ("alpha", "beta"):
+            if query.get("ParentId") == ["excluded"] and server == "alpha":
+                self.send_error(404)
+                return
+            if query != {"UserId": ["fixture"], "ParentId": ["movies"], "IncludeItemTypes": ["Movie"]}:
+                self.send_error(422)
+                return
+            if server == "alpha":
+                self.reply({"AudioLanguages": [{"Value": "eng", "Name": "English"}, {"Value": "jpn", "Name": "Japanese"}],
+                            "SubtitleLanguages": [{"Value": "spa", "Name": "Spanish"}, {"Value": "fra", "Name": "French"}]})
+            else:
+                self.reply({"AudioLanguages": [{"Value": "eng", "Name": "English"}],
+                            "SubtitleLanguages": [{"Value": "spa", "Name": "Spanish"}]})
         elif self.content_rating_facets and path == "/Items/Filters" and server in ("alpha", "beta"):
             if query.get("ParentId") == ["excluded"] and server == "alpha":
                 self.send_error(503)
@@ -431,6 +448,9 @@ class FixtureHandler(BaseHTTPRequestHandler):
             if self.merged_library_alphabet and server in ("alpha", "beta") and query.get("IncludeItemTypes") == ["Movie"]:
                 self.merged_alphabet_page(server, query)
                 return
+            if self.language_facets and server in ("alpha", "beta"):
+                self.language_facet_page(server, query)
+                return
             if self.content_rating_facets and server in ("alpha", "beta"):
                 self.content_rating_page(server, query)
                 return
@@ -531,7 +551,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(length) or b"{}")
         if path == "/Users/AuthenticateByName":
             expected = [{"Username": "fixture-viewer", "Pw": "fixture-password"}]
-            if server in ("scope", "seerr"):
+            if server in ("scope", "seerr") or self.language_facets and server in ("alpha", "beta"):
                 expected.append({"Username": "fixture-viewer", "Pw": ""})
             if body in expected:
                 self.reply({"AccessToken": f"{server}-fixture-token",
@@ -763,6 +783,28 @@ class FixtureHandler(BaseHTTPRequestHandler):
         return {"Id": "row-art", "Name": "Row Artwork Film", "Type": "Movie",
                 "ImageTags": {"Primary": "row-poster", "Thumb": "row-thumb", "Banner": "row-banner"}}
 
+    def language_facet_page(self, server, query):
+        if server == "alpha":
+            rows = [("Alpha English and Spanish", 2019, "PG", "eng", "spa"),
+                    ("Alpha Japanese Audio", 2019, "PG", "jpn", "spa"),
+                    ("Alpha French Subtitles", 2019, "PG", "eng", "fra"),
+                    ("Alpha Newer Dialogue", 2024, "PG", "eng", "spa")]
+        else:
+            rows = [("Beta English and Spanish", 2019, "PG", "eng", "spa"),
+                    ("Beta Mature Dialogue", 2019, "R", "eng", "spa")]
+
+        years = query.get("Years", [""])[0].split(",")
+        ratings = query.get("OfficialRatings", [""])[0].split("|")
+        audio = query.get("AudioLanguages", [""])[0].split(",")
+        subtitles = query.get("SubtitleLanguages", [""])[0].split(",")
+        self.page([{"Id": f"{server}-dialogue-{index}", "Name": name, "Type": "Movie",
+                    "ProductionYear": year, "OfficialRating": rating}
+                   for index, (name, year, rating, spoken, subtitle) in enumerate(rows)
+                   if ("Years" not in query or str(year) in years)
+                   and ("OfficialRatings" not in query or rating in ratings)
+                   and ("AudioLanguages" not in query or spoken in audio)
+                   and ("SubtitleLanguages" not in query or subtitle in subtitles)])
+
     def content_rating_page(self, server, query):
         rows = [("G", 2019), ("PG", 2019)] if server == "alpha" else [("R", 2026)]
         years = query.get("Years", [""])[0].split(",")
@@ -853,6 +895,7 @@ if __name__ == "__main__":
     parser.add_argument("--merged-library-alphabet", action="store_true")
     parser.add_argument("--year-facets", action="store_true")
     parser.add_argument("--content-rating-facets", action="store_true")
+    parser.add_argument("--language-facets", action="store_true")
     parser.add_argument("--trailer-fallback", action="store_true")
     parser.add_argument("--personal-rating", action="store_true")
     parser.add_argument("--search-games", action="store_true")
@@ -878,7 +921,8 @@ if __name__ == "__main__":
     FixtureHandler.library_alphabet = args.library_alphabet
     FixtureHandler.merged_library_alphabet = args.merged_library_alphabet
     FixtureHandler.year_facets = args.year_facets
-    FixtureHandler.content_rating_facets = args.content_rating_facets
+    FixtureHandler.content_rating_facets = args.content_rating_facets or args.language_facets
+    FixtureHandler.language_facets = args.language_facets
     FixtureHandler.trailer_fallback = args.trailer_fallback
     FixtureHandler.personal_rating = args.personal_rating
     FixtureHandler.search_games = args.search_games
