@@ -305,9 +305,9 @@ struct MediaServer: Sendable {
             let fields = "Overview,Genres,UserData"
             let imageTypes = "Primary,Backdrop,Logo,Banner"
             switch query {
-            case .titles(let libraryID, let types, let source, let now, let hidesWatched):
+            case .titles(let parent, let types, let source, let now, let hidesWatched):
                 let common = [
-                    URLQueryItem(name: "ParentId", value: libraryID),
+                    URLQueryItem(name: "ParentId", value: parent.id),
                     URLQueryItem(name: "IncludeItemTypes", value: types.joined(separator: ",")),
                     URLQueryItem(name: "Limit", value: String(NativeMediaBarQuery.titleLimit)),
                     URLQueryItem(name: "Fields", value: fields),
@@ -327,8 +327,8 @@ struct MediaServer: Sendable {
                 case .newReleases:
                     throw MediaServerError.invalidURL
                 }
-            case .episodes(let libraryID, let since):
-                return try get(items, ("ParentId", libraryID), ("IncludeItemTypes", "Episode"),
+            case .episodes(let parent, let since):
+                return try get(items, ("ParentId", parent.id), ("IncludeItemTypes", "Episode"),
                                ("Recursive", "true"), ("SortBy", "PremiereDate"), ("SortOrder", "Descending"),
                                ("MinPremiereDate", since.ISO8601Format()), ("Limit", String(NativeMediaBarQuery.episodeLimit)),
                                ("EnableTotalRecordCount", "false"))

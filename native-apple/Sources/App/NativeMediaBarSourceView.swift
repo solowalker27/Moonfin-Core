@@ -75,8 +75,20 @@ struct NativeMediaBarSourceView: View {
                 }
             } header: {
                 Text("Libraries")
+            }
+            Section {
+                NavigationLink {
+                    NativeMediaBarCollectionPicker(accounts: accounts, session: session, selection: $settings.collectionIDs)
+                } label: {
+                    LabeledContent("Collections") {
+                        if !settings.collectionIDs.isEmpty {
+                            Text("\(settings.collectionIDs.count) selected")
+                        }
+                    }
+                }
+                .accessibilityIdentifier("settings.mediaBar.collections")
             } footer: {
-                Text("Leave every library unselected to use all available libraries.")
+                Text("When you leave libraries and collections unselected, Moonfin uses all eligible libraries.")
             }
         }
         .navigationTitle("Media Bar Sources")
@@ -104,6 +116,63 @@ struct NativeMediaBarSourceView: View {
             let available = try await MediaServer(session: session).navigationLibraries()
             guard !Task.isCancelled, accounts.active == session else { return }
             libraries = NativeMediaBarSourceSettings.eligibleLibraries(in: available)
+        } catch {
+            guard !Task.isCancelled, accounts.active == session else { return }
+            couldNotLoad = true
+        }
+    }
+}
+
+private struct NativeMediaBarCollectionPicker: View {
+    let accounts: Accounts
+    let session: ServerSession
+    @Binding var selection: Set<String>
+    @State private var collections: [MediaItem]?
+    @State private var couldNotLoad = false
+    @State private var search = ""
+
+    var body: some View {
+        List {
+            if couldNotLoad {
+                Button("Retry Loading Collections") { Task { await loadCollections() } }
+            } else if let collections {
+                if collections.isEmpty {
+                    Text("No collections").foregroundStyle(.secondary)
+                }
+                let visible = search.isEmpty ? collections : collections.filter { $0.name.localizedStandardContains(search) }
+                ForEach(visible) { collection in
+                    Button {
+                        guard accounts.active == session else { return }
+                        if !selection.insert(collection.id).inserted { selection.remove(collection.id) }
+                    } label: {
+                        HStack {
+                            Text(collection.name)
+                            Spacer()
+                            if selection.contains(collection.id) { Image(systemName: "checkmark").accessibilityHidden(true) }
+                        }
+                    }
+                    .accessibilityAddTraits(selection.contains(collection.id) ? [.isSelected] : [])
+                    .accessibilityIdentifier("settings.mediaBar.collection.\(collection.id)")
+                }
+                if collections.count == NativeMediaBarQuery.collectionLimit {
+                    Text("Showing the first \(NativeMediaBarQuery.collectionLimit) collections.").foregroundStyle(.secondary)
+                }
+            } else {
+                ProgressView("Loading Collections")
+            }
+        }
+        .navigationTitle("Collections")
+        .searchable(text: $search, prompt: "Search Collections")
+        .task(id: session) { await loadCollections() }
+    }
+
+    private func loadCollections() async {
+        guard accounts.active == session else { return }
+        couldNotLoad = false
+        do {
+            let available = try await MediaServer(session: session).mediaBarCollections()
+            guard !Task.isCancelled, accounts.active == session else { return }
+            collections = available
         } catch {
             guard !Task.isCancelled, accounts.active == session else { return }
             couldNotLoad = true

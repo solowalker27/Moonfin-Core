@@ -133,8 +133,19 @@ enum PlexCatalog {
             return paged(route("/library/sections/\(key)/recentlyAdded", ("includeGuids", includeProviderIDs ? "1" : nil)), limit: limit)
         case .mediaBar(let query):
             switch query {
-            case .titles(let libraryID, let types, let source, _, let hidesWatched):
-                guard let section = sectionKey(libraryID) else { throw MediaServerError.invalidURL }
+            case .titles(let parent, let types, let source, _, let hidesWatched):
+                if case .collection(let id) = parent {
+                    let sort = switch source {
+                    case .random: "random"
+                    case .recentlyAdded: "addedAt:desc"
+                    case .recentlyReleased: "originallyAvailableAt:desc"
+                    case .newReleases: throw MediaServerError.invalidURL
+                    }
+                    return try paged(route(metadata(id, suffix: "/children"), ("sort", sort),
+                                           ("unwatched", source.isDated && hidesWatched ? "1" : nil)),
+                                     limit: NativeMediaBarQuery.titleLimit)
+                }
+                guard let section = sectionKey(parent.id) else { throw MediaServerError.invalidURL }
                 let numericTypes = types.compactMap { typeNumbers[$0] }.joined(separator: ",")
                 let path = "/library/sections/\(section)"
                 switch source {
@@ -149,8 +160,11 @@ enum PlexCatalog {
                 case .newReleases:
                     throw MediaServerError.invalidURL
                 }
-            case .episodes(let libraryID, _):
-                guard let section = sectionKey(libraryID) else { throw MediaServerError.invalidURL }
+            case .episodes(let parent, _):
+                if case .collection(let id) = parent {
+                    return try route(metadata(id, suffix: "/allLeaves"), ("sort", "originallyAvailableAt:desc"))
+                }
+                guard let section = sectionKey(parent.id) else { throw MediaServerError.invalidURL }
                 return paged(route("/library/sections/\(section)/all", ("type", "4"), ("sort", "originallyAvailableAt:desc")),
                              limit: NativeMediaBarQuery.episodeLimit)
             case .series(let ids):

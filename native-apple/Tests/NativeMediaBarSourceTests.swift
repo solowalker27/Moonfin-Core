@@ -80,20 +80,20 @@ final class NativeMediaBarSourceTests: XCTestCase {
         let now = Date(timeIntervalSince1970: 1_798_070_400)
         for kind in [ServerKind.jellyfin, .emby] {
             let server = MediaServer(session: session(kind))
-            let added = try server.request(for: .mediaBar(.titles(libraryID: "permitted", types: ["Movie"],
+            let added = try server.request(for: .mediaBar(.titles(parent: .library("permitted"), types: ["Movie"],
                 source: .recentlyAdded, now: now, hidesWatched: false)))
             XCTAssertEqual(added.url?.path, "/Users/viewer/Items/Latest")
             XCTAssertTrue(added.value(forHTTPHeaderField: "Authorization")?.contains("Token=\"fixture\"") == true)
             XCTAssertEqual(query(added)["ParentId"], "permitted")
             XCTAssertEqual(query(added)["IncludeItemTypes"], "Movie")
-            let released = try server.request(for: .mediaBar(.titles(libraryID: "permitted", types: ["Movie", "Series"],
+            let released = try server.request(for: .mediaBar(.titles(parent: .library("permitted"), types: ["Movie", "Series"],
                 source: .recentlyReleased, now: now, hidesWatched: true)))
             XCTAssertEqual(released.url?.path, "/Users/viewer/Items")
             XCTAssertEqual(query(released)["MaxPremiereDate"], now.ISO8601Format())
             XCTAssertEqual(query(released)["SortBy"], "PremiereDate")
             XCTAssertEqual(query(released)["Recursive"], "true")
             XCTAssertEqual(query(released)["Filters"], "IsUnplayed")
-            let random = try server.request(for: .mediaBar(.titles(libraryID: "permitted", types: ["Series"],
+            let random = try server.request(for: .mediaBar(.titles(parent: .library("permitted"), types: ["Series"],
                 source: .random, now: now, hidesWatched: true)))
             XCTAssertEqual(query(random)["SortBy"], "Random")
             XCTAssertNil(query(random)["Filters"])
@@ -104,7 +104,7 @@ final class NativeMediaBarSourceTests: XCTestCase {
     func testPlexEpisodeQueryKeepsAuthorizedSectionAndSeriesHydrationUsesExactIDs() throws {
         let now = Date(timeIntervalSince1970: 1_798_070_400)
         let server = MediaServer(session: session(.plex))
-        let episodes = try server.request(for: .mediaBar(.episodes(libraryID: "plex-section:12", since: now)))
+        let episodes = try server.request(for: .mediaBar(.episodes(parent: .library("plex-section:12"), since: now)))
         XCTAssertEqual(episodes.url?.path, "/library/sections/12/all")
         XCTAssertEqual(episodes.value(forHTTPHeaderField: "X-Plex-Token"), "fixture")
         XCTAssertEqual(query(episodes)["type"], "4")
@@ -112,7 +112,7 @@ final class NativeMediaBarSourceTests: XCTestCase {
         let series = try server.request(for: .mediaBar(.series(ids: ["12", "45"])))
         XCTAssertEqual(series.url?.path, "/library/metadata/12,45")
         XCTAssertThrowsError(try server.request(for: .mediaBar(.series(ids: ["12", "45/children"]))))
-        XCTAssertThrowsError(try server.request(for: .mediaBar(.episodes(libraryID: "foreign", since: now))))
+        XCTAssertThrowsError(try server.request(for: .mediaBar(.episodes(parent: .library("foreign"), since: now))))
     }
 
     private func library(_ id: String, name: String? = nil, type: String?) -> MediaItem {

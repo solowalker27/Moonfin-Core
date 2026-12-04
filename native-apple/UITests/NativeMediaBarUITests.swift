@@ -338,6 +338,46 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
+    func testAuthenticatedCollectionSuppliesOnlyItsEligibleTitlesAndKeepsExactRouting() throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_MEDIA_BAR_COLLECTIONS_FIXTURE_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the authenticated native Media Bar collections fixture.")
+        }
+        continueAfterFailure = false
+        let app = launch(arguments: ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"])
+        let server = app.textFields["login.address"]
+        let username = app.textFields["login.username"]
+        tap(server, in: app)
+        server.typeText(url.appendingPathComponent("scope").absoluteString)
+        tap(username, in: app)
+        username.typeText("fixture-viewer")
+        tap(app.buttons["login.signIn"], in: app)
+
+        let featured = app.buttons["catalog.featured"]
+        XCTAssertTrue(featured.waitForExistence(timeout: 12))
+        XCTAssertEqual(featured.label, "Existing Featured Film")
+        tap(openMediaBarSetting(in: app), in: app)
+        tap(app.buttons["settings.mediaBar.sources"], in: app)
+        tap(element("settings.mediaBar.source", in: app), in: app)
+        tap(app.buttons["Recently Released"], in: app)
+        tap(app.buttons["settings.mediaBar.collections"], in: app)
+        let collection = app.buttons["settings.mediaBar.collection.fixture-collection"]
+        XCTAssertTrue(collection.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["settings.mediaBar.collection.ordinary-folder"].exists)
+        tap(collection, in: app)
+        tap(app.navigationBars["Collections"].buttons.firstMatch, in: app)
+        tap(app.buttons["settings.mediaBar.sources.save"], in: app)
+        tap(app.navigationBars["Media Bar"].buttons.firstMatch, in: app)
+        openTab("Home", in: app)
+
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Authorized Collection Premiere"),
+                                                 object: featured)
+        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 12), .completed)
+        XCTAssertFalse(app.buttons["home.mediaBar.next"].exists)
+        verifyFeaturedTitleOpens(featured, title: "Authorized Collection Premiere", in: app)
+    }
+
+    @MainActor
     func testAuthenticatedLocalTrailerRendersInsideHomeAndStopsWhenSelectionOrRouteChanges() throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_MEDIA_BAR_PREVIEW_FIXTURE_URL"],
               let url = URL(string: address), url.host == "127.0.0.1" else {

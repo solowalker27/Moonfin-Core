@@ -55,7 +55,8 @@ struct LibraryListsClient {
 
     private var isPlex: Bool { server.session.kind == .plex }
 
-    func lists(_ kind: LibraryListKind) async throws -> [MediaItem] {
+    func lists(_ kind: LibraryListKind, limit: Int? = nil) async throws -> [MediaItem] {
+        let limit = limit.map { max(1, $0) }
         let response: Data
         if isPlex {
             if kind == .playlist {
@@ -80,13 +81,16 @@ struct LibraryListsClient {
                 }
                 if successfulSections == 0, let firstError { throw firstError }
                 var seen = Set<String>()
-                return collections.filter { seen.insert($0.id).inserted }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                let sorted = collections.filter { seen.insert($0.id).inserted }
+                    .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                return limit.map { Array(sorted.prefix($0)) } ?? sorted
             }
             return try PlexCatalog.decodePage(response, endpoint: .detail("")).items
         }
         response = try await server.send(server.request(
             path: ["Users", server.session.userID, "Items"],
             query: query(("IncludeItemTypes", kind.itemType), ("Recursive", "true"), ("SortBy", "SortName"))
+                + (limit.map { [URLQueryItem(name: "Limit", value: String($0))] } ?? [])
         ))
         return try JSONDecoder().decode(MediaPage.self, from: response).items
     }
