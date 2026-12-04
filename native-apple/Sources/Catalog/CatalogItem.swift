@@ -41,10 +41,11 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
         var runtimeTicks: Int64?
         var subtitleStreams: PlaybackSubtitleTrack.MediaStreams?
         var mediaInformation: PlaybackInformation.Source?
+        var chapters: [MediaChapterEntry]?
 
         enum CodingKeys: String, CodingKey {
             case id = "Id", name = "Name", container = "Container", runtimeTicks = "RunTimeTicks"
-            case subtitleStreams = "MediaStreams"
+            case subtitleStreams = "MediaStreams", chapters = "Chapters"
         }
     }
 
@@ -111,6 +112,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
     var genres: [String]?
     var tags: [String]?
     var studios: [Studio]?
+    var chapters: [MediaChapterEntry]?
     var people: [Person]?
     var childCount: Int?
     var imageTags: [String: String]?
@@ -150,7 +152,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
         case remoteTrailers = "RemoteTrailers", providerIDs = "ProviderIds", extraKind = "ExtraType"
         case sortName = "SortName", originalTitle = "OriginalTitle", dateCreated = "DateCreated"
         case isVirtualItem = "IsVirtualItem", isMissing = "IsMissing", isPlaceholder = "IsPlaceholder"
-        case tags = "Tags", studios = "Studios"
+        case tags = "Tags", studios = "Studios", chapters = "Chapters"
         case people = "People", childCount = "ChildCount", imageTags = "ImageTags", backdropImageTags = "BackdropImageTags"
         case parentBackdropItemID = "ParentBackdropItemId", parentBackdropImageTags = "ParentBackdropImageTags"
         case userData = "UserData", isFolder = "IsFolder", mediaType = "MediaType", status = "Status", mediaSources = "MediaSources"
@@ -225,6 +227,7 @@ extension MediaItem.Source {
         runtimeTicks = try fields.decodeIfPresent(Int64.self, forKey: .runtimeTicks)
         subtitleStreams = try fields.decodeIfPresent(PlaybackSubtitleTrack.MediaStreams.self, forKey: .subtitleStreams)
         mediaInformation = try? PlaybackInformation.Source(from: decoder)
+        chapters = try? fields.decode([MediaChapterEntry].self, forKey: .chapters)
     }
 }
 

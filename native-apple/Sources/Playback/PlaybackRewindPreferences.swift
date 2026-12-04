@@ -20,6 +20,20 @@ enum PlaybackRewindInterval: Int, CaseIterable, Identifiable {
     }
 }
 
+enum PlaybackOpening {
+    case resume(Int64)
+    case chapter(Int64)
+
+    func position(rewind: PlaybackRewindInterval, resumeEnabled: Bool, synchronized: Bool) -> Int64 {
+        switch self {
+        case .resume(let ticks):
+            resumeEnabled || synchronized ? rewind.startPosition(ticks, synchronized: synchronized) : 0
+        case .chapter(let ticks):
+            max(0, ticks)
+        }
+    }
+}
+
 struct PlaybackRewindPreferences {
     static let resumeStorageKey = "playback.resumeRewindByAccount"
     static let unpauseStorageKey = "playback.unpauseRewindByAccount"

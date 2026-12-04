@@ -92,6 +92,57 @@ final class NativeMediaTrackUITests: XCTestCase {
     }
 
     @MainActor
+    func testChapterStartsSelectedVersionAtTheOriginalEDLBoundary() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_TITLE_CHAPTERS_FIXTURE"] == "1",
+              let address = ProcessInfo.processInfo.environment["MOONFIN_NATIVE_TRACK_FIXTURE_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the local title chapters fixture enabled.")
+        }
+        let app = try openFixtureTitle(style: "modern", resumeRewind: "5 seconds")
+        let chapters = app.buttons["detail.tabs.chapters"]
+        tap(chapters, in: app)
+        XCTAssertTrue(app.buttons["Standard Opening"].waitForExistence(timeout: 8))
+        XCTAssertEqual(app.buttons["detail.play"].label, "Resume")
+        XCTAssertFalse(app.buttons["Inside the Edit"].exists)
+
+        let version = app.descendants(matching: .any)["detail.version"].firstMatch
+        choose("Alternate", from: version, in: app)
+        XCTAssertFalse(app.buttons["Standard Opening"].exists)
+        tap(app.buttons["Inside the Edit"], in: app)
+        XCTAssertTrue(app.buttons["playback-close"].waitForExistence(timeout: 12))
+
+        let result = try await chapterReport(from: url)
+        let playing = try XCTUnwrap(result.startReports.first)
+        XCTAssertEqual(playing.source, "33333333333333333333333333333333")
+        XCTAssertEqual(result.edlSources, ["33333333333333333333333333333333"])
+        let position = try XCTUnwrap(playing.position)
+        XCTAssertTrue((239_000_000..<260_000_000).contains(position),
+                      "Expected playback to start at the edited boundary at 24 seconds, received \(position) ticks.")
+        tap(app.buttons["playback-close"], in: app)
+    }
+
+    private struct ChapterReport: Decodable {
+        struct Start: Decodable {
+            let source: String?
+            let position: Int64?
+        }
+
+        let startReports: [Start]
+        let edlSources: [String]
+    }
+
+    private func chapterReport(from url: URL) async throws -> ChapterReport {
+        let deadline = ContinuousClock.now + .seconds(10)
+        repeat {
+            let (data, _) = try await URLSession.shared.data(from: url.appending(path: "fixture/title-chapters"))
+            let report = try JSONDecoder().decode(ChapterReport.self, from: data)
+            if !report.startReports.isEmpty { return report }
+            try await Task.sleep(for: .milliseconds(100))
+        } while ContinuousClock.now < deadline
+        return try XCTUnwrap(nil as ChapterReport?, "The local fixture never received playback start.")
+    }
+
+    @MainActor
     private func choose(_ title: String, from picker: XCUIElement, in app: XCUIApplication) {
         tap(picker, in: app)
         let option = app.buttons[title].firstMatch
@@ -109,7 +160,7 @@ final class NativeMediaTrackUITests: XCTestCase {
     }
 
     @MainActor
-    private func openFixtureTitle(style: String? = nil) throws -> XCUIApplication {
+    private func openFixtureTitle(style: String? = nil, resumeRewind: String? = nil) throws -> XCUIApplication {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_NATIVE_TRACK_FIXTURE_URL"],
               let url = URL(string: address), url.host() == "127.0.0.1" else {
             throw XCTSkip("Run with the local multitrack fixture.")
@@ -117,9 +168,12 @@ final class NativeMediaTrackUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        if resumeRewind != nil {
+            app.launchArguments += ["-resumePlayback", "YES", "-applyEDL", "YES", "-maximumBitrate", "0"]
+        }
         app.launch()
         for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], "viewer")] {
-            for _ in 0..<12 where !field.isHittable { app.swipeUp() }
+            for _ in 0..<18 where !field.exists || !field.isHittable { app.swipeUp() }
             tap(field, in: app)
             field.typeText(value)
         }
@@ -129,6 +183,12 @@ final class NativeMediaTrackUITests: XCTestCase {
             tap(destination("Settings", in: app), in: app)
             tap(app.descendants(matching: .any)["settings.detailStyle"].firstMatch, in: app)
             tap(app.buttons["settings.detailStyle.style.\(style)"], in: app)
+            if let resumeRewind {
+                tap(app.navigationBars["Detail Style"].buttons.firstMatch, in: app)
+                let rewind = app.descendants(matching: .any)["settings.playback.resumeRewind"].firstMatch
+                choose(resumeRewind, from: rewind, in: app)
+                XCTAssertTrue(awaitSelection(on: rewind, containing: resumeRewind))
+            }
         }
         tap(destination("Search", in: app), in: app)
         let search = app.searchFields.firstMatch

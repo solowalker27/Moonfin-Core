@@ -9,6 +9,7 @@ struct MediaDetailView: View {
     var playContainer: ((ContainerPlaybackPlan) -> Void)? = nil
     var syncPlay: SyncPlayCoordinator? = nil
     var trailerContext: MoonbaseFeatureContext? = nil
+    var playFromChapter: ((MediaItem, Int64) -> Void)? = nil
 
     @State private var fetched: MediaItem?
     @State private var children: [MediaItem] = []
@@ -34,6 +35,7 @@ struct MediaDetailView: View {
     @State private var titleSectionSelection = NativeTitleSectionSelection()
     @State private var spotlightSection: NativeTitleSection?
     @State private var spotlightDestination: MediaItem?
+    @State private var spotlightChapter: TitleChapter?
     @State private var lastSpotlightCard: NativeTitleSection?
     @FocusState private var focusedSpotlightCard: NativeTitleSection?
     @AppStorage("resumePlayback") private var resumePlayback = true
@@ -59,6 +61,15 @@ struct MediaDetailView: View {
     private var studioItems: [MediaItem] {
         guard catalog.server != nil, !kidsModePolicy.enabled else { return [] }
         return TitleStudios.browseItems(from: current)
+    }
+
+    private var titleChapters: [TitleChapter] {
+        guard !kidsModePolicy.enabled, kidsModePolicy.allows(.play), catalog.server != nil,
+              playFromChapter != nil, current.id == item.id, current.type != "TvChannel", current.isPlayable else { return [] }
+        switch detailStyle {
+        case .classic, .nouveau, .modern, .spotlight: return TitleChapter.list(from: current, sourceID: mediaSourceID)
+        default: return []
+        }
     }
 
     private var detailStyle: NativeDetailStyle {
@@ -304,7 +315,7 @@ struct MediaDetailView: View {
                         if !kidsModePolicy.enabled {
                             NativePremiereMediaSections(details: premiereSourceDetails, showsVersions: canChooseVersion,
                                 version: mediaVersionPicker.accessibilityIdentifier("detail.premiere.version"),
-                                trackSelection: canChoosePremiereTracks ? $trackSelection : nil)
+                                trackSelection: canChoosePlaybackTracks ? $trackSelection : nil)
                                 .padding(.horizontal, CatalogLayout.inset)
                                 #if os(tvOS)
                                 .focusSection()
@@ -351,8 +362,8 @@ struct MediaDetailView: View {
         NativeTitleMediaDetails(item: current, sourceID: mediaSourceID)
     }
 
-    private var canChoosePremiereTracks: Bool {
-        guard detailStyle == .premiere, current.isPlayable, !kidsModePolicy.enabled, syncPlay?.group == nil,
+    private var canChoosePlaybackTracks: Bool {
+        guard current.isPlayable, !kidsModePolicy.enabled, syncPlay?.group == nil,
               premiereSourceDetails?.sourceID?.isEmpty == false, let kind = catalog.server?.session.kind else { return false }
         return kind == .jellyfin || kind == .emby
     }
@@ -407,6 +418,7 @@ struct MediaDetailView: View {
                         let count: Int? = switch section {
                         case .reviews: reviews.count
                         case .studios: studioItems.count
+                        case .chapters: titleChapters.count
                         default: items?.count
                         }
                         NativeSpotlightCard(section: section,
@@ -442,6 +454,11 @@ struct MediaDetailView: View {
                 episodeContent { spotlightGrid($0, wide: true) }
             } else if section == .details {
                 titleFacts
+            } else if section == .chapters {
+                chapterLinks(usesGrid: true) { chapter in
+                    spotlightChapter = chapter
+                    spotlightSection = nil
+                }
             } else if section == .studios {
                 TitleStudioLinks(studios: studioItems) { selected in
                     spotlightDestination = selected
@@ -482,6 +499,9 @@ struct MediaDetailView: View {
         if let item = spotlightDestination {
             spotlightDestination = nil
             open(item)
+        } else if let chapter = spotlightChapter {
+            spotlightChapter = nil
+            playChapter(chapter)
         } else {
             focusedSpotlightCard = lastSpotlightCard
         }
@@ -580,6 +600,7 @@ struct MediaDetailView: View {
         }
         if current.people?.isEmpty == false { sections.insert(.cast) }
         if !studioItems.isEmpty { sections.insert(.studios) }
+        if !titleChapters.isEmpty { sections.insert(.chapters) }
         if !trailers.isEmpty && linkedTrailers.isEmpty { sections.insert(.trailers) }
         if !extras.isEmpty { sections.insert(.extras) }
         if !related.isEmpty { sections.insert(.related) }
@@ -611,6 +632,7 @@ struct MediaDetailView: View {
         case .cast:
             if let people = current.people { personShelf(people) }
         case .studios: TitleStudioLinks(studios: studioItems, open: open)
+        case .chapters: chapterLinks(play: playChapter)
         case .trailers: shelf("Trailers", items: trailers, wide: true)
         case .extras: shelf("Extras", items: extras, wide: true)
         case .related: shelf("More Like This", items: related)
@@ -746,6 +768,7 @@ struct MediaDetailView: View {
             #if os(iOS)
             .pickerStyle(.menu)
             #endif
+            .accessibilityIdentifier("detail.version")
         }
     }
 
@@ -790,6 +813,9 @@ struct MediaDetailView: View {
 
     @ViewBuilder private var additionalSections: some View {
         if !kidsModePolicy.enabled {
+            if detailStyle == .classic || detailStyle == .nouveau {
+                chapterLinks(showsHeading: true, play: playChapter)
+            }
             if detailStyle != .minimalist,
                detailStyle != .stage || !["Series", "Season", "Episode"].contains(current.type),
                !studioItems.isEmpty {
@@ -801,6 +827,19 @@ struct MediaDetailView: View {
             if !related.isEmpty { shelf("More Like This", items: related) }
             if !reviews.isEmpty { TitleReviewsShelf(reviews: reviews) }
         }
+    }
+
+    @ViewBuilder private func chapterLinks(showsHeading: Bool = false, usesGrid: Bool = false,
+                                           play: @escaping (TitleChapter) -> Void) -> some View {
+        if let server = catalog.server, !titleChapters.isEmpty {
+            TitleChapterLinks(chapters: titleChapters, itemID: current.id, server: server,
+                              showsHeading: showsHeading, usesGrid: usesGrid, play: play)
+        }
+    }
+
+    private func playChapter(_ chapter: TitleChapter) {
+        guard titleChapters.contains(chapter) else { return }
+        playFromChapter?(chapter.playbackItem(itemForPlayback), chapter.startTicks)
     }
 
     private var detailPosterWidth: CGFloat {
@@ -856,7 +895,7 @@ struct MediaDetailView: View {
     private var itemForPlayback: MediaItem {
         var selected = current
         selected.preferredMediaSourceID = mediaSourceID
-        if canChoosePremiereTracks, let details = premiereSourceDetails,
+        if canChoosePlaybackTracks, let details = premiereSourceDetails,
            let choices = trackSelection.validated(for: details.sourceID, audio: details.audio.map(\.id),
                                                    subtitles: details.subtitles.map(\.id)) {
             selected.preferredMediaSourceID = choices.sourceID

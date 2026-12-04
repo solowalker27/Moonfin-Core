@@ -110,7 +110,7 @@ enum PlexCatalog {
                 guard person.isPlexNumber else { throw MediaServerError.invalidURL }
                 return route("/library/people/\(person)/media")
             }
-            return try route(metadata(id), ("includeGuids", "1"))
+            return try route(metadata(id), ("includeGuids", "1"), ("includeChapters", "1"))
         case .resume(let offset, let limit):
             return paged(route("/hubs/continueWatching/items"), offset: offset ?? 0, limit: limit)
         case .nextUp(let offset, let limit, _, _):
@@ -382,6 +382,18 @@ enum PlexCatalog {
         }
     }
 
+    private struct Chapter: Decodable {
+        let startTimeOffset: Int64?
+        let tag: String?
+        let thumb: String?
+
+        var mediaChapter: MediaChapterEntry? {
+            let (ticks, overflow) = max(0, startTimeOffset ?? 0).multipliedReportingOverflow(by: 10_000)
+            guard !overflow else { return nil }
+            return MediaChapterEntry(name: tag, ticks: ticks, imageTag: thumb)
+        }
+    }
+
     private struct Entry: Decodable {
         let ratingKey: String?
         let playlistItemID: NumericID?
@@ -427,6 +439,7 @@ enum PlexCatalog {
         let writer: [Tag]?
         let label: [Tag]?
         let studio: String?
+        let chapters: [Chapter]?
 
         enum CodingKeys: String, CodingKey {
             case ratingKey, title, type, summary, reason, thumb, art, parentThumb, grandparentArt, year
@@ -435,7 +448,7 @@ enum PlexCatalog {
             case grandparentTitle, grandparentRatingKey, parentRatingKey, originallyAvailableAt, parentTitle, childCount, subtype, extraType
             case addedAt, titleSort, originalTitle, guid = "Guid"
             case media = "Media", extras = "Extras", genre = "Genre", role = "Role"
-            case director = "Director", writer = "Writer", label = "Label", studio
+            case director = "Director", writer = "Writer", label = "Label", studio, chapters = "Chapter"
         }
 
         var isTrailer: Bool { subtype == "trailer" || extraType == 1 }
@@ -474,7 +487,8 @@ enum PlexCatalog {
                 premiereDate: originallyAvailableAt, album: itemType == "Audio" ? parentTitle : nil,
                 artists: (itemType == "Audio" ? grandparentTitle : itemType == "MusicAlbum" ? parentTitle : nil).map { [$0] },
                 genres: genre?.compactMap(\.tag), tags: label?.compactMap(\.tag),
-                studios: studio.map { [MediaItem.Studio(name: $0)] }, people: credits.isEmpty ? nil : credits, childCount: childCount,
+                studios: studio.map { [MediaItem.Studio(name: $0)] }, chapters: chapters?.compactMap(\.mediaChapter),
+                people: credits.isEmpty ? nil : credits, childCount: childCount,
                 imageTags: cover.map { ["Primary": $0] }, backdropImageTags: backdrop.map { [$0] },
                 userData: MediaItem.UserData(positionTicks: ticks(viewOffset), isFavorite: userRating == 10,
                                              played: watched, rating: userRating, lastPlayedDate: watchDate),

@@ -97,13 +97,12 @@ struct PlaybackNavigationMetadata {
         let source = sourceID.flatMap { id in
             item.sources.first { $0.id.caseInsensitiveCompare(id) == .orderedSame }
         }
-        func chapters(from entries: [ChapterEntry]) -> [PlaybackChapter] {
+        func chapters(from entries: [MediaChapterEntry]) -> [PlaybackChapter] {
             entries.enumerated().compactMap { index, entry in
-                guard entry.ticks >= 0 else { return nil }
-                let start = Double(entry.ticks) / 10_000_000
+                guard let ticks = entry.ticks, ticks >= 0 else { return nil }
+                let start = Double(ticks) / 10_000_000
                 guard runtime.map({ start < $0 }) ?? true else { return nil }
-                let title = entry.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                return PlaybackChapter(title: title.isEmpty ? "Chapter \(index + 1)" : title, start: start)
+                return PlaybackChapter(title: entry.title(index: index), start: start)
             }
         }
         let defaultChapters = chapters(from: item.chapters)
@@ -191,7 +190,7 @@ private struct PlaybackFrameResponse: Decodable {
 }
 
 private struct NavigationItem: Decodable {
-    let chapters: [ChapterEntry]
+    let chapters: [MediaChapterEntry]
     let sources: [Source]
     let trickplay: [String: [String: OptionalValue<PlaybackPreviewGrid>]]
 
@@ -201,14 +200,14 @@ private struct NavigationItem: Decodable {
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        chapters = (try? values.decode([OptionalValue<ChapterEntry>].self, forKey: .chapters))?.compactMap(\.value) ?? []
+        chapters = (try? values.decode([MediaChapterEntry].self, forKey: .chapters)) ?? []
         sources = (try? values.decode([OptionalValue<Source>].self, forKey: .sources))?.compactMap(\.value) ?? []
         trickplay = (try? values.decode([String: [String: OptionalValue<PlaybackPreviewGrid>]].self, forKey: .trickplay)) ?? [:]
     }
 
     struct Source: Decodable {
         let id: String
-        let chapters: [ChapterEntry]
+        let chapters: [MediaChapterEntry]
 
         enum CodingKeys: String, CodingKey {
             case id = "Id", chapters = "Chapters"
@@ -217,17 +216,8 @@ private struct NavigationItem: Decodable {
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             id = try values.decode(String.self, forKey: .id)
-            chapters = (try? values.decode([OptionalValue<ChapterEntry>].self, forKey: .chapters))?.compactMap(\.value) ?? []
+            chapters = (try? values.decode([MediaChapterEntry].self, forKey: .chapters)) ?? []
         }
-    }
-}
-
-private struct ChapterEntry: Decodable {
-    let name: String?
-    let ticks: Int64
-
-    enum CodingKeys: String, CodingKey {
-        case name = "Name", ticks = "StartPositionTicks"
     }
 }
 

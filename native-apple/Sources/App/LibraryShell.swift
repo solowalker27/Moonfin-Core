@@ -515,10 +515,10 @@ struct MoonfinLibraryShell: View {
             #if os(iOS)
             MediaDetailView(catalog: catalog, item: item, play: play, open: open,
                             download: canStartDownloads ? download : nil, playContainer: play, syncPlay: syncPlay,
-                            trailerContext: trailerContext)
+                            trailerContext: trailerContext, playFromChapter: playFromChapter)
             #else
             MediaDetailView(catalog: catalog, item: item, play: play, open: open, playContainer: play, syncPlay: syncPlay,
-                            trailerContext: trailerContext)
+                            trailerContext: trailerContext, playFromChapter: playFromChapter)
             #endif
         }
     }
@@ -532,18 +532,28 @@ struct MoonfinLibraryShell: View {
     }
 
     private func play(_ item: MediaItem) {
+        play(item, chapterStart: nil)
+    }
+
+    private func playFromChapter(_ item: MediaItem, startTicks: Int64) {
+        guard !kidsModePolicy.enabled, let session, accounts.active == session else { return }
+        play(item, chapterStart: startTicks)
+    }
+
+    private func play(_ item: MediaItem, chapterStart: Int64?) {
         guard kidsModePolicy.allows(item), kidsModePolicy.allows(.play) else { return }
         let startsInGroup = syncPlay?.group != nil && item.type != "TvChannel"
-        let request = makeRequest(for: item, synchronized: startsInGroup)
+        let request = makeRequest(for: item, synchronized: startsInGroup, chapterStart: chapterStart)
         if let syncPlay, startsInGroup {
             Task {
                 let upcoming = item.type == "Episode" ? await catalog.episodeQueue(after: item) : []
+                guard chapterStart == nil || (accounts.active == session && !kidsModePolicy.enabled) else { return }
                 await syncPlay.startQueue([item.id] + upcoming.map(\.id), position: SyncPlayTime.seconds(request.resumeTicks))
             }
         } else {
             let start = resume ? (item.userData?.positionTicks ?? 0) : 0
-            presentPlayback(request, episode: item.type == "Episode" ? item : nil,
-                            cinemaMode: cinemaMode(for: item, request: request, openingTicks: start))
+            let cinema = chapterStart == nil ? cinemaMode(for: item, request: request, openingTicks: start) : nil
+            presentPlayback(request, episode: item.type == "Episode" ? item : nil, cinemaMode: cinema)
         }
     }
 
@@ -580,7 +590,8 @@ struct MoonfinLibraryShell: View {
         return CinemaModePlan.requests(from: prerolls, before: playback.request, skipButton: options.skipButton)
     }
 
-    private func makeRequest(for item: MediaItem, startAtBeginning: Bool = false, synchronized: Bool = false) -> PlaybackRequest {
+    private func makeRequest(for item: MediaItem, startAtBeginning: Bool = false, synchronized: Bool = false,
+                             chapterStart: Int64? = nil) -> PlaybackRequest {
         var request = makeRequest(
             itemID: item.id, title: item.name,
             resumeTicks: !demo && resume && !startAtBeginning ? item.userData?.positionTicks ?? 0 : 0,
@@ -589,7 +600,8 @@ struct MoonfinLibraryShell: View {
             isLive: item.type == "TvChannel", isEpisode: item.type == "Episode", mediaSourceID: item.preferredMediaSourceID,
             synchronized: synchronized, isAudiobook: item.isAudiobook,
             audiobookArtworkURL: item.shouldSaveAudiobookChapters
-                ? session.flatMap { MediaServer(session: $0).audiobookArtwork(for: item) } : nil
+                ? session.flatMap { MediaServer(session: $0).audiobookArtwork(for: item) } : nil,
+            chapterStart: chapterStart
         )
         if !synchronized { request.trackSelection = item.preferredTrackSelection }
         return request
@@ -607,15 +619,15 @@ struct MoonfinLibraryShell: View {
         itemID: String, title: String, resumeTicks: Int64 = 0, runtimeTicks: Int64? = nil,
         localURL: URL? = nil, isAudio: Bool = false, isLive: Bool = false, isEpisode: Bool = false,
         mediaSourceID: String? = nil, synchronized: Bool = false, isAudiobook: Bool = false,
-        audiobookArtworkURL: URL? = nil
+        audiobookArtworkURL: URL? = nil, chapterStart: Int64? = nil
     ) -> PlaybackRequest {
         let local = localURL ?? (demo ? Bundle.main.url(forResource: "Demo", withExtension: "mp4") : nil)
-        let start = resume || synchronized ? resumeTicks : 0
+        let opening: PlaybackOpening = chapterStart.map(PlaybackOpening.chapter) ?? .resume(resumeTicks)
         return PlaybackRequest(
             title: title, itemID: itemID, serverURL: local == nil ? session?.baseURL : nil,
             userID: session?.userID ?? "", authorization: session?.authorization ?? "",
             accessToken: session?.token ?? "", usesJellyfinEDL: !synchronized && applyEDL && session?.kind == .jellyfin && local == nil,
-            resumeTicks: resumeRewind.startPosition(start, synchronized: synchronized),
+            resumeTicks: opening.position(rewind: resumeRewind, resumeEnabled: resume, synchronized: synchronized),
             mediaSourceID: mediaSourceID, runtimeTicks: runtimeTicks,
             localURL: local, isAudio: isAudio, isLive: isLive, isEpisode: isEpisode, deviceID: session?.deviceID,
             maxStreamingBitrate: maximumBitrate > 0 ? maximumBitrate : nil,

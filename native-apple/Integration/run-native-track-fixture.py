@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+from threading import Lock
 from tempfile import TemporaryDirectory
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -14,6 +15,8 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 ITEM = "11111111111111111111111111111111"
 SOURCE = "native-track-source"
 ALTERNATE = "native-track-alternate"
+CHAPTER_STANDARD = "22222222222222222222222222222222"
+CHAPTER_ALTERNATE = "33333333333333333333333333333333"
 SESSION = "native-track-session"
 TOKEN = "synthetic-native-track-token"
 TITLE = {"Id": ITEM, "Name": "Native Track Fixture", "Type": "Movie", "RunTimeTicks": 450_000_000}
@@ -43,7 +46,7 @@ def fixture_media(folder):
     return movie.read_bytes()
 
 
-def fixture_renditions(folder):
+def fixture_renditions(folder, source=ALTERNATE):
     # Portable bitmap of BONJOUR, so this fixture can burn in the caption without libass.
     caption_rows = [
         "1110 0110 1001 0011 0110 1001 1110",
@@ -66,7 +69,7 @@ def fixture_renditions(folder):
                        "-pix_fmt", "yuv420p", "-c:a", "copy", "-shortest"],
     }
     renditions = {}
-    query = urlencode({"api_key": TOKEN, "MediaSourceId": ALTERNATE, "PlaySessionId": SESSION})
+    query = urlencode({"api_key": TOKEN, "MediaSourceId": source, "PlaySessionId": SESSION})
     for name, arguments in commands.items():
         subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "tracks.mp4", *arguments,
                         "-movflags", "+faststart", name], cwd=folder, check=True)
@@ -87,6 +90,18 @@ def fixture_renditions(folder):
 
 
 class Fixture(BaseHTTPRequestHandler):
+    @property
+    def title_chapters(self):
+        return getattr(self.server, "title_chapters", False)
+
+    @property
+    def standard_source(self):
+        return CHAPTER_STANDARD if self.title_chapters else SOURCE
+
+    @property
+    def alternate_source(self):
+        return CHAPTER_ALTERNATE if self.title_chapters else ALTERNATE
+
     def reply(self, status, body=b"", mime="application/json", headers=None):
         self.send_response(status)
         self.send_header("Content-Type", mime)
@@ -127,6 +142,9 @@ class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
         route = urlsplit(self.path)
         query = parse_qs(route.query)
+        if self.title_chapters and route.path == "/fixture/title-chapters":
+            with self.server.chapter_lock:
+                return self.data({"startReports": self.server.chapter_reports, "edlSources": self.server.chapter_edl_sources})
         if route.path == "/tracks.mp4":
             return self.serve_movie()
         if route.path == "/System/Info/Public":
@@ -135,16 +153,21 @@ class Fixture(BaseHTTPRequestHandler):
             name = route.path.rsplit("/", 1)[-1]
             rendition = self.server.renditions.get(name)
             if (rendition and query.get("api_key") == [TOKEN] and query.get("PlaySessionId") == [SESSION]
-                    and query.get("MediaSourceId") == [ALTERNATE]):
+                    and query.get("MediaSourceId") == [self.alternate_source]):
                 mime = "application/vnd.apple.mpegurl" if name.endswith(".m3u8") else "video/mp2t"
                 return self.serve_movie(rendition, mime)
             return self.reply(422)
         if route.path == f"/Videos/{ITEM}/stream" and query.get("api_key") == [TOKEN]:
-            expected_source = ALTERNATE if self.server.premiere_media else SOURCE
+            expected_source = self.alternate_source if self.server.premiere_media else self.standard_source
             if query.get("PlaySessionId") == [SESSION] and query.get("MediaSourceId") == [expected_source]:
                 return self.serve_movie()
         if not self.authorized():
             return self.reply(401)
+        if self.title_chapters and route.path == f"/Plugins/Edl/ByItem/{ITEM}":
+            source = query.get("mediaSourceId", [""])[0]
+            with self.server.chapter_lock:
+                self.server.chapter_edl_sources.append(source)
+            return self.reply(200, b"18 24 0\n", "text/plain") if source == self.alternate_source else self.reply(422)
         if route.path == f"/Users/viewer/Items/{ITEM}":
             fields = set(query.get("Fields", [""])[0].split(","))
             if self.server.premiere_media and "Chapters" not in fields and not {"MediaSources", "MediaStreams"} <= fields:
@@ -168,18 +191,23 @@ class Fixture(BaseHTTPRequestHandler):
         if route == f"/Items/{ITEM}/PlaybackInfo":
             if self.server.premiere_tracks:
                 return self.play_track_choices(payload)
-            source = ALTERNATE if self.server.premiere_media else SOURCE
+            source = self.alternate_source if self.server.premiere_media else self.standard_source
             if self.server.premiere_media and payload.get("MediaSourceId") != source:
                 return self.reply(422)
             return self.data({"PlaySessionId": SESSION, "MediaSources": [{
                 "Id": source, "Container": "mp4", "SupportsDirectPlay": True, "RunTimeTicks": TITLE["RunTimeTicks"],
             }]})
         if route in ("/Sessions/Playing", "/Sessions/Playing/Progress", "/Sessions/Playing/Stopped"):
+            if self.title_chapters and route == "/Sessions/Playing":
+                report = {"source": payload.get("MediaSourceId"), "position": payload.get("PositionTicks")}
+                with self.server.chapter_lock:
+                    self.server.chapter_reports.append(report)
+                self.log_message("Chapter start %s", json.dumps(report))
             return self.reply(204)
         self.reply(404)
 
     def play_track_choices(self, payload):
-        if (payload.get("MediaSourceId") != ALTERNATE or payload.get("EnableDirectPlay") is not False
+        if (payload.get("MediaSourceId") != self.alternate_source or payload.get("EnableDirectPlay") is not False
                 or payload.get("EnableDirectStream") is not False):
             return self.reply(422)
         audio, subtitle = payload.get("AudioStreamIndex"), payload.get("SubtitleStreamIndex")
@@ -190,17 +218,17 @@ class Fixture(BaseHTTPRequestHandler):
         else:
             return self.reply(422)
         return self.data({"PlaySessionId": SESSION, "MediaSources": [{
-            "Id": ALTERNATE, "Container": "mp4", "SupportsDirectPlay": False,
+            "Id": self.alternate_source, "Container": "mp4", "SupportsDirectPlay": False,
             "TranscodingUrl": f"/Videos/{ITEM}/{rendition}", "RunTimeTicks": TITLE["RunTimeTicks"],
         }]})
 
     def premiere_title(self):
         video = {"Type": "Video", "Index": 0, "Codec": "h264", "Width": 320, "Height": 180, "RealFrameRate": 12}
         title = {**TITLE, "CommunityRating": 7.8, "CriticRating": 82, "MediaSources": [
-            {"Id": SOURCE, "Name": "Standard", "Container": "mp4", "Size": len(self.server.movie),
+            {"Id": self.standard_source, "Name": "Standard", "Container": "mp4", "Size": len(self.server.movie),
              "MediaStreams": [video, {"Type": "Audio", "Index": 1, "Codec": "aac", "Title": "Standard English",
                                        "Language": "eng", "Channels": 1}]},
-            {"Id": ALTERNATE, "Name": "Alternate", "Container": "mp4", "Size": len(self.server.movie),
+            {"Id": self.alternate_source, "Name": "Alternate", "Container": "mp4", "Size": len(self.server.movie),
              "MediaStreams": [video, {"Type": "Audio", "Index": 2, "Codec": "aac", "Title": "Alternate Japanese",
                                        "Language": "jpn", "Channels": 1},
                               {"Type": "Subtitle", "Index": 3, "Codec": "mov_text", "Language": "eng"}]},
@@ -214,6 +242,15 @@ class Fixture(BaseHTTPRequestHandler):
             title["MediaSources"][1]["MediaStreams"].append(
                 {"Type": "Subtitle", "Index": 4, "Codec": "mov_text", "Title": "French Captions", "Language": "fra"})
             title["Chapters"] = [{"Name": "Opening", "StartPositionTicks": 0}]
+        if self.title_chapters:
+            title["UserData"] = {"PlaybackPositionTicks": 335_000_000}
+            title["Chapters"] = [{"Name": "Default Opening", "StartPositionTicks": 0}]
+            title["MediaSources"][0]["Chapters"] = [{"Name": "Standard Opening", "StartPositionTicks": 0}]
+            title["MediaSources"][1]["Chapters"] = [
+                {"Name": "Alternate Opening", "StartPositionTicks": 0},
+                {"Name": "Inside the Edit", "StartPositionTicks": 200_000_007},
+                {"Name": "After the Edit", "StartPositionTicks": 300_000_000},
+            ]
         return title
 
 
@@ -221,15 +258,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--premiere-media", action="store_true")
     parser.add_argument("--premiere-tracks", action="store_true")
+    parser.add_argument("--title-chapters", action="store_true")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="moonfin-native-tracks-") as work:
         with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
             folder = Path(work)
             server.movie = fixture_media(folder)
-            server.premiere_media = args.premiere_media or args.premiere_tracks
+            server.premiere_media = args.premiere_media or args.premiere_tracks or args.title_chapters
             server.premiere_tracks = args.premiere_tracks
+            server.title_chapters = args.title_chapters
+            if args.title_chapters:
+                server.chapter_lock = Lock()
+                server.chapter_reports = []
+                server.chapter_edl_sources = []
             if args.premiere_tracks:
-                server.renditions = fixture_renditions(folder)
+                source = CHAPTER_ALTERNATE if args.title_chapters else ALTERNATE
+                server.renditions = fixture_renditions(folder, source)
             print(f"MOONFIN_NATIVE_TRACK_FIXTURE_URL=http://127.0.0.1:{server.server_port}", flush=True)
             server.serve_forever()
 
