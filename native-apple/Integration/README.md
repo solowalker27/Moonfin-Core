@@ -82,6 +82,8 @@ Pass `--remote-subtitles` and run `SiloPlaybackUITests/testDownloadsRemoteSiloCa
 
 Run `python3 native-apple/Integration/run-silo-embedded-subtitle-fixture.py` and set `TEST_RUNNER_MOONFIN_SILO_EMBEDDED_FIXTURE_URL` to its printed URL for `SiloPlaybackUITests/testReplansSiloEmbeddedCaptionsAndOffOnTheCurrentHLSClock`. The fixture uses FFmpeg HLS to exercise switching between two server-extracted text tracks and turning them off in the same session. It checks the effective file, original source position, exact subtitle requests and HLS media across each change.
 
+Run `python3 native-apple/Integration/run-silo-audio-fixture.py` and set `TEST_RUNNER_MOONFIN_SILO_AUDIO_FIXTURE_URL` to its printed address for `SiloPlaybackUITests/testSwitchesAuthorizedSiloHLSTonesAndKeepsBothKindsOfCaption`. The fixture generates two AAC HLS renditions. XCTest decodes the fragments AVPlayer requested and measures 440 Hz and 880 Hz. The native player keeps the server-selected embedded caption and a downloaded sidecar selected across separate audio changes on the same source timeline.
+
 Run `MoonfinNativeUITests/SiloCuratedHomeUITests` with the same fixture to verify discovering and enabling a server-curated section for the signed-in profile.
 
 ## Custom Home rows fixture

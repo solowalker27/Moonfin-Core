@@ -110,12 +110,43 @@ struct SiloLibrary: Decodable, Identifiable, Equatable, Sendable {
     }
 }
 
+struct SiloAudioTrack: Equatable, Identifiable, Sendable {
+    let id: String
+    let index: Int
+    let title: String
+
+    struct Metadata: Decodable, Sendable {
+        let title: String?
+        let embeddedTitle: String?
+        let language: String?
+
+        enum CodingKeys: String, CodingKey {
+            case title, language
+            case embeddedTitle = "embedded_title"
+        }
+
+        func track(fileID: String, index: Int) -> SiloAudioTrack {
+            let labels = [title, embeddedTitle].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            let name = labels.first { !$0.isEmpty }
+                ?? language.flatMap { Locale.current.localizedString(forLanguageCode: $0) }
+                ?? String(localized: "Audio Track \(index + 1)")
+            return SiloAudioTrack(id: "file:\(fileID):audio:\(index)", index: index, title: name)
+        }
+    }
+}
+
 struct SiloFileVersion: Decodable, Sendable {
     let id: String
     let resolution: String?
+    private let audioTracks: [SiloAudioTrack.Metadata]?
+
+    var indexedAudioTracks: [SiloAudioTrack]? {
+        audioTracks?.enumerated().map { $0.element.track(fileID: id, index: $0.offset) }
+    }
 
     enum CodingKeys: String, CodingKey {
         case id = "file_id"
+        case audioTracks = "audio_tracks"
         case resolution
     }
 
@@ -123,6 +154,7 @@ struct SiloFileVersion: Decodable, Sendable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.identifier(forKey: .id)
         resolution = try values.decodeIfPresent(String.self, forKey: .resolution)
+        audioTracks = try? values.decode([SiloAudioTrack.Metadata].self, forKey: .audioTracks)
     }
 }
 

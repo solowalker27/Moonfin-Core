@@ -1,3 +1,5 @@
+import AVFoundation
+import AudioToolbox
 import XCTest
 
 #if os(iOS)
@@ -402,6 +404,171 @@ final class SiloPlaybackUITests: XCTestCase {
             try await Task.sleep(for: .milliseconds(300))
         }
         XCTFail("The Silo session should stop at its original source position.")
+    }
+
+    @MainActor
+    func testSwitchesAuthorizedSiloHLSTonesAndKeepsBothKindsOfCaption() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_AUDIO_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run this opt-in test with the local Silo audio fixture.")
+        }
+        let fixture = address.appendingPathComponent("fixture/audio")
+        func receipt() async throws -> AudioSwitchReceipt {
+            let (data, _) = try await URLSession.shared.data(from: fixture)
+            return try JSONDecoder().decode(AudioSwitchReceipt.self, from: data)
+        }
+        let before = try await receipt()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+        let connect = app.descendants(matching: .any)["login.silo"].firstMatch
+        for _ in 0..<22 {
+            if connect.exists && connect.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        tap(connect)
+        type(address.absoluteString, into: app.textFields["silo.address"])
+        type("viewer", into: app.textFields["silo.username"])
+        type("fixture-password", into: app.secureTextFields["silo.password"])
+        tap(app.buttons["silo.signIn"])
+        let save = app.sheets["Save Password?"].buttons["Not Now"]
+        if save.exists { save.tap() }
+        tap(app.buttons["silo.profile.fixture-family"])
+        type("1234", into: app.secureTextFields["silo.pin"])
+        tap(app.buttons["silo.unlock"])
+        tap(app.buttons["silo.library.1"])
+        tap(app.buttons["silo.title.movie-fixture"])
+        tap(app.buttons["silo.play"])
+        XCTAssertTrue(app.staticTexts["Original embedded cue"].waitForExistence(timeout: 12))
+
+        let audio = app.descendants(matching: .any)["silo.playback.audio"].firstMatch
+        tap(audio)
+        XCTAssertTrue(app.buttons["English Tone"].exists)
+        XCTAssertFalse(app.buttons["Wrong-file audio"].exists)
+        tap(app.buttons["French Tone"])
+        for _ in 0..<30 {
+            let state = try await receipt()
+            if state.mediaRevisions.contains(1), state.captions == [4, 4] { break }
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        let french = try await receipt()
+        XCTAssertTrue(french.mediaRevisions.contains(1))
+        XCTAssertEqual(french.captions, [4, 4])
+        XCTAssertTrue(app.staticTexts["Original embedded cue"].waitForExistence(timeout: 10))
+        let englishFrequency = try await measureSiloAudio(fixture.appendingPathComponent("probe/0"))
+        let frenchFrequency = try await measureSiloAudio(fixture.appendingPathComponent("probe/1"))
+        XCTAssertEqual(englishFrequency, 440, accuracy: 25)
+        XCTAssertEqual(frenchFrequency, 880, accuracy: 25)
+
+        tap(app.descendants(matching: .any)["silo.playback.subtitles"].firstMatch)
+        tap(app.buttons["Downloaded Spanish"])
+        XCTAssertTrue(app.staticTexts["Downloaded Spanish cue"].waitForExistence(timeout: 12))
+        XCTAssertFalse(app.staticTexts["Original embedded cue"].exists)
+        tap(audio)
+        tap(app.buttons["English Tone"])
+        for _ in 0..<30 {
+            let state = try await receipt()
+            if state.mediaRevisions == [0, 1, 2, 3], state.captions == [4, 4, 7, 9] { break }
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        let changed = try await receipt()
+        XCTAssertEqual(Array(changed.openedFiles.dropFirst(before.openedFiles.count)), ["fixture-file"])
+        XCTAssertEqual(changed.versionReads, 1)
+        XCTAssertEqual(changed.mediaRevisions, [0, 1, 2, 3])
+        XCTAssertEqual(changed.replans.map(\.audio), [1, 1, 0])
+        XCTAssertEqual(changed.replans.map(\.embedded), [true, false, false])
+        XCTAssertEqual(changed.replans.map(\.position), changed.replans.map(\.position).sorted())
+        XCTAssertGreaterThan(changed.replans.first?.position ?? 0, 73)
+        XCTAssertEqual(changed.captions, [4, 4, 7, 9])
+        XCTAssertTrue(app.staticTexts["Downloaded Spanish cue"].waitForExistence(timeout: 10))
+        let returnedFrequency = try await measureSiloAudio(fixture.appendingPathComponent("probe/3"))
+        XCTAssertEqual(returnedFrequency, 440, accuracy: 25)
+        tap(app.buttons["silo.playback.close"])
+        for _ in 0..<30 {
+            let stopped = try await receipt()
+            if let position = stopped.position {
+                XCTAssertGreaterThanOrEqual(position, changed.replans.last?.position ?? .infinity)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        XCTFail("The Silo session should stop at the original source position.")
+    }
+
+    @MainActor
+    private func measureSiloAudio(_ probe: URL) async throws -> Double {
+        let (data, response) = try await URLSession.shared.data(from: probe)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let clip = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        try data.write(to: clip, options: .atomic)
+        defer { try? FileManager.default.removeItem(at: clip) }
+        let asset = AVURLAsset(url: clip)
+        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        let track = try XCTUnwrap(tracks.first)
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false
+        ])
+        XCTAssertTrue(reader.canAdd(output))
+        reader.add(output)
+        XCTAssertTrue(reader.startReading())
+        defer { reader.cancelReading() }
+        var samplesRead = 0
+        var crossings = 0
+        var firstCrossing: Int?
+        var lastCrossing = 0
+        var belowThreshold = false
+        var sampleRate = 0.0
+        while samplesRead < 24_000, let sample = output.copyNextSampleBuffer() {
+            let format = try XCTUnwrap(CMSampleBufferGetFormatDescription(sample))
+            let details = try XCTUnwrap(CMAudioFormatDescriptionGetStreamBasicDescription(format))
+            sampleRate = details.pointee.mSampleRate
+            XCTAssertEqual(details.pointee.mChannelsPerFrame, 1)
+            let bytes = try XCTUnwrap(CMSampleBufferGetDataBuffer(sample))
+            let length = CMBlockBufferGetDataLength(bytes)
+            guard length > 0, length.isMultiple(of: MemoryLayout<Int16>.size) else { continue }
+            var pcm = [Int16](repeating: 0, count: length / MemoryLayout<Int16>.size)
+            let status = pcm.withUnsafeMutableBytes { contents -> OSStatus in
+                guard let destination = contents.baseAddress else { return -1 }
+                return CMBlockBufferCopyDataBytes(bytes, atOffset: 0, dataLength: length, destination: destination)
+            }
+            XCTAssertEqual(status, noErr)
+            for (index, value) in pcm.enumerated() {
+                if value < -500 {
+                    belowThreshold = true
+                } else if value > 500, belowThreshold {
+                    belowThreshold = false
+                    lastCrossing = samplesRead + index
+                    if firstCrossing == nil { firstCrossing = lastCrossing }
+                    crossings += 1
+                }
+            }
+            samplesRead += pcm.count
+        }
+        XCTAssertGreaterThanOrEqual(samplesRead, 12_000, "The observed stream must contain decodable audible samples.")
+        XCTAssertGreaterThan(crossings, 100)
+        let first = try XCTUnwrap(firstCrossing)
+        XCTAssertGreaterThan(lastCrossing, first)
+        return Double(crossings - 1) * sampleRate / Double(lastCrossing - first)
+    }
+
+    private struct AudioSwitchReceipt: Decodable {
+        struct Replan: Decodable {
+            let audio: Int
+            let embedded: Bool
+            let position: Double
+        }
+
+        let openedFiles: [String]
+        let replans: [Replan]
+        let captions: [Int]
+        let versionReads: Int
+        let mediaRevisions: [Int]
+        let position: Double?
     }
 
     private struct EmbeddedSubtitleReceipt: Decodable {

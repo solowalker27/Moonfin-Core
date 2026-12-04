@@ -26,7 +26,8 @@ extension SiloClient {
         do {
             let media = try playerPlan(plan, sessionID: id, fallbackFileID: version.id, forProfile: profile)
             return SiloPlaybackSession(client: self, plan: media, decision: plan, start: body, sessionID: id,
-                                       installationID: capabilities.installationID, profile: profile)
+                                       installationID: capabilities.installationID, profile: profile,
+                                       titleID: item.id, versions: versions)
         } catch {
             let body = try? JSONSerialization.data(withJSONObject: ["installation_id": capabilities.installationID,
                                                                   "stop_id": UUID().uuidString.lowercased()])
@@ -47,12 +48,14 @@ extension SiloClient {
         let subtitles = plan.subtitles?.mode == "burn_in" ? [] :
             plan.subtitles?.tracks(client: self, sessionID: sessionID, fileID: fileID) ?? []
         let selected = plan.subtitles?.mode == "render" ? plan.subtitles?.trackID : nil
-        let embedded: SiloEmbeddedSubtitles = plan.delivery == "original_http" ? .empty :
-            plan.subtitles?.embeddedSubtitles(client: self, sessionID: sessionID, fileID: fileID) ?? .empty
+        let isHLS = ["server_remux_hls", "server_transcode_hls"].contains(plan.delivery)
+        let canReplan = plan.planID?.isEmpty == false && plan.attemptKey?.isEmpty == false
+        let embedded: SiloEmbeddedSubtitles = isHLS
+            ? plan.subtitles?.embeddedSubtitles(client: self, sessionID: sessionID, fileID: fileID) ?? .empty : .empty
         return SiloPlaybackPlan(url: url, fileID: fileID, startSeconds: plan.timeline?.start ?? 0,
                                 timelineOffset: plan.timeline?.offset ?? 0,
-                                canChangeQuality: plan.planID?.isEmpty == false && plan.attemptKey?.isEmpty == false,
-                                subtitles: subtitles, selectedSubtitleID: subtitles.first { $0.id == selected }?.id,
+                                canChangeQuality: canReplan, supportsServerAudioSelection: isHLS && canReplan,
+                                selectedAudioID: plan.selectedAudioID(for: fileID), subtitles: subtitles, selectedSubtitleID: subtitles.first { $0.id == selected }?.id,
                                 embeddedSubtitles: embedded)
     }
 }
@@ -75,6 +78,8 @@ struct SiloPlaybackPlan: Sendable {
     let startSeconds: Double
     let timelineOffset: Double
     let canChangeQuality: Bool
+    let supportsServerAudioSelection: Bool
+    let selectedAudioID: String?
     let subtitles: [SiloSubtitleTrack]
     let selectedSubtitleID: String?
     let embeddedSubtitles: SiloEmbeddedSubtitles
@@ -91,7 +96,9 @@ actor SiloPlaybackSession {
     private let sessionID: String
     private let installationID: String
     private let profile: SiloClient.ProfileIdentity
+    private let titleID: String
     private let start: Data
+    private var audioByFileID: [String: [SiloAudioTrack]]
     private var currentPlan: SiloPlaybackPlan
     private var decision: SiloPlaybackDecision.Plan
     private var planAttemptID = UUID().uuidString.lowercased()
@@ -102,7 +109,8 @@ actor SiloPlaybackSession {
     private var stopping: Task<Void, Error>?
 
     fileprivate init(client: SiloClient, plan: SiloPlaybackPlan, decision: SiloPlaybackDecision.Plan, start: Data,
-                     sessionID: String, installationID: String, profile: SiloClient.ProfileIdentity) {
+                     sessionID: String, installationID: String, profile: SiloClient.ProfileIdentity,
+                     titleID: String, versions: [SiloFileVersion]) {
         self.client = client
         self.plan = plan
         currentPlan = plan
@@ -111,6 +119,39 @@ actor SiloPlaybackSession {
         self.sessionID = sessionID
         self.installationID = installationID
         self.profile = profile
+        self.titleID = titleID
+        audioByFileID = versions.reduce(into: [:]) { choices, version in
+            choices[version.id] = choices[version.id] ?? version.indexedAudioTracks
+        }
+    }
+
+    func audioTracks(for plan: SiloPlaybackPlan) async throws -> [SiloAudioTrack] {
+        try checkPlan(plan)
+        guard plan.supportsServerAudioSelection else { return [] }
+        guard await client.activeProfile == profile else { throw CancellationError() }
+        try checkPlan(plan)
+        if let cached = audioByFileID[plan.fileID] { return cached }
+        let versions: SiloItems<SiloFileVersion> = try await client.decoded(["catalog", "items", titleID, "versions"],
+            query: [URLQueryItem(name: "image_size", value: "large"), URLQueryItem(name: "file_id", value: plan.fileID)],
+            forProfile: profile)
+        try checkPlan(plan)
+        let matches = versions.items.filter { $0.id == plan.fileID }
+        let tracks = matches.count == 1 ? matches.first?.indexedAudioTracks ?? [] : []
+        audioByFileID[plan.fileID] = tracks
+        return tracks
+    }
+
+    func changeAudio(_ track: SiloAudioTrack, for plan: SiloPlaybackPlan,
+                     playerSeconds: Double) async throws -> SiloPlaybackPlan {
+        try checkPlan(plan)
+        guard plan.supportsServerAudioSelection, audioByFileID[plan.fileID]?.contains(track) == true else {
+            throw CancellationError()
+        }
+        if plan.selectedAudioID == track.id { return currentPlan }
+        let audio = SiloPlaybackDecision.Tracks.Identity(id: track.id, index: track.index)
+        let tracks = SiloPlaybackDecision.Tracks(audio: audio, subtitle: decision.selectedTracks?.subtitle)
+        return try await replan(.trackChange, playerSeconds: playerSeconds, ceiling: bandwidthCap,
+                                requiredFileID: plan.fileID, selectedTracks: tracks)
     }
 
     func loadSubtitle(_ track: SiloSubtitleTrack, for plan: SiloPlaybackPlan) async throws -> PlaybackSubtitleCues {
@@ -126,9 +167,9 @@ actor SiloPlaybackSession {
     }
 
     func searchRemoteSubtitles(language: String, for plan: SiloPlaybackPlan) async throws -> [SiloRemoteSubtitleChoice] {
-        try checkSubtitlePlan(plan)
+        try checkPlan(plan)
         let results = try await client.searchRemoteSubtitles(language: language, fileID: plan.fileID, forProfile: profile)
-        try checkSubtitlePlan(plan)
+        try checkPlan(plan)
         var seen = Set<SiloRemoteSubtitleChoice.ID>()
         return results.map { SiloRemoteSubtitleChoice(result: $0, planRevision: plan.subtitleRevision) }
             .filter { seen.insert($0.id).inserted }
@@ -136,19 +177,19 @@ actor SiloPlaybackSession {
 
     func downloadRemoteSubtitle(_ choice: SiloRemoteSubtitleChoice, for plan: SiloPlaybackPlan,
                                 delays: [Duration] = RemoteSubtitleDownloadClient.appearanceDelays) async throws -> SiloRemoteSubtitleReceipt? {
-        try checkSubtitlePlan(plan)
+        try checkPlan(plan)
         guard !downloadingRemoteSubtitle, choice.planRevision == plan.subtitleRevision else { throw CancellationError() }
         downloadingRemoteSubtitle = true
         defer { downloadingRemoteSubtitle = false }
         let id = try await client.downloadRemoteSubtitle(choice.result, fileID: plan.fileID, delays: delays,
-                                                         forProfile: profile) { try await self.checkSubtitlePlan(plan) }
-        try checkSubtitlePlan(plan)
+                                                         forProfile: profile) { try await self.checkPlan(plan) }
+        try checkPlan(plan)
         return id.map { SiloRemoteSubtitleReceipt(id: $0, planRevision: plan.subtitleRevision) }
     }
 
     func refreshRemoteSubtitle(_ saved: SiloRemoteSubtitleReceipt, for plan: SiloPlaybackPlan,
                                playerSeconds: Double) async throws -> SiloRemoteSubtitleActivation {
-        try checkSubtitlePlan(plan)
+        try checkPlan(plan)
         guard saved.planRevision == plan.subtitleRevision else { throw CancellationError() }
         let tracks = plan.embeddedSubtitles.selected == nil ? nil
             : SiloPlaybackDecision.Tracks(audio: decision.selectedTracks?.audio, subtitle: nil)
@@ -161,7 +202,7 @@ actor SiloPlaybackSession {
 
     func changeEmbeddedSubtitle(_ choice: SiloEmbeddedSubtitleTrack?, for plan: SiloPlaybackPlan,
                                 playerSeconds: Double) async throws -> SiloPlaybackPlan {
-        try checkSubtitlePlan(plan)
+        try checkPlan(plan)
         if let choice {
             guard currentPlan.embeddedSubtitles.choices.contains(choice) else { throw CancellationError() }
         } else if currentPlan.embeddedSubtitles.selected == nil {
@@ -173,7 +214,7 @@ actor SiloPlaybackSession {
                                 requiredFileID: plan.fileID, selectedTracks: tracks)
     }
 
-    private func checkSubtitlePlan(_ plan: SiloPlaybackPlan) throws {
+    private func checkPlan(_ plan: SiloPlaybackPlan) throws {
         try Task.checkCancellation()
         guard stopping == nil, !isReplanning, currentPlan.subtitleRevision == plan.subtitleRevision else {
             throw CancellationError()
@@ -359,6 +400,14 @@ fileprivate struct SiloPlaybackDecision: Decodable {
             timeline = try fields.decodeIfPresent(Timeline.self, forKey: .timeline)
             subtitles = try? fields.decode(SiloSubtitleInventory.self, forKey: .subtitles)
             effectiveFileID = try? fields.identifier(forKey: .effectiveFileID)
+        }
+
+        func selectedAudioID(for fileID: String) -> String? {
+            guard let audio = selectedTracks?.audio else { return nil }
+            let prefix = "file:\(fileID):audio:"
+            guard audio.id.hasPrefix(prefix), let ordinal = Int(audio.id.dropFirst(prefix.count)), ordinal >= 0,
+                  audio.id == prefix + String(ordinal), audio.index == nil || audio.index == ordinal else { return nil }
+            return audio.id
         }
 
         var isCompatible: Bool {

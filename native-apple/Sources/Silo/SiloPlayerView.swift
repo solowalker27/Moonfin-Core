@@ -27,6 +27,9 @@ struct SiloPlayerView: View {
     @State private var quality = SiloPlaybackQuality.automatic
     @State private var qualityOperation: Task<Void, Never>?
     @State private var qualityError: String?
+    @State private var audioChoices: (fileID: String, tracks: [SiloAudioTrack])?
+    @State private var audioOperation: Task<Void, Never>?
+    @State private var audioError: String?
     @State private var subtitle: SiloSubtitleTrack?
     @State private var subtitleOperation: Task<Void, Never>?
     @State private var subtitleChange: Task<Void, Never>?
@@ -48,7 +51,7 @@ struct SiloPlayerView: View {
             VideoPlayer(player: player)
                 .ignoresSafeArea()
                 .accessibilityIdentifier("silo.playback")
-            if isPreparing || qualityOperation != nil {
+            if isPreparing || qualityOperation != nil || audioOperation != nil {
                 ProgressView("Preparing \(presentation.title.title)…")
                     .tint(.white)
                     .foregroundStyle(.white)
@@ -96,6 +99,20 @@ struct SiloPlayerView: View {
                     }
                     .accessibilityIdentifier("silo.playback.quality")
                 }
+                if let activePlan, activePlan.supportsServerAudioSelection, let audioChoices,
+                   audioChoices.fileID == activePlan.fileID, audioChoices.tracks.count > 1 {
+                    Menu("Audio Track", systemImage: "waveform") {
+                        ForEach(audioChoices.tracks) { track in
+                            Button {
+                                changeAudio(track, for: activePlan)
+                            } label: {
+                                if activePlan.selectedAudioID == track.id { Label(track.title, systemImage: "checkmark") }
+                                else { Text(track.title) }
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("silo.playback.audio")
+                }
                 if let activePlan, let playback, !activePlan.subtitles.isEmpty || activePlan.canChangeQuality {
                     Menu("Subtitles", systemImage: "captions.bubble") {
                         Button {
@@ -134,25 +151,25 @@ struct SiloPlayerView: View {
             }
             .buttonStyle(.glass)
             .labelStyle(.iconOnly)
-            .disabled(isPreparing || qualityOperation != nil || subtitleChange != nil ||
+            .disabled(isPreparing || qualityOperation != nil || audioOperation != nil || subtitleChange != nil ||
                       remoteSubtitleRefresh != nil || errorMessage != nil)
             .padding()
         }
         .sheet(item: $remoteSubtitles) { presentation in
             RemoteSubtitleDownloadView(
                 searchProvider: { language in
-                    try await withSubtitleSession {
+                    try await withPlaybackSession {
                         try await presentation.playback.searchRemoteSubtitles(language: language, for: presentation.plan)
                     }
                 },
                 download: { choice in
-                    try await withSubtitleSession {
+                    try await withPlaybackSession {
                         try await presentation.playback.downloadRemoteSubtitle(choice, for: presentation.plan)
                     }
                 },
                 isCurrent: { !didClose && activePlan?.subtitleRevision == presentation.id },
                 activate: { saved in
-                    try await withSubtitleSession { try await applyRemoteSubtitle(saved, presentation: presentation) }
+                    try await withPlaybackSession { try await applyRemoteSubtitle(saved, presentation: presentation) }
                 }
             )
         }
@@ -172,6 +189,14 @@ struct SiloPlayerView: View {
         } message: {
             Text(qualityError ?? "")
         }
+        .alert("Couldn’t Change Audio Track", isPresented: Binding(
+            get: { audioError != nil },
+            set: { if !$0 { audioError = nil } }
+        )) {
+            Button("OK", role: .cancel) { audioError = nil }
+        } message: {
+            Text(audioError ?? "")
+        }
         .overlay(alignment: .topTrailing) {
             Button("Close Player", systemImage: "xmark") {
                 close()
@@ -183,6 +208,7 @@ struct SiloPlayerView: View {
             .accessibilityIdentifier("silo.playback.close")
         }
         .task { await open() }
+        .task(id: activePlan?.subtitleRevision) { await loadAudioChoices() }
         .onDisappear(perform: close)
         .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { event in
             guard let item = event.object as? AVPlayerItem, item === player.currentItem else { return }
@@ -214,7 +240,7 @@ struct SiloPlayerView: View {
             timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 10, preferredTimescale: 1_000),
                                                           queue: .main) { time in
                 Task { @MainActor in
-                    guard !didClose, qualityOperation == nil, player.timeControlStatus == .playing,
+                    guard !didClose, qualityOperation == nil, audioOperation == nil, player.timeControlStatus == .playing,
                           time.seconds.isFinite else { return }
                     hasPlayed = true
                     try? await result.progress(playerSeconds: time.seconds, paused: false)
@@ -223,7 +249,7 @@ struct SiloPlayerView: View {
             pauseObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { observed, _ in
                 let status = observed.timeControlStatus
                 Task { @MainActor in
-                    guard !didClose, qualityOperation == nil else { return }
+                    guard !didClose, qualityOperation == nil, audioOperation == nil else { return }
                     if status == .playing { hasPlayed = true }
                     if status == .paused, hasPlayed {
                         try? await result.progress(playerSeconds: player.currentTime().seconds, paused: true)
@@ -267,7 +293,50 @@ struct SiloPlayerView: View {
         }
     }
 
-    private func withSubtitleSession<Value>(_ operation: () async throws -> Value) async throws -> Value {
+    private func loadAudioChoices() async {
+        guard let plan = activePlan, plan.supportsServerAudioSelection, let playback else {
+            audioChoices = nil
+            return
+        }
+        do {
+            let tracks = try await withPlaybackSession { try await playback.audioTracks(for: plan) }
+            guard !Task.isCancelled, !didClose, activePlan?.subtitleRevision == plan.subtitleRevision else { return }
+            audioChoices = (plan.fileID, tracks)
+        } catch {
+            guard !Task.isCancelled, !didClose, activePlan?.subtitleRevision == plan.subtitleRevision else { return }
+            audioChoices = nil
+        }
+    }
+
+    private func changeAudio(_ track: SiloAudioTrack, for plan: SiloPlaybackPlan) {
+        guard !didClose, let playback, activePlan?.subtitleRevision == plan.subtitleRevision,
+              track.id != plan.selectedAudioID, audioOperation == nil, qualityOperation == nil,
+              subtitleChange == nil, remoteSubtitleRefresh == nil else { return }
+        let position = player.currentTime().seconds
+        let wasPlaying = player.timeControlStatus != .paused
+        audioOperation = Task {
+            defer { audioOperation = nil }
+            player.pause()
+            do {
+                let updated = try await withPlaybackSession {
+                    try await playback.changeAudio(track, for: plan, playerSeconds: position)
+                }
+                guard !didClose, activePlan?.subtitleRevision == plan.subtitleRevision else { return }
+                await install(updated, autoPlay: wasPlaying, subtitle: preferredSubtitle(for: updated))
+                if !didClose, !updated.supportsServerAudioSelection || updated.selectedAudioID != track.id {
+                    audioError = String(localized: "Silo couldn’t apply the selected audio track.")
+                }
+            } catch is CancellationError {
+                if !didClose, wasPlaying { player.play() }
+            } catch {
+                guard !didClose else { return }
+                audioError = error.localizedDescription
+                if wasPlaying { player.play() }
+            }
+        }
+    }
+
+    private func withPlaybackSession<Value>(_ operation: () async throws -> Value) async throws -> Value {
         do {
             return try await operation()
         } catch {
@@ -318,7 +387,7 @@ struct SiloPlayerView: View {
         subtitleChange = Task {
             defer { subtitleChange = nil }
             do {
-                let updated = try await withSubtitleSession {
+                let updated = try await withPlaybackSession {
                     try await playback.changeEmbeddedSubtitle(choice, for: plan, playerSeconds: position)
                 }
                 guard !didClose, activePlan?.subtitleRevision == plan.subtitleRevision else { return }
@@ -425,6 +494,7 @@ struct SiloPlayerView: View {
         guard !didClose else { return }
         didClose = true
         qualityOperation?.cancel()
+        audioOperation?.cancel()
         subtitleOperation?.cancel()
         subtitleChange?.cancel()
         remoteSubtitleRefresh?.cancel()
