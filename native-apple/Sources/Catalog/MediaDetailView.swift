@@ -56,6 +56,11 @@ struct MediaDetailView: View {
 
     private var current: MediaItem { catalog.resolved(fetched ?? item) }
 
+    private var studioItems: [MediaItem] {
+        guard catalog.server != nil, !kidsModePolicy.enabled else { return [] }
+        return TitleStudios.browseItems(from: current)
+    }
+
     private var detailStyle: NativeDetailStyle {
         let accountID = catalog.server?.session.accountID ?? NativeDetailStylePreferences.demoAccountID
         let preferred = NativeDetailStylePreferences(data: detailStyleData).style(for: accountID)
@@ -357,7 +362,7 @@ struct MediaDetailView: View {
         guard !kidsModePolicy.enabled else { return false }
         return current.overview?.isEmpty == false || canChooseVersion || premiereSourceDetails != nil
             || !trailers.isEmpty || !linkedTrailers.isEmpty || !extras.isEmpty || !related.isEmpty || !reviews.isEmpty
-            || current.people?.isEmpty == false
+            || current.people?.isEmpty == false || !studioItems.isEmpty
     }
 
     private var modernDetail: some View {
@@ -399,9 +404,13 @@ struct MediaDetailView: View {
                     ForEach(visibleTitleSections) { section in
                         let items = spotlightItems(section)
                         let artworkItem = items?.first ?? current
+                        let count: Int? = switch section {
+                        case .reviews: reviews.count
+                        case .studios: studioItems.count
+                        default: items?.count
+                        }
                         NativeSpotlightCard(section: section,
-                            artwork: MediaArtwork(catalog: catalog, item: artworkItem, wide: true),
-                            count: section == .reviews ? reviews.count : items?.count) {
+                            artwork: MediaArtwork(catalog: catalog, item: artworkItem, wide: true), count: count) {
                             lastSpotlightCard = section
                             spotlightSection = section
                         }
@@ -433,6 +442,11 @@ struct MediaDetailView: View {
                 episodeContent { spotlightGrid($0, wide: true) }
             } else if section == .details {
                 titleFacts
+            } else if section == .studios {
+                TitleStudioLinks(studios: studioItems) { selected in
+                    spotlightDestination = selected
+                    spotlightSection = nil
+                }
             } else if section == .reviews {
                 TitleReviewsShelf(reviews: reviews)
             }
@@ -530,6 +544,10 @@ struct MediaDetailView: View {
         VStack(alignment: .leading, spacing: 10) {
             title
             titleMetadata
+            if let studio = studioItems.first {
+                LabeledContent("Studio", value: studio.name)
+                    .font(.subheadline)
+            }
             playbackStatus
         }
     }
@@ -561,6 +579,7 @@ struct MediaDetailView: View {
             sections.insert(.episodes)
         }
         if current.people?.isEmpty == false { sections.insert(.cast) }
+        if !studioItems.isEmpty { sections.insert(.studios) }
         if !trailers.isEmpty && linkedTrailers.isEmpty { sections.insert(.trailers) }
         if !extras.isEmpty { sections.insert(.extras) }
         if !related.isEmpty { sections.insert(.related) }
@@ -591,6 +610,7 @@ struct MediaDetailView: View {
         case .episodes: titleEpisodes
         case .cast:
             if let people = current.people { personShelf(people) }
+        case .studios: TitleStudioLinks(studios: studioItems, open: open)
         case .trailers: shelf("Trailers", items: trailers, wide: true)
         case .extras: shelf("Extras", items: extras, wide: true)
         case .related: shelf("More Like This", items: related)
@@ -628,15 +648,19 @@ struct MediaDetailView: View {
             if let name = source.name, !name.isEmpty { return name }
             return source.container?.uppercased()
         }
+        let studios = detailStyle == .frost ? studioItems.map(\.name) : []
         return VStack(alignment: .leading, spacing: 10) {
             if !metadata.isEmpty { Text(metadata) }
+            if !studios.isEmpty {
+                LabeledContent("Studios", value: studios.formatted(.list(type: .and)))
+            }
             if let communityRating = current.communityRating {
                 LabeledContent("Community Rating", value: communityRating.formatted(.number.precision(.fractionLength(1))))
             }
             if let version, !version.isEmpty {
                 LabeledContent("Version", value: version)
             }
-            if metadata.isEmpty && current.communityRating == nil && (version?.isEmpty ?? true) {
+            if metadata.isEmpty && studios.isEmpty && current.communityRating == nil && (version?.isEmpty ?? true) {
                 Text("No additional details.").foregroundStyle(.secondary)
             }
         }
@@ -766,6 +790,11 @@ struct MediaDetailView: View {
 
     @ViewBuilder private var additionalSections: some View {
         if !kidsModePolicy.enabled {
+            if detailStyle != .minimalist,
+               detailStyle != .stage || !["Series", "Season", "Episode"].contains(current.type),
+               !studioItems.isEmpty {
+                TitleStudioLinks(studios: studioItems, showsHeading: true, open: open)
+            }
             if !trailers.isEmpty && linkedTrailers.isEmpty { shelf("Trailers", items: trailers, wide: true) }
             if !extras.isEmpty { shelf("Extras", items: extras, wide: true) }
             if let people = current.people, !people.isEmpty { personShelf(people) }

@@ -15,6 +15,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
     latest_paging = False
     home_genres = False
     home_studios = False
+    title_studios = False
     recently_released = False
     home_genre_artwork = False
     genre_artwork_requests = set()
@@ -169,6 +170,17 @@ class FixtureHandler(BaseHTTPRequestHandler):
             third = {"Id": "studio-film-3", "Name": f"{title} Studio Third", "Type": "Series"}
             items = [second, third] if query.get("StartIndex") == ["2"] else [first, second]
             self.reply({"Items": items, "TotalRecordCount": 3})
+        elif self.title_studios and path == "/Users/fixture/Items" and "Studios" in query:
+            if (server not in ("alpha", "scope") or query["Studios"] != ["Orion & Sons"]
+                    or query.get("IncludeItemTypes") != ["Movie,Series"] or query.get("Recursive") != ["true"]):
+                self.send_error(422)
+                return
+            owner = server.title()
+            first = {"Id": "title-studio-film-1", "Name": f"{owner} Studio First", "Type": "Movie"}
+            second = {"Id": "title-studio-film-2", "Name": f"{owner} Studio Second", "Type": "Movie"}
+            third = {"Id": "title-studio-film-3", "Name": f"{owner} Studio Third", "Type": "Series"}
+            items = [second, third] if query.get("StartIndex") == ["2"] else [first, second]
+            self.reply({"Items": items, "TotalRecordCount": 3})
         elif self.home_genres and path == "/Genres" and server in ("alpha", "beta"):
             if query.get("IncludeItemTypes") != ["Movie,Series"] or query.get("UserId") != ["fixture"]:
                 self.send_error(422)
@@ -312,6 +324,11 @@ class FixtureHandler(BaseHTTPRequestHandler):
                 self.send_error(403)
         elif path == "/Users/fixture/Items/shared":
             item = self.movie(server, "Feature Details")
+            if self.title_studios:
+                item["Studios"] = [
+                    {"Id": f"{server}-studio", "Name": "Orion & Sons"},
+                    {"Name": "Second Studio"}
+                ]
             if self.trailer_fallback and server == "scope":
                 item["ProviderIds"] = {"Tmdb": "4422"}
             if self.personal_rating and server == "scope":
@@ -525,6 +542,7 @@ if __name__ == "__main__":
     parser.add_argument("--latest-paging", action="store_true")
     parser.add_argument("--home-genres", action="store_true")
     parser.add_argument("--home-studios", action="store_true")
+    parser.add_argument("--title-studios", action="store_true")
     parser.add_argument("--recently-released", action="store_true")
     parser.add_argument("--home-genre-artwork", action="store_true")
     parser.add_argument("--library-filters", action="store_true")
@@ -539,6 +557,7 @@ if __name__ == "__main__":
     FixtureHandler.home_genres = args.home_genres or args.home_genre_artwork
     FixtureHandler.home_genre_artwork = args.home_genre_artwork
     FixtureHandler.home_studios = args.home_studios
+    FixtureHandler.title_studios = args.title_studios
     FixtureHandler.recently_released = args.recently_released
     FixtureHandler.library_filters = args.library_filters
     FixtureHandler.year_facets = args.year_facets

@@ -212,6 +212,99 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
+    func testTitleStudiosBrowseOnlyTheOpenedTitlesAuthenticatedServer() throws {
+        try requireTitleStudioFixture()
+        let app = try launchWithTwoOpenServers()
+        openSearch(in: app)
+        tap(app.buttons["catalog.search.scope"])
+        tap(app.buttons["All Open Servers"])
+        let field = app.searchFields.firstMatch
+        tap(field)
+        field.typeText("Alien")
+        openAlphaTitle(in: app)
+
+        let studio = app.buttons["Orion & Sons"]
+        scrollTo(studio, in: app)
+        tap(studio)
+        XCTAssertTrue(app.navigationBars["Orion & Sons"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.buttons["Alpha Studio First"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(app.buttons["Beta Studio First"].exists)
+        tap(app.buttons["Load More"])
+        XCTAssertTrue(app.buttons["Alpha Studio Third"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(app.buttons.matching(identifier: "catalog.item.title-studio-film-2").count, 1)
+    }
+
+    @MainActor
+    func testModernAndSpotlightStudioLinksKeepTheirNativePresentation() throws {
+        try requireTitleStudioFixture()
+        let url = try fixtureURL()
+        let app = launchChooser()
+        signIn(on: url.appendingPathComponent("scope"), with: app, password: nil)
+
+        for style in ["modern", "spotlight"] {
+            selectStudioTab("Settings", in: app)
+            let choice = app.buttons["settings.detailStyle.style.\(style)"]
+            if !choice.exists {
+                let styleSetting = app.descendants(matching: .any)["settings.detailStyle"].firstMatch
+                scrollTo(styleSetting, in: app)
+                tap(styleSetting)
+            }
+            tap(choice)
+            tap(app.navigationBars["Detail Style"].buttons.firstMatch)
+            openTitleStudioSearch(in: app)
+            let field = app.searchFields.firstMatch
+            tap(field)
+            if (field.value as? String) != "Alien" { field.typeText("Alien") }
+            tap(app.buttons["Scope Alien"])
+            XCTAssertTrue(app.staticTexts["detail.style.\(style)"].waitForExistence(timeout: 10), app.debugDescription)
+            let identifier = style == "modern" ? "detail.tabs.studios" : "detail.spotlight.card.studios"
+            let section = app.buttons[identifier]
+            scrollTo(section, in: app)
+            tap(section)
+            let studio = app.buttons["Orion & Sons"]
+            XCTAssertTrue(studio.waitForExistence(timeout: 10), app.debugDescription)
+            tap(studio)
+            XCTAssertTrue(app.navigationBars["Orion & Sons"].waitForExistence(timeout: 10), app.debugDescription)
+            XCTAssertTrue(app.buttons["Scope Studio First"].waitForExistence(timeout: 10), app.debugDescription)
+            if style == "modern" {
+                tap(app.navigationBars["Orion & Sons"].buttons.firstMatch)
+                tap(app.navigationBars["Details"].buttons.firstMatch)
+                let keyboard = app.keyboards.firstMatch
+                if keyboard.exists {
+                    let searchBar = app.navigationBars["Search"]
+                    let close = searchBar.buttons["Close"]
+                    let cancel = searchBar.buttons["Cancel"]
+                    if close.isHittable { close.tap() }
+                    else if cancel.isHittable { cancel.tap() }
+                    else { tap(keyboard.buttons["Search"]) }
+                    XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5), app.debugDescription)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func openTitleStudioSearch(in app: XCUIApplication) {
+        let tab = app.tabBars.buttons["Search"].firstMatch
+        for _ in 0..<4 where !tab.isHittable { app.swipeDown() }
+        XCTAssertTrue(tab.isHittable, app.debugDescription)
+        let field = app.searchFields.firstMatch
+        tab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        if !field.waitForExistence(timeout: 3) {
+            XCUIDevice.shared.press(.home)
+            app.activate()
+            tap(tab)
+        }
+        XCTAssertTrue(field.waitForExistence(timeout: 8), app.debugDescription)
+    }
+
+    private func requireTitleStudioFixture() throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_TITLE_STUDIOS_FIXTURE"] == "1" else {
+            throw XCTSkip("Run this test with the title studio fixture enabled.")
+        }
+    }
+
+    @MainActor
     func testHomeStudiosKeepSourceArtworkAndGateForeignTitleBrowse() throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_HOME_STUDIOS_FIXTURE"] == "1" else {
             throw XCTSkip("Run this test with the Home Studio fixture enabled.")

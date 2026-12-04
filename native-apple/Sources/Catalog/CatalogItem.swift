@@ -50,7 +50,9 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
 
     struct Studio: Decodable, Hashable, Sendable {
         let name: String
-        enum CodingKeys: String, CodingKey { case name = "Name" }
+        var id: String?
+
+        enum CodingKeys: String, CodingKey { case name = "Name", id = "Id" }
     }
 
     struct CriticScore: Decodable, Hashable, Sendable {
