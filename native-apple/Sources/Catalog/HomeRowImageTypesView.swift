@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum NativeHomeRowImageType: String, CaseIterable, Identifiable {
+enum NativeHomeRowImageType: String, CaseIterable, Identifiable, Codable, Sendable {
     case poster, thumb, banner
 
     var id: String { rawValue }
@@ -25,22 +25,50 @@ enum NativeHomeRowImageType: String, CaseIterable, Identifiable {
 struct HomeRowImageTypesView: View {
     let rows: [HomeLayoutEditor.Row]
     let accountID: String
+    let allowsSync: Bool
+    let retrySync: () -> Void
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
 
+    private var layout: HomeLayout { HomeLayout(data: layoutData) }
+
     var body: some View {
-        List(rows) { row in
-            Picker(row.title, selection: imageType(for: row.id)) {
-                Text("Default").tag(NativeHomeRowImageType?.none)
-                ForEach(NativeHomeRowImageType.allCases) { type in
-                    Text(type.title).tag(Optional(type))
+        List {
+            if allowsSync || layout.syncsRowImages(accountID: accountID) {
+                Section {
+                    Toggle("Sync With Moonbase", isOn: syncEnabled)
+                        .accessibilityIdentifier("home.imageTypes.sync")
+                    if !layout.pendingMoonbaseRowImages(accountID: accountID).isEmpty {
+                        Button("Retry Moonbase Sync", action: retrySync)
+                            .accessibilityIdentifier("home.imageTypes.retry")
+                            .disabled(!allowsSync)
+                    }
+                } footer: {
+                    Text("Syncs supported Home rows with Moonbase. Individual library rows use this device’s settings.")
                 }
             }
-            #if os(iOS)
-            .pickerStyle(.menu)
-            #endif
-            .accessibilityIdentifier("home.imageTypes.row.\(row.id)")
+            ForEach(rows) { row in
+                Picker(row.title, selection: imageType(for: row.id)) {
+                    Text("Default").tag(NativeHomeRowImageType?.none)
+                    ForEach(NativeHomeRowImageType.allCases) { type in
+                        Text(type.title).tag(Optional(type))
+                    }
+                }
+                #if os(iOS)
+                .pickerStyle(.menu)
+                #endif
+                .accessibilityIdentifier("home.imageTypes.row.\(row.id)")
+            }
         }
         .navigationTitle("Image Type per Row")
+        .onAppear { if layout.syncsRowImages(accountID: accountID) { retrySync() } }
+    }
+
+    private var syncEnabled: Binding<Bool> {
+        Binding(get: { layout.syncsRowImages(accountID: accountID) }, set: { enabled in
+            var current = HomeLayout(data: layoutData)
+            current.setSyncsRowImages(enabled, accountID: accountID)
+            layoutData = current.data
+        })
     }
 
     private func imageType(for row: String) -> Binding<NativeHomeRowImageType?> {

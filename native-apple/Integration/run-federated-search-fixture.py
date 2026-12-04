@@ -41,6 +41,15 @@ class FixtureHandler(BaseHTTPRequestHandler):
     media_bar_logo = False
     media_bar_layout = False
     home_row_images = False
+    home_row_image_sync = False
+    home_row_image_sync_lock = Lock()
+    home_row_image_settings = {
+        "lastUpdated": 11,
+        "global": {"homeRowImageTypes": "latestmedia:thumb,nextup:poster,otherrow:future"},
+        "mobile": {"homeSections": [{"id": "preserve-home-row", "enabled": False}],
+                   "homeImageTypeContinueWatching": "poster"},
+        "tv": {"homeRowImageTypes": "latestmedia:poster"}
+    }
     seasonal_seerr_authorized = False
     seasonal_seerr_details = []
     seasonal_movie_requests = []
@@ -121,6 +130,15 @@ class FixtureHandler(BaseHTTPRequestHandler):
             return
         if path == "/Moonfin/Pin":
             self.reply({"enabled": server == "alpha"})
+        elif self.home_row_image_sync and server == "scope" and path == "/Moonfin/Ping":
+            self.reply({"installed": True, "settingsSyncEnabled": True})
+        elif self.home_row_image_sync and server == "scope" and path == "/Moonfin/Settings":
+            with self.home_row_image_sync_lock:
+                self.reply(self.home_row_image_settings)
+        elif self.home_row_image_sync and server == "scope" and path == "/Moonfin/Settings/Resolved/mobile":
+            with self.home_row_image_sync_lock:
+                settings = self.home_row_image_settings
+                self.reply({**settings["global"], **settings["mobile"]})
         elif self.seasonal_home and server == "scope" and path == "/Moonfin/Ping":
             self.reply({"installed": True, "settingsSyncEnabled": True})
         elif self.seasonal_home and server == "scope" and path == "/Moonfin/Seasonal/Row":
@@ -473,7 +491,18 @@ class FixtureHandler(BaseHTTPRequestHandler):
             else:
                 self.send_error(401)
         elif self.authorized(server):
-            if self.seasonal_suggestions and server == "scope" and path == "/Moonfin/Seerr/Api/request":
+            if self.home_row_image_sync and server == "scope" and path == "/Moonfin/Settings/Profile/mobile":
+                expected = {"profile": {"homeRowImageTypes": "nextup:poster,otherrow:future,latestmedia:banner"},
+                            "clientId": "moonfin-native-apple"}
+                if body != expected:
+                    self.send_error(422)
+                    return
+                with self.home_row_image_sync_lock:
+                    settings = self.home_row_image_settings
+                    settings["mobile"].update(body["profile"])
+                    settings["lastUpdated"] += 1
+                    self.reply({"success": True, "created": False})
+            elif self.seasonal_suggestions and server == "scope" and path == "/Moonfin/Seerr/Api/request":
                 if not self.seasonal_seerr_authorized:
                     self.send_error(401)
                 elif body == {"mediaId": 730, "mediaType": "movie", "is4k": False} and not self.seasonal_movie_requests:
@@ -684,6 +713,7 @@ if __name__ == "__main__":
     parser.add_argument("--media-bar-logo", action="store_true")
     parser.add_argument("--media-bar-layout", action="store_true")
     parser.add_argument("--home-row-images", action="store_true")
+    parser.add_argument("--home-row-image-sync", action="store_true")
     args = parser.parse_args()
     FixtureHandler.latest_paging = args.latest_paging
     FixtureHandler.latest_visibility = args.latest_visibility
@@ -704,7 +734,8 @@ if __name__ == "__main__":
     FixtureHandler.seasonal_suggestions = args.seasonal_suggestions
     FixtureHandler.media_bar_logo = args.media_bar_logo
     FixtureHandler.media_bar_layout = args.media_bar_layout
-    FixtureHandler.home_row_images = args.home_row_images
+    FixtureHandler.home_row_images = args.home_row_images or args.home_row_image_sync
+    FixtureHandler.home_row_image_sync = args.home_row_image_sync
     with ThreadingHTTPServer(("127.0.0.1", args.port), FixtureHandler) as server:
         print(f"MOONFIN_FEDERATED_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

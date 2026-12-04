@@ -69,12 +69,19 @@ struct HomeView: View {
         let shelves: [HomeGameShelf]
     }
 
+    private struct RowImageSyncLoad: Equatable {
+        let context: MoonbaseFeatureContext
+        let changes: [String: MoonbaseHomeRowImages.Change]
+        let retry: Int
+    }
+
     let catalog: CatalogModel
     let accounts: Accounts
     let open: (MediaItem) -> Void
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @Environment(\.calendar) private var calendar
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.locale) private var locale
 
     @AppStorage(SeerrDiscoveryPreferences.storageKey) private var seerrDiscoveryData = Data()
@@ -109,6 +116,7 @@ struct HomeView: View {
     @State private var genreResult: (GenreLoad, FederatedHomeGenres.Snapshot)?
     @State private var genrePage: Task<Void, Never>?
     @State private var studioResult: (StudioLoad, [HomeStudioShelf.Card])?
+    @State private var rowImageSyncRetry = 0
 
     private var accountID: String { catalog.server?.session.accountID ?? "demo" }
     private var visibility: HomeVisibility { catalog.isDemo ? demoVisibility : HomeVisibility(data: hiddenTitles) }
@@ -295,6 +303,34 @@ struct HomeView: View {
         let kinds = ExternalHomeRow.Kind.allCases.filter { status.offers($0.source, kidsMode: kidsModePolicy) }
         return ExternalHomeRowsFeature(client: ExternalChartsClient(context: discoverContext), kinds: kinds,
                                        supportsSettingsSync: status.installed != false && status.syncEnabled != false)
+    }
+
+    private var rowImageSyncContext: MoonbaseFeatureContext? {
+        guard !kidsModePolicy.enabled, let context = featureContext, accounts.active == context.session,
+              let status = externalCharts.currentAvailability(for: context),
+              status.installed != false, status.syncEnabled != false else { return nil }
+        return context
+    }
+
+    private var rowImageSyncLoad: RowImageSyncLoad? {
+        guard scenePhase == .active, layout.syncsRowImages(accountID: accountID),
+              let context = rowImageSyncContext else { return nil }
+        return RowImageSyncLoad(context: context, changes: layout.pendingMoonbaseRowImages(accountID: accountID),
+                                retry: rowImageSyncRetry)
+    }
+
+    private func syncRowImages(_ load: RowImageSyncLoad?) async {
+        guard let load, let server = catalog.server, server.session == load.context.session else { return }
+        let client = MoonbaseHomeSettingsClient(server: server, companion: load.context.companion)
+        do {
+            let remote = try await client.synchronizeRowImages(changes: load.changes) { rowImageSyncLoad == load }
+            guard !Task.isCancelled, rowImageSyncLoad == load else { return }
+            var current = HomeLayout(data: layoutData)
+            current.applyMoonbaseRowImages(remote, confirmed: load.changes, accountID: load.context.session.accountID)
+            if current.data != layoutData { layoutData = current.data }
+        } catch {
+            // Local choices and pending edits remain available during downtime.
+        }
     }
 
     private var chartQuery: ExternalChartHome.Query? {
@@ -658,7 +694,9 @@ struct HomeView: View {
             HomeLayoutEditor(accountID: accountID, rows: availableRows, customCatalog: catalog,
                              includesReleaseOptions: calendarAvailability != nil, externalRowsFeature: externalRowsFeature,
                              includesLatestOptions: catalog.server != nil, includesSeasonalOptions: includesSeasonalOptions,
-                             imageTypeRows: imageTypeRows, latestSettingsAccounts: accounts, onLatestSettingsSaved: {
+                             imageTypeRows: imageTypeRows, allowsRowImageSync: rowImageSyncContext != nil,
+                             retryRowImageSync: { rowImageSyncRetry += 1 },
+                             latestSettingsAccounts: accounts, onLatestSettingsSaved: {
                                  cancelLatestPages()
                                  recentShelves.removeAll()
                                  await catalog.loadHome(force: true)
@@ -695,6 +733,7 @@ struct HomeView: View {
         .task(id: discoverContext) { await loadSeerrHome(discoverContext) }
         .task(id: discoverContext) { await externalCharts.discover(context: discoverContext) }
         .task(id: chartQuery) { await externalCharts.load(chartQuery) }
+        .task(id: rowImageSyncLoad) { await syncRowImages(rowImageSyncLoad) }
         .task(id: seasonalQuery) { await loadSeasonalHome(seasonalQuery) }
         .task(id: gameLibraryDiscovery) {
             if let client = gamesClient(for: gameLibraryDiscovery) { await gamesHome.discover(client: client) }
@@ -993,6 +1032,8 @@ struct HomeLayoutEditor: View {
     var includesLatestOptions = false
     var includesSeasonalOptions = false
     var imageTypeRows: [Row] = []
+    var allowsRowImageSync = false
+    var retryRowImageSync: () -> Void = {}
     var latestSettingsAccounts: Accounts? = nil
     var onLatestSettingsSaved: (() async -> Void)? = nil
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
@@ -1078,7 +1119,8 @@ struct HomeLayoutEditor: View {
                 if !imageTypeRows.isEmpty {
                     Section {
                         NavigationLink {
-                            HomeRowImageTypesView(rows: imageTypeRows, accountID: accountID)
+                            HomeRowImageTypesView(rows: imageTypeRows, accountID: accountID,
+                                                  allowsSync: allowsRowImageSync, retrySync: retryRowImageSync)
                         } label: {
                             Label("Image Type per Row", systemImage: "photo.on.rectangle")
                         }

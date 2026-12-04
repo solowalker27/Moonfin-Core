@@ -138,6 +138,7 @@ struct MoonbaseHomeSections: Equatable, Sendable {
 struct MoonbaseHomeSettingsClient {
     enum Endpoint {
         case settings, resolved(MoonbaseHomeDeviceProfile), publish(MoonbaseHomeDeviceProfile, MoonbaseHomeSections)
+        case publishRowImages(MoonbaseHomeDeviceProfile, MoonbaseHomeRowImages)
     }
 
     struct Receipt {
@@ -160,17 +161,61 @@ struct MoonbaseHomeSettingsClient {
         case .resolved(let profile):
             request = try connection.request(path: ["Moonfin", "Settings", "Resolved", profile.rawValue])
         case .publish(let profile, let sections):
-            let body = try JSONSerialization.data(withJSONObject: [
-                "profile": ["homeSections": sections.items()],
-                "clientId": "moonfin-native-apple"
-            ])
-            request = try connection.request(path: ["Moonfin", "Settings", "Profile", profile.rawValue],
-                                             method: "POST", body: body)
+            request = try profileRequest(profile, fields: ["homeSections": sections.items()])
+        case .publishRowImages(let profile, let images):
+            request = try profileRequest(profile, fields: [MoonbaseHomeRowImages.field: images.wire])
         }
         if let authorization = request.value(forHTTPHeaderField: "Authorization"), authorization.hasPrefix("Emby ") {
             request.setValue("MediaBrowser " + authorization.dropFirst("Emby ".count), forHTTPHeaderField: "Authorization")
         }
         return request
+    }
+
+    private func profileRequest(_ profile: MoonbaseHomeDeviceProfile, fields: [String: Any]) throws -> URLRequest {
+        let body = try JSONSerialization.data(withJSONObject: ["profile": fields, "clientId": "moonfin-native-apple"])
+        return try connection.request(path: ["Moonfin", "Settings", "Profile", profile.rawValue], method: "POST", body: body)
+    }
+
+    @MainActor
+    func synchronizeRowImages(profile: MoonbaseHomeDeviceProfile = .current,
+                              changes: [String: MoonbaseHomeRowImages.Change],
+                              canPublish: () -> Bool) async throws -> MoonbaseHomeRowImages? {
+        guard !changes.isEmpty else { return try await resolvedRowImages(profile) }
+        let initial = try await rowImageSnapshot(profile)
+        let resolved = try await resolvedRowImages(profile)
+        let updated = (resolved ?? MoonbaseHomeRowImages(wire: "")).updating(changes)
+        if updated.wire == (resolved?.wire ?? "") { return resolved }
+
+        // Moonbase merges profile fields but writes the row image types as a whole.
+        // Read again before saving and leave local choices pending if the document moved.
+        guard initial.map({ ($0.revision ?? 0) > 0 }) != false,
+              initial == (try await rowImageSnapshot(profile)) else {
+            throw MoonbaseHomeSyncError.changed
+        }
+        try Task.checkCancellation()
+        guard canPublish() else { throw CancellationError() }
+        let response = try MoonbaseHomeJSON.object(await connection.send(request(.publishRowImages(profile, updated))))
+        guard MoonbaseHomeJSON.value("success", in: response) as? Bool == true else { throw MediaServerError.invalidResponse }
+        guard try await rowImageSnapshot(profile)?.device == updated else { throw MoonbaseHomeSyncError.unconfirmed }
+        return updated
+    }
+
+    private func rowImageSnapshot(_ profile: MoonbaseHomeDeviceProfile) async throws -> MoonbaseHomeRowImageSnapshot? {
+        do {
+            return try MoonbaseHomeRowImageSnapshot(envelope: await connection.send(request(.settings)), profile: profile)
+        } catch MediaServerError.http(404) {
+            return nil
+        }
+    }
+
+    private func resolvedRowImages(_ profile: MoonbaseHomeDeviceProfile) async throws -> MoonbaseHomeRowImages? {
+        do {
+            return try MoonbaseHomeRowImages.fromProfile(MoonbaseHomeJSON.object(
+                await connection.send(request(.resolved(profile)))
+            ))
+        } catch MediaServerError.http(404) {
+            return nil
+        }
     }
 
     func synchronize(profile: MoonbaseHomeDeviceProfile = .current, layout: HomeLayout) async throws -> Receipt {
@@ -234,7 +279,7 @@ private enum MoonbaseHomeSyncError: LocalizedError {
     }
 }
 
-private enum MoonbaseHomeJSON {
+enum MoonbaseHomeJSON {
     static func object(_ data: Data) throws -> [String: Any] {
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw MediaServerError.invalidResponse

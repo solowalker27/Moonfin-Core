@@ -30,6 +30,9 @@ struct HomeLayout {
         var studioOptions: HomeStudioShelf.Options?
         var seasonalHomePreferences: SeasonalHomePreferences?
         var imageTypes: [String: String]?
+        var syncsRowImages: Bool?
+        var moonbaseRowImageTypes: String?
+        var pendingRowImages: [String: MoonbaseHomeRowImages.Change]?
     }
 
     private var accounts: [String: AccountLayout]
@@ -49,6 +52,13 @@ struct HomeLayout {
     static func isLatestInLibrary(_ row: String) -> Bool { row.hasPrefix("library:") }
 
     func imageType(row: String, accountID: String) -> NativeHomeRowImageType? {
+        if syncsRowImages(accountID: accountID), MoonbaseHomeRowImages.supports(row) {
+            if let pending = accounts[accountID]?.pendingRowImages?[row] { return pending.type }
+            if let wire = accounts[accountID]?.moonbaseRowImageTypes,
+               let remote = MoonbaseHomeRowImages(wire: wire).type(for: row) {
+                return remote
+            }
+        }
         guard let value = accounts[accountID]?.imageTypes?[row] else { return nil }
         return NativeHomeRowImageType(rawValue: value)
     }
@@ -57,6 +67,34 @@ struct HomeLayout {
         var images = accounts[accountID]?.imageTypes ?? [:]
         images[row] = type?.rawValue
         accounts[accountID, default: AccountLayout()].imageTypes = images.isEmpty ? nil : images
+        if syncsRowImages(accountID: accountID), MoonbaseHomeRowImages.supports(row) {
+            var pending = pendingMoonbaseRowImages(accountID: accountID)
+            pending[row] = type.map(MoonbaseHomeRowImages.Change.image) ?? .default
+            accounts[accountID, default: AccountLayout()].pendingRowImages = pending
+        }
+    }
+
+    func syncsRowImages(accountID: String) -> Bool { accounts[accountID]?.syncsRowImages == true }
+
+    mutating func setSyncsRowImages(_ enabled: Bool, accountID: String) {
+        accounts[accountID, default: AccountLayout()].syncsRowImages = enabled
+        if !enabled {
+            accounts[accountID]?.pendingRowImages = nil
+            accounts[accountID]?.moonbaseRowImageTypes = nil
+        }
+    }
+
+    func pendingMoonbaseRowImages(accountID: String) -> [String: MoonbaseHomeRowImages.Change] {
+        accounts[accountID]?.pendingRowImages ?? [:]
+    }
+
+    mutating func applyMoonbaseRowImages(_ images: MoonbaseHomeRowImages?,
+                                        confirmed: [String: MoonbaseHomeRowImages.Change], accountID: String) {
+        guard syncsRowImages(accountID: accountID) else { return }
+        accounts[accountID, default: AccountLayout()].moonbaseRowImageTypes = images?.wire
+        var pending = pendingMoonbaseRowImages(accountID: accountID)
+        for (row, change) in confirmed where pending[row] == change { pending[row] = nil }
+        accounts[accountID]?.pendingRowImages = pending.isEmpty ? nil : pending
     }
 
     func latestOptions(accountID: String) -> FederatedHomeLatest.Options {
