@@ -116,6 +116,7 @@ struct HomeCarouselTitlePanel: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(item.name)
                 .nativeThemeFont(.headline)
+                .nativeThemeTextGlow()
             if !item.metadata.isEmpty {
                 Text(item.metadata)
                     .nativeThemeFont(.caption)

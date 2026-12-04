@@ -105,6 +105,7 @@ struct NativeMediaBarCard: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(item.name)
                         .nativeThemeFont(mode == .banner ? .title2 : .largeTitle, weight: .bold)
+                        .nativeThemeTextGlow()
                         .lineLimit(2)
                     if !item.metadata.isEmpty && !(mode == .banner && dynamicTypeSize.isAccessibilitySize) {
                         Text(item.metadata).nativeThemeFont(.subheadline, weight: .medium).foregroundStyle(.white.opacity(0.86))

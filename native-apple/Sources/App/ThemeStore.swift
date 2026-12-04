@@ -64,6 +64,28 @@ struct ThemeColor: Codable, Equatable, Sendable {
     private func channel(_ shift: UInt32) -> Double { Double((argb >> shift) & 0xFF) / 255 }
 }
 
+struct ThemeTextGlow: Codable, Equatable, Sendable {
+    private enum CodingKeys: String, CodingKey { case color, blurRadius, offsetX, offsetY }
+
+    static let maximumLayers = 8
+
+    let color: ThemeColor
+    let blurRadius: Double
+    let offsetX: Double
+    let offsetY: Double
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        color = try fields.decode(ThemeColor.self, forKey: .color)
+        blurRadius = try fields.decodeIfPresent(Double.self, forKey: .blurRadius) ?? 0
+        offsetX = try fields.decodeIfPresent(Double.self, forKey: .offsetX) ?? 0
+        offsetY = try fields.decodeIfPresent(Double.self, forKey: .offsetY) ?? 0
+        guard (0...64).contains(blurRadius), offsetX.isFinite, offsetY.isFinite else {
+            throw ThemeStoreError.invalidTheme
+        }
+    }
+}
+
 struct CommunityThemeEntry: Codable, Identifiable, Equatable, Sendable {
     let id: String
     var displayName: String
@@ -84,7 +106,7 @@ struct CommunityTheme: Codable, Identifiable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, id, displayName, description, colors, fontFamily
+        case schemaVersion, id, displayName, description, colors, fontFamily, textGlow
     }
 
     let id: String
@@ -92,6 +114,7 @@ struct CommunityTheme: Codable, Identifiable, Equatable, Sendable {
     let description: String?
     let colors: Palette
     let fontFamily: String?
+    let textGlow: [ThemeTextGlow]
 
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -107,6 +130,8 @@ struct CommunityTheme: Codable, Identifiable, Equatable, Sendable {
         colors = try fields.decode(Palette.self, forKey: .colors)
         let font = (try? fields.decode(String.self, forKey: .fontFamily))?.trimmingCharacters(in: .whitespacesAndNewlines)
         fontFamily = font?.isEmpty == false ? font : nil
+        textGlow = try fields.decodeIfPresent([ThemeTextGlow].self, forKey: .textGlow) ?? []
+        guard textGlow.count <= ThemeTextGlow.maximumLayers else { throw ThemeStoreError.invalidTheme }
     }
 
     func encode(to encoder: Encoder) throws {
@@ -117,6 +142,7 @@ struct CommunityTheme: Codable, Identifiable, Equatable, Sendable {
         try fields.encodeIfPresent(description, forKey: .description)
         try fields.encode(colors, forKey: .colors)
         try fields.encodeIfPresent(fontFamily, forKey: .fontFamily)
+        if !textGlow.isEmpty { try fields.encode(textGlow, forKey: .textGlow) }
     }
 
     var nativeFontFamily: NativeCommunityThemeFont? { fontFamily.flatMap(NativeCommunityThemeFont.init(rawValue:)) }

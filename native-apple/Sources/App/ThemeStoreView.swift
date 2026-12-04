@@ -19,6 +19,7 @@ struct NativeThemeStyle: ViewModifier {
             .tint(palette?.nativeTint.color)
             .environment(\.nativeThemePalette, palette)
             .environment(\.nativeThemeFontFamily, communityTheme?.nativeFontFamily)
+            .environment(\.nativeThemeTextGlow, communityTheme?.textGlow ?? [])
             .font(communityTheme?.nativeFontFamily?.font(.body))
     }
 }
@@ -135,7 +136,7 @@ private struct ThemeStoreDetailView: View {
                     .padding(.vertical, 8)
                     if let description = theme.description { Text(description) }
                 }
-                if theme.nativeFontFamily != nil {
+                if theme.nativeFontFamily != nil || !theme.textGlow.isEmpty {
                     Section("Typography Preview") {
                         ThemeTypographyPreview(theme: theme)
                             .listRowInsets(EdgeInsets())

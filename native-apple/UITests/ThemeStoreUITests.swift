@@ -1,4 +1,5 @@
 #if os(iOS)
+import UIKit
 import XCTest
 
 final class ThemeStoreUITests: XCTestCase {
@@ -70,6 +71,55 @@ final class ThemeStoreUITests: XCTestCase {
         XCTAssertTrue(heading.waitForExistence(timeout: 10))
         XCTAssertGreaterThan(heading.frame.width, 0)
         return heading.frame.width
+    }
+
+    func testSavedThemeGlowIsPaintedInPreviewAndLiveHomeHeading() throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_THEME_GLOW_FIXTURE"] == "1" else {
+            throw XCTSkip("Run with the simulator’s saved community text glow fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "-homeRowsStyle", "v1"]
+        app.launch()
+        _ = try liveHeading(in: app)
+        let heading = app.staticTexts["catalog.shelf.heading.builtin:latest"]
+        let baseline = try cyanPixels(in: heading.screenshot())
+
+        openStore(app)
+        let saved = app.buttons["themeStore.saved.glow_sample"]
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        saved.tap()
+        let sample = app.staticTexts["themeStore.typography.title"]
+        XCTAssertTrue(sample.waitForExistence(timeout: 8))
+        XCTAssertGreaterThan(try cyanPixels(in: sample.screenshot()), 24)
+
+        let apply = app.buttons["Apply Theme"]
+        if !apply.isHittable { app.swipeUp() }
+        XCTAssertTrue(apply.isHittable)
+        apply.tap()
+        XCTAssertTrue(app.staticTexts["Active Theme"].waitForExistence(timeout: 8))
+        app.tabBars.buttons["Home"].tap()
+        _ = try liveHeading(in: app)
+        XCTAssertGreaterThan(try cyanPixels(in: heading.screenshot()), baseline + 24)
+    }
+
+    private func cyanPixels(in screenshot: XCUIScreenshot) throws -> Int {
+        let image = try XCTUnwrap(screenshot.image.cgImage)
+        let width = image.width
+        let height = image.height
+        var rgba = [UInt8](repeating: 0, count: width * height * 4)
+        let rendered = rgba.withUnsafeMutableBytes { bytes in
+            guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+                  let context = CGContext(data: bytes.baseAddress, width: width, height: height,
+                                          bitsPerComponent: 8, bytesPerRow: width * 4, space: colorSpace,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        XCTAssertTrue(rendered)
+        return stride(from: 0, to: rgba.count, by: 4).filter {
+            rgba[$0] < 100 && rgba[$0 + 1] > 130 && rgba[$0 + 2] > 130
+        }.count
     }
 
     private func openStore(_ app: XCUIApplication) {

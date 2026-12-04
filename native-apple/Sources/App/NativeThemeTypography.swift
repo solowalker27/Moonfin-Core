@@ -77,6 +77,7 @@ struct ThemeTypographyPreview: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Featured Titles")
                 .nativeThemeFont(.title2, weight: .bold)
+                .nativeThemeTextGlow()
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("themeStore.typography.title")
             Text("Pick up where you left off.")
@@ -87,6 +88,7 @@ struct ThemeTypographyPreview: View {
         .padding()
         .background(theme.colors.nativeSurface.color, in: .rect(cornerRadius: 14))
         .environment(\.nativeThemeFontFamily, theme.nativeFontFamily)
+        .environment(\.nativeThemeTextGlow, theme.textGlow)
         .environment(\.colorScheme, theme.usesDarkAppearance ? .dark : .light)
     }
 }

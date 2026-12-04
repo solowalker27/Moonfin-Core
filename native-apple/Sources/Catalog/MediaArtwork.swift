@@ -125,6 +125,7 @@ struct MediaShelf: View {
             HStack {
                 Text(shelf.title)
                     .nativeThemeFont(.title2, weight: .bold)
+                    .nativeThemeTextGlow()
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("catalog.shelf.heading.\(shelf.id)")
                 if let seeAll {

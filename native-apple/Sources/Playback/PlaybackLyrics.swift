@@ -232,6 +232,7 @@ private struct PlaybackLyricsView: View {
     private func lyricLine(_ line: PlaybackLyrics.Line, active: Bool) -> some View {
         Text(verbatim: line.text.isEmpty ? " " : line.text)
             .font(.title3.weight(active ? .bold : .regular))
+            .nativeThemeTextGlow(active: active)
             .multilineTextAlignment(.leading)
             .foregroundStyle(active ? .primary : .secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
