@@ -1038,6 +1038,70 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
+    func testMergedLibraryAlphabetCancelsAStalePageAndOpensTheReachableProvider() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_MERGED_LIBRARY_ALPHABET_FIXTURE"] == "1" else {
+            throw XCTSkip("Run this test with the local merged-library alphabet fixture.")
+        }
+        let fixture = try fixtureURL()
+        let app = try launchWithTwoOpenServers()
+        tap(tab("Libraries", in: app))
+        let merged = app.descendants(matching: .any)["catalog.merged-library.movies"].firstMatch
+        if !merged.waitForExistence(timeout: 3) {
+            tap(app.buttons["catalog.libraries.scope"])
+            tap(app.descendants(matching: .any)["Merge Movie and TV Libraries"].firstMatch)
+        }
+        tap(merged)
+        XCTAssertTrue(app.staticTexts["Some servers couldn’t be browsed."].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.buttons["catalog.item.merged-before-0"].exists)
+        let result = app.buttons["catalog.item.shared"]
+        XCTAssertFalse(result.exists)
+
+        let options = app.buttons["catalog.merged.view-options"]
+        let scrub = app.buttons["catalog.alphabet.rail.Z"]
+        XCTAssertFalse(scrub.exists)
+        tap(options)
+        tap(app.descendants(matching: .any)["Show Alphabet"].firstMatch)
+        tap(scrub)
+
+        let pending = fixture.appendingPathComponent("merged-alphabet/pending")
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(8)
+        var fetched = false
+        while clock.now < deadline {
+            let (data, _) = try await URLSession.shared.data(from: pending)
+            fetched = try JSONDecoder().decode(Bool.self, from: data)
+            if fetched { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertTrue(fetched, "The alphabet jump must page using the reachable provider.")
+
+        tap(options)
+        tap(app.buttons["Favorites Only"].firstMatch)
+        let favorite = app.buttons["catalog.item.merged-favorite"]
+        XCTAssertTrue(favorite.waitForExistence(timeout: 10), app.debugDescription)
+        _ = try await URLSession.shared.data(from: fixture.appendingPathComponent("merged-alphabet/release"))
+        XCTAssertFalse(result.exists, app.debugDescription)
+        XCTAssertFalse(app.staticTexts["Alpha Feature Details"].exists)
+
+        tap(options)
+        tap(app.buttons["Favorites Only"].firstMatch)
+        XCTAssertTrue(app.buttons["catalog.item.merged-before-0"].waitForExistence(timeout: 10), app.debugDescription)
+        tap(scrub)
+        XCTAssertTrue(result.waitForExistence(timeout: 12) && result.isHittable, app.debugDescription)
+        XCTAssertEqual(result.label, "A Later Film")
+        tap(result)
+        tap(app.buttons["Open on Alpha Fixture"])
+        let pin = app.secureTextFields["profilePIN.verify"]
+        tap(pin)
+        XCTAssertFalse(app.staticTexts["Alpha Feature Details"].exists)
+        pin.typeText("4821")
+        tap(app.buttons["Unlock"])
+        XCTAssertTrue(app.staticTexts["Alpha Feature Details"].waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["Beta Feature Details"].exists)
+        XCTAssertTrue(tab("Libraries", in: app).isSelected)
+    }
+
+    @MainActor
     func testMergedMovieLibraryUsesBothServersAndKeepsTheLibrariesTabWhenOpeningATitle() throws {
         let app = try launchWithTwoOpenServers()
         tap(app.tabBars.buttons["Libraries"])

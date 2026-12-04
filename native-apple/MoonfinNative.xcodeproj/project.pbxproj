@@ -606,6 +606,7 @@
 		882EF7A0D0DD6058320664D4 /* SeerrView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 253E48CE1E764FF3E820D1A5 /* SeerrView.swift */; };
 		885D4FE669702A4F11EDD5A9 /* AdministrationUsers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98A36198EE919D82D8153FB1 /* AdministrationUsers.swift */; };
 		886A9C84DF704BFDA6F49F34 /* ReleaseCalendarProgressUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7883B92FE71E3D5367FA12F /* ReleaseCalendarProgressUITests.swift */; };
+		88869F1ADAF6432F1D1C62F9 /* MergedLibraryAlphabetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CF423919478A3DA560479C2 /* MergedLibraryAlphabetTests.swift */; };
 		889345BF7C9258E1B13FFF31 /* PlaybackQueueUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C45B251C8A15722865707301 /* PlaybackQueueUITests.swift */; };
 		88DED971B517B83A8713F445 /* LibraryCombinedFiltersTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55CB188AFE6D4045C51A5BB6 /* LibraryCombinedFiltersTests.swift */; };
 		88E0C1291D414CF8262CF37E /* MoonbaseRelatedGamesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97E56150A07678A8B7E9F4CD /* MoonbaseRelatedGamesTests.swift */; };
@@ -1157,6 +1158,7 @@
 		0BB1460A408AB86B36380020 /* PlaybackRequest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackRequest.swift; sourceTree = "<group>"; };
 		0BC1AB6A790911BBBDF711B2 /* LiveTVPlaybackRecording.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveTVPlaybackRecording.swift; sourceTree = "<group>"; };
 		0BE6DD31B4533B0FCD052419 /* AdministrationOperationsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdministrationOperationsTests.swift; sourceTree = "<group>"; };
+		0CF423919478A3DA560479C2 /* MergedLibraryAlphabetTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MergedLibraryAlphabetTests.swift; sourceTree = "<group>"; };
 		0D0D03D1A0825B710C2E8680 /* SiloModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiloModels.swift; sourceTree = "<group>"; };
 		0D9B98DBDB889E3AB76DAE3E /* SeerrCollectionUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SeerrCollectionUITests.swift; sourceTree = "<group>"; };
 		0E04515E0149A34C3EBF2207 /* MoonbaseWatchPartyConversation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoonbaseWatchPartyConversation.swift; sourceTree = "<group>"; };
@@ -2025,6 +2027,7 @@
 				A7AB28F60192C6A4A792942A /* LiveTVTests.swift */,
 				28948C9645C993B1E2D895B1 /* LiveTVTimeShiftTests.swift */,
 				10A192E0207EE8AE0499A198 /* MediaServerDiscoveryTests.swift */,
+				0CF423919478A3DA560479C2 /* MergedLibraryAlphabetTests.swift */,
 				DAFFB236E79BF9BBAC00BEDA /* MoonbaseCompleteShowingTests.swift */,
 				222413CD8624F4F3A7FC3512 /* MoonbaseGamesTests.swift */,
 				63C4E46D36598F772ADE6A82 /* MoonbaseHomeRowImagesTests.swift */,
@@ -3874,6 +3877,7 @@
 				69D31EE620372D61D1E1C084 /* LiveTVTests.swift in Sources */,
 				32E6C6D900CC5639608124F5 /* LiveTVTimeShiftTests.swift in Sources */,
 				646C245DDF9A48950B7367E4 /* MediaServerDiscoveryTests.swift in Sources */,
+				88869F1ADAF6432F1D1C62F9 /* MergedLibraryAlphabetTests.swift in Sources */,
 				B010CC86A2327871ADC4680E /* MoonbaseCompleteShowingTests.swift in Sources */,
 				56969333CE695A6A078D721F /* MoonbaseGamesTests.swift in Sources */,
 				4C762B5C7827FD731CF4C45B /* MoonbaseHomeRowImagesTests.swift in Sources */,

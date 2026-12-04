@@ -26,16 +26,21 @@ enum LibraryAlphabet {
     @MainActor
     static func find(_ letter: String, items: () -> [MediaItem], loadNextPage: () async -> Bool,
                      isCurrent: () -> Bool) async -> String? {
-        var scannedCount = 0
+        await findTarget(letter, rows: items, item: { $0 }, loadNextPage: loadNextPage, isCurrent: isCurrent)?.id
+    }
+
+    @MainActor
+    static func findTarget<Row: Identifiable>(_ letter: String, rows: () -> [Row], item: (Row) -> MediaItem,
+                                              loadNextPage: () async -> Bool, isCurrent: () -> Bool) async -> Row? {
+        var checked = Set<Row.ID>()
         let clock = ContinuousClock()
         let deadline = clock.now + .seconds(15)
         while !Task.isCancelled, isCurrent(), clock.now < deadline {
-            let visibleItems = items()
-            if letter == all { return visibleItems.first?.id }
-            if let match = visibleItems.dropFirst(scannedCount).first(where: { bucket(for: $0) == letter }) {
-                return match.id
+            let visible = rows()
+            if letter == all { return visible.first }
+            if let match = visible.first(where: { checked.insert($0.id).inserted && bucket(for: item($0)) == letter }) {
+                return match
             }
-            scannedCount = visibleItems.count
             guard await loadNextPage() else { return nil }
         }
         return nil

@@ -7,6 +7,14 @@ struct FederatedLibraryBrowseView: View {
     let open: (MediaItem) -> Void
 
     @Environment(\.kidsModePolicy) private var kidsModePolicy
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    #else
+    @FocusState private var focusedCard: FederatedLibrary.Card.ID?
+    @State private var deferredTVJump: JumpRequest?
+    #endif
     @AppStorage(LibraryBrowsingPreferences.storageKey) private var browsingData = Data()
     @State private var pager: FederatedLibrary.Pager?
     @State private var loadedOptions: LoadOptions?
@@ -17,18 +25,40 @@ struct FederatedLibraryBrowseView: View {
     @State private var search = ""
     @State private var foreignSelection: FederatedSearch.Hit?
     @State private var yearOptions = LibraryYearOptions()
+    @State private var showsAlphabetPicker = false
+    @State private var pendingJump: JumpRequest?
+    @State private var completedJumpID: UUID?
+    @State private var completedQuery: Query?
+    @State private var scrollTarget: ScrollTarget?
 
-    private struct LoadOptions: Equatable {
+    struct LoadOptions: Equatable {
+        let group: FederatedLibrary.Group
         let filters: LibraryBrowseFilters
         let sort: LibrarySort
         let retryRequest: Int
     }
 
-    private struct Query: Equatable {
+    struct Query: Equatable {
         let allowed: Bool
         let options: LoadOptions
         let search: String
         let pageRequest: Int
+    }
+
+    private struct JumpRequest: Equatable {
+        let id = UUID()
+        let letter: String
+        let query: Query
+    }
+
+    private struct LoadRequest: Equatable {
+        let query: Query
+        let jump: JumpRequest?
+    }
+
+    private struct ScrollTarget: Equatable {
+        let jump: JumpRequest
+        let cardID: FederatedLibrary.Card.ID
     }
 
     private var scope: LibraryBrowsingPreferences.Scope {
@@ -50,8 +80,28 @@ struct FederatedLibraryBrowseView: View {
     }
 
     private var query: Query {
-        Query(allowed: isAuthorized, options: LoadOptions(filters: options.filters, sort: options.sort, retryRequest: retryRequest),
+        Query(allowed: isAuthorized,
+              options: LoadOptions(group: group, filters: options.filters, sort: options.sort, retryRequest: retryRequest),
               search: search.trimmingCharacters(in: .whitespacesAndNewlines), pageRequest: pageRequest)
+    }
+
+    private var alphabetApplies: Bool { LibraryAlphabet.applies(sort: options.sort, genreScope: nil) }
+    private var showsAlphabet: Bool { alphabetApplies && options.showsAlphabet }
+    private var canJump: Bool {
+        isAuthorized && showsAlphabet && loadedOptions == query.options &&
+        (!visibleCards.isEmpty || snapshot?.hasMore == true)
+    }
+
+    private var loadRequest: LoadRequest {
+        let current = query
+        let jump = showsAlphabet && pendingJump?.query == current ? pendingJump : nil
+        return LoadRequest(query: current, jump: jump)
+    }
+
+    private var visibleCards: [FederatedLibrary.Card] {
+        let current = query
+        guard current.allowed, loadedOptions == current.options else { return [] }
+        return snapshot?.cards.filter { $0.matches(current.search) } ?? []
     }
 
     var body: some View {
@@ -60,50 +110,98 @@ struct FederatedLibraryBrowseView: View {
                 ContentUnavailableView("Open Servers Have Changed", systemImage: "server.rack",
                                        description: Text("Return to Libraries to see the servers you can browse."))
             } else {
-                let cards = snapshot?.cards.filter { $0.matches(query.search) } ?? []
-                ScrollView {
-                    if let snapshot, snapshot.failedServerCount > 0, !snapshot.allSourcesUnavailable {
-                        Label("Some servers couldn’t be browsed.", systemImage: "wifi.exclamationmark")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                    if !cards.isEmpty {
-                        results(cards)
-                    } else if loading {
-                        ProgressView("Loading Titles")
-                    } else if snapshot?.allSourcesUnavailable == true {
-                        ContentUnavailableView {
-                            Label("Library Unavailable", systemImage: "wifi.exclamationmark")
-                        } actions: {
-                            Button("Try Again") { retryRequest += 1 }
+                ScrollViewReader { proxy in
+                    catalogScroll
+                        .task(id: scrollTarget) {
+                            guard let target = scrollTarget else { return }
+                            await Task.yield()
+                            guard !Task.isCancelled, target == scrollTarget, target.jump == loadRequest.jump else { return }
+                            proxy.scrollTo(target.cardID, anchor: .top)
+                            #if os(tvOS)
+                            await Task.yield()
+                            if !Task.isCancelled, target == scrollTarget, target.jump == loadRequest.jump {
+                                focusedCard = target.cardID
+                            }
+                            #endif
                         }
-                    } else if snapshot != nil {
-                        if query.search.isEmpty {
-                            ContentUnavailableView("No Titles", systemImage: group.kind.icon)
-                        } else {
-                            ContentUnavailableView.search(text: query.search)
-                        }
-                    }
-                    if !cards.isEmpty && loading {
-                        ProgressView()
-                    } else if snapshot?.hasMore == true && query.search.isEmpty {
-                        Button("Load More") { pageRequest += 1 }
-                            .padding()
-                    }
                 }
-                .contentMargins(.horizontal, CatalogLayout.inset, for: .scrollContent)
-                .contentMargins(.bottom, CatalogLayout.inset, for: .scrollContent)
-                .toolbar { optionsMenu }
                 .searchable(text: $search, prompt: "Filter \(group.kind.title)")
                 #if os(iOS)
+                .toolbar { browseActions }
                 .refreshable { retryRequest += 1 }
+                #else
+                .sheet(isPresented: $showsAlphabetPicker, onDismiss: {
+                    guard let selection = deferredTVJump else { return }
+                    deferredTVJump = nil
+                    if selection.query == query { jump(selection.letter) }
+                }) { alphabetPicker }
                 #endif
             }
         }
         .navigationTitle(group.kind.title)
         .modifier(FederatedTitleGate(accounts: accounts, tab: .libraries, selection: $foreignSelection))
-        .task(id: query) { await fetch(query) }
+        .onChange(of: query) { _, current in
+            if pendingJump?.query != current { resetAlphabetJump() }
+        }
+        .onChange(of: showsAlphabet) { _, enabled in
+            if !enabled { resetAlphabetJump() }
+        }
+        .onDisappear { resetAlphabetJump() }
+        .task(id: loadRequest) { await fetch(loadRequest) }
         .task(id: yearSources) { await yearOptions.load(sources: yearSources) }
+    }
+
+    private var catalogScroll: some View {
+        let cards = visibleCards
+        let currentSnapshot = loadedOptions == query.options ? snapshot : nil
+        return ScrollView {
+            if let currentSnapshot, currentSnapshot.failedServerCount > 0, !currentSnapshot.allSourcesUnavailable {
+                Label("Some servers couldn’t be browsed.", systemImage: "wifi.exclamationmark")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            if !cards.isEmpty {
+                results(cards)
+            } else if loading {
+                ProgressView("Loading Titles")
+            } else if currentSnapshot?.allSourcesUnavailable == true {
+                ContentUnavailableView {
+                    Label("Library Unavailable", systemImage: "wifi.exclamationmark")
+                } actions: {
+                    Button("Try Again") { retryRequest += 1 }
+                }
+            } else if currentSnapshot != nil {
+                if query.search.isEmpty {
+                    ContentUnavailableView("No Titles", systemImage: group.kind.icon)
+                } else {
+                    ContentUnavailableView.search(text: query.search)
+                }
+            }
+            if !cards.isEmpty && loading {
+                ProgressView()
+            } else if currentSnapshot?.hasMore == true && query.search.isEmpty {
+                Button("Load More") { pageRequest += 1 }
+                    .padding()
+            }
+        }
+        .contentMargins(.horizontal, CatalogLayout.inset, for: .scrollContent)
+        .contentMargins(.bottom, CatalogLayout.inset, for: .scrollContent)
+        #if os(tvOS)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            HStack(spacing: CatalogLayout.spacing) { browseActions }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, CatalogLayout.inset)
+                .padding(.vertical, 8)
+                .focusSection()
+        }
+        #else
+        .safeAreaInset(edge: .trailing, spacing: 0) {
+            if canJump, horizontalSizeClass == .compact, !dynamicTypeSize.isAccessibilitySize, !voiceOverEnabled {
+                LibraryAlphabetRail(jump: jump)
+                    .padding(.trailing, 4)
+            }
+        }
+        #endif
     }
 
     @ViewBuilder private func results(_ cards: [FederatedLibrary.Card]) -> some View {
@@ -113,14 +211,17 @@ struct FederatedLibraryBrowseView: View {
                 ForEach(cards) { card in
                     let hit = card.primary
                     VStack(alignment: .leading, spacing: 5) {
-                        MediaTile(catalog: catalog(for: hit), item: hit.item) { _ in select(hit) }
-                            .accessibilityHint(location(of: card))
+                        cardFocus(card.id) {
+                            MediaTile(catalog: catalog(for: hit), item: hit.item) { _ in select(hit) }
+                                .accessibilityHint(location(of: card))
+                        }
                         Text(location(of: card))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .accessibilityHidden(true)
                     }
+                    .id(card.id)
                     .contextMenu { copyActions(card) }
                 }
             }
@@ -128,32 +229,44 @@ struct FederatedLibraryBrowseView: View {
             LazyVStack(spacing: 12) {
                 ForEach(cards) { card in
                     let hit = card.primary
-                    Button {
-                        select(hit)
-                    } label: {
-                        HStack(spacing: 12) {
-                            MediaArtwork(catalog: catalog(for: hit), item: hit.item)
-                                .frame(width: 46, height: 64)
-                                .clipShape(.rect(cornerRadius: 6))
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(hit.item.name).font(.headline)
-                                Text(location(of: card)).font(.caption).foregroundStyle(.secondary)
+                    cardFocus(card.id) {
+                        Button {
+                            select(hit)
+                        } label: {
+                            HStack(spacing: 12) {
+                                MediaArtwork(catalog: catalog(for: hit), item: hit.item)
+                                    .frame(width: 46, height: 64)
+                                    .clipShape(.rect(cornerRadius: 6))
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(hit.item.name).font(.headline)
+                                    Text(location(of: card)).font(.caption).foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
+                        #if os(tvOS)
+                        .buttonStyle(.card)
+                        #else
+                        .buttonStyle(.plain)
+                        #endif
+                        .accessibilityIdentifier("catalog.item.\(hit.item.id)")
                     }
-                    #if os(tvOS)
-                    .buttonStyle(.card)
-                    #else
-                    .buttonStyle(.plain)
-                    #endif
+                    .id(card.id)
                     .contextMenu { copyActions(card) }
                 }
             }
         }
     }
 
-    private var optionsMenu: some View {
+    private func cardFocus<Content: View>(_ id: FederatedLibrary.Card.ID, @ViewBuilder content: () -> Content) -> some View {
+        #if os(tvOS)
+        content().focused($focusedCard, equals: id)
+        #else
+        content()
+        #endif
+    }
+
+    @ViewBuilder private var browseActions: some View {
         Menu("View Options", systemImage: "line.3.horizontal.decrease") {
             Picker("View As", selection: preference(\.layout)) {
                 ForEach(LibraryBrowsingPreferences.Layout.allCases) { Text($0.rawValue).tag($0) }
@@ -161,10 +274,44 @@ struct FederatedLibraryBrowseView: View {
             Picker("Sort By", selection: preference(\.sort)) {
                 ForEach(LibrarySort.allCases) { Text($0.title).tag($0) }
             }
+            if alphabetApplies { Toggle("Show Alphabet", isOn: preference(\.showsAlphabet)) }
             LibraryPlayedFilterMenu(filters: preference(\.filters))
             LibraryYearFilterMenu(choices: yearOptions.choices(for: yearSources), selection: preference(\.filters.years))
         }
         .accessibilityIdentifier("catalog.merged.view-options")
+        if canJump {
+            Button("Jump to Letter", systemImage: "textformat.abc") { showsAlphabetPicker = true }
+                .accessibilityIdentifier("catalog.alphabet.jump")
+                #if os(iOS)
+                .popover(isPresented: $showsAlphabetPicker, arrowEdge: .top) {
+                    alphabetPicker.presentationDetents([.medium])
+                }
+                #endif
+        }
+    }
+
+    private var alphabetPicker: some View {
+        LibraryAlphabetPicker { letter in
+            #if os(tvOS)
+            deferredTVJump = JumpRequest(letter: letter, query: query)
+            showsAlphabetPicker = false
+            #else
+            showsAlphabetPicker = false
+            jump(letter)
+            #endif
+        }
+    }
+
+    private func resetAlphabetJump() {
+        pendingJump = nil
+        scrollTarget = nil
+        showsAlphabetPicker = false
+    }
+
+    private func jump(_ letter: String) {
+        guard canJump else { return }
+        scrollTarget = nil
+        pendingJump = JumpRequest(letter: letter, query: query)
     }
 
     private func preference<Value>(_ path: WritableKeyPath<LibraryBrowsingPreferences.Options, Value>) -> Binding<Value> {
@@ -198,7 +345,8 @@ struct FederatedLibraryBrowseView: View {
     }
 
     private func select(_ hit: FederatedSearch.Hit) {
-        guard isAuthorized, accounts.federatedSearchSources.contains(hit.session) else { return }
+        guard isAuthorized, accounts.federatedSearchSources.contains(hit.session),
+              visibleCards.contains(where: { $0.copies.contains { $0.id == hit.id } }) else { return }
         if hit.session == catalog.server?.session {
             open(hit.item)
         } else {
@@ -206,28 +354,62 @@ struct FederatedLibraryBrowseView: View {
         }
     }
 
-    private func fetch(_ request: Query) async {
-        guard request.allowed, !Task.isCancelled else { return }
-        if loadedOptions != request.options {
+    private func fetch(_ request: LoadRequest) async {
+        guard !Task.isCancelled, request == loadRequest else { return }
+        let current = request.query
+        guard current.allowed else {
             pager = nil
             snapshot = nil
-            loadedOptions = request.options
-        }
-        guard snapshot?.hasMore != false else {
+            loadedOptions = nil
+            completedQuery = nil
             loading = false
             return
         }
-        var nextPager = pager ?? FederatedLibrary.Pager(group: group, sort: request.options.sort, filter: .all,
-                                                        browseFilters: request.options.filters)
+        if loadedOptions != current.options {
+            pager = nil
+            snapshot = nil
+            completedQuery = nil
+            loadedOptions = current.options
+        }
+
+        if request.jump == nil, completedQuery == current {
+            loading = false
+            return
+        }
         loading = true
-        defer { if !Task.isCancelled { loading = false } }
+        defer {
+            if !Task.isCancelled, request == loadRequest { loading = false }
+        }
+        if let jump = request.jump, jump.id != completedJumpID {
+            let card = await LibraryAlphabet.findTarget(jump.letter, rows: { visibleCards }, item: { $0.primary.item },
+                loadNextPage: { await loadNextPage(for: request) },
+                isCurrent: { request == loadRequest })
+            guard !Task.isCancelled, request == loadRequest else { return }
+            completedJumpID = jump.id
+            if let card { scrollTarget = ScrollTarget(jump: jump, cardID: card.id) }
+        }
+        if request.jump != nil, current.search.isEmpty || completedQuery == current { return }
+
+        repeat {
+            guard await loadNextPage(for: request) else { break }
+        } while !current.search.isEmpty
+        guard !Task.isCancelled, request == loadRequest else { return }
+        completedQuery = current
+    }
+
+    private func loadNextPage(for request: LoadRequest) async -> Bool {
+        guard !Task.isCancelled, request == loadRequest, snapshot?.hasMore != false else { return false }
+        let options = request.query.options
+        var nextPager = pager ?? FederatedLibrary.Pager(group: options.group, sort: options.sort, filter: .all,
+                                                        browseFilters: options.filters)
         do {
-            repeat {
-                let page = try await nextPager.next()
-                guard !Task.isCancelled, request == query else { return }
-                pager = nextPager
-                snapshot = page
-            } while snapshot?.hasMore == true && !request.search.isEmpty
-        } catch {}
+            let page = try await nextPager.next()
+            guard !Task.isCancelled, request == loadRequest else { return false }
+            pager = nextPager
+            snapshot = page
+            return true
+        } catch {
+            return false
+        }
     }
 }

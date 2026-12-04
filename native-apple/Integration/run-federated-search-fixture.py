@@ -33,6 +33,9 @@ class FixtureHandler(BaseHTTPRequestHandler):
     )
     library_filters = False
     library_alphabet = False
+    merged_library_alphabet = False
+    merged_alphabet_pending = Event()
+    merged_alphabet_released = Event()
     year_facets = False
     trailer_fallback = False
     personal_rating = False
@@ -57,6 +60,13 @@ class FixtureHandler(BaseHTTPRequestHandler):
     rating = None
 
     def do_GET(self):
+        if self.merged_library_alphabet and self.path == "/merged-alphabet/pending":
+            self.reply(self.merged_alphabet_pending.is_set())
+            return
+        if self.merged_library_alphabet and self.path == "/merged-alphabet/release":
+            self.merged_alphabet_released.set()
+            self.reply({})
+            return
         if self.path == "/release-people":
             self.people_ready.set()
             self.reply({})
@@ -390,6 +400,9 @@ class FixtureHandler(BaseHTTPRequestHandler):
             else:
                 self.page([item] if term in item["Name"].casefold() else [])
         elif path == "/Users/fixture/Items" and query.get("ParentId") == ["movies"]:
+            if self.merged_library_alphabet and server in ("alpha", "beta") and query.get("IncludeItemTypes") == ["Movie"]:
+                self.merged_alphabet_page(server, query)
+                return
             if self.year_facets and server in ("alpha", "beta") and "Years" in query:
                 year = 2019 if server == "alpha" else 2026
                 selected = query["Years"][0].split(",")
@@ -684,6 +697,36 @@ class FixtureHandler(BaseHTTPRequestHandler):
         return {"Id": "row-art", "Name": "Row Artwork Film", "Type": "Movie",
                 "ImageTags": {"Primary": "row-poster", "Thumb": "row-thumb", "Banner": "row-banner"}}
 
+    def merged_alphabet_page(self, server, query):
+        fields = query.get("Fields", [""])[0].split(",")
+        if (query.get("Recursive") != ["true"] or query.get("SortBy") != ["SortName"] or
+                query.get("SortOrder") != ["Ascending"] or "SortName" not in fields):
+            self.send_error(422)
+            return
+        if server == "beta":
+            self.send_error(503)
+            return
+        offset = query.get("StartIndex")
+        if query.get("IsFavorite") == ["true"] and offset == ["0"]:
+            self.page([{"Id": "merged-favorite", "Name": "Favorite Film", "Type": "Movie",
+                        "UserData": {"IsFavorite": True}}])
+        elif offset == ["0"] and "IsFavorite" not in query:
+            first = [{"Id": f"merged-before-{index}", "Name": f"A Film {index:02}", "Type": "Movie"}
+                     for index in range(60)]
+            self.reply({"Items": first, "TotalRecordCount": 61})
+        elif offset == ["60"] and "IsFavorite" not in query:
+            self.merged_alphabet_pending.set()
+            if not self.merged_alphabet_released.wait(20):
+                self.send_error(504)
+                return
+            try:
+                self.reply({"Items": [{"Id": "shared", "Name": "A Later Film", "Type": "Movie", "SortName": "Žebra"}],
+                            "TotalRecordCount": 61})
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+        else:
+            self.send_error(422)
+
     def alphabet_page(self, query):
         sort = query.get("SortBy")
         offset = query.get("StartIndex")
@@ -732,6 +775,7 @@ if __name__ == "__main__":
     parser.add_argument("--home-genre-artwork", action="store_true")
     parser.add_argument("--library-filters", action="store_true")
     parser.add_argument("--library-alphabet", action="store_true")
+    parser.add_argument("--merged-library-alphabet", action="store_true")
     parser.add_argument("--year-facets", action="store_true")
     parser.add_argument("--trailer-fallback", action="store_true")
     parser.add_argument("--personal-rating", action="store_true")
@@ -755,6 +799,7 @@ if __name__ == "__main__":
     FixtureHandler.recently_released = args.recently_released
     FixtureHandler.library_filters = args.library_filters
     FixtureHandler.library_alphabet = args.library_alphabet
+    FixtureHandler.merged_library_alphabet = args.merged_library_alphabet
     FixtureHandler.year_facets = args.year_facets
     FixtureHandler.trailer_fallback = args.trailer_fallback
     FixtureHandler.personal_rating = args.personal_rating
