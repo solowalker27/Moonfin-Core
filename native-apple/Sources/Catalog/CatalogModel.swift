@@ -25,6 +25,7 @@ final class CatalogModel {
     private var loadedHome = false
     private var refreshHomeAfterLoad = false
     private var loadedLibraries = false
+    private var libraryNavigationRevision = 0
     private struct ProgressOverride {
         var positionTicks: Int64
         var played: Bool?
@@ -56,18 +57,30 @@ final class CatalogModel {
 
     static func demo() -> CatalogModel { CatalogModel() }
 
-    func loadLibraries(force: Bool = false) async {
+    func loadLibraries(force: Bool = false, configuration: MediaServer.LatestConfiguration? = nil) async {
         guard let server, !loadingLibraries, !loadedLibraries || force else { return }
+        let revision = libraryNavigationRevision
         loadingLibraries = true
         libraryError = nil
         defer { loadingLibraries = false }
         do {
-            libraries = try await server.page(.libraries).items
+            let updated = try await server.navigationLibraries(configuration: configuration)
+            guard !Task.isCancelled, revision == libraryNavigationRevision else { return }
+            libraries = updated
             loadedLibraries = true
         } catch is CancellationError {
         } catch {
-            if !Task.isCancelled { libraryError = error.localizedDescription }
+            if !Task.isCancelled && revision == libraryNavigationRevision { libraryError = error.localizedDescription }
         }
+    }
+
+    func applyLibraryNavigation(_ snapshot: LibraryNavigationSettingsClient.Snapshot, owner: ServerSession) {
+        guard server?.session == owner else { return }
+        libraryNavigationRevision += 1
+        libraries = LibraryNavigationSettingsClient.arranged(snapshot.libraries, configuration: snapshot.configuration,
+                                                            includeHidden: false)
+        loadedLibraries = true
+        libraryError = nil
     }
 
     func loadHome(force: Bool = false) async {
@@ -91,7 +104,8 @@ final class CatalogModel {
         async let nextUp = optionalPage(server, .nextUp(startIndex: nil))
         async let latest = optionalPage(server, .latest(parentID: nil))
         async let latestConfiguration = try? server.latestConfiguration()
-        await loadLibraries(force: force)
+        let configuration = await latestConfiguration
+        await loadLibraries(force: force, configuration: configuration)
         let (continuing, next, recentlyAdded) = await (resume, nextUp, latest)
         guard !Task.isCancelled else { return }
         let resumeIDs = Set(continuing?.map(\.id) ?? [])
@@ -102,7 +116,6 @@ final class CatalogModel {
             Shelf(title: "Next Up", items: nextItems, wide: true, stableID: HomeLayout.nextUp),
             Shelf(title: "Recently Added", items: latestItems, stableID: HomeLayout.latest)
         ].filter { !$0.items.isEmpty }
-        let configuration = await latestConfiguration
         let recentLibraries: [MediaItem]
         if LatestLibraryVisibilityClient.supports(server.session.kind), let configuration,
            let access = try? await server.latestHomeAccess(configuration: configuration) {

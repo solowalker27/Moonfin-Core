@@ -14,6 +14,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
     people_ready = Event()
     latest_paging = False
     latest_visibility = False
+    library_navigation = False
     latest_visibility_lock = Lock()
     latest_visibility_config = {
         "LatestItemsExcludes": [], "MyMediaExcludes": ["archive"],
@@ -177,18 +178,19 @@ class FixtureHandler(BaseHTTPRequestHandler):
             self.reply([self.arcade_game(server)])
         elif self.search_games and server in ("alpha", "beta") and path == f"/Moonfin/Games/{server}-arcade/Games/shared":
             self.reply(self.arcade_game(server))
-        elif self.latest_visibility and server == "scope" and path == "/Users/fixture/Views":
+        elif (self.latest_visibility or self.library_navigation) and server == "scope" and path == "/Users/fixture/Views":
             libraries = [
                 ("primary", "Primary Cinema", "movies"), ("secondary", "Secondary Cinema", "movies"),
                 ("archive", "Hidden Archive", "movies"), ("playlists", "Playlists", "playlists"),
             ]
             self.page([{"Id": identifier, "Name": name, "Type": "CollectionFolder", "CollectionType": kind}
-                       for identifier, name, kind in libraries if identifier != "archive" or query.get("IncludeHidden") == ["true"]])
-        elif self.latest_visibility and server == "scope" and path == "/Users/Me":
+                       for identifier, name, kind in libraries
+                       if self.library_navigation or identifier != "archive" or query.get("IncludeHidden") == ["true"]])
+        elif (self.latest_visibility or self.library_navigation) and server == "scope" and path == "/Users/Me":
             with self.latest_visibility_lock:
                 self.reply({"Id": "fixture", "Name": "Fixture Viewer", "Policy": {"IsAdministrator": False},
                             "Configuration": self.latest_visibility_config})
-        elif self.latest_visibility and server == "scope" and (
+        elif (self.latest_visibility or self.library_navigation) and server == "scope" and (
                 path == "/Users/fixture/Items/Latest" or
                 path == "/Users/fixture/Items" and query.get("SortBy") == ["PremiereDate"]):
             names = {"primary": "Primary Cinema", "secondary": "Secondary Cinema", "archive": "Hidden Archive"}
@@ -462,15 +464,30 @@ class FixtureHandler(BaseHTTPRequestHandler):
                     self.reply({"id": 55, "status": 1})
                 else:
                     self.send_error(422)
-            elif self.latest_visibility and server == "scope" and path == "/Users/Configuration":
+            elif (self.latest_visibility or self.library_navigation) and server == "scope" and path == "/Users/Configuration":
                 with self.latest_visibility_lock:
-                    preserved = {key: value for key, value in self.latest_visibility_config.items() if key != "LatestItemsExcludes"}
-                    excluded = body.get("LatestItemsExcludes")
-                    if excluded not in ([], ["primary"]) or body != {**preserved, "LatestItemsExcludes": excluded}:
-                        self.send_error(422)
-                        return
-                    self.latest_visibility_config["LatestItemsExcludes"] = excluded
-                    self.log_message("Saved LatestItemsExcludes %s", excluded)
+                    current = self.latest_visibility_config
+                    if self.library_navigation:
+                        changes = {key for key in current if body.get(key) != current[key]}
+                        known = {"primary", "secondary", "archive", "playlists"}
+                        ordered = body.get("OrderedViews", [])
+                        hidden = body.get("MyMediaExcludes", [])
+                        if (set(body) != set(current) or changes not in ({"OrderedViews"}, {"MyMediaExcludes"})
+                                or set(ordered) != known or len(ordered) != len(known) or not set(hidden) <= known):
+                            self.send_error(422)
+                            return
+                        if ordered == ["secondary", "archive", "primary", "playlists"]:
+                            self.send_error(409, "This fixture rejects moving Archive before Primary")
+                            return
+                        self.log_message("Saved Library Navigation %s", json.dumps({key: body[key] for key in changes}))
+                    else:
+                        preserved = {key: value for key, value in current.items() if key != "LatestItemsExcludes"}
+                        excluded = body.get("LatestItemsExcludes")
+                        if excluded not in ([], ["primary"]) or body != {**preserved, "LatestItemsExcludes": excluded}:
+                            self.send_error(422)
+                            return
+                        self.log_message("Saved LatestItemsExcludes %s", excluded)
+                    current.update(body)
                 self.send_response(204)
                 self.end_headers()
             elif server == "alpha" and path == "/Moonfin/Pin/Verify":
@@ -629,6 +646,7 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--latest-paging", action="store_true")
     parser.add_argument("--latest-visibility", action="store_true")
+    parser.add_argument("--library-navigation", action="store_true")
     parser.add_argument("--home-genres", action="store_true")
     parser.add_argument("--home-studios", action="store_true")
     parser.add_argument("--title-studios", action="store_true")
@@ -646,6 +664,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
     FixtureHandler.latest_paging = args.latest_paging
     FixtureHandler.latest_visibility = args.latest_visibility
+    FixtureHandler.library_navigation = args.library_navigation
+    if args.library_navigation:
+        FixtureHandler.latest_visibility_config["LatestItemsExcludes"] = ["secondary"]
     FixtureHandler.home_genres = args.home_genres or args.home_genre_artwork
     FixtureHandler.home_genre_artwork = args.home_genre_artwork
     FixtureHandler.home_studios = args.home_studios

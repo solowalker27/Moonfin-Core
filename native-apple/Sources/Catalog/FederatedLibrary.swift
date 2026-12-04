@@ -27,7 +27,7 @@ struct FederatedLibrary: Sendable {
     }
 
     typealias LibraryLoader = @Sendable (ServerSession) async throws -> [MediaItem]
-    var loadLibraries: LibraryLoader = { try await MediaServer(session: $0).page(.libraries).items }
+    var loadLibraries: LibraryLoader = { try await MediaServer(session: $0).navigationLibraries() }
 
     func discover(_ sessions: [ServerSession]) async throws -> Discovery {
         let libraries = await withTaskGroup(of: (Int, [MediaItem]?).self) { group in

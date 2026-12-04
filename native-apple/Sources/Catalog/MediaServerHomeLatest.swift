@@ -136,14 +136,9 @@ extension MediaServer {
                     }
                 }
             }
-            if !missing.isEmpty, let order = configuration.orderedViews, !order.isEmpty {
-                let ranks = Dictionary(order.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
-                libraries = libraries.enumerated().sorted { left, right in
-                    let a = ranks[left.element.id] ?? left.element.guid.flatMap { ranks[$0] } ?? Int.max
-                    let b = ranks[right.element.id] ?? right.element.guid.flatMap { ranks[$0] } ?? Int.max
-                    return a == b ? left.offset < right.offset : a < b
-                }.map(\.element)
-            }
+        }
+        if LibraryNavigationSettingsClient.supports(session.kind) {
+            libraries = LibraryNavigationSettingsClient.arranged(libraries, configuration: configuration, includeHidden: true)
         }
         try Task.checkCancellation()
         return .init(libraries: libraries, excluded: Set(configuration.excluded ?? []))

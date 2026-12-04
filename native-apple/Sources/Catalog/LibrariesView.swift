@@ -1,6 +1,11 @@
 import SwiftUI
 
 struct LibrariesView: View {
+    private struct MergedLoad: Equatable {
+        let sources: [ServerSession]
+        let localOrder: [String]
+    }
+
     let catalog: CatalogModel
     let accounts: Accounts
     let open: (MediaItem) -> Void
@@ -17,6 +22,17 @@ struct LibrariesView: View {
     private var accountID: String { catalog.server?.session.accountID ?? "demo" }
     private var mergeAllowed: Bool { !kidsModePolicy.enabled && accounts.federatedSearchSources.count > 1 }
     private var mergeSources: [ServerSession] { mergeAllowed && mergeOpenServerLibraries ? accounts.federatedSearchSources : [] }
+
+    private var mergeLoad: MergedLoad {
+        let sources = mergeSources
+        return MergedLoad(sources: sources, localOrder: sources.isEmpty ? [] : catalog.libraries.map(\.id))
+    }
+
+    private var navigationSettingsClient: LibraryNavigationSettingsClient? {
+        guard !kidsModePolicy.enabled, let server = catalog.server, accounts.active == server.session,
+              LibraryNavigationSettingsClient.supports(server.session.kind) else { return nil }
+        return LibraryNavigationSettingsClient(server: server)
+    }
 
     private var featureContext: MoonbaseFeatureContext? {
         accounts.featureMoonbaseContext(for: catalog.server?.session)
@@ -151,12 +167,22 @@ struct LibrariesView: View {
             }
         }
         .task { await catalog.loadLibraries() }
-        .task(id: mergeSources) { await loadMergedLibraries(mergeSources) }
+        .task(id: mergeLoad) { await loadMergedLibraries(mergeLoad.sources) }
         .task(id: discoverContext) { await loadSeerrStatus(discoverContext) }
         .task(id: discoverContext) { await externalCharts.discover(context: discoverContext) }
         .task(id: calendarContext) { await loadCalendarAvailability(calendarContext) }
         .navigationTitle("Libraries")
         .toolbar {
+            if let navigationSettingsClient {
+                ToolbarItem {
+                    NavigationLink {
+                        navigationSettings(navigationSettingsClient)
+                    } label: {
+                        Label("Library Navigation", systemImage: "slider.horizontal.3")
+                    }
+                    .accessibilityIdentifier("catalog.libraries.navigation-settings")
+                }
+            }
             if mergeAllowed {
                 ToolbarItem {
                     Menu("Library Scope", systemImage: "server.rack") {
@@ -167,6 +193,22 @@ struct LibrariesView: View {
             }
         }
         .navigationDestination(for: LibriVoxRoute.self) { LibriVoxDestinationView(route: $0) }
+    }
+
+    private func navigationSettings(_ client: LibraryNavigationSettingsClient) -> some View {
+        let session = client.server.session
+        let isActive: @MainActor @Sendable () -> Bool = { accounts.active == session }
+        return LibraryNavigationSettingsView(isActive: isActive, loadSettings: { try await client.load() },
+            saveVisibility: { try await client.setVisible($0, for: $1, whileActive: isActive) },
+            saveOrder: { try await client.setOrder($0, whileActive: isActive) },
+            onSaved: { snapshot in
+                guard isActive() else { return }
+                catalog.applyLibraryNavigation(snapshot, owner: session)
+                Task {
+                    guard isActive() else { return }
+                    await catalog.loadHome(force: true)
+                }
+            })
     }
 
     private func loadMergedLibraries(_ sources: [ServerSession]) async {

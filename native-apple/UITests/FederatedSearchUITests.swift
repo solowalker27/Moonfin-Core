@@ -305,6 +305,71 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
+    func testServerLibraryNavigationCanRestoreHideAndReorderWithoutChangingRecents() throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_LIBRARY_NAVIGATION_FIXTURE"] == "1" else {
+            throw XCTSkip("Run with the local navigation library settings fixture.")
+        }
+        let fixture = try fixtureURL()
+        let app = launchChooser()
+        signIn(on: fixture.appendingPathComponent("scope"), with: app, password: nil)
+        selectStudioTab("Libraries", in: app)
+
+        let primary = app.buttons["catalog.library.primary"]
+        let secondary = app.buttons["catalog.library.secondary"]
+        let archive = app.buttons["catalog.library.archive"]
+        let settings = app.buttons["catalog.libraries.navigation-settings"]
+        XCTAssertTrue(primary.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertLessThan(primary.frame.minY, secondary.frame.minY)
+        XCTAssertFalse(archive.exists)
+
+        tap(settings)
+        let primarySwitch = app.switches["library.navigation.primary"].firstMatch
+        let archiveSwitch = app.switches["library.navigation.archive"].firstMatch
+        XCTAssertTrue(primarySwitch.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(primarySwitch.value as? String, "1")
+        XCTAssertEqual(archiveSwitch.value as? String, "0")
+        tap(app.buttons["library.navigation.order.secondary"])
+        tap(app.buttons["Move Up"])
+        let reordered = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let row = app.switches["library.navigation.secondary"].firstMatch
+            return row.isEnabled && row.frame.minY < primarySwitch.frame.minY
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [reordered], timeout: 12), .completed, app.debugDescription)
+        tap(app.buttons["library.navigation.order.archive"])
+        tap(app.buttons["Move Up"])
+        let refused = app.alerts["Couldn’t Save Library Navigation"]
+        XCTAssertTrue(refused.waitForExistence(timeout: 10), app.debugDescription)
+        tap(refused.buttons["OK"])
+        XCTAssertLessThan(primarySwitch.frame.minY, archiveSwitch.frame.minY)
+        tap(app.navigationBars["Library Navigation"].buttons.firstMatch)
+        XCTAssertTrue(secondary.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertLessThan(secondary.frame.minY, primary.frame.minY)
+
+        tap(settings)
+        XCTAssertTrue(primarySwitch.waitForExistence(timeout: 10))
+        setNavigationLibrary(primarySwitch, visible: false, in: app)
+        setNavigationLibrary(archiveSwitch, visible: true, in: app)
+        tap(app.navigationBars["Library Navigation"].buttons.firstMatch)
+        XCTAssertTrue(archive.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(primary.exists)
+        XCTAssertLessThan(secondary.frame.minY, archive.frame.minY)
+
+        selectStudioTab("Home", in: app)
+        let stillRecent = app.buttons["Primary Cinema Recently Added"].firstMatch
+        scrollTo(stillRecent, in: app)
+        XCTAssertTrue(stillRecent.isHittable, app.debugDescription)
+        XCTAssertFalse(app.buttons["Secondary Cinema Recently Added"].exists)
+    }
+
+    @MainActor
+    private func setNavigationLibrary(_ toggle: XCUIElement, visible: Bool, in app: XCUIApplication) {
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@ AND enabled == YES", visible ? "1" : "0"),
+                                               object: toggle)
+        XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 12), .completed, app.debugDescription)
+    }
+
+    @MainActor
     func testServerLibraryVisibilityAppliesToBothRecentShelves() throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_LATEST_VISIBILITY_FIXTURE"] == "1" else {
             throw XCTSkip("Run with the local Latest library visibility fixture.")
