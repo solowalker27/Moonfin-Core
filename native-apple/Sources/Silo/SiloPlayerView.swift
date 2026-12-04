@@ -412,7 +412,9 @@ struct SiloPlayerView: View {
 
     private func adoptSubtitlePlan(_ plan: SiloPlaybackPlan, replacing previous: SiloPlaybackPlan,
                                    subtitle: SiloSubtitleTrack?) async {
-        if plan.url == previous.url, plan.timelineOffset == previous.timelineOffset, player.currentItem != nil {
+        let sameBurnedSubtitle = plan.embeddedSubtitles.burnedSubtitleID == previous.embeddedSubtitles.burnedSubtitleID
+        if sameBurnedSubtitle, plan.url == previous.url, plan.timelineOffset == previous.timelineOffset,
+           player.currentItem != nil {
             activePlan = plan
             selectSubtitle(subtitle, for: plan)
         } else {

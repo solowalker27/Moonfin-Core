@@ -19,15 +19,17 @@ struct SiloEmbeddedSubtitleTrack: Identifiable, Equatable, Sendable {
     let id: String
     let index: Int
     let title: String
+    let isBitmap: Bool
 }
 
 struct SiloEmbeddedSubtitles: Sendable {
-    static let empty = Self(choices: [], selected: nil, sidecar: nil, missingSidecar: false)
+    static let empty = Self(choices: [], selected: nil, sidecar: nil, missingSidecar: false, burnedSubtitleID: nil)
 
     let choices: [SiloEmbeddedSubtitleTrack]
     let selected: SiloEmbeddedSubtitleTrack?
     let sidecar: SiloSubtitleTrack?
     let missingSidecar: Bool
+    let burnedSubtitleID: String?
 }
 
 struct SiloSubtitleInventory: Decodable, Sendable {
@@ -72,10 +74,14 @@ struct SiloSubtitleInventory: Decodable, Sendable {
         }
 
         func embeddedTrack(fileID: String) -> SiloEmbeddedSubtitleTrack? {
-            guard source == "embedded", delivery == "sidecar", let codec = codec?.lowercased(),
-                  TextSubtitleFormat(sidecarExtension: codec) != nil || ["mov_text", "tx3g"].contains(codec),
+            guard source == "embedded", let codec = codec?.lowercased(),
                   let index, let id = validatedID(fileID: fileID) else { return nil }
-            return SiloEmbeddedSubtitleTrack(id: id, index: index, title: title)
+            let isPGS = ["hdmv_pgs_subtitle", "pgssub", "pgs", "sup"].contains(codec)
+            let isText = TextSubtitleFormat(sidecarExtension: codec) != nil || ["mov_text", "tx3g"].contains(codec)
+            guard (delivery == "sidecar" && isText) || (isPGS && (delivery == "sidecar" || delivery == "burn_in")) else {
+                return nil
+            }
+            return SiloEmbeddedSubtitleTrack(id: id, index: index, title: title, isBitmap: isPGS)
         }
 
         private func validatedID(fileID: String) -> String? {
@@ -108,18 +114,28 @@ struct SiloSubtitleInventory: Decodable, Sendable {
         return tracks.filter { counts[$0.id]?.count == 1 }
     }
 
-    func embeddedSubtitles(client: SiloClient, sessionID: String, fileID: String) -> SiloEmbeddedSubtitles {
+    func embeddedSubtitles(client: SiloClient, sessionID: String, fileID: String, transcoded: Bool,
+                           reportedID: String?, reportedIndex: Int?) -> SiloEmbeddedSubtitles {
         let entries = inventory ?? []
         let candidates = entries.compactMap { $0.embeddedTrack(fileID: fileID) }
         let counts = Dictionary(grouping: entries.compactMap(\.trackID), by: \.self)
         let choices = candidates.filter { counts[$0.id]?.count == 1 }
-        let selected = mode == "render" || mode == "burn_in" ? choices.first { $0.id == trackID } : nil
-        let rendersSidecar = mode == "render" && selected != nil
+        let acknowledged = choices.first { $0.id == trackID }
+        let rendersSidecar = mode == "render" && acknowledged?.isBitmap == false
+        let burnedID: String?
+        if mode == "burn_in", transcoded, let acknowledged,
+           reportedID == nil || reportedID == acknowledged.id,
+           reportedIndex == nil || reportedIndex == acknowledged.index {
+            burnedID = acknowledged.id
+        } else {
+            burnedID = nil
+        }
+        let selected = rendersSidecar || burnedID != nil ? acknowledged : nil
         let sidecar = rendersSidecar
             ? entries.first { $0.trackID == selected?.id }?.sidecar(client: client, sessionID: sessionID, fileID: fileID)
             : nil
         return SiloEmbeddedSubtitles(choices: choices, selected: selected, sidecar: sidecar,
-                                     missingSidecar: rendersSidecar && sidecar == nil)
+                                     missingSidecar: rendersSidecar && sidecar == nil, burnedSubtitleID: burnedID)
     }
 }
 

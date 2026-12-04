@@ -51,7 +51,9 @@ extension SiloClient {
         let isHLS = ["server_remux_hls", "server_transcode_hls"].contains(plan.delivery)
         let canReplan = plan.planID?.isEmpty == false && plan.attemptKey?.isEmpty == false
         let embedded: SiloEmbeddedSubtitles = isHLS
-            ? plan.subtitles?.embeddedSubtitles(client: self, sessionID: sessionID, fileID: fileID) ?? .empty : .empty
+            ? plan.subtitles?.embeddedSubtitles(client: self, sessionID: sessionID, fileID: fileID,
+                transcoded: plan.delivery == "server_transcode_hls", reportedID: plan.selectedTracks?.subtitle?.id,
+                reportedIndex: plan.selectedTracks?.subtitle?.index) ?? .empty : .empty
         return SiloPlaybackPlan(url: url, fileID: fileID, startSeconds: plan.timeline?.start ?? 0,
                                 timelineOffset: plan.timeline?.offset ?? 0,
                                 canChangeQuality: canReplan, supportsServerAudioSelection: isHLS && canReplan,

@@ -343,11 +343,11 @@ class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
         target = urlsplit(self.path)
         path = target.path
-        if self.server.library_browse_options and path == "/fixture/library-browse-options":
+        if getattr(self.server, "library_browse_options", False) and path == "/fixture/library-browse-options":
             with self.server.state_lock:
                 self.json({"sortedCatalogs": self.server.sorted_catalogs, "filteredLetters": self.server.filtered_letters,
                            "filteredSeeks": self.server.filtered_seeks, "rejected": self.server.alphabet_rejected})
-        elif self.server.library_letters and path == "/fixture/library-letters":
+        elif getattr(self.server, "library_letters", False) and path == "/fixture/library-letters":
             with self.server.state_lock:
                 self.json({"letterRequests": self.server.letter_requests, "seekOffsets": self.server.seek_offsets,
                            "nextLibraries": self.server.next_libraries, "refreshedWindow": self.server.refreshed_window,
@@ -381,7 +381,7 @@ class Fixture(BaseHTTPRequestHandler):
             with self.server.state_lock:
                 self.json({"items": [{"key": key, "value": value} for key, value in self.server.navigation[profile].items()]})
         elif path == "/api/v2/user/libraries" and self.has_profile():
-            if self.server.library_letters:
+            if getattr(self.server, "library_letters", False):
                 self.json({"items": [{"id": "1", "name": "Movies", "type": "movies", "sort_order": 1},
                                      {"id": "2", "name": "Archive", "type": "movies", "sort_order": 2},
                                      {"id": "3", "name": "Expired Window", "type": "movies", "sort_order": 3}]})
@@ -405,9 +405,9 @@ class Fixture(BaseHTTPRequestHandler):
             self.json({"items": []})
         elif path == "/api/v2/home/sections/gems/items" and self.has_profile() and parse_qs(target.query) == {"image_size": ["medium"]}:
             self.json({"items": [self.profile_title()]})
-        elif self.server.library_browse_options and path == "/api/v2/catalog":
+        elif getattr(self.server, "library_browse_options", False) and path == "/api/v2/catalog":
             self.browse_options_catalog(parse_qs(target.query))
-        elif self.server.library_letters and path == "/api/v2/catalog":
+        elif getattr(self.server, "library_letters", False) and path == "/api/v2/catalog":
             self.alphabet_catalog(parse_qs(target.query))
         elif path == "/api/v2/catalog" and self.has_profile():
             self.json({"items": [self.profile_title()], "page": {"has_more": False}})
@@ -473,7 +473,7 @@ class Fixture(BaseHTTPRequestHandler):
             self.response(204)
         elif path == "/api/v2/profiles/fixture-family/verify-pin" and self.has_account():
             self.json({"valid": True, "profile_token": "fixture-proof"} if body.get("pin") == "1234" else {"valid": False})
-        elif self.server.library_browse_options and path == "/api/v2/catalog/letters":
+        elif getattr(self.server, "library_browse_options", False) and path == "/api/v2/catalog/letters":
             if not self.has_profile() or self.headers.get("X-Profile-Id") != "fixture-family":
                 self.alphabet_reject(403)
                 return
@@ -483,7 +483,7 @@ class Fixture(BaseHTTPRequestHandler):
             with self.server.state_lock:
                 self.server.filtered_letters += 1
             self.json({"total": 260, "letters": [{"letter": "Z", "position": 205, "count": 55}]})
-        elif self.server.library_letters and path == "/api/v2/catalog/letters":
+        elif getattr(self.server, "library_letters", False) and path == "/api/v2/catalog/letters":
             if not self.has_profile() or self.headers.get("X-Profile-Id") != "fixture-family":
                 self.alphabet_reject(403)
                 return

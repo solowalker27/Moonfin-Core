@@ -290,6 +290,7 @@
 		3FEA4049321EF7E447416991 /* NativePlayerSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BCC31515C0078E8694E6080 /* NativePlayerSession.swift */; };
 		404B145153405D1CAE5447AC /* ExternalChartsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1169368F6DF5A4ED0008D2A5 /* ExternalChartsUITests.swift */; };
 		4079151B5C3DE91789221C3D /* ServerClientCertificateView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E088324B2216A6CEBD74512 /* ServerClientCertificateView.swift */; };
+		407FC1FFEA83752492FC2125 /* SiloBitmapSubtitleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1081AE7E29B0529B631CEB1B /* SiloBitmapSubtitleTests.swift */; };
 		40AAD854754757B9D3045425 /* TitleReviewsShelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88DEEE322942BAB553596201 /* TitleReviewsShelf.swift */; };
 		413B635D314BF8196ACD303B /* StreamingQualityUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C8BD8D01F6C4EF042736D944 /* StreamingQualityUITests.swift */; };
 		41E35F4DB084A5774B483471 /* SeerrRequestControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 826F126F7082A539178A27F5 /* SeerrRequestControls.swift */; };
@@ -1187,6 +1188,7 @@
 		0FDCC691A5B5E9F01D26A948 /* FederatedSearchUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FederatedSearchUITests.swift; sourceTree = "<group>"; };
 		10312F7ED1A05168926CF7E3 /* LiveTVPlayerGuideTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveTVPlayerGuideTests.swift; sourceTree = "<group>"; };
 		10505B737007418E0E6239A9 /* LiveTV.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveTV.swift; sourceTree = "<group>"; };
+		1081AE7E29B0529B631CEB1B /* SiloBitmapSubtitleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiloBitmapSubtitleTests.swift; sourceTree = "<group>"; };
 		10983B9528F9EB304766C420 /* AirPlayRoutePicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AirPlayRoutePicker.swift; sourceTree = "<group>"; };
 		10A192E0207EE8AE0499A198 /* MediaServerDiscoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaServerDiscoveryTests.swift; sourceTree = "<group>"; };
 		10B64C5848B37375E1AE9C3E /* MediaArtwork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaArtwork.swift; sourceTree = "<group>"; };
@@ -2173,6 +2175,7 @@
 				953823FA9115325A6C3A0AB8 /* ShellTests.swift */,
 				32AB19112955D5D37437A6FB /* SiloAccountHomeTests.swift */,
 				298F7CE4F8786A42B756D68A /* SiloAudioSelectionTests.swift */,
+				1081AE7E29B0529B631CEB1B /* SiloBitmapSubtitleTests.swift */,
 				7D613FDE02BB3A904119EE07 /* SiloClientTests.swift */,
 				24FB669455556CD8827BBD05 /* SiloCuratedHomeTests.swift */,
 				2EDF54C5B9F71C518993970A /* SiloDeviceCodeTests.swift */,
@@ -4042,6 +4045,7 @@
 				E9D87E95C57BCB6C741B6658 /* ShellTests.swift in Sources */,
 				BC8BEBBAE2FF0CBE5268101E /* SiloAccountHomeTests.swift in Sources */,
 				A2099073DDEED4EB82DF23B0 /* SiloAudioSelectionTests.swift in Sources */,
+				407FC1FFEA83752492FC2125 /* SiloBitmapSubtitleTests.swift in Sources */,
 				1D8A6C9F96AF7AAEEAB9EE70 /* SiloClientTests.swift in Sources */,
 				B955C92A6B745932514C6D08 /* SiloCuratedHomeTests.swift in Sources */,
 				6FAA0FCA5061ECD978CF247D /* SiloDeviceCodeTests.swift in Sources */,

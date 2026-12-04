@@ -84,6 +84,8 @@ Run `python3 native-apple/Integration/run-silo-embedded-subtitle-fixture.py` and
 
 Run `python3 native-apple/Integration/run-silo-audio-fixture.py` and set `TEST_RUNNER_MOONFIN_SILO_AUDIO_FIXTURE_URL` to its printed address for `SiloPlaybackUITests/testSwitchesAuthorizedSiloHLSTonesAndKeepsBothKindsOfCaption`. The fixture generates two AAC HLS renditions. XCTest decodes the fragments AVPlayer requested and measures 440 Hz and 880 Hz. The native player keeps the server-selected embedded caption and a downloaded sidecar selected across separate audio changes on the same source timeline.
 
+Run `python3 native-apple/Integration/run-silo-bitmap-subtitle-fixture.py` and set `TEST_RUNNER_MOONFIN_SILO_BITMAP_FIXTURE_URL` to its printed URL for `SiloPlaybackUITests/testRendersSiloBitmapInTheVideoAndTurnsItOffOnTheSameManifest`. FFmpeg creates a Matroska source with embedded PGS and two AAC tracks, then creates plain and burned HLS video from the same selected audio track. The signed iPhone test checks visible subtitle pixels, decodes audio from the fragments AVPlayer requested, and verifies that Off reloads the same manifest and keeps the original source position.
+
 Run `MoonfinNativeUITests/SiloCuratedHomeUITests` with the same fixture to verify discovering and enabling a server-curated section for the signed-in profile.
 
 ## Custom Home rows fixture

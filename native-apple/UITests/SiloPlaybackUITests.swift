@@ -3,6 +3,8 @@ import AudioToolbox
 import XCTest
 
 #if os(iOS)
+import UIKit
+
 final class SiloPlaybackUITests: XCTestCase {
     @MainActor
     func testSignsInWithHouseholdPINAndPlaysFromTheLibrary() async throws {
@@ -626,6 +628,139 @@ final class SiloPlaybackUITests: XCTestCase {
         let first = try XCTUnwrap(firstCrossing)
         XCTAssertGreaterThan(lastCrossing, first)
         return Double(crossings - 1) * sampleRate / Double(lastCrossing - first)
+    }
+
+    @MainActor
+    func testRendersSiloBitmapInTheVideoAndTurnsItOffOnTheSameManifest() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_BITMAP_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run this opt-in test with the local Silo bitmap subtitle fixture.")
+        }
+        let fixture = address.appendingPathComponent("fixture/bitmap")
+        func receipt() async throws -> BitmapSubtitleReceipt {
+            let (data, _) = try await URLSession.shared.data(from: fixture)
+            return try JSONDecoder().decode(BitmapSubtitleReceipt.self, from: data)
+        }
+        let before = try await receipt()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+        let connect = app.descendants(matching: .any)["login.silo"].firstMatch
+        for _ in 0..<22 {
+            if connect.exists && connect.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        tap(connect)
+        type(address.absoluteString, into: app.textFields["silo.address"])
+        type("viewer", into: app.textFields["silo.username"])
+        type("fixture-password", into: app.secureTextFields["silo.password"])
+        tap(app.buttons["silo.signIn"])
+        let save = app.sheets["Save Password?"].buttons["Not Now"]
+        if save.exists { save.tap() }
+        tap(app.buttons["silo.profile.fixture-family"])
+        type("1234", into: app.secureTextFields["silo.pin"])
+        tap(app.buttons["silo.unlock"])
+        tap(app.buttons["silo.library.1"])
+        tap(app.buttons["silo.title.movie-fixture"])
+        tap(app.buttons["silo.play"])
+        XCTAssertTrue(app.buttons["silo.playback.close"].waitForExistence(timeout: 10))
+
+        let startedPlain = try await waitsForBitmapPixels(burned: false)
+        XCTAssertTrue(startedPlain, "The original playing video has no PGS bitmap.")
+        let media = address.appendingPathComponent("fixture/audio")
+        let originalFrequency = try await measureSiloAudio(media.appendingPathComponent("probe/0"))
+        XCTAssertEqual(originalFrequency, 660, accuracy: 25)
+
+        let menu = app.descendants(matching: .any)["silo.playback.subtitles"].firstMatch
+        tap(menu)
+        XCTAssertFalse(app.buttons["Wrong-file PGS"].exists)
+        tap(app.buttons["Bitmap PGS"])
+        let renderedBitmap = try await waitsForBitmapPixels(burned: true)
+        XCTAssertTrue(renderedBitmap, "The decoded video must display the yellow PGS glyphs.")
+        let burned = try await receipt()
+        XCTAssertEqual(Set(burned.manifestRevisions), [0, 1])
+        XCTAssertEqual(burned.mediaRevisions, [0, 1])
+        XCTAssertEqual(burned.sidecarReads, 0)
+        let burnedFrequency = try await measureSiloAudio(media.appendingPathComponent("probe/1"))
+        XCTAssertEqual(burnedFrequency, 660, accuracy: 25)
+
+        tap(menu)
+        tap(app.buttons["Off"])
+        let clearedBitmap = try await waitsForBitmapPixels(burned: false)
+        XCTAssertTrue(clearedBitmap, "Off must restore the playing video without bitmap pixels.")
+        let cleared = try await receipt()
+        XCTAssertEqual(Array(cleared.openedFiles.dropFirst(before.openedFiles.count)), ["fixture-file"])
+        XCTAssertEqual(cleared.replans.map(\.subtitle), [7, nil])
+        XCTAssertEqual(cleared.replans.map(\.audio), [1, 1])
+        XCTAssertEqual(cleared.replans.map(\.position), cleared.replans.map(\.position).sorted())
+        XCTAssertGreaterThan(cleared.replans.first?.position ?? 0, 82)
+        XCTAssertEqual(Set(cleared.manifestRevisions), [0, 1, 2])
+        XCTAssertEqual(cleared.mediaRevisions, [0, 1, 2])
+        XCTAssertEqual(cleared.sidecarReads, 0)
+        let clearedFrequency = try await measureSiloAudio(media.appendingPathComponent("probe/2"))
+        XCTAssertEqual(clearedFrequency, 660, accuracy: 25)
+        tap(app.buttons["silo.playback.close"])
+        for _ in 0..<30 {
+            let ended = try await receipt()
+            if let finalPosition = ended.position {
+                XCTAssertGreaterThanOrEqual(finalPosition, cleared.replans.last?.position ?? .infinity)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        XCTFail("The Silo session should close at the original source position.")
+    }
+
+    @MainActor
+    private func waitsForBitmapPixels(burned: Bool) async throws -> Bool {
+        let width = 160
+        let height = 320
+        for _ in 0..<24 {
+            let screenshot = try XCTUnwrap(XCUIScreen.main.screenshot().image.cgImage)
+            var pixels = [UInt8](repeating: 0, count: width * height * 4)
+            let drawn = pixels.withUnsafeMutableBytes { bytes -> Bool in
+                guard let context = CGContext(
+                    data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+                ) else { return false }
+                context.interpolationQuality = .none
+                context.draw(screenshot, in: CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
+                return true
+            }
+            XCTAssertTrue(drawn)
+            var yellow = 0
+            var navy = 0
+            for y in 97..<223 {
+                for x in 32..<128 {
+                    let offset = (y * width + x) * 4
+                    let red = Int(pixels[offset])
+                    let green = Int(pixels[offset + 1])
+                    let blue = Int(pixels[offset + 2])
+                    if red > 160, green > 160, blue < 100 { yellow += 1 }
+                    if blue > red + 50, blue > green + 45 { navy += 1 }
+                }
+            }
+            if navy > 400, burned ? yellow > 60 : yellow < 10 { return true }
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        return false
+    }
+
+    private struct BitmapSubtitleReceipt: Decodable {
+        struct Replan: Decodable {
+            let audio: Int
+            let subtitle: Int?
+            let position: Double
+        }
+
+        let openedFiles: [String]
+        let replans: [Replan]
+        let manifestRevisions: [Int]
+        let mediaRevisions: [Int]
+        let sidecarReads: Int
+        let position: Double?
     }
 
     private struct AudioSwitchReceipt: Decodable {

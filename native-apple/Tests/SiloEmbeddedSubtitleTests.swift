@@ -126,7 +126,7 @@ private actor EmbeddedSubtitleTransport {
           {"source":"embedded","delivery":"sidecar","codec":"subrip","combined_index":6,"track_id":"file:other:subtitle:6","label":"Wrong file"},
           {"source":"embedded","delivery":"sidecar","codec":"subrip","combined_index":7,"track_id":"file:file-22:subtitle:7","label":"Duplicate A"},
           {"source":"embedded","delivery":"sidecar","codec":"subrip","combined_index":7,"track_id":"file:file-22:subtitle:7","label":"Duplicate B"},
-          {"source":"embedded","delivery":"sidecar","codec":"hdmv_pgs_subtitle","combined_index":8,"track_id":"file:file-22:subtitle:8","label":"Bitmap"}
+          {"source":"embedded","delivery":"sidecar","codec":"dvd_subtitle","combined_index":8,"track_id":"file:file-22:subtitle:8","label":"Bitmap"}
         ]}}}
         """)
     }

@@ -93,7 +93,7 @@ class EmbeddedFixture(BASE["Fixture"]):
         inventory.append({**inventory[0], "track_id": "file:wrong-file:subtitle:8", "combined_index": 8,
                           "label": "Wrong-file track"})
         inventory.append({**inventory[0], "track_id": f"file:{FILE}:subtitle:9", "combined_index": 9,
-                          "codec": "hdmv_pgs_subtitle", "label": "Unsupported bitmap", "url": f"{SUBTITLES}/9.sup?file_id={FILE}"})
+                          "codec": "dvd_subtitle", "label": "Unsupported bitmap", "url": f"{SUBTITLES}/9.sup?file_id={FILE}"})
         selection = {"audio": AUDIO}
         subtitle = {"mode": "off", "inventory": inventory}
         if index is not None:
