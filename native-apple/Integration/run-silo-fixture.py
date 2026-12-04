@@ -37,6 +37,15 @@ def library_rule(field, value):
 
 
 RESUMABLE_FAVORITES = [library_rule("in_progress", True), library_rule("favorited", True)]
+CATALOG_FACETS = {"genres": ["Drama", "Comedy"], "content_ratings": ["PG", "TV-14"],
+                  "technical": {"audio_languages": ["eng", "und"], "subtitle_languages": ["jpn", "zxx"]}}
+CATALOG_FACET_GROUPS = [
+    {"match": "any", "rules": [{"field": "genre", "op": "is", "value": genre} for genre in ("Comedy", "Drama")]},
+    library_rule("content_rating", "PG"),
+    *RESUMABLE_FAVORITES,
+    library_rule("audio_language", "eng"),
+    library_rule("subtitle_language", "jpn"),
+]
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -199,6 +208,50 @@ class Fixture(BaseHTTPRequestHandler):
             self.server.alphabet_rejected += 1
         self.json({"code": "invalid_cursor" if status == 422 else "profile_verification_required"}, status)
 
+    def facet_catalog(self, query):
+        if not self.has_profile() or self.headers.get("X-Profile-Id") != "fixture-family":
+            self.alphabet_reject(403)
+            return
+        cursor = query.pop("cursor", None)
+        seek = query.pop("seek", None)
+        raw = query.pop("groups", [None])[0]
+        try:
+            groups = json.loads(raw) if raw else []
+        except ValueError:
+            self.alphabet_reject()
+            return
+        if query != {"image_size": ["medium"], "limit": ["100"], "library_id": ["1"], "type": ["movie"], "sort": ["title"]}:
+            self.alphabet_reject()
+            return
+        if groups != CATALOG_FACET_GROUPS:
+            if cursor is not None or seek is not None:
+                self.alphabet_reject()
+                return
+            self.json({"items": [{"content_id": "movie-facet-initial", "type": "movie", "title": "Initial Film"}],
+                       "page": {"has_more": False}})
+            return
+        if cursor == ["facet-window"] and seek in (["100"], ["200"]):
+            offset = int(seek[0])
+            with self.server.state_lock:
+                self.server.facet_window_offsets.append(offset)
+        elif cursor is None and seek is None:
+            offset = 0
+        else:
+            self.alphabet_reject()
+            return
+        items = []
+        for index in range(offset, min(offset + 100, 260)):
+            if index == 0:
+                items.append({"content_id": "movie-facet-first", "type": "movie", "title": "A First Film"})
+            elif index == 205:
+                items.append({"content_id": "movie-facet-zebra", "type": "movie", "title": "A Scoped Film", "sort_title": "Žebra"})
+            else:
+                prefix = "Before Film" if index < 205 else "Zeta Film"
+                items.append({"content_id": f"movie-facet-{index}", "type": "movie", "title": f"{prefix} {index}"})
+        more = offset + 100 < 260
+        self.json({"items": items, "total": 260, "total_exact": True, "window_cursor": "facet-window",
+                   "page": {"has_more": more, "next_cursor": f"next-facet-{offset + 100}" if more else None}})
+
     def browse_options_catalog(self, query):
         if not self.has_profile() or self.headers.get("X-Profile-Id") != "fixture-family":
             self.alphabet_reject(403)
@@ -343,7 +396,11 @@ class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
         target = urlsplit(self.path)
         path = target.path
-        if getattr(self.server, "library_browse_options", False) and path == "/fixture/library-browse-options":
+        if getattr(self.server, "library_facets", False) and path == "/fixture/library-facets":
+            with self.server.state_lock:
+                self.json({"facetRequests": self.server.facet_requests, "indexedFacetQueries": self.server.indexed_facet_queries,
+                           "facetWindowOffsets": self.server.facet_window_offsets, "rejected": self.server.alphabet_rejected})
+        elif getattr(self.server, "library_browse_options", False) and path == "/fixture/library-browse-options":
             with self.server.state_lock:
                 self.json({"sortedCatalogs": self.server.sorted_catalogs, "filteredLetters": self.server.filtered_letters,
                            "filteredSeeks": self.server.filtered_seeks, "rejected": self.server.alphabet_rejected})
@@ -405,6 +462,18 @@ class Fixture(BaseHTTPRequestHandler):
             self.json({"items": []})
         elif path == "/api/v2/home/sections/gems/items" and self.has_profile() and parse_qs(target.query) == {"image_size": ["medium"]}:
             self.json({"items": [self.profile_title()]})
+        elif getattr(self.server, "library_facets", False) and path == "/api/v2/catalog/filters":
+            if not self.has_profile() or self.headers.get("X-Profile-Id") != "fixture-family":
+                self.alphabet_reject(403)
+                return
+            if parse_qs(target.query) != {"library_id": ["1"], "type": ["movie"]}:
+                self.alphabet_reject()
+                return
+            with self.server.state_lock:
+                self.server.facet_requests.append("fixture-family:1:movie")
+            self.json(CATALOG_FACETS)
+        elif getattr(self.server, "library_facets", False) and path == "/api/v2/catalog":
+            self.facet_catalog(parse_qs(target.query))
         elif getattr(self.server, "library_browse_options", False) and path == "/api/v2/catalog":
             self.browse_options_catalog(parse_qs(target.query))
         elif getattr(self.server, "library_letters", False) and path == "/api/v2/catalog":
@@ -473,6 +542,16 @@ class Fixture(BaseHTTPRequestHandler):
             self.response(204)
         elif path == "/api/v2/profiles/fixture-family/verify-pin" and self.has_account():
             self.json({"valid": True, "profile_token": "fixture-proof"} if body.get("pin") == "1234" else {"valid": False})
+        elif getattr(self.server, "library_facets", False) and path == "/api/v2/catalog/letters":
+            if not self.has_profile() or self.headers.get("X-Profile-Id") != "fixture-family":
+                self.alphabet_reject(403)
+                return
+            if body != {"library_id": "1", "type": "movie", "order": "asc", "groups": CATALOG_FACET_GROUPS}:
+                self.alphabet_reject()
+                return
+            with self.server.state_lock:
+                self.server.indexed_facet_queries += 1
+            self.json({"total": 260, "letters": [{"letter": "Z", "position": 205, "count": 55}]})
         elif getattr(self.server, "library_browse_options", False) and path == "/api/v2/catalog/letters":
             if not self.has_profile() or self.headers.get("X-Profile-Id") != "fixture-family":
                 self.alphabet_reject(403)
@@ -604,6 +683,7 @@ def main():
     parser.add_argument("--library-navigation", action="store_true")
     parser.add_argument("--library-letters", action="store_true")
     parser.add_argument("--library-browse-options", action="store_true")
+    parser.add_argument("--library-facets", action="store_true")
     parser.add_argument("--media", type=Path, default=Path(__file__).resolve().parents[1] / "Resources" / "Demo.mp4")
     parser.add_argument("--subtitles", action="store_true")
     parser.add_argument("--remote-subtitles", action="store_true")
@@ -625,6 +705,10 @@ def main():
         server.library_navigation = args.library_navigation
         server.library_letters = args.library_letters
         server.library_browse_options = args.library_browse_options
+        server.library_facets = args.library_facets
+        server.facet_requests = []
+        server.indexed_facet_queries = 0
+        server.facet_window_offsets = []
         server.sorted_catalogs = []
         server.filtered_letters = 0
         server.filtered_seeks = []

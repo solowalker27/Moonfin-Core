@@ -22,6 +22,7 @@ struct LibraryBrowsingPreferences {
         var filters: LibraryBrowseFilters
         var layout: Layout
         var showsAlphabet = false
+        var siloFacets = SiloLibraryFacetSelection()
 
         var filter: LibraryFilter {
             get { filters.legacy }
@@ -35,6 +36,7 @@ struct LibraryBrowsingPreferences {
         let layout: Layout
         let filters: LibraryBrowseFilters?
         let showsAlphabet: Bool?
+        let siloFacets: SiloLibraryFacetSelection?
     }
 
     private var libraryOptions: [String: Saved]
@@ -52,14 +54,15 @@ struct LibraryBrowsingPreferences {
         var filters = saved?.filters ?? LibraryBrowseFilters(legacy: filter)
         if initialFilter == .favorite { filters.favoritesOnly = true }
         return Options(sort: sort, filters: filters, layout: saved?.layout ?? .grid,
-                       showsAlphabet: saved?.showsAlphabet ?? false)
+                       showsAlphabet: saved?.showsAlphabet ?? false, siloFacets: saved?.siloFacets ?? .init())
     }
 
     mutating func save(_ options: Options, scope: Scope) {
         guard let name = key(scope) else { return }
         libraryOptions[name] = Saved(sort: options.sort.rawValue, filter: options.filter.rawValue,
                                      layout: options.layout, filters: options.filters,
-                                     showsAlphabet: options.showsAlphabet)
+                                     showsAlphabet: options.showsAlphabet,
+                                     siloFacets: options.siloFacets.isEmpty ? nil : options.siloFacets)
     }
 
     private func key(_ scope: Scope) -> String? {

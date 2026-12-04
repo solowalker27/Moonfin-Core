@@ -4,11 +4,13 @@ struct SiloLibraryBrowseOptions: Equatable, Sendable {
     let sort: LibrarySort
     private let playedStatus: LibraryBrowseFilters.PlayedStatus
     private let favoritesOnly: Bool
+    private let facetSelection: SiloLibraryFacetSelection
 
-    init(sort: LibrarySort = .title, filters: LibraryBrowseFilters = .init()) {
+    init(sort: LibrarySort = .title, filters: LibraryBrowseFilters = .init(), facetSelection: SiloLibraryFacetSelection = .init()) {
         self.sort = sort
         playedStatus = filters.playedStatus
         favoritesOnly = filters.favoritesOnly
+        self.facetSelection = facetSelection
     }
 
     var catalogSort: String {
@@ -21,9 +23,22 @@ struct SiloLibraryBrowseOptions: Equatable, Sendable {
     }
 
     private struct Rule: Encodable {
+        enum Value: Encodable {
+            case flag(Bool)
+            case text(String)
+
+            func encode(to encoder: Encoder) throws {
+                var container = encoder.singleValueContainer()
+                switch self {
+                case .flag(let value): try container.encode(value)
+                case .text(let value): try container.encode(value)
+                }
+            }
+        }
+
         let field: String
         let op = "is"
-        let value: Bool
+        let value: Value
     }
 
     private struct RuleGroup: Encodable {
@@ -46,14 +61,21 @@ struct SiloLibraryBrowseOptions: Equatable, Sendable {
     private var groups: [RuleGroup] {
         let playedRule: Rule? = switch playedStatus {
         case .all: nil
-        case .played: Rule(field: "watched", value: true)
-        case .unplayed: Rule(field: "watched", value: false)
-        case .inProgress: Rule(field: "in_progress", value: true)
+        case .played: Rule(field: "watched", value: .flag(true))
+        case .unplayed: Rule(field: "watched", value: .flag(false))
+        case .inProgress: Rule(field: "in_progress", value: .flag(true))
         }
-        var rules: [Rule] = []
-        if let playedRule { rules.append(playedRule) }
-        if favoritesOnly { rules.append(Rule(field: "favorited", value: true)) }
-        return rules.map { RuleGroup(rules: [$0]) }
+        var groups = [facetGroup(.genres), facetGroup(.contentRatings)].compactMap { $0 }
+        if let playedRule { groups.append(RuleGroup(rules: [playedRule])) }
+        if favoritesOnly { groups.append(RuleGroup(rules: [Rule(field: "favorited", value: .flag(true))])) }
+        groups += [facetGroup(.audioLanguages), facetGroup(.subtitleLanguages)].compactMap { $0 }
+        return groups
+    }
+
+    private func facetGroup(_ facet: SiloLibraryFacet) -> RuleGroup? {
+        let values = facetSelection[facet].sorted()
+        guard !values.isEmpty else { return nil }
+        return RuleGroup(rules: values.map { Rule(field: facet.ruleField, value: .text($0)) })
     }
 
     func catalogGroups() throws -> String? {

@@ -708,6 +708,7 @@ private struct SiloCatalogView: View {
     #endif
     @State private var profile: SiloClient.ProfileIdentity?
     @State private var loadedQuery: Query?
+    @State private var loadedFacets: (request: FacetRequest, values: SiloLibraryFacets)?
     @State private var listing: Listing?
     @State private var loadedLetterIndex = false
     @State private var letterIndex: SiloLibraryLetterIndex?
@@ -723,6 +724,11 @@ private struct SiloCatalogView: View {
     private struct Query: Equatable {
         let scope: Scope
         let browseOptions: SiloLibraryBrowseOptions
+    }
+
+    private struct FacetRequest: Equatable {
+        let library: SiloLibrary
+        let profile: SiloClient.ProfileIdentity
     }
 
     private struct Listing {
@@ -771,7 +777,32 @@ private struct SiloCatalogView: View {
 
     private var query: Query {
         let current = options
-        return Query(scope: scope, browseOptions: .init(sort: current.sort, filters: current.filters))
+        return Query(scope: scope, browseOptions: .init(sort: current.sort, filters: current.filters,
+                                                        facetSelection: current.siloFacets))
+    }
+
+    private var facetRequest: FacetRequest? {
+        guard preferenceScope != nil, let profile, case .library(let library) = scope else { return nil }
+        return FacetRequest(library: library, profile: profile)
+    }
+
+    private func facetOption(_ facet: SiloLibraryFacet) -> Binding<Set<String>> {
+        let selection = option(\.siloFacets)
+        return Binding {
+            selection.wrappedValue[facet]
+        } set: { values in
+            var updated = selection.wrappedValue
+            updated[facet] = values
+            selection.wrappedValue = updated
+        }
+    }
+
+    private func facetChoices(_ facet: SiloLibraryFacet) -> [SiloLibraryFacets.Choice] {
+        let available = loadedFacets?.request == facetRequest ? loadedFacets?.values.choices(for: facet) ?? [] : []
+        let saved = options.siloFacets[facet].subtracting(available.map(\.value))
+        return available + saved.sorted().map { value in
+            SiloLibraryFacets.Choice(value: value, label: facet.label(for: value, locale: .current) ?? value)
+        }
     }
 
     private var alphabetApplies: Bool { preferenceScope != nil && options.sort == .title }
@@ -815,6 +846,7 @@ private struct SiloCatalogView: View {
             loadedQuery = requested
             if listing == nil { await load(cursor: nil, profile: selected, id: beginWork()) }
         }
+        .task(id: facetRequest) { await loadFacets(facetRequest) }
         .refreshable {
             if let profile { await load(cursor: nil, profile: profile, id: beginWork()) }
         }
@@ -895,6 +927,10 @@ private struct SiloCatalogView: View {
                 }
                 if alphabetApplies { Toggle("Show Alphabet", isOn: option(\.showsAlphabet)) }
                 LibraryPlayedFilterMenu(filters: option(\.filters))
+                ForEach(SiloLibraryFacet.allCases) { facet in
+                    let choices = facetChoices(facet)
+                    if !choices.isEmpty { facetMenu(facet, choices: choices) }
+                }
             }
             .accessibilityIdentifier("silo.library.view-options")
         }
@@ -906,6 +942,24 @@ private struct SiloCatalogView: View {
                     alphabetPicker.presentationDetents([.medium])
                 }
                 #endif
+        }
+    }
+
+    private func facetMenu(_ facet: SiloLibraryFacet, choices: [SiloLibraryFacets.Choice]) -> some View {
+        let selected = facetOption(facet)
+        return Menu(facet.title) {
+            if !selected.wrappedValue.isEmpty {
+                Button("Clear \(facet.title)", role: .destructive) { selected.wrappedValue = [] }
+            }
+            ForEach(choices) { choice in
+                Toggle(choice.label, isOn: Binding {
+                    selected.wrappedValue.contains(choice.value)
+                } set: { enabled in
+                    var values = selected.wrappedValue
+                    if enabled { values.insert(choice.value) } else { values.remove(choice.value) }
+                    selected.wrappedValue = values
+                })
+            }
         }
     }
 
@@ -955,6 +1009,17 @@ private struct SiloCatalogView: View {
     private func report(_ error: any Error, id: UUID) {
         if id == requestID, loadedQuery == query, !Task.isCancelled, !(error is CancellationError), !onSessionError(error) {
             self.error = error.localizedDescription
+        }
+    }
+
+    private func loadFacets(_ request: FacetRequest?) async {
+        guard let request, loadedFacets?.request != request else { return }
+        do {
+            let values = try await client.libraryFacets(library: request.library, forProfile: request.profile)
+            guard await client.activeProfile == request.profile, !Task.isCancelled, facetRequest == request else { return }
+            loadedFacets = (request, values)
+        } catch {
+            if !Task.isCancelled, facetRequest == request, !(error is CancellationError) { _ = onSessionError(error) }
         }
     }
 

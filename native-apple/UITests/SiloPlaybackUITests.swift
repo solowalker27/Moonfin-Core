@@ -252,6 +252,68 @@ final class SiloPlaybackUITests: XCTestCase {
     }
 
     @MainActor
+    func testSiloLibraryFacetsKeepWatchRulesOnTheSignedAlphabetWindow() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1",
+              ProcessInfo.processInfo.environment["MOONFIN_SILO_FACETS_FIXTURE"] == "1" else {
+            throw XCTSkip("Run this test with the local Silo catalog facets fixture.")
+        }
+        struct Receipt: Decodable {
+            let facetRequests: [String]
+            let indexedFacetQueries: Int
+            let facetWindowOffsets: [Int]
+            let rejected: Int
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+        let connect = app.descendants(matching: .any)["login.silo"].firstMatch
+        for _ in 0..<18 where !connect.isHittable { app.swipeUp(velocity: .fast) }
+        tap(connect)
+        type(address.absoluteString, into: app.textFields["silo.address"])
+        type("viewer", into: app.textFields["silo.username"])
+        type("fixture-password", into: app.secureTextFields["silo.password"])
+        tap(app.buttons["silo.signIn"])
+        tap(app.buttons["silo.profile.fixture-family"])
+        type("1234", into: app.secureTextFields["silo.pin"])
+        tap(app.buttons["silo.unlock"])
+        tap(app.buttons["silo.library.1"])
+
+        let options = app.buttons["silo.library.view-options"]
+        XCTAssertTrue(app.buttons["silo.title.movie-facet-initial"].waitForExistence(timeout: 10), app.debugDescription)
+        func choose(_ label: String, in category: String) {
+            tap(options)
+            let choice = app.descendants(matching: .any)[label].firstMatch
+            if !choice.exists { tap(app.buttons[category].firstMatch) }
+            tap(choice)
+        }
+
+        choose("In Progress", in: "Filter")
+        tap(options)
+        tap(app.descendants(matching: .any)["Favorites Only"].firstMatch)
+        choose("Drama", in: "Genres")
+        choose("Comedy", in: "Genres")
+        choose("PG", in: "Content Ratings")
+        choose("English", in: "Audio Language")
+        choose("Japanese", in: "Subtitle Language")
+
+        XCTAssertTrue(app.buttons["silo.title.movie-facet-first"].waitForExistence(timeout: 10), app.debugDescription)
+        tap(options)
+        tap(app.descendants(matching: .any)["Show Alphabet"].firstMatch)
+        tap(app.buttons["catalog.alphabet.rail.Z"])
+        let result = app.buttons["silo.title.movie-facet-zebra"]
+        XCTAssertTrue(result.waitForExistence(timeout: 12) && result.isHittable, app.debugDescription)
+
+        let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/library-facets"))
+        let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+        XCTAssertEqual(receipt.facetRequests, ["fixture-family:1:movie"])
+        XCTAssertEqual(receipt.indexedFacetQueries, 1)
+        XCTAssertEqual(receipt.facetWindowOffsets.sorted(), [100, 200])
+        XCTAssertEqual(receipt.rejected, 0)
+    }
+
+    @MainActor
     func testSelectsSiloSidecarsOnTheSourceClockAndAcrossPlansAndProfiles() async throws {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_FIXTURE_URL"],
               let address = URL(string: input) else {

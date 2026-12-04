@@ -341,6 +341,12 @@ actor SiloClient {
 
     static let catalogPageSize = 100
 
+    func libraryFacets(library: SiloLibrary, forProfile profile: ProfileIdentity) async throws -> SiloLibraryFacets {
+        guard let type = library.catalogType else { throw SiloClientError.invalidItem }
+        let query = [URLQueryItem(name: "library_id", value: library.id), URLQueryItem(name: "type", value: type)]
+        return try await decoded(["catalog", "filters"], query: query, forProfile: profile)
+    }
+
     func libraryLetters(library: SiloLibrary, browseOptions: SiloLibraryBrowseOptions = .init(),
                         forProfile profile: ProfileIdentity) async throws -> SiloLibraryLetterIndex {
         guard browseOptions.sort == .title, let type = library.catalogType else { throw SiloClientError.invalidItem }
