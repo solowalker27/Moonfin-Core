@@ -47,7 +47,13 @@ extension MediaServer {
     struct LatestConfiguration: Decodable, Sendable {
         private struct Profile: Decodable {
             let configuration: LatestConfiguration?
-            enum CodingKeys: String, CodingKey { case configuration = "Configuration" }
+            enum CodingKeys: String, CodingKey { case configuration = "Configuration", camelConfiguration = "configuration" }
+
+            init(from decoder: Decoder) throws {
+                let values = try decoder.container(keyedBy: CodingKeys.self)
+                configuration = try values.decodeIfPresent(LatestConfiguration.self, forKey: .configuration)
+                    ?? values.decodeIfPresent(LatestConfiguration.self, forKey: .camelConfiguration)
+            }
         }
 
         var excluded: [String]?
@@ -56,6 +62,23 @@ extension MediaServer {
 
         enum CodingKeys: String, CodingKey {
             case excluded = "LatestItemsExcludes", hiddenViews = "MyMediaExcludes", orderedViews = "OrderedViews"
+            case camelExcluded = "latestItemsExcludes", camelHiddenViews = "myMediaExcludes", camelOrderedViews = "orderedViews"
+        }
+
+        init(excluded: [String]? = nil, hiddenViews: [String]? = nil, orderedViews: [String]? = nil) {
+            self.excluded = excluded
+            self.hiddenViews = hiddenViews
+            self.orderedViews = orderedViews
+        }
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            excluded = try values.decodeIfPresent([String].self, forKey: .excluded)
+                ?? values.decodeIfPresent([String].self, forKey: .camelExcluded)
+            hiddenViews = try values.decodeIfPresent([String].self, forKey: .hiddenViews)
+                ?? values.decodeIfPresent([String].self, forKey: .camelHiddenViews)
+            orderedViews = try values.decodeIfPresent([String].self, forKey: .orderedViews)
+                ?? values.decodeIfPresent([String].self, forKey: .camelOrderedViews)
         }
 
         static func decode(_ data: Data) throws -> Self {
@@ -63,8 +86,7 @@ extension MediaServer {
         }
 
         func excludes(_ library: MediaItem) -> Bool {
-            let ids = Set(excluded ?? [])
-            return ids.contains(library.id) || library.guid.map(ids.contains) == true
+            !LatestLibraryVisibilityClient.includes(library, excluded: Set(excluded ?? []))
         }
     }
 
@@ -89,11 +111,15 @@ extension MediaServer {
         }
     }
 
-    func latestHomeAccess() async throws -> FederatedHomeLatest.Access {
+    func latestHomeAccess(configuration supplied: LatestConfiguration? = nil) async throws -> FederatedHomeLatest.Access {
         async let response = page(.latestLibraries)
-        async let settings = try? latestConfiguration()
+        let configuration: LatestConfiguration
+        if let supplied {
+            configuration = supplied
+        } else {
+            configuration = (try? await latestConfiguration()) ?? .init()
+        }
         var libraries = try await response.items
-        let configuration = await settings ?? .init()
         if session.kind == .emby {
             let present = Set(libraries.flatMap { [$0.id] + [$0.guid].compactMap { $0 } })
             let missing = (configuration.hiddenViews ?? []).filter { !$0.isEmpty && !$0.contains(",") && !present.contains($0) }

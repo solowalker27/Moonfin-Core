@@ -107,7 +107,7 @@ struct FederatedHomeLatest: Sendable {
         guard sources.contains(source.session) else { throw MediaServerError.http(403) }
         let current = try await access(source.session)
         guard let library = current.libraries.first(where: { $0.id == source.library.id }),
-              !current.excluded.contains(library.id), library.guid.map({ !current.excluded.contains($0) }) ?? true else {
+              LatestLibraryVisibilityClient.includes(library, excluded: current.excluded) else {
             throw MediaServerError.http(403)
         }
         try Task.checkCancellation()
@@ -152,10 +152,9 @@ struct FederatedHomeLatest: Sendable {
         var seen = Set<String>()
         for library in available.libraries {
             try Task.checkCancellation()
-            guard !library.id.isEmpty, seen.insert(library.id).inserted, !available.excluded.contains(library.id),
-                  library.guid.map({ !available.excluded.contains($0) }) ?? true else { continue }
+            guard LatestLibraryVisibilityClient.isEligible(library), seen.insert(library.id).inserted,
+                  LatestLibraryVisibilityClient.includes(library, excluded: available.excluded) else { continue }
             let rawType = library.collectionType?.lowercased() ?? ""
-            guard !["playlists", "boxsets", "livetv"].contains(rawType) else { continue }
             let collection = rawType == "shows" ? "tvshows" : rawType
             let limit = collection == "tvshows" || options.hidesWatched ? 60 : 15
             guard let first = try? await fetchItems(of: source, library: library, limit: limit,

@@ -13,6 +13,13 @@ from urllib.parse import parse_qs, urlsplit
 class FixtureHandler(BaseHTTPRequestHandler):
     people_ready = Event()
     latest_paging = False
+    latest_visibility = False
+    latest_visibility_lock = Lock()
+    latest_visibility_config = {
+        "LatestItemsExcludes": [], "MyMediaExcludes": ["archive"],
+        "OrderedViews": ["primary", "secondary", "archive", "playlists"],
+        "FutureSetting": {"retain": True},
+    }
     home_genres = False
     home_studios = False
     title_studios = False
@@ -151,6 +158,33 @@ class FixtureHandler(BaseHTTPRequestHandler):
             self.reply([self.arcade_game(server)])
         elif self.search_games and server in ("alpha", "beta") and path == f"/Moonfin/Games/{server}-arcade/Games/shared":
             self.reply(self.arcade_game(server))
+        elif self.latest_visibility and server == "scope" and path == "/Users/fixture/Views":
+            libraries = [
+                ("primary", "Primary Cinema", "movies"), ("secondary", "Secondary Cinema", "movies"),
+                ("archive", "Hidden Archive", "movies"), ("playlists", "Playlists", "playlists"),
+            ]
+            self.page([{"Id": identifier, "Name": name, "Type": "CollectionFolder", "CollectionType": kind}
+                       for identifier, name, kind in libraries if identifier != "archive" or query.get("IncludeHidden") == ["true"]])
+        elif self.latest_visibility and server == "scope" and path == "/Users/Me":
+            with self.latest_visibility_lock:
+                self.reply({"Id": "fixture", "Name": "Fixture Viewer", "Policy": {"IsAdministrator": False},
+                            "Configuration": self.latest_visibility_config})
+        elif self.latest_visibility and server == "scope" and (
+                path == "/Users/fixture/Items/Latest" or
+                path == "/Users/fixture/Items" and query.get("SortBy") == ["PremiereDate"]):
+            names = {"primary": "Primary Cinema", "secondary": "Secondary Cinema", "archive": "Hidden Archive"}
+            parent = query.get("ParentId", [None])[0]
+            ids = [parent] if parent else list(names)
+            with self.latest_visibility_lock:
+                excluded = self.latest_visibility_config["LatestItemsExcludes"]
+                if parent in excluded:
+                    self.send_error(422, "Excluded library was queried for recents")
+                    return
+                suffix = "Added" if path.endswith("/Latest") else "Released"
+                self.page([{"Id": f"{identifier}-{suffix.lower()}", "Name": f"{names[identifier]} Recently {suffix}",
+                            "Type": "Movie", "DateCreated": "2026-11-30T00:00:00Z",
+                            "PremiereDate": "2026-11-29T00:00:00Z"}
+                           for identifier in ids if identifier in names and identifier not in excluded])
         elif path == "/Users/fixture/Views":
             views = [{"Id": "movies", "Name": f"{server.title()} Movies", "Type": "CollectionFolder", "CollectionType": "movies"},
                      {"Id": "books", "Name": f"{server.title()} Reading Room", "Type": "CollectionFolder", "CollectionType": "books"}]
@@ -409,6 +443,17 @@ class FixtureHandler(BaseHTTPRequestHandler):
                     self.reply({"id": 55, "status": 1})
                 else:
                     self.send_error(422)
+            elif self.latest_visibility and server == "scope" and path == "/Users/Configuration":
+                with self.latest_visibility_lock:
+                    preserved = {key: value for key, value in self.latest_visibility_config.items() if key != "LatestItemsExcludes"}
+                    excluded = body.get("LatestItemsExcludes")
+                    if excluded not in ([], ["primary"]) or body != {**preserved, "LatestItemsExcludes": excluded}:
+                        self.send_error(422)
+                        return
+                    self.latest_visibility_config["LatestItemsExcludes"] = excluded
+                    self.log_message("Saved LatestItemsExcludes %s", excluded)
+                self.send_response(204)
+                self.end_headers()
             elif server == "alpha" and path == "/Moonfin/Pin/Verify":
                 self.reply({"valid": body.get("pin") == "4821"})
             elif self.personal_rating and server == "scope" and path == "/UserItems/shared/Rating":
@@ -558,6 +603,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--latest-paging", action="store_true")
+    parser.add_argument("--latest-visibility", action="store_true")
     parser.add_argument("--home-genres", action="store_true")
     parser.add_argument("--home-studios", action="store_true")
     parser.add_argument("--title-studios", action="store_true")
@@ -573,6 +619,7 @@ if __name__ == "__main__":
     parser.add_argument("--media-bar-logo", action="store_true")
     args = parser.parse_args()
     FixtureHandler.latest_paging = args.latest_paging
+    FixtureHandler.latest_visibility = args.latest_visibility
     FixtureHandler.home_genres = args.home_genres or args.home_genre_artwork
     FixtureHandler.home_genre_artwork = args.home_genre_artwork
     FixtureHandler.home_studios = args.home_studios

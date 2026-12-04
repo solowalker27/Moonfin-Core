@@ -630,7 +630,12 @@ struct HomeView: View {
         .sheet(isPresented: $editingLayout) {
             HomeLayoutEditor(accountID: accountID, rows: availableRows, customCatalog: catalog,
                              includesReleaseOptions: calendarAvailability != nil, externalRowsFeature: externalRowsFeature,
-                             includesLatestOptions: catalog.server != nil, includesSeasonalOptions: includesSeasonalOptions)
+                             includesLatestOptions: catalog.server != nil, includesSeasonalOptions: includesSeasonalOptions,
+                             latestSettingsAccounts: accounts, onLatestSettingsSaved: {
+                                 cancelLatestPages()
+                                 recentShelves.removeAll()
+                                 await catalog.loadHome(force: true)
+                             })
         }
         .navigationDestination(item: $customGenre) { row in
             if !kidsModePolicy.enabled, case .genre(let libraryID, let genreID, let scope) = row.source,
@@ -959,6 +964,8 @@ struct HomeLayoutEditor: View {
     var externalRowsFeature: ExternalHomeRowsFeature? = nil
     var includesLatestOptions = false
     var includesSeasonalOptions = false
+    var latestSettingsAccounts: Accounts? = nil
+    var onLatestSettingsSaved: (() async -> Void)? = nil
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
     @Environment(\.dismiss) private var dismiss
 
@@ -998,6 +1005,16 @@ struct HomeLayoutEditor: View {
                 }
                 if includesLatestOptions {
                     Section("Recent Shelves") {
+                        if let server = customCatalog?.server, let accounts = latestSettingsAccounts,
+                           let onSaved = onLatestSettingsSaved, LatestLibraryVisibilityClient.supports(server.session.kind),
+                           accounts.active == server.session {
+                            NavigationLink {
+                                LatestLibraryVisibilityView(client: .init(server: server), accounts: accounts, onSaved: onSaved)
+                            } label: {
+                                Label("Libraries in Recent Shelves", systemImage: "rectangle.stack")
+                            }
+                            .accessibilityIdentifier("home.recent-libraries.settings")
+                        }
                         Toggle("Group by Media Type", isOn: latestBinding(\.groupByType))
                             .accessibilityIdentifier("home.federated-latest.group")
                         Toggle("Hide Watched", isOn: latestBinding(\.hidesWatched))

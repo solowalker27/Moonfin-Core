@@ -305,6 +305,50 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
+    func testServerLibraryVisibilityAppliesToBothRecentShelves() throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_LATEST_VISIBILITY_FIXTURE"] == "1" else {
+            throw XCTSkip("Run with the local Latest library visibility fixture.")
+        }
+        let fixture = try fixtureURL()
+        let app = launchChooser()
+        signIn(on: fixture.appendingPathComponent("scope"), with: app, password: nil)
+
+        tap(app.buttons["home.options"])
+        tap(app.buttons["Edit Home"])
+        setRecentShelfSwitch("home.row.builtin:recentlyReleased", in: app)
+        let settings = app.buttons["home.recent-libraries.settings"]
+        for _ in 0..<8 where !settings.isHittable { app.swipeDown() }
+        tap(settings)
+
+        let primary = app.switches["home.recent-library.primary"].firstMatch
+        let secondary = app.switches["home.recent-library.secondary"].firstMatch
+        let archive = app.switches["home.recent-library.archive"].firstMatch
+        XCTAssertTrue(primary.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(primary.value as? String, "1")
+        XCTAssertEqual(secondary.value as? String, "1")
+        XCTAssertEqual(archive.value as? String, "1")
+        XCTAssertFalse(app.switches["home.recent-library.playlists"].exists)
+
+        primary.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "0"), object: primary)
+        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 12), .completed, app.debugDescription)
+        tap(app.navigationBars["Libraries in Recent Shelves"].buttons.firstMatch)
+        tap(app.buttons["Done"])
+
+        let remaining = app.buttons["Secondary Cinema Recently Released"].firstMatch
+        scrollTo(remaining, in: app)
+        XCTAssertTrue(remaining.exists, app.debugDescription)
+        XCTAssertFalse(app.buttons["Primary Cinema Recently Added"].exists)
+        XCTAssertFalse(app.buttons["Primary Cinema Recently Released"].exists)
+        let hiddenRelease = app.buttons["Hidden Archive Recently Released"].firstMatch
+        scrollTo(hiddenRelease, in: app)
+        XCTAssertTrue(hiddenRelease.isHittable, app.debugDescription)
+        selectStudioTab("Libraries", in: app)
+        XCTAssertTrue(app.buttons["catalog.library.primary"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.buttons["catalog.library.archive"].exists)
+    }
+
+    @MainActor
     func testHomeStudiosKeepSourceArtworkAndGateForeignTitleBrowse() throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_HOME_STUDIOS_FIXTURE"] == "1" else {
             throw XCTSkip("Run this test with the Home Studio fixture enabled.")

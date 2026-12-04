@@ -22,6 +22,7 @@ final class CatalogModel {
     private(set) var homeRevision = 0
     private(set) var loadingLibraries = false
     private var loadedHome = false
+    private var refreshHomeAfterLoad = false
     private var loadedLibraries = false
     private struct ProgressOverride {
         var positionTicks: Int64
@@ -69,10 +70,22 @@ final class CatalogModel {
     }
 
     func loadHome(force: Bool = false) async {
-        guard let server, !loadingHome, !loadedHome || force else { return }
+        guard let server, !loadedHome || force else { return }
+        if loadingHome {
+            if force { refreshHomeAfterLoad = true }
+            return
+        }
         loadingHome = true
         homeError = nil
-        defer { loadingHome = false }
+        defer {
+            loadingHome = false
+            if refreshHomeAfterLoad {
+                refreshHomeAfterLoad = false
+                if !Task.isCancelled {
+                    Task { await loadHome(force: true) }
+                }
+            }
+        }
         async let resume = optionalPage(server, .resume(startIndex: nil))
         async let nextUp = optionalPage(server, .nextUp(startIndex: nil))
         async let latest = optionalPage(server, .latest(parentID: nil))
@@ -89,7 +102,16 @@ final class CatalogModel {
             Shelf(title: "Recently Added", items: latestItems, stableID: HomeLayout.latest)
         ].filter { !$0.items.isEmpty }
         let configuration = await latestConfiguration
-        let includedLibraries = libraries.filter { configuration?.excludes($0) != true }
+        let recentLibraries: [MediaItem]
+        if LatestLibraryVisibilityClient.supports(server.session.kind), let configuration,
+           let access = try? await server.latestHomeAccess(configuration: configuration) {
+            recentLibraries = access.libraries
+        } else {
+            recentLibraries = libraries
+        }
+        let includedLibraries = recentLibraries.filter {
+            LatestLibraryVisibilityClient.isEligible($0) && configuration?.excludes($0) != true
+        }
         let libraryShelves = await withTaskGroup(of: (Int, Shelf)?.self) { group in
             for (position, library) in includedLibraries.prefix(6).enumerated() {
                 group.addTask {
