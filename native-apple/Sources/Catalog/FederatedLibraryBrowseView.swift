@@ -279,6 +279,8 @@ struct FederatedLibraryBrowseView: View {
             let facets = facetOptions.choices(for: facetSources)
             LibraryFacetFilterMenu(title: "Years", choices: facets.years, selection: preference(\.filters.years)) { String($0) }
             if !kidsModePolicy.enabled {
+                LibraryFacetFilterMenu(title: "Genres", choices: facets.genres,
+                                       selection: preference(\.filters.genres)) { $0 }
                 LibraryFacetFilterMenu(title: "Content Ratings", choices: facets.contentRatings,
                                        selection: preference(\.filters.contentRatings)) { $0 }
                 LibraryFacetFilterMenu(title: "Tags", choices: facets.tags,

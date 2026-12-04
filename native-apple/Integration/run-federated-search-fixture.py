@@ -40,6 +40,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
     content_rating_facets = False
     language_facets = False
     tag_facets = False
+    genre_facets = False
     trailer_fallback = False
     personal_rating = False
     search_games = False
@@ -295,11 +296,13 @@ class FixtureHandler(BaseHTTPRequestHandler):
             if server == "alpha":
                 self.reply({"AudioLanguages": [{"Value": "eng", "Name": "English"}, {"Value": "jpn", "Name": "Japanese"}],
                             "SubtitleLanguages": [{"Value": "spa", "Name": "Spanish"}, {"Value": "fra", "Name": "French"}],
-                            "Tags": ["Ignored Modern Alpha"] if self.tag_facets else []})
+                            "Tags": ["Ignored Modern Alpha"] if self.tag_facets else [],
+                            "Genres": [{"Name": "Ignored Modern Genre"}] if self.genre_facets else []})
             else:
                 self.reply({"AudioLanguages": [{"Value": "eng", "Name": "English"}],
                             "SubtitleLanguages": [{"Value": "spa", "Name": "Spanish"}],
-                            "Tags": ["Festival"] if self.tag_facets else []})
+                            "Tags": ["Festival"] if self.tag_facets else [],
+                            "Genres": [{"Name": "Drama", "Id": "beta-drama"}] if self.genre_facets else []})
         elif self.content_rating_facets and path == "/Items/Filters" and server in ("alpha", "beta"):
             if query.get("ParentId") == ["excluded"] and server == "alpha":
                 self.send_error(503)
@@ -309,7 +312,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
                 return
             if server == "alpha":
                 self.reply({"Years": [2019, 2024], "OfficialRatings": ["G", "PG"],
-                            "Tags": ["Classic, Restored", "Archive"] if self.tag_facets else []})
+                            "Tags": ["Classic, Restored", "Archive"] if self.tag_facets else [],
+                            "Genres": ["Action, Adventure", "Mystery"] if self.genre_facets else []})
             else:
                 self.reply({"Years": [2024, 2026], "OfficialRatings": ["PG", "R"]})
         elif self.year_facets and path == "/Items/Filters" and server in ("alpha", "beta"):
@@ -793,6 +797,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
                     ("Alpha Japanese Audio", 2019, "PG", "jpn", "spa"),
                     ("Alpha French Subtitles", 2019, "PG", "eng", "fra"),
                     ("Alpha Newer Dialogue", 2024, "PG", "eng", "spa")]
+            if self.genre_facets:
+                rows.append(("Alpha Unselected Genre", 2019, "PG", "eng", "spa"))
         else:
             rows = [("Beta English and Spanish", 2019, "PG", "eng", "spa"),
                     ("Beta Mature Dialogue", 2019, "R", "eng", "spa")]
@@ -805,15 +811,23 @@ class FixtureHandler(BaseHTTPRequestHandler):
         row_tags = {"Alpha English and Spanish": "Classic, Restored",
                     "Alpha Japanese Audio": "Classic, Restored",
                     "Beta English and Spanish": "Festival"}
+        if self.genre_facets:
+            row_tags["Alpha Unselected Genre"] = "Classic, Restored"
+        genres = query.get("Genres", [""])[0].split("|")
+        row_genres = {"Alpha English and Spanish": "Action, Adventure",
+                      "Beta English and Spanish": "Drama",
+                      "Alpha Unselected Genre": "Mystery"}
         self.page([{"Id": f"{server}-dialogue-{index}", "Name": name, "Type": "Movie",
                     "ProductionYear": year, "OfficialRating": rating,
-                    "Tags": [row_tags.get(name, "Archive")] if self.tag_facets else []}
+                    "Tags": [row_tags.get(name, "Archive")] if self.tag_facets else [],
+                    "Genres": [row_genres.get(name, "Mystery")] if self.genre_facets else []}
                    for index, (name, year, rating, spoken, subtitle) in enumerate(rows)
                    if ("Years" not in query or str(year) in years)
                    and ("OfficialRatings" not in query or rating in ratings)
                    and ("AudioLanguages" not in query or spoken in audio)
                    and ("SubtitleLanguages" not in query or subtitle in subtitles)
-                   and ("Tags" not in query or row_tags.get(name, "Archive") in tags)])
+                   and ("Tags" not in query or row_tags.get(name, "Archive") in tags)
+                   and ("Genres" not in query or row_genres.get(name, "Mystery") in genres)])
 
     def content_rating_page(self, server, query):
         rows = [("G", 2019), ("PG", 2019)] if server == "alpha" else [("R", 2026)]
@@ -907,6 +921,7 @@ if __name__ == "__main__":
     parser.add_argument("--content-rating-facets", action="store_true")
     parser.add_argument("--language-facets", action="store_true")
     parser.add_argument("--tag-facets", action="store_true")
+    parser.add_argument("--genre-facets", action="store_true")
     parser.add_argument("--trailer-fallback", action="store_true")
     parser.add_argument("--personal-rating", action="store_true")
     parser.add_argument("--search-games", action="store_true")
@@ -932,9 +947,10 @@ if __name__ == "__main__":
     FixtureHandler.library_alphabet = args.library_alphabet
     FixtureHandler.merged_library_alphabet = args.merged_library_alphabet
     FixtureHandler.year_facets = args.year_facets
-    FixtureHandler.content_rating_facets = args.content_rating_facets or args.language_facets or args.tag_facets
-    FixtureHandler.language_facets = args.language_facets or args.tag_facets
-    FixtureHandler.tag_facets = args.tag_facets
+    FixtureHandler.tag_facets = args.tag_facets or args.genre_facets
+    FixtureHandler.language_facets = args.language_facets or FixtureHandler.tag_facets
+    FixtureHandler.content_rating_facets = args.content_rating_facets or FixtureHandler.language_facets
+    FixtureHandler.genre_facets = args.genre_facets
     FixtureHandler.trailer_fallback = args.trailer_fallback
     FixtureHandler.personal_rating = args.personal_rating
     FixtureHandler.search_games = args.search_games

@@ -13,6 +13,7 @@ struct LibraryBrowseFacets: Sendable {
         var audioLanguages: [Language] = []
         var subtitleLanguages: [Language] = []
         var tags: [String] = []
+        var genres: [String] = []
     }
 
     struct Language: Equatable, Sendable {
@@ -24,6 +25,7 @@ struct LibraryBrowseFacets: Sendable {
         case years = "year"
         case contentRatings = "contentRating"
         case tags = "label"
+        case genres = "genre"
         case audioLanguages = "audioLanguage"
         case subtitleLanguages = "subtitleLanguage"
 
@@ -72,7 +74,8 @@ struct LibraryBrowseFacets: Sendable {
     static func mediaValues(legacy: Values, modern: Values) -> Values {
         Values(years: legacy.years, contentRatings: legacy.contentRatings,
                audioLanguages: modern.audioLanguages, subtitleLanguages: modern.subtitleLanguages,
-               tags: legacy.tags.isEmpty ? modern.tags : legacy.tags)
+               tags: legacy.tags.isEmpty ? modern.tags : legacy.tags,
+               genres: legacy.genres.isEmpty ? modern.genres : legacy.genres)
     }
 
     private static func union(_ values: [Values]) -> Values {
@@ -80,7 +83,8 @@ struct LibraryBrowseFacets: Sendable {
                contentRatings: Set(values.flatMap(\.contentRatings).filter { !$0.isEmpty }).sorted(),
                audioLanguages: languageUnion(values.flatMap(\.audioLanguages)),
                subtitleLanguages: languageUnion(values.flatMap(\.subtitleLanguages)),
-               tags: Set(values.flatMap(\.tags).filter { !$0.isEmpty }).sorted())
+               tags: Set(values.flatMap(\.tags).filter { !$0.isEmpty }).sorted(),
+               genres: Set(values.flatMap(\.genres).filter { !$0.isEmpty }).sorted())
     }
 
     private static func languageUnion(_ languages: [Language]) -> [Language] {
@@ -129,21 +133,23 @@ struct LibraryBrowseFacets: Sendable {
                 values = Values(contentRatings: entries.compactMap(\.title))
             case .tags:
                 values = Values(tags: entries.compactMap(\.title))
+            case .genres:
+                values = Values(genres: entries.compactMap(\.title))
             case .audioLanguages:
                 values = Values(audioLanguages: entries.compactMap { language(value: $0.key, label: $0.title) })
             case .subtitleLanguages:
                 values = Values(subtitleLanguages: entries.compactMap { language(value: $0.key, label: $0.title) })
             }
         } else if facet.isLanguage {
-            let response = try decoder.decode(LanguageResponse.self, from: data)
+            let response = try decoder.decode(ModernMediaResponse.self, from: data)
             values = Values(audioLanguages: response.audio.compactMap(\.language),
                             subtitleLanguages: response.subtitles.compactMap(\.language),
-                            tags: response.tags.compactMap(\.value))
+                            tags: response.tags.compactMap(\.value), genres: response.genres.compactMap(\.name))
         } else {
-            let response = try decoder.decode(MediaResponse.self, from: data)
+            let response = try decoder.decode(LegacyMediaResponse.self, from: data)
             values = Values(years: response.years.compactMap(\.value),
                             contentRatings: response.ratings.compactMap(\.value),
-                            tags: response.tags.compactMap(\.value))
+                            tags: response.tags.compactMap(\.value), genres: response.genres.compactMap(\.value))
         }
         return union([values])
     }
@@ -172,33 +178,52 @@ struct LibraryBrowseFacets: Sendable {
         }
     }
 
-    private struct MediaResponse: Decodable {
+    private struct LegacyMediaResponse: Decodable {
         let years: [Year]
         let ratings: [TextValue]
         let tags: [TextValue]
+        let genres: [TextValue]
 
-        enum CodingKeys: String, CodingKey { case years = "Years", ratings = "OfficialRatings", tags = "Tags" }
+        enum CodingKeys: String, CodingKey {
+            case years = "Years", ratings = "OfficialRatings", tags = "Tags", genres = "Genres"
+        }
 
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             years = (try? container.decode([Year].self, forKey: .years)) ?? []
             ratings = (try? container.decode([TextValue].self, forKey: .ratings)) ?? []
             tags = (try? container.decode([TextValue].self, forKey: .tags)) ?? []
+            genres = (try? container.decode([TextValue].self, forKey: .genres)) ?? []
         }
     }
 
-    private struct LanguageResponse: Decodable {
+    private struct ModernMediaResponse: Decodable {
         let audio: [Entry]
         let subtitles: [Entry]
         let tags: [TextValue]
+        let genres: [NamedGenre]
 
-        enum CodingKeys: String, CodingKey { case audio = "AudioLanguages", subtitles = "SubtitleLanguages", tags = "Tags" }
+        enum CodingKeys: String, CodingKey {
+            case audio = "AudioLanguages", subtitles = "SubtitleLanguages", tags = "Tags", genres = "Genres"
+        }
 
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             audio = (try? container.decode([Entry].self, forKey: .audio)) ?? []
             subtitles = (try? container.decode([Entry].self, forKey: .subtitles)) ?? []
             tags = (try? container.decode([TextValue].self, forKey: .tags)) ?? []
+            genres = (try? container.decode([NamedGenre].self, forKey: .genres)) ?? []
+        }
+
+        struct NamedGenre: Decodable {
+            let name: String?
+
+            enum CodingKeys: String, CodingKey { case name = "Name" }
+
+            init(from decoder: Decoder) throws {
+                let container = try? decoder.container(keyedBy: CodingKeys.self)
+                name = try? container?.decode(String.self, forKey: .name)
+            }
         }
 
         struct Entry: Decodable {

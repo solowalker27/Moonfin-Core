@@ -391,6 +391,8 @@ struct LibraryItemsView: View {
             let facets = facetOptions.choices(for: facetSources)
             LibraryFacetFilterMenu(title: "Years", choices: facets.years, selection: option(\.filters.years)) { String($0) }
             if !kidsModePolicy.enabled {
+                LibraryFacetFilterMenu(title: "Genres", choices: facets.genres,
+                                       selection: option(\.filters.genres)) { $0 }
                 LibraryFacetFilterMenu(title: "Content Ratings", choices: facets.contentRatings,
                                        selection: option(\.filters.contentRatings)) { $0 }
                 LibraryFacetFilterMenu(title: "Tags", choices: facets.tags,

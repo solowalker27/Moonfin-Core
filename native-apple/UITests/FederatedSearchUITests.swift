@@ -287,6 +287,40 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
+    func testMergedGenreSelectionsCombineWithTagsAndAudio() throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_MERGED_GENRE_FACETS_FIXTURE"] == "1" else {
+            throw XCTSkip("Run this test with the local merged Genres fixture.")
+        }
+        let app = try launchWithTwoOpenServers(usingPublicProfiles: true)
+        tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)
+        let merged = app.descendants(matching: .any)["catalog.merged-library.movies"].firstMatch
+        if !merged.waitForExistence(timeout: 3) {
+            tap(app.buttons["catalog.libraries.scope"])
+            tap(app.descendants(matching: .any)["Merge Movie and TV Libraries"].firstMatch)
+        }
+        tap(merged)
+        let alpha = app.buttons["Alpha English and Spanish"]
+        let beta = app.buttons["Beta English and Spanish"]
+        let outsideGenres = app.buttons["Alpha Unselected Genre"]
+        XCTAssertTrue(alpha.waitForExistence(timeout: 10), app.debugDescription)
+
+        let options = app.buttons["catalog.merged.view-options"]
+        for (group, choice) in [("Audio Language", "English"), ("Tags", "Classic, Restored"), ("Tags", "Festival"),
+                                ("Genres", "Action, Adventure"), ("Genres", "Drama")] {
+            if choice == "Action, Adventure" { XCTAssertTrue(outsideGenres.waitForExistence(timeout: 10), app.debugDescription) }
+            tap(options)
+            if !app.buttons[choice].firstMatch.exists { tap(app.buttons[group].firstMatch) }
+            if group == "Genres" { XCTAssertFalse(app.buttons["Ignored Modern Genre"].exists) }
+            tap(app.buttons[choice].firstMatch)
+        }
+        XCTAssertTrue(alpha.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(beta.exists)
+        XCTAssertFalse(outsideGenres.exists)
+        XCTAssertFalse(app.buttons["Alpha Japanese Audio"].exists)
+        XCTAssertFalse(app.buttons["Alpha French Subtitles"].exists)
+    }
+
+    @MainActor
     func testLibraryAlphabetJumpsThroughAuthenticatedTitlePages() throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_LIBRARY_ALPHABET_FIXTURE"] == "1" else {
             throw XCTSkip("Run this test with the local library alphabet fixture.")
@@ -1333,10 +1367,16 @@ final class FederatedSearchUITests: XCTestCase {
         tap(addressField)
         addressField.typeText(address.absoluteString)
         if usingPublicProfiles {
+            XCTAssertEqual(addressField.value as? String, address.absoluteString)
             let browse = app.buttons["login.publicProfiles"]
             scrollTo(browse, in: app)
             tap(browse)
             let profile = app.buttons["fixture-viewer"]
+            if !profile.waitForExistence(timeout: 3) {
+                scrollTo(browse, in: app)
+                browse.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.5)).tap()
+            }
+            XCTAssertTrue(profile.waitForExistence(timeout: 10), app.debugDescription)
             tap(profile)
             if address.lastPathComponent == "alpha" {
                 let pin = app.secureTextFields["profilePIN.verify"]
