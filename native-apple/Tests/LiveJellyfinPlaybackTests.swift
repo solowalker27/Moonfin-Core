@@ -60,14 +60,16 @@ final class LiveJellyfinPlaybackTests: XCTestCase {
         let playback = NativePlayerSession(request: playbackRequest)
         defer { playback.stop() }
         await playback.start()
-        try await waitForPlayback(playback) { (17.95..<19).contains($0) && playback.player.rate > 0 }
         let playSession = try XCTUnwrap(playback.resolvedPlaySessionID)
-
-        playback.player.pause()
-        try await waitForPlayback(playback) { $0 >= 17.95 && playback.player.timeControlStatus == .paused }
-        playback.player.play()
-        try await waitForPlayback(playback) { (13.95..<15.5).contains($0) && playback.player.rate > 0 }
-        XCTAssertEqual(playback.resolvedPlaySessionID, playSession)
+        for attempt in 0..<4 {
+            if attempt > 0 { await playback.seekFromNavigation(to: 18) }
+            try await waitForPlayback(playback) { (17.95..<19).contains($0) && playback.player.rate > 0 }
+            playback.player.pause()
+            try await waitForPlayback(playback) { $0 >= 17.95 && playback.player.timeControlStatus == .paused }
+            playback.player.play()
+            try await waitForPlayback(playback) { (13.95..<15.5).contains($0) && playback.player.rate > 0 }
+            XCTAssertEqual(playback.resolvedPlaySessionID, playSession)
+        }
 
         playback.stop()
         let position = try await waitForPosition(media, on: server, in: 139_500_000...155_000_000)

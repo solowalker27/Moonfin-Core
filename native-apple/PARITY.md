@@ -160,6 +160,8 @@ The signed iPhone regression on `ae38ee889` passed 811 tests with 72 opt-in skip
 
 ## Live Jellyfin verification
 
+The signed stock Jellyfin 12.4 run on the Unpause rate correction passed 14 tests, including real EDL and subtitle download, four pause/resume cycles on the original PlaySessionID, and immediate Pause cancellation.
+
 The signed iPhone run on `fc6a305e7` passed all 15 opt-in tests against Jellyfin 12.4 with the EDL plugin. It included direct and forced HLS playback with EDL, a live bitrate change and restore, external captions across cuts, playlists, Smart Downloads and two-session SyncPlay.
 
 The iPhone simulator passed four opt-in playback tests against Jellyfin 12.4 and the actual EDL plugin. Direct playback used the selected version’s sidecar, applied cuts and mute, and persisted resume on the original timeline. Forced HLS retained the edit timing. A title without a sidecar played normally. A real external SRT cue rendered in AVPlayer direct playback and cleared after seeking outside the cue.

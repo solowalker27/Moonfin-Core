@@ -1498,9 +1498,15 @@ final class NativePlayerSession {
         let attempt = generation
         Task { [weak self, weak item] in
             guard let self, let item, self.generation == attempt, self.player.currentItem === item,
-                  self.player.timeControlStatus != .paused, abs(self.currentMediaTime - current) < 0.5 else { return }
+                  Self.canCompleteUnpauseRewind(requestedRate: self.player.rate, position: self.currentMediaTime,
+                                                anchor: current) else { return }
             await self.seekFromNavigation(to: target)
         }
+    }
+
+    static func canCompleteUnpauseRewind(requestedRate: Float, position: Double, anchor: Double) -> Bool {
+        // AVPlayer can briefly report paused while a positive requested rate buffers.
+        requestedRate > 0 && abs(position - anchor) < 0.5
     }
 
     private func mediaSelectionChanged(for item: AVPlayerItem) {

@@ -18,6 +18,33 @@ final class PlaybackUnpauseRewindTests: XCTestCase {
     }
 
     @MainActor
+    func testDeferredRewindFollowsTheRequestedRateAndKeepsTheResumeAnchor() {
+        XCTAssertTrue(NativePlayerSession.canCompleteUnpauseRewind(requestedRate: 1, position: 18, anchor: 18))
+        XCTAssertFalse(NativePlayerSession.canCompleteUnpauseRewind(requestedRate: 0, position: 18, anchor: 18))
+        XCTAssertFalse(NativePlayerSession.canCompleteUnpauseRewind(requestedRate: 1, position: 21, anchor: 18))
+    }
+
+    @MainActor
+    func testPausingAgainBeforeTheQueuedRewindKeepsTheCurrentPosition() async throws {
+        let session = try fixture(start: 125_000_000, edit: "6 9 0")
+        defer { session.stop() }
+        await session.start()
+        try await waitFor { session.player.rate > 0 }
+
+        session.player.pause()
+        try await waitFor { session.player.timeControlStatus == .paused }
+        let pausedPosition = session.navigationPosition
+        session.player.play()
+        session.player.pause()
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(session.player.rate, 0)
+        XCTAssertEqual(session.navigationPosition, pausedPosition, accuracy: 0.1)
+
+        session.player.play()
+        try await waitFor { session.player.rate > 0 && (8.95..<10.5).contains(session.navigationPosition) }
+    }
+
+    @MainActor
     func testPausedNativeScrubKeepsTheSelectedTimeWhenPlaybackResumes() async throws {
         let session = try fixture(start: 85_000_000)
         defer { session.stop() }
