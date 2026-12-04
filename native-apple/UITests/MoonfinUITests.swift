@@ -39,6 +39,7 @@ final class MoonfinUITests: XCTestCase {
         let next = app.buttons["setup.appearance.continue"]
         XCTAssertTrue(next.waitForExistence(timeout: timeout))
         next.tap()
+        continueThroughMediaBar(in: app)
         let homeNext = app.buttons["setup.homeRows.continue"]
         XCTAssertTrue(homeNext.waitForExistence(timeout: timeout))
         homeNext.tap()
@@ -66,6 +67,7 @@ final class MoonfinUITests: XCTestCase {
         let appearanceContinue = app.buttons["setup.appearance.continue"]
         XCTAssertTrue(appearanceContinue.waitForExistence(timeout: timeout))
         appearanceContinue.tap()
+        continueThroughMediaBar(in: app)
 
         let preview = element("setup.homeRows.preview", in: app)
         XCTAssertTrue(preview.waitForExistence(timeout: timeout))
@@ -105,12 +107,17 @@ final class MoonfinUITests: XCTestCase {
         let appearanceContinue = app.buttons["setup.appearance.continue"]
         XCTAssertTrue(appearanceContinue.waitForExistence(timeout: timeout))
         appearanceContinue.tap()
+        continueThroughMediaBar(in: app)
         let back = app.buttons["setup.homeRows.back"]
         XCTAssertTrue(back.waitForExistence(timeout: timeout))
         XCTAssertTrue(back.isHittable)
         back.tap()
+        let mediaBarBack = app.buttons["setup.mediaBar.back"]
+        XCTAssertTrue(mediaBarBack.waitForExistence(timeout: timeout))
+        mediaBarBack.tap()
         XCTAssertTrue(appearanceContinue.waitForExistence(timeout: timeout))
         appearanceContinue.tap()
+        continueThroughMediaBar(in: app)
 
         let style = element("setup.homeRows.preview", in: app)
         XCTAssertTrue(style.waitForExistence(timeout: timeout))
@@ -137,9 +144,15 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(saved.value as? String, initial)
     }
 
+    private func continueThroughMediaBar(in app: XCUIApplication) {
+        let next = app.buttons["setup.mediaBar.continue"]
+        XCTAssertTrue(next.waitForExistence(timeout: timeout))
+        next.tap()
+    }
+
     func testSetupDetailStyleChangesTheTitlePageAndSettingsCanSwitchIt() {
         let app = launchDemo(extraArguments: ["--fresh"])
-        for id in ["setup.continue", "setup.appearance.continue", "setup.homeRows.continue"] {
+        for id in ["setup.continue", "setup.appearance.continue", "setup.mediaBar.continue", "setup.homeRows.continue"] {
             let next = app.buttons[id]
             XCTAssertTrue(next.waitForExistence(timeout: timeout))
             next.tap()
@@ -206,7 +219,7 @@ final class MoonfinUITests: XCTestCase {
 
     func testClassicAndPremierePreviewAndUseTheSamePlaybackAndFavorites() {
         let app = launchDemo(extraArguments: ["--fresh"])
-        for id in ["setup.continue", "setup.appearance.continue", "setup.homeRows.continue"] {
+        for id in ["setup.continue", "setup.appearance.continue", "setup.mediaBar.continue", "setup.homeRows.continue"] {
             let next = app.buttons[id]
             XCTAssertTrue(next.waitForExistence(timeout: timeout))
             next.tap()
@@ -334,7 +347,7 @@ final class MoonfinUITests: XCTestCase {
 
     private func launchDemoWithDetailStyle(_ style: String, title: String) -> XCUIApplication {
         let app = launchDemo(extraArguments: ["--fresh"])
-        for id in ["setup.continue", "setup.appearance.continue", "setup.homeRows.continue"] {
+        for id in ["setup.continue", "setup.appearance.continue", "setup.mediaBar.continue", "setup.homeRows.continue"] {
             let next = app.buttons[id]
             XCTAssertTrue(next.waitForExistence(timeout: timeout))
             next.tap()
@@ -483,7 +496,7 @@ final class MoonfinUITests: XCTestCase {
     func testPremiereCanBePreviewedAndSkippedAtTheLargestTextSize() {
         let app = launchDemo(extraArguments: ["--fresh", "-UIPreferredContentSizeCategoryName",
                                                "UICTContentSizeCategoryAccessibilityXXXL"])
-        for id in ["setup.continue", "setup.appearance.continue", "setup.homeRows.continue"] {
+        for id in ["setup.continue", "setup.appearance.continue", "setup.mediaBar.continue", "setup.homeRows.continue"] {
             let next = app.buttons[id]
             XCTAssertTrue(next.waitForExistence(timeout: timeout))
             next.tap()

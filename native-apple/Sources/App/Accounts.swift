@@ -418,14 +418,16 @@ final class Accounts {
 }
 
 struct WelcomeView: View {
-    private enum Step { case welcome, appearance, homeRows, detailStyle }
+    private enum Step { case welcome, appearance, mediaBar, homeRows, detailStyle }
 
     var detailAccountID: String? = nil
     let skip: (() -> Void)?
     let proceed: () -> Void
     @State private var step = Step.welcome
+    @State private var mediaBarDraft: NativeMediaBarMode?
     @State private var homeRowsDraft: NativeHomeRowsStyle?
     @State private var detailStyleDraft: NativeDetailStyle?
+    @AppStorage(NativeMediaBarPreferences.storageKey) private var mediaBarData = Data()
     @AppStorage(NativeHomeRowsStyle.storageKey) private var homeRowsStyle = NativeHomeRowsStyle.classic
     @AppStorage(NativeDetailStylePreferences.storageKey) private var detailStyleData = Data()
 
@@ -434,14 +436,23 @@ struct WelcomeView: View {
         case .welcome:
             welcome
         case .appearance:
-            NativeSetupAppearanceView(back: { step = .welcome }, skip: skip ?? proceed, proceed: { step = .homeRows })
+            NativeSetupAppearanceView(back: { step = .welcome }, skip: skip ?? proceed, proceed: { step = .mediaBar })
+        case .mediaBar:
+            NativeSetupMediaBarView(selection: Binding(get: { mediaBarDraft ?? savedMediaBar }, set: { mediaBarDraft = $0 }),
+                homeRowsStyle: homeRowsDraft ?? homeRowsStyle,
+                back: { step = .appearance }, skip: skip ?? proceed, proceed: { step = .homeRows })
         case .homeRows:
             NativeSetupHomeRowsView(selection: Binding(get: { homeRowsDraft ?? homeRowsStyle }, set: { homeRowsDraft = $0 }),
-                back: { step = .appearance }, skip: skip ?? proceed, proceed: { step = .detailStyle })
+                back: { step = .mediaBar }, skip: skip ?? proceed, proceed: { step = .detailStyle })
         case .detailStyle:
             NativeSetupDetailStyleView(selection: Binding(get: { detailStyleDraft ?? savedDetailStyle }, set: { detailStyleDraft = $0 }),
                 back: { step = .homeRows }, skip: skip ?? proceed, proceed: finishChoices)
         }
+    }
+
+    private var savedMediaBar: NativeMediaBarMode {
+        guard let detailAccountID else { return .moonfin }
+        return NativeMediaBarPreferences(data: mediaBarData).mode(for: detailAccountID)
     }
 
     private var savedDetailStyle: NativeDetailStyle {
@@ -450,6 +461,11 @@ struct WelcomeView: View {
     }
 
     private func finishChoices() {
+        if let mediaBarDraft {
+            var preferences = NativeMediaBarPreferences(data: mediaBarData)
+            preferences.set(mediaBarDraft, for: detailAccountID)
+            mediaBarData = preferences.data
+        }
         if let homeRowsDraft { homeRowsStyle = homeRowsDraft }
         if let detailStyleDraft {
             var preferences = NativeDetailStylePreferences(data: detailStyleData)

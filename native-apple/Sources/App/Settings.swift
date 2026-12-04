@@ -9,6 +9,7 @@ struct MoonfinSettingsView: View {
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @AppStorage("appearance") private var appearance = Appearance.system
     @AppStorage(NativeHomeRowsStyle.storageKey) private var homeRowsStyle = NativeHomeRowsStyle.classic
+    @AppStorage(NativeMediaBarPreferences.storageKey) private var mediaBarData = Data()
     @AppStorage(NativeDetailStylePreferences.storageKey) private var detailStyleData = Data()
     @AppStorage(NativeBuiltInTheme.storageKey) private var builtInTheme = NativeBuiltInTheme.moonfin
     @AppStorage(ThemeStoreLibrary.storageKey) private var themeData = Data()
@@ -46,6 +47,17 @@ struct MoonfinSettingsView: View {
     private var calendarContext: MoonbaseFeatureContext? {
         guard kidsModePolicy.allows(.calendar) else { return nil }
         return accounts.featureMoonbaseContext(for: accounts.active)
+    }
+
+    private var mediaBarMode: Binding<NativeMediaBarMode> {
+        let accountID = accounts.active?.accountID ?? "demo"
+        return Binding(get: {
+            NativeMediaBarPreferences(data: mediaBarData).mode(for: accountID)
+        }, set: { mode in
+            var preferences = NativeMediaBarPreferences(data: mediaBarData)
+            preferences.set(mode, for: accountID)
+            mediaBarData = preferences.data
+        })
     }
 
     private var detailStyle: Binding<NativeDetailStyle> {
@@ -255,6 +267,20 @@ struct MoonfinSettingsView: View {
                     .accessibilityValue(name)
                 }
                 .accessibilityIdentifier("settings.appTheme")
+                NavigationLink {
+                    List {
+                        NativeMediaBarChoices(selection: mediaBarMode, accessibilityPrefix: "settings.mediaBar.mode")
+                    }
+                    .navigationTitle("Media Bar")
+                } label: {
+                    LabeledContent {
+                        mediaBarMode.wrappedValue.title
+                    } label: {
+                        Text("Media Bar")
+                    }
+                    .accessibilityValue(mediaBarMode.wrappedValue.title)
+                }
+                .accessibilityIdentifier("settings.mediaBar")
                 NavigationLink {
                     List {
                         NativeHomeRowsChoices(selection: $homeRowsStyle, accessibilityPrefix: "settings.homeRows.style")

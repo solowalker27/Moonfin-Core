@@ -81,6 +81,7 @@ struct HomeView: View {
     @AppStorage("hiddenHomeTitles") private var hiddenTitles = Data()
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
     @AppStorage(NativeHomeRowsStyle.storageKey) private var rowStyle = NativeHomeRowsStyle.classic
+    @AppStorage(NativeMediaBarPreferences.storageKey) private var mediaBarData = Data()
     @AppStorage(ReleaseCalendarPreferences.storageKey) private var calendarPreferencesData = Data()
     @AppStorage("calendarIncludeUnmonitored") private var includesUnmonitoredReleases = false
     @AppStorage("calendarSpoilerSafe") private var hidesReleaseSpoilers = false
@@ -111,6 +112,8 @@ struct HomeView: View {
     private var accountID: String { catalog.server?.session.accountID ?? "demo" }
     private var visibility: HomeVisibility { catalog.isDemo ? demoVisibility : HomeVisibility(data: hiddenTitles) }
     private var layout: HomeLayout { HomeLayout(data: layoutData) }
+    private var mediaBarMode: NativeMediaBarMode { NativeMediaBarPreferences(data: mediaBarData).mode(for: accountID) }
+    private var mediaBarHeight: CGFloat? { mediaBarMode.cardHeight(relativeTo: heroHeight) }
     private var pinnedLibraries: [MediaItem] { layout.pinned(in: catalog.libraries, accountID: accountID) }
 
     private var federatedActivitySources: [ServerSession] {
@@ -465,7 +468,7 @@ struct HomeView: View {
         let preferred = layout.enabledRows(defaults: ids, accountID: accountID)
         return kidsModePolicy.homeRows(preferred, libraries: catalog.libraries).filter { id in
             switch id {
-            case HomeLayout.featured: catalog.featured != nil
+            case HomeLayout.featured: catalog.featured != nil && mediaBarHeight != nil
             case HomeLayout.pinnedLibraries: !pinnedLibraries.isEmpty
             default:
                 if let section = HomeReleaseSection(rawValue: id) {
@@ -534,8 +537,8 @@ struct HomeView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 24) {
                         ForEach(rows, id: \.self) { row in
-                            if row == HomeLayout.featured, let featured = catalog.featured {
-                                hero(featured)
+                            if row == HomeLayout.featured, let featured = catalog.featured, let mediaBarHeight {
+                                hero(featured, height: mediaBarHeight)
                             } else if row == HomeLayout.pinnedLibraries {
                                 pinnedShelf
                             } else if let hits = activity[row] {
@@ -916,30 +919,11 @@ struct HomeView: View {
         }
     }
 
-    private func hero(_ item: MediaItem) -> some View {
+    private func hero(_ item: MediaItem, height: CGFloat) -> some View {
         Button {
             open(catalog.resolved(item))
         } label: {
-            MediaArtwork(catalog: catalog, item: item, wide: true, prominent: true)
-                .frame(height: heroHeight)
-                .overlay {
-                    LinearGradient(colors: [.clear, .black.opacity(0.12), .black.opacity(0.9)], startPoint: .top, endPoint: .bottom)
-                        .accessibilityHidden(true)
-                }
-                .overlay(alignment: .bottomLeading) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(item.name)
-                            .font(.largeTitle.weight(.bold))
-                            .lineLimit(2)
-                        if !item.metadata.isEmpty {
-                            Text(item.metadata).font(.subheadline.weight(.medium)).foregroundStyle(.white.opacity(0.86))
-                        }
-                    }
-                    .multilineTextAlignment(.leading)
-                    .foregroundStyle(.white)
-                    .padding(CatalogLayout.inset)
-                }
-                .clipShape(.rect(cornerRadius: 24))
+            NativeMediaBarCard(catalog: catalog, item: item, mode: mediaBarMode, height: height, inset: CatalogLayout.inset)
         }
         #if os(tvOS)
         .buttonStyle(.card)

@@ -42,6 +42,7 @@ private struct MoonfinRootView: View {
     let fresh: Bool
     @AppStorage("finishedWelcome") private var finishedWelcome = false
     @AppStorage(NativeDetailStylePreferences.storageKey) private var detailStyleData = Data()
+    @AppStorage(NativeMediaBarPreferences.storageKey) private var mediaBarData = Data()
     @State private var finishedDemoWelcome = false
 
     var body: some View {
@@ -77,6 +78,8 @@ private struct MoonfinRootView: View {
             guard !demo, let id else { return }
             var preferences = NativeDetailStylePreferences(data: detailStyleData)
             if preferences.claimSetupChoice(for: id) { detailStyleData = preferences.data }
+            var mediaBar = NativeMediaBarPreferences(data: mediaBarData)
+            if mediaBar.claimSetupChoice(for: id) { mediaBarData = mediaBar.data }
         }
         .alert("Saved Accounts", isPresented: Binding(
             get: { accounts.error != nil },

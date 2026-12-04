@@ -96,7 +96,7 @@ struct NativeHomeRowsChoices: View {
     }
 }
 
-private struct NativeHomeRowsPreview: View {
+struct NativeHomeRowsPreview: View {
     let style: NativeHomeRowsStyle
     @State private var catalog = CatalogModel.demo()
 
