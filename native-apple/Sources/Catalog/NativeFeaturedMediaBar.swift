@@ -58,6 +58,7 @@ struct NativeFeaturedMediaBar: View {
     @Binding var selection: FeaturedMediaBarSelection
     var onFocusChanged: ((Bool) -> Void)? = nil
     var previewPlayer: AVPlayer? = nil
+    var releaseBadges: [String: NativeMediaBarReleaseBadge] = [:]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(tvOS)
     @FocusState private var focused: String?
@@ -130,7 +131,8 @@ struct NativeFeaturedMediaBar: View {
         .buttonStyle(.plain)
         #endif
         .accessibilityLabel(item.name)
-        .accessibilityValue(active && previewPlayer != nil ? Text("Trailer playing") : Text(""))
+        .accessibilityValue(NativeMediaBarReleaseBadge.accessibilityValue(badge: active ? releaseBadges[item.id] : nil,
+                                                                          playingTrailer: active && previewPlayer != nil))
         .accessibilityHint(active ? "Opens details" : "Shows in Media Bar")
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier(active ? "catalog.featured" : "home.mediaBar.\(mode.id).\(item.id)")
@@ -167,12 +169,14 @@ struct NativeFeaturedMediaBar: View {
         let available = max(140, viewportWidth - 2 * inset)
         let width = active ? (titles.count == 1 ? available : available * 0.68) : max(68, available * 0.22)
         return titleArtwork(item, wide: true, width: width, height: height * (active ? 0.94 : 0.79),
-                            titleFont: active ? .title2 : .caption, previewPlayer: active ? previewPlayer : nil)
+                            titleFont: active ? .title2 : .caption, previewPlayer: active ? previewPlayer : nil,
+                            releaseBadge: active ? releaseBadges[item.id] : nil)
             .clipShape(.rect(cornerRadius: active ? 20 : 12))
     }
 
     private func titleArtwork(_ item: NativeMediaBarSlide, wide: Bool, width: CGFloat, height: CGFloat,
-                              titleFont: Font, previewPlayer: AVPlayer? = nil) -> some View {
+                              titleFont: Font, previewPlayer: AVPlayer? = nil,
+                              releaseBadge: NativeMediaBarReleaseBadge? = nil) -> some View {
         NativeMediaBarArtwork(catalog: catalog, slide: item, wide: wide)
             .frame(width: width, height: height)
             .mediaBarPreviewVideo(previewPlayer)
@@ -181,11 +185,12 @@ struct NativeFeaturedMediaBar: View {
                     .accessibilityHidden(true)
             }
             .overlay(alignment: .bottomLeading) {
-                Text(item.name)
-                    .font(titleFont.bold())
-                    .lineLimit(2)
-                    .foregroundStyle(.white)
-                    .padding(10)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(item.name).font(titleFont.bold()).lineLimit(2)
+                    if let releaseBadge { NativeMediaBarReleaseLine(badge: releaseBadge) }
+                }
+                .foregroundStyle(.white)
+                .padding(10)
             }
     }
 }

@@ -167,6 +167,13 @@ enum PlexCatalog {
                 guard let section = sectionKey(parent.id) else { throw MediaServerError.invalidURL }
                 return paged(route("/library/sections/\(section)/all", ("type", "4"), ("sort", "originallyAvailableAt:desc")),
                              limit: NativeMediaBarQuery.episodeLimit)
+            case .releaseEpisodes(let target):
+                switch target {
+                case .series(let id, _):
+                    return try route(metadata(id, suffix: "/allLeaves"), ("sort", "originallyAvailableAt:desc"))
+                case .season(let id):
+                    return try paged(route(metadata(id, suffix: "/children")), limit: 200)
+                }
             case .series(let ids):
                 guard !ids.isEmpty, ids.count <= NativeMediaBarQuery.titleLimit, ids.allSatisfy(\.isPlexNumber) else {
                     throw MediaServerError.invalidURL

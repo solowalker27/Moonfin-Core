@@ -29,6 +29,13 @@ struct HomeView: View {
         let location: ExternalChartLocation
     }
 
+    private struct FeaturedReleaseLoad: Equatable {
+        let session: ServerSession
+        let seriesIDs: [String]
+        let days: NativeMediaBarSourceSettings.ReleaseDays
+        let revision: Int
+    }
+
     private struct FeaturedSourceLoad: Equatable {
         let session: ServerSession
         let settings: NativeMediaBarSourceSettings
@@ -95,6 +102,7 @@ struct HomeView: View {
     let open: (MediaItem) -> Void
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.kidsModePolicy) private var kidsModePolicy
+    @Environment(\.catalogIsAtRoot) private var atCatalogRoot
     @Environment(\.calendar) private var calendar
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.locale) private var locale
@@ -112,6 +120,7 @@ struct HomeView: View {
     @State private var featuredSelection = FeaturedMediaBarSelection()
     @State private var featuredSource: (FeaturedSourceLoad, [NativeMediaBarSlide])?
     @State private var featuredOutsideTitle: NativeMediaBarSlide?
+    @State private var featuredReleases: (FeaturedReleaseLoad, [String: NativeMediaBarReleaseBadge])?
     @State private var editingLayout = false
     @State private var supplements: [HomeSupplement: [MediaItem]] = [:]
     @State private var recommendations: [HomeRecommendationShelf] = []
@@ -164,6 +173,22 @@ struct HomeView: View {
         guard featuredSourceSettings != nil else { return catalog.featuredTitles.map(NativeMediaBarSlide.local) }
         guard let featuredSourceLoad, let featuredSource, featuredSource.0 == featuredSourceLoad else { return [] }
         return featuredSource.1
+    }
+
+    private var featuredReleaseLoad: FeaturedReleaseLoad? {
+        guard allowsFeaturedRotation, atCatalogRoot, !kidsModePolicy.enabled, mediaBarMode.supportsReleaseBadges,
+              layout.isEnabled(row: HomeLayout.featured, accountID: accountID),
+              NativeMediaBarPreferences(data: mediaBarData).showsReleaseBadges(for: accountID),
+              let session = catalog.server?.session, accounts.active == session else { return nil }
+        let ids = NativeMediaBarReleaseBadge.seriesIDs(in: featuredTitles)
+        guard !ids.isEmpty else { return nil }
+        return FeaturedReleaseLoad(session: session, seriesIDs: ids, days: featuredSourceSettings?.releaseDays ?? .thirty,
+                                   revision: max(1, catalog.homeRevision))
+    }
+
+    private var featuredReleaseBadges: [String: NativeMediaBarReleaseBadge] {
+        guard let featuredReleaseLoad, let featuredReleases, featuredReleases.0 == featuredReleaseLoad else { return [:] }
+        return featuredReleases.1
     }
 
     private var pinnedLibraries: [MediaItem] { layout.pinned(in: catalog.libraries, accountID: accountID) }
@@ -758,6 +783,7 @@ struct HomeView: View {
         }
         .task { await catalog.loadHome() }
         .task(id: featuredSourceLoad) { await loadFeaturedSource(featuredSourceLoad) }
+        .task(id: featuredReleaseLoad) { await loadFeaturedReleases(featuredReleaseLoad) }
         .task(id: federatedActivityLoad(for: HomeLayout.resume)) {
             await loadFederatedActivity(federatedActivityLoad(for: HomeLayout.resume), row: HomeLayout.resume)
         }
@@ -1059,6 +1085,14 @@ struct HomeView: View {
                                                                          count: request.settings.itemCount))
     }
 
+    private func loadFeaturedReleases(_ request: FeaturedReleaseLoad?) async {
+        guard let request, let server = catalog.server, request.session == server.session,
+              featuredReleases?.0 != request else { return }
+        let badges = await server.mediaBarReleaseBadges(seriesIDs: request.seriesIDs, days: request.days)
+        guard !Task.isCancelled, featuredReleaseLoad == request else { return }
+        featuredReleases = (request, badges)
+    }
+
     private func openFeatured(_ slide: NativeMediaBarSlide) {
         if let item = slide.localItem {
             open(catalog.resolved(item))
@@ -1071,7 +1105,7 @@ struct HomeView: View {
         let preferences = NativeMediaBarPreferences(data: mediaBarData)
         return NativeHomeMediaBar(catalog: catalog, titles: featuredTitles, mode: mediaBarMode,
                            height: height, inset: CatalogLayout.inset, options: preferences.rotation(for: accountID),
-                           previewOptions: preferences.preview(for: accountID),
+                           previewOptions: preferences.preview(for: accountID), releaseBadges: featuredReleaseBadges,
                            browsingHome: allowsFeaturedRotation && !editingLayout, open: openFeatured, selection: $featuredSelection)
     }
 

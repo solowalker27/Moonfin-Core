@@ -124,13 +124,21 @@ struct NativeMediaBarSourceSettings: Codable, Equatable, Sendable {
         }
     }
 
+    static func isPresentEpisode(_ item: MediaItem) -> Bool {
+        item.type == "Episode" && normalized(item.locationType) != "virtual"
+            && item.isVirtualItem != true && item.isMissing != true && item.isPlaceholder != true
+    }
+
+    static func recentlyAired(_ episode: MediaItem, now: Date, days: ReleaseDays) -> Date? {
+        guard isPresentEpisode(episode), let released = date(episode.premiereDate),
+              (days.lowerBound(from: now)...now).contains(released) else { return nil }
+        return released
+    }
+
     static func recentSeriesIDs(in episodes: [MediaItem], now: Date, days: ReleaseDays) -> [String] {
-        let first = days.lowerBound(from: now)
         let present = episodes.compactMap { episode -> (id: String, airDate: Date)? in
-            guard episode.type == "Episode", normalized(episode.locationType) != "virtual",
-                  episode.isVirtualItem != true, episode.isMissing != true, episode.isPlaceholder != true,
-                  let id = episode.seriesID, !id.isEmpty, !id.contains(","),
-                  let aired = date(episode.premiereDate), (first...now).contains(aired) else { return nil }
+            guard let id = episode.seriesID, !id.isEmpty, !id.contains(","),
+                  let aired = recentlyAired(episode, now: now, days: days) else { return nil }
             return (id, aired)
         }.sorted { $0.airDate > $1.airDate }
         var seen = Set<String>()
@@ -167,6 +175,11 @@ enum NativeMediaBarQuery: Sendable {
         }
     }
 
+    enum ReleaseEpisodes: Sendable {
+        case series(String, since: Date)
+        case season(String)
+    }
+
     static let titleLimit = 40
     static let episodeLimit = 300
     static let collectionLimit = 200
@@ -174,6 +187,7 @@ enum NativeMediaBarQuery: Sendable {
     case titles(parent: Parent, types: [String], source: NativeMediaBarSourceSettings.Source, now: Date, hidesWatched: Bool)
     case episodes(parent: Parent, since: Date)
     case series(ids: [String])
+    case releaseEpisodes(ReleaseEpisodes)
 }
 
 extension MediaServer {

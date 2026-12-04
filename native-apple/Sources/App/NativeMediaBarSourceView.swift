@@ -30,7 +30,7 @@ struct NativeMediaBarSourceView: View {
                 .pickerStyle(.menu)
                 #endif
                 .accessibilityIdentifier("settings.mediaBar.source")
-                if settings.source == .newReleases {
+                if settings.source == .newReleases || NativeMediaBarPreferences(data: mediaBarData).showsReleaseBadges(for: session.accountID) {
                     Picker("Release Window", selection: $settings.releaseDays) {
                         ForEach(NativeMediaBarSourceSettings.ReleaseDays.allCases, id: \.self) { days in
                             Text("Last \(days.rawValue) days").tag(days)

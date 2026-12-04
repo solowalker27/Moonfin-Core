@@ -31,6 +31,7 @@ struct NativeHomeMediaBar: View {
     let inset: CGFloat
     let options: NativeMediaBarRotation
     let previewOptions: NativeMediaBarPreviewPreferences
+    let releaseBadges: [String: NativeMediaBarReleaseBadge]
     let browsingHome: Bool
     let open: (NativeMediaBarSlide) -> Void
     @Binding var selection: FeaturedMediaBarSelection
@@ -100,7 +101,7 @@ struct NativeHomeMediaBar: View {
             if mode.supportsMultipleTitles {
                 NativeFeaturedMediaBar(catalog: catalog, titles: titles, mode: mode, height: height, inset: inset,
                                        open: open, selection: $selection, onFocusChanged: { railFocused = $0 },
-                                       previewPlayer: previewPlayer)
+                                       previewPlayer: previewPlayer, releaseBadges: releaseBadges)
             } else if let active = selection.active(in: titles) {
                 artwork(active)
             }
@@ -140,7 +141,7 @@ struct NativeHomeMediaBar: View {
             open(item)
         } label: {
             NativeMediaBarCard(catalog: catalog, item: item, mode: mode, height: height, inset: inset,
-                               previewPlayer: previewPlayer)
+                               previewPlayer: previewPlayer, releaseBadge: releaseBadges[item.id])
         }
         #if os(tvOS)
         .buttonStyle(.card)
@@ -150,7 +151,8 @@ struct NativeHomeMediaBar: View {
         #endif
         .focused($focusedControl, equals: .artwork)
         .accessibilityLabel(item.name)
-        .accessibilityValue(previewPlayer != nil ? Text("Trailer playing") : Text(""))
+        .accessibilityValue(NativeMediaBarReleaseBadge.accessibilityValue(badge: releaseBadges[item.id],
+                                                                          playingTrailer: previewPlayer != nil))
         .accessibilityHint("Opens details")
         .accessibilityIdentifier("catalog.featured")
         .padding(.horizontal, inset)

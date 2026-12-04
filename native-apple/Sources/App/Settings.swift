@@ -73,6 +73,18 @@ struct MoonfinSettingsView: View {
         })
     }
 
+    private var mediaBarReleaseBadges: Binding<Bool> {
+        let accountID = accounts.active?.accountID ?? "demo"
+        return Binding {
+            NativeMediaBarPreferences(data: mediaBarData).showsReleaseBadges(for: accountID)
+        } set: { enabled in
+            guard accounts.active?.accountID == accountID, !kidsModePolicy.enabled else { return }
+            var preferences = NativeMediaBarPreferences(data: mediaBarData)
+            preferences.setShowsReleaseBadges(enabled, for: accountID)
+            mediaBarData = preferences.data
+        }
+    }
+
     private func mediaBarPreview<Value>(_ field: WritableKeyPath<NativeMediaBarPreviewPreferences, Value>) -> Binding<Value> {
         let accountID = accounts.active?.accountID ?? "demo"
         return Binding {
@@ -319,6 +331,10 @@ struct MoonfinSettingsView: View {
                             #endif
                             .disabled(!mediaBarRotation(\.autoAdvance).wrappedValue)
                             .accessibilityIdentifier("settings.mediaBar.interval")
+                            if accounts.active != nil, !kidsModePolicy.enabled {
+                                Toggle("New Release Badges", isOn: mediaBarReleaseBadges)
+                                    .accessibilityIdentifier("settings.mediaBar.releaseBadges")
+                            }
                         }
                         if accounts.active != nil, !kidsModePolicy.enabled {
                             Section("Trailers") {

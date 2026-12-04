@@ -8,6 +8,7 @@ struct NativeMakDMediaBar: View {
     let height: CGFloat
     let inset: CGFloat
     var previewPlayer: AVPlayer? = nil
+    var releaseBadge: NativeMediaBarReleaseBadge? = nil
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
@@ -23,6 +24,7 @@ struct NativeMakDMediaBar: View {
                 VStack(alignment: centered ? .center : .leading, spacing: 8) {
                     NativeMediaBarTitle(name: item.name, url: item.localItem.flatMap { catalog.server?.titleLogoArtwork(for: $0) },
                                         logoHeight: height * 0.38, logoAlignment: centered ? .center : .leading)
+                    if let releaseBadge { NativeMediaBarReleaseLine(badge: releaseBadge) }
                     if !item.metadata.isEmpty {
                         Text(item.metadata).font(.subheadline.weight(.medium)).foregroundStyle(.white.opacity(0.86))
                     }
@@ -41,6 +43,7 @@ struct NativeAyaMediaBar: View {
     let height: CGFloat
     let inset: CGFloat
     var previewPlayer: AVPlayer? = nil
+    var releaseBadge: NativeMediaBarReleaseBadge? = nil
 
     var body: some View {
         let frameWidth: CGFloat = 4
@@ -54,10 +57,13 @@ struct NativeAyaMediaBar: View {
                                startPoint: .topLeading, endPoint: .bottomTrailing)
             }
             .overlay(alignment: .topLeading) {
-                NativeMediaBarTitle(name: item.name, url: item.localItem.flatMap { catalog.server?.titleLogoArtwork(for: $0) },
-                                    logoHeight: height * 0.30, logoAlignment: .leading)
-                    .foregroundStyle(.white)
-                    .padding(inset)
+                VStack(alignment: .leading, spacing: 6) {
+                    NativeMediaBarTitle(name: item.name, url: item.localItem.flatMap { catalog.server?.titleLogoArtwork(for: $0) },
+                                        logoHeight: height * 0.30, logoAlignment: .leading)
+                    if let releaseBadge { NativeMediaBarReleaseLine(badge: releaseBadge) }
+                }
+                .foregroundStyle(.white)
+                .padding(inset)
             }
             .clipShape(.rect(cornerRadius: 20))
             .padding(frameWidth)

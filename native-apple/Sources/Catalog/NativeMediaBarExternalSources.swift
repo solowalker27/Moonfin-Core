@@ -2,7 +2,7 @@ import Foundation
 
 enum NativeMediaBarSlide: Identifiable, Hashable, Sendable {
     case local(MediaItem)
-    case chart(ExternalChartTitle, backdrop: URL, owned: MediaItem?, showsUserRatings: Bool)
+    case chart(ExternalChartTitle, backdrop: URL?, owned: MediaItem?, showsUserRatings: Bool)
 
     var localItem: MediaItem? {
         switch self {
@@ -45,7 +45,7 @@ enum NativeMediaBarSlide: Identifiable, Hashable, Sendable {
         }
         guard let owned, !NativeMediaBarSourceSettings.eligibleTitles(in: [owned], types: [title.libraryType],
                                                                       hidesWatched: false).isEmpty else { return nil }
-        return .local(owned)
+        return .chart(title, backdrop: nil, owned: owned, showsUserRatings: showsUserRatings)
     }
 }
 

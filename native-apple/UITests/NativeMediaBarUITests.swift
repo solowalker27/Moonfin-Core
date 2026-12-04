@@ -378,6 +378,62 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
+    func testAuthenticatedNewReleasesAttributeEpisodesToTheFeaturedSeriesAndKeepSelectionWhenDisabled() throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_MEDIA_BAR_RELEASES_FIXTURE_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the authenticated native Media Bar release fixture.")
+        }
+        continueAfterFailure = false
+        let app = launch(arguments: ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"])
+        let server = app.textFields["login.address"]
+        let username = app.textFields["login.username"]
+        for _ in 0..<16 where !server.exists { app.swipeUp(velocity: .fast) }
+        tap(server, in: app)
+        server.typeText(url.appendingPathComponent("scope").absoluteString)
+        tap(username, in: app)
+        username.typeText("fixture-viewer")
+        tap(app.buttons["login.signIn"], in: app)
+
+        let featured = app.buttons["catalog.featured"]
+        XCTAssertTrue(featured.waitForExistence(timeout: 12))
+        XCTAssertEqual(featured.label, "Existing Featured Film")
+        tap(openMediaBarSetting(in: app), in: app)
+        let auto = app.switches["settings.mediaBar.autoAdvance"]
+        for _ in 0..<5 where !auto.isHittable { app.swipeUp() }
+        auto.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.5)).tap()
+        XCTAssertEqual(auto.value as? String, "0")
+        for _ in 0..<5 where !app.buttons["settings.mediaBar.sources"].isHittable { app.swipeDown() }
+        tap(app.buttons["settings.mediaBar.sources"], in: app)
+        tap(element("settings.mediaBar.source", in: app), in: app)
+        tap(app.buttons["New Releases"], in: app)
+        tap(app.buttons["settings.mediaBar.sources.save"], in: app)
+        tap(app.navigationBars["Media Bar"].buttons.firstMatch, in: app)
+        openTab("Home", in: app)
+
+        func expectBadge(_ title: String, _ badge: String) {
+            let shown = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "label == %@ AND value CONTAINS %@", title, badge), object: featured)
+            XCTAssertEqual(XCTWaiter.wait(for: [shown], timeout: 12), .completed)
+        }
+
+        expectBadge("Fixture Season Drop", "New Season, Season 2")
+        tap(app.buttons["home.mediaBar.next"], in: app)
+        expectBadge("Fixture Weekly Series", "New Episodes, Season 3, Episode 7")
+
+        tap(openMediaBarSetting(in: app), in: app)
+        let badges = app.switches["settings.mediaBar.releaseBadges"]
+        for _ in 0..<5 where !badges.isHittable { app.swipeUp() }
+        XCTAssertEqual(badges.value as? String, "1")
+        badges.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.5)).tap()
+        XCTAssertEqual(badges.value as? String, "0")
+        tap(app.navigationBars["Media Bar"].buttons.firstMatch, in: app)
+        openTab("Home", in: app)
+        XCTAssertEqual(featured.label, "Fixture Weekly Series")
+        XCTAssertFalse((featured.value as? String ?? "").contains("New Episodes"))
+        verifyFeaturedTitleOpens(featured, title: "Fixture Weekly Series", in: app)
+    }
+
+    @MainActor
     func testAuthenticatedMediaBarAppliesGenreExclusionsBeforeTheRequestedTitleCount() throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_MEDIA_BAR_FILTERS_FIXTURE_URL"],
               let url = URL(string: address), url.host == "127.0.0.1" else {

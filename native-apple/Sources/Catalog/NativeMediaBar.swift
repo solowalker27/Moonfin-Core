@@ -6,6 +6,7 @@ enum NativeMediaBarMode: String, CaseIterable, Codable, Identifiable {
 
     var id: String { rawValue }
     var supportsMultipleTitles: Bool { self == .bookshelf || self == .gallery }
+    var supportsReleaseBadges: Bool { self != .bookshelf && self != .off }
 
     var title: Text {
         switch self {
@@ -71,6 +72,7 @@ struct NativeMediaBarPreferences: Codable {
     private var rotationByProfile: [String: NativeMediaBarRotation]?
     private var sourcesByProfile: [String: NativeMediaBarSourceSettings]?
     private var previewByProfile: [String: NativeMediaBarPreviewPreferences]?
+    private var releaseBadgesByProfile: [String: Bool]?
 
     init(data: Data) {
         if let stored = try? JSONDecoder().decode(Self.self, from: data) { self = stored }
@@ -102,6 +104,14 @@ struct NativeMediaBarPreferences: Codable {
         var preferences = previewByProfile ?? [:]
         preferences[accountID] = preview
         previewByProfile = preferences
+    }
+
+    func showsReleaseBadges(for accountID: String) -> Bool { releaseBadgesByProfile?[accountID] ?? true }
+
+    mutating func setShowsReleaseBadges(_ enabled: Bool, for accountID: String) {
+        var preferences = releaseBadgesByProfile ?? [:]
+        preferences[accountID] = enabled
+        releaseBadgesByProfile = preferences
     }
 
     mutating func set(_ mode: NativeMediaBarMode, for accountID: String?) {
@@ -139,6 +149,31 @@ struct NativeMediaBarArtwork: View {
     }
 }
 
+struct NativeMediaBarReleaseLine: View {
+    let badge: NativeMediaBarReleaseBadge
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(badge.title).font(.caption.weight(.semibold))
+            if showsDetail, let detail = badge.detail {
+                Text(detail).font(.caption2.weight(.medium))
+            }
+        }
+        .foregroundStyle(.white)
+        .lineLimit(1)
+        .accessibilityHidden(true)
+    }
+
+    private var showsDetail: Bool {
+        #if os(tvOS)
+        true
+        #else
+        sizeClass == .regular
+        #endif
+    }
+}
+
 struct NativeMediaBarCard: View {
     let catalog: CatalogModel
     let item: NativeMediaBarSlide
@@ -146,6 +181,7 @@ struct NativeMediaBarCard: View {
     let height: CGFloat
     let inset: CGFloat
     var previewPlayer: AVPlayer? = nil
+    var releaseBadge: NativeMediaBarReleaseBadge? = nil
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
@@ -153,9 +189,11 @@ struct NativeMediaBarCard: View {
         case .moonfin, .banner:
             standardCard
         case .makd:
-            NativeMakDMediaBar(catalog: catalog, item: item, height: height, inset: inset, previewPlayer: previewPlayer)
+            NativeMakDMediaBar(catalog: catalog, item: item, height: height, inset: inset, previewPlayer: previewPlayer,
+                               releaseBadge: releaseBadge)
         case .aya:
-            NativeAyaMediaBar(catalog: catalog, item: item, height: height, inset: inset, previewPlayer: previewPlayer)
+            NativeAyaMediaBar(catalog: catalog, item: item, height: height, inset: inset, previewPlayer: previewPlayer,
+                               releaseBadge: releaseBadge)
         case .bookshelf, .gallery, .off:
             EmptyView()
         }
@@ -180,6 +218,7 @@ struct NativeMediaBarCard: View {
                         .nativeThemeFont(mode == .banner ? .title2 : .largeTitle, weight: .bold)
                         .nativeThemeTextGlow()
                         .lineLimit(2)
+                    if let releaseBadge { NativeMediaBarReleaseLine(badge: releaseBadge) }
                     if !item.metadata.isEmpty && !(mode == .banner && dynamicTypeSize.isAccessibilitySize) {
                         Text(item.metadata).nativeThemeFont(.subheadline, weight: .medium).foregroundStyle(.white.opacity(0.86))
                     }

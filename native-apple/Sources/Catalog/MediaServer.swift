@@ -332,6 +332,18 @@ struct MediaServer: Sendable {
                                ("Recursive", "true"), ("SortBy", "PremiereDate"), ("SortOrder", "Descending"),
                                ("MinPremiereDate", since.ISO8601Format()), ("Limit", String(NativeMediaBarQuery.episodeLimit)),
                                ("EnableTotalRecordCount", "false"))
+            case .releaseEpisodes(let target):
+                let details: (id: String, limit: String, since: Date?)
+                switch target {
+                case .series(let id, let since): details = (id, "100", since)
+                case .season(let id): details = (id, "200", nil)
+                }
+                guard !details.id.isEmpty else { throw MediaServerError.invalidURL }
+                return try get(items, ("ParentId", details.id), ("IncludeItemTypes", "Episode"),
+                               ("Recursive", "true"), ("EnableTotalRecordCount", "false"), ("Limit", details.limit),
+                               ("MinPremiereDate", details.since?.ISO8601Format()),
+                               ("SortBy", details.since == nil ? nil : "PremiereDate"),
+                               ("SortOrder", details.since == nil ? nil : "Descending"))
             case .series(let ids):
                 guard !ids.isEmpty, ids.count <= NativeMediaBarQuery.titleLimit,
                       ids.allSatisfy({ !$0.isEmpty && !$0.contains(",") }) else { throw MediaServerError.invalidURL }
