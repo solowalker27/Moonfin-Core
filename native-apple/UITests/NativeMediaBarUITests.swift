@@ -294,6 +294,50 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
+    func testAuthenticatedMediaBarSourcesFilterAuthorizedTitlesAndOpenTheSelectedLibraryItem() throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_MEDIA_BAR_SOURCES_FIXTURE_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the authenticated Media Bar sources fixture.")
+        }
+        continueAfterFailure = false
+        let app = launch(arguments: ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"])
+        let server = app.textFields["login.address"]
+        let username = app.textFields["login.username"]
+        tap(server, in: app)
+        server.typeText(url.appendingPathComponent("scope").absoluteString)
+        tap(username, in: app)
+        username.typeText("fixture-viewer")
+        tap(app.buttons["login.signIn"], in: app)
+
+        let featured = app.buttons["catalog.featured"]
+        XCTAssertTrue(featured.waitForExistence(timeout: 12))
+        XCTAssertEqual(featured.label, "Existing Featured Film")
+        tap(openMediaBarSetting(in: app), in: app)
+        let sources = app.buttons["settings.mediaBar.sources"]
+        for _ in 0..<6 where !sources.isHittable { app.swipeUp() }
+        tap(sources, in: app)
+        XCTAssertTrue(app.navigationBars["Media Bar Sources"].waitForExistence(timeout: 8))
+        let source = element("settings.mediaBar.source", in: app)
+        XCTAssertTrue(source.label.contains("Source"))
+        tap(source, in: app)
+        tap(app.buttons["Recently Released"], in: app)
+        let cinema = element("settings.mediaBar.library.secondary", in: app)
+        XCTAssertTrue(cinema.exists)
+        XCTAssertFalse(element("settings.mediaBar.library.books", in: app).exists)
+        tap(cinema, in: app)
+        tap(app.buttons["settings.mediaBar.sources.save"], in: app)
+        let mediaBar = app.navigationBars["Media Bar"]
+        XCTAssertTrue(mediaBar.waitForExistence(timeout: 8), app.debugDescription)
+        tap(mediaBar.buttons.firstMatch, in: app)
+        openTab("Home", in: app)
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Selected Library Premiere"),
+                                                 object: featured)
+        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 10), .completed)
+        verifyFeaturedTitleOpens(featured, title: "Selected Library Premiere", in: app)
+        XCTAssertEqual(featured.label, "Selected Library Premiere")
+    }
+
+    @MainActor
     func testSingleArtworkModeSwipesAndKeepsTheSelectedTitleAcrossLayoutChanges() {
         continueAfterFailure = false
         let app = launch(arguments: ["--demo"])

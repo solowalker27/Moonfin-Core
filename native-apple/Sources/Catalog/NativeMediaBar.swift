@@ -68,6 +68,7 @@ struct NativeMediaBarPreferences: Codable {
     private var profiles: [String: NativeMediaBarMode] = [:]
     private var pending: NativeMediaBarMode?
     private var rotationByProfile: [String: NativeMediaBarRotation]?
+    private var sourcesByProfile: [String: NativeMediaBarSourceSettings]?
 
     init(data: Data) {
         if let stored = try? JSONDecoder().decode(Self.self, from: data) { self = stored }
@@ -83,6 +84,14 @@ struct NativeMediaBarPreferences: Codable {
         var preferences = rotationByProfile ?? [:]
         preferences[accountID] = rotation
         rotationByProfile = preferences
+    }
+
+    func sourceSettings(for accountID: String) -> NativeMediaBarSourceSettings? { sourcesByProfile?[accountID] }
+
+    mutating func setSourceSettings(_ settings: NativeMediaBarSourceSettings, for accountID: String) {
+        var sources = sourcesByProfile ?? [:]
+        sources[accountID] = settings
+        sourcesByProfile = sources
     }
 
     mutating func set(_ mode: NativeMediaBarMode, for accountID: String?) {

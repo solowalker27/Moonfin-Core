@@ -283,6 +283,15 @@ struct MoonfinSettingsView: View {
                 NavigationLink {
                     List {
                         NativeMediaBarChoices(selection: mediaBarMode, accessibilityPrefix: "settings.mediaBar.mode")
+                        if let session = accounts.active, !kidsModePolicy.enabled {
+                            Section {
+                                NavigationLink("Media Bar Sources") {
+                                    let saved = NativeMediaBarPreferences(data: mediaBarData).sourceSettings(for: session.accountID)
+                                    NativeMediaBarSourceView(accounts: accounts, session: session, settings: saved ?? .init())
+                                }
+                                .accessibilityIdentifier("settings.mediaBar.sources")
+                            }
+                        }
                         Section("Behavior") {
                             Toggle("Auto-Advance", isOn: mediaBarRotation(\.autoAdvance))
                                 .accessibilityIdentifier("settings.mediaBar.autoAdvance")

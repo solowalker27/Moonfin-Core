@@ -110,6 +110,7 @@ struct MediaServer: Sendable {
         case seriesPlaybackHistory([String])
         case latest(parentID: String?)
         case latestForHome(parentID: String, limit: Int, includeProviderIDs: Bool)
+        case mediaBar(NativeMediaBarQuery)
         case recentlyReleasedForHome(HomeRecentlyReleasedQuery)
         case seasons(String)
         case episodes(seriesID: String, seasonID: String?)
@@ -300,6 +301,43 @@ struct MediaServer: Sendable {
             let fields = includeProviderIDs ? details + ",ProviderIds" : details
             return try get(items + ["Latest"], ("ParentId", parentID), ("Limit", String(limit)), ("Fields", fields),
                            ("EnableImageTypes", "Primary,Backdrop,Thumb,Banner,Logo"), ("ImageTypeLimit", "1"))
+        case .mediaBar(let query):
+            let fields = "Overview,Genres,UserData"
+            let imageTypes = "Primary,Backdrop,Logo,Banner"
+            switch query {
+            case .titles(let libraryID, let types, let source, let now, let hidesWatched):
+                let common = [
+                    URLQueryItem(name: "ParentId", value: libraryID),
+                    URLQueryItem(name: "IncludeItemTypes", value: types.joined(separator: ",")),
+                    URLQueryItem(name: "Limit", value: String(NativeMediaBarQuery.titleLimit)),
+                    URLQueryItem(name: "Fields", value: fields),
+                    URLQueryItem(name: "EnableImageTypes", value: imageTypes),
+                    URLQueryItem(name: "ImageTypeLimit", value: "1")
+                ]
+                switch source {
+                case .recentlyAdded:
+                    return try get(items + ["Latest"], extra: common)
+                case .recentlyReleased:
+                    return try get(items, ("Recursive", "true"), ("SortBy", "PremiereDate"), ("SortOrder", "Descending"),
+                                   ("MaxPremiereDate", now.ISO8601Format()),
+                                   ("Filters", hidesWatched ? "IsUnplayed" : nil), extra: common)
+                case .random:
+                    return try get(items, ("Recursive", "true"), ("SortBy", "Random"), ("SortOrder", "Ascending"),
+                                   ("EnableTotalRecordCount", "false"), extra: common)
+                case .newReleases:
+                    throw MediaServerError.invalidURL
+                }
+            case .episodes(let libraryID, let since):
+                return try get(items, ("ParentId", libraryID), ("IncludeItemTypes", "Episode"),
+                               ("Recursive", "true"), ("SortBy", "PremiereDate"), ("SortOrder", "Descending"),
+                               ("MinPremiereDate", since.ISO8601Format()), ("Limit", String(NativeMediaBarQuery.episodeLimit)),
+                               ("EnableTotalRecordCount", "false"))
+            case .series(let ids):
+                guard !ids.isEmpty, ids.count <= NativeMediaBarQuery.titleLimit,
+                      ids.allSatisfy({ !$0.isEmpty && !$0.contains(",") }) else { throw MediaServerError.invalidURL }
+                return try get(items, ("Ids", ids.joined(separator: ",")), ("Fields", fields),
+                               ("EnableTotalRecordCount", "false"), ("EnableImageTypes", imageTypes), ("ImageTypeLimit", "1"))
+            }
         case .recentlyReleasedForHome(let query):
             let types = query.itemTypes
             let details = query.compactFields ? "UserData,SeriesId,SeriesName,SeriesPrimaryImageTag,ChildCount"

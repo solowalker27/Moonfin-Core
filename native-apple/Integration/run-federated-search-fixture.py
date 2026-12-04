@@ -44,6 +44,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
     seasonal_suggestions = False
     media_bar_logo = False
     media_bar_layout = False
+    media_bar_sources = False
     home_row_images = False
     home_row_image_sync = False
     home_row_image_sync_lock = Lock()
@@ -97,6 +98,19 @@ class FixtureHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(self.genre_png)
             return
+        if (self.media_bar_sources and server == "scope" and path.startswith("/Items/media-source-")
+                and "/Images/" in path):
+            item_id = path.split("/")[2]
+            if (not path.endswith("/Images/Backdrop/0") or query.get("ApiKey") != ["scope-fixture-token"]
+                    or query.get("tag") != [f"{item_id}-art"] or query.get("maxWidth") != ["1200"]):
+                self.send_error(422)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(self.genre_png)))
+            self.end_headers()
+            self.wfile.write(self.genre_png)
+            return
         if self.media_bar_layout and server == "scope" and path in (
                 "/Items/gallery-first/Images/Backdrop/0", "/Items/gallery-next/Images/Backdrop/0"):
             item_id = path.split("/")[2]
@@ -138,6 +152,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
                 self.wfile.write(self.genre_png)
             return
         if not self.authorized(server):
+            return
+        if self.media_bar_sources and server == "scope" and self.serve_media_bar_source(path, query):
             return
         if path == "/Moonfin/Pin":
             self.reply({"enabled": server == "alpha"})
@@ -686,6 +702,41 @@ class FixtureHandler(BaseHTTPRequestHandler):
     def movie(server, suffix):
         return {"Id": "shared", "Name": f"{server.title()} {suffix}", "Type": "Movie"}
 
+    def serve_media_bar_source(self, path, query):
+        def title(key, name, item_type="Movie", has_artwork=True):
+            item_id = f"media-source-{key}"
+            return {"Id": item_id, "Name": name, "Type": item_type, "Overview": name,
+                    "PremiereDate": "2024-04-01T00:00:00Z",
+                    "BackdropImageTags": [f"{item_id}-art"] if has_artwork else []}
+
+        existing = title("existing", "Existing Featured Film")
+        premiere = title("premiere", "Selected Library Premiere")
+        other = title("other", "Other Library Premiere")
+        if path == "/Users/fixture/Views":
+            self.page([{"Id": "primary", "Name": "First Cinema", "Type": "CollectionFolder", "CollectionType": "movies"},
+                       {"Id": "secondary", "Name": "Second Cinema", "Type": "CollectionFolder", "CollectionType": "movies"},
+                       {"Id": "books", "Name": "Reading Room", "Type": "CollectionFolder", "CollectionType": "books"}])
+        elif path == "/Users/fixture/Items/Latest":
+            self.page([existing] if "ParentId" not in query else [])
+        elif path == "/Users/fixture/Items" and query.get("EnableImageTypes") == ["Primary,Backdrop,Logo,Banner"]:
+            parent = query.get("ParentId", [None])[0]
+            if (parent not in ("primary", "secondary") or query.get("IncludeItemTypes") != ["Movie"]
+                    or query.get("SortBy") != ["PremiereDate"] or query.get("Recursive") != ["true"]
+                    or "MaxPremiereDate" not in query):
+                self.send_error(422)
+            elif parent == "secondary":
+                self.page([title("episode", "Wrong Episode", "Episode"),
+                           title("poster", "Poster Only", has_artwork=False), premiere])
+            else:
+                self.page([other])
+        elif path in (f"/Users/fixture/Items/{item['Id']}" for item in (existing, premiere, other)):
+            self.reply(next(item for item in (existing, premiere, other) if path.endswith(item["Id"])))
+        elif path.startswith("/Items/media-source-") and path.endswith(("/SpecialFeatures", "/Similar")):
+            self.page([])
+        else:
+            return False
+        return True
+
     @staticmethod
     def gallery_film(key):
         item_id = f"gallery-{key}"
@@ -784,6 +835,7 @@ if __name__ == "__main__":
     parser.add_argument("--seasonal-suggestions", action="store_true")
     parser.add_argument("--media-bar-logo", action="store_true")
     parser.add_argument("--media-bar-layout", action="store_true")
+    parser.add_argument("--media-bar-sources", action="store_true")
     parser.add_argument("--home-row-images", action="store_true")
     parser.add_argument("--home-row-image-sync", action="store_true")
     args = parser.parse_args()
@@ -808,6 +860,7 @@ if __name__ == "__main__":
     FixtureHandler.seasonal_suggestions = args.seasonal_suggestions
     FixtureHandler.media_bar_logo = args.media_bar_logo
     FixtureHandler.media_bar_layout = args.media_bar_layout
+    FixtureHandler.media_bar_sources = args.media_bar_sources
     FixtureHandler.home_row_images = args.home_row_images or args.home_row_image_sync
     FixtureHandler.home_row_image_sync = args.home_row_image_sync
     with ThreadingHTTPServer(("127.0.0.1", args.port), FixtureHandler) as server:

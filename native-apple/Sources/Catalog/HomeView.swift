@@ -23,6 +23,13 @@ struct HomeView: View {
         let revision: Int
     }
 
+    private struct FeaturedSourceLoad: Equatable {
+        let session: ServerSession
+        let settings: NativeMediaBarSourceSettings
+        let hidesWatched: Bool
+        let revision: Int
+    }
+
     private enum RecentHomeSection: Hashable {
         case added, released
     }
@@ -96,6 +103,7 @@ struct HomeView: View {
     @AppStorage("mergeOpenServerLibraries") private var mergeOpenServerLibraries = false
     @State private var demoVisibility = HomeVisibility()
     @State private var featuredSelection = FeaturedMediaBarSelection()
+    @State private var featuredSource: (FeaturedSourceLoad, [MediaItem])?
     @State private var editingLayout = false
     @State private var supplements: [HomeSupplement: [MediaItem]] = [:]
     @State private var recommendations: [HomeRecommendationShelf] = []
@@ -124,6 +132,25 @@ struct HomeView: View {
     private var layout: HomeLayout { HomeLayout(data: layoutData) }
     private var mediaBarMode: NativeMediaBarMode { NativeMediaBarPreferences(data: mediaBarData).mode(for: accountID) }
     private var mediaBarHeight: CGFloat? { mediaBarMode.cardHeight(relativeTo: heroHeight) }
+    private var featuredSourceSettings: NativeMediaBarSourceSettings? {
+        NativeMediaBarPreferences(data: mediaBarData).sourceSettings(for: accountID)
+    }
+
+    private var featuredSourceLoad: FeaturedSourceLoad? {
+        guard let settings = featuredSourceSettings, let session = catalog.server?.session,
+              accounts.active == session, !kidsModePolicy.enabled, mediaBarMode != .off,
+              layout.isEnabled(row: HomeLayout.featured, accountID: accountID) else { return nil }
+        return FeaturedSourceLoad(session: session, settings: settings,
+                                  hidesWatched: settings.source.isDated && layout.latestOptions(accountID: accountID).hidesWatched,
+                                  revision: max(1, catalog.homeRevision))
+    }
+
+    private var featuredTitles: [MediaItem] {
+        guard featuredSourceSettings != nil else { return catalog.featuredTitles }
+        guard let featuredSourceLoad, let featuredSource, featuredSource.0 == featuredSourceLoad else { return [] }
+        return featuredSource.1
+    }
+
     private var pinnedLibraries: [MediaItem] { layout.pinned(in: catalog.libraries, accountID: accountID) }
 
     private var federatedActivitySources: [ServerSession] {
@@ -526,7 +553,7 @@ struct HomeView: View {
         let preferred = layout.enabledRows(defaults: ids, accountID: accountID)
         return kidsModePolicy.homeRows(preferred, libraries: catalog.libraries).filter { id in
             switch id {
-            case HomeLayout.featured: catalog.featured != nil && mediaBarHeight != nil
+            case HomeLayout.featured: !featuredTitles.isEmpty && mediaBarHeight != nil
             case HomeLayout.pinnedLibraries: !pinnedLibraries.isEmpty
             default:
                 if let section = HomeReleaseSection(rawValue: id) {
@@ -708,6 +735,7 @@ struct HomeView: View {
             if enabled { customGenre = nil }
         }
         .task { await catalog.loadHome() }
+        .task(id: featuredSourceLoad) { await loadFeaturedSource(featuredSourceLoad) }
         .task(id: federatedActivityLoad(for: HomeLayout.resume)) {
             await loadFederatedActivity(federatedActivityLoad(for: HomeLayout.resume), row: HomeLayout.resume)
         }
@@ -986,8 +1014,19 @@ struct HomeView: View {
         }
     }
 
+    private func loadFeaturedSource(_ request: FeaturedSourceLoad?) async {
+        guard let request, let server = catalog.server, request.session == server.session else {
+            featuredSource = nil
+            return
+        }
+        guard featuredSource?.0 != request else { return }
+        let titles = (try? await server.mediaBarTitles(request.settings, hidesWatched: request.hidesWatched)) ?? []
+        guard !Task.isCancelled, featuredSourceLoad == request else { return }
+        featuredSource = (request, titles)
+    }
+
     private func featuredBar(height: CGFloat) -> some View {
-        NativeHomeMediaBar(catalog: catalog, titles: catalog.featuredTitles, mode: mediaBarMode,
+        NativeHomeMediaBar(catalog: catalog, titles: featuredTitles, mode: mediaBarMode,
                            height: height, inset: CatalogLayout.inset,
                            options: NativeMediaBarPreferences(data: mediaBarData).rotation(for: accountID),
                            browsingHome: allowsFeaturedRotation && !editingLayout, open: open, selection: $featuredSelection)

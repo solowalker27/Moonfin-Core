@@ -131,6 +131,34 @@ enum PlexCatalog {
         case .latestForHome(let parentID, let limit, let includeProviderIDs):
             guard let key = sectionKey(parentID) else { throw MediaServerError.invalidURL }
             return paged(route("/library/sections/\(key)/recentlyAdded", ("includeGuids", includeProviderIDs ? "1" : nil)), limit: limit)
+        case .mediaBar(let query):
+            switch query {
+            case .titles(let libraryID, let types, let source, _, let hidesWatched):
+                guard let section = sectionKey(libraryID) else { throw MediaServerError.invalidURL }
+                let numericTypes = types.compactMap { typeNumbers[$0] }.joined(separator: ",")
+                let path = "/library/sections/\(section)"
+                switch source {
+                case .random:
+                    return paged(route(path + "/all", ("type", numericTypes), ("sort", "random")),
+                                 limit: NativeMediaBarQuery.titleLimit)
+                case .recentlyAdded:
+                    return paged(route(path + "/recentlyAdded"), limit: NativeMediaBarQuery.titleLimit)
+                case .recentlyReleased:
+                    return paged(route(path + "/all", ("type", numericTypes), ("sort", "originallyAvailableAt:desc"),
+                                       ("unwatched", hidesWatched ? "1" : nil)), limit: NativeMediaBarQuery.titleLimit)
+                case .newReleases:
+                    throw MediaServerError.invalidURL
+                }
+            case .episodes(let libraryID, _):
+                guard let section = sectionKey(libraryID) else { throw MediaServerError.invalidURL }
+                return paged(route("/library/sections/\(section)/all", ("type", "4"), ("sort", "originallyAvailableAt:desc")),
+                             limit: NativeMediaBarQuery.episodeLimit)
+            case .series(let ids):
+                guard !ids.isEmpty, ids.count <= NativeMediaBarQuery.titleLimit, ids.allSatisfy(\.isPlexNumber) else {
+                    throw MediaServerError.invalidURL
+                }
+                return route("/library/metadata/\(ids.joined(separator: ","))")
+            }
         case .recentlyReleasedForHome(let query):
             guard let section = sectionKey(query.library.id) else { throw MediaServerError.invalidURL }
             let types = query.itemTypes?.compactMap { typeNumbers[$0] } ?? []
