@@ -4,6 +4,7 @@ import SwiftUI
 struct SiloPlayerPresentation: Identifiable {
     let title: SiloTitle
     let start: Double
+    let selectedFileID: String?
     var id: String { title.id }
 }
 
@@ -226,7 +227,8 @@ struct SiloPlayerView: View {
         let formFactor = horizontalSizeClass == .regular ? "tablet" : "phone"
         #endif
         let pending = Task {
-            try await client.startPlayback(presentation.title, startSeconds: presentation.start, formFactor: formFactor)
+            try await client.startPlayback(presentation.title, startSeconds: presentation.start,
+                                           selectedFileID: presentation.selectedFileID, formFactor: formFactor)
         }
         do {
             let result = try await pending.value

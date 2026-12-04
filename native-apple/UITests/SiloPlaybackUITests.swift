@@ -832,11 +832,38 @@ final class SiloPlaybackUITests: XCTestCase {
             throw XCTSkip("Run this opt-in test with the local Silo credential renewal fixture.")
         }
         continueAfterFailure = false
-        let fixture = address.appendingPathComponent("fixture/credentials")
-        func receipt() async throws -> CredentialRenewalReceipt {
-            let (data, _) = try await URLSession.shared.data(from: fixture)
-            return try JSONDecoder().decode(CredentialRenewalReceipt.self, from: data)
+        let app = openCredentialFixtureTitle(at: address)
+        try await verifyCredentialPlayback(app: app, address: address, fileID: "fixture-file")
+    }
+
+    @MainActor
+    func testSelectsSiloEditionAndKeepsItsExactFileThroughLeaseRenewal() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_VERSION_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run this opt-in test with the local Silo edition fixture.")
         }
+        continueAfterFailure = false
+        let app = openCredentialFixtureTitle(at: address)
+        let choices = app.descendants(matching: .any)["silo.versions"].firstMatch
+        tap(choices)
+        let edition = app.buttons["silo.version.bitmap-effective"].firstMatch
+        XCTAssertTrue(edition.waitForExistence(timeout: 5))
+        XCTAssertTrue(edition.label.contains("Director's Cut"))
+        XCTAssertTrue(edition.label.contains("1080p"))
+        tap(edition)
+        let fixture = address.appendingPathComponent("fixture/version")
+        let (data, _) = try await URLSession.shared.data(from: fixture)
+        let authenticatedReads = try JSONDecoder().decode(VersionReceipt.self, from: data)
+        XCTAssertGreaterThan(authenticatedReads.versionReads, 0)
+        try await verifyCredentialPlayback(app: app, address: address, fileID: "bitmap-effective")
+    }
+
+    private struct VersionReceipt: Decodable {
+        let versionReads: Int
+    }
+
+    @MainActor
+    private func openCredentialFixtureTitle(at address: URL) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
         app.launch()
@@ -857,22 +884,32 @@ final class SiloPlaybackUITests: XCTestCase {
         tap(app.buttons["silo.unlock"])
         tap(app.buttons["silo.library.1"])
         tap(app.buttons["silo.title.movie-fixture"])
+        return app
+    }
+
+    @MainActor
+    private func verifyCredentialPlayback(app: XCUIApplication, address: URL, fileID: String) async throws {
+        let fixture = address.appendingPathComponent("fixture/credentials")
+        func receipt() async throws -> CredentialRenewalReceipt {
+            let (data, _) = try await URLSession.shared.data(from: fixture)
+            return try JSONDecoder().decode(CredentialRenewalReceipt.self, from: data)
+        }
         tap(app.buttons["silo.play"])
         XCTAssertTrue(app.buttons["silo.playback.close"].waitForExistence(timeout: 10))
 
         let started = try await waitsForBitmapPixels(burned: true)
         XCTAssertTrue(started)
         let first = try await receipt()
-        XCTAssertEqual(first.starts, ["fixture-file"])
+        XCTAssertEqual(first.starts, [fileID])
         XCTAssertEqual(first.mediaRevisions, [0])
-        let pause = app.buttons["Pause"].firstMatch
-        if !pause.exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)).tap() }
-        XCTAssertTrue(pause.waitForExistence(timeout: 6))
         var expiryRequest = URLRequest(url: fixture.appendingPathComponent("expire"))
         expiryRequest.httpMethod = "POST"
         let (_, expiry) = try await URLSession.shared.data(for: expiryRequest)
         XCTAssertEqual((expiry as? HTTPURLResponse)?.statusCode, 204)
-        tap(pause)
+        let pause = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", "Play/Pause", "Pause")).firstMatch
+        if !pause.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.6)).tap() }
+        XCTAssertTrue(pause.waitForExistence(timeout: 6) && pause.isHittable)
+        pause.tap()
 
         var latest = try await receipt()
         for _ in 0..<34 where latest.mediaRevisions != [0, 1] {
@@ -881,7 +918,7 @@ final class SiloPlaybackUITests: XCTestCase {
         }
         XCTAssertEqual(latest.refreshes, 1, "Silo's authenticated reporting request should renew its credentials.")
         XCTAssertEqual(latest.mediaRevisions, [0, 1], "The signed player must fetch the new authenticated HLS media after renewal.")
-        XCTAssertEqual(latest.starts, ["fixture-file"])
+        XCTAssertEqual(latest.starts, [fileID])
         XCTAssertEqual(latest.replans.map(\.audio), [1])
         XCTAssertEqual(latest.replans.map(\.subtitle), [7])
         let pausedAt = try XCTUnwrap(latest.progress.first(where: \.paused)?.position)

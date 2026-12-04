@@ -1168,6 +1168,8 @@ private struct SiloTitleView: View {
     @State private var loading = true
     @State private var error: String?
     @State private var presentation: SiloPlayerPresentation?
+    @State private var versions: [SiloFileVersion] = []
+    @State private var selectedFileID: String?
     @State private var updating = false
     @State private var updateError: String?
 
@@ -1181,6 +1183,7 @@ private struct SiloTitleView: View {
                 if !metadata.isEmpty { Text(metadata).foregroundStyle(.secondary) }
                 if [.movie, .episode].contains(title.kind) {
                     playButtons(for: title)
+                    if versions.count > 1 { versionMenu }
                 }
                 if let overview = title.overview, !overview.isEmpty {
                     Text(overview)
@@ -1230,16 +1233,42 @@ private struct SiloTitleView: View {
         let resume = title.isPlayed ? 0 : title.positionSeconds ?? summary.positionSeconds ?? 0
         return HStack {
             Button(resume > 0 ? "Resume" : "Play", systemImage: "play.fill") {
-                presentation = SiloPlayerPresentation(title: title, start: resume)
+                presentation = SiloPlayerPresentation(title: title, start: resume, selectedFileID: selectedFileID)
             }
             .buttonStyle(.borderedProminent)
             .accessibilityIdentifier("silo.play")
             if resume > 0 {
                 Button("Start Over", systemImage: "arrow.counterclockwise") {
-                    presentation = SiloPlayerPresentation(title: title, start: 0)
+                    presentation = SiloPlayerPresentation(title: title, start: 0, selectedFileID: selectedFileID)
                 }
                 .buttonStyle(.bordered)
             }
+        }
+    }
+
+    private var versionMenu: some View {
+        let names = versions.enumerated().map { index, version in
+            version.displayName ?? String(localized: "Version \(index + 1)")
+        }
+        let selectedName = versions.firstIndex { $0.id == selectedFileID }.map { names[$0] }
+        return Menu {
+            versionChoice(String(localized: "Automatic"), fileID: nil)
+            ForEach(versions.indices, id: \.self) { index in
+                versionChoice(names[index], fileID: versions[index].id)
+                    .accessibilityIdentifier("silo.version.\(versions[index].id)")
+            }
+        } label: {
+            Label(selectedName ?? String(localized: "Version"), systemImage: "square.stack")
+        }
+        .accessibilityIdentifier("silo.versions")
+    }
+
+    private func versionChoice(_ name: String, fileID: String?) -> some View {
+        Button {
+            selectedFileID = fileID
+        } label: {
+            if selectedFileID == fileID { Label(name, systemImage: "checkmark") }
+            else { Text(name) }
         }
     }
 
@@ -1320,11 +1349,33 @@ private struct SiloTitleView: View {
         defer { loading = false }
         do {
             if summary.kind != .season { detail = try await client.detail(summary) }
-            children = try await client.children(of: detail ?? summary)
+            let title = detail ?? summary
+            children = try await client.children(of: title)
+            if [.movie, .episode].contains(title.kind), let profile = await client.activeProfile {
+                await loadVersions(title, for: profile)
+            }
         } catch is CancellationError {
             return
         } catch {
             if !onSessionError(error) { self.error = error.localizedDescription }
+        }
+    }
+
+    private func loadVersions(_ title: SiloTitle, for profile: SiloClient.ProfileIdentity) async {
+        do {
+            let available = try await client.playbackVersions(title, forProfile: profile)
+            guard !Task.isCancelled, await client.activeProfile == profile else { return }
+            let counts = Dictionary(grouping: available, by: \.id)
+            versions = available.filter { counts[$0.id]?.count == 1 }
+            if !versions.contains(where: { $0.id == selectedFileID }) { selectedFileID = nil }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled, await client.activeProfile == profile else { return }
+            if !onSessionError(error) {
+                versions = []
+                selectedFileID = nil
+            }
         }
     }
 }

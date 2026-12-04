@@ -138,7 +138,22 @@ struct SiloAudioTrack: Equatable, Identifiable, Sendable {
 struct SiloFileVersion: Decodable, Sendable {
     let id: String
     let resolution: String?
+    private let fileName: String?
+    private let edition: String?
+    private let videoCodec: String?
+    private let hdr: Bool
     private let audioTracks: [SiloAudioTrack.Metadata]?
+
+    var displayName: String? {
+        if let name = fileName.map({ ($0 as NSString).lastPathComponent }), !name.isEmpty {
+            return (name as NSString).deletingPathExtension
+        }
+        let name = [edition, resolution, videoCodec?.uppercased(), hdr ? "HDR" : nil]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+        return name.isEmpty ? nil : name
+    }
 
     var indexedAudioTracks: [SiloAudioTrack]? {
         audioTracks?.enumerated().map { $0.element.track(fileID: id, index: $0.offset) }
@@ -147,13 +162,21 @@ struct SiloFileVersion: Decodable, Sendable {
     enum CodingKeys: String, CodingKey {
         case id = "file_id"
         case audioTracks = "audio_tracks"
-        case resolution
+        case fileName = "file_name"
+        case edition = "edition_raw"
+        case editionKey = "edition_key"
+        case videoCodec = "codec_video"
+        case resolution, hdr
     }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.identifier(forKey: .id)
         resolution = try values.decodeIfPresent(String.self, forKey: .resolution)
+        fileName = try? values.decode(String.self, forKey: .fileName)
+        edition = (try? values.decode(String.self, forKey: .edition)) ?? (try? values.decode(String.self, forKey: .editionKey))
+        videoCodec = try? values.decode(String.self, forKey: .videoCodec)
+        hdr = (try? values.decode(Bool.self, forKey: .hdr)) ?? false
         audioTracks = try? values.decode([SiloAudioTrack.Metadata].self, forKey: .audioTracks)
     }
 }

@@ -1,33 +1,49 @@
 import Foundation
 
 extension SiloClient {
-    func startPlayback(_ item: SiloTitle, startSeconds: Double, formFactor: String = "phone") async throws -> SiloPlaybackSession {
+    func playbackVersions(_ item: SiloTitle, forProfile profile: ProfileIdentity) async throws -> [SiloFileVersion] {
+        guard activeProfile == profile else { throw CancellationError() }
+        if let listed = item.versions, !listed.isEmpty { return listed }
+        let result: SiloItems<SiloFileVersion> = try await decoded(["catalog", "items", item.id, "versions"],
+            query: [URLQueryItem(name: "image_size", value: "large")], forProfile: profile)
+        return result.items
+    }
+
+    func startPlayback(_ item: SiloTitle, startSeconds: Double, selectedFileID: String? = nil,
+                       formFactor: String = "phone") async throws -> SiloPlaybackSession {
         guard let profile = activeProfile else { throw SiloClientError.profileRequired }
-        let versions: [SiloFileVersion]
-        if let listed = item.versions, !listed.isEmpty {
-            versions = listed
+        let versions = try await playbackVersions(item, forProfile: profile)
+        guard let defaultVersion = versions.first else { throw SiloClientError.playbackUnavailable }
+        let version: SiloFileVersion
+        if let selectedFileID {
+            let matches = versions.filter { $0.id == selectedFileID }
+            guard matches.count == 1, let selected = matches.first else { throw SiloClientError.playbackUnavailable }
+            version = selected
         } else {
-            let result: SiloItems<SiloFileVersion> = try await decoded(["catalog", "items", item.id, "versions"],
-                query: [URLQueryItem(name: "image_size", value: "large")], forProfile: profile)
-            versions = result.items
+            version = defaultVersion
         }
-        guard let version = versions.first else { throw SiloClientError.playbackUnavailable }
         let capabilities: SiloPlaybackCapabilities = try await decoded(["playback", "capabilities"], forProfile: profile)
         guard capabilities.allowed, capabilities.protocols.contains(3), !capabilities.installationID.isEmpty else {
             throw SiloClientError.playbackUnavailable
         }
+        let fixedFileID = version.id != defaultVersion.id && capabilities.features?.contains("fixed_media_file_v1") == true
+            ? version.id : nil
         let body = try SiloPlaybackRequest.body(installationID: capabilities.installationID, fileID: version.id,
-                                                profileID: profile.id, start: startSeconds, formFactor: formFactor)
+                                                profileID: profile.id, start: startSeconds, formFactor: formFactor,
+                                                fixedFile: fixedFileID != nil)
         let response: SiloPlaybackDecision = try await decoded(["playback", "start"], method: "POST", body: body, forProfile: profile)
         guard response.outcome == "playable", let plan = response.plan, let id = response.id ?? plan.id, !id.isEmpty else {
             throw SiloClientError.playbackUnavailable
         }
 
         do {
+            if let fixedFileID, let effective = plan.effectiveFileID, effective != fixedFileID {
+                throw SiloClientError.playbackUnavailable
+            }
             let media = try playerPlan(plan, sessionID: id, fallbackFileID: version.id, forProfile: profile)
             return SiloPlaybackSession(client: self, plan: media, decision: plan, start: body, sessionID: id,
                                        installationID: capabilities.installationID, profile: profile,
-                                       titleID: item.id, versions: versions)
+                                       titleID: item.id, versions: versions, fixedFileID: fixedFileID)
         } catch {
             let body = try? JSONSerialization.data(withJSONObject: ["installation_id": capabilities.installationID,
                                                                   "stop_id": UUID().uuidString.lowercased()])
@@ -100,6 +116,7 @@ actor SiloPlaybackSession {
     private let installationID: String
     private let profile: SiloClient.ProfileIdentity
     private let titleID: String
+    private let fixedFileID: String?
     private let start: Data
     private var audioByFileID: [String: [SiloAudioTrack]]
     private var currentPlan: SiloPlaybackPlan
@@ -114,7 +131,7 @@ actor SiloPlaybackSession {
 
     fileprivate init(client: SiloClient, plan: SiloPlaybackPlan, decision: SiloPlaybackDecision.Plan, start: Data,
                      sessionID: String, installationID: String, profile: SiloClient.ProfileIdentity,
-                     titleID: String, versions: [SiloFileVersion]) {
+                     titleID: String, versions: [SiloFileVersion], fixedFileID: String?) {
         self.client = client
         self.plan = plan
         currentPlan = plan
@@ -124,6 +141,7 @@ actor SiloPlaybackSession {
         self.installationID = installationID
         self.profile = profile
         self.titleID = titleID
+        self.fixedFileID = fixedFileID
         audioByFileID = versions.reduce(into: [:]) { choices, version in
             choices[version.id] = choices[version.id] ?? version.indexedAudioTracks
         }
@@ -272,7 +290,8 @@ actor SiloPlaybackSession {
               let next = result.plan, next.id == nil || next.id == sessionID else {
             throw SiloClientError.playbackUnavailable
         }
-        if let requiredFileID, let effectiveFileID = next.effectiveFileID, effectiveFileID != requiredFileID {
+        if let expectedFileID = fixedFileID ?? requiredFileID,
+           let effectiveFileID = next.effectiveFileID, effectiveFileID != expectedFileID {
             try? await stop(playerSeconds: nil)
             throw SiloClientError.playbackUnavailable
         }
@@ -344,10 +363,11 @@ private struct SiloPlaybackCapabilities: Decodable {
     let installationID: String
     let protocols: [Int]
     let allowed: Bool
+    let features: [String]?
     enum CodingKeys: String, CodingKey {
         case installationID = "installation_id"
         case protocols = "protocol_versions"
-        case allowed
+        case allowed, features
     }
 }
 
@@ -476,7 +496,7 @@ private enum SiloPlaybackRequest {
     }
 
     static func body(installationID: String, fileID: String, profileID: String, start: Double,
-                     formFactor: String) throws -> Data {
+                     formFactor: String, fixedFile: Bool) throws -> Data {
         // Declare only AVPlayer's baseline support. A server can remux or transcode other sources to HLS.
         let video = ["h264", "hevc"]
         let audio = ["aac", "ac3", "eac3", "alac", "mp3"]
@@ -507,13 +527,14 @@ private enum SiloPlaybackRequest {
                            "progressive": delivery(containers: [], supported: false),
                            "hls": delivery(containers: ["hls"], supported: true)]
         ]
-        let fields: [String: Any] = [
+        var fields: [String: Any] = [
             "protocol_version": 3, "client_features": ["playback_plan_v3"], "installation_id": installationID,
             "file_id": fileID, "profile_id": profileID, "playback_attempt_id": UUID().uuidString.lowercased(),
             "quality_preference": "auto", "subtitle_fidelity_preference": "compatible", "metered": false,
             "client_capabilities": codecCapabilities, "client_playback_context": context,
             "start_position": start.isFinite ? max(0, start) : 0
         ]
+        if fixedFile { fields["allow_alternate_versions"] = false }
         return try JSONSerialization.data(withJSONObject: fields)
     }
 }
