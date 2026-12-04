@@ -131,7 +131,10 @@ struct HomeCarouselTitlePanel: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
-        .background(.regularMaterial, in: .rect(cornerRadius: 16))
+        .background {
+            Rectangle().fill(.regularMaterial)
+                .nativeThemeCardFrame(defaultCornerRadius: 16)
+        }
         .accessibilityElement(children: .combine)
     }
 }

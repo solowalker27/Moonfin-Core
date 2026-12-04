@@ -103,7 +103,50 @@ final class ThemeStoreUITests: XCTestCase {
         XCTAssertGreaterThan(try cyanPixels(in: heading.screenshot()), baseline + 24)
     }
 
+    func testSavedThemeFramesPreviewAndHomeCardWithoutBlockingTitleNavigation() throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_THEME_CARD_FIXTURE"] == "1" else {
+            throw XCTSkip("Run with the simulator’s saved community card frame fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "-homeRowsStyle", "v1"]
+        app.launch()
+        let card = app.buttons["catalog.item.silent-coast"].firstMatch
+        for _ in 0..<5 where !card.isHittable { app.swipeUp() }
+        XCTAssertTrue(card.isHittable)
+        let baseline = try magentaPixels(in: card.screenshot())
+
+        openStore(app)
+        let saved = app.buttons["themeStore.saved.frame_sample"]
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        saved.tap()
+        let sample = app.descendants(matching: .any)["themeStore.card.preview"].firstMatch
+        XCTAssertTrue(sample.waitForExistence(timeout: 8))
+        XCTAssertGreaterThan(try magentaPixels(in: sample.screenshot()), 64)
+
+        let apply = app.buttons["Apply Theme"]
+        if !apply.isHittable { app.swipeUp() }
+        XCTAssertTrue(apply.isHittable)
+        apply.tap()
+        XCTAssertTrue(app.staticTexts["Active Theme"].waitForExistence(timeout: 8))
+        app.tabBars.buttons["Home"].tap()
+        for _ in 0..<5 where !card.isHittable { app.swipeUp() }
+        XCTAssertTrue(card.isHittable)
+        XCTAssertGreaterThan(try magentaPixels(in: card.screenshot()), baseline + 64)
+        card.tap()
+        XCTAssertTrue(app.navigationBars["Details"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["The Silent Coast"].firstMatch.waitForExistence(timeout: 8))
+    }
+
     private func cyanPixels(in screenshot: XCUIScreenshot) throws -> Int {
+        try matchingPixels(in: screenshot) { red, green, blue in red < 100 && green > 130 && blue > 130 }
+    }
+
+    private func magentaPixels(in screenshot: XCUIScreenshot) throws -> Int {
+        try matchingPixels(in: screenshot) { red, green, blue in red > 190 && green < 65 && blue > 190 }
+    }
+
+    private func matchingPixels(in screenshot: XCUIScreenshot, _ matches: (UInt8, UInt8, UInt8) -> Bool) throws -> Int {
         let image = try XCTUnwrap(screenshot.image.cgImage)
         let width = image.width
         let height = image.height
@@ -118,7 +161,7 @@ final class ThemeStoreUITests: XCTestCase {
         }
         XCTAssertTrue(rendered)
         return stride(from: 0, to: rgba.count, by: 4).filter {
-            rgba[$0] < 100 && rgba[$0 + 1] > 130 && rgba[$0 + 2] > 130
+            matches(rgba[$0], rgba[$0 + 1], rgba[$0 + 2])
         }.count
     }
 

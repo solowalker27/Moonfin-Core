@@ -81,7 +81,7 @@ struct MediaTile: View {
                                 .accessibilityHidden(true)
                         }
                     }
-                    .clipShape(.rect(cornerRadius: 13))
+                    .nativeThemeCardFrame(defaultCornerRadius: 13)
                 Text(current.name)
                     .nativeThemeFont(.subheadline, weight: .semibold)
                     .lineLimit(2)

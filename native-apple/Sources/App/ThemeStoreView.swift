@@ -20,6 +20,7 @@ struct NativeThemeStyle: ViewModifier {
             .environment(\.nativeThemePalette, palette)
             .environment(\.nativeThemeFontFamily, communityTheme?.nativeFontFamily)
             .environment(\.nativeThemeTextGlow, communityTheme?.textGlow ?? [])
+            .environment(\.nativeThemeCardAppearance, communityTheme?.cardAppearance)
             .font(communityTheme?.nativeFontFamily?.font(.body))
     }
 }
@@ -139,6 +140,12 @@ private struct ThemeStoreDetailView: View {
                 if theme.nativeFontFamily != nil || !theme.textGlow.isEmpty {
                     Section("Typography Preview") {
                         ThemeTypographyPreview(theme: theme)
+                            .listRowInsets(EdgeInsets())
+                    }
+                }
+                if theme.cardAppearance?.hasFrame == true {
+                    Section("Card Preview") {
+                        ThemeCardPreview(theme: theme)
                             .listRowInsets(EdgeInsets())
                     }
                 }
