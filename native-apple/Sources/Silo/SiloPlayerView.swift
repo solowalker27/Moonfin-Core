@@ -14,12 +14,17 @@ struct SiloPlayerView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @AppStorage(CaptionAppearance.storageKey) private var captionAppearanceData = Data()
     @State private var player = AVPlayer()
     @State private var playback: SiloPlaybackSession?
     @State private var activePlan: SiloPlaybackPlan?
     @State private var quality = SiloPlaybackQuality.automatic
     @State private var qualityOperation: Task<Void, Never>?
     @State private var qualityError: String?
+    @State private var subtitle: SiloSubtitleTrack?
+    @State private var subtitleOperation: Task<Void, Never>?
+    @State private var subtitleError: String?
+    @State private var subtitleCues: PlaybackSubtitleCues?
     @State private var itemObservation: NSKeyValueObservation?
     @State private var pauseObservation: NSKeyValueObservation?
     @State private var timeObserver: Any?
@@ -45,24 +50,70 @@ struct SiloPlayerView: View {
                     .background(.regularMaterial, in: .rect(cornerRadius: 12))
             }
         }
-        .overlay(alignment: .topLeading) {
-            if activePlan?.canChangeQuality == true {
-                Menu("Video Quality", systemImage: "slider.horizontal.3") {
-                    ForEach(SiloPlaybackQuality.allCases) { choice in
-                        Button {
-                            changeQuality(choice)
-                        } label: {
-                            if quality == choice { Label(choice.title, systemImage: "checkmark") }
-                            else { Text(choice.title) }
+        .overlay(alignment: .bottom) {
+            if let subtitleCues, let activePlan, !isPreparing {
+                let appearance = CaptionAppearance(data: captionAppearanceData)
+                GeometryReader { geometry in
+                    TimelineView(.periodic(from: .now, by: 0.2)) { _ in
+                        let playerSeconds = player.currentTime().seconds
+                        if playerSeconds.isFinite, let text = subtitleCues.text(at: activePlan.sourcePosition(playerSeconds)) {
+                            NativeCaptionText(text: text, appearance: appearance)
+                                .padding(.horizontal)
+                                .padding(.bottom, 44 + geometry.size.height * appearance.renderedOffset)
                         }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 }
-                .buttonStyle(.glass)
-                .labelStyle(.iconOnly)
-                .disabled(isPreparing || qualityOperation != nil || errorMessage != nil)
-                .padding()
-                .accessibilityIdentifier("silo.playback.quality")
+                .allowsHitTesting(false)
             }
+        }
+        .overlay(alignment: .topLeading) {
+            HStack {
+                if activePlan?.canChangeQuality == true {
+                    Menu("Video Quality", systemImage: "slider.horizontal.3") {
+                        ForEach(SiloPlaybackQuality.allCases) { choice in
+                            Button {
+                                changeQuality(choice)
+                            } label: {
+                                if quality == choice { Label(choice.title, systemImage: "checkmark") }
+                                else { Text(choice.title) }
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("silo.playback.quality")
+                }
+                if let activePlan, !activePlan.subtitles.isEmpty {
+                    Menu("Subtitles", systemImage: "captions.bubble") {
+                        Button {
+                            selectSubtitle(nil, for: activePlan)
+                        } label: {
+                            if subtitle == nil { Label("Off", systemImage: "checkmark") }
+                            else { Text("Off") }
+                        }
+                        ForEach(activePlan.subtitles) { track in
+                            Button {
+                                selectSubtitle(track, for: activePlan)
+                            } label: {
+                                if subtitle == track { Label(track.title, systemImage: "checkmark") }
+                                else { Text(track.title) }
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("silo.playback.subtitles")
+                }
+            }
+            .buttonStyle(.glass)
+            .labelStyle(.iconOnly)
+            .disabled(isPreparing || qualityOperation != nil || errorMessage != nil)
+            .padding()
+        }
+        .alert("Couldn’t Load Subtitle", isPresented: Binding(
+            get: { subtitleError != nil },
+            set: { if !$0 { subtitleError = nil } }
+        )) {
+            Button("OK", role: .cancel) { subtitleError = nil }
+        } message: {
+            Text(subtitleError ?? "")
         }
         .alert("Couldn’t Change Video Quality", isPresented: Binding(
             get: { qualityError != nil },
@@ -172,8 +223,18 @@ struct SiloPlayerView: View {
         errorMessage = nil
         itemObservation = nil
         let item = AVPlayerItem(url: plan.url)
+        let preferredSubtitle: SiloSubtitleTrack?
+        if activePlan?.fileID != plan.fileID {
+            preferredSubtitle = plan.subtitles.first { $0.id == plan.selectedSubtitleID }
+        } else if let subtitle {
+            let matches = plan.subtitles.filter { $0.matches(subtitle) }
+            preferredSubtitle = matches.count == 1 ? matches.first : nil
+        } else {
+            preferredSubtitle = nil
+        }
         activePlan = plan
         player.replaceCurrentItem(with: item)
+        selectSubtitle(preferredSubtitle, for: plan)
         itemObservation = item.observe(\.status, options: [.initial, .new]) { observed, _ in
             let status = observed.status
             let message = observed.error?.localizedDescription
@@ -195,10 +256,37 @@ struct SiloPlayerView: View {
         if autoPlay, !didClose { player.play() }
     }
 
+    private func selectSubtitle(_ track: SiloSubtitleTrack?, for plan: SiloPlaybackPlan) {
+        guard !didClose, activePlan?.subtitleRevision == plan.subtitleRevision else { return }
+        subtitleOperation?.cancel()
+        subtitle = track
+        subtitleCues = nil
+        subtitleError = nil
+        guard let track, let playback else { return }
+        subtitleOperation = Task {
+            do {
+                let cues = try await playback.loadSubtitle(track, for: plan)
+                guard !Task.isCancelled, !didClose, activePlan?.subtitleRevision == plan.subtitleRevision,
+                      subtitle == track else { return }
+                subtitleCues = cues
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, !didClose, activePlan?.subtitleRevision == plan.subtitleRevision,
+                      subtitle == track else { return }
+                subtitle = nil
+                if onSessionError(error) { dismiss() }
+                else { subtitleError = error.localizedDescription }
+            }
+        }
+    }
+
     private func close() {
         guard !didClose else { return }
         didClose = true
         qualityOperation?.cancel()
+        subtitleOperation?.cancel()
+        subtitleCues = nil
         itemObservation = nil
         pauseObservation = nil
         if let timeObserver { player.removeTimeObserver(timeObserver) }

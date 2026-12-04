@@ -24,7 +24,7 @@ extension SiloClient {
         }
 
         do {
-            let media = try playerPlan(plan, forProfile: profile)
+            let media = try playerPlan(plan, sessionID: id, fallbackFileID: version.id, forProfile: profile)
             return SiloPlaybackSession(client: self, plan: media, decision: plan, start: body, sessionID: id,
                                        installationID: capabilities.installationID, profile: profile)
         } catch {
@@ -37,14 +37,20 @@ extension SiloClient {
         }
     }
 
-    fileprivate func playerPlan(_ plan: SiloPlaybackDecision.Plan, forProfile profile: ProfileIdentity) throws -> SiloPlaybackPlan {
+    fileprivate func playerPlan(_ plan: SiloPlaybackDecision.Plan, sessionID: String, fallbackFileID: String,
+                                forProfile profile: ProfileIdentity) throws -> SiloPlaybackPlan {
         guard plan.stream.headers?.isEmpty != false, plan.isCompatible else {
             throw SiloClientError.incompatibleStream
         }
         let url = try streamURL(plan.stream.url, forProfile: profile)
-        return SiloPlaybackPlan(url: url, startSeconds: plan.timeline?.start ?? 0,
+        let fileID = plan.effectiveFileID ?? fallbackFileID
+        let subtitles = plan.subtitles?.mode == "burn_in" ? [] :
+            plan.subtitles?.tracks(client: self, sessionID: sessionID, fileID: fileID) ?? []
+        let selected = plan.subtitles?.mode == "render" ? plan.subtitles?.trackID : nil
+        return SiloPlaybackPlan(url: url, fileID: fileID, startSeconds: plan.timeline?.start ?? 0,
                                 timelineOffset: plan.timeline?.offset ?? 0,
-                                canChangeQuality: plan.planID?.isEmpty == false && plan.attemptKey?.isEmpty == false)
+                                canChangeQuality: plan.planID?.isEmpty == false && plan.attemptKey?.isEmpty == false,
+                                subtitles: subtitles, selectedSubtitleID: subtitles.first { $0.id == selected }?.id)
     }
 }
 
@@ -62,9 +68,13 @@ enum SiloPlaybackQuality: Int, CaseIterable, Identifiable, Sendable {
 
 struct SiloPlaybackPlan: Sendable {
     let url: URL
+    let fileID: String
     let startSeconds: Double
     let timelineOffset: Double
     let canChangeQuality: Bool
+    let subtitles: [SiloSubtitleTrack]
+    let selectedSubtitleID: String?
+    let subtitleRevision = UUID()
 
     func sourcePosition(_ playerSeconds: Double) -> Double {
         max(0, ((playerSeconds + timelineOffset) * 1_000).rounded() / 1_000)
@@ -97,6 +107,14 @@ actor SiloPlaybackSession {
         self.profile = profile
     }
 
+    func loadSubtitle(_ track: SiloSubtitleTrack, for plan: SiloPlaybackPlan) async throws -> PlaybackSubtitleCues {
+        guard stopping == nil, !changingQuality, currentPlan.subtitleRevision == plan.subtitleRevision,
+              currentPlan.subtitles.contains(track) else { throw CancellationError() }
+        let data = try await client.subtitleData(track, forProfile: profile)
+        guard stopping == nil, currentPlan.subtitleRevision == plan.subtitleRevision else { throw CancellationError() }
+        return try PlaybackSubtitleCues.sidecar(data, format: track.format, offset: 0)
+    }
+
     func changeQuality(_ quality: SiloPlaybackQuality, playerSeconds: Double) async throws -> SiloPlaybackPlan {
         guard currentPlan.canChangeQuality, let id = decision.planID, let key = decision.attemptKey else {
             throw SiloClientError.qualityChangeUnavailable
@@ -125,7 +143,7 @@ actor SiloPlaybackSession {
               let next = result.plan, next.id == nil || next.id == sessionID else {
             throw SiloClientError.playbackUnavailable
         }
-        let media = try await client.playerPlan(next, forProfile: profile)
+        let media = try await client.playerPlan(next, sessionID: sessionID, fallbackFileID: currentPlan.fileID, forProfile: profile)
         guard stopping == nil else { throw CancellationError() }
         decision = next
         currentPlan = media
@@ -240,13 +258,30 @@ fileprivate struct SiloPlaybackDecision: Decodable {
         let delivery: String
         let stream: Stream
         let timeline: Timeline?
+        let subtitles: SiloSubtitleInventory?
+        let effectiveFileID: String?
 
         enum CodingKeys: String, CodingKey {
             case id = "session_id"
             case planID = "plan_id"
             case attemptKey = "plan_attempt_key"
             case selectedTracks = "selected_tracks"
+            case subtitles = "subtitle"
+            case effectiveFileID = "effective_media_file_id"
             case delivery, stream, timeline
+        }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            id = try fields.decodeIfPresent(String.self, forKey: .id)
+            planID = try fields.decodeIfPresent(String.self, forKey: .planID)
+            attemptKey = try fields.decodeIfPresent(String.self, forKey: .attemptKey)
+            selectedTracks = try fields.decodeIfPresent(Tracks.self, forKey: .selectedTracks)
+            delivery = try fields.decode(String.self, forKey: .delivery)
+            stream = try fields.decode(Stream.self, forKey: .stream)
+            timeline = try fields.decodeIfPresent(Timeline.self, forKey: .timeline)
+            subtitles = try? fields.decode(SiloSubtitleInventory.self, forKey: .subtitles)
+            effectiveFileID = try? fields.identifier(forKey: .effectiveFileID)
         }
 
         var isCompatible: Bool {
@@ -301,10 +336,10 @@ private enum SiloPlaybackRequest {
         let video = ["h264", "hevc"]
         let audio = ["aac", "ac3", "eac3", "alac", "mp3"]
         let direct = ["mp4", "mov", "m4v"]
-        let subtitles: [String: Bool] = ["embedded_text": false, "sidecar_text": false, "ass_styling": false,
-                                         "embedded_bitmap": false, "sidecar_bitmap": false, "font_attachments": false]
         func delivery(containers: [String], supported: Bool) -> [String: Any] {
-            ["enabled": supported, "supported_on_device": supported, "containers": containers,
+            let subtitles = ["embedded_text": false, "sidecar_text": supported, "ass_styling": false,
+                             "embedded_bitmap": false, "sidecar_bitmap": false, "font_attachments": false]
+            return ["enabled": supported, "supported_on_device": supported, "containers": containers,
              "video_codecs": video, "audio_decode_codecs": audio, "audio_passthrough_codecs": [String](),
              "subtitles": subtitles, "features": [String](), "auth_header_refresh": false,
              "validated_claims": [String](), "transformations": [String]()]

@@ -1,6 +1,6 @@
 import Foundation
 
-private extension KeyedDecodingContainer {
+extension KeyedDecodingContainer {
     func identifier(forKey key: Key) throws -> String {
         if let text = try? decode(String.self, forKey: key), !text.isEmpty { return text }
         if let integer = try? decode(Int.self, forKey: key) { return String(integer) }

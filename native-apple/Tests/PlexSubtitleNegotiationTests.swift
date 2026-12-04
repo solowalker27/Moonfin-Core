@@ -103,7 +103,7 @@ final class PlexSubtitleNegotiationTests: XCTestCase {
 
     func testSRTCueTimesAcceptWindowsLineEndingsAndRejectInvalidIntervals() throws {
         let data = Data("1\r\n00:00:01,500 --> 00:00:03,200\r\nFirst\r\nSecond\r\n\r\n2\r\n00:00:03,800 --> 00:00:03,800\r\nInvalid\r\n".utf8)
-        let cues = try PlaybackSubtitleCues.plexSidecar(data, format: .subrip, offset: 0)
+        let cues = try PlaybackSubtitleCues.sidecar(data, format: .subrip, offset: 0)
         XCTAssertEqual(cues.text(at: 1.5), "First\nSecond")
         XCTAssertNil(cues.text(at: 3.2))
         XCTAssertNil(cues.text(at: 3.8))

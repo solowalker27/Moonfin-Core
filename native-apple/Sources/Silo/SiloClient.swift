@@ -446,6 +446,21 @@ actor SiloClient {
     @discardableResult
     func send(_ path: [String], query: [URLQueryItem] = [], method: String = "GET",
               body: Data? = nil, scope: Scope = .profile, forProfile expectedProfile: ProfileIdentity? = nil) async throws -> Data {
+        try await send(scope: scope, forProfile: expectedProfile) { access, profile in
+            try request(path, query: query, method: method, body: body, access: access, profile: profile)
+        }
+    }
+
+    func subtitleData(_ track: SiloSubtitleTrack, forProfile profile: ProfileIdentity) async throws -> Data {
+        try await send(scope: .profile, forProfile: profile) { access, selected in
+            var request = request(url: track.url, method: "GET", body: nil, access: access, profile: selected)
+            request.setValue("text/vtt, text/plain, application/x-subrip, */*", forHTTPHeaderField: "Accept")
+            return request
+        }
+    }
+
+    private func send(scope: Scope, forProfile expectedProfile: ProfileIdentity?,
+                      makeRequest: (String?, ProfileScope?) throws -> URLRequest) async throws -> Data {
         if let expectedProfile, activeProfile != expectedProfile { throw CancellationError() }
         let generation = loginGeneration
         let selection = profileSelection
@@ -471,7 +486,7 @@ actor SiloClient {
         var needsRefresh = true
         var token = auth?.access
         while true {
-            let request = try request(path, query: query, method: method, body: body, access: token, profile: selected)
+            let request = try makeRequest(token, selected)
             let (data, status) = try await transport(request)
             try checkContext()
             if status == 401, needsRefresh, let current = auth {
@@ -515,6 +530,10 @@ actor SiloClient {
             components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         }
         guard let url = components.url else { throw ConnectionError.invalidAddress }
+        return request(url: url, method: method, body: body, access: access, profile: profile)
+    }
+
+    private func request(url: URL, method: String, body: Data?, access: String?, profile: ProfileScope?) -> URLRequest {
         var result = URLRequest(url: url)
         result.httpMethod = method
         result.httpBody = body

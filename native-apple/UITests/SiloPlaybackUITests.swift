@@ -99,6 +99,105 @@ final class SiloPlaybackUITests: XCTestCase {
         XCTAssertFalse(code.exists)
     }
 
+    @MainActor
+    func testSelectsSiloSidecarsOnTheSourceClockAndAcrossPlansAndProfiles() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_FIXTURE_URL"],
+              let address = URL(string: input) else {
+            throw XCTSkip("Run this opt-in test with the local Silo subtitle fixture.")
+        }
+        let fixture = address.appendingPathComponent("fixture/playback")
+        func receipt() async throws -> SubtitleReceipt {
+            let (data, _) = try await URLSession.shared.data(from: fixture)
+            let counters = try JSONDecoder().decode(SubtitleReceipt.self, from: data)
+            guard counters.subtitleFixture else { throw XCTSkip("Run the fixture with --subtitles.") }
+            return counters
+        }
+        let initial = try await receipt()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+
+        if app.buttons["setup.continue"].exists { tap(app.buttons["setup.continue"]) }
+        let connect = app.descendants(matching: .any)["login.silo"].firstMatch
+        for _ in 0..<12 {
+            if connect.exists && connect.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        tap(connect)
+        type(address.absoluteString, into: app.textFields["silo.address"])
+        type("viewer", into: app.textFields["silo.username"])
+        type("fixture-password", into: app.secureTextFields["silo.password"])
+        tap(app.buttons["silo.signIn"])
+        tap(app.buttons["silo.profile.fixture-family"])
+        type("1234", into: app.secureTextFields["silo.pin"])
+        tap(app.buttons["silo.unlock"])
+
+        func play() {
+            tap(app.buttons["silo.library.1"])
+            tap(app.buttons["silo.title.movie-fixture"])
+            tap(app.buttons["silo.play"])
+            XCTAssertTrue(app.buttons["silo.playback.close"].waitForExistence(timeout: 10))
+        }
+        let menu = app.descendants(matching: .any)["silo.playback.subtitles"].firstMatch
+        func selectFamilyCaption() {
+            tap(menu)
+            XCTAssertFalse(app.buttons["Bitmap sidecar"].exists)
+            XCTAssertFalse(app.buttons["Other file"].exists)
+            XCTAssertFalse(app.buttons["Built-in caption"].exists)
+            tap(app.buttons["English (external)"])
+        }
+        play()
+        selectFamilyCaption()
+        XCTAssertTrue(app.staticTexts["Family sidecar cue"].waitForExistence(timeout: 10))
+        let selected = try await receipt()
+        XCTAssertGreaterThan(selected.mediaRequests, 0)
+        XCTAssertEqual(Array(selected.subtitleRequests.dropFirst(initial.subtitleRequests.count)), ["family-1"])
+        XCTAssertEqual(Array(selected.startFiles.dropFirst(initial.startFiles.count)), ["fixture-file"])
+        XCTAssertEqual(selected.replannedMediaRequests, 0)
+        XCTAssertEqual(selected.rejectedSubtitleRequests, initial.rejectedSubtitleRequests)
+
+        tap(app.descendants(matching: .any)["silo.playback.quality"].firstMatch)
+        tap(app.buttons["4 Mbps"])
+        XCTAssertTrue(app.staticTexts["Family replacement cue"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["Family sidecar cue"].exists)
+        let replaced = try await receipt()
+        XCTAssertEqual(Array(replaced.subtitleRequests.dropFirst(initial.subtitleRequests.count)), ["family-1", "family-2"])
+        XCTAssertEqual(Array(replaced.startFiles.dropFirst(initial.startFiles.count)), ["fixture-file"])
+        XCTAssertGreaterThan(replaced.replannedMediaRequests, 0)
+
+        tap(menu)
+        tap(app.buttons["Off"])
+        XCTAssertFalse(app.staticTexts["Family replacement cue"].exists)
+        tap(app.buttons["silo.playback.close"])
+        tap(app.navigationBars["Fixture Movie"].buttons["BackButton"])
+        tap(app.navigationBars["Movies"].buttons["BackButton"])
+        tap(app.descendants(matching: .any)["silo.accountMenu"].firstMatch)
+        tap(app.buttons["Switch Profile"])
+        tap(app.buttons["silo.profile.fixture-open"])
+
+        play()
+        XCTAssertFalse(app.staticTexts["Family replacement cue"].exists)
+        tap(menu)
+        XCTAssertFalse(app.buttons["English (external)"].exists)
+        tap(app.buttons["French (external)"])
+        XCTAssertTrue(app.staticTexts["Open profile cue"].waitForExistence(timeout: 10))
+        let switched = try await receipt()
+        XCTAssertEqual(Array(switched.subtitleRequests.dropFirst(initial.subtitleRequests.count)), ["family-1", "family-2", "open-1"])
+        XCTAssertEqual(Array(switched.startFiles.dropFirst(initial.startFiles.count)), ["fixture-file", "fixture-open-file"])
+        XCTAssertEqual(switched.rejectedSubtitleRequests, initial.rejectedSubtitleRequests)
+        tap(app.buttons["silo.playback.close"])
+    }
+
+    private struct SubtitleReceipt: Decodable {
+        let subtitleFixture: Bool
+        let mediaRequests: Int
+        let replannedMediaRequests: Int
+        let subtitleRequests: [String]
+        let rejectedSubtitleRequests: Int
+        let startFiles: [String]
+    }
+
     private struct Receipt: Decodable {
         let mediaRequests: Int
         let replannedMediaRequests: Int

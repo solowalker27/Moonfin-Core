@@ -1,5 +1,24 @@
 import Foundation
 
+enum TextSubtitleFormat: Hashable, Sendable {
+    case subrip, webvtt, ass
+
+    init?(codec: String?) {
+        switch codec?.lowercased() {
+        case "srt", "subrip": self = .subrip
+        case "vtt", "webvtt": self = .webvtt
+        default: return nil
+        }
+    }
+
+    init?(sidecarExtension: String) {
+        switch sidecarExtension.lowercased() {
+        case "ass", "ssa": self = .ass
+        default: self.init(codec: sidecarExtension)
+        }
+    }
+}
+
 struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
     let id: Int
     let title: String
@@ -83,7 +102,7 @@ struct PrimarySubtitleCuePreview {
     let bars: [Bar]
 }
 
-struct PlaybackSubtitleCues {
+struct PlaybackSubtitleCues: Sendable {
     static let maximumBytes = 4 * 1_048_576
 
     private let cues: [Cue]
@@ -96,17 +115,17 @@ struct PlaybackSubtitleCues {
         return Self(cues: events.entries.compactMap(\.cue))
     }
 
-    static func plexSidecar(_ data: Data, format: PlexSubtitleFormat, offset: Double) throws -> Self {
+    static func sidecar(_ data: Data, format: TextSubtitleFormat, offset: Double) throws -> Self {
         guard data.count <= maximumBytes else { throw PlaybackFailure("The subtitle text is too large.") }
         guard let raw = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .windowsCP1252) else {
-            throw PlaybackFailure("Plex returned a subtitle with an unsupported text encoding.")
+            throw PlaybackFailure("The subtitle uses an unsupported text encoding.")
         }
         let normalized = raw.replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
             .trimmingCharacters(in: CharacterSet(charactersIn: "\u{FEFF}"))
             .replacingOccurrences(of: #"\n[ \t]*\n+"#, with: "\n\n", options: .regularExpression)
         let origin = offset.isFinite ? max(0, offset) : 0
-        let cues = normalized.components(separatedBy: "\n\n").compactMap { block -> Cue? in
+        let cues = format == .ass ? assCues(normalized, offset: origin) : normalized.components(separatedBy: "\n\n").compactMap { block -> Cue? in
             let lines = block.components(separatedBy: "\n")
             guard let first = lines.first?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
             if format == .webvtt,
@@ -134,7 +153,38 @@ struct PlaybackSubtitleCues {
         }
     }
 
-    private static func timestamp(_ raw: String, format: PlexSubtitleFormat) -> Double? {
+    private static func assCues(_ raw: String, offset: Double) -> [Cue] {
+        var inEvents = false
+        var fields: [String] = []
+        var cues: [Cue] = []
+        for source in raw.split(separator: "\n") {
+            let line = source.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("[") {
+                inEvents = line.caseInsensitiveCompare("[Events]") == .orderedSame
+                fields = []
+                continue
+            }
+            guard inEvents, let separator = line.firstIndex(of: ":") else { continue }
+            let kind = line[..<separator].lowercased()
+            let content = line[line.index(after: separator)...]
+            if kind == "format" {
+                fields = content.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+                continue
+            }
+            guard kind == "dialogue", fields.last == "text", let startIndex = fields.firstIndex(of: "start"),
+                  let endIndex = fields.firstIndex(of: "end") else { continue }
+            let values = content.split(separator: ",", maxSplits: fields.count - 1, omittingEmptySubsequences: false)
+            guard values.count == fields.count, let text = values.last,
+                  text.range(of: #"\\p[1-9]"#, options: .regularExpression) == nil,
+                  let start = timestamp(String(values[startIndex]), format: .ass),
+                  let end = timestamp(String(values[endIndex]), format: .ass), end > start,
+                  let cleaned = sanitized(String(text)) else { continue }
+            cues.append(Cue(start: start + offset, end: end + offset, text: cleaned))
+        }
+        return cues
+    }
+
+    private static func timestamp(_ raw: String, format: TextSubtitleFormat) -> Double? {
         let parts = raw.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":", omittingEmptySubsequences: false)
         guard parts.count == 3 || (parts.count == 2 && format == .webvtt),
               let minute = Int(parts[parts.count - 2]), (0..<60).contains(minute),
@@ -249,7 +299,7 @@ struct PlaybackSubtitleCues {
         return cleaned.isEmpty ? nil : cleaned
     }
 
-    private struct Cue {
+    private struct Cue: Sendable {
         let start: Double
         let end: Double
         let text: String

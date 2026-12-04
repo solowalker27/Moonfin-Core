@@ -76,6 +76,8 @@ Run `MoonfinNativeTests/LiveHLSRecoveryTests` with the same fixture to exercise 
 
 Run `python3 native-apple/Integration/run-silo-fixture.py` to serve the local account and MP4 playback fixture. Set `TEST_RUNNER_MOONFIN_SILO_FIXTURE_URL` to the printed address when running `MoonfinNativeUITests/SiloPlaybackUITests`. The scenarios cover password and household PIN sign-in, device approval, byte-range playback, progress reporting, and switching quality at the current source position.
 
+Pass `--subtitles` and use the same environment variable for `SiloPlaybackUITests/testSelectsSiloSidecarsOnTheSourceClockAndAcrossPlansAndProfiles`. The signed in-player test verifies that the PIN-protected profile can select a text sidecar, that a quality replan retains the requested caption on the source timeline, that Off clears it, and that switching profiles opens the newly authorized file and its captions. `SiloPlaybackSubtitleTests` checks the published URL scope and rejects responses from a retired plan or profile.
+
 Run `MoonfinNativeUITests/SiloCuratedHomeUITests` with the same fixture to verify discovering and enabling a server-curated section for the signed-in profile.
 
 ## Custom Home rows fixture

@@ -56,6 +56,54 @@ class Fixture(BaseHTTPRequestHandler):
         proof = self.headers.get("X-Profile-Token")
         return (profile == "fixture-family" and proof == "fixture-proof") or (profile == "fixture-open" and proof is None)
 
+    def profile_title(self):
+        if self.server.enable_subtitles and self.headers.get("X-Profile-Id") == "fixture-open":
+            return {**TITLE, "versions": [{"file_id": "fixture-open-file", "resolution": "480p"}]}
+        return TITLE
+
+    def subtitle_inventory(self, replaced=False):
+        if not self.server.enable_subtitles:
+            return None
+        family = self.headers.get("X-Profile-Id") == "fixture-family"
+        variant = "family-2" if replaced else ("family-1" if family else "open-1")
+        root = "/api/v2/stream/fixture-session/subtitles/"
+        file_id = self.profile_title()["versions"][0]["file_id"]
+        index = 0 if family else 2
+        label = "English (external)" if family else "French (external)"
+        selected = f"file:{file_id}:subtitle:{index}"
+        return {"mode": "off", "inventory": [
+            {"track_id": selected, "combined_index": index, "source": "external", "delivery": "sidecar",
+             "label": label, "language": "en" if family else "fr",
+             "url": f"{root}{index}.vtt?file_id={file_id}&st={variant}"},
+            {"track_id": f"file:{file_id}:subtitle:3", "combined_index": 3, "source": "external",
+             "delivery": "sidecar", "label": "Bitmap sidecar", "url": f"{root}3.sup?file_id={file_id}"},
+            {"track_id": "file:wrong-file:subtitle:4", "combined_index": 4, "source": "external",
+             "delivery": "sidecar", "label": "Other file", "url": f"{root}4.vtt?file_id=wrong-file"},
+            {"track_id": f"file:{file_id}:subtitle:5", "combined_index": 5, "source": "embedded",
+             "delivery": "sidecar", "label": "Built-in caption", "url": f"{root}5.vtt?file_id={file_id}"},
+        ]}
+
+    def subtitle(self, path, query):
+        variant = query.get("st", [None])[0]
+        record = {
+            "family-1": (0, "fixture-family", "00:00:00.000", "00:00:19.500", "Family sidecar cue"),
+            "family-2": (0, "fixture-family", "00:00:20.000", "00:00:49.500", "Family replacement cue"),
+            "open-1": (2, "fixture-open", "00:00:00.000", "00:00:19.500", "Open profile cue"),
+        }.get(variant)
+        file_id = self.profile_title()["versions"][0]["file_id"]
+        with self.server.state_lock:
+            if (not record or not self.has_profile() or query.get("token") is not None
+                    or path.rsplit("/", 1)[-1] != f"{record[0]}.vtt"
+                    or self.headers.get("X-Profile-Id") != record[1] or query.get("file_id") != [file_id]):
+                self.server.rejected_subtitle_requests += 1
+                record = None
+            elif self.command == "GET":
+                self.server.subtitle_requests.append(variant)
+        if record:
+            self.response(200, f"WEBVTT\n\n{record[2]} --> {record[3]}\n{record[4]}\n".encode(), "text/vtt")
+        else:
+            self.json({"code": "invalid_token"}, 401)
+
     def do_HEAD(self):
         self.do_GET()
 
@@ -66,7 +114,10 @@ class Fixture(BaseHTTPRequestHandler):
             with self.server.state_lock:
                 self.json({"mediaRequests": self.server.media_requests, "position": self.server.position,
                            "replannedMediaRequests": self.server.replanned_media_requests,
-                           "qualityCap": self.server.quality_cap, "replanPosition": self.server.replan_position})
+                           "qualityCap": self.server.quality_cap, "replanPosition": self.server.replan_position,
+                           "subtitleFixture": self.server.enable_subtitles, "subtitleRequests": self.server.subtitle_requests,
+                           "rejectedSubtitleRequests": self.server.rejected_subtitle_requests,
+                           "startFiles": self.server.start_files})
         elif path == "/api/v2/system/info":
             self.json({"api_major": 2, "server_version": "fixture"})
         elif path == "/api/v2/auth/device/capability" and not self.has_account():
@@ -104,11 +155,11 @@ class Fixture(BaseHTTPRequestHandler):
         elif path == "/api/v2/home/sections/watch/items" and self.has_profile():
             self.json({"items": []})
         elif path == "/api/v2/home/sections/gems/items" and self.has_profile() and parse_qs(target.query) == {"image_size": ["medium"]}:
-            self.json({"items": [TITLE]})
+            self.json({"items": [self.profile_title()]})
         elif path == "/api/v2/catalog" and self.has_profile():
-            self.json({"items": [TITLE], "page": {"has_more": False}})
+            self.json({"items": [self.profile_title()], "page": {"has_more": False}})
         elif path == "/api/v2/catalog/items/movie-fixture" and self.has_profile():
-            self.json(TITLE)
+            self.json(self.profile_title())
         elif path == "/api/v2/playback/capabilities" and self.has_profile():
             self.json({"state": "available", "allowed": True, "protocol_versions": [3], "installation_id": "fixture-install"})
         elif path == "/api/v2/stream/fixture-session":
@@ -117,6 +168,8 @@ class Fixture(BaseHTTPRequestHandler):
                 self.media(replanned=query.get("v") == ["2"])
             else:
                 self.json({"code": "invalid_token"}, 401)
+        elif self.server.enable_subtitles and path.startswith("/api/v2/stream/fixture-session/subtitles/"):
+            self.subtitle(path, parse_qs(target.query))
         else:
             self.json({"code": "not_found"}, 404)
 
@@ -166,10 +219,12 @@ class Fixture(BaseHTTPRequestHandler):
         elif path == "/api/v2/profiles/fixture-family/verify-pin" and self.has_account():
             self.json({"valid": True, "profile_token": "fixture-proof"} if body.get("pin") == "1234" else {"valid": False})
         elif path == "/api/v2/playback/start" and self.has_profile():
-            if body.get("file_id") != "fixture-file" or body.get("protocol_version") != 3:
+            file_id = self.profile_title()["versions"][0]["file_id"]
+            if body.get("file_id") != file_id or body.get("protocol_version") != 3:
                 self.json({"code": "validation_failed"}, 422)
                 return
             with self.server.state_lock:
+                self.server.start_files.append(file_id)
                 self.server.media_requests = 0
                 self.server.replanned_media_requests = 0
                 self.server.quality_cap = None
@@ -183,6 +238,7 @@ class Fixture(BaseHTTPRequestHandler):
                     "plan_id": "fixture-plan-1",
                     "plan_attempt_key": "v3:fixture-plan-1",
                     "selected_tracks": {},
+                    "subtitle": self.subtitle_inventory(),
                     "stream": {"url": "/api/v2/stream/fixture-session?st=fixture-signed", "container": "mp4", "headers": {}},
                     "timeline": {"player_start_seconds": 0, "timeline_offset_seconds": 0},
                 },
@@ -203,8 +259,10 @@ class Fixture(BaseHTTPRequestHandler):
                     "plan_id": "fixture-plan-2",
                     "plan_attempt_key": "v3:fixture-plan-2",
                     "selected_tracks": {},
+                    "subtitle": self.subtitle_inventory(replaced=True),
                     "stream": {"url": "/api/v2/stream/fixture-session?st=fixture-signed&v=2", "container": "mp4", "headers": {}},
-                    "timeline": {"player_start_seconds": body["position_seconds"], "timeline_offset_seconds": 0},
+                    "timeline": {"player_start_seconds": 0 if self.server.enable_subtitles else body["position_seconds"],
+                                 "timeline_offset_seconds": 20 if self.server.enable_subtitles else 0},
                 },
             })
         elif path in ("/api/v2/playback/fixture-session/progress", "/api/v2/auth/logout") and self.has_account():
@@ -254,9 +312,14 @@ def main():
     parser.add_argument("--port", type=int, default=8098)
     parser.add_argument("--library-navigation", action="store_true")
     parser.add_argument("--media", type=Path, default=Path(__file__).resolve().parents[1] / "Resources" / "Demo.mp4")
+    parser.add_argument("--subtitles", action="store_true")
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", args.port), Fixture) as server:
         server.media = args.media.read_bytes()
+        server.enable_subtitles = args.subtitles
+        server.subtitle_requests = []
+        server.start_files = []
+        server.rejected_subtitle_requests = 0
         server.state_lock = threading.Lock()
         server.library_navigation = args.library_navigation
         server.navigation = {

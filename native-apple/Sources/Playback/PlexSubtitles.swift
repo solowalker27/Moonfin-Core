@@ -1,21 +1,8 @@
 import Foundation
 
-enum PlexSubtitleFormat: Hashable, Sendable {
-    case subrip
-    case webvtt
-
-    init?(codec: String?) {
-        switch codec?.lowercased() {
-        case "srt", "subrip": self = .subrip
-        case "vtt", "webvtt": self = .webvtt
-        default: return nil
-        }
-    }
-}
-
 struct PlexSubtitleSource: Hashable, Sendable {
     let path: String
-    let format: PlexSubtitleFormat
+    let format: TextSubtitleFormat
 
     func url(base: URL) throws -> URL {
         guard path.hasPrefix("/library/streams/") else { throw MediaServerError.invalidURL }
@@ -59,8 +46,8 @@ struct PlexSubtitleStream: Decodable {
         serverID = Self.integer(.id, in: fields).flatMap { $0 > 0 ? $0 : nil }
         let key = try? fields.decode(String.self, forKey: .key)
         let codec = (try? fields.decode(String.self, forKey: .codec))?.lowercased()
-        let format = PlexSubtitleFormat(codec: codec)
-            ?? PlexSubtitleFormat(codec: try? fields.decode(String.self, forKey: .format))
+        let format = TextSubtitleFormat(codec: codec)
+            ?? TextSubtitleFormat(codec: try? fields.decode(String.self, forKey: .format))
         canBurn = key == nil && codec.map(Self.burnableCodecs.contains) == true
         let label = [CodingKeys.displayTitle, .title, .language, .languageCode].lazy.compactMap { name -> String? in
             guard let value = try? fields.decode(String.self, forKey: name)
@@ -105,6 +92,6 @@ struct PlexSubtitleClient {
         var request = URLRequest(url: url, timeoutInterval: 20)
         PlexLinkClient.configure(&request, deviceID: deviceID, token: token)
         request.setValue("text/vtt, application/x-subrip, text/plain, */*", forHTTPHeaderField: "Accept")
-        return try await PlaybackSubtitleCues.plexSidecar(transport(request), format: source.format, offset: partOffset)
+        return try await PlaybackSubtitleCues.sidecar(transport(request), format: source.format, offset: partOffset)
     }
 }
