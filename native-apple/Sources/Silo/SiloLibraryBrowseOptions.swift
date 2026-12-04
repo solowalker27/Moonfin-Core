@@ -17,7 +17,7 @@ struct SiloLibraryBrowseOptions: Equatable, Sendable {
 
     var catalogSort: String {
         switch sort {
-        case .title, .lastPlayed, .lastPlayedDescending: "title"
+        case .title, .lastPlayed, .lastPlayedDescending, .runtime, .runtimeDescending: "title"
         case .newest: "-added_at"
         case .released: "-release_date"
         case .rating: "-rating_tmdb"

@@ -67,17 +67,26 @@ enum MediaServerError: LocalizedError {
 enum LibrarySort: String, CaseIterable, Identifiable {
     case title = "SortName", newest = "DateCreated", released = "PremiereDate", rating = "CommunityRating"
     case lastPlayed = "DatePlayed,SortName", lastPlayedDescending = "DatePlayed,SortName:Descending"
+    case runtime = "Runtime,SortName", runtimeDescending = "Runtime,SortName:Descending"
 
     var id: Self { self }
 
     var isLastPlayed: Bool { self == .lastPlayed || self == .lastPlayedDescending }
-    var isDescending: Bool { self != .title && self != .lastPlayed }
-    var mediaSortKey: String { isLastPlayed ? Self.lastPlayed.rawValue : rawValue }
+    var isDirectional: Bool { isLastPlayed || self == .runtime || self == .runtimeDescending }
+    var isDescending: Bool { self != .title && self != .lastPlayed && self != .runtime }
     var mediaSortOrder: String { isDescending ? "Descending" : "Ascending" }
+
+    var mediaSortKey: String {
+        switch self {
+        case .lastPlayedDescending: Self.lastPlayed.rawValue
+        case .runtimeDescending: Self.runtime.rawValue
+        default: rawValue
+        }
+    }
 
     var browseCardFields: String {
         if isLastPlayed { return "Overview,Genres,SortName,UserData" }
-        return self == .title ? "Overview,Genres,SortName" : "Overview,Genres"
+        return self == .title || isDirectional ? "Overview,Genres,SortName" : "Overview,Genres"
     }
 
     var title: String {
@@ -87,6 +96,7 @@ enum LibrarySort: String, CaseIterable, Identifiable {
         case .released: "Release Date"
         case .rating: "Rating"
         case .lastPlayed, .lastPlayedDescending: "Last Played"
+        case .runtime, .runtimeDescending: "Runtime"
         }
     }
 }

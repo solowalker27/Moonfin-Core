@@ -5,12 +5,16 @@ struct LibrarySortMenu: View {
 
     var body: some View {
         Menu("Sort By") {
-            ForEach(LibrarySort.allCases.filter { !$0.isLastPlayed }) { sort in
+            ForEach(LibrarySort.allCases.filter { !$0.isDirectional }) { sort in
                 choice(sort, title: sort.title)
             }
             Menu("Last Played") {
                 choice(.lastPlayed, title: "Oldest First")
                 choice(.lastPlayedDescending, title: "Most Recent First")
+            }
+            Menu("Runtime") {
+                choice(.runtime, title: "Shortest First")
+                choice(.runtimeDescending, title: "Longest First")
             }
         }
     }

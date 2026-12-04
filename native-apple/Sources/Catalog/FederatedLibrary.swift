@@ -225,8 +225,8 @@ struct FederatedLibrary: Sendable {
                 if a.premiereDate != b.premiereDate { return (a.premiereDate ?? "") > (b.premiereDate ?? "") }
             case .rating:
                 if a.communityRating != b.communityRating { return (a.communityRating ?? 0) > (b.communityRating ?? 0) }
-            case .lastPlayed, .lastPlayedDescending:
-                let order = LibraryLastPlayedOrdering.compare(a, b, descending: sort.isDescending)
+            case .lastPlayed, .lastPlayedDescending, .runtime, .runtimeDescending:
+                let order = LibraryDirectionalSortOrdering.compare(a, b, sort: sort)
                 return order == .orderedSame ? lhs < rhs : order == .orderedAscending
             case .title:
                 break
