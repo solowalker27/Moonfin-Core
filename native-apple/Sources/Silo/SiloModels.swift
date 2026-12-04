@@ -208,6 +208,7 @@ struct SiloTitle: Decodable, Identifiable, Sendable {
     let poster: String?
     let backdrop: String?
     let versions: [SiloFileVersion]?
+    let localExtras: [SiloLocalExtra]
     var positionSeconds: Double?
     var isFavorite: Bool
     var isPlayed: Bool
@@ -218,7 +219,7 @@ struct SiloTitle: Decodable, Identifiable, Sendable {
         case id = "content_id"
         case sortTitle = "sort_title"
         case kind = "type"
-        case title, overview, year, genres, versions, files
+        case title, overview, year, genres, versions, files, extras
         case rating = "content_rating"
         case seriesTitle = "series_title"
         case seasonNumber = "season_number"
@@ -265,6 +266,8 @@ struct SiloTitle: Decodable, Identifiable, Sendable {
         backdrop = try values.decodeIfPresent(String.self, forKey: .backdrop) ?? still
         versions = try values.decodeIfPresent([SiloFileVersion].self, forKey: .versions)
             ?? values.decodeIfPresent([SiloFileVersion].self, forKey: .files)
+        let extras = (try? values.decode([SiloLocalExtra].self, forKey: .extras)) ?? []
+        localExtras = SiloLocalExtra.playable(extras, parentID: id, versions: versions ?? [])
         let state = try values.decodeIfPresent(UserState.self, forKey: .userState)
         let viewer = try values.decodeIfPresent(UserState.self, forKey: .userData)
         isFavorite = state?.isFavorite == true

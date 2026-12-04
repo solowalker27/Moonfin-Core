@@ -1,11 +1,23 @@
 import AVKit
 import SwiftUI
 
-struct SiloPlayerPresentation: Identifiable {
-    let title: SiloTitle
-    let start: Double
-    let selectedFileID: String?
-    var id: String { title.id }
+enum SiloPlayerPresentation: Identifiable {
+    case catalog(SiloTitle, start: Double, selectedFileID: String?)
+    case extra(SiloLocalExtra, parent: SiloTitle, profile: SiloClient.ProfileIdentity)
+
+    var id: String {
+        switch self {
+        case .catalog(let title, _, _): title.id
+        case .extra(let extra, _, _): extra.id
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .catalog(let title, _, _): title.title
+        case .extra(let extra, _, _): extra.title
+        }
+    }
 }
 
 struct SiloPlayerView: View {
@@ -54,7 +66,7 @@ struct SiloPlayerView: View {
                 .ignoresSafeArea()
                 .accessibilityIdentifier("silo.playback")
             if isPreparing || qualityOperation != nil || audioOperation != nil {
-                ProgressView("Preparing \(presentation.title.title)…")
+                ProgressView("Preparing \(presentation.title)…")
                     .tint(.white)
                     .foregroundStyle(.white)
             } else if subtitleChange != nil || (subtitleOperation != nil && activePlan?.embeddedSubtitles.sidecar != nil) {
@@ -227,8 +239,12 @@ struct SiloPlayerView: View {
         let formFactor = horizontalSizeClass == .regular ? "tablet" : "phone"
         #endif
         let pending = Task {
-            try await client.startPlayback(presentation.title, startSeconds: presentation.start,
-                                           selectedFileID: presentation.selectedFileID, formFactor: formFactor)
+            switch presentation {
+            case .catalog(let title, let start, let fileID):
+                try await client.startPlayback(title, startSeconds: start, selectedFileID: fileID, formFactor: formFactor)
+            case .extra(let extra, let parent, let profile):
+                try await client.startExtraPlayback(extra.id, parent: parent, forProfile: profile, formFactor: formFactor)
+            }
         }
         do {
             let result = try await pending.value

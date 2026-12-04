@@ -90,6 +90,8 @@ Run `python3 native-apple/Integration/run-silo-credential-renewal-fixture.py` an
 
 Run `python3 native-apple/Integration/run-silo-version-fixture.py` and use its printed URL for `TEST_RUNNER_MOONFIN_SILO_VERSION_FIXTURE_URL` to run `SiloPlaybackUITests/testSelectsSiloEditionAndKeepsItsExactFileThroughLeaseRenewal`. The signed iPhone loads an authorized alternate edition in the native title picker and verifies that the advertised fixed-file capability holds the chosen file through actual HLS lease renewal with its audio and PGS caption. `SiloVersionSelectionTests` also exercises automatic, default and legacy fallback, same-edition audio, caption and quality actions, and cleanup after an unexpected file.
 
+Run `python3 native-apple/Integration/run-silo-extras-fixture.py` and use its printed URL for `TEST_RUNNER_MOONFIN_SILO_EXTRAS_FIXTURE_URL` to run `SiloPlaybackUITests/testPlaysSiloLocalTrailerAndFeatureWithoutChangingParentWatchStateOrEdition`. The signed iPhone plays the trailer and special feature from the authenticated parent’s advertised files. It checks real AVPlayer media and separate Stop requests, then resumes the originally chosen parent edition at its saved position. `SiloLocalExtrasTests` covers categories, malformed or unauthorized entries, and rejection and cleanup of a plan for a different file.
+
 Run `MoonfinNativeUITests/SiloCuratedHomeUITests` with the same fixture to verify discovering and enabling a server-curated section for the signed-in profile.
 
 ## Custom Home rows fixture

@@ -858,6 +858,107 @@ final class SiloPlaybackUITests: XCTestCase {
         try await verifyCredentialPlayback(app: app, address: address, fileID: "bitmap-effective")
     }
 
+    @MainActor
+    func testPlaysSiloLocalTrailerAndFeatureWithoutChangingParentWatchStateOrEdition() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_EXTRAS_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run this opt-in test with the local Silo extras fixture.")
+        }
+        continueAfterFailure = false
+        let fixture = address.appendingPathComponent("fixture/extras")
+        func receipt() async throws -> SiloExtrasReceipt {
+            let (data, _) = try await URLSession.shared.data(from: fixture)
+            return try JSONDecoder().decode(SiloExtrasReceipt.self, from: data)
+        }
+        let app = openCredentialFixtureTitle(at: address)
+        let versions = app.descendants(matching: .any)["silo.versions"].firstMatch
+        tap(versions)
+        tap(app.buttons["silo.version.parent-extended"])
+        XCTAssertTrue(versions.label.contains("Extended Cut"))
+        XCTAssertTrue(app.buttons["silo.favorite"].label.contains("Remove Favorite"))
+        XCTAssertEqual(app.buttons["silo.play"].label, "Resume")
+
+        let trailer = app.buttons["silo.extra.trailer-local"]
+        XCTAssertTrue(trailer.waitForExistence(timeout: 8), "The parent's authorized local trailer should be available.")
+        XCTAssertTrue(app.staticTexts["Trailers"].exists)
+        XCTAssertFalse(app.buttons["silo.extra.teaser-missing"].exists)
+        tap(trailer)
+        try await verifySiloExtraMedia(app: app, address: fixture, clip: "trailer", frequency: 440)
+        XCTAssertTrue(versions.label.contains("Extended Cut"))
+        XCTAssertEqual(app.buttons["silo.play"].label, "Resume")
+
+        let feature = app.buttons["silo.extra.feature-local"]
+        for _ in 0..<5 where !feature.isHittable { app.swipeUp() }
+        XCTAssertTrue(app.staticTexts["Special Features"].exists)
+        tap(feature)
+        try await verifySiloExtraMedia(app: app, address: fixture, clip: "feature", frequency: 660)
+        for _ in 0..<5 where !versions.isHittable { app.swipeDown() }
+        XCTAssertTrue(versions.label.contains("Extended Cut"))
+        XCTAssertTrue(app.buttons["silo.favorite"].label.contains("Remove Favorite"))
+        XCTAssertEqual(app.buttons["silo.play"].label, "Resume")
+
+        let extras = try await receipt()
+        XCTAssertEqual(extras.starts, [.init(file: "71", position: 0), .init(file: "92", position: 0)])
+        XCTAssertEqual(extras.childDetails, 0)
+        XCTAssertEqual(extras.watchUpdates, 0)
+        XCTAssertEqual(extras.stops.map(\.clip), ["trailer", "feature"])
+        XCTAssertTrue(extras.stops.allSatisfy { (0..<16).contains($0.position ?? -1) })
+
+        tap(app.buttons["silo.play"])
+        try await verifySiloExtraMedia(app: app, address: fixture, clip: "parent", frequency: 880)
+        let parent = try await receipt()
+        XCTAssertEqual(parent.starts.last, .init(file: "parent-extended", position: 24))
+        XCTAssertGreaterThan(parent.stops.last?.position ?? 0, 24)
+        XCTAssertEqual(parent.childDetails, 0)
+        XCTAssertEqual(parent.watchUpdates, 0)
+    }
+
+    @MainActor
+    private func verifySiloExtraMedia(app: XCUIApplication, address: URL, clip: String, frequency: Double) async throws {
+        let close = app.buttons["silo.playback.close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 10))
+        let probe = address.appendingPathComponent("probe/\(clip)")
+        var found = false
+        for _ in 0..<30 {
+            let (data, _) = try await URLSession.shared.data(from: address)
+            let receipt = try JSONDecoder().decode(SiloExtrasReceipt.self, from: data)
+            if receipt.media.contains(clip) {
+                found = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        XCTAssertTrue(found, "The signed player should fetch \(clip)'s actual video.")
+        let playedAudio = try await measureSiloAudio(probe)
+        XCTAssertEqual(playedAudio, frequency, accuracy: 25)
+        tap(close)
+        for _ in 0..<30 {
+            let (data, _) = try await URLSession.shared.data(from: address)
+            let receipt = try JSONDecoder().decode(SiloExtrasReceipt.self, from: data)
+            if receipt.stops.contains(where: { $0.clip == clip }) { return }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        XCTFail("Closing should stop only the active \(clip) playback session.")
+    }
+
+    private struct SiloExtrasReceipt: Decodable {
+        struct Start: Decodable, Equatable {
+            let file: String
+            let position: Double
+        }
+
+        struct Stop: Decodable {
+            let clip: String
+            let position: Double?
+        }
+
+        let starts: [Start]
+        let media: [String]
+        let stops: [Stop]
+        let childDetails: Int
+        let watchUpdates: Int
+    }
+
     private struct VersionReceipt: Decodable {
         let versionReads: Int
     }

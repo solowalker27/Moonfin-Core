@@ -1164,6 +1164,7 @@ private struct SiloTitleView: View {
     let summary: SiloTitle
     let onSessionError: (any Error) -> Bool
     @State private var detail: SiloTitle?
+    @State private var detailsProfile: SiloClient.ProfileIdentity?
     @State private var children: [SiloTitle] = []
     @State private var loading = true
     @State private var error: String?
@@ -1193,6 +1194,9 @@ private struct SiloTitleView: View {
                 }
                 if title.kind != .unknown {
                     actions(for: title)
+                }
+                if let detail, let detailsProfile, !detail.localExtras.isEmpty {
+                    extraSections(for: detail, profile: detailsProfile)
                 }
                 if !children.isEmpty {
                     Text(title.kind == .series ? "Seasons" : "Episodes").font(.title2.bold())
@@ -1233,13 +1237,13 @@ private struct SiloTitleView: View {
         let resume = title.isPlayed ? 0 : title.positionSeconds ?? summary.positionSeconds ?? 0
         return HStack {
             Button(resume > 0 ? "Resume" : "Play", systemImage: "play.fill") {
-                presentation = SiloPlayerPresentation(title: title, start: resume, selectedFileID: selectedFileID)
+                presentation = .catalog(title, start: resume, selectedFileID: selectedFileID)
             }
             .buttonStyle(.borderedProminent)
             .accessibilityIdentifier("silo.play")
             if resume > 0 {
                 Button("Start Over", systemImage: "arrow.counterclockwise") {
-                    presentation = SiloPlayerPresentation(title: title, start: 0, selectedFileID: selectedFileID)
+                    presentation = .catalog(title, start: 0, selectedFileID: selectedFileID)
                 }
                 .buttonStyle(.bordered)
             }
@@ -1269,6 +1273,46 @@ private struct SiloTitleView: View {
         } label: {
             if selectedFileID == fileID { Label(name, systemImage: "checkmark") }
             else { Text(name) }
+        }
+    }
+
+    private func extraSections(for parent: SiloTitle, profile: SiloClient.ProfileIdentity) -> some View {
+        VStack(alignment: .leading, spacing: 18) {
+            extraSection("Trailers", items: parent.localExtras.filter(\.kind.isTrailer), parent: parent, profile: profile)
+            extraSection("Special Features", items: parent.localExtras.filter { !$0.kind.isTrailer }, parent: parent, profile: profile)
+        }
+    }
+
+    @ViewBuilder
+    private func extraSection(_ heading: LocalizedStringKey, items: [SiloLocalExtra], parent: SiloTitle,
+                              profile: SiloClient.ProfileIdentity) -> some View {
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(heading).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                ForEach(items) { extra in
+                    Button {
+                        presentation = .extra(extra, parent: parent, profile: profile)
+                    } label: {
+                        Label {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(extra.title)
+                                HStack(spacing: 8) {
+                                    if extra.title != extra.kind.name { Text(extra.kind.name) }
+                                    if let duration = extra.duration {
+                                        Text(Duration.seconds(duration).formatted(.time(pattern: .minuteSecond(padMinuteToLength: 1))))
+                                    }
+                                }
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            Image(systemName: "play.rectangle")
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .accessibilityIdentifier("silo.extra.\(extra.id)")
+                }
+            }
         }
     }
 
@@ -1348,12 +1392,14 @@ private struct SiloTitleView: View {
         error = nil
         defer { loading = false }
         do {
-            if summary.kind != .season { detail = try await client.detail(summary) }
+            guard let profile = await client.activeProfile else { throw SiloClientError.profileRequired }
+            if summary.kind != .season {
+                detail = try await client.detail(summary, forProfile: profile)
+                detailsProfile = profile
+            }
             let title = detail ?? summary
             children = try await client.children(of: title)
-            if [.movie, .episode].contains(title.kind), let profile = await client.activeProfile {
-                await loadVersions(title, for: profile)
-            }
+            if [.movie, .episode].contains(title.kind) { await loadVersions(title, for: profile) }
         } catch is CancellationError {
             return
         } catch {
