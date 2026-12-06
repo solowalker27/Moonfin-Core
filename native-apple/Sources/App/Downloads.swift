@@ -176,15 +176,14 @@ final class DownloadLibrary {
     }
 
     struct StorageSummary {
-        var itemCount = 0
-        var totalBytes: Int64 = 0
+        var sizesByID: [String: Int64] = [:]
+        var itemCount: Int { sizesByID.count }
+        var totalBytes: Int64 { sizesByID.values.reduce(0, +) }
     }
 
     func storageSummary(for accountID: String) -> StorageSummary {
         items(for: accountID).reduce(into: StorageSummary()) { summary, item in
-            guard let size = item.localFileSize(in: folder) else { return }
-            summary.itemCount += 1
-            summary.totalBytes += size
+            summary.sizesByID[item.id] = item.localFileSize(in: folder)
         }
     }
 
@@ -861,6 +860,8 @@ struct DownloadsView: View {
     let play: (DownloadedMedia) -> Void
     @State private var reading: DownloadedMedia?
     @State private var selectedFilter = DownloadCatalog.Filter.all
+    @State private var sort = DownloadCatalog.Sort.size
+    @State private var search = ""
 
     private var smartSubscriptions: [SmartDownloadSubscription] {
         library.smartSubscriptions(for: accountID)
@@ -875,9 +876,11 @@ struct DownloadsView: View {
         let failures = library.failed(for: accountID)
         let filters = catalog.filters
         let filter = filters.contains(selectedFilter) ? selectedFilter : .all
+        let summary = library.storageSummary(for: accountID)
+        let rows = catalog.rows(in: filter, search: search, sort: sort, sizesByID: summary.sizesByID)
         List {
             Section {
-                DownloadStorageRow(summary: library.storageSummary(for: accountID))
+                DownloadStorageRow(summary: summary)
                 NavigationLink {
                     ActiveDownloadsView(library: library, accountID: accountID)
                 } label: {
@@ -930,8 +933,9 @@ struct DownloadsView: View {
                     }
                 }
             }
-            if filter == .all || filter == .shows {
-                ForEach(catalog.series) { series in
+            ForEach(rows) { row in
+                switch row {
+                case .series(let series):
                     NavigationLink {
                         DownloadSeriesView(library: library, accountID: accountID, series: series, play: play)
                     } label: {
@@ -942,14 +946,16 @@ struct DownloadsView: View {
                         }
                     }
                     .accessibilityIdentifier("downloads.series.\(series.id)")
+                case .item(let item):
+                    DownloadMediaRow(library: library, item: item, showSeriesName: true) {
+                        if item.isBook { reading = item } else { play(item) }
+                    }
                 }
             }
-            ForEach(catalog.standalone(in: filter)) { item in
-                DownloadMediaRow(library: library, item: item, showSeriesName: true) {
-                    if item.isBook { reading = item } else { play(item) }
-                }
-            }
-            if transfers.isEmpty && catalog.items.isEmpty && smartSubscriptions.isEmpty && failures.isEmpty {
+            if rows.isEmpty && !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !catalog.items.isEmpty {
+                ContentUnavailableView.search(text: search)
+                    .listRowBackground(Color.clear)
+            } else if transfers.isEmpty && catalog.items.isEmpty && smartSubscriptions.isEmpty && failures.isEmpty {
                 ContentUnavailableView(
                     "No Downloads", systemImage: "arrow.down.circle",
                     description: Text("Download a title to use without an internet connection.")
@@ -969,8 +975,18 @@ struct DownloadsView: View {
                 }
                 .accessibilityIdentifier("downloads.filter")
             }
+            Menu {
+                Picker("Sort By", selection: $sort) {
+                    ForEach(DownloadCatalog.Sort.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.inline)
+            } label: {
+                Label("Sort Downloads", systemImage: "arrow.up.arrow.down")
+            }
+            .accessibilityIdentifier("downloads.sort")
         }
         .navigationTitle("Downloads")
+        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search Downloads")
         .fullScreenCover(item: $reading) { item in
             let key = item.readerBookmarkKey(accountID: accountID)
             NativeBookReader(title: item.title, accountID: key.accountID, itemID: key.itemID, fileURL: library.file(for: item))

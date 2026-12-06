@@ -35,13 +35,99 @@ struct DownloadCatalog {
         var id: Self { self }
     }
 
+    enum Sort: CaseIterable, Identifiable {
+        case size, name, dateAdded
+
+        var id: Self { self }
+        var title: String {
+            switch self {
+            case .size: String(localized: "Size")
+            case .name: String(localized: "Name")
+            case .dateAdded: String(localized: "Date Added")
+            }
+        }
+    }
+
     struct Series: Identifiable {
         let id: String
         let title: String
         let episodes: [DownloadedMedia]
     }
 
+    enum Row: Identifiable {
+        enum ID: Hashable {
+            case item(String)
+            case series(String)
+        }
+
+        case item(DownloadedMedia)
+        case series(Series)
+
+        var id: ID {
+            switch self {
+            case .item(let item): .item(item.id)
+            case .series(let series): .series(series.id)
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .item(let item): item.title
+            case .series(let series): series.title
+            }
+        }
+
+        var files: [DownloadedMedia] {
+            switch self {
+            case .item(let item): [item]
+            case .series(let series): series.episodes
+            }
+        }
+
+        func matches(_ query: String) -> Bool {
+            query.isEmpty || title.localizedStandardContains(query) || files.contains { item in
+                item.title.localizedStandardContains(query) ||
+                    item.episodeMetadata?.seriesName?.localizedStandardContains(query) == true
+            }
+        }
+    }
+
     let items: [DownloadedMedia]
+
+    func rows(in filter: Filter, search: String = "", sort: Sort = .size,
+              sizesByID: [String: Int64] = [:]) -> [Row] {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let emptyDate = Date(timeIntervalSince1970: 0)
+        let grouped = filter == .all || filter == .shows
+        let matching = unsortedRows(in: filter).filter { $0.matches(query) }.map { row in
+            (row: row, name: row.title.lowercased(),
+             latest: row.files.compactMap(\.downloadedAt).max() ?? emptyDate,
+             size: row.files.reduce(Int64(0)) { $0 + sizesByID[$1.id, default: 0] })
+        }
+        return matching.sorted { lhs, rhs in
+            switch sort {
+            case .size: return lhs.size > rhs.size
+            case .name:
+                if lhs.name != rhs.name { return lhs.name < rhs.name }
+            case .dateAdded:
+                if lhs.latest != rhs.latest { return lhs.latest > rhs.latest }
+            }
+            return grouped && lhs.size > rhs.size
+        }.map(\.row)
+    }
+
+    private func unsortedRows(in filter: Filter) -> [Row] {
+        switch filter {
+        case .all:
+            var groups = Dictionary(uniqueKeysWithValues: series.map { ($0.id, $0) })
+            return items.compactMap { item in
+                guard item.mediaType == "Episode", let id = item.seriesID, !id.isEmpty else { return .item(item) }
+                return groups.removeValue(forKey: id).map(Row.series)
+            }
+        case .shows: return series.map(Row.series)
+        default: return standalone(in: filter).map(Row.item)
+        }
+    }
 
     var filters: [Filter] {
         Filter.allCases.filter { filter in
