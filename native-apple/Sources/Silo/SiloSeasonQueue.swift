@@ -1,5 +1,33 @@
 import Foundation
 
+struct SiloSeasonScope: Equatable, Sendable {
+    let seriesKey: String
+    let season: Int
+
+    init(seriesKey: String, season: Int) {
+        self.seriesKey = seriesKey
+        self.season = season
+    }
+
+    init?(_ title: SiloTitle) {
+        guard title.kind == .season, title.id.hasPrefix("season-"),
+              let separator = title.id.lastIndex(of: "-"),
+              separator > title.id.index(title.id.startIndex, offsetBy: "season-".count),
+              let number = Int(title.id[title.id.index(after: separator)...]), number >= 0 else { return nil }
+        let seriesKey = String(title.id[..<separator].dropFirst("season-".count))
+        self.init(seriesKey: seriesKey, season: number)
+        guard id == title.id, (title.seasonNumber ?? number) == number,
+              (title.seriesID ?? seriesID) == seriesID else { return nil }
+    }
+
+    var id: String { "season-\(seriesKey)-\(season)" }
+    var seriesID: String { "series-" + seriesKey }
+
+    func contains(_ episode: SiloEpisodeIdentity) -> Bool {
+        episode.seriesKey == seriesKey && (episode.season == season || episode.season == 0)
+    }
+}
+
 struct SiloEpisodeIdentity: Equatable, Sendable {
     let seriesKey: String
     let season: Int
@@ -17,8 +45,8 @@ struct SiloEpisodeIdentity: Equatable, Sendable {
         self.episode = episode
     }
 
-    var seriesID: String { "series-" + seriesKey }
-    var seasonID: String { "season-\(seriesKey)-\(season)" }
+    var scope: SiloSeasonScope { .init(seriesKey: seriesKey, season: season) }
+    var seriesID: String { scope.seriesID }
 
     func matches(_ title: SiloTitle) -> Bool {
         title.kind == .episode && Self(title.id) == self &&
@@ -28,25 +56,87 @@ struct SiloEpisodeIdentity: Equatable, Sendable {
     }
 }
 
+struct SiloQueuedEpisode: Sendable {
+    let title: SiloTitle
+    let scope: SiloSeasonScope
+}
+
+private extension SiloTitle {
+    var hasAiredForAutoplay: Bool {
+        catalogPremiereDate.map { $0 <= Date().addingTimeInterval(5 * 60) } ?? true
+    }
+}
+
+private struct SiloSeasonQueue {
+    struct Episode {
+        let title: SiloTitle
+        let identity: SiloEpisodeIdentity
+    }
+
+    let scope: SiloSeasonScope
+    let episodes: [Episode]
+
+    init(_ cards: [SiloTitle], scope: SiloSeasonScope) {
+        self.scope = scope
+        var seen = Set<String>()
+        let scoped = cards.compactMap { card -> Episode? in
+            guard let identity = SiloEpisodeIdentity(card.id), scope.contains(identity),
+                  seen.insert(card.id).inserted else { return nil }
+            return Episode(title: card, identity: identity)
+        }
+        // A special is only inline if the authorized season actually includes regular episodes.
+        let regular = scoped.filter { $0.identity.season == scope.season }
+        if scope.season > 0, !regular.isEmpty, scoped.count > regular.count {
+            episodes = scoped
+        } else {
+            episodes = regular.sorted { $0.identity.episode < $1.identity.episode }
+        }
+    }
+
+    func validated(_ episode: Episode) -> Bool {
+        episode.identity.matches(episode.title) &&
+            episodes.lazy.filter { $0.identity == episode.identity }.prefix(2).count == 1
+    }
+}
+
 extension SiloClient {
-    func nextSeasonEpisode(after current: SiloTitle, forProfile profile: ProfileIdentity) async throws -> SiloTitle? {
+    func nextPlaybackEpisode(after current: SiloTitle, in seasonContext: SiloSeasonScope? = nil,
+                             forProfile profile: ProfileIdentity) async throws -> SiloQueuedEpisode? {
         guard activeProfile == profile else { throw CancellationError() }
         try Task.checkCancellation()
         guard let identity = SiloEpisodeIdentity(current.id), identity.matches(current) else { return nil }
+        let scope = seasonContext ?? identity.scope
+        guard scope.contains(identity) else { return nil }
 
-        let cards = try await seasonEpisodes(id: identity.seasonID, forProfile: profile)
-        guard cards.contains(where: { $0.id == current.id && identity.matches($0) }) else { return nil }
+        let season = try await playbackQueue(in: scope, forProfile: profile)
+        guard let currentIndex = season.episodes.firstIndex(where: { $0.title.id == current.id }),
+              season.validated(season.episodes[currentIndex]) else { return nil }
 
-        var seen = Set<String>()
-        let following = cards.compactMap { card -> (SiloTitle, SiloEpisodeIdentity)? in
-            guard let candidate = SiloEpisodeIdentity(card.id), candidate.seasonID == identity.seasonID,
-                  candidate.episode > identity.episode, seen.insert(card.id).inserted else { return nil }
-            return (card, candidate)
-        }.sorted { $0.1.episode < $1.1.episode }
-        guard let (next, nextIdentity) = following.first, nextIdentity.matches(next),
-              following.dropFirst().first?.1.episode != nextIdentity.episode else { return nil }
-        let hydrated = try await authorizedSeriesEpisode(next.id, seriesID: identity.seriesID, forProfile: profile)
-        guard nextIdentity.matches(hydrated) else { throw SiloClientError.invalidResponse }
-        return try await playbackVersions(hydrated, forProfile: profile).isEmpty ? nil : hydrated
+        if let next = season.episodes.dropFirst(currentIndex + 1).first {
+            return try await playableQueueEpisode(next, in: season, forProfile: profile)
+        }
+
+        let seasons = try await seriesSeasons(id: scope.seriesID, forProfile: profile)
+        guard let successor = seasons.compactMap(SiloSeasonScope.init)
+            .filter({ $0.seriesKey == scope.seriesKey && $0.season > scope.season })
+            .min(by: { $0.season < $1.season }) else { return nil }
+
+        let nextSeason = try await playbackQueue(in: successor, forProfile: profile)
+        guard let first = nextSeason.episodes.first(where: { $0.title.hasAiredForAutoplay }) else { return nil }
+        return try await playableQueueEpisode(first, in: nextSeason, forProfile: profile)
+    }
+
+    private func playbackQueue(in scope: SiloSeasonScope, forProfile profile: ProfileIdentity) async throws -> SiloSeasonQueue {
+        let cards = try await seasonEpisodes(id: scope.id, forProfile: profile)
+        return SiloSeasonQueue(cards, scope: scope)
+    }
+
+    private func playableQueueEpisode(_ episode: SiloSeasonQueue.Episode, in queue: SiloSeasonQueue,
+                                      forProfile profile: ProfileIdentity) async throws -> SiloQueuedEpisode? {
+        guard queue.validated(episode), episode.title.hasAiredForAutoplay else { return nil }
+        let hydrated = try await authorizedSeriesEpisode(episode.title.id, seriesID: queue.scope.seriesID, forProfile: profile)
+        guard episode.identity.matches(hydrated) else { throw SiloClientError.invalidResponse }
+        guard hydrated.hasAiredForAutoplay, !(try await playbackVersions(hydrated, forProfile: profile)).isEmpty else { return nil }
+        return SiloQueuedEpisode(title: hydrated, scope: queue.scope)
     }
 }

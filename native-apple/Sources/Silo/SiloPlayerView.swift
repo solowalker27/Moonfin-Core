@@ -2,19 +2,20 @@ import AVKit
 import SwiftUI
 
 enum SiloPlayerPresentation: Identifiable {
-    case catalog(SiloTitle, start: Double, selectedFileID: String?, forProfile: SiloClient.ProfileIdentity? = nil)
+    case catalog(SiloTitle, start: Double, selectedFileID: String?, forProfile: SiloClient.ProfileIdentity? = nil,
+                 seasonContext: SiloSeasonScope? = nil)
     case extra(SiloLocalExtra, parent: SiloTitle, profile: SiloClient.ProfileIdentity)
 
     var id: String {
         switch self {
-        case .catalog(let title, _, _, _): title.id
+        case .catalog(let title, _, _, _, _): title.id
         case .extra(let extra, _, _): extra.id
         }
     }
 
     var title: String {
         switch self {
-        case .catalog(let title, _, _, _): title.title
+        case .catalog(let title, _, _, _, _): title.title
         case .extra(let extra, _, _): extra.title
         }
     }
@@ -267,7 +268,7 @@ private struct SiloPlayerView: View {
         #endif
         let pending = Task {
             switch presentation {
-            case .catalog(let title, let start, let fileID, let profile):
+            case .catalog(let title, let start, let fileID, let profile, _):
                 try await client.startPlayback(title, startSeconds: start, selectedFileID: fileID,
                                                formFactor: formFactor, forProfile: profile)
             case .extra(let extra, let parent, let profile):
@@ -568,7 +569,7 @@ private struct SiloPlayerView: View {
 
     private func finishEpisode() {
         guard hasPlayed, !isChangingPlaybackPlan, autoplayNextEpisode,
-              case .catalog(let title, _, _, let profile?) = presentation, title.kind == .episode,
+              case .catalog(let title, _, _, let profile?, let scope) = presentation, title.kind == .episode,
               SiloEpisodeIdentity(title.id)?.matches(title) == true,
               let stop = close(requireConfirmedStop: true) else {
             close()
@@ -580,10 +581,11 @@ private struct SiloPlayerView: View {
             do {
                 try await stop.value
                 try Task.checkCancellation()
-                if autoplayNextEpisode, let next = try await client.nextSeasonEpisode(after: title, forProfile: profile) {
+                if autoplayNextEpisode,
+                   let next = try await client.nextPlaybackEpisode(after: title, in: scope, forProfile: profile) {
                     try Task.checkCancellation()
                     if autoplayNextEpisode {
-                        onAdvance(.catalog(next, start: 0, selectedFileID: nil, forProfile: profile))
+                        onAdvance(.catalog(next.title, start: 0, selectedFileID: nil, forProfile: profile, seasonContext: next.scope))
                         return
                     }
                 }

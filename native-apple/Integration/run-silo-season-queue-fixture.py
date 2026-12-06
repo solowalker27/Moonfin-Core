@@ -32,6 +32,8 @@ def episode(identifier, number, season=1):
 
 
 class SeasonQueueFixture(BASE["Fixture"]):
+    playable = PLAYABLE
+
     def authorized(self):
         return self.has_profile() and self.headers.get("X-Profile-Id") == "fixture-family"
 
@@ -113,7 +115,7 @@ class SeasonQueueFixture(BASE["Fixture"]):
             return
         body = self.body()
         file_id = body.get("file_id")
-        if (not self.authorized() or file_id not in PLAYABLE or body.get("start_position") != PLAYABLE[file_id][0]
+        if (not self.authorized() or file_id not in self.playable or body.get("start_position") != self.playable[file_id][0]
                 or body.get("profile_id") != "fixture-family" or body.get("installation_id") != "fixture-install"
                 or body.get("protocol_version") != 3):
             self.reject()
@@ -125,7 +127,7 @@ class SeasonQueueFixture(BASE["Fixture"]):
         self.json({"outcome": "playable", "session_id": session, "playback_plan": {
             "delivery": "original_http", "plan_id": session, "effective_media_file_id": file_id,
             "stream": {"url": f"/api/v2/stream/{session}?st=queue-fixture", "container": "mp4"},
-            "timeline": {"player_start_seconds": PLAYABLE[file_id][1], "timeline_offset_seconds": PLAYABLE[file_id][2]},
+            "timeline": {"player_start_seconds": self.playable[file_id][1], "timeline_offset_seconds": self.playable[file_id][2]},
         }}, 201)
 
     def do_DELETE(self):

@@ -208,6 +208,7 @@ struct SiloTitle: Decodable, Identifiable, Sendable {
     let progressUpdatedAt: String?
     let seasonNumber: Int?
     let episodeNumber: Int?
+    let catalogPremiereDate: Date?
     let poster: String?
     let backdrop: String?
     let versions: [SiloFileVersion]?
@@ -231,6 +232,9 @@ struct SiloTitle: Decodable, Identifiable, Sendable {
         case progressUpdatedAt = "progress_updated_at"
         case seasonNumber = "season_number"
         case episodeNumber = "episode_number"
+        case releaseDate = "release_date"
+        case firstAirDate = "first_air_date"
+        case airDate = "air_date"
         case poster = "poster_url"
         case backdrop = "backdrop_url"
         case still = "still_url"
@@ -271,6 +275,11 @@ struct SiloTitle: Decodable, Identifiable, Sendable {
         progressUpdatedAt = try? values.decode(String.self, forKey: .progressUpdatedAt)
         seasonNumber = try values.decodeIfPresent(Int.self, forKey: .seasonNumber)
         episodeNumber = try values.decodeIfPresent(Int.self, forKey: .episodeNumber)
+        let date = (try? values.decode(String.self, forKey: .releaseDate))
+            ?? (try? values.decode(String.self, forKey: .firstAirDate))
+            ?? (try? values.decode(String.self, forKey: .airDate))
+        let day = Date.ISO8601FormatStyle(timeZone: .gmt).year().month().day().dateSeparator(.dash)
+        catalogPremiereDate = date.flatMap { try? day.parse(String($0.prefix(10))) }
         let still = try values.decodeIfPresent(String.self, forKey: .still)
         poster = try values.decodeIfPresent(String.self, forKey: .poster) ?? still
         backdrop = try values.decodeIfPresent(String.self, forKey: .backdrop) ?? still

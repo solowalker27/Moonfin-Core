@@ -1421,6 +1421,7 @@ struct SiloTitleView: View {
     let client: SiloClient
     let summary: SiloTitle
     let onSessionError: (any Error) -> Bool
+    var seasonContext: SiloSeasonScope? = nil
     @State private var detail: SiloTitle?
     @State private var detailsProfile: SiloClient.ProfileIdentity?
     @State private var detailRevision = 0
@@ -1488,7 +1489,8 @@ struct SiloTitleView: View {
                     Text(title.kind == .series ? "Seasons" : "Episodes").font(.title2.bold())
                     ForEach(children) { child in
                         NavigationLink {
-                            SiloTitleView(client: client, summary: child, onSessionError: onSessionError)
+                            SiloTitleView(client: client, summary: child, onSessionError: onSessionError,
+                                          seasonContext: SiloSeasonScope(title))
                         } label: {
                             Label(child.title, systemImage: child.kind.symbol)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1646,13 +1648,15 @@ struct SiloTitleView: View {
         let episodeProfile = title.kind == .episode && detail?.id == title.id ? detailsProfile : nil
         return HStack {
             Button(resume > 0 ? "Resume" : "Play", systemImage: "play.fill") {
-                presentation = .catalog(title, start: resume, selectedFileID: selectedFileID, forProfile: episodeProfile)
+                presentation = .catalog(title, start: resume, selectedFileID: selectedFileID, forProfile: episodeProfile,
+                                        seasonContext: seasonContext)
             }
             .buttonStyle(.borderedProminent)
             .accessibilityIdentifier("silo.play")
             if resume > 0 {
                 Button("Start Over", systemImage: "arrow.counterclockwise") {
-                    presentation = .catalog(title, start: 0, selectedFileID: selectedFileID, forProfile: episodeProfile)
+                    presentation = .catalog(title, start: 0, selectedFileID: selectedFileID, forProfile: episodeProfile,
+                                        seasonContext: seasonContext)
                 }
                 .buttonStyle(.bordered)
             }

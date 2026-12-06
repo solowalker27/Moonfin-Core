@@ -1758,6 +1758,86 @@ final class SiloPlaybackUITests: XCTestCase {
     }
 
     @MainActor
+    func testSiloAutoplayCrossesOnlyTheNearestAuthorizedSeason() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_CROSS_SEASON_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run the local Silo cross-season fixture.")
+        }
+        continueAfterFailure = false
+        func receipt() async throws -> SiloSeasonQueueReceipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/season-queue"))
+            return try JSONDecoder().decode(SiloSeasonQueueReceipt.self, from: data)
+        }
+
+        let app = signIntoCredentialFixture(at: address, additionalArguments: ["-autoplayNextEpisode", "YES"])
+        let close = app.buttons["silo.playback.close"]
+        func play(_ series: String) {
+            tap(app.descendants(matching: .any)["silo.title.series-imdb-tt\(series)"].firstMatch)
+            tap(app.buttons["silo.series.play"])
+            XCTAssertTrue(close.waitForExistence(timeout: 10))
+        }
+        func waitFor(_ description: String, matching predicate: (SiloSeasonQueueReceipt) -> Bool) async throws -> SiloSeasonQueueReceipt {
+            var state = try await receipt()
+            for _ in 0..<64 where !predicate(state) {
+                try await Task.sleep(for: .milliseconds(250))
+                state = try await receipt()
+            }
+            XCTAssertTrue(predicate(state), description)
+            return state
+        }
+
+        tap(app.buttons["silo.library.1"])
+        play("911")
+        let advanced = try await waitFor("Natural EOF must start the exact first episode in the closest subsequent season.") {
+            ($0.media["911-2-1"] ?? 0) > 0
+        }
+        XCTAssertEqual(advanced.events.map { "\($0.kind):\($0.session)" }, ["start:911-1", "stop:911-1", "start:911-2-1"])
+        XCTAssertEqual(advanced.events.first?.position, 22.25)
+        XCTAssertEqual(try XCTUnwrap(advanced.events[1].position), 27, accuracy: 0.25)
+        XCTAssertEqual(advanced.events.last?.position, 0)
+        XCTAssertEqual(advanced.events.last?.file, "file-911-2-1")
+        XCTAssertGreaterThan(advanced.media["911-1"] ?? 0, 0)
+        tap(close)
+        _ = try await waitFor("Closing the second episode must stop its own session.") {
+            $0.events.contains { $0.kind == "stop" && $0.session == "911-2-1" }
+        }
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8))
+        tap(app.navigationBars.buttons.firstMatch)
+
+        play("912")
+        _ = try await waitFor("The nearest advertised but empty season must still be checked.") {
+            $0.seasons.contains("season-imdb-tt912-2")
+        }
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8))
+        tap(app.navigationBars.buttons.firstMatch)
+
+        play("914")
+        _ = try await waitFor("The manually closed finale must first deliver its own authorized media.") {
+            ($0.media["914-1"] ?? 0) > 0
+        }
+        tap(close)
+        _ = try await waitFor("Closing the finale must stop that session without looking up another season.") {
+            $0.events.contains { $0.kind == "stop" && $0.session == "914-1" }
+        }
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8))
+        tap(app.navigationBars.buttons.firstMatch)
+
+        play("913")
+        let denied = try await waitFor("The immediate successor should be checked and its denial respected.") {
+            $0.lookups.contains(.init(id: "episode-imdb-tt913-2-1", status: 403))
+        }
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8))
+        XCTAssertEqual(denied.events.filter { $0.kind == "start" }.compactMap(\.file),
+                       ["file-911-1", "file-911-2-1", "file-912-1", "file-914-1", "file-913-1"])
+        XCTAssertEqual(denied.events.filter { $0.kind == "stop" }.map(\.session), ["911-1", "911-2-1", "912-1", "914-1", "913-1"])
+        XCTAssertEqual(denied.seasons, ["season-imdb-tt911-1", "season-imdb-tt911-2", "season-imdb-tt912-1",
+                                       "season-imdb-tt912-2", "season-imdb-tt913-1", "season-imdb-tt913-2"])
+        XCTAssertTrue(denied.seasons.allSatisfy { !$0.hasSuffix("-3") && !$0.hasSuffix("-0") })
+        XCTAssertFalse(denied.lookups.contains { $0.id == "episode-imdb-tt913-3-1" })
+        XCTAssertEqual(denied.unexpected, 0)
+    }
+
+    @MainActor
     func testDisablingSiloEpisodeAutoplayStopsAtNaturalEnd() async throws {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_SEASON_QUEUE_DISABLED_FIXTURE_URL"],
               let address = URL(string: input), address.host == "127.0.0.1" else {

@@ -6,10 +6,10 @@ final class SiloSeasonQueueTests: XCTestCase {
     func testNextRequiresCurrentSeasonMembershipAndHydratesTheExactEpisode() async throws {
         let fixture = SeasonQueueTransport()
         let (client, profile) = try await signedIn(fixture)
-        let result = try await client.nextSeasonEpisode(after: episode(1), forProfile: profile)
-        XCTAssertEqual(result?.id, "episode-imdb-tt901-1-2")
-        XCTAssertEqual(result?.versions?.first?.id, "next-file")
-        XCTAssertEqual(result?.positionSeconds, 5)
+        let result = try await client.nextPlaybackEpisode(after: episode(1), forProfile: profile)
+        XCTAssertEqual(result?.title.id, "episode-imdb-tt901-1-2")
+        XCTAssertEqual(result?.title.versions?.first?.id, "next-file")
+        XCTAssertEqual(result?.title.positionSeconds, 5)
         let paths = await fixture.paths
         XCTAssertEqual(paths, ["/api/v2/catalog/items/season-imdb-tt901-1/episodes",
                                "/api/v2/catalog/items/episode-imdb-tt901-1-2"])
@@ -19,18 +19,58 @@ final class SiloSeasonQueueTests: XCTestCase {
         let fixture = SeasonQueueTransport()
         let (client, profile) = try await signedIn(fixture)
         for number in [3, 7] {
-            let result = try await client.nextSeasonEpisode(after: episode(number), forProfile: profile)
+            let result = try await client.nextPlaybackEpisode(after: episode(number), forProfile: profile)
             XCTAssertNil(result)
         }
         let paths = await fixture.paths
-        XCTAssertEqual(paths, Array(repeating: "/api/v2/catalog/items/season-imdb-tt901-1/episodes", count: 2))
+        XCTAssertEqual(paths, ["/api/v2/catalog/items/season-imdb-tt901-1/episodes",
+                               "/api/v2/catalog/series/series-imdb-tt901/seasons",
+                               "/api/v2/catalog/items/season-imdb-tt901-1/episodes"])
+    }
+
+    func testInlineSpecialCarriesTheRegularSeasonScopeAcrossTheBoundary() async throws {
+        let fixture = SeasonQueueTransport(crossesThroughSpecial: true)
+        let (client, profile) = try await signedIn(fixture)
+        let special = try await client.nextPlaybackEpisode(after: episode(3), forProfile: profile)
+        XCTAssertEqual(special?.title.id, "episode-imdb-tt901-0-8")
+        XCTAssertEqual(special?.scope.id, "season-imdb-tt901-1")
+        let current = try XCTUnwrap(special)
+        let next = try await client.nextPlaybackEpisode(after: current.title, in: current.scope, forProfile: profile)
+        XCTAssertEqual(next?.title.id, "episode-imdb-tt901-2-2")
+        XCTAssertEqual(next?.scope.id, "season-imdb-tt901-2")
+        let paths = await fixture.paths
+        XCTAssertEqual(paths, [
+            "/api/v2/catalog/items/season-imdb-tt901-1/episodes",
+            "/api/v2/catalog/items/episode-imdb-tt901-0-8",
+            "/api/v2/catalog/items/season-imdb-tt901-1/episodes",
+            "/api/v2/catalog/series/series-imdb-tt901/seasons",
+            "/api/v2/catalog/items/season-imdb-tt901-2/episodes",
+            "/api/v2/catalog/items/episode-imdb-tt901-2-2"
+        ])
+    }
+
+    func testStandaloneSpecialUsesItsOwnSeasonAndCannotUseForeignSeasonRows() async throws {
+        let fixture = SeasonQueueTransport(crossesThroughSpecial: true)
+        let (client, profile) = try await signedIn(fixture)
+        let current = try JSONDecoder().decode(SiloTitle.self, from: Data(
+            #"{"content_id":"episode-imdb-tt901-0-8","title":"Special"}"#.utf8
+        ))
+        let next = try await client.nextPlaybackEpisode(after: current, forProfile: profile)
+        XCTAssertEqual(next?.title.id, "episode-imdb-tt901-1-1")
+        let paths = await fixture.paths
+        XCTAssertEqual(paths, [
+            "/api/v2/catalog/items/season-imdb-tt901-0/episodes",
+            "/api/v2/catalog/series/series-imdb-tt901/seasons",
+            "/api/v2/catalog/items/season-imdb-tt901-1/episodes",
+            "/api/v2/catalog/items/episode-imdb-tt901-1-1"
+        ])
     }
 
     func testDeniedImmediateSuccessorNeverSkipsToALaterEpisode() async throws {
         let fixture = SeasonQueueTransport(deniesEpisode: true)
         let (client, profile) = try await signedIn(fixture)
         do {
-            _ = try await client.nextSeasonEpisode(after: episode(1), forProfile: profile)
+            _ = try await client.nextPlaybackEpisode(after: episode(1), forProfile: profile)
             XCTFail("A denied successor must stop the sequence.")
         } catch SiloClientError.http(403) {}
         let paths = await fixture.paths
@@ -44,7 +84,7 @@ final class SiloSeasonQueueTests: XCTestCase {
                                                hasFile: makesForeign)
             let (client, profile) = try await signedIn(fixture)
             do {
-                let result = try await client.nextSeasonEpisode(after: episode(1), forProfile: profile)
+                let result = try await client.nextPlaybackEpisode(after: episode(1), forProfile: profile)
                 XCTAssertFalse(makesForeign, "The returned episode is from a different show.")
                 XCTAssertNil(result)
             } catch SiloClientError.invalidResponse {
@@ -60,7 +100,7 @@ final class SiloSeasonQueueTests: XCTestCase {
             let fixture = SeasonQueueTransport(holdsSeason: true)
             let (client, profile) = try await signedIn(fixture)
             let current = try episode(1)
-            let pending = Task { try await client.nextSeasonEpisode(after: current, forProfile: profile) }
+            let pending = Task { try await client.nextPlaybackEpisode(after: current, forProfile: profile) }
             await fixture.waitForSeason()
             if changesProfile {
                 try await client.selectProfile(.init(id: "other", name: "Other", hasPIN: false,
@@ -119,13 +159,15 @@ private actor SeasonQueueTransport {
     let returnedParent: String
     let hasFile: Bool
     let holdsSeason: Bool
+    let crossesThroughSpecial: Bool
 
     init(deniesEpisode: Bool = false, returnedParent: String = "series-imdb-tt901",
-         hasFile: Bool = true, holdsSeason: Bool = false) {
+         hasFile: Bool = true, holdsSeason: Bool = false, crossesThroughSpecial: Bool = false) {
         self.deniesEpisode = deniesEpisode
         self.returnedParent = returnedParent
         self.hasFile = hasFile
         self.holdsSeason = holdsSeason
+        self.crossesThroughSpecial = crossesThroughSpecial
     }
 
     func waitForSeason() async {
@@ -160,6 +202,29 @@ private actor SeasonQueueTransport {
         case "/api/v2/playback/current-session":
             XCTAssertEqual(request.httpMethod, "DELETE")
             return json(#"{"code":"playback_session_ended"}"#, status: 410)
+        case "/api/v2/catalog/series/series-imdb-tt901/seasons":
+            XCTAssertEqual(query, [.init(name: "image_size", value: "medium"), .init(name: "include_artwork", value: "true")])
+            guard crossesThroughSpecial else { return json(#"{"items":[]}"#) }
+            return json("""
+            {"items":[{"content_id":"season-imdb-tt901-4","title":"Fourth"},
+                      {"content_id":"season-imdb-tt999-1","title":"Foreign"},
+                      {"content_id":"season-imdb-tt901-1","title":"First"},
+                      {"content_id":"season-imdb-tt901-2","title":"Second"}]}
+            """)
+        case "/api/v2/catalog/items/season-imdb-tt901-0/episodes":
+            return json(#"{"items":[{"content_id":"episode-imdb-tt901-0-8","title":"Standalone Special"}]}"#)
+        case "/api/v2/catalog/items/season-imdb-tt901-2/episodes":
+            return json("""
+            {"items":[{"content_id":"episode-imdb-tt901-2-2","title":"Season Two Premiere","air_date":"2020-01-01"},
+                      {"content_id":"episode-imdb-tt901-2-1","title":"Future Placeholder","air_date":"2099-01-01"}]}
+            """)
+        case "/api/v2/catalog/items/episode-imdb-tt901-0-8",
+             "/api/v2/catalog/items/episode-imdb-tt901-1-1",
+             "/api/v2/catalog/items/episode-imdb-tt901-2-2":
+            XCTAssertEqual(query, [.init(name: "image_size", value: "large")])
+            return json("""
+            {"content_id":"\(url.lastPathComponent)","title":"Successor","versions":[{"file_id":"playable"}]}
+            """)
         case "/api/v2/catalog/items/season-imdb-tt901-1/episodes":
             XCTAssertEqual(query, [.init(name: "image_size", value: "medium")])
             if holdsSeason {
@@ -168,6 +233,13 @@ private actor SeasonQueueTransport {
                     arrived?.resume()
                     arrived = nil
                 }
+            }
+            if crossesThroughSpecial {
+                return json("""
+                {"items":[{"content_id":"episode-imdb-tt901-1-1","title":"Premiere"},
+                          {"content_id":"episode-imdb-tt901-1-3","title":"Finale"},
+                          {"content_id":"episode-imdb-tt901-0-8","title":"Inline Special"}]}
+                """)
             }
             return json("""
             {"items":[{"content_id":"episode-imdb-tt901-1-1","title":"Current"},
