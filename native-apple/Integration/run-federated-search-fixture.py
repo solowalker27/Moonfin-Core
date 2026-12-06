@@ -48,6 +48,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
     my_rating_filter = False
     last_played_sort = False
     runtime_sort = False
+    critic_sort = False
     trailer_fallback = False
     personal_rating = False
     search_games = False
@@ -479,6 +480,9 @@ class FixtureHandler(BaseHTTPRequestHandler):
             if self.last_played_sort and server in ("alpha", "beta"):
                 self.last_played_page(server, query)
                 return
+            if self.critic_sort and server in ("alpha", "beta"):
+                self.critic_page(server, query)
+                return
             if self.runtime_sort and server in ("alpha", "beta"):
                 self.runtime_page(server, query)
                 return
@@ -817,6 +821,36 @@ class FixtureHandler(BaseHTTPRequestHandler):
         return {"Id": "row-art", "Name": "Row Artwork Film", "Type": "Movie",
                 "ImageTags": {"Primary": "row-poster", "Thumb": "row-thumb", "Banner": "row-banner"}}
 
+    def critic_page(self, server, query):
+        if server == "alpha":
+            rows = [("Alpha Highest Critic", "Highest", 100),
+                    ("Alpha Equal Critic", "Été", 77),
+                    ("Alpha Missing Critic", "Alpha", None)]
+        else:
+            rows = [("Beta Equal Critic", "Élan", 77),
+                    ("Beta Zero Critic", "Zero", 0),
+                    ("Beta Missing Critic", "Beta", None)]
+        sort = query.get("SortBy", [""])[0]
+        direction = query.get("SortOrder", [""])[0]
+        if sort == "CriticRating,SortName":
+            fields = query.get("Fields", [""])[0].split(",")
+            if direction not in {"Ascending", "Descending"} or "SortName" not in fields:
+                self.send_error(422)
+                return
+            if direction == "Ascending":
+                rows.reverse()
+        elif sort == "SortName":
+            rows.sort(key=lambda row: row[1])
+        else:
+            self.send_error(422)
+            return
+        offset = int(query.get("StartIndex", ["0"])[0])
+        limit = int(query.get("Limit", ["60"])[0])
+        self.reply({"Items": [{"Id": f"{server}-{name.replace(' ', '-').lower()}", "Name": name, "Type": "Movie",
+                               "SortName": sort_name, "CriticRating": score}
+                              for name, sort_name, score in rows[offset:offset + limit]],
+                    "TotalRecordCount": len(rows)})
+
     def runtime_page(self, server, query):
         if server == "alpha":
             rows = [("Alpha Longest Runtime", "Longest", 900000000),
@@ -1085,6 +1119,7 @@ if __name__ == "__main__":
     parser.add_argument("--my-rating-filter", action="store_true")
     parser.add_argument("--last-played-sort", action="store_true")
     parser.add_argument("--runtime-sort", action="store_true")
+    parser.add_argument("--critic-sort", action="store_true")
     parser.add_argument("--trailer-fallback", action="store_true")
     parser.add_argument("--personal-rating", action="store_true")
     parser.add_argument("--search-games", action="store_true")
@@ -1115,13 +1150,15 @@ if __name__ == "__main__":
     FixtureHandler.genre_facets = args.genre_facets or FixtureHandler.quality_filters
     FixtureHandler.tag_facets = args.tag_facets or FixtureHandler.genre_facets
     FixtureHandler.language_facets = (args.language_facets or FixtureHandler.tag_facets or
-                                      args.series_status_filter or args.my_rating_filter or args.last_played_sort or args.runtime_sort)
+                                      args.series_status_filter or args.my_rating_filter or args.last_played_sort or
+                                      args.runtime_sort or args.critic_sort)
     FixtureHandler.content_rating_facets = args.content_rating_facets or FixtureHandler.language_facets
     FixtureHandler.video_source_filters = args.video_source_filters
     FixtureHandler.series_status_filter = args.series_status_filter
     FixtureHandler.my_rating_filter = args.my_rating_filter
     FixtureHandler.last_played_sort = args.last_played_sort
     FixtureHandler.runtime_sort = args.runtime_sort
+    FixtureHandler.critic_sort = args.critic_sort
     FixtureHandler.trailer_fallback = args.trailer_fallback
     FixtureHandler.personal_rating = args.personal_rating
     FixtureHandler.search_games = args.search_games

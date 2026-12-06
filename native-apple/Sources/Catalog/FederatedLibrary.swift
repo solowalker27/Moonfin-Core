@@ -39,6 +39,10 @@ struct FederatedLibrary: Sendable {
             LibraryMyRating.available(for: members.map(\.session.kind))
         }
 
+        var supportsCriticRating: Bool {
+            LibrarySort.supportsCriticRating(for: members.map(\.session.kind))
+        }
+
         func supportedBrowseFilters(_ filters: LibraryBrowseFilters) -> LibraryBrowseFilters {
             filters.restrictingVideoQuality(to: videoQualityOptions)
                 .restrictingVideoFeatures(to: videoFeatureOptions)
@@ -155,7 +159,7 @@ struct FederatedLibrary: Sendable {
 
         init(group: Group, sort: LibrarySort, filter: LibraryFilter, pageSize: Int = MediaServer.pageSize,
              browseFilters: LibraryBrowseFilters? = nil, loadPage: Loader? = nil) {
-            self.sort = sort
+            self.sort = sort.limitingCriticRating(to: group.supportsCriticRating)
             self.filter = filter
             self.pageSize = pageSize
             let availableFilters = browseFilters.map { group.supportedBrowseFilters($0) }
@@ -225,7 +229,7 @@ struct FederatedLibrary: Sendable {
                 if a.premiereDate != b.premiereDate { return (a.premiereDate ?? "") > (b.premiereDate ?? "") }
             case .rating:
                 if a.communityRating != b.communityRating { return (a.communityRating ?? 0) > (b.communityRating ?? 0) }
-            case .lastPlayed, .lastPlayedDescending, .runtime, .runtimeDescending:
+            case .lastPlayed, .lastPlayedDescending, .runtime, .runtimeDescending, .criticRating, .criticRatingDescending:
                 let order = LibraryDirectionalSortOrdering.compare(a, b, sort: sort)
                 return order == .orderedSame ? lhs < rhs : order == .orderedAscending
             case .title:

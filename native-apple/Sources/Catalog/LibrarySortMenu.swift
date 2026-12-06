@@ -2,6 +2,9 @@ import SwiftUI
 
 struct LibrarySortMenu: View {
     @Binding var selection: LibrarySort
+    let supportsCriticRating: Bool
+
+    private var effectiveSelection: LibrarySort { selection.limitingCriticRating(to: supportsCriticRating) }
 
     var body: some View {
         Menu("Sort By") {
@@ -16,6 +19,12 @@ struct LibrarySortMenu: View {
                 choice(.runtime, title: "Shortest First")
                 choice(.runtimeDescending, title: "Longest First")
             }
+            if supportsCriticRating {
+                Menu("Critic Rating") {
+                    choice(.criticRating, title: "Lowest First")
+                    choice(.criticRatingDescending, title: "Highest First")
+                }
+            }
         }
     }
 
@@ -23,12 +32,12 @@ struct LibrarySortMenu: View {
         Button {
             selection = sort
         } label: {
-            if sort == selection {
+            if sort == effectiveSelection {
                 Label(title, systemImage: "checkmark")
             } else {
                 Text(title)
             }
         }
-        .accessibilityAddTraits(sort == selection ? .isSelected : [])
+        .accessibilityAddTraits(sort == effectiveSelection ? .isSelected : [])
     }
 }

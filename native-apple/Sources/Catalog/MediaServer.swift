@@ -68,18 +68,31 @@ enum LibrarySort: String, CaseIterable, Identifiable {
     case title = "SortName", newest = "DateCreated", released = "PremiereDate", rating = "CommunityRating"
     case lastPlayed = "DatePlayed,SortName", lastPlayedDescending = "DatePlayed,SortName:Descending"
     case runtime = "Runtime,SortName", runtimeDescending = "Runtime,SortName:Descending"
+    case criticRating = "CriticRating,SortName", criticRatingDescending = "CriticRating,SortName:Descending"
 
     var id: Self { self }
 
     var isLastPlayed: Bool { self == .lastPlayed || self == .lastPlayedDescending }
-    var isDirectional: Bool { isLastPlayed || self == .runtime || self == .runtimeDescending }
-    var isDescending: Bool { self != .title && self != .lastPlayed && self != .runtime }
+    var isCriticRating: Bool { self == .criticRating || self == .criticRatingDescending }
+    var isDirectional: Bool { isLastPlayed || isCriticRating || self == .runtime || self == .runtimeDescending }
+    var isDescending: Bool { self != .title && self != .lastPlayed && self != .runtime && self != .criticRating }
     var mediaSortOrder: String { isDescending ? "Descending" : "Ascending" }
+
+    static func supportsCriticRating(for kinds: [ServerKind], genreScope: GenreScope? = nil,
+                                     collectionType: String? = nil) -> Bool {
+        !kinds.isEmpty && kinds.allSatisfy { $0 != .plex } &&
+            genreScope != .albums && genreScope != .songs && collectionType?.lowercased() != "music"
+    }
+
+    func limitingCriticRating(to supported: Bool) -> Self {
+        isCriticRating && !supported ? .title : self
+    }
 
     var mediaSortKey: String {
         switch self {
         case .lastPlayedDescending: Self.lastPlayed.rawValue
         case .runtimeDescending: Self.runtime.rawValue
+        case .criticRatingDescending: Self.criticRating.rawValue
         default: rawValue
         }
     }
@@ -97,6 +110,7 @@ enum LibrarySort: String, CaseIterable, Identifiable {
         case .rating: "Rating"
         case .lastPlayed, .lastPlayedDescending: "Last Played"
         case .runtime, .runtimeDescending: "Runtime"
+        case .criticRating, .criticRatingDescending: "Critic Rating"
         }
     }
 }

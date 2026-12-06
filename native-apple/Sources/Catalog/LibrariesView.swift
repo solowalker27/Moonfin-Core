@@ -316,16 +316,23 @@ struct LibraryItemsView: View {
         return LibraryMyRating.available(for: [kind])
     }
 
+    private var supportsCriticRating: Bool {
+        guard let kind = catalog.server?.session.kind else { return false }
+        return LibrarySort.supportsCriticRating(for: [kind], genreScope: genreScope, collectionType: library?.collectionType)
+    }
+
+    private var effectiveSort: LibrarySort { options.sort.limitingCriticRating(to: supportsCriticRating) }
+
     private var query: Query {
         let filters = options.filters.restrictingVideoQuality(to: videoQualityOptions)
             .restrictingVideoFeatures(to: videoFeatureOptions)
             .restrictingVideoSources(to: videoSourceOptions)
             .restrictingSeriesStatus(to: seriesStatusOptions)
             .restrictingMyRating(to: myRatingOptions)
-        return Query(sort: options.sort, filters: filters, session: catalog.server?.session, libraryID: library?.id,
+        return Query(sort: effectiveSort, filters: filters, session: catalog.server?.session, libraryID: library?.id,
                      genre: genre, genreScope: genreScope, studioName: studio?.name, restricted: kidsModePolicy.enabled)
     }
-    private var alphabetApplies: Bool { LibraryAlphabet.applies(sort: options.sort, genreScope: genreScope) }
+    private var alphabetApplies: Bool { LibraryAlphabet.applies(sort: effectiveSort, genreScope: genreScope) }
     private var showsAlphabet: Bool { alphabetApplies && options.showsAlphabet }
 
     private var facetSources: [LibraryBrowseFacets.Source] {
@@ -408,7 +415,7 @@ struct LibraryItemsView: View {
             Picker("View As", selection: option(\.layout)) {
                 ForEach(LibraryBrowsingPreferences.Layout.allCases) { Text($0.rawValue).tag($0) }
             }
-            LibrarySortMenu(selection: option(\.sort))
+            LibrarySortMenu(selection: option(\.sort), supportsCriticRating: supportsCriticRating)
             if alphabetApplies { Toggle("Show Alphabet", isOn: option(\.showsAlphabet)) }
             LibraryPlayedFilterMenu(filters: option(\.filters), showsFavoriteToggle: initialFilter != .favorite)
             LibraryVideoFilterMenu(qualities: videoQualityOptions, features: videoFeatureOptions,

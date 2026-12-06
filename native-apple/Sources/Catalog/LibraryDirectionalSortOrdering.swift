@@ -9,6 +9,7 @@ enum LibraryDirectionalSortOrdering {
         let order = switch sort {
         case .lastPlayed, .lastPlayedDescending: compareValues(date(lhs), date(rhs))
         case .runtime, .runtimeDescending: compareValues(lhs.runtimeTicks, rhs.runtimeTicks)
+        case .criticRating, .criticRatingDescending: compareValues(criticRating(lhs), criticRating(rhs))
         default: ComparisonResult.orderedSame
         }
         if order != .orderedSame { return order }
@@ -23,6 +24,11 @@ enum LibraryDirectionalSortOrdering {
         if lhs == rhs { return .orderedSame }
         if let lhs, let rhs { return lhs < rhs ? .orderedAscending : .orderedDescending }
         return lhs == nil ? .orderedAscending : .orderedDescending
+    }
+
+    private static func criticRating(_ item: MediaItem) -> Double? {
+        guard let value = item.criticRating, value.isFinite else { return nil }
+        return value
     }
 
     private static func date(_ item: MediaItem) -> Date? {

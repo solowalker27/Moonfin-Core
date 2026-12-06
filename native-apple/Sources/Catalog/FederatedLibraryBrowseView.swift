@@ -79,14 +79,16 @@ struct FederatedLibraryBrowseView: View {
         return group.members.map { .init(session: $0.session, parentID: $0.libraryID, itemTypes: group.kind.itemType) }
     }
 
+    private var effectiveSort: LibrarySort { options.sort.limitingCriticRating(to: group.supportsCriticRating) }
+
     private var query: Query {
         let filters = group.supportedBrowseFilters(options.filters)
         return Query(allowed: isAuthorized,
-                     options: LoadOptions(group: group, filters: filters, sort: options.sort, retryRequest: retryRequest),
+                     options: LoadOptions(group: group, filters: filters, sort: effectiveSort, retryRequest: retryRequest),
                      search: search.trimmingCharacters(in: .whitespacesAndNewlines), pageRequest: pageRequest)
     }
 
-    private var alphabetApplies: Bool { LibraryAlphabet.applies(sort: options.sort, genreScope: nil) }
+    private var alphabetApplies: Bool { LibraryAlphabet.applies(sort: effectiveSort, genreScope: nil) }
     private var showsAlphabet: Bool { alphabetApplies && options.showsAlphabet }
     private var canJump: Bool {
         isAuthorized && showsAlphabet && loadedOptions == query.options &&
@@ -272,7 +274,7 @@ struct FederatedLibraryBrowseView: View {
             Picker("View As", selection: preference(\.layout)) {
                 ForEach(LibraryBrowsingPreferences.Layout.allCases) { Text($0.rawValue).tag($0) }
             }
-            LibrarySortMenu(selection: preference(\.sort))
+            LibrarySortMenu(selection: preference(\.sort), supportsCriticRating: group.supportsCriticRating)
             if alphabetApplies { Toggle("Show Alphabet", isOn: preference(\.showsAlphabet)) }
             LibraryPlayedFilterMenu(filters: preference(\.filters))
             LibraryVideoFilterMenu(qualities: group.videoQualityOptions, features: group.videoFeatureOptions,
