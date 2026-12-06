@@ -122,6 +122,12 @@ extension BackgroundDownloadSession: BackgroundDownloadTransport {
 
 @MainActor
 final class MoonfinDownloadAppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?)
+        -> Bool {
+        SeerrSystemNotifications.shared.configure()
+        return true
+    }
+
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
                      completionHandler: @escaping () -> Void) {
         let session = BackgroundDownloadSession.shared

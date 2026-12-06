@@ -161,7 +161,7 @@ Run `python3 native-apple/Integration/run-seerr-request-fixture.py` and set `TES
 
 Run `python3 native-apple/Integration/run-seerr-request-management-fixture.py` and set `TEST_RUNNER_MOONFIN_SEERR_REQUEST_MANAGEMENT_FIXTURE_URL` for `MoonfinNativeUITests/SeerrRequestManagementUITests`. The signed fixture covers owner cancellation, paging and server-backed filters, and the manager’s approve, decline and retry actions, and separate HD and 4K progress that refreshes in a request’s details.
 
-Run `python3 native-apple/Integration/run-seerr-notifications-fixture.py` and set `TEST_RUNNER_MOONFIN_SEERR_NOTIFICATIONS_FIXTURE_URL` to the printed loopback URL when running `MoonfinNativeUITests/SeerrDiscoveryPreferencesUITests/testSavesActiveProfileNotificationsAndOpensOnlyAuthorizedForegroundRoutes`. The signed iPhone fixture verifies the companion’s notification preference writes and event stream, authorized in-app navigation, and cancellation on profile change.
+Run `python3 native-apple/Integration/run-seerr-notifications-fixture.py` and set `TEST_RUNNER_MOONFIN_SEERR_NOTIFICATIONS_FIXTURE_URL` to the printed loopback URL for `MoonfinNativeUITests/SeerrNotificationsUITests`. Run each case separately with a fresh fixture and a fresh iPhone simulator for the iOS permission prompt. `testFirstEnabledSeerrPreferenceDeliversAndOpensASystemNotification` grants permission and opens the reported title from Notification Center. `testSavesActiveProfileNotificationsAndOpensOnlyAuthorizedForegroundRoutes` declines permission and checks that the companion still saves preferences, opens authorized in-app routes, and cancels its stream after a profile change.
 
 ## Release calendar progress fixture
 

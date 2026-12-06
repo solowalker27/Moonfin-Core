@@ -87,6 +87,59 @@ final class SeerrDiscoveryPreferencesUITests: XCTestCase {
 }
 
 final class SeerrNotificationsUITests: XCTestCase {
+    // Flutter asks on an enabled notification switch, and a default system tap opens the same typed route as the banner.
+    @MainActor
+    func testFirstEnabledSeerrPreferenceDeliversAndOpensASystemNotification() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SEERR_NOTIFICATIONS_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the authenticated loopback fixture and a fresh notification permission state.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let allow = springboard.alerts.buttons["Allow"].firstMatch
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+        XCTAssertFalse(allow.exists, "Launch should leave notification permission unchanged.")
+        connect(.manager, address: input, in: app)
+        openDiscoverSettings(in: app)
+        tap(app.buttons["seerr.notifications.settings"], in: app)
+        let issues = toggle("issues", in: app)
+        XCTAssertEqual(issues.value as? String, "0")
+        XCTAssertFalse(allow.exists, "Reading the profile's preferences should leave permission unchanged.")
+        issues.tap()
+
+        XCTAssertTrue(allow.waitForExistence(timeout: 8), springboard.debugDescription)
+        allow.tap()
+        let saved = try await receiveReceipt(from: address) { $0.posts.last?["notifyOnIssues"] == true && $0.openStreams == 1 }
+        XCTAssertEqual(saved.posts.last?["notifyOnIssues"], true)
+
+        let title = "System issue for Fixture Signal"
+        try await publish(["title": title, "body": "Open the reported title from Notification Center.",
+                           "route": "/seerr/media/101?mediaType=movie", "kind": "issue"], at: address)
+        XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 8))
+        let fromTop = app.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.002))
+        let halfwayDown = app.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.68))
+        fromTop.press(forDuration: 0.1, thenDragTo: halfwayDown)
+        let delivered = springboard.staticTexts[title].firstMatch
+        XCTAssertTrue(delivered.waitForExistence(timeout: 10), springboard.debugDescription)
+        delivered.tap()
+        if delivered.exists {
+            // Cover Sheet can reveal the default Open action on an already foreground app.
+            let y = delivered.frame.midY / springboard.frame.height
+            let leading = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: y))
+            let trailing = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: y))
+            leading.press(forDuration: 0.1, thenDragTo: trailing)
+            let open = springboard.buttons["Open"].firstMatch
+            if open.waitForExistence(timeout: 2) { open.tap() }
+        }
+
+        XCTAssertTrue(app.staticTexts["Exactly the title identified by the notification route."].waitForExistence(timeout: 12),
+                      app.debugDescription)
+        tap(app.buttons["seerr.notification.route.close"], in: app)
+    }
+
     @MainActor
     func testSavesActiveProfileNotificationsAndOpensOnlyAuthorizedForegroundRoutes() async throws {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_SEERR_NOTIFICATIONS_FIXTURE_URL"],
@@ -111,6 +164,9 @@ final class SeerrNotificationsUITests: XCTestCase {
         XCTAssertEqual(library.value as? String, "1")
         XCTAssertEqual(newMedia.value as? String, "1")
         requests.tap()
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let decline = springboard.alerts.buttons.matching(NSPredicate(format: "label MATCHES[c] %@", "Don.?t Allow")).firstMatch
+        if decline.waitForExistence(timeout: 4) { decline.tap() }
         issues.tap()
 
         let enabled = ["notifyOnNewRequests": true, "notifyOnIssues": true,

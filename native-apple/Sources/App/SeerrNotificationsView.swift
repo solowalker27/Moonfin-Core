@@ -12,6 +12,9 @@ struct SeerrNotificationSettingsView: View {
     @State private var preferences: SeerrNotificationPreferences?
     @State private var failure: String?
     @State private var saveTask: Task<Void, Never>?
+    #if os(iOS)
+    @State private var requestSystemPermission = false
+    #endif
 
     private var scope: String { "\(access.client.server.session.accountID)#seerr:\(access.user.id)" }
 
@@ -51,7 +54,10 @@ struct SeerrNotificationSettingsView: View {
     private func setting(_ title: LocalizedStringKey, symbol: String,
                          key: WritableKeyPath<SeerrNotificationPreferences, Bool>, identifier: String) -> some View {
         Toggle(isOn: Binding(get: { preferences?[keyPath: key] ?? false }, set: { enabled in
-            guard var draft = preferences else { return }
+            guard var draft = preferences, draft[keyPath: key] != enabled else { return }
+            #if os(iOS)
+            if enabled { requestSystemPermission = true }
+            #endif
             draft[keyPath: key] = enabled
             preferences = draft
             store(draft)
@@ -88,7 +94,14 @@ struct SeerrNotificationSettingsView: View {
         failure = nil
         saveTask = Task {
             defer { saveTask = nil }
-            while !Task.isCancelled, let draft = pending {
+            while !Task.isCancelled {
+                #if os(iOS)
+                if requestSystemPermission {
+                    requestSystemPermission = false
+                    await SeerrSystemNotifications.shared.requestAuthorizationIfNeeded()
+                }
+                #endif
+                guard !Task.isCancelled, let draft = pending else { return }
                 do {
                     try await access.client.save(draft)
                     if pending == draft { store(nil) }

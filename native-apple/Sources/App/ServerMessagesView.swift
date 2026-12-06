@@ -62,6 +62,7 @@ struct ServerMessagesHost: ViewModifier {
     @State private var checkedInboxSource: Source?
     @State private var presentation: Presentation?
     @State private var notificationAccess: SeerrNotificationAccess?
+    @State private var notificationAccessVerified = false
     @State private var notificationRevision: UUID?
     @State private var notification: SeerrNotificationEvent?
     @State private var notificationPresentation: NotificationPresentation?
@@ -80,10 +81,15 @@ struct ServerMessagesHost: ViewModifier {
         return nil
     }
 
-    private var currentNotificationAccess: SeerrNotificationAccess? {
-        guard scenePhase == .active, let notificationAccess,
+    private var notificationSettingsAccess: SeerrNotificationAccess? {
+        guard let notificationAccess,
               notificationAccess.client.server.session == notificationSource?.session else { return nil }
         return notificationAccess
+    }
+
+    private var currentNotificationAccess: SeerrNotificationAccess? {
+        guard scenePhase == .active, notificationAccessVerified else { return nil }
+        return notificationSettingsAccess
     }
 
     private var listensForInbox: Bool {
@@ -92,7 +98,7 @@ struct ServerMessagesHost: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .environment(\.seerrNotificationAccess, currentNotificationAccess)
+            .environment(\.seerrNotificationAccess, notificationSettingsAccess)
             .environment(\.refreshSeerrNotificationAccess, { notificationRevision = UUID() })
             .environment(\.serverMessages, source == loadedSource ? inbox.map { inbox in
                 ServerMessagesContext(inbox: inbox) {
@@ -123,10 +129,16 @@ struct ServerMessagesHost: ViewModifier {
             }
             .task(id: NotificationProbe(scope: Refresh(source: notificationSource, active: scenePhase == .active),
                                         revision: notificationRevision)) {
+                notificationAccessVerified = false
                 guard scenePhase == .active, let notificationSource else { return }
                 let client = SeerrNotificationClient(server: MediaServer(session: notificationSource.session))
                 let access = await client.access()
-                if !Task.isCancelled, self.notificationSource == notificationSource { notificationAccess = access }
+                guard !Task.isCancelled, self.notificationSource == notificationSource else { return }
+                notificationAccess = access
+                notificationAccessVerified = true
+                #if os(iOS)
+                openPendingSystemNotification()
+                #endif
             }
             .task(id: Refresh(source: source, active: scenePhase == .active && (listensForInbox || currentNotificationAccess != nil))) {
                 guard scenePhase == .active, let source, source.session.kind == .jellyfin,
@@ -137,20 +149,42 @@ struct ServerMessagesHost: ViewModifier {
                     case .inboxChanged:
                         if listensForInbox { await inbox?.refresh() }
                     case .seerr(let event):
-                        if canPresent, currentNotificationAccess != nil { notification = event }
+                        guard let access = currentNotificationAccess else { return }
+                        if canPresent { notification = event }
+                        #if os(iOS)
+                        await SeerrSystemNotifications.shared.deliver(event, scope: access.systemNotificationScope)
+                        #endif
                     }
                 }
             }
-            .onChange(of: notificationSource) { notificationAccess = nil; clearNotifications() }
+            .onChange(of: notificationSource) {
+                notificationAccess = nil
+                notificationAccessVerified = false
+                clearNotifications()
+                #if os(iOS)
+                openPendingSystemNotification()
+                #endif
+            }
             .onChange(of: inbox?.pendingPopups.map(\.id) ?? [], initial: true) { showPending() }
             .onChange(of: canPresent) {
-                if canPresent { showPending() }
-                else {
+                if canPresent {
+                    showPending()
+                    #if os(iOS)
+                    openPendingSystemNotification()
+                    #endif
+                } else {
                     clearNotifications()
                     if !allowed { presentation = nil }
                 }
             }
-            .onChange(of: scenePhase) { if scenePhase != .active { notificationAccess = nil } }
+            .onChange(of: scenePhase) {
+                if scenePhase != .active { notificationAccessVerified = false }
+            }
+            #if os(iOS)
+            .onChange(of: SeerrSystemNotifications.shared.pending?.id, initial: true) {
+                openPendingSystemNotification()
+            }
+            #endif
             .overlay(alignment: .top) {
                 if let notification, canPresent, currentNotificationAccess != nil {
                     SeerrNotificationBanner(event: notification, dismiss: { self.notification = nil }, open: openNotification)
@@ -190,6 +224,22 @@ struct ServerMessagesHost: ViewModifier {
         notification = nil
         notificationPresentation = NotificationPresentation(access: access, route: route)
     }
+
+    #if os(iOS)
+    private func openPendingSystemNotification() {
+        let system = SeerrSystemNotifications.shared
+        guard scenePhase == .active, let pending = system.pending else { return }
+        guard let notificationSource, notificationSource.session.accountID == pending.scope.accountID else {
+            _ = system.takePending()
+            return
+        }
+        guard canPresent, notificationAccessVerified else { return }
+        _ = system.takePending()
+        guard let access = currentNotificationAccess,
+              let route = pending.route(authorizedFor: access.systemNotificationScope) else { return }
+        openNotification(route)
+    }
+    #endif
 
     private func showPending() {
         guard canPresent, loadedSource == source, presentation == nil, let inbox, !inbox.pendingPopups.isEmpty else { return }

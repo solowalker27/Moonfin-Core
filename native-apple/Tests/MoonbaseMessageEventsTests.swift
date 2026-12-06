@@ -96,3 +96,43 @@ final class SeerrNotificationTests: XCTestCase {
                                            kind: kind, userID: "viewer", userName: "Viewer", token: "fixture-token", deviceID: "phone"))
     }
 }
+
+#if os(iOS)
+import UserNotifications
+
+final class SeerrSystemNotificationTests: XCTestCase {
+    private let scope = SeerrSystemNotificationScope(accountID: "server/profile", seerrUserID: 17)
+
+    func testBuildsAnImmediateLocalNotificationWithAScopedTypedDefaultRoute() throws {
+        let event = try XCTUnwrap(SeerrNotificationEvent(["title": "New issue", "body": "A user reported Heat",
+                                                          "route": "/seerr/media/19?mediaType=movie"]))
+        let request = SeerrSystemNotificationPayload.request(for: event, scope: scope)
+        XCTAssertNil(request.trigger)
+        XCTAssertTrue(request.identifier.hasPrefix(SeerrSystemNotificationPayload.identifierPrefix))
+        XCTAssertEqual(request.content.title, event.title)
+        XCTAssertEqual(request.content.body, event.body)
+        XCTAssertNotNil(request.content.sound)
+        let payload = try XCTUnwrap(SeerrSystemNotificationPayload(request: request))
+        XCTAssertEqual(payload.route, .media(kind: .movie, id: 19))
+        XCTAssertEqual(payload.route(authorizedFor: scope), .media(kind: .movie, id: 19))
+        XCTAssertNil(payload.route(authorizedFor: .init(accountID: "server/another", seerrUserID: 17)))
+        XCTAssertNil(payload.route(authorizedFor: .init(accountID: scope.accountID, seerrUserID: 23)))
+    }
+
+    func testRouteLessSummaryStillDeliversAndExternalPayloadCannotOpen() throws {
+        let event = try XCTUnwrap(SeerrNotificationEvent(["title": "Library update", "body": "Several titles were added"]))
+        let request = SeerrSystemNotificationPayload.request(for: event, scope: scope)
+        XCTAssertEqual(request.content.title, event.title)
+        XCTAssertNil(try XCTUnwrap(SeerrSystemNotificationPayload(request: request)).route(authorizedFor: scope))
+
+        let content = UNMutableNotificationContent()
+        content.userInfo = ["accountID": scope.accountID, "seerrUserID": scope.seerrUserID,
+                            "route": "https://example.test/seerr/requests"]
+        let invalid = UNNotificationRequest(identifier: request.identifier, content: content, trigger: nil)
+        XCTAssertNil(SeerrSystemNotificationPayload(request: invalid))
+        content.userInfo["route"] = "/seerr/requests"
+        let unrelated = UNNotificationRequest(identifier: "some.other.notification", content: content, trigger: nil)
+        XCTAssertNil(SeerrSystemNotificationPayload(request: unrelated))
+    }
+}
+#endif
