@@ -760,6 +760,7 @@ final class MoonfinUITests: XCTestCase {
     }
 
     func testAppleTVPlayPauseStartsTheFocusedFeaturedTitleAndReturnsToItsDetails() {
+        continueAfterFailure = false
         let app = launchDemo()
         let remote = XCUIRemote.shared
         let featured = element("catalog.featured", in: app)
@@ -772,8 +773,21 @@ final class MoonfinUITests: XCTestCase {
         let close = element("playback-close", in: app)
         XCTAssertTrue(close.waitForExistence(timeout: timeout), app.debugDescription)
         remote.press(.menu)
-        XCTAssertTrue(close.waitForNonExistence(timeout: timeout))
-        XCTAssertTrue(element("detail.play", in: app).waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(close.waitForNonExistence(timeout: timeout),
+                      "A single Menu press should exit Featured playback. \(app.debugDescription)")
+        let play = element("detail.play", in: app)
+        XCTAssertTrue(play.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(app.staticTexts[movie].exists)
+
+        if !play.hasFocus { remote.press(.down) }
+        for _ in 0..<3 where !play.hasFocus { remote.press(.left) }
+        XCTAssertTrue(play.hasFocus, app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(close.waitForExistence(timeout: timeout), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(close.waitForNonExistence(timeout: timeout),
+                      "A single Menu press should also exit playback reopened from details. \(app.debugDescription)")
+        XCTAssertTrue(play.waitForExistence(timeout: timeout), app.debugDescription)
         XCTAssertTrue(app.staticTexts[movie].exists)
     }
 

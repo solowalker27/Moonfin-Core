@@ -174,6 +174,8 @@ Xcode 27.2 compiled the arm64 iPhone and iPad Release product for `20e758e62` us
 
 The signed iPhone regression on `233e69a86` passed 1,129 unit tests and two playback UI tests, with 76 opt-in cases skipped.
 
+The Apple TV Featured fix passed five consecutive signed checks for immediate Siri Remote Menu and reopening from the same title. Three companion checks passed for native pause and resume, playback from title details, and dismissing Runner.
+
 ## Live Jellyfin verification
 
 The signed iPhone run on `c1d6d839f` passed all 16 tests against stock Jellyfin 12.4 with the EDL plugin. It exercised direct playback, forced HLS, external captions across cuts, playback reporting and rewind, live bitrate, Smart Downloads, playlists, Rewatch and two-session SyncPlay. A separate signed catalog UI test on `d457db8da` confirmed that a five-second Resume rewind from an 18-second bookmark starts at the end of the 12–14-second edit and reports the original Jellyfin timeline.

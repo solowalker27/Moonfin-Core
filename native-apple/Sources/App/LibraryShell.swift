@@ -1065,7 +1065,14 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
     private func openAndPlayFeatured(_ intent: NativeMediaBarActivation.Intent) {
         guard path.isEmpty,
               NativeMediaBarActivation.playableItem(from: .local(intent.item), policy: kidsModePolicy) != nil else { return }
+        #if os(tvOS)
+        // Open the Details route behind playback without a competing navigation focus transition.
+        var entry = Transaction()
+        entry.disablesAnimations = true
+        withTransaction(entry) { path.append(intent) }
+        #else
         path.append(intent)
+        #endif
     }
 
     private func openPage(_ item: MediaItem) {
