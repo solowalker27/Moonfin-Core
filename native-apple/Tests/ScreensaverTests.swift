@@ -79,4 +79,25 @@ final class ScreensaverTests: XCTestCase {
         XCTAssertEqual(ScreensaverMotion.reflectedPosition(251, extent: 100), 51)
         XCTAssertEqual(ScreensaverMotion.reflectedPosition(100, extent: 0), 0)
     }
+
+    func testRunnerStrideUsesMovementSpeedAndFreezesForReduceMotion() {
+        XCTAssertEqual(ScreensaverComponent(rawValue: "Runner"), .runner)
+        let halfStride = 0.31
+        XCTAssertEqual(ScreensaverMovement.stationary.runnerStride(at: halfStride, reduceMotion: false), 0.5, accuracy: 0.001)
+        XCTAssertEqual(ScreensaverMovement.slow.runnerStride(at: halfStride, reduceMotion: false), 0.225, accuracy: 0.001)
+        XCTAssertEqual(ScreensaverMovement.fast.runnerStride(at: 0.93, reduceMotion: false), 0.5, accuracy: 0.001)
+        XCTAssertEqual(ScreensaverMovement.ultra.runnerStride(at: halfStride, reduceMotion: false), 0.8, accuracy: 0.001)
+        for movement in ScreensaverMovement.allCases {
+            XCTAssertEqual(movement.runnerStride(at: halfStride, reduceMotion: true), 0)
+        }
+    }
+
+    func testRunnerTurnsAtEachHorizontalEdge() {
+        XCTAssertFalse(ScreensaverMotion.reflectedTravel(99, extent: 100).towardStart)
+        XCTAssertTrue(ScreensaverMotion.reflectedTravel(100, extent: 100).towardStart)
+        XCTAssertEqual(ScreensaverMotion.reflectedTravel(125, extent: 100).position, 75)
+        XCTAssertTrue(ScreensaverMotion.reflectedTravel(199, extent: 100).towardStart)
+        XCTAssertFalse(ScreensaverMotion.reflectedTravel(200, extent: 100).towardStart)
+        XCTAssertFalse(ScreensaverMotion.reflectedTravel(50, extent: 0).towardStart)
+    }
 }

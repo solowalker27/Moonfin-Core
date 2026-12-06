@@ -20,6 +20,7 @@ enum ScreensaverBackdrop: String, CaseIterable, Identifiable {
 enum ScreensaverComponent: String, CaseIterable, Identifiable {
     case logo = "Moonfin Logo"
     case clock = "Clock"
+    case runner = "Runner"
     case none = "None"
 
     var id: Self { self }
@@ -42,6 +43,12 @@ enum ScreensaverMovement: String, CaseIterable, Identifiable {
         case .fast: 1
         case .ultra: 1.60
         }
+    }
+
+    func runnerStride(at elapsed: TimeInterval, reduceMotion: Bool) -> Double {
+        guard !reduceMotion, elapsed.isFinite, elapsed > 0 else { return 0 }
+        let pace = self == .stationary ? 1 : speed
+        return (elapsed * pace / 0.62).truncatingRemainder(dividingBy: 1)
     }
 }
 
@@ -168,10 +175,14 @@ struct ScreensaverIdleState {
 
 enum ScreensaverMotion {
     static func reflectedPosition(_ distance: Double, extent: Double) -> Double {
-        guard extent > 0, distance.isFinite else { return 0 }
+        reflectedTravel(distance, extent: extent).position
+    }
+
+    static func reflectedTravel(_ distance: Double, extent: Double) -> (position: Double, towardStart: Bool) {
         let period = extent * 2
+        guard extent > 0, period.isFinite, distance.isFinite else { return (0, false) }
         let remainder = distance.truncatingRemainder(dividingBy: period)
-        let position = remainder < 0 ? remainder + period : remainder
-        return min(position, period - position)
+        let offset = remainder < 0 ? remainder + period : remainder
+        return offset < extent ? (offset, false) : (period - offset, true)
     }
 }

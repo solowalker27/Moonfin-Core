@@ -70,6 +70,7 @@ private struct ScreensaverCanvas: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(ScreensaverArtworkRules.storageKey) private var storedRules = Data()
     @State private var started = Date()
+    @State private var bounceStart = (x: Double.random(in: 0..<2), y: Double.random(in: 0..<2))
     @State private var fetchedArtwork: (load: ArtworkLoad, items: [MediaItem])?
     #if os(tvOS)
     @FocusState private var focused: Bool
@@ -213,31 +214,37 @@ private struct ScreensaverCanvas: View {
 
     @ViewBuilder private func component(in size: CGSize) -> some View {
         if configuration.component != .none {
-            let minimum = min(size.width, size.height)
-            let side = CGFloat(configuration.size.proportion) * minimum
+            let minimum = Double(min(size.width, size.height))
+            let side = configuration.size.proportion * minimum
             let height = configuration.component == .clock ? side * 0.42 : side
             let inset = min(24, minimum * 0.03)
-            let availableX = max(0, size.width - side - inset * 2)
-            let availableY = max(0, size.height - height - inset * 2)
-            let originX = availableX * configuration.position.horizontal
-            let originY = availableY * configuration.position.vertical
+            let availableX = max(0, Double(size.width) - side - inset * 2)
+            let availableY = max(0, Double(size.height) - height - inset * 2)
+            let anchorX = availableX * configuration.position.horizontal
+            let anchorY = availableY * configuration.position.vertical
             let speed = reduceMotion ? 0 : configuration.movement.speed
-            if speed > 0 {
+            let animatesRunner = configuration.component == .runner && !reduceMotion
+            if speed > 0 || animatesRunner {
                 TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
                     let elapsed = max(0, timeline.date.timeIntervalSince(started))
-                    let x = ScreensaverMotion.reflectedPosition(originX + speed * 42 * elapsed, extent: availableX)
-                    let y = ScreensaverMotion.reflectedPosition(originY + speed * 31 * elapsed, extent: availableY)
-                    componentContent(side: side, height: height)
-                        .position(x: x + inset + side / 2, y: y + inset + height / 2)
+                    let horizontal = speed > 0
+                        ? ScreensaverMotion.reflectedTravel(bounceStart.x * availableX + speed * 42 * elapsed, extent: availableX)
+                        : (position: anchorX, towardStart: false)
+                    let y = speed > 0
+                        ? ScreensaverMotion.reflectedPosition(bounceStart.y * availableY + speed * 31 * elapsed, extent: availableY)
+                        : anchorY
+                    let stride = animatesRunner ? configuration.movement.runnerStride(at: elapsed, reduceMotion: reduceMotion) : 0
+                    componentContent(side: side, height: height, stride: stride, facesLeft: horizontal.towardStart)
+                        .position(x: horizontal.position + inset + side / 2, y: y + inset + height / 2)
                 }
             } else {
                 componentContent(side: side, height: height)
-                    .position(x: originX + inset + side / 2, y: originY + inset + height / 2)
+                    .position(x: anchorX + inset + side / 2, y: anchorY + inset + height / 2)
             }
         }
     }
 
-    @ViewBuilder private func componentContent(side: CGFloat, height: CGFloat) -> some View {
+    @ViewBuilder private func componentContent(side: CGFloat, height: CGFloat, stride: Double = 0, facesLeft: Bool = false) -> some View {
         switch configuration.component {
         case .logo:
             Image("ScreensaverLogo").resizable().scaledToFit().frame(width: side, height: height)
@@ -248,8 +255,61 @@ private struct ScreensaverCanvas: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)
                 .frame(width: side, height: height)
+        case .runner:
+            ScreensaverRunner(stride: stride, facesLeft: facesLeft)
+                .frame(width: side, height: height)
         case .none:
             EmptyView()
         }
+    }
+}
+
+private struct ScreensaverRunner: View {
+    let stride: Double
+    let facesLeft: Bool
+
+    var body: some View {
+        Canvas { context, size in
+            let side = min(size.width, size.height)
+            let angle = stride * 2 * .pi
+            let swing = cos(angle)
+            let lift = sin(angle * 2) * 0.025
+            let lead = Color(red: 0.0, green: 0.65, blue: 0.86)
+            let trail = Color(red: 0.67, green: 0.36, blue: 0.76)
+            let style = StrokeStyle(lineWidth: side * 0.065, lineCap: .round, lineJoin: .round)
+
+            func point(_ x: Double, _ y: Double) -> CGPoint {
+                CGPoint(x: (facesLeft ? 1 - x : x) * side, y: (y + lift) * side)
+            }
+
+            func stroke(_ points: [CGPoint], color: Color) {
+                var path = Path()
+                path.addLines(points)
+                context.stroke(path, with: .color(color), style: style)
+            }
+
+            let shoulder = point(0.57, 0.31)
+            let hip = point(0.43, 0.53)
+            func limbs(_ step: Double, color: Color) {
+                let knee = point(0.45 + 0.19 * step, 0.70 - 0.11 * max(0, step))
+                let foot = point(0.35 + 0.29 * step, 0.86 - 0.14 * max(0, -step))
+                let elbow = point(0.56 - 0.16 * step, 0.44 + 0.04 * abs(step))
+                let hand = point(0.68 - 0.20 * step, 0.35 + 0.04 * step)
+                stroke([hip, knee, foot], color: color)
+                stroke([shoulder, elbow, hand], color: color)
+            }
+
+            limbs(-swing, color: trail)
+            stroke([hip, shoulder], color: lead)
+            limbs(swing, color: lead)
+            let head = point(0.63, 0.18)
+            let radius = side * 0.075
+            context.fill(Path(ellipseIn: CGRect(x: head.x - radius, y: head.y - radius,
+                                                 width: radius * 2, height: radius * 2)), with: .color(.white))
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isImage)
+        .accessibilityLabel("Runner")
+        .accessibilityIdentifier("screensaver.runner")
     }
 }

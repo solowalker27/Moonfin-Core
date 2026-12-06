@@ -64,14 +64,17 @@ struct ScreensaverSettingsView: View {
                     }
                 }
                 Picker("Component", selection: preferences.$component) {
-                    ForEach(ScreensaverComponent.allCases) { Text($0.rawValue).tag($0) }
+                    ForEach(ScreensaverComponent.allCases) { Text(LocalizedStringKey($0.rawValue)).tag($0) }
                 }
                 if preferences.component != .none {
                     Picker("Movement", selection: preferences.$movement) {
                         ForEach(ScreensaverMovement.allCases) { Text($0.rawValue).tag($0) }
                     }
-                    Picker("Position", selection: preferences.$position) {
-                        ForEach(ScreensaverPosition.allCases) { Text($0.rawValue).tag($0) }
+                    if preferences.movement == .stationary {
+                        Picker("Position", selection: preferences.$position) {
+                            ForEach(ScreensaverPosition.allCases) { Text(LocalizedStringKey($0.rawValue)).tag($0) }
+                        }
+                        .accessibilityValue(Text(LocalizedStringKey(preferences.position.rawValue)))
                     }
                     Picker("Size", selection: preferences.$size) {
                         ForEach(ScreensaverSize.allCases) { Text($0.rawValue).tag($0) }
