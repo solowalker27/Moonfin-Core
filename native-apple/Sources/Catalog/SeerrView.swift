@@ -5,6 +5,7 @@ struct SeerrView: View {
     let status: SeerrAccountStatus
 
     @Environment(\.kidsModePolicy) private var kidsModePolicy
+    @Environment(\.refreshSeerrNotificationAccess) private var refreshNotificationAccess
     @State private var authenticated: Bool?
     @State private var term = ""
     @State private var submittedSearch = false
@@ -51,7 +52,10 @@ struct SeerrView: View {
                         }
                     }
             } else {
-                SeerrSignInView(client: client) { authenticated = true }
+                SeerrSignInView(client: client) {
+                    authenticated = true
+                    refreshNotificationAccess()
+                }
             }
         }
         .navigationTitle("Discover")

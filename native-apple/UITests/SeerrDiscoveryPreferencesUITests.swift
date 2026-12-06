@@ -85,4 +85,155 @@ final class SeerrDiscoveryPreferencesUITests: XCTestCase {
         return app
     }
 }
+
+final class SeerrNotificationsUITests: XCTestCase {
+    @MainActor
+    func testSavesActiveProfileNotificationsAndOpensOnlyAuthorizedForegroundRoutes() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SEERR_NOTIFICATIONS_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the authenticated loopback Seerr notifications fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+        connect(.manager, address: input, in: app)
+
+        openDiscoverSettings(in: app)
+        tap(app.buttons["seerr.notifications.settings"], in: app)
+        let requests = toggle("requests", in: app)
+        let issues = toggle("issues", in: app)
+        let library = toggle("libraryAdded", in: app)
+        let newMedia = toggle("newMedia", in: app)
+        XCTAssertEqual(requests.value as? String, "0")
+        XCTAssertEqual(issues.value as? String, "0")
+        XCTAssertEqual(library.value as? String, "1")
+        XCTAssertEqual(newMedia.value as? String, "1")
+        requests.tap()
+        issues.tap()
+
+        let enabled = ["notifyOnNewRequests": true, "notifyOnIssues": true,
+                       "notifyOnLibraryAdded": true, "notifyOnNewMedia": true]
+        let saved = try await receiveReceipt(from: address) { $0.posts.last == enabled && $0.openStreams == 1 }
+        XCTAssertEqual(saved.posts.last, enabled)
+        XCTAssertTrue(saved.calls.contains("manager GET /Moonfin/Notifications/Prefs"))
+        XCTAssertEqual(saved.rejectedNotifications, 0)
+        tap(app.navigationBars["Notification Settings"].buttons.firstMatch, in: app)
+        tap(app.navigationBars["Discover Settings"].buttons.firstMatch, in: app)
+
+        let open = app.buttons["seerr.notification.open"]
+        let close = app.buttons["seerr.notification.route.close"]
+        try await publish(["title": "New request for Fixture Signal", "body": "A viewer requested a movie.",
+                           "route": "/seerr/requests", "kind": "request", "requestId": "27"], at: address)
+        XCTAssertTrue(app.staticTexts["New request for Fixture Signal"].waitForExistence(timeout: 10))
+        tap(open, in: app)
+        XCTAssertTrue(app.buttons["seerr.requests.row.27"].waitForExistence(timeout: 10), app.debugDescription)
+        tap(close, in: app)
+
+        try await publish(["title": "New issue for Fixture Signal", "body": "The reported title has an issue.",
+                           "route": "/seerr/media/101?mediaType=movie", "kind": "issue"], at: address)
+        XCTAssertTrue(app.staticTexts["New issue for Fixture Signal"].waitForExistence(timeout: 10))
+        tap(open, in: app)
+        XCTAssertTrue(app.staticTexts["Exactly the title identified by the notification route."].waitForExistence(timeout: 10),
+                      app.debugDescription)
+        tap(close, in: app)
+
+        try await publish(["title": "Library activity summary", "body": "Several titles were added.",
+                           "route": "https://untrusted.example/seerr/requests"], at: address)
+        XCTAssertTrue(app.staticTexts["Library activity summary"].waitForExistence(timeout: 10))
+        XCTAssertFalse(open.exists)
+        tap(app.buttons["seerr.notification.dismiss"], in: app)
+
+        openTab("Settings", symbol: "gearshape", in: app)
+        tap(app.buttons["Switch or Add Account"], in: app)
+        connect(.disabled, address: input, in: app)
+        openDiscoverSettings(in: app)
+        XCTAssertFalse(app.buttons["seerr.notifications.settings"].exists)
+        try await publish(["title": "Old profile issue", "body": "This belongs to the prior profile only.",
+                           "route": "/seerr/requests", "kind": "issue"], at: address)
+        let switched = try await receiveReceipt(from: address) { $0.openStreams == 0 }
+        XCTAssertEqual(switched.openStreams, 0)
+        XCTAssertFalse(app.staticTexts["Old profile issue"].exists)
+        XCTAssertEqual(switched.rejectedNotifications, 0)
+        XCTAssertEqual(switched.posts.last, enabled)
+    }
+
+    private enum Profile: String { case manager, disabled }
+
+    private struct Receipt: Decodable {
+        let posts: [[String: Bool]]
+        let calls: [String]
+        let openStreams: Int
+        let rejectedNotifications: Int
+    }
+
+    private func publish(_ event: [String: String], at address: URL) async throws {
+        var payload = event
+        payload["type"] = "seerrNotification"
+        var request = URLRequest(url: address.appending(path: "fixture/publish/manager"))
+        request.httpMethod = "POST"
+        request.httpBody = try JSONEncoder().encode(payload)
+        let (_, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+    }
+
+    private func receiveReceipt(from address: URL, matching: (Receipt) -> Bool) async throws -> Receipt {
+        for _ in 0..<55 {
+            let (data, _) = try await URLSession.shared.data(from: address.appending(path: "fixture/receipt"))
+            let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+            if matching(receipt) { return receipt }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        throw ReceiptError.timeout
+    }
+
+    private enum ReceiptError: LocalizedError {
+        case timeout
+        var errorDescription: String? { "The authenticated fixture did not receive the expected notification activity." }
+    }
+
+    @MainActor
+    private func connect(_ profile: Profile, address: String, in app: XCUIApplication) {
+        let server = app.textFields["login.address"]
+        for _ in 0..<35 {
+            if server.exists { break }
+            app.swipeUp(velocity: .fast)
+        }
+        tap(server, in: app, scroll: true)
+        server.typeText(address)
+        let username = app.textFields["login.username"]
+        tap(username, in: app, scroll: true)
+        username.typeText(profile.rawValue)
+        tap(app.buttons["login.signIn"], in: app, scroll: true)
+    }
+
+    @MainActor
+    private func openDiscoverSettings(in app: XCUIApplication) {
+        openTab("Libraries", symbol: "rectangle.stack", in: app)
+        tap(app.buttons["catalog.seerr"], in: app)
+        tap(app.buttons["seerr.discovery.settings"], in: app, scroll: true)
+    }
+
+    @MainActor
+    private func openTab(_ name: String, symbol: String, in app: XCUIApplication) {
+        let named = app.tabBars.buttons[name].firstMatch
+        if named.waitForExistence(timeout: 5) { tap(named, in: app) }
+        else { tap(app.buttons[symbol].firstMatch, in: app) }
+    }
+
+    @MainActor
+    private func toggle(_ key: String, in app: XCUIApplication) -> XCUIElement {
+        let toggle = app.switches["seerr.notifications." + key]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 10), app.debugDescription)
+        return toggle.switches.firstMatch.exists ? toggle.switches.firstMatch : toggle
+    }
+
+    @MainActor
+    private func tap(_ element: XCUIElement, in app: XCUIApplication, scroll: Bool = false) {
+        if scroll { for _ in 0..<6 where !element.isHittable { app.swipeUp() } }
+        XCTAssertTrue(element.waitForExistence(timeout: 10), app.debugDescription)
+        element.tap()
+    }
+}
 #endif

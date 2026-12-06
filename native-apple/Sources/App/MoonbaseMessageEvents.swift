@@ -3,6 +3,11 @@ import Foundation
 enum MoonbaseMessageEvents {
     private static let maximumLineLength = 8_192
 
+    enum Event: Sendable {
+        case inboxChanged
+        case seerr(SeerrNotificationEvent)
+    }
+
     static func request(for server: MediaServer) throws -> URLRequest {
         var request = try server.request(path: ["Moonfin", "Settings", "Stream"])
         request.timeoutInterval = 75
@@ -11,13 +16,22 @@ enum MoonbaseMessageEvents {
     }
 
     static func refreshesInbox(_ line: Data) -> Bool {
-        guard line.count <= maximumLineLength, line.starts(with: "data:".utf8),
-              let payload = try? JSONSerialization.jsonObject(with: Data(line.dropFirst(5))) as? [String: Any],
-              let type = (payload["type"] ?? payload["Type"]) as? String else { return false }
-        return type == "messagesChanged" || type == "adminMessage"
+        guard case .inboxChanged = event(line) else { return false }
+        return true
     }
 
-    static func listen(server: MediaServer, refresh: @escaping () async -> Void) async {
+    static func event(_ line: Data) -> Event? {
+        guard line.count <= maximumLineLength, line.starts(with: "data:".utf8),
+              let payload = try? JSONSerialization.jsonObject(with: Data(line.dropFirst(5))) as? [String: Any],
+              let type = (payload["type"] ?? payload["Type"]) as? String else { return nil }
+        switch type {
+        case "messagesChanged", "adminMessage": return .inboxChanged
+        case "seerrNotification": return SeerrNotificationEvent(payload).map(Event.seerr)
+        default: return nil
+        }
+    }
+
+    static func listen(server: MediaServer, receive: @escaping (Event) async -> Void) async {
         guard let request = try? request(for: server) else { return }
         while !Task.isCancelled {
             do {
@@ -31,7 +45,7 @@ enum MoonbaseMessageEvents {
                     for try await byte in bytes {
                         if Task.isCancelled { return }
                         if byte == 10 {
-                            if !tooLong && refreshesInbox(line) { await refresh() }
+                            if !tooLong, let event = event(line) { await receive(event) }
                             line.removeAll(keepingCapacity: true)
                             tooLong = false
                         } else if line.count < maximumLineLength {

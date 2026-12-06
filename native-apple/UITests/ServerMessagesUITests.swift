@@ -13,12 +13,17 @@ final class ServerMessagesUITests: XCTestCase {
         app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
                                "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "YES"]
         app.launch()
-        for (field, value) in [(app.textFields["login.address"], address),
+        let server = app.textFields["login.address"]
+        for _ in 0..<35 {
+            if server.exists { break }
+            app.swipeUp(velocity: .fast)
+        }
+        for (field, value) in [(server, address),
                                (app.textFields["login.username"], "viewer")] {
-            tap(field, in: app)
+            tap(field, in: app, scroll: true)
             field.typeText(value)
         }
-        tap(app.buttons["login.signIn"], in: app)
+        tap(app.buttons["login.signIn"], in: app, scroll: true)
         XCTAssertTrue(app.staticTexts["Fixture maintenance"].waitForExistence(timeout: 12))
         tap(app.buttons["Done"], in: app)
         XCTAssertTrue(app.buttons["Done"].waitForNonExistence(timeout: 8), app.debugDescription)
@@ -56,9 +61,9 @@ final class ServerMessagesUITests: XCTestCase {
     }
 
     @MainActor
-    private func tap(_ element: XCUIElement, in app: XCUIApplication) {
-        XCTAssertTrue(element.waitForExistence(timeout: 10))
-        for _ in 0..<4 where !element.isHittable { app.swipeUp() }
+    private func tap(_ element: XCUIElement, in app: XCUIApplication, scroll: Bool = false) {
+        if scroll { for _ in 0..<6 where !element.isHittable { app.swipeUp() } }
+        XCTAssertTrue(element.waitForExistence(timeout: 10), app.debugDescription)
         element.tap()
     }
 }

@@ -3,6 +3,7 @@ import SwiftUI
 struct SeerrDiscoverSettingsView: View {
     let accountID: String
 
+    @Environment(\.seerrNotificationAccess) private var notifications
     @AppStorage(SeerrDiscoveryPreferences.storageKey) private var preferenceData = Data()
 
     var body: some View {
@@ -16,6 +17,14 @@ struct SeerrDiscoverSettingsView: View {
                 }
             ))
             .accessibilityIdentifier("seerr.discovery.hideAdult")
+            if let notifications, notifications.client.server.session.accountID == accountID {
+                NavigationLink {
+                    SeerrNotificationSettingsView(access: notifications)
+                } label: {
+                    Label("Notification Settings", systemImage: "bell")
+                }
+                .accessibilityIdentifier("seerr.notifications.settings")
+            }
         }
         .navigationTitle("Discover Settings")
     }

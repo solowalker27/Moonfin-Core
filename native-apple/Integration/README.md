@@ -159,6 +159,8 @@ Run `python3 native-apple/Integration/run-seerr-request-fixture.py` and set `TES
 
 Run `python3 native-apple/Integration/run-seerr-request-management-fixture.py` and set `TEST_RUNNER_MOONFIN_SEERR_REQUEST_MANAGEMENT_FIXTURE_URL` for `MoonfinNativeUITests/SeerrRequestManagementUITests`. The signed fixture covers owner cancellation, paging and server-backed filters, and the manager’s approve, decline and retry actions, and separate HD and 4K progress that refreshes in a request’s details.
 
+Run `python3 native-apple/Integration/run-seerr-notifications-fixture.py` and set `TEST_RUNNER_MOONFIN_SEERR_NOTIFICATIONS_FIXTURE_URL` to the printed loopback URL when running `MoonfinNativeUITests/SeerrDiscoveryPreferencesUITests/testSavesActiveProfileNotificationsAndOpensOnlyAuthorizedForegroundRoutes`. The signed iPhone fixture verifies the companion’s notification preference writes and event stream, authorized in-app navigation, and cancellation on profile change.
+
 ## Release calendar progress fixture
 
 Run `python3 native-apple/Integration/run-release-calendar-fixture.py` and set `TEST_RUNNER_MOONFIN_RELEASE_CALENDAR_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/ReleaseCalendarProgressUITests`. The signed-in fixture opens Calendar with Seerr Discover disabled, exercises My Shows and verifies that Spoiler Safe hides title and plot in both the agenda and episode details.

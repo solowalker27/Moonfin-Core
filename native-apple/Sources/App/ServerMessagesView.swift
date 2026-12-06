@@ -35,9 +35,20 @@ struct ServerMessagesHost: ViewModifier {
         let active: Bool
     }
 
+    private struct NotificationProbe: Equatable {
+        let scope: Refresh
+        let revision: UUID?
+    }
+
     private struct Presentation: Identifiable {
         let id = UUID()
         let popups: [ServerMessage]?
+    }
+
+    private struct NotificationPresentation: Identifiable {
+        let id = UUID()
+        let access: SeerrNotificationAccess
+        let route: SeerrNotificationRoute
     }
 
     let session: ServerSession?
@@ -48,7 +59,12 @@ struct ServerMessagesHost: ViewModifier {
     @Environment(\.scenePhase) private var scenePhase
     @State private var loadedSource: Source?
     @State private var inbox: ServerMessageInbox?
+    @State private var checkedInboxSource: Source?
     @State private var presentation: Presentation?
+    @State private var notificationAccess: SeerrNotificationAccess?
+    @State private var notificationRevision: UUID?
+    @State private var notification: SeerrNotificationEvent?
+    @State private var notificationPresentation: NotificationPresentation?
 
     private var source: Source? {
         guard allowed, let session, session.kind != .plex || companion != nil else { return nil }
@@ -57,8 +73,27 @@ struct ServerMessagesHost: ViewModifier {
 
     private var canPresent: Bool { source != nil && scenePhase == .active && !playerPresented }
 
+    private var notificationSource: Source? {
+        #if os(iOS)
+        if let source, source.session.kind == .jellyfin { return source }
+        #endif
+        return nil
+    }
+
+    private var currentNotificationAccess: SeerrNotificationAccess? {
+        guard scenePhase == .active, let notificationAccess,
+              notificationAccess.client.server.session == notificationSource?.session else { return nil }
+        return notificationAccess
+    }
+
+    private var listensForInbox: Bool {
+        checkedInboxSource == source && source != nil && inbox?.isUnsupported == false
+    }
+
     func body(content: Content) -> some View {
         content
+            .environment(\.seerrNotificationAccess, currentNotificationAccess)
+            .environment(\.refreshSeerrNotificationAccess, { notificationRevision = UUID() })
             .environment(\.serverMessages, source == loadedSource ? inbox.map { inbox in
                 ServerMessagesContext(inbox: inbox) {
                     if canPresent, presentation == nil { presentation = Presentation(popups: nil) }
@@ -67,6 +102,7 @@ struct ServerMessagesHost: ViewModifier {
             .task(id: Refresh(source: source, active: scenePhase == .active)) {
                 if loadedSource != source {
                     presentation = nil
+                    checkedInboxSource = nil
                     loadedSource = source
                     inbox = source.map { source in
                         let client = ServerMessagesClient(
@@ -79,19 +115,58 @@ struct ServerMessagesHost: ViewModifier {
                 guard scenePhase == .active, let inbox else { return }
                 repeat {
                     await inbox.refresh()
-                    guard !inbox.isUnsupported, !Task.isCancelled else { return }
+                    guard !Task.isCancelled else { return }
+                    checkedInboxSource = inbox.isUnsupported ? nil : source
+                    guard !inbox.isUnsupported else { return }
                     do { try await Task.sleep(for: .seconds(60)) } catch { return }
                 } while !Task.isCancelled
             }
-            .task(id: Refresh(source: source, active: scenePhase == .active && inbox?.isUnsupported == false)) {
-                guard scenePhase == .active, let inbox, !inbox.isUnsupported, let source,
-                      source == loadedSource, source.session.kind == .jellyfin else { return }
-                await MoonbaseMessageEvents.listen(server: MediaServer(session: source.session)) { await inbox.refresh() }
+            .task(id: NotificationProbe(scope: Refresh(source: notificationSource, active: scenePhase == .active),
+                                        revision: notificationRevision)) {
+                guard scenePhase == .active, let notificationSource else { return }
+                let client = SeerrNotificationClient(server: MediaServer(session: notificationSource.session))
+                let access = await client.access()
+                if !Task.isCancelled, self.notificationSource == notificationSource { notificationAccess = access }
             }
+            .task(id: Refresh(source: source, active: scenePhase == .active && (listensForInbox || currentNotificationAccess != nil))) {
+                guard scenePhase == .active, let source, source.session.kind == .jellyfin,
+                      listensForInbox || currentNotificationAccess != nil else { return }
+                await MoonbaseMessageEvents.listen(server: MediaServer(session: source.session)) { event in
+                    guard !Task.isCancelled, self.source == source, scenePhase == .active else { return }
+                    switch event {
+                    case .inboxChanged:
+                        if listensForInbox { await inbox?.refresh() }
+                    case .seerr(let event):
+                        if canPresent, currentNotificationAccess != nil { notification = event }
+                    }
+                }
+            }
+            .onChange(of: notificationSource) { notificationAccess = nil; clearNotifications() }
             .onChange(of: inbox?.pendingPopups.map(\.id) ?? [], initial: true) { showPending() }
             .onChange(of: canPresent) {
                 if canPresent { showPending() }
-                else if !allowed { presentation = nil }
+                else {
+                    clearNotifications()
+                    if !allowed { presentation = nil }
+                }
+            }
+            .onChange(of: scenePhase) { if scenePhase != .active { notificationAccess = nil } }
+            .overlay(alignment: .top) {
+                if let notification, canPresent, currentNotificationAccess != nil {
+                    SeerrNotificationBanner(event: notification, dismiss: { self.notification = nil }, open: openNotification)
+                        .padding(.horizontal)
+                        .padding(.top, 8)
+                }
+            }
+            .task(id: notification?.id) {
+                guard let id = notification?.id else { return }
+                do { try await Task.sleep(for: .seconds(10)) } catch { return }
+                if !Task.isCancelled, notification?.id == id { notification = nil }
+            }
+            .sheet(item: $notificationPresentation) { selection in
+                if currentNotificationAccess?.client.server.session == selection.access.client.server.session {
+                    SeerrNotificationDestination(route: selection.route, access: selection.access)
+                }
             }
             .sheet(item: $presentation, onDismiss: showPending) { presented in
                 if let inbox {
@@ -103,6 +178,17 @@ struct ServerMessagesHost: ViewModifier {
                     }
                 }
             }
+    }
+
+    private func clearNotifications() {
+        notification = nil
+        notificationPresentation = nil
+    }
+
+    private func openNotification(_ route: SeerrNotificationRoute) {
+        guard canPresent, let access = currentNotificationAccess else { return }
+        notification = nil
+        notificationPresentation = NotificationPresentation(access: access, route: route)
     }
 
     private func showPending() {
