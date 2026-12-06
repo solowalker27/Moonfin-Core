@@ -39,7 +39,7 @@ extension SiloClient {
         return nil
     }
 
-    private func authorizedSeriesEpisode(_ id: String, seriesID: String, forProfile profile: ProfileIdentity) async throws -> SiloTitle {
+    func authorizedSeriesEpisode(_ id: String, seriesID: String, forProfile profile: ProfileIdentity) async throws -> SiloTitle {
         let episode = try await detail(id: id, forProfile: profile)
         guard episode.id == id, episode.kind == .episode, (episode.seriesID ?? seriesID) == seriesID else {
             throw SiloClientError.invalidResponse

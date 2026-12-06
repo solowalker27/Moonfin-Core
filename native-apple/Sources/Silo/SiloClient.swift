@@ -419,10 +419,16 @@ actor SiloClient {
             path = ["catalog", "series", item.id, "seasons"]
             query.append(URLQueryItem(name: "include_artwork", value: "true"))
         case .season:
-            path = ["catalog", "items", item.id, "episodes"]
+            return try await seasonEpisodes(id: item.id, forProfile: profile)
         default: return []
         }
         let result: SiloItems<SiloTitle> = try await decoded(path, query: query, forProfile: profile)
+        return result.items
+    }
+
+    func seasonEpisodes(id: String, forProfile profile: ProfileIdentity?) async throws -> [SiloTitle] {
+        let result: SiloItems<SiloTitle> = try await decoded(["catalog", "items", id, "episodes"],
+            query: [URLQueryItem(name: "image_size", value: "medium")], forProfile: profile)
         return result.items
     }
 

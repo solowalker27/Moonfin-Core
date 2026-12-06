@@ -1531,7 +1531,7 @@ struct SiloTitleView: View {
             }
         }
         .fullScreenCover(item: $presentation, onDismiss: { Task { await load() } }) { selected in
-            SiloPlayerView(client: client, presentation: selected, onSessionError: onSessionError)
+            SiloPlaybackCover(client: client, presentation: selected, onSessionError: onSessionError)
         }
         .task { await load() }
         .task(id: titleSectionRequest) {
@@ -1643,15 +1643,16 @@ struct SiloTitleView: View {
 
     private func playButtons(for title: SiloTitle) -> some View {
         let resume = title.isPlayed ? 0 : title.positionSeconds ?? summary.positionSeconds ?? 0
+        let episodeProfile = title.kind == .episode && detail?.id == title.id ? detailsProfile : nil
         return HStack {
             Button(resume > 0 ? "Resume" : "Play", systemImage: "play.fill") {
-                presentation = .catalog(title, start: resume, selectedFileID: selectedFileID)
+                presentation = .catalog(title, start: resume, selectedFileID: selectedFileID, forProfile: episodeProfile)
             }
             .buttonStyle(.borderedProminent)
             .accessibilityIdentifier("silo.play")
             if resume > 0 {
                 Button("Start Over", systemImage: "arrow.counterclockwise") {
-                    presentation = .catalog(title, start: 0, selectedFileID: selectedFileID)
+                    presentation = .catalog(title, start: 0, selectedFileID: selectedFileID, forProfile: episodeProfile)
                 }
                 .buttonStyle(.bordered)
             }

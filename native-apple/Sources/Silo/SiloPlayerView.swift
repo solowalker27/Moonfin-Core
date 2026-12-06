@@ -20,7 +20,28 @@ enum SiloPlayerPresentation: Identifiable {
     }
 }
 
-struct SiloPlayerView: View {
+struct SiloPlaybackCover: View {
+    let client: SiloClient
+    let onSessionError: (any Error) -> Bool
+    @State private var presentation: SiloPlayerPresentation
+
+    init(client: SiloClient, presentation: SiloPlayerPresentation, onSessionError: @escaping (any Error) -> Bool) {
+        self.client = client
+        self.onSessionError = onSessionError
+        _presentation = State(initialValue: presentation)
+    }
+
+    var body: some View {
+        let playing = presentation
+        SiloPlayerView(client: client, presentation: playing, onSessionError: onSessionError) { next in
+            guard presentation.id == playing.id else { return }
+            presentation = next
+        }
+        .id(playing.id)
+    }
+}
+
+private struct SiloPlayerView: View {
     private struct RemoteSubtitlePresentation: Identifiable {
         let playback: SiloPlaybackSession
         let plan: SiloPlaybackPlan
@@ -30,10 +51,13 @@ struct SiloPlayerView: View {
     let client: SiloClient
     let presentation: SiloPlayerPresentation
     let onSessionError: (any Error) -> Bool
+    let onAdvance: (SiloPlayerPresentation) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppStorage(CaptionAppearance.storageKey) private var captionAppearanceData = Data()
+    @AppStorage("autoplayNextEpisode") private var autoplayNextEpisode = true
+    @State private var advanceOperation: Task<Void, Never>?
     @State private var player = AVPlayer()
     @State private var playback: SiloPlaybackSession?
     @State private var activePlan: SiloPlaybackPlan?
@@ -212,6 +236,7 @@ struct SiloPlayerView: View {
         }
         .overlay(alignment: .topTrailing) {
             Button("Close Player", systemImage: "xmark") {
+                advanceOperation?.cancel()
                 close()
                 dismiss()
             }
@@ -222,11 +247,13 @@ struct SiloPlayerView: View {
         }
         .task { await open() }
         .task(id: activePlan?.subtitleRevision) { await loadAudioChoices() }
-        .onDisappear(perform: close)
-        .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { event in
-            guard let item = event.object as? AVPlayerItem, item === player.currentItem else { return }
+        .onDisappear {
+            advanceOperation?.cancel()
             close()
-            dismiss()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { event in
+            guard let item = event.object as? AVPlayerItem, item === player.currentItem, !didClose else { return }
+            finishEpisode()
         }
     }
 
@@ -539,8 +566,37 @@ struct SiloPlayerView: View {
         }
     }
 
-    private func close() {
-        guard !didClose else { return }
+    private func finishEpisode() {
+        guard hasPlayed, !isChangingPlaybackPlan, autoplayNextEpisode,
+              case .catalog(let title, _, _, let profile?) = presentation, title.kind == .episode,
+              SiloEpisodeIdentity(title.id)?.matches(title) == true,
+              let stop = close(requireConfirmedStop: true) else {
+            close()
+            dismiss()
+            return
+        }
+
+        advanceOperation = Task {
+            do {
+                try await stop.value
+                try Task.checkCancellation()
+                if autoplayNextEpisode, let next = try await client.nextSeasonEpisode(after: title, forProfile: profile) {
+                    try Task.checkCancellation()
+                    if autoplayNextEpisode {
+                        onAdvance(.catalog(next, start: 0, selectedFileID: nil, forProfile: profile))
+                        return
+                    }
+                }
+            } catch {
+                if !Task.isCancelled, !(error is CancellationError) { _ = onSessionError(error) }
+            }
+            if !Task.isCancelled { dismiss() }
+        }
+    }
+
+    @discardableResult
+    private func close(requireConfirmedStop: Bool = false) -> Task<Void, Error>? {
+        guard !didClose else { return nil }
         didClose = true
         qualityOperation?.cancel()
         audioOperation?.cancel()
@@ -557,10 +613,10 @@ struct SiloPlayerView: View {
         let position = hasPlayed ? player.currentTime().seconds : nil
         player.pause()
         player.replaceCurrentItem(with: nil)
-        if let playback {
-            let plan = activePlan
-            Task { try? await playback.stop(playerSeconds: position, plan: plan) }
-        }
+        let finished = playback
         playback = nil
+        guard let finished else { return nil }
+        let plan = activePlan
+        return Task { try await finished.stop(playerSeconds: position, plan: plan, requireConfirmedStop: requireConfirmedStop) }
     }
 }

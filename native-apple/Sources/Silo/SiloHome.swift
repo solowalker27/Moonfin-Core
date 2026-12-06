@@ -127,11 +127,7 @@ extension SiloClient {
     }
 
     static func siloSeriesID(forEpisode episodeID: String) -> String? {
-        let parts = episodeID.split(separator: "-", omittingEmptySubsequences: false)
-        guard parts.count >= 4, parts.first == "episode",
-              parts.suffix(2).allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy { (48...57).contains($0) } }) else { return nil }
-        let series = parts.dropFirst().dropLast(2).joined(separator: "-")
-        return series.isEmpty ? nil : "series-" + series
+        SiloEpisodeIdentity(episodeID)?.seriesID
     }
 
     func curatedHomeItems(sectionID: String) async throws -> [SiloTitle] {

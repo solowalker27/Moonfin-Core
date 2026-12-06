@@ -1688,6 +1688,115 @@ final class SiloPlaybackUITests: XCTestCase {
         let unexpected: Int
     }
 
+    @MainActor
+    func testSiloSeasonPlaybackAdvancesAtEndAndStopsAtCloseOrDeniedEpisode() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_SEASON_QUEUE_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run the local Silo season-queue fixture.")
+        }
+        continueAfterFailure = false
+        func receipt() async throws -> SiloSeasonQueueReceipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/season-queue"))
+            return try JSONDecoder().decode(SiloSeasonQueueReceipt.self, from: data)
+        }
+
+        let app = signIntoCredentialFixture(at: address, additionalArguments: ["-autoplayNextEpisode", "YES"])
+        let close = app.buttons["silo.playback.close"]
+        func play(_ series: String) {
+            tap(app.descendants(matching: .any)["silo.title.series-imdb-tt\(series)"].firstMatch)
+            tap(app.buttons["silo.series.play"])
+            XCTAssertTrue(close.waitForExistence(timeout: 10))
+        }
+        func waitFor(_ description: String, matching predicate: (SiloSeasonQueueReceipt) -> Bool) async throws -> SiloSeasonQueueReceipt {
+            var state = try await receipt()
+            for _ in 0..<64 where !predicate(state) {
+                try await Task.sleep(for: .milliseconds(250))
+                state = try await receipt()
+            }
+            XCTAssertTrue(predicate(state), description)
+            return state
+        }
+
+        tap(app.buttons["silo.library.1"])
+        play("901")
+        let advanced = try await waitFor("Natural EOF must start the exact same-season successor.") {
+            ($0.media["901-2"] ?? 0) > 0
+        }
+        XCTAssertEqual(advanced.events.map { "\($0.kind):\($0.session)" }, ["start:901-1", "stop:901-1", "start:901-2"])
+        XCTAssertEqual(advanced.events.first?.position, 22.25)
+        XCTAssertEqual(try XCTUnwrap(advanced.events[1].position), 27, accuracy: 0.25)
+        XCTAssertEqual(advanced.events.last?.position, 0)
+        XCTAssertEqual(advanced.events.last?.file, "file-901-2")
+        XCTAssertGreaterThan(advanced.media["901-1"] ?? 0, 0)
+        tap(close)
+        _ = try await waitFor("Closing the second episode must stop its own session.") {
+            $0.events.contains { $0.kind == "stop" && $0.session == "901-2" }
+        }
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8))
+        tap(app.navigationBars.buttons.firstMatch)
+
+        play("902")
+        _ = try await waitFor("The manually closed episode must deliver media first.") { ($0.media["902-1"] ?? 0) > 0 }
+        tap(close)
+        _ = try await waitFor("Closing the episode must stop without resolving a successor.") {
+            $0.events.contains { $0.kind == "stop" && $0.session == "902-1" }
+        }
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8))
+        tap(app.navigationBars.buttons.firstMatch)
+
+        play("903")
+        let denied = try await waitFor("The immediate successor should be checked and its denial respected.") {
+            $0.lookups.contains(.init(id: "episode-imdb-tt903-1-2", status: 403))
+        }
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8))
+        XCTAssertEqual(denied.events.filter { $0.kind == "start" }.compactMap(\.file),
+                       ["file-901-1", "file-901-2", "file-902-1", "file-903-1"])
+        XCTAssertEqual(denied.events.filter { $0.kind == "stop" }.map(\.session), ["901-1", "901-2", "902-1", "903-1"])
+        XCTAssertEqual(denied.seasons, ["season-imdb-tt901-1", "season-imdb-tt903-1"])
+        XCTAssertFalse(denied.lookups.contains { $0.id == "episode-imdb-tt903-1-3" })
+        XCTAssertEqual(denied.unexpected, 0)
+    }
+
+    @MainActor
+    func testDisablingSiloEpisodeAutoplayStopsAtNaturalEnd() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_SEASON_QUEUE_DISABLED_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run a separate local Silo season-queue fixture for disabled autoplay.")
+        }
+        continueAfterFailure = false
+        let app = signIntoCredentialFixture(at: address, additionalArguments: ["-autoplayNextEpisode", "NO"])
+        tap(app.buttons["silo.library.1"])
+        tap(app.descendants(matching: .any)["silo.title.series-imdb-tt901"].firstMatch)
+        tap(app.buttons["silo.series.play"])
+        let close = app.buttons["silo.playback.close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 10))
+        XCTAssertTrue(close.waitForNonExistence(timeout: 20))
+        let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/season-queue"))
+        let report = try JSONDecoder().decode(SiloSeasonQueueReceipt.self, from: data)
+        XCTAssertEqual(report.events.map(\.kind), ["start", "stop"])
+        XCTAssertGreaterThan(report.media["901-1"] ?? 0, 0)
+        XCTAssertTrue(report.seasons.isEmpty)
+        XCTAssertEqual(report.unexpected, 0)
+    }
+
+    private struct SiloSeasonQueueReceipt: Decodable {
+        struct Event: Decodable {
+            let kind: String
+            let session: String
+            let file: String?
+            let position: Double?
+        }
+        struct Lookup: Decodable, Equatable {
+            let id: String
+            let status: Int
+        }
+        let events: [Event]
+        let media: [String: Int]
+        let lookups: [Lookup]
+        let seasons: [String]
+        let unexpected: Int
+    }
+
     private struct SiloCollectionsReceipt: Decodable {
         struct Page: Codable, Equatable {
             let source: String
@@ -1715,9 +1824,9 @@ final class SiloPlaybackUITests: XCTestCase {
     }
 
     @MainActor
-    private func signIntoCredentialFixture(at address: URL) -> XCUIApplication {
+    private func signIntoCredentialFixture(at address: URL, additionalArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"] + additionalArguments
         app.launch()
         let connect = app.descendants(matching: .any)["login.silo"].firstMatch
         for _ in 0..<22 {

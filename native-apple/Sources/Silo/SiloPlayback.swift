@@ -339,7 +339,8 @@ actor SiloPlaybackSession {
         }
     }
 
-    func stop(playerSeconds: Double?, plan displayedPlan: SiloPlaybackPlan? = nil) async throws {
+    func stop(playerSeconds: Double?, plan displayedPlan: SiloPlaybackPlan? = nil,
+              requireConfirmedStop: Bool = false) async throws {
         if let stopping { return try await stopping.value }
         var fields: [String: Any] = ["installation_id": installationID, "stop_id": UUID().uuidString.lowercased()]
         if let playerSeconds, playerSeconds.isFinite, playerSeconds > 0 || sequence > 0 {
@@ -355,7 +356,7 @@ actor SiloPlaybackSession {
                 do {
                     try await client.send(["playback", sessionID], method: "DELETE", body: body, forProfile: profile)
                     return
-                } catch SiloClientError.http(404), SiloClientError.http(410) {
+                } catch SiloClientError.http(let status) where !requireConfirmedStop && (status == 404 || status == 410) {
                     return
                 } catch {
                     let retryable: Bool
