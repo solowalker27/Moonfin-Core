@@ -632,14 +632,35 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertTrue(download.waitForExistence(timeout: timeout))
         download.tap()
 
-        destination("Downloads", in: app).tap()
-        let saved = titledElement(movie, in: app)
-        XCTAssertTrue(saved.waitForExistence(timeout: timeout))
+        let closeQuickLook = app.buttons["detail.quickLook.close"].firstMatch
+        let leaveTitle = closeQuickLook.exists ? closeQuickLook : app.navigationBars.buttons["BackButton"].firstMatch
+        XCTAssertTrue(leaveTitle.waitForExistence(timeout: timeout), app.debugDescription)
+        leaveTitle.tap()
+
+        let downloads = destination("Downloads", in: app)
+        for _ in 0..<4 where !downloads.isHittable { app.swipeDown() }
+        XCTAssertTrue(downloads.isHittable, app.debugDescription)
+        downloads.tap()
+        XCTAssertTrue(app.navigationBars["Downloads"].waitForExistence(timeout: timeout), app.debugDescription)
+
+        let saved = app.buttons["downloads.item.silent-coast"].firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: timeout), app.debugDescription)
         saved.tap()
+
+        let information = app.buttons["playback.information.open"]
+        XCTAssertTrue(information.waitForExistence(timeout: timeout), app.debugDescription)
+        information.tap()
+        let container = element("playback.information.container", in: app)
+        XCTAssertTrue(container.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertEqual(container.value as? String, "MP4")
+        XCTAssertEqual(element("playback.information.method", in: app).value as? String, "Direct Play")
+        app.navigationBars["Playback Info"].buttons["Done"].tap()
+
         let close = element("playback-close", in: app)
-        XCTAssertTrue(close.waitForExistence(timeout: timeout))
+        XCTAssertTrue(close.waitForExistence(timeout: timeout), app.debugDescription)
         close.tap()
-        XCTAssertTrue(saved.waitForExistence(timeout: timeout))
+        XCTAssertTrue(close.waitForNonExistence(timeout: timeout))
+        XCTAssertTrue(saved.waitForExistence(timeout: timeout), app.debugDescription)
     }
 
     // test/ui/navigation/playback_launcher_test.dart and player_routes_test.dart
