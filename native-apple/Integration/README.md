@@ -116,6 +116,15 @@ Run `python3 native-apple/Integration/run-silo-collection-edit-fixture.py` and u
 
 `python3 native-apple/Integration/run-silo-cross-season-fixture.py` starts the signed fixture for `SiloPlaybackUITests/testSiloAutoplayCrossesOnlyTheNearestAuthorizedSeason`. Set `TEST_RUNNER_MOONFIN_SILO_CROSS_SEASON_FIXTURE_URL` to the printed URL. The fixture checks the finale’s source-clock stop before the next season’s zero-position media start, stopping when the nearest season is empty or denied, and closing before the finale ends.
 
+Use the Silo episode-browser fixture with a longer copy of the bundled video.
+
+```sh
+ffmpeg -nostdin -v error -stream_loop 6 -i native-apple/Resources/Demo.mp4 -c copy -movflags +faststart /tmp/moonfin-episode-browser.mp4
+python3 native-apple/Integration/run-silo-episode-browser-fixture.py --media /tmp/moonfin-episode-browser.mp4
+```
+
+Set `TEST_RUNNER_MOONFIN_SILO_EPISODE_BROWSER_FIXTURE_URL` to the printed URL for `SiloPlaybackUITests/testSiloEpisodeBrowserKeepsPlayingAndResumesTheAuthorizedPick`. It checks browsing during playback, the current season through a seasons outage, pre-handoff denial, the selected episode’s saved source position, and plan denial after the ordered stop.
+
 Run `MoonfinNativeUITests/SiloCuratedHomeUITests` with the same fixture to verify discovering and enabling a server-curated section for the signed-in profile.
 
 ## Custom Home rows fixture

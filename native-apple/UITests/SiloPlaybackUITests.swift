@@ -1859,6 +1859,92 @@ final class SiloPlaybackUITests: XCTestCase {
         XCTAssertEqual(report.unexpected, 0)
     }
 
+    @MainActor
+    func testSiloEpisodeBrowserKeepsPlayingAndResumesTheAuthorizedPick() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_EPISODE_BROWSER_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run the local Silo episode-browser fixture.")
+        }
+        continueAfterFailure = false
+        func receipt() async throws -> SiloSeasonQueueReceipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/episode-browser"))
+            return try JSONDecoder().decode(SiloSeasonQueueReceipt.self, from: data)
+        }
+        func waitFor(_ description: String, matching predicate: (SiloSeasonQueueReceipt) -> Bool) async throws -> SiloSeasonQueueReceipt {
+            var state = try await receipt()
+            for _ in 0..<64 where !predicate(state) {
+                try await Task.sleep(for: .milliseconds(250))
+                state = try await receipt()
+            }
+            XCTAssertTrue(predicate(state), description)
+            return state
+        }
+
+        let app = signIntoCredentialFixture(at: address, additionalArguments: ["-autoplayNextEpisode", "NO"])
+        tap(app.buttons["silo.library.1"])
+        tap(app.descendants(matching: .any)["silo.title.series-imdb-tt921"].firstMatch)
+        tap(app.buttons["silo.series.play"])
+        let browser = app.buttons["silo.playback.episodes"]
+        let playing = app.buttons["silo.episodes.episode-imdb-tt921-1-1"]
+        let seasonTwo = app.buttons["silo.episodes.season-imdb-tt921-2"]
+        let close = app.buttons["silo.playback.close"]
+
+        let original = try await waitFor("The original episode must deliver actual media.") {
+            ($0.media["browser-current"] ?? 0) > 0
+        }
+        XCTAssertEqual(original.events.map(\.kind), ["start"])
+        XCTAssertTrue(browser.waitForExistence(timeout: 8), "A playing Silo episode needs an Episodes browser.")
+        tap(browser)
+        XCTAssertTrue(playing.waitForExistence(timeout: 10), "Current episodes remain available during a season-list outage.")
+        _ = try await waitFor("The optional seasons request must fail independently.") { $0.seasonLists == [503] }
+        XCTAssertFalse(seasonTwo.exists)
+        XCTAssertFalse(app.buttons["silo.episodes.episode-imdb-tt921-1-2"].exists)
+        XCTAssertFalse(app.buttons["silo.episodes.episode-imdb-tt999-1-1"].exists)
+        XCTAssertFalse(app.buttons["silo.episodes.episode-imdb-tt921-3-1"].exists)
+        tap(playing)
+        XCTAssertTrue(playing.waitForNonExistence(timeout: 10))
+        let unchanged = try await receipt()
+        XCTAssertEqual(unchanged.events.map(\.kind), ["start"])
+        XCTAssertEqual(unchanged.lookups, original.lookups)
+
+        tap(browser)
+        tap(seasonTwo)
+        XCTAssertFalse(app.buttons["silo.episodes.season-imdb-tt999-7"].exists)
+        tap(app.buttons["silo.episodes.episode-imdb-tt921-2-1"])
+        XCTAssertTrue(app.descendants(matching: .any)["silo.episodes.selection-error"].firstMatch.waitForExistence(timeout: 10))
+        let denied = try await receipt()
+        XCTAssertEqual(denied.events.map(\.kind), ["start"])
+        XCTAssertTrue(denied.lookups.contains(.init(id: "episode-imdb-tt921-2-1", status: 403)))
+
+        tap(app.buttons["silo.episodes.episode-imdb-tt921-2-2"])
+        let picked = try await waitFor("The authorized version must deliver its own actual media after the previous stop.") {
+            ($0.media["browser-target"] ?? 0) > 0
+        }
+        XCTAssertEqual(picked.events.map { "\($0.kind):\($0.session)" },
+                       ["start:browser-current", "stop:browser-current", "start:browser-target"])
+        XCTAssertEqual(picked.events.last?.file, "file-browser-target")
+        XCTAssertEqual(picked.events.last?.position, 9.5)
+        XCTAssertGreaterThan(picked.events[1].position ?? 0, 0)
+        XCTAssertEqual(picked.seasonLists, [503, 200])
+        XCTAssertEqual(picked.unexpected, 0)
+        tap(browser)
+        tap(app.buttons["silo.episodes.episode-imdb-tt921-2-3"])
+        let refused = try await waitFor("A new plan may be refused after the prior stop.") {
+            $0.events.last?.kind == "denied"
+        }
+        XCTAssertEqual(refused.events.map { "\($0.kind):\($0.session)" },
+                       ["start:browser-current", "stop:browser-current", "start:browser-target",
+                        "stop:browser-target", "denied:browser-forbidden"])
+        XCTAssertGreaterThanOrEqual(refused.events[3].position ?? 0, 9.5)
+        XCTAssertNil(refused.media["browser-forbidden"])
+        XCTAssertEqual(refused.unexpected, 0)
+        XCTAssertTrue(app.staticTexts["This Silo account doesn’t have permission for that action."].waitForExistence(timeout: 10))
+        tap(close)
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8))
+        let finished = try await receipt()
+        XCTAssertEqual(finished.events.count, 5)
+    }
+
     private struct SiloSeasonQueueReceipt: Decodable {
         struct Event: Decodable {
             let kind: String
@@ -1875,6 +1961,12 @@ final class SiloPlaybackUITests: XCTestCase {
         let lookups: [Lookup]
         let seasons: [String]
         let unexpected: Int
+        let seasonLists: [Int]?
+
+        enum CodingKeys: String, CodingKey {
+            case events, media, lookups, seasons, unexpected
+            case seasonLists = "season_lists"
+        }
     }
 
     private struct SiloCollectionsReceipt: Decodable {

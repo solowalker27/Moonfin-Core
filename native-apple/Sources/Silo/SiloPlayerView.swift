@@ -59,6 +59,7 @@ private struct SiloPlayerView: View {
     @AppStorage(CaptionAppearance.storageKey) private var captionAppearanceData = Data()
     @AppStorage("autoplayNextEpisode") private var autoplayNextEpisode = true
     @State private var advanceOperation: Task<Void, Never>?
+    @State private var showEpisodes = false
     @State private var player = AVPlayer()
     @State private var playback: SiloPlaybackSession?
     @State private var activePlan: SiloPlaybackPlan?
@@ -83,6 +84,11 @@ private struct SiloPlayerView: View {
     @State private var isPreparing = true
     @State private var hasPlayed = false
     @State private var didClose = false
+
+    private var episodeBrowserRequest: SiloEpisodeBrowserRequest? {
+        guard case .catalog(let title, _, _, let profile?, let context) = presentation else { return nil }
+        return SiloEpisodeBrowserRequest(current: title, seasonContext: context, profile: profile)
+    }
 
     var body: some View {
         ZStack {
@@ -125,6 +131,10 @@ private struct SiloPlayerView: View {
         }
         .overlay(alignment: .topLeading) {
             HStack {
+                if episodeBrowserRequest != nil, playback != nil {
+                    Button("Episodes", systemImage: "list.bullet.rectangle") { showEpisodes = true }
+                        .accessibilityIdentifier("silo.playback.episodes")
+                }
                 if activePlan?.canChangeQuality == true {
                     Menu("Video Quality", systemImage: "slider.horizontal.3") {
                         ForEach(SiloPlaybackQuality.allCases) { choice in
@@ -192,6 +202,17 @@ private struct SiloPlayerView: View {
             .labelStyle(.iconOnly)
             .disabled(isPreparing || isChangingPlaybackPlan || errorMessage != nil)
             .padding()
+        }
+        .sheet(isPresented: $showEpisodes) {
+            if let request = episodeBrowserRequest {
+                SiloEpisodeBrowserView(client: client, request: request, onSessionError: onSessionError) { pick in
+                    guard !didClose else { return }
+                    stopThenAdvance(forProfile: request.profile) {
+                        .catalog(pick.title, start: pick.title.positionSeconds ?? 0, selectedFileID: nil,
+                                 forProfile: request.profile, seasonContext: pick.scope)
+                    }
+                }
+            }
         }
         .sheet(item: $remoteSubtitles) { presentation in
             RemoteSubtitleDownloadView(
@@ -568,26 +589,34 @@ private struct SiloPlayerView: View {
     }
 
     private func finishEpisode() {
-        guard hasPlayed, !isChangingPlaybackPlan, autoplayNextEpisode,
-              case .catalog(let title, _, _, let profile?, let scope) = presentation, title.kind == .episode,
-              SiloEpisodeIdentity(title.id)?.matches(title) == true,
-              let stop = close(requireConfirmedStop: true) else {
+        guard hasPlayed, !isChangingPlaybackPlan, autoplayNextEpisode, let request = episodeBrowserRequest,
+              case .catalog(let title, _, _, _, _) = presentation else {
             close()
             dismiss()
             return
         }
+        stopThenAdvance(forProfile: request.profile) {
+            guard autoplayNextEpisode,
+                  let next = try await client.nextPlaybackEpisode(after: title, in: request.scope, forProfile: request.profile),
+                  autoplayNextEpisode else { return nil }
+            return .catalog(next.title, start: 0, selectedFileID: nil, forProfile: request.profile, seasonContext: next.scope)
+        }
+    }
 
+    private func stopThenAdvance(forProfile profile: SiloClient.ProfileIdentity,
+                                 resolve: @escaping () async throws -> SiloPlayerPresentation?) {
+        guard let stop = close(requireConfirmedStop: true) else {
+            dismiss()
+            return
+        }
         advanceOperation = Task {
             do {
                 try await stop.value
                 try Task.checkCancellation()
-                if autoplayNextEpisode,
-                   let next = try await client.nextPlaybackEpisode(after: title, in: scope, forProfile: profile) {
+                if let next = try await resolve(), await client.activeProfile == profile {
                     try Task.checkCancellation()
-                    if autoplayNextEpisode {
-                        onAdvance(.catalog(next.title, start: 0, selectedFileID: nil, forProfile: profile, seasonContext: next.scope))
-                        return
-                    }
+                    onAdvance(next)
+                    return
                 }
             } catch {
                 if !Task.isCancelled, !(error is CancellationError) { _ = onSessionError(error) }
@@ -607,6 +636,7 @@ private struct SiloPlayerView: View {
         remoteSubtitleRefresh?.cancel()
         credentialRenewal?.cancel()
         remoteSubtitles = nil
+        showEpisodes = false
         subtitleCues = nil
         itemObservation = nil
         pauseObservation = nil

@@ -113,7 +113,9 @@ class SeasonQueueFixture(BASE["Fixture"]):
         if path != "/api/v2/playback/start":
             super().do_POST()
             return
-        body = self.body()
+        self.start_playback(self.body())
+
+    def start_playback(self, body):
         file_id = body.get("file_id")
         if (not self.authorized() or file_id not in self.playable or body.get("start_position") != self.playable[file_id][0]
                 or body.get("profile_id") != "fixture-family" or body.get("installation_id") != "fixture-install"

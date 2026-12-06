@@ -118,6 +118,54 @@ final class SiloSeasonQueueTests: XCTestCase {
         }
     }
 
+    func testEpisodeBrowserFiltersForeignSubjectsAndOnlyRequestsAnAuthorizedPick() async throws {
+        let fixture = SeasonQueueTransport()
+        let (client, profile) = try await signedIn(fixture)
+        let request = try XCTUnwrap(SiloEpisodeBrowserRequest(current: episode(1), seasonContext: nil, profile: profile))
+        let choices = try await client.episodeBrowserEpisodes(in: request.scope, for: request)
+        XCTAssertEqual(choices.map(\.id), ["episode-imdb-tt901-1-1", "episode-imdb-tt901-1-2", "episode-imdb-tt901-1-3"])
+
+        for id in [request.currentID, "episode-imdb-tt999-1-2", "episode-imdb-tt901-1-7"] {
+            let result = try await client.episodeBrowserSelection(id, in: request.scope, for: request)
+            XCTAssertNil(result)
+        }
+        let next = try await client.episodeBrowserSelection("episode-imdb-tt901-1-2", in: request.scope, for: request)
+        XCTAssertEqual(next?.title.positionSeconds, 5)
+        XCTAssertEqual(next?.title.versions?.first?.id, "next-file")
+        let paths = await fixture.paths
+        XCTAssertEqual(paths, [
+            "/api/v2/catalog/items/season-imdb-tt901-1/episodes",
+            "/api/v2/catalog/items/season-imdb-tt901-1/episodes",
+            "/api/v2/catalog/items/season-imdb-tt901-1/episodes",
+            "/api/v2/catalog/items/episode-imdb-tt901-1-2"
+        ])
+    }
+
+    func testEpisodeBrowserSelectionCancelledWhileRefreshingScopeCannotHydrateThePick() async throws {
+        for changesProfile in [false, true] {
+            let fixture = SeasonQueueTransport(holdsSeason: true)
+            let (client, profile) = try await signedIn(fixture)
+            let request = try XCTUnwrap(SiloEpisodeBrowserRequest(current: episode(1), seasonContext: nil, profile: profile))
+            let pending = Task {
+                try await client.episodeBrowserSelection("episode-imdb-tt901-1-2", in: request.scope, for: request)
+            }
+            await fixture.waitForSeason()
+            if changesProfile {
+                try await client.selectProfile(.init(id: "other", name: "Other", hasPIN: false,
+                                                      isPrimary: false, isChild: false), pin: nil)
+            } else {
+                pending.cancel()
+            }
+            await fixture.releaseSeason()
+            do {
+                _ = try await pending.value
+                XCTFail("A dismissed browser or retired profile cannot open another episode.")
+            } catch is CancellationError {}
+            let paths = await fixture.paths
+            XCTAssertEqual(paths, ["/api/v2/catalog/items/season-imdb-tt901-1/episodes"])
+        }
+    }
+
     func testAutomaticHandoffRequiresAConfirmedStopWhenTheServerEndsASession() async throws {
         let fixture = SeasonQueueTransport()
         let (client, profile) = try await signedIn(fixture)
