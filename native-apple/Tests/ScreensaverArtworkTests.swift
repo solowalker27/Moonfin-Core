@@ -19,6 +19,39 @@ final class ScreensaverArtworkTests: XCTestCase {
         XCTAssertEqual(rules.slides(from: items, scope: .moviesAndShows).map(\.id), ["wanted", "series"])
     }
 
+    // Mirrors the Flutter screensaver's inherited backdrop and per-item title logo selection.
+    func testInheritedBackdropUsesItsOwnerAndTheLogoKeepsTheSelectedTitleID() throws {
+        let client = try artworkClient(.jellyfin)
+        func inheritedItem(_ id: String, owner: String = "backdrop-owner", rating: String? = "PG") -> MediaItem {
+            var entry = item(id, rating: rating, backdrop: false)
+            entry.backdropImageTags = [""]
+            entry.parentBackdropItemID = owner
+            entry.parentBackdropImageTags = ["inherited-tag"]
+            entry.imageTags = ["Logo": "title-logo", "Primary": "poster"]
+            return entry
+        }
+        var inherited = inheritedItem("title")
+        let missingOwner = inheritedItem("missing-owner", owner: "")
+        let unmatched = inheritedItem("unrated-inherited", rating: nil)
+        let rules = ScreensaverArtworkRules(requireRating: true)
+
+        XCTAssertEqual(rules.slides(from: [missingOwner, unmatched, inherited], scope: .movies).map(\.id), ["title"])
+        let backdrop = try XCTUnwrap(client.server.artwork(for: inherited, wide: true))
+        let logo = try XCTUnwrap(client.server.titleLogoArtwork(for: inherited))
+        XCTAssertEqual(backdrop.path, "/base/Items/backdrop-owner/Images/Backdrop/0")
+        XCTAssertEqual(logo.path, "/base/Items/title/Images/Logo")
+        for url in [backdrop, logo] {
+            let parameters = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            XCTAssertEqual(parameters.first { $0.name == "ApiKey" }?.value, "family-token")
+        }
+
+        inherited.backdropImageTags = ["explicit"]
+        XCTAssertEqual(client.server.artwork(for: inherited, wide: true)?.path, "/base/Items/title/Images/Backdrop/0")
+        let request = try client.request(parent: nil, scope: .movies, rules: rules)
+        let fields = try XCTUnwrap(query(request)["Fields"]).components(separatedBy: ",")
+        XCTAssertTrue(Set(["ParentBackdropItemId", "ParentBackdropImageTags", "ImageTags"]).isSubset(of: fields))
+    }
+
     func testJellyfinRequestUsesProfileAndPreservesServerScopeAndRatingFilter() throws {
         let server = MediaServer(session: ServerSession(baseURL: URL(string: "https://media.example/base")!, serverName: "Fixture",
             kind: .jellyfin, userID: "kid-friendly", userName: "Family", token: "fixture-token", deviceID: "tv"))

@@ -161,6 +161,13 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
     var isTrailer: Bool { type.caseInsensitiveCompare("Trailer") == .orderedSame || extraKind?.isTrailer == true }
     var criticRating: Double? { criticScore?.value }
 
+    var taggedBackdrop: (ownerID: String, tag: String)? {
+        if let tag = backdropImageTags?.first, !tag.isEmpty { return (id, tag) }
+        if let ownerID = parentBackdropItemID, !ownerID.isEmpty,
+           let tag = parentBackdropImageTags?.first, !tag.isEmpty { return (ownerID, tag) }
+        return nil
+    }
+
     var isPlayable: Bool {
         switch type {
         case "Movie", "Episode", "Audio", "AudioBook", "Audiobook", "Video", "MusicVideo", "Trailer", "TvChannel": true

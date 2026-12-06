@@ -49,7 +49,7 @@ struct ScreensaverArtworkRules: Codable, Equatable, Sendable {
         let excluded = Set(excludedGenres.split(separator: ",").map { Self.genreKey(String($0)) })
         var seen = Set<String>()
         return items.filter { item in
-            guard scope.includes(item), item.backdropImageTags?.first?.isEmpty == false,
+            guard scope.includes(item), item.taggedBackdrop != nil,
                   !requireRating || item.officialRating?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
                   !(item.genres ?? []).contains(where: { excluded.contains(Self.genreKey($0)) }) else { return false }
             return seen.insert(item.id).inserted
@@ -83,7 +83,7 @@ struct ScreensaverArtworkClient: Sendable {
             URLQueryItem(name: "Recursive", value: "true"),
             URLQueryItem(name: "SortBy", value: "Random"),
             URLQueryItem(name: "Limit", value: "60"),
-            URLQueryItem(name: "Fields", value: "OfficialRating,Genres,BackdropImageTags"),
+            URLQueryItem(name: "Fields", value: "OfficialRating,Genres,ImageTags,BackdropImageTags,ParentBackdropItemId,ParentBackdropImageTags"),
             URLQueryItem(name: "EnableImageTypes", value: "Backdrop,Logo"),
             URLQueryItem(name: "EnableTotalRecordCount", value: "false"),
         ]

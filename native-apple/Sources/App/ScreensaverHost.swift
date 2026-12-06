@@ -89,20 +89,32 @@ private struct ScreensaverCanvas: View {
     }
 
     var body: some View {
-        Button(action: dismiss) {
+        ZStack {
             GeometryReader { geometry in
                 ZStack {
-                    backdrop
-                    Color.black.opacity(min(0.9, max(0, Double(configuration.dimming) / 100)))
+                    let items = configuration.backdrop == .library ? libraryArtwork : []
+                    if items.isEmpty {
+                        backdrop
+                        dimmingLayer
+                    } else {
+                        slideshow(items, in: geometry.size)
+                    }
                     component(in: geometry.size)
                 }
                 .clipped()
             }
-            .contentShape(.rect)
+            .allowsHitTesting(false)
+
+            Button(action: dismiss) {
+                Color.clear.contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss Screensaver")
+            .accessibilityIdentifier("screensaver.dismiss")
+            #if os(tvOS)
+            .focused($focused)
+            #endif
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Dismiss Screensaver")
-        .accessibilityIdentifier("screensaver.dismiss")
         .ignoresSafeArea()
         .task(id: artworkLoad) {
             let current = artworkLoad
@@ -112,7 +124,6 @@ private struct ScreensaverCanvas: View {
             if !Task.isCancelled, current == artworkLoad { fetchedArtwork = (current, items) }
         }
         #if os(tvOS)
-        .focused($focused)
         .task { focused = true }
         .onMoveCommand { _ in dismiss() }
         .onExitCommand(perform: dismiss)
@@ -123,19 +134,46 @@ private struct ScreensaverCanvas: View {
         #endif
     }
 
+    private var dimmingLayer: some View {
+        Color.black.opacity(min(0.9, max(0, Double(configuration.dimming) / 100)))
+            .accessibilityHidden(true)
+    }
+
+    private func slideshow(_ items: [MediaItem], in size: CGSize) -> some View {
+        TimelineView(.periodic(from: started, by: 30)) { timeline in
+            let interval = max(0, timeline.date.timeIntervalSince(started))
+            let item = items[Int(interval / 30) % items.count]
+            ZStack {
+                slide(item, in: size)
+                    .id(item.id)
+                    .transition(.opacity)
+            }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.8), value: item.id)
+        }
+    }
+
+    private func slide(_ item: MediaItem, in size: CGSize) -> some View {
+        let inset = max(24, min(56, size.width * 0.055))
+        return MediaArtwork(catalog: catalog, item: item, wide: true, prominent: true)
+            .overlay { dimmingLayer }
+            .overlay {
+                LinearGradient(stops: [.init(color: .clear, location: 0.55), .init(color: .black.opacity(0.65), location: 1)],
+                               startPoint: .top, endPoint: .bottom)
+                    .accessibilityHidden(true)
+            }
+            .overlay(alignment: .bottomLeading) {
+                CatalogTitleArtwork(name: item.name, url: catalog.server?.titleLogoArtwork(for: item),
+                                    logoHeight: min(108, min(size.width, size.height) * 0.16), logoAlignment: .bottomLeading,
+                                    logoIdentifier: "screensaver.slide.logo", nameIdentifier: "screensaver.slide.title")
+                    .foregroundStyle(.white)
+                    .padding(inset)
+            }
+    }
+
     @ViewBuilder private var backdrop: some View {
         switch configuration.backdrop {
         case .library:
-            let items = libraryArtwork
-            if !items.isEmpty {
-                TimelineView(.periodic(from: started, by: 30)) { timeline in
-                    let interval = max(0, timeline.date.timeIntervalSince(started))
-                    let index = Int(interval / 30) % items.count
-                    MediaArtwork(catalog: catalog, item: items[index], wide: true, prominent: true)
-                }
-            } else {
-                gradient(for: .moonfin)
-            }
+            gradient(for: .moonfin)
         case .black:
             Color.black
         case .neonPulse where !reduceMotion:

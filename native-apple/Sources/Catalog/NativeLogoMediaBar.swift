@@ -23,7 +23,7 @@ struct NativeMakDMediaBar: View {
             }
             .overlay(alignment: centered ? .bottom : .bottomLeading) {
                 VStack(alignment: centered ? .center : .leading, spacing: 8) {
-                    NativeMediaBarTitle(name: item.name, url: item.localItem.flatMap { catalog.server?.titleLogoArtwork(for: $0) },
+                    CatalogTitleArtwork(name: item.name, url: item.localItem.flatMap { catalog.server?.titleLogoArtwork(for: $0) },
                                         logoHeight: height * 0.38, logoAlignment: centered ? .center : .leading)
                     if let releaseBadge { NativeMediaBarReleaseLine(badge: releaseBadge) }
                     if !item.metadata.isEmpty {
@@ -60,7 +60,7 @@ struct NativeAyaMediaBar: View {
             }
             .overlay(alignment: .topLeading) {
                 VStack(alignment: .leading, spacing: 6) {
-                    NativeMediaBarTitle(name: item.name, url: item.localItem.flatMap { catalog.server?.titleLogoArtwork(for: $0) },
+                    CatalogTitleArtwork(name: item.name, url: item.localItem.flatMap { catalog.server?.titleLogoArtwork(for: $0) },
                                         logoHeight: height * 0.30, logoAlignment: .leading)
                     if let releaseBadge { NativeMediaBarReleaseLine(badge: releaseBadge) }
                 }
@@ -76,11 +76,13 @@ struct NativeAyaMediaBar: View {
     }
 }
 
-private struct NativeMediaBarTitle: View {
+struct CatalogTitleArtwork: View {
     let name: String
     let url: URL?
     let logoHeight: CGFloat
     let logoAlignment: Alignment
+    var logoIdentifier = "home.mediaBar.titleLogo"
+    var nameIdentifier = ""
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var logo: RenderedLogo?
 
@@ -91,9 +93,10 @@ private struct NativeMediaBarTitle: View {
                     .resizable()
                     .scaledToFit()
                     .frame(maxWidth: 320, maxHeight: logoHeight, alignment: logoAlignment)
-                    .accessibilityIdentifier("home.mediaBar.titleLogo")
+                    .accessibilityIdentifier(logoIdentifier)
             } else {
                 Text(name).font(.largeTitle.bold()).lineLimit(2)
+                    .accessibilityIdentifier(nameIdentifier, isEnabled: !nameIdentifier.isEmpty)
             }
         }
         .task(id: logoURL) {

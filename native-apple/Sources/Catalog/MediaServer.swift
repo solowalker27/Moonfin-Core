@@ -533,7 +533,7 @@ struct MediaServer: Sendable {
 
     func artwork(for item: MediaItem, wide: Bool) -> URL? {
         if session.kind == .plex {
-            guard let path = (wide ? item.backdropImageTags?.first : nil) ?? item.imageTags?["Primary"] else { return nil }
+            guard let path = (wide ? item.taggedBackdrop?.tag : nil) ?? item.imageTags?["Primary"] else { return nil }
             if let url = URL(string: path), url.scheme == "https" {
                 return url
             }
@@ -541,12 +541,9 @@ struct MediaServer: Sendable {
         }
         let path: [String]
         let tag: String?
-        if wide, let backdrop = item.backdropImageTags?.first {
-            path = ["Items", item.id, "Images", "Backdrop", "0"]
-            tag = backdrop
-        } else if wide, let parent = item.parentBackdropItemID, let backdrop = item.parentBackdropImageTags?.first {
-            path = ["Items", parent, "Images", "Backdrop", "0"]
-            tag = backdrop
+        if wide, let backdrop = item.taggedBackdrop {
+            path = ["Items", backdrop.ownerID, "Images", "Backdrop", "0"]
+            tag = backdrop.tag
         } else if let primary = item.imageTags?["Primary"] {
             path = ["Items", item.id, "Images", "Primary"]
             tag = primary

@@ -2,6 +2,59 @@ import XCTest
 
 #if os(iOS)
 final class ScreensaverArtworkUITests: XCTestCase {
+    // Matches the Flutter slideshow's own logo, inherited backdrop and text fallback.
+    @MainActor
+    func testLibrarySlideShowsItsLogoAndFallsBackToTheName() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SCREENSAVER_ARTWORK_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the local authenticated screensaver artwork fixture.")
+        }
+        continueAfterFailure = false
+        addTeardownBlock { try await Self.setPresentation("default", at: address) }
+        let app = openScreensaverSettings(address: input)
+        let preview = app.buttons["screensaver.preview"]
+        let dismiss = app.buttons["screensaver.dismiss"]
+        let logo = app.descendants(matching: .any)["screensaver.slide.logo"].firstMatch
+        let title = app.staticTexts["screensaver.slide.title"]
+        let before = try await receipt(from: address)
+
+        try await Self.setPresentation("branded", at: address)
+        tap(preview, in: app, scroll: true)
+        XCTAssertTrue(logo.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(logo.label, "The Branded Harbor")
+        XCTAssertFalse(title.exists)
+        var branded = try await receipt(from: address)
+        for _ in 0..<16 where branded.inheritedBackdrops == before.inheritedBackdrops {
+            try await Task.sleep(for: .milliseconds(250))
+            branded = try await receipt(from: address)
+        }
+        XCTAssertGreaterThan(branded.inheritedBackdrops, before.inheritedBackdrops)
+        XCTAssertGreaterThan(branded.logos["branded-title", default: 0], before.logos["branded-title", default: 0])
+        tap(dismiss, in: app)
+
+        try await Self.setPresentation("name-only", at: address)
+        tap(preview, in: app, scroll: true)
+        XCTAssertTrue(title.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(title.label, "The Quiet Island")
+        XCTAssertFalse(logo.exists)
+        tap(dismiss, in: app)
+
+        try await Self.setPresentation("missing-logo", at: address)
+        tap(preview, in: app, scroll: true)
+        let missingBefore = before.logos["missing-logo-title", default: 0]
+        var fallback = try await receipt(from: address)
+        for _ in 0..<40 where fallback.logos["missing-logo-title", default: 0] == missingBefore {
+            try await Task.sleep(for: .milliseconds(250))
+            fallback = try await receipt(from: address)
+        }
+        XCTAssertGreaterThan(fallback.logos["missing-logo-title", default: 0], missingBefore)
+        XCTAssertTrue(title.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(title.label, "The Open Ocean")
+        XCTAssertFalse(logo.exists)
+        tap(dismiss, in: app)
+        XCTAssertTrue(preview.waitForExistence(timeout: 8))
+    }
+
     @MainActor
     func testPreviewFetchesOnlyTheSelectedLibraryArtwork() async throws {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_SCREENSAVER_ARTWORK_FIXTURE_URL"],
@@ -82,6 +135,16 @@ final class ScreensaverArtworkUITests: XCTestCase {
         let maximumAge: String?
         let requiresRating: Bool?
         let restrictedImages: Int?
+        let inheritedBackdrops: Int
+        let logos: [String: Int]
+    }
+
+    private static func setPresentation(_ mode: String, at address: URL) async throws {
+        var request = URLRequest(url: address.appending(path: "fixture/presentation"))
+        request.httpMethod = "POST"
+        request.httpBody = try JSONEncoder().encode(mode)
+        let (_, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
     }
 
     private func receipt(from address: URL) async throws -> Receipt {
