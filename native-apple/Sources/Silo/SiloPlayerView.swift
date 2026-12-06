@@ -468,17 +468,26 @@ private struct SiloPlayerView: View {
 
     private func chooseLocalSubtitle(_ track: SiloSubtitleTrack?, for plan: SiloPlaybackPlan) {
         guard !isChangingPlaybackPlan else { return }
-        if plan.embeddedSubtitles.selected == nil {
-            selectSubtitle(track, for: plan)
-        } else {
+        if plan.embeddedSubtitles.selected != nil {
             changeEmbeddedSubtitle(nil, for: plan, followedBy: track)
+            return
+        }
+        let intent = track.map { SiloSeriesSubtitleIntent.track($0.id) } ?? .off
+        if subtitle == track, track == nil || subtitleCues != nil {
+            rememberSeriesSubtitle(intent, for: plan)
+        } else {
+            selectSubtitle(track, for: plan, remembering: intent)
         }
     }
 
     private func changeEmbeddedSubtitle(_ choice: SiloEmbeddedSubtitleTrack?, for plan: SiloPlaybackPlan,
                                         followedBy localTrack: SiloSubtitleTrack? = nil) {
         guard !didClose, let playback, activePlan?.subtitleRevision == plan.subtitleRevision,
-              !isChangingPlaybackPlan, choice != plan.embeddedSubtitles.selected else { return }
+              !isChangingPlaybackPlan else { return }
+        if choice == plan.embeddedSubtitles.selected {
+            if let choice { rememberSeriesSubtitle(.track(choice.id), for: plan) }
+            return
+        }
         let position = player.currentTime().seconds
         subtitleChange = Task {
             defer { subtitleChange = nil }
@@ -492,9 +501,11 @@ private struct SiloPlayerView: View {
                     let matches = updated.subtitles.filter { $0.matches(requested) }
                     return matches.count == 1 ? matches.first : nil
                 }
-                await adoptSubtitlePlan(updated, replacing: plan, subtitle: track)
-                if !didClose, selected?.id != choice?.id || updated.embeddedSubtitles.missingSidecar ||
-                    (localTrack != nil && track == nil) {
+                let applied = selected?.id == choice?.id && !updated.embeddedSubtitles.missingSidecar &&
+                    (localTrack == nil || track != nil)
+                let intent = (selected?.id ?? track?.id).map(SiloSeriesSubtitleIntent.track) ?? .off
+                await adoptSubtitlePlan(updated, replacing: plan, subtitle: track, remembering: applied ? intent : nil)
+                if !didClose, !applied {
                     subtitleError = String(localized: "Silo couldn’t apply the selected subtitle.")
                 }
             } catch is CancellationError {
@@ -507,25 +518,26 @@ private struct SiloPlayerView: View {
     }
 
     private func adoptSubtitlePlan(_ plan: SiloPlaybackPlan, replacing previous: SiloPlaybackPlan,
-                                   subtitle: SiloSubtitleTrack?) async {
+                                   subtitle: SiloSubtitleTrack?, remembering intent: SiloSeriesSubtitleIntent? = nil) async {
         let sameBurnedSubtitle = plan.embeddedSubtitles.burnedSubtitleID == previous.embeddedSubtitles.burnedSubtitleID
         if sameBurnedSubtitle, plan.url == previous.url, plan.timelineOffset == previous.timelineOffset,
            player.currentItem != nil {
             activePlan = plan
-            selectSubtitle(subtitle, for: plan)
+            selectSubtitle(subtitle, for: plan, remembering: intent)
         } else {
-            await install(plan, autoPlay: player.timeControlStatus != .paused, subtitle: subtitle)
+            await install(plan, autoPlay: player.timeControlStatus != .paused, subtitle: subtitle, remembering: intent)
         }
     }
 
-    private func install(_ plan: SiloPlaybackPlan, autoPlay: Bool, subtitle track: SiloSubtitleTrack?) async {
+    private func install(_ plan: SiloPlaybackPlan, autoPlay: Bool, subtitle track: SiloSubtitleTrack?,
+                         remembering intent: SiloSeriesSubtitleIntent? = nil) async {
         isPreparing = true
         errorMessage = nil
         itemObservation = nil
         let item = AVPlayerItem(url: plan.url)
         activePlan = plan
         player.replaceCurrentItem(with: item)
-        selectSubtitle(track, for: plan)
+        selectSubtitle(track, for: plan, remembering: intent)
         itemObservation = item.observe(\.status, options: [.initial, .new]) { observed, _ in
             let status = observed.status
             let message = observed.error?.localizedDescription
@@ -557,14 +569,19 @@ private struct SiloPlayerView: View {
         return matches.count == 1 ? matches.first : nil
     }
 
-    private func selectSubtitle(_ track: SiloSubtitleTrack?, for plan: SiloPlaybackPlan) {
+    private func selectSubtitle(_ track: SiloSubtitleTrack?, for plan: SiloPlaybackPlan,
+                                remembering intent: SiloSeriesSubtitleIntent? = nil) {
         guard !didClose, activePlan?.subtitleRevision == plan.subtitleRevision else { return }
         subtitleOperation?.cancel()
         subtitleOperation = nil
         subtitle = track
         subtitleCues = nil
         subtitleError = nil
-        guard let track, let playback else { return }
+        guard let track else {
+            if let intent { rememberSeriesSubtitle(intent, for: plan) }
+            return
+        }
+        guard let playback else { return }
         subtitleOperation = Task {
             defer {
                 if !Task.isCancelled, !didClose, activePlan?.subtitleRevision == plan.subtitleRevision {
@@ -576,6 +593,7 @@ private struct SiloPlayerView: View {
                 guard !Task.isCancelled, !didClose, activePlan?.subtitleRevision == plan.subtitleRevision,
                       subtitle == track else { return }
                 subtitleCues = cues
+                if let intent { rememberSeriesSubtitle(intent, for: plan) }
             } catch is CancellationError {
                 return
             } catch {
@@ -586,6 +604,11 @@ private struct SiloPlayerView: View {
                 else { subtitleError = error.localizedDescription }
             }
         }
+    }
+
+    private func rememberSeriesSubtitle(_ intent: SiloSeriesSubtitleIntent, for plan: SiloPlaybackPlan) {
+        guard !didClose, let playback, activePlan?.subtitleRevision == plan.subtitleRevision else { return }
+        Task { await playback.rememberSeriesSubtitle(intent, for: plan) }
     }
 
     private func finishEpisode() {

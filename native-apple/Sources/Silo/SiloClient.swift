@@ -65,6 +65,12 @@ actor SiloClient {
     }
 
     let baseURL: URL
+    private struct SeriesSubtitlePreferenceScope: Hashable {
+        let profileID: String
+        let seriesID: String
+    }
+
+    private var pendingSeriesSubtitleWrites: [SeriesSubtitlePreferenceScope: (id: UUID, work: Task<Void, Never>)] = [:]
     private let deviceID: String
     private let transport: Transport
     private var tokens: SiloCredentials?
@@ -509,6 +515,41 @@ actor SiloClient {
             if let timeout { request.timeoutInterval = timeout }
             return request
         }
+    }
+
+    func persistSeriesSubtitlePreference(_ preference: SiloSeriesSubtitlePreference, seriesID: String,
+                                         forProfile profile: ProfileIdentity,
+                                         validate: @escaping @Sendable () async -> Bool) async {
+        guard activeProfile == profile, !Task.isCancelled,
+              let row = try? JSONEncoder().encode(preference) else { return }
+        let scope = SeriesSubtitlePreferenceScope(profileID: profile.id, seriesID: seriesID)
+        let previous = pendingSeriesSubtitleWrites[scope]?.work
+        let id = UUID()
+        // Keep a series' subtitle row and settings ordered even when the player switches episodes.
+        let work = Task {
+            await previous?.value
+            guard await validate(), activeProfile == profile else { return }
+            async let subtitle = try? send(["subtitle-prefs", seriesID], method: "PUT", body: row,
+                                           timeout: 5, forProfile: profile)
+            async let language: Void = putSeriesSubtitleSetting("playback.subtitle_language",
+                value: preference.language.isEmpty ? nil : preference.language, seriesID: seriesID, forProfile: profile)
+            async let mode: Void = putSeriesSubtitleSetting("playback.subtitle_mode", value: preference.mode,
+                                                            seriesID: seriesID, forProfile: profile)
+            _ = await (subtitle, language, mode)
+        }
+        pendingSeriesSubtitleWrites[scope] = (id, work)
+        await work.value
+        if pendingSeriesSubtitleWrites[scope]?.id == id {
+            pendingSeriesSubtitleWrites.removeValue(forKey: scope)
+        }
+    }
+
+    private func putSeriesSubtitleSetting(_ key: String, value: String?, seriesID: String, forProfile profile: ProfileIdentity) async {
+        let fields: [String: Any] = ["value": value.map { $0 as Any } ?? NSNull()]
+        guard let body = try? JSONSerialization.data(withJSONObject: fields) else { return }
+        _ = try? await send(["settings", "values", key],
+                           query: [URLQueryItem(name: "scope", value: "profile_series"), URLQueryItem(name: "series_id", value: seriesID)],
+                           method: "PUT", body: body, timeout: 5, forProfile: profile)
     }
 
     func subtitleData(_ track: SiloSubtitleTrack, forProfile profile: ProfileIdentity,

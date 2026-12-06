@@ -1945,6 +1945,100 @@ final class SiloPlaybackUITests: XCTestCase {
         XCTAssertEqual(finished.events.count, 5)
     }
 
+    @MainActor
+    func testRemembersNumberedSiloSeriesSubtitlesAndOffAcrossAuthorizedEpisodes() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_TRACK_PREFERENCES_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run the local Silo series track preferences fixture.")
+        }
+        struct Receipt: Decodable {
+            struct Write: Decodable {
+                let session: String
+                let kind: String
+            }
+            let events: [SiloSeasonQueueReceipt.Event]
+            let media: [String: Int]
+            let writes: [Write]
+            let captionReads: [Int]
+            let unexpected: Int
+
+            enum CodingKeys: String, CodingKey {
+                case events, media, writes, unexpected
+                case captionReads = "caption_reads"
+            }
+        }
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/track-preferences"))
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func waitFor(_ description: String, matching predicate: (Receipt) -> Bool) async throws -> Receipt {
+            var state = try await receipt()
+            for _ in 0..<48 where !predicate(state) {
+                try await Task.sleep(for: .milliseconds(250))
+                state = try await receipt()
+            }
+            XCTAssertTrue(predicate(state), description)
+            return state
+        }
+
+        continueAfterFailure = false
+        let app = signIntoCredentialFixture(at: address, additionalArguments: ["-autoplayNextEpisode", "NO"])
+        tap(app.buttons["silo.library.1"])
+        tap(app.descendants(matching: .any)["silo.title.series-imdb-tt940"].firstMatch)
+        tap(app.buttons["silo.series.play"])
+        let menu = app.descendants(matching: .any)["silo.playback.subtitles"].firstMatch
+        let started = try await waitFor("The authenticated native player should deliver the first episode.") {
+            ($0.media["pref-first"] ?? 0) > 0
+        }
+        XCTAssertTrue(started.writes.isEmpty)
+        tap(menu)
+        tap(app.buttons["French SDH"])
+        XCTAssertTrue(app.staticTexts["First series subtitle"].waitForExistence(timeout: 12))
+        let saved = try await waitFor("Explicitly selecting the active episode's numbered sidecar must write the three series preferences.") {
+            $0.writes.count == 3
+        }
+        XCTAssertEqual(Set(saved.writes.map(\.kind)), ["row", "language", "mode"])
+        XCTAssertTrue(saved.writes.allSatisfy { $0.session == "pref-first" })
+
+        tap(menu)
+        tap(app.buttons["French SDH"])
+        tap(menu)
+        tap(app.buttons["Downloaded French"])
+        XCTAssertTrue(app.staticTexts["Downloaded fixture cue"].waitForExistence(timeout: 12))
+        let downloaded = try await receipt()
+        XCTAssertEqual(downloaded.writes.count, 3)
+        XCTAssertEqual(downloaded.events.map(\.kind), ["start"])
+
+        tap(app.buttons["silo.playback.episodes"])
+        tap(app.buttons["silo.episodes.episode-imdb-tt940-1-2"])
+        XCTAssertTrue(app.staticTexts["Remembered series subtitle"].waitForExistence(timeout: 12))
+        let carried = try await receipt()
+        XCTAssertEqual(carried.events.map { "\($0.kind):\($0.session)" },
+                       ["start:pref-first", "stop:pref-first", "start:pref-next"])
+        XCTAssertEqual(carried.events[0].position, 18)
+        XCTAssertGreaterThan(carried.events[1].position ?? 0, 18)
+        XCTAssertEqual(carried.events[2].position, 11.5)
+        XCTAssertGreaterThan(carried.media["pref-next"] ?? 0, 0)
+        XCTAssertEqual(carried.writes.count, 3)
+        XCTAssertTrue(Set([3, 7, 9]).isSubset(of: carried.captionReads))
+
+        tap(menu)
+        tap(app.buttons["Off"])
+        XCTAssertTrue(app.staticTexts["Remembered series subtitle"].waitForNonExistence(timeout: 10))
+        let off = try await waitFor("Off must clear the numbered row and series language, and set the series mode.") { $0.writes.count == 6 }
+        XCTAssertEqual(Set(off.writes.suffix(3).map(\.kind)), ["row", "language", "mode"])
+        XCTAssertTrue(off.writes.suffix(3).allSatisfy { $0.session == "pref-next" })
+        tap(menu)
+        tap(app.buttons["Off"])
+        tap(app.buttons["silo.playback.close"])
+        let stopped = try await waitFor("Stopping the selected episode must keep the provider source clock.") {
+            $0.events.last?.kind == "stop" && $0.events.last?.session == "pref-next"
+        }
+        XCTAssertGreaterThan(stopped.events.last?.position ?? 0, 11.5)
+        XCTAssertEqual(stopped.writes.count, 6)
+        XCTAssertEqual(stopped.unexpected, 0)
+    }
+
     private struct SiloSeasonQueueReceipt: Decodable {
         struct Event: Decodable {
             let kind: String

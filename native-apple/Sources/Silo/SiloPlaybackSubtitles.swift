@@ -50,11 +50,14 @@ struct SiloSubtitleInventory: Decodable, Sendable {
         let delivery: String?
         let label: String?
         let language: String?
+        let forced: Bool
+        let hearingImpaired: Bool
         let url: String?
         let syncKey: String?
 
         enum CodingKeys: String, CodingKey {
-            case source, codec, delivery, label, language, url
+            case source, codec, delivery, label, language, forced, url
+            case hearingImpaired = "hearing_impaired"
             case trackID = "track_id"
             case index = "combined_index"
             case syncKey = "sync_key"
@@ -69,6 +72,8 @@ struct SiloSubtitleInventory: Decodable, Sendable {
             delivery = try? fields?.decode(String.self, forKey: .delivery)
             label = try? fields?.decode(String.self, forKey: .label)
             language = try? fields?.decode(String.self, forKey: .language)
+            forced = (try? fields?.decode(Bool.self, forKey: .forced)) ?? false
+            hearingImpaired = (try? fields?.decode(Bool.self, forKey: .hearingImpaired)) ?? false
             url = try? fields?.decode(String.self, forKey: .url)
             syncKey = try? fields?.decode(String.self, forKey: .syncKey)
         }
@@ -89,6 +94,22 @@ struct SiloSubtitleInventory: Decodable, Sendable {
             return trackID
         }
 
+        func seriesPreference(fileID: String) -> SiloSeriesSubtitlePreference? {
+            guard let source, source == "external" || source == "embedded",
+                  let index, validatedID(fileID: fileID) != nil else { return nil }
+            let language = nonblank(language)
+            let signature = SiloSeriesSubtitlePreference.TrackSignature(
+                source: source, language: language, codec: nonblank(codec), label: nonblank(label),
+                forced: forced, hearingImpaired: hearingImpaired
+            )
+            return .init(index: index, language: language ?? "", mode: "always", signature: signature)
+        }
+
+        private func nonblank(_ text: String?) -> String? {
+            guard let value = text?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
+            return value
+        }
+
         private var title: String {
             let name = label?.trimmingCharacters(in: .whitespacesAndNewlines)
             return name.flatMap { $0.isEmpty ? nil : $0 }
@@ -105,6 +126,11 @@ struct SiloSubtitleInventory: Decodable, Sendable {
             let storedID = source == "downloaded" && storedIDs.count == 1 ? storedIDs.first?.value : nil
             return SiloSubtitleTrack(id: trackID, title: title, syncKey: syncKey, url: address, format: format, storedID: storedID)
         }
+    }
+
+    func seriesPreference(trackID: String, fileID: String) -> SiloSeriesSubtitlePreference? {
+        let matches = (inventory ?? []).filter { $0.trackID == trackID }
+        return matches.count == 1 ? matches.first?.seriesPreference(fileID: fileID) : nil
     }
 
     func tracks(client: SiloClient, sessionID: String, fileID: String) -> [SiloSubtitleTrack] {

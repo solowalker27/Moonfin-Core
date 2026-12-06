@@ -23,8 +23,9 @@ extension SiloClient {
         } else {
             version = defaultVersion
         }
-        let source = SiloPlaybackSource(fileID: version.id, catalogTitleID: item.id, versions: versions,
-                                        selectedEdition: version.id != defaultVersion.id)
+        let seriesID = SiloEpisodeIdentity(item.id).flatMap { $0.matches(item) ? $0.seriesID : nil }
+        let source = SiloPlaybackSource(fileID: version.id, catalogTitleID: item.id, seriesID: seriesID,
+                                        versions: versions, selectedEdition: version.id != defaultVersion.id)
         return try await beginPlayback(source, startSeconds: startSeconds, formFactor: formFactor, forProfile: profile)
     }
 
@@ -32,7 +33,7 @@ extension SiloClient {
                             formFactor: String = "phone") async throws -> SiloPlaybackSession {
         guard activeProfile == profile else { throw CancellationError() }
         guard let extra = parent.localExtras.first(where: { $0.id == extraID }) else { throw SiloClientError.playbackUnavailable }
-        let source = SiloPlaybackSource(fileID: extra.fileID, catalogTitleID: nil, versions: [], selectedEdition: false)
+        let source = SiloPlaybackSource(fileID: extra.fileID, catalogTitleID: nil, seriesID: nil, versions: [], selectedEdition: false)
         return try await beginPlayback(source, startSeconds: 0, formFactor: formFactor, forProfile: profile)
     }
 
@@ -59,7 +60,8 @@ extension SiloClient {
             let media = try playerPlan(plan, sessionID: id, fallbackFileID: source.fileID, forProfile: profile)
             return SiloPlaybackSession(client: self, plan: media, decision: plan, start: body, sessionID: id,
                                        installationID: capabilities.installationID, profile: profile,
-                                       titleID: source.catalogTitleID, versions: source.versions, fixedFileID: fixedFileID)
+                                       titleID: source.catalogTitleID, seriesID: source.seriesID, versions: source.versions,
+                                       fixedFileID: fixedFileID)
         } catch {
             let body = try? JSONSerialization.data(withJSONObject: ["installation_id": capabilities.installationID,
                                                                   "stop_id": UUID().uuidString.lowercased()])
@@ -97,6 +99,7 @@ extension SiloClient {
 private struct SiloPlaybackSource {
     let fileID: String
     let catalogTitleID: String?
+    let seriesID: String?
     let versions: [SiloFileVersion]
     let selectedEdition: Bool
 }
@@ -139,6 +142,7 @@ actor SiloPlaybackSession {
     private let installationID: String
     private let profile: SiloClient.ProfileIdentity
     private let titleID: String?
+    private let seriesID: String?
     private let fixedFileID: String?
     private let start: Data
     private var audioByFileID: [String: [SiloAudioTrack]]
@@ -148,13 +152,14 @@ actor SiloPlaybackSession {
     private var isReplanning = false
     private var credentialRenewalAttempt: UUID?
     private var bandwidthCap: Int?
+    private var lastSeriesSubtitlePreference: SiloSeriesSubtitlePreference?
     private var downloadingRemoteSubtitle = false
     private var sequence = 0
     private var stopping: Task<Void, Error>?
 
     fileprivate init(client: SiloClient, plan: SiloPlaybackPlan, decision: SiloPlaybackDecision.Plan, start: Data,
                      sessionID: String, installationID: String, profile: SiloClient.ProfileIdentity,
-                     titleID: String?, versions: [SiloFileVersion], fixedFileID: String?) {
+                     titleID: String?, seriesID: String?, versions: [SiloFileVersion], fixedFileID: String?) {
         self.client = client
         self.plan = plan
         currentPlan = plan
@@ -164,6 +169,7 @@ actor SiloPlaybackSession {
         self.installationID = installationID
         self.profile = profile
         self.titleID = titleID
+        self.seriesID = seriesID
         self.fixedFileID = fixedFileID
         audioByFileID = versions.reduce(into: [:]) { choices, version in
             choices[version.id] = choices[version.id] ?? version.indexedAudioTracks
@@ -258,6 +264,31 @@ actor SiloPlaybackSession {
         let tracks = SiloPlaybackDecision.Tracks(audio: decision.selectedTracks?.audio, subtitle: subtitle)
         return try await replan(.trackChange, playerSeconds: playerSeconds, ceiling: bandwidthCap,
                                 requiredFileID: plan.fileID, selectedTracks: tracks)
+    }
+
+    func rememberSeriesSubtitle(_ intent: SiloSeriesSubtitleIntent, for plan: SiloPlaybackPlan) async {
+        guard let seriesID else { return }
+        do { try checkPlan(plan) } catch { return }
+
+        let preference: SiloSeriesSubtitlePreference?
+        switch intent {
+        case .off:
+            preference = currentPlan.embeddedSubtitles.selected == nil ? .off : nil
+        case .track(let id):
+            guard currentPlan.subtitles.contains(where: { $0.id == id }) ||
+                  currentPlan.embeddedSubtitles.selected?.id == id else { return }
+            preference = decision.subtitles?.seriesPreference(trackID: id, fileID: currentPlan.fileID)
+        }
+        guard let preference, preference != lastSeriesSubtitlePreference else { return }
+        lastSeriesSubtitlePreference = preference
+
+        await client.persistSeriesSubtitlePreference(preference, seriesID: seriesID, forProfile: profile) {
+            await self.canRememberSeriesSubtitle(for: plan)
+        }
+    }
+
+    private func canRememberSeriesSubtitle(for plan: SiloPlaybackPlan) -> Bool {
+        (try? checkPlan(plan)) != nil
     }
 
     private func checkPlan(_ plan: SiloPlaybackPlan) throws {
