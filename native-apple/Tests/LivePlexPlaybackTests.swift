@@ -83,13 +83,13 @@ final class LivePlexPlaybackTests: XCTestCase {
     private func openDownloadedPlexFile(server: MediaServer, fixture: MediaItem) async throws {
         let client = PlexDownloadClient(server: server)
         let edition = fixture.preferredMediaSourceID ?? fixture.mediaSources?.first?.id
-        let request = try await client.request(itemID: fixture.id, mediaSourceID: edition)
+        let prepared = try await client.request(itemID: fixture.id, mediaSourceID: edition)
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         let library = DownloadLibrary(folder: folder)
         library.download(itemID: fixture.id, title: fixture.name, accountID: server.session.accountID,
-                         request: request, runtimeTicks: fixture.runtimeTicks, mediaType: fixture.type,
-                         useBackgroundTransfer: false)
+                         request: prepared.request, runtimeTicks: fixture.runtimeTicks, mediaType: fixture.type,
+                         mediaSourceID: edition, useBackgroundTransfer: false, estimatedBytes: prepared.estimatedBytes)
         for _ in 0..<150 where !library.transfers.isEmpty {
             try await Task.sleep(for: .milliseconds(100))
         }

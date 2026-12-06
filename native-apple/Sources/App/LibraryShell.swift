@@ -865,8 +865,11 @@ struct MoonfinLibraryShell: View {
             Task {
                 do {
                     let client = PlexDownloadClient(server: MediaServer(session: session))
-                    let request = try await client.request(itemID: item.id, mediaSourceID: item.preferredMediaSourceID)
-                    saveDownload(item, request: request, quality: .original, useBackgroundTransfer: false)
+                    let prepared = try await client.request(itemID: item.id, mediaSourceID: item.preferredMediaSourceID)
+                    guard !Task.isCancelled, accounts.active?.accountID == session.accountID,
+                          kidsModePolicy.allows(.download), kidsModePolicy.allows(item) else { return }
+                    saveDownload(item, request: prepared.request, quality: .original, useBackgroundTransfer: false,
+                                 estimatedBytes: prepared.estimatedBytes)
                 } catch {
                     downloads.error = error.localizedDescription
                 }
@@ -919,14 +922,20 @@ struct MoonfinLibraryShell: View {
     }
 
     private func saveDownload(_ item: MediaItem, request: URLRequest, quality: OfflineDownloadQuality,
-                              useBackgroundTransfer: Bool, chapters: [PlaybackChapter] = [], coverArtwork: Data? = nil) {
+                              useBackgroundTransfer: Bool, chapters: [PlaybackChapter] = [], coverArtwork: Data? = nil,
+                              estimatedBytes: Int64? = nil) {
+        let estimate = estimatedBytes ?? DownloadStoragePolicy.estimate(
+            runtimeTicks: item.runtimeTicks, sources: item.mediaSources ?? [], sourceID: item.preferredMediaSourceID,
+            quality: quality
+        )
         downloads.download(
             itemID: item.id, title: item.name, accountID: accountID, request: request,
             runtimeTicks: demo ? 180_000_000 : item.runtimeTicks,
             mediaType: chapters.isEmpty ? item.type : "AudioBook", seriesID: item.seriesID,
             episodeMetadata: DownloadEpisodeMetadata(item), mediaSourceID: item.preferredMediaSourceID,
             quality: quality, useBackgroundTransfer: useBackgroundTransfer, chapters: chapters, coverArtwork: coverArtwork,
-            presentationMetadata: DownloadPresentationMetadata(productionYear: item.productionYear, officialRating: item.officialRating)
+            presentationMetadata: DownloadPresentationMetadata(productionYear: item.productionYear, officialRating: item.officialRating),
+            estimatedBytes: estimate
         )
     }
 

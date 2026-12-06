@@ -24,6 +24,9 @@ struct SmartDownloadEpisode: Decodable, Identifiable {
     let productionYear: Int?
     let officialRating: String?
     let playback: Playback?
+    private let mediaSources: [PlaybackInformation.Source]?
+
+    var estimatedBytes: Int64? { mediaSources?.first?.size }
 
     var presentationMetadata: DownloadPresentationMetadata? {
         DownloadPresentationMetadata(productionYear: productionYear, officialRating: officialRating)
@@ -41,6 +44,7 @@ struct SmartDownloadEpisode: Decodable, Identifiable {
         case productionYear = "ProductionYear"
         case officialRating = "OfficialRating"
         case playback = "UserData"
+        case mediaSources = "MediaSources"
     }
 
     var lastPlayedAt: Date? { Self.serverDate(playback?.lastPlayed) }
@@ -131,7 +135,8 @@ struct SmartDownloadClient {
         let request = try server.request(path: ["Shows", seriesID, "Episodes"], query: [
             URLQueryItem(name: "UserId", value: server.session.userID),
             URLQueryItem(name: "EnableUserData", value: "true"),
-            URLQueryItem(name: "EnableImages", value: "false")
+            URLQueryItem(name: "EnableImages", value: "false"),
+            URLQueryItem(name: "Fields", value: "MediaSources")
         ])
         let data = try await server.send(request)
         return try JSONDecoder().decode(Page.self, from: data).items

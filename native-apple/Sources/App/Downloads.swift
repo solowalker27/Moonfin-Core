@@ -17,6 +17,7 @@ struct FailedDownload: Codable, Identifiable {
     var chapters: [PlaybackChapter]? = nil
     var coverArtwork: Data? = nil
     var presentationMetadata: DownloadPresentationMetadata? = nil
+    var estimatedBytes: Int64? = nil
 }
 
 struct DownloadedMedia: Codable, Identifiable {
@@ -94,6 +95,7 @@ final class DownloadLibrary {
         let chapters: [PlaybackChapter]?
         let coverArtwork: Data?
         let presentationMetadata: DownloadPresentationMetadata?
+        let estimatedBytes: Int64?
 
         var id: String { "\(accountID)|\(itemID)" }
     }
@@ -106,6 +108,7 @@ final class DownloadLibrary {
 
     private let background: (any BackgroundDownloadTransport)?
     private let wifiOnly: () -> Bool
+    private let storageLimit: () -> Int
     @ObservationIgnored private var wifiObservation: Task<Void, Never>?
     private var tasks: [String: Task<Void, Never>] = [:]
     private var transferDetails: [String: Transfer] = [:]
@@ -135,14 +138,17 @@ final class DownloadLibrary {
         let directory = parent.appendingPathComponent(demo ? "MoonfinDemo-\(UUID())" : "MoonfinDownloads", isDirectory: true)
         self.init(folder: directory, background: demo ? nil : BackgroundDownloadSession.shared,
                   wifiOnly: { UserDefaults.standard.bool(forKey: DownloadNetworkPolicy.wifiOnlyKey) },
-                  wifiUpdates: demo ? nil : OfflineDownloadConnection.changes(requiredInterface: .wifi))
+                  wifiUpdates: demo ? nil : OfflineDownloadConnection.changes(requiredInterface: .wifi),
+                  storageLimit: { UserDefaults.standard.integer(forKey: DownloadStoragePolicy.limitMBKey) })
     }
 
     init(folder: URL, background: (any BackgroundDownloadTransport)? = nil,
-         wifiOnly: @escaping () -> Bool = { false }, wifiUpdates: AsyncStream<Bool>? = nil) {
+         wifiOnly: @escaping () -> Bool = { false }, wifiUpdates: AsyncStream<Bool>? = nil,
+         storageLimit: @escaping () -> Int = { 0 }) {
         self.folder = folder
         self.background = background
         self.wifiOnly = wifiOnly
+        self.storageLimit = storageLimit
         let fileManager = FileManager.default
         do {
             try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -202,6 +208,19 @@ final class DownloadLibrary {
         return false
     }
 
+    private func admitsStorage(for transfer: Transfer) -> Bool {
+        let policy = DownloadStoragePolicy(limitMB: storageLimit())
+        guard policy.isLimited else { return true }
+        let completedBytes = items.reduce(Int64(0)) { total, item in
+            let used = total.addingReportingOverflow(item.localFileSize(in: folder) ?? 0)
+            return used.overflow ? Int64.max : used.partialValue
+        }
+        if policy.admits(completedBytes: completedBytes, reservations: transferDetails.values.compactMap(\.estimatedBytes),
+                         estimatedBytes: transfer.estimatedBytes ?? 0) { return true }
+        recordFailure(String(localized: "Storage limit reached. Free up space or increase the limit."), for: transfer)
+        return false
+    }
+
     func transferIDs(for accountID: String) -> [String] {
         transferDetails.values.filter { $0.accountID == accountID }.map(\.id).sorted()
     }
@@ -245,7 +264,7 @@ final class DownloadLibrary {
         episodeMetadata: DownloadEpisodeMetadata? = nil, mediaSourceID: String? = nil,
         quality: OfflineDownloadQuality = .original, useBackgroundTransfer: Bool = true,
         chapters: [PlaybackChapter] = [], coverArtwork: Data? = nil,
-        presentationMetadata: DownloadPresentationMetadata? = nil
+        presentationMetadata: DownloadPresentationMetadata? = nil, estimatedBytes: Int64? = nil
     ) {
         let id = "\(accountID)|\(itemID)"
         if let item = items.first(where: { $0.id == id }) {
@@ -267,6 +286,10 @@ final class DownloadLibrary {
         let isLocal = request.url?.isFileURL == true
         let policy = networkPolicy
         guard isLocal || admitsRemoteDownload(using: policy, automatic: automatic) else { return }
+        let localSize = request.url.flatMap { url in
+            url.isFileURL ? (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize.map(Int64.init) : nil
+        }
+        let estimate = localSize ?? estimatedBytes
         let request = isLocal ? request : policy.applyingRestriction(to: request)
 
         let savedChapters = PlaybackNavigationMetadata(chapters: chapters,
@@ -277,7 +300,8 @@ final class DownloadLibrary {
                                 quality: quality == .original ? nil : quality,
                                 chapters: savedChapters.isEmpty ? nil : savedChapters,
                                 coverArtwork: AudiobookArtwork.validated(coverArtwork),
-                                presentationMetadata: presentationMetadata)
+                                presentationMetadata: presentationMetadata, estimatedBytes: estimate)
+        guard admitsStorage(for: transfer) else { return }
         begin(transfer)
         if !isLocal, useBackgroundTransfer, let background, canUseBackgroundTransfer(for: request) {
             do {
@@ -439,19 +463,25 @@ final class DownloadLibrary {
     }
 
     private func recordFailure(_ error: Error, for transfer: Transfer) {
+        let isSmartEpisode = transfer.automatic && transfer.seriesID != nil
+        let reason = !isSmartEpisode && (error as? URLError)?.code == .notConnectedToInternet
+            ? "The server is unreachable. Reconnect and try again." : "The download couldn’t be saved."
+        recordFailure(reason, for: transfer)
+    }
+
+    private func recordFailure(_ reason: String, for transfer: Transfer) {
         if transfer.automatic, let seriesID = transfer.seriesID {
-            smartErrors[transfer.accountID, default: [:]][seriesID] = "The download couldn’t be saved."
-        } else {
-            let reason = (error as? URLError)?.code == .notConnectedToInternet
-                ? "The server is unreachable. Reconnect and try again." : "The download couldn’t be saved."
-            self.error = reason
-            let failure = FailedDownload(id: transfer.id, accountID: transfer.accountID, itemID: transfer.itemID,
-                title: transfer.title, runtimeTicks: transfer.runtimeTicks, mediaType: transfer.mediaType,
-                seriesID: transfer.seriesID, episodeMetadata: transfer.episodeMetadata,
-                mediaSourceID: transfer.mediaSourceID, reason: reason, quality: transfer.quality, chapters: transfer.chapters,
-                coverArtwork: transfer.coverArtwork, presentationMetadata: transfer.presentationMetadata)
-            saveFailures(failedDownloads.filter { $0.id != transfer.id } + [failure])
+            smartErrors[transfer.accountID, default: [:]][seriesID] = reason
+            return
         }
+        error = reason
+        let failure = FailedDownload(id: transfer.id, accountID: transfer.accountID, itemID: transfer.itemID,
+            title: transfer.title, runtimeTicks: transfer.runtimeTicks, mediaType: transfer.mediaType,
+            seriesID: transfer.seriesID, episodeMetadata: transfer.episodeMetadata,
+            mediaSourceID: transfer.mediaSourceID, reason: reason, quality: transfer.quality, chapters: transfer.chapters,
+            coverArtwork: transfer.coverArtwork, presentationMetadata: transfer.presentationMetadata,
+            estimatedBytes: transfer.estimatedBytes)
+        saveFailures(failedDownloads.filter { $0.id != transfer.id } + [failure])
     }
 
     func failed(for accountID: String) -> [FailedDownload] {
@@ -466,9 +496,10 @@ final class DownloadLibrary {
             Task {
                 do {
                     let client = PlexDownloadClient(server: MediaServer(session: session))
-                    let request = try await client.request(itemID: failure.itemID, mediaSourceID: failure.mediaSourceID)
+                    let prepared = try await client.request(itemID: failure.itemID, mediaSourceID: failure.mediaSourceID)
                     guard failed(for: accountID).contains(where: { $0.id == id }) else { return }
-                    beginRetry(failure, request: request, useBackgroundTransfer: false)
+                    beginRetry(failure, request: prepared.request, useBackgroundTransfer: false,
+                               estimatedBytes: prepared.estimatedBytes)
                 } catch {
                     self.error = error.localizedDescription
                 }
@@ -489,13 +520,14 @@ final class DownloadLibrary {
         }
     }
 
-    private func beginRetry(_ failure: FailedDownload, request: URLRequest, useBackgroundTransfer: Bool) {
+    private func beginRetry(_ failure: FailedDownload, request: URLRequest, useBackgroundTransfer: Bool,
+                            estimatedBytes: Int64? = nil) {
         download(itemID: failure.itemID, title: failure.title, accountID: failure.accountID, request: request,
                  runtimeTicks: failure.runtimeTicks, mediaType: failure.mediaType, seriesID: failure.seriesID,
                  episodeMetadata: failure.episodeMetadata, mediaSourceID: failure.mediaSourceID,
                  quality: failure.quality ?? .original, useBackgroundTransfer: useBackgroundTransfer,
                  chapters: failure.chapters ?? [], coverArtwork: failure.coverArtwork,
-                 presentationMetadata: failure.presentationMetadata)
+                 presentationMetadata: failure.presentationMetadata, estimatedBytes: estimatedBytes ?? failure.estimatedBytes)
     }
 
     func discardFailure(_ id: String, accountID: String) {
@@ -836,7 +868,7 @@ final class DownloadLibrary {
                     itemID: episode.id, title: episode.title, accountID: accountID, request: request,
                     runtimeTicks: episode.runtimeTicks, mediaType: "Episode", seriesID: seriesID, automatic: true,
                     episodeMetadata: DownloadEpisodeMetadata(seriesName: subscription.title, season: episode.season, episode: episode.number),
-                    presentationMetadata: episode.presentationMetadata
+                    presentationMetadata: episode.presentationMetadata, estimatedBytes: episode.estimatedBytes
                 )
             } catch {
                 smartErrors[accountID, default: [:]][seriesID] = error.localizedDescription

@@ -471,7 +471,7 @@ struct MoonfinSettingsView: View {
             #if os(iOS)
             Section("Downloads") {
                 NavigationLink {
-                    DownloadNetworkSettingsView()
+                    DownloadSettingsView()
                 } label: {
                     Label("Download Settings", systemImage: "arrow.down.circle")
                 }

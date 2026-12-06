@@ -27,6 +27,7 @@ enum PlexCatalog {
             let offset: Double
             var subtitles: [PlexSubtitleStream] = []
             var id: Int?
+            var size: Int64?
         }
 
         let sourceID: String?
@@ -343,8 +344,8 @@ enum PlexCatalog {
         guard let parts = source.parts, let first = parts.first else { throw MediaServerError.invalidResponse }
         if parts.count == 1 {
             let runtime = (source.duration ?? item.duration ?? first.duration).map { Double($0) / 1_000 }
-            return Playable(sourceID: source.id.map(String.init), parts: [Playable.Part(key: first.key, offset: 0, subtitles: first.subtitles, id: first.id)],
-                            runtime: runtime, mediaIndex: index)
+            let part = Playable.Part(key: first.key, offset: 0, subtitles: first.subtitles, id: first.id, size: first.size)
+            return Playable(sourceID: source.id.map(String.init), parts: [part], runtime: runtime, mediaIndex: index)
         }
 
         let durations = parts.map { part -> Int64? in
@@ -359,7 +360,8 @@ enum PlexCatalog {
         for (part, duration) in zip(parts, durations.compactMap { $0 }) {
             let total = offset.addingReportingOverflow(duration)
             guard !total.overflow else { throw MediaServerError.invalidResponse }
-            playableParts.append(Playable.Part(key: part.key, offset: Double(offset) / 1_000, subtitles: part.subtitles, id: part.id))
+            playableParts.append(Playable.Part(key: part.key, offset: Double(offset) / 1_000,
+                                               subtitles: part.subtitles, id: part.id, size: part.size))
             offset = total.partialValue
         }
         return Playable(sourceID: source.id.map(String.init), parts: playableParts,
@@ -635,10 +637,11 @@ enum PlexCatalog {
         let id: Int?
         let key: String
         let duration: Int64?
+        let size: Int64?
         let subtitles: [PlexSubtitleStream]
 
         enum CodingKeys: String, CodingKey {
-            case id, key, duration
+            case id, key, duration, size
             case streams = "Stream"
         }
 
@@ -647,6 +650,9 @@ enum PlexCatalog {
             id = (try? fields.decode(Int.self, forKey: .id)) ?? (try? fields.decode(String.self, forKey: .id)).flatMap(Int.init)
             key = try fields.decode(String.self, forKey: .key)
             duration = try? fields.decode(Int64.self, forKey: .duration)
+            let bytes = (try? fields.decode(Int64.self, forKey: .size))
+                ?? (try? fields.decode(String.self, forKey: .size)).flatMap(Int64.init)
+            size = bytes.flatMap { $0 > 0 ? $0 : nil }
             subtitles = (try? fields.decode([PlexSubtitleStream].self, forKey: .streams)) ?? []
         }
     }

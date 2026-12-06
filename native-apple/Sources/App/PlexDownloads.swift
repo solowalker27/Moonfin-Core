@@ -14,6 +14,11 @@ enum PlexDownloadFailure: LocalizedError {
 }
 
 struct PlexDownloadClient {
+    struct PreparedRequest {
+        let request: URLRequest
+        let estimatedBytes: Int64?
+    }
+
     let server: MediaServer
     var transport: (URLRequest) async throws -> Data = MediaServer.sendRequest
 
@@ -23,7 +28,7 @@ struct PlexDownloadClient {
         return try JSONDecoder().decode(Availability.self, from: data).container.allowSync
     }
 
-    func request(itemID: String, mediaSourceID: String?) async throws -> URLRequest {
+    func request(itemID: String, mediaSourceID: String?) async throws -> PreparedRequest {
         guard try await isAllowed() else { throw PlexDownloadFailure.notAllowed }
         let metadata = try await transport(server.request(for: .detail(itemID)))
         let media: PlexCatalog.Playable
@@ -44,7 +49,7 @@ struct PlexDownloadClient {
         guard let path = address.string else { throw PlexDownloadFailure.invalidSource }
         var request = try authorized(path: path)
         request.setValue("*/*", forHTTPHeaderField: "Accept")
-        return request
+        return PreparedRequest(request: request, estimatedBytes: part.size)
     }
 
     private func authorized(path: String) throws -> URLRequest {

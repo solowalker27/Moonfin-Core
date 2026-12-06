@@ -13,8 +13,8 @@ final class PlexDownloadTests: XCTestCase {
             case "/plex/library/metadata/77":
                 return Data(#"""
                 {"MediaContainer":{"Metadata":[{"ratingKey":"77","Media":[
-                  {"id":1,"Part":[{"key":"/library/parts/1/12345/file.mkv"}]},
-                  {"id":2,"Part":[{"key":"/library/parts/2/12345/file.mp4?X-Plex-Token=foreign"}]}
+                  {"id":1,"Part":[{"key":"/library/parts/1/12345/file.mkv","size":123}]},
+                  {"id":2,"Part":[{"key":"/library/parts/2/12345/file.mp4?X-Plex-Token=foreign","size":987}]}
                 ]}]}}
                 """#.utf8)
             default:
@@ -23,7 +23,9 @@ final class PlexDownloadTests: XCTestCase {
             }
         }
 
-        let request = try await client.request(itemID: "77", mediaSourceID: "2")
+        let transfer = try await client.request(itemID: "77", mediaSourceID: "2")
+        XCTAssertEqual(transfer.estimatedBytes, 987)
+        let request = transfer.request
         XCTAssertEqual(request.url?.path, "/plex/library/parts/2/12345/file.mp4")
         let query = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems }
         XCTAssertEqual(query, [URLQueryItem(name: "download", value: "1")])

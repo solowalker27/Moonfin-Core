@@ -31,8 +31,9 @@ struct DownloadNetworkPolicy {
     }
 }
 
-struct DownloadNetworkSettingsView: View {
+struct DownloadSettingsView: View {
     @AppStorage(DownloadNetworkPolicy.wifiOnlyKey) private var wifiOnly = false
+    @AppStorage(DownloadStoragePolicy.limitMBKey) private var storageLimitMB = 0
 
     var body: some View {
         Form {
@@ -40,8 +41,23 @@ struct DownloadNetworkSettingsView: View {
                 Toggle("Wi-Fi Only Downloads", isOn: $wifiOnly)
                     .accessibilityIdentifier("settings.downloads.wifiOnly")
             }
+            Section("Storage") {
+                Picker("Storage Limit", selection: $storageLimitMB) {
+                    ForEach(DownloadStoragePolicy.options(including: storageLimitMB), id: \.self) { amount in
+                        Text(storageLimitTitle(amount)).tag(amount)
+                    }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("settings.downloads.storageLimit")
+            }
         }
         .navigationTitle("Download Settings")
+    }
+
+    private func storageLimitTitle(_ amount: Int) -> String {
+        guard amount > 0 else { return String(localized: "No Limit") }
+        let capacity = (Double(amount) / 1_024).formatted(.number.precision(.fractionLength(0...3)))
+        return String(localized: "\(capacity) GB")
     }
 }
 #endif
