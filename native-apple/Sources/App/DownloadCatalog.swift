@@ -92,6 +92,32 @@ struct DownloadCatalog {
         }
     }
 
+    struct Selection {
+        private var ids = Set<String>()
+
+        func contains(_ row: Row) -> Bool {
+            row.files.allSatisfy { ids.contains($0.id) }
+        }
+
+        mutating func toggle(_ row: Row) {
+            let fileIDs = row.files.map(\.id)
+            if contains(row) {
+                ids.subtract(fileIDs)
+            } else {
+                ids.formUnion(fileIDs)
+            }
+        }
+
+        mutating func retainVisible(in rows: [Row]) {
+            ids.formIntersection(rows.flatMap(\.files).map(\.id))
+        }
+
+        func files(in rows: [Row]) -> [DownloadedMedia] {
+            var included = Set<String>()
+            return rows.flatMap(\.files).filter { ids.contains($0.id) && included.insert($0.id).inserted }
+        }
+    }
+
     let items: [DownloadedMedia]
 
     func rows(in filter: Filter, search: String = "", sort: Sort = .size,

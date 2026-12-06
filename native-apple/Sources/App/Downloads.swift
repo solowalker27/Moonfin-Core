@@ -575,6 +575,13 @@ final class DownloadLibrary {
         }
     }
 
+    func removeCompleted(_ selected: [DownloadedMedia], for accountID: String) {
+        for record in selected where record.accountID == accountID {
+            guard let index = currentDownload(matching: record), items[index].accountID == accountID else { continue }
+            remove(items[index])
+        }
+    }
+
     func remove(_ item: DownloadedMedia) {
         if let itemID = item.itemID, let seriesID = item.seriesID, let accountID = item.accountID {
             skipEpisode(itemID, seriesID: seriesID, accountID: accountID)
@@ -862,6 +869,10 @@ struct DownloadsView: View {
     @State private var selectedFilter = DownloadCatalog.Filter.all
     @State private var sort = DownloadCatalog.Sort.size
     @State private var search = ""
+    @State private var selecting = false
+    @State private var selection = DownloadCatalog.Selection()
+    @State private var filesForConfirmation: [DownloadedMedia] = []
+    @State private var askingToDelete = false
 
     private var smartSubscriptions: [SmartDownloadSubscription] {
         library.smartSubscriptions(for: accountID)
@@ -878,6 +889,7 @@ struct DownloadsView: View {
         let filter = filters.contains(selectedFilter) ? selectedFilter : .all
         let summary = library.storageSummary(for: accountID)
         let rows = catalog.rows(in: filter, search: search, sort: sort, sizesByID: summary.sizesByID)
+        let selectedFiles = selection.files(in: rows)
         List {
             Section {
                 DownloadStorageRow(summary: summary)
@@ -934,23 +946,7 @@ struct DownloadsView: View {
                 }
             }
             ForEach(rows) { row in
-                switch row {
-                case .series(let series):
-                    NavigationLink {
-                        DownloadSeriesView(library: library, accountID: accountID, series: series, play: play)
-                    } label: {
-                        LabeledContent {
-                            Text("\(series.episodes.count) episodes")
-                        } label: {
-                            Label(series.title, systemImage: "tv")
-                        }
-                    }
-                    .accessibilityIdentifier("downloads.series.\(series.id)")
-                case .item(let item):
-                    DownloadMediaRow(library: library, item: item, showSeriesName: true) {
-                        if item.isBook { reading = item } else { play(item) }
-                    }
-                }
+                completedRow(row)
             }
             if rows.isEmpty && !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !catalog.items.isEmpty {
                 ContentUnavailableView.search(text: search)
@@ -975,18 +971,53 @@ struct DownloadsView: View {
                 }
                 .accessibilityIdentifier("downloads.filter")
             }
-            Menu {
-                Picker("Sort By", selection: $sort) {
-                    ForEach(DownloadCatalog.Sort.allCases) { Text($0.title).tag($0) }
+            if selecting {
+                Button("Cancel Selection", systemImage: "xmark") { endSelection() }
+                    .accessibilityIdentifier("downloads.selection.cancel")
+                Button("Delete Selected", systemImage: "trash", role: .destructive) {
+                    filesForConfirmation = selectedFiles
+                    askingToDelete = true
                 }
-                .pickerStyle(.inline)
-            } label: {
-                Label("Sort Downloads", systemImage: "arrow.up.arrow.down")
+                .disabled(selectedFiles.isEmpty)
+                .accessibilityValue(Text("\(selectedFiles.count) items selected"))
+                .accessibilityIdentifier("downloads.selection.delete")
+            } else {
+                Menu {
+                    Picker("Sort By", selection: $sort) {
+                        ForEach(DownloadCatalog.Sort.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    Label("Sort Downloads", systemImage: "arrow.up.arrow.down")
+                }
+                .accessibilityIdentifier("downloads.sort")
+                if !rows.isEmpty {
+                    Button("Select Items", systemImage: "checklist") { selecting = true }
+                        .accessibilityIdentifier("downloads.selection.start")
+                }
             }
-            .accessibilityIdentifier("downloads.sort")
         }
         .navigationTitle("Downloads")
         .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search Downloads")
+        .onChange(of: filter) { _, _ in selection = .init() }
+        .onChange(of: rows.flatMap(\.files).map(\.id)) { _, _ in selection.retainVisible(in: rows) }
+        .onChange(of: accountID) { _, _ in
+            askingToDelete = false
+            endSelection()
+        }
+        .alert("Delete Selected Downloads", isPresented: $askingToDelete, presenting: filesForConfirmation) { files in
+            Button("Delete", role: .destructive) {
+                library.removeCompleted(files, for: accountID)
+                endSelection()
+            }
+            Button("Cancel", role: .cancel) { filesForConfirmation = [] }
+        } message: { files in
+            if files.count == 1 {
+                Text("Delete 1 downloaded item?")
+            } else {
+                Text("Delete \(files.count) downloaded items?")
+            }
+        }
         .fullScreenCover(item: $reading) { item in
             let key = item.readerBookmarkKey(accountID: accountID)
             NativeBookReader(title: item.title, accountID: key.accountID, itemID: key.itemID, fileURL: library.file(for: item))
@@ -1000,6 +1031,58 @@ struct DownloadsView: View {
                 await library.refreshSmartDownloads(session: session)
             }
         }
+    }
+
+    @ViewBuilder
+    private func completedRow(_ row: DownloadCatalog.Row) -> some View {
+        if selecting {
+            selectionRow(row)
+        } else {
+            switch row {
+            case .series(let series):
+                NavigationLink {
+                    DownloadSeriesView(library: library, accountID: accountID, series: series, play: play)
+                } label: {
+                    LabeledContent {
+                        Text("\(series.episodes.count) episodes")
+                    } label: {
+                        Label(series.title, systemImage: "tv")
+                    }
+                }
+                .accessibilityIdentifier("downloads.series.\(series.id)")
+            case .item(let item):
+                DownloadMediaRow(library: library, item: item, showSeriesName: true) {
+                    if item.isBook { reading = item } else { play(item) }
+                }
+            }
+        }
+    }
+
+    private func selectionRow(_ row: DownloadCatalog.Row) -> some View {
+        let selected = selection.contains(row)
+        let identifier = switch row {
+        case .item(let item): "downloads.selection.item.\(item.itemID ?? item.id)"
+        case .series(let series): "downloads.selection.series.\(series.id)"
+        }
+        return Button {
+            selection.toggle(row)
+        } label: {
+            LabeledContent {
+                if case .series(let series) = row {
+                    Text("\(series.episodes.count) episodes")
+                }
+            } label: {
+                Label(row.title, systemImage: selected ? "checkmark.circle.fill" : "circle")
+            }
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier(identifier)
+    }
+
+    private func endSelection() {
+        selecting = false
+        selection = .init()
+        filesForConfirmation = []
     }
 }
 
