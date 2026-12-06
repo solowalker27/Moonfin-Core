@@ -127,6 +127,8 @@ Set `TEST_RUNNER_MOONFIN_SILO_EPISODE_BROWSER_FIXTURE_URL` to the printed URL fo
 
 Use the same looped MP4 with `python3 native-apple/Integration/run-silo-track-preferences-fixture.py --media /tmp/moonfin-episode-browser.mp4`. Set `TEST_RUNNER_MOONFIN_SILO_TRACK_PREFERENCES_FIXTURE_URL` for `SiloPlaybackUITests/testRemembersNumberedSiloSeriesSubtitlesAndOffAcrossAuthorizedEpisodes`. The fixture verifies the three authenticated series preference writes for a numbered subtitle and Off, real playback across different effective files, and no repeated writes from playback startup or downloaded captions.
 
+Use the looped MP4 with `python3 native-apple/Integration/run-silo-marker-fixture.py --media /tmp/moonfin-episode-browser.mp4`. Set `TEST_RUNNER_MOONFIN_SILO_MARKER_FIXTURE_URL` for `SiloPlaybackUITests/testSiloMarkerSkipsUseTheEffectiveFileAndSourceTimeline`. The signed playback uses a requested file and a distinct effective file, two intro prompts, an automatic recap skip, and a disabled preview. The fixture checks each actual seek on the source clock.
+
 Run `MoonfinNativeUITests/SiloCuratedHomeUITests` with the same fixture to verify discovering and enabling a server-curated section for the signed-in profile.
 
 ## Custom Home rows fixture

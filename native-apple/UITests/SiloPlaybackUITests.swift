@@ -2039,6 +2039,82 @@ final class SiloPlaybackUITests: XCTestCase {
         XCTAssertEqual(stopped.unexpected, 0)
     }
 
+    @MainActor
+    func testSiloMarkerSkipsUseTheEffectiveFileAndSourceTimeline() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_MARKER_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run the local Silo marker fixture.")
+        }
+        struct Receipt: Decodable {
+            let events: [SiloSeasonQueueReceipt.Event]
+            let media: [String: Int]
+            let markerFiles: [String]
+            let progress: [Double]
+            let unexpected: Int
+
+            enum CodingKeys: String, CodingKey {
+                case events, media, progress, unexpected
+                case markerFiles = "marker_files"
+            }
+        }
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/markers"))
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func waitFor(_ description: String, matching predicate: (Receipt) -> Bool) async throws -> Receipt {
+            var state = try await receipt()
+            for _ in 0..<48 where !predicate(state) {
+                try await Task.sleep(for: .milliseconds(250))
+                state = try await receipt()
+            }
+            XCTAssertTrue(predicate(state), description)
+            return state
+        }
+        func reached(_ end: Double, in state: Receipt) -> Bool {
+            state.progress.contains { abs($0 - end) < 0.35 }
+        }
+
+        continueAfterFailure = false
+        let app = signIntoCredentialFixture(at: address, additionalArguments: [
+            "-siloMediaSegmentActions", "intro:askToSkip,recap:skip,preview:doNothing,outro:askToSkip"
+        ])
+        tap(app.buttons["silo.accountMenu"])
+        tap(app.buttons["silo.playback.settings"])
+        XCTAssertTrue(app.descendants(matching: .any)["silo.marker-settings.recap"].firstMatch.waitForExistence(timeout: 10))
+        tap(app.buttons["Done"])
+        tap(app.buttons["silo.library.1"])
+        tap(app.descendants(matching: .any)["silo.title.movie-marker-fixture"].firstMatch)
+        tap(app.buttons["silo.play"])
+        _ = try await waitFor("The native player must deliver the server's actual negotiated file.") {
+            ($0.media["marker"] ?? 0) > 0
+        }
+
+        let intro = app.buttons["silo.playback.skip-marker"]
+        XCTAssertTrue(intro.waitForExistence(timeout: 12), "The effective file's first intro should offer a skip.")
+        XCTAssertEqual(intro.label, "Skip Intro")
+        tap(intro)
+        let first = try await waitFor("The first intro should seek to its end on the source clock.") { reached(55, in: $0) }
+        XCTAssertEqual(first.markerFiles, ["marker-effective-alternate"])
+        XCTAssertTrue(intro.waitForNonExistence(timeout: 2))
+        XCTAssertTrue(intro.waitForExistence(timeout: 10), "The next real intro should offer its own skip.")
+        tap(intro)
+        _ = try await waitFor("The second intro should seek to its own endpoint.") { reached(65, in: $0) }
+        let skipped = try await waitFor("Automatic recap skipping should reach the recap's source endpoint.") {
+            reached(82, in: $0)
+        }
+        XCTAssertEqual(skipped.events.map(\.kind), ["start"])
+        XCTAssertFalse(intro.waitForExistence(timeout: 5), "Disabled previews should not show a prompt.")
+        tap(app.buttons["silo.playback.close"])
+        let stopped = try await waitFor("Stop should report the same session on its current source clock.") { $0.events.last?.kind == "stop" }
+        XCTAssertEqual(stopped.events.first?.position, 34)
+        let stop = try XCTUnwrap(stopped.events.last?.position)
+        XCTAssertGreaterThan(stop, 85)
+        XCTAssertLessThan(stop, 93)
+        XCTAssertFalse(reached(92, in: stopped))
+        XCTAssertEqual(stopped.markerFiles, ["marker-effective-alternate"])
+        XCTAssertEqual(stopped.unexpected, 0)
+    }
+
     private struct SiloSeasonQueueReceipt: Decodable {
         struct Event: Decodable {
             let kind: String

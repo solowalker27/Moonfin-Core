@@ -146,6 +146,7 @@ actor SiloPlaybackSession {
     private let fixedFileID: String?
     private let start: Data
     private var audioByFileID: [String: [SiloAudioTrack]]
+    private var markersByFileID: [String: SiloMarkerResponse] = [:]
     private var currentPlan: SiloPlaybackPlan
     private var decision: SiloPlaybackDecision.Plan
     private var planAttemptID = UUID().uuidString.lowercased()
@@ -204,6 +205,25 @@ actor SiloPlaybackSession {
         let tracks = SiloPlaybackDecision.Tracks(audio: audio, subtitle: decision.selectedTracks?.subtitle)
         return try await replan(.trackChange, playerSeconds: playerSeconds, ceiling: bandwidthCap,
                                 requiredFileID: plan.fileID, selectedTracks: tracks)
+    }
+
+    func loadMarkers(for plan: SiloPlaybackPlan) async throws -> SiloMarkerResponse {
+        try checkPlan(plan)
+        guard titleID != nil else { return .empty }
+        guard await client.activeProfile == profile else { throw CancellationError() }
+        try checkPlan(plan)
+        if let cached = markersByFileID[plan.fileID] { return cached }
+
+        let markers: SiloMarkerResponse
+        do {
+            markers = try await client.decoded(["markers", "files", plan.fileID], forProfile: profile)
+        } catch SiloClientError.http(404) {
+            markers = .empty
+        }
+        try checkPlan(plan)
+        guard markers.fileID == nil || markers.fileID == plan.fileID else { throw SiloClientError.invalidResponse }
+        markersByFileID[plan.fileID] = markers
+        return markers
     }
 
     func loadSubtitle(_ track: SiloSubtitleTrack, for plan: SiloPlaybackPlan) async throws -> PlaybackSubtitleCues {

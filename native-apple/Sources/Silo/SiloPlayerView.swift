@@ -58,6 +58,7 @@ private struct SiloPlayerView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppStorage(CaptionAppearance.storageKey) private var captionAppearanceData = Data()
     @AppStorage("autoplayNextEpisode") private var autoplayNextEpisode = true
+    @AppStorage(SiloMarkerPreferences.storageKey) private var markerActions = SiloMarkerPreferences.defaultValue
     @State private var advanceOperation: Task<Void, Never>?
     @State private var showEpisodes = false
     @State private var player = AVPlayer()
@@ -80,6 +81,11 @@ private struct SiloPlayerView: View {
     @State private var itemObservation: NSKeyValueObservation?
     @State private var pauseObservation: NSKeyValueObservation?
     @State private var timeObserver: Any?
+    @State private var markerObserver: Any?
+    @State private var markerResponse: (fileID: String, value: SiloMarkerResponse)?
+    @State private var markerState = SiloMarkerPlaybackState()
+    @State private var markerPrompt: SiloPlaybackMarker?
+    @State private var markerSeek: Task<Void, Never>?
     @State private var errorMessage: String?
     @State private var isPreparing = true
     @State private var hasPlayed = false
@@ -88,6 +94,13 @@ private struct SiloPlayerView: View {
     private var episodeBrowserRequest: SiloEpisodeBrowserRequest? {
         guard case .catalog(let title, _, _, let profile?, let context) = presentation else { return nil }
         return SiloEpisodeBrowserRequest(current: title, seasonContext: context, profile: profile)
+    }
+
+    private var markerPlanID: UUID? {
+        guard case .catalog(let title, _, _, _, _) = presentation,
+              title.kind == .movie || title.kind == .episode,
+              SiloMarkerPreferences(raw: markerActions).needsMarkers else { return nil }
+        return activePlan?.subtitleRevision
     }
 
     var body: some View {
@@ -127,6 +140,15 @@ private struct SiloPlayerView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 }
                 .allowsHitTesting(false)
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if let markerPrompt {
+                Button(markerPrompt.kind.skipTitle, systemImage: "forward.end.fill") { skipMarker(markerPrompt) }
+                    .buttonStyle(.glassProminent)
+                    .accessibilityIdentifier("silo.playback.skip-marker")
+                    .padding(.trailing)
+                    .padding(.bottom, 68)
             }
         }
         .overlay(alignment: .topLeading) {
@@ -200,7 +222,7 @@ private struct SiloPlayerView: View {
             }
             .buttonStyle(.glass)
             .labelStyle(.iconOnly)
-            .disabled(isPreparing || isChangingPlaybackPlan || errorMessage != nil)
+            .disabled(isPreparing || isChangingPlaybackPlan || markerSeek != nil || errorMessage != nil)
             .padding()
         }
         .sheet(isPresented: $showEpisodes) {
@@ -269,6 +291,7 @@ private struct SiloPlayerView: View {
         }
         .task { await open() }
         .task(id: activePlan?.subtitleRevision) { await loadAudioChoices() }
+        .task(id: markerPlanID) { await loadMarkers() }
         .onDisappear {
             advanceOperation?.cancel()
             close()
@@ -611,6 +634,70 @@ private struct SiloPlayerView: View {
         Task { await playback.rememberSeriesSubtitle(intent, for: plan) }
     }
 
+    private func loadMarkers() async {
+        guard let planID = markerPlanID, let plan = activePlan, let playback else {
+            markerResponse = nil
+            markerPrompt = nil
+            return
+        }
+        if markerResponse?.fileID != plan.fileID {
+            markerResponse = nil
+            markerPrompt = nil
+            markerState = SiloMarkerPlaybackState()
+        }
+        guard let response = try? await playback.loadMarkers(for: plan), !Task.isCancelled, !didClose,
+              markerPlanID == planID else { return }
+        markerResponse = (plan.fileID, response)
+        if markerObserver == nil {
+            markerObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 4), queue: .main) { _ in
+                Task { @MainActor in updateMarkerPrompt() }
+            }
+        }
+        updateMarkerPrompt()
+    }
+
+    private func updateMarkerPrompt() {
+        guard !didClose, !isPreparing, !isChangingPlaybackPlan, markerSeek == nil, let plan = activePlan,
+              let response = markerResponse, response.fileID == plan.fileID else {
+            if markerPrompt != nil { markerPrompt = nil }
+            return
+        }
+        let playerTime = player.currentTime().seconds
+        guard playerTime.isFinite else { return }
+        let playerDuration = player.currentItem?.duration.seconds
+        let sourceDuration = playerDuration.flatMap { $0.isFinite && $0 > 0 ? plan.sourcePosition($0) : nil }
+        let decision = markerState.decision(at: plan.sourcePosition(playerTime),
+            in: response.value.markers(sourceDuration: sourceDuration), preferences: SiloMarkerPreferences(raw: markerActions))
+        switch decision {
+        case .none:
+            if markerPrompt != nil { markerPrompt = nil }
+        case .prompt(let marker):
+            if markerPrompt != marker { markerPrompt = marker }
+        case .automatic(let marker):
+            skipMarker(marker)
+        }
+    }
+
+    private func skipMarker(_ marker: SiloPlaybackMarker) {
+        guard !didClose, !isChangingPlaybackPlan, markerSeek == nil, let playback, let plan = activePlan else { return }
+        let playerTime = player.currentTime().seconds
+        let duration = player.currentItem?.duration.seconds ?? .nan
+        guard let target = marker.playerTarget(offset: plan.timelineOffset, duration: duration, position: playerTime),
+              marker.start <= plan.sourcePosition(playerTime), plan.sourcePosition(playerTime) < marker.end else { return }
+        markerState.consume(marker)
+        markerPrompt = nil
+        markerSeek = Task {
+            defer { markerSeek = nil }
+            let sought = await player.seek(to: CMTime(seconds: target, preferredTimescale: 1_000),
+                                           toleranceBefore: .zero, toleranceAfter: .zero)
+            guard sought, !Task.isCancelled, !didClose, activePlan?.subtitleRevision == plan.subtitleRevision else { return }
+            let landed = player.currentTime().seconds
+            if landed.isFinite {
+                await reportProgress(playback, playerSeconds: landed, paused: player.timeControlStatus == .paused)
+            }
+        }
+    }
+
     private func finishEpisode() {
         guard hasPlayed, !isChangingPlaybackPlan, autoplayNextEpisode, let request = episodeBrowserRequest,
               case .catalog(let title, _, _, _, _) = presentation else {
@@ -663,6 +750,10 @@ private struct SiloPlayerView: View {
         subtitleCues = nil
         itemObservation = nil
         pauseObservation = nil
+        markerSeek?.cancel()
+        if let markerObserver { player.removeTimeObserver(markerObserver) }
+        markerObserver = nil
+        markerPrompt = nil
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
         let position = hasPlayed ? player.currentTime().seconds : nil

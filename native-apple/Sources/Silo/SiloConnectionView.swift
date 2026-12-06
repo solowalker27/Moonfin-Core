@@ -43,6 +43,8 @@ struct SiloConnectionView: View {
         _username = State(initialValue: saved?.username ?? "")
     }
 
+    @State private var showsPlaybackSettings = false
+
     private var requiresFreshCredentials: Bool {
         if startup?.requiresFreshAuthentication == true { return true }
         return saved.map { accounts.requiresFreshAuthentication(for: $0) } ?? false
@@ -85,6 +87,7 @@ struct SiloConnectionView: View {
         .sheet(isPresented: $showsApproval) {
             if let client { SiloApproveDeviceView(client: client) }
         }
+        .sheet(isPresented: $showsPlaybackSettings) { SiloMarkerSettingsView() }
         .toolbar {
             if let onExit {
                 ToolbarItem(placement: .cancellationAction) {
@@ -100,6 +103,8 @@ struct SiloConnectionView: View {
                     Menu("Silo Account", systemImage: "person.crop.circle") {
                         if activeProfile != nil {
                             Button("Switch Profile", systemImage: "person.2", action: switchProfile)
+                            Button("Playback Settings", systemImage: "play.square") { showsPlaybackSettings = true }
+                                .accessibilityIdentifier("silo.playback.settings")
                         }
                         if let activeProfile, let savedCredentials {
                             startupChoices(for: activeProfile, on: savedCredentials)
