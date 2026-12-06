@@ -211,6 +211,11 @@ struct MoonfinLibraryShell: View {
                     wasConnected = connected
                 }
             }
+            .task(id: scenePhase == .active && downloads.wifiAvailability == .available) {
+                guard scenePhase == .active, downloads.wifiAvailability == .available, downloads.wifiOnlyEnabled,
+                      kidsModePolicy.allows(.downloads), let session, accounts.active?.accountID == session.accountID else { return }
+                await downloads.refreshSmartDownloads(session: session)
+            }
             .task(id: captionRepairTargets) {
                 guard !captionRepairTargets.isEmpty, let session else { return }
                 await downloads.restoreOfflineSubtitles(session: session)
@@ -855,6 +860,7 @@ struct MoonfinLibraryShell: View {
 
     private func download(_ item: MediaItem, quality: OfflineDownloadQuality) {
         guard kidsModePolicy.allows(.download), kidsModePolicy.allows(item) else { return }
+        guard session == nil || downloads.canPrepareRemoteDownload() else { return }
         if let session, session.kind == .plex {
             Task {
                 do {

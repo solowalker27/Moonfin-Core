@@ -98,10 +98,17 @@ struct OfflineResumeReader {
 }
 
 enum OfflineDownloadConnection {
-    static func changes() -> AsyncStream<Bool> {
-        let monitor = NWPathMonitor()
+    static func isConnected(_ status: NWPath.Status, requiredInterface: NWInterface.InterfaceType? = nil,
+                            usesInterface: (NWInterface.InterfaceType) -> Bool) -> Bool {
+        status == .satisfied && (requiredInterface.map(usesInterface) ?? true)
+    }
+
+    static func changes(requiredInterface: NWInterface.InterfaceType? = nil) -> AsyncStream<Bool> {
+        let monitor = requiredInterface.map { NWPathMonitor(requiredInterfaceType: $0) } ?? NWPathMonitor()
         let (stream, continuation) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        monitor.pathUpdateHandler = { path in continuation.yield(path.status == .satisfied) }
+        monitor.pathUpdateHandler = { path in
+            continuation.yield(isConnected(path.status, requiredInterface: requiredInterface, usesInterface: path.usesInterfaceType))
+        }
         continuation.onTermination = { _ in monitor.cancel() }
         monitor.start(queue: DispatchQueue(label: "org.moonfin.native.download-connectivity"))
         return stream

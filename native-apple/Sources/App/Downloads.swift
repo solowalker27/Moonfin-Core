@@ -76,6 +76,7 @@ final class DownloadLibrary {
     private(set) var items: [DownloadedMedia] = []
     private(set) var transfers: [String: String] = [:]
     private(set) var transferProgress: [String: Double] = [:]
+    private(set) var wifiAvailability: DownloadNetworkPolicy.WiFiAvailability = .unknown
     var error: String?
     let folder: URL
 
@@ -104,6 +105,8 @@ final class DownloadLibrary {
     }
 
     private let background: (any BackgroundDownloadTransport)?
+    private let wifiOnly: () -> Bool
+    @ObservationIgnored private var wifiObservation: Task<Void, Never>?
     private var tasks: [String: Task<Void, Never>] = [:]
     private var transferDetails: [String: Transfer] = [:]
     private var pending: [UUID: PendingDownload] = [:]
@@ -130,12 +133,16 @@ final class DownloadLibrary {
             ? fileManager.temporaryDirectory
             : fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let directory = parent.appendingPathComponent(demo ? "MoonfinDemo-\(UUID())" : "MoonfinDownloads", isDirectory: true)
-        self.init(folder: directory, background: demo ? nil : BackgroundDownloadSession.shared)
+        self.init(folder: directory, background: demo ? nil : BackgroundDownloadSession.shared,
+                  wifiOnly: { UserDefaults.standard.bool(forKey: DownloadNetworkPolicy.wifiOnlyKey) },
+                  wifiUpdates: demo ? nil : OfflineDownloadConnection.changes(requiredInterface: .wifi))
     }
 
-    init(folder: URL, background: (any BackgroundDownloadTransport)? = nil) {
+    init(folder: URL, background: (any BackgroundDownloadTransport)? = nil,
+         wifiOnly: @escaping () -> Bool = { false }, wifiUpdates: AsyncStream<Bool>? = nil) {
         self.folder = folder
         self.background = background
+        self.wifiOnly = wifiOnly
         let fileManager = FileManager.default
         do {
             try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -168,6 +175,31 @@ final class DownloadLibrary {
             self.error = error.localizedDescription
         }
         background?.connect { [weak self] event in self?.receive(event) }
+        if let wifiUpdates {
+            wifiObservation = Task { [weak self] in
+                for await connected in wifiUpdates {
+                    self?.wifiAvailability = connected ? .available : .unavailable
+                }
+            }
+        }
+    }
+
+    deinit { wifiObservation?.cancel() }
+
+    var wifiOnlyEnabled: Bool { wifiOnly() }
+
+    private var networkPolicy: DownloadNetworkPolicy {
+        DownloadNetworkPolicy(wifiOnly: wifiOnlyEnabled, availability: wifiAvailability)
+    }
+
+    func canPrepareRemoteDownload() -> Bool {
+        admitsRemoteDownload(using: networkPolicy, automatic: false)
+    }
+
+    private func admitsRemoteDownload(using policy: DownloadNetworkPolicy, automatic: Bool) -> Bool {
+        guard let rejection = policy.rejection else { return true }
+        if !automatic { error = rejection }
+        return false
     }
 
     func transferIDs(for accountID: String) -> [String] {
@@ -232,6 +264,11 @@ final class DownloadLibrary {
             }
             return
         }
+        let isLocal = request.url?.isFileURL == true
+        let policy = networkPolicy
+        guard isLocal || admitsRemoteDownload(using: policy, automatic: automatic) else { return }
+        let request = isLocal ? request : policy.applyingRestriction(to: request)
+
         let savedChapters = PlaybackNavigationMetadata(chapters: chapters,
             runtime: runtimeTicks.flatMap { $0 > 0 ? Double($0) / 10_000_000 : nil }).chapters
         let transfer = Transfer(accountID: accountID, itemID: itemID, title: title, runtimeTicks: runtimeTicks,
@@ -241,7 +278,6 @@ final class DownloadLibrary {
                                 chapters: savedChapters.isEmpty ? nil : savedChapters,
                                 coverArtwork: AudiobookArtwork.validated(coverArtwork),
                                 presentationMetadata: presentationMetadata)
-        let isLocal = request.url?.isFileURL == true
         begin(transfer)
         if !isLocal, useBackgroundTransfer, let background, canUseBackgroundTransfer(for: request) {
             do {
@@ -425,6 +461,7 @@ final class DownloadLibrary {
 
     func retry(_ id: String, accountID: String, session: ServerSession?, localSource: URL? = nil) {
         guard let failure = failed(for: accountID).first(where: { $0.id == id }) else { return }
+        if let session, session.accountID == accountID, !canPrepareRemoteDownload() { return }
         if let session, session.accountID == accountID, session.kind == .plex {
             Task {
                 do {

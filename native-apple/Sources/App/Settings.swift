@@ -468,6 +468,16 @@ struct MoonfinSettingsView: View {
                     .accessibilityIdentifier("settings.screensaver")
                 }
             }
+            #if os(iOS)
+            Section("Downloads") {
+                NavigationLink {
+                    DownloadNetworkSettingsView()
+                } label: {
+                    Label("Download Settings", systemImage: "arrow.down.circle")
+                }
+                .accessibilityIdentifier("settings.downloads")
+            }
+            #endif
             Section("Playback") {
                 if let watchParties, watchParties.available {
                     NavigationLink {
