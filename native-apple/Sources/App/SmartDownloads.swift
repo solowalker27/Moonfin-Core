@@ -21,7 +21,13 @@ struct SmartDownloadEpisode: Decodable, Identifiable {
     let isMissing: Bool?
     let locationType: String?
     let premiereDate: String?
+    let productionYear: Int?
+    let officialRating: String?
     let playback: Playback?
+
+    var presentationMetadata: DownloadPresentationMetadata? {
+        DownloadPresentationMetadata(productionYear: productionYear, officialRating: officialRating)
+    }
 
     enum CodingKeys: String, CodingKey {
         case id = "Id"
@@ -32,6 +38,8 @@ struct SmartDownloadEpisode: Decodable, Identifiable {
         case isMissing = "IsMissing"
         case locationType = "LocationType"
         case premiereDate = "PremiereDate"
+        case productionYear = "ProductionYear"
+        case officialRating = "OfficialRating"
         case playback = "UserData"
     }
 

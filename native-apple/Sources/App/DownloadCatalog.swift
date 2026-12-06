@@ -18,8 +18,49 @@ struct DownloadEpisodeMetadata: Codable {
     }
 
     var numbering: String? {
-        guard let season, let episode else { return nil }
-        return "S\(season) E\(episode)"
+        switch (season, episode) {
+        case (let season?, let episode?): "S\(season) E\(episode)"
+        case (let season?, nil): "S\(season)"
+        case (nil, let episode?): "E\(episode)"
+        case (nil, nil): nil
+        }
+    }
+}
+
+struct DownloadPresentationMetadata: Codable, Equatable {
+    let productionYear: Int?
+    let officialRating: String?
+
+    init?(productionYear: Int?, officialRating: String?) {
+        let rating = officialRating?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.productionYear = productionYear
+        self.officialRating = rating.flatMap { $0.isEmpty ? nil : $0 }
+        if productionYear == nil && self.officialRating == nil { return nil }
+    }
+}
+
+extension DownloadedMedia {
+    func savedSubtitle(showSeriesName: Bool) -> String {
+        if mediaType == "Episode" || episodeMetadata != nil {
+            let series = episodeMetadata?.seriesName
+            let prefix = showSeriesName && series?.isEmpty == false ? series : nil
+            let suffix = showSeriesName ? nil : (quality ?? .original).title
+            return [prefix, episodeMetadata?.numbering, suffix].compactMap { $0 }.joined(separator: " • ")
+        }
+        return [presentationMetadata?.productionYear.map(String.init), presentationMetadata?.officialRating, savedTypeTitle]
+            .compactMap { $0 }.joined(separator: " • ")
+    }
+
+    private var savedTypeTitle: String? {
+        switch mediaType {
+        case "Movie": String(localized: "Movie")
+        case "MusicVideo": String(localized: "Music Video")
+        case "Video": String(localized: "Video")
+        case "Audio": String(localized: "Audio")
+        case "AudioBook", "Audiobook": String(localized: "Audiobook")
+        case "Book": String(localized: "Book")
+        default: mediaType.flatMap { $0.isEmpty ? nil : $0 }
+        }
     }
 }
 
@@ -52,6 +93,12 @@ struct DownloadCatalog {
         let id: String
         let title: String
         let episodes: [DownloadedMedia]
+
+        var savedSubtitle: String {
+            let year = episodes.first?.presentationMetadata?.productionYear
+            let count = episodes.count == 1 ? String(localized: "1 episode") : String(localized: "\(episodes.count) episodes")
+            return [year.map(String.init), count].compactMap { $0 }.joined(separator: " • ")
+        }
     }
 
     enum Row: Identifiable {
@@ -82,6 +129,10 @@ struct DownloadCatalog {
             case .item(let item): [item]
             case .series(let series): series.episodes
             }
+        }
+
+        func totalBytes(sizesByID: [String: Int64]) -> Int64 {
+            files.reduce(0) { $0 + sizesByID[$1.id, default: 0] }
         }
 
         func matches(_ query: String) -> Bool {
@@ -128,7 +179,7 @@ struct DownloadCatalog {
         let matching = unsortedRows(in: filter).filter { $0.matches(query) }.map { row in
             (row: row, name: row.title.lowercased(),
              latest: row.files.compactMap(\.downloadedAt).max() ?? emptyDate,
-             size: row.files.reduce(Int64(0)) { $0 + sizesByID[$1.id, default: 0] })
+             size: row.totalBytes(sizesByID: sizesByID))
         }
         return matching.sorted { lhs, rhs in
             switch sort {

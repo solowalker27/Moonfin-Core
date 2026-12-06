@@ -141,6 +141,7 @@ The fixture-based UI suite runs without a media server. The translated scenarios
 | Seerr Studios and Networks | Signed iPhone fixtures opened titles from page two, retried the exact failed studio page, and omitted blocked and duplicate results. The tvOS build passed. |
 | Seerr collections | A signed iPhone opened a collection from its movie, submitted eligible 4K requests, stopped at the server quota and refreshed the collection with the partial result. The tvOS build passed. |
 | Seerr server shelves | A signed iPhone fixture browsed a server-managed shelf across two pages, verified the blocklist and disabled-row handling, then pinned and opened the shelf from Home. |
+| Saved Downloads file details | Signed iPhone and iPad tests checked movie year, rating, type and file size, series counts and size, and season, episode and quality details. Focused tests checked metadata through interruption and retry, including older saved records. |
 | Saved Downloads multi-select | Signed iPhone and iPad tests canceled a three-file selection, deleted only a selected two-file series, and played the retained download. Focused unit tests covered stale file identities, profile scope and active transfers. The signed Apple TV build passed. |
 
 ## Verification criteria
@@ -166,6 +167,8 @@ The signed iPhone Pro Max regression at `26b35f1a5` passed 1,097 unit tests and 
 The signed iPad regression at `a89bf9115` passed 1,105 unit tests and two playback UI tests, covering streaming and offline playback. The test setup skipped 76 opt-in cases.
 
 The signed iPhone integration run on `78ab230f5` passed 15 focused unit tests and three UI tests covering download selection and both screensaver controls.
+
+Xcode 27.2 compiled the arm64 iPhone and iPad Release product for `20e758e62` using the device SDK.
 
 ## Live Jellyfin verification
 

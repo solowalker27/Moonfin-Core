@@ -16,6 +16,7 @@ struct FailedDownload: Codable, Identifiable {
     var quality: OfflineDownloadQuality? = nil
     var chapters: [PlaybackChapter]? = nil
     var coverArtwork: Data? = nil
+    var presentationMetadata: DownloadPresentationMetadata? = nil
 }
 
 struct DownloadedMedia: Codable, Identifiable {
@@ -40,6 +41,7 @@ struct DownloadedMedia: Codable, Identifiable {
     var offlineCaptions: [OfflineSubtitleRecord]? = nil
     var quality: OfflineDownloadQuality? = nil
     var chapters: [PlaybackChapter]? = nil
+    var presentationMetadata: DownloadPresentationMetadata? = nil
 
     var isBook: Bool { mediaType == "Book" }
 
@@ -90,6 +92,7 @@ final class DownloadLibrary {
         let quality: OfflineDownloadQuality?
         let chapters: [PlaybackChapter]?
         let coverArtwork: Data?
+        let presentationMetadata: DownloadPresentationMetadata?
 
         var id: String { "\(accountID)|\(itemID)" }
     }
@@ -209,7 +212,8 @@ final class DownloadLibrary {
         runtimeTicks: Int64?, mediaType: String, seriesID: String? = nil, automatic: Bool = false,
         episodeMetadata: DownloadEpisodeMetadata? = nil, mediaSourceID: String? = nil,
         quality: OfflineDownloadQuality = .original, useBackgroundTransfer: Bool = true,
-        chapters: [PlaybackChapter] = [], coverArtwork: Data? = nil
+        chapters: [PlaybackChapter] = [], coverArtwork: Data? = nil,
+        presentationMetadata: DownloadPresentationMetadata? = nil
     ) {
         let id = "\(accountID)|\(itemID)"
         if let item = items.first(where: { $0.id == id }) {
@@ -235,7 +239,8 @@ final class DownloadLibrary {
                                 episodeMetadata: episodeMetadata, mediaSourceID: mediaSourceID,
                                 quality: quality == .original ? nil : quality,
                                 chapters: savedChapters.isEmpty ? nil : savedChapters,
-                                coverArtwork: AudiobookArtwork.validated(coverArtwork))
+                                coverArtwork: AudiobookArtwork.validated(coverArtwork),
+                                presentationMetadata: presentationMetadata)
         let isLocal = request.url?.isFileURL == true
         begin(transfer)
         if !isLocal, useBackgroundTransfer, let background, canUseBackgroundTransfer(for: request) {
@@ -369,7 +374,7 @@ final class DownloadLibrary {
             itemID: transfer.itemID, runtimeTicks: transfer.runtimeTicks, mediaType: transfer.mediaType,
             seriesID: transfer.seriesID, automaticallyDownloaded: transfer.automatic, downloadedAt: .now,
             mediaSourceID: transfer.mediaSourceID, episodeMetadata: transfer.episodeMetadata, quality: transfer.quality,
-            chapters: transfer.chapters
+            chapters: transfer.chapters, presentationMetadata: transfer.presentationMetadata
         )
         let destination = file(for: item)
         let cover = artworkFile(for: item)
@@ -408,7 +413,7 @@ final class DownloadLibrary {
                 title: transfer.title, runtimeTicks: transfer.runtimeTicks, mediaType: transfer.mediaType,
                 seriesID: transfer.seriesID, episodeMetadata: transfer.episodeMetadata,
                 mediaSourceID: transfer.mediaSourceID, reason: reason, quality: transfer.quality, chapters: transfer.chapters,
-                coverArtwork: transfer.coverArtwork)
+                coverArtwork: transfer.coverArtwork, presentationMetadata: transfer.presentationMetadata)
             saveFailures(failedDownloads.filter { $0.id != transfer.id } + [failure])
         }
     }
@@ -452,7 +457,8 @@ final class DownloadLibrary {
                  runtimeTicks: failure.runtimeTicks, mediaType: failure.mediaType, seriesID: failure.seriesID,
                  episodeMetadata: failure.episodeMetadata, mediaSourceID: failure.mediaSourceID,
                  quality: failure.quality ?? .original, useBackgroundTransfer: useBackgroundTransfer,
-                 chapters: failure.chapters ?? [], coverArtwork: failure.coverArtwork)
+                 chapters: failure.chapters ?? [], coverArtwork: failure.coverArtwork,
+                 presentationMetadata: failure.presentationMetadata)
     }
 
     func discardFailure(_ id: String, accountID: String) {
@@ -792,7 +798,8 @@ final class DownloadLibrary {
                 download(
                     itemID: episode.id, title: episode.title, accountID: accountID, request: request,
                     runtimeTicks: episode.runtimeTicks, mediaType: "Episode", seriesID: seriesID, automatic: true,
-                    episodeMetadata: DownloadEpisodeMetadata(seriesName: subscription.title, season: episode.season, episode: episode.number)
+                    episodeMetadata: DownloadEpisodeMetadata(seriesName: subscription.title, season: episode.season, episode: episode.number),
+                    presentationMetadata: episode.presentationMetadata
                 )
             } catch {
                 smartErrors[accountID, default: [:]][seriesID] = error.localizedDescription
@@ -946,7 +953,7 @@ struct DownloadsView: View {
                 }
             }
             ForEach(rows) { row in
-                completedRow(row)
+                completedRow(row, sizesByID: summary.sizesByID)
             }
             if rows.isEmpty && !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !catalog.items.isEmpty {
                 ContentUnavailableView.search(text: search)
@@ -1034,7 +1041,7 @@ struct DownloadsView: View {
     }
 
     @ViewBuilder
-    private func completedRow(_ row: DownloadCatalog.Row) -> some View {
+    private func completedRow(_ row: DownloadCatalog.Row, sizesByID: [String: Int64]) -> some View {
         if selecting {
             selectionRow(row)
         } else {
@@ -1044,14 +1051,17 @@ struct DownloadsView: View {
                     DownloadSeriesView(library: library, accountID: accountID, series: series, play: play)
                 } label: {
                     LabeledContent {
-                        Text("\(series.episodes.count) episodes")
+                        DownloadFileSize(bytes: row.totalBytes(sizesByID: sizesByID))
                     } label: {
-                        Label(series.title, systemImage: "tv")
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label(series.title, systemImage: "tv")
+                            Text(series.savedSubtitle).font(.footnote).foregroundStyle(.secondary)
+                        }
                     }
                 }
                 .accessibilityIdentifier("downloads.series.\(series.id)")
             case .item(let item):
-                DownloadMediaRow(library: library, item: item, showSeriesName: true) {
+                DownloadMediaRow(library: library, item: item, showSeriesName: true, bytes: sizesByID[item.id]) {
                     if item.isBook { reading = item } else { play(item) }
                 }
             }
@@ -1100,7 +1110,8 @@ private struct DownloadSeriesView: View {
             ForEach(seasons.keys.sorted { ($0 ?? Int.max) < ($1 ?? Int.max) }, id: \.self) { season in
                 Section(season.map { $0 == 0 ? "Specials" : "Season \($0)" } ?? "Episodes") {
                     ForEach(seasons[season] ?? []) { episode in
-                        DownloadMediaRow(library: library, item: episode, showSeriesName: false) { play(episode) }
+                        DownloadMediaRow(library: library, item: episode, showSeriesName: false,
+                                         bytes: episode.localFileSize(in: library.folder)) { play(episode) }
                     }
                 }
             }
@@ -1116,23 +1127,23 @@ private struct DownloadMediaRow: View {
     let library: DownloadLibrary
     let item: DownloadedMedia
     let showSeriesName: Bool
+    let bytes: Int64?
     let open: () -> Void
 
-    private var subtitle: String {
-        let seriesName = showSeriesName ? item.episodeMetadata?.seriesName : nil
-        return [seriesName, item.episodeMetadata?.numbering].compactMap { $0 }.joined(separator: " · ")
-    }
-
     var body: some View {
+        let subtitle = item.savedSubtitle(showSeriesName: showSeriesName)
         Button(action: open) {
-            HStack {
+            LabeledContent {
+                HStack {
+                    DownloadFileSize(bytes: bytes)
+                    if item.bookmarkCompleted == true {
+                        Image(systemName: "checkmark.circle").foregroundStyle(.secondary).accessibilityHidden(true)
+                    }
+                }
+            } label: {
                 VStack(alignment: .leading, spacing: 4) {
                     Label(item.title, systemImage: item.isBook ? "book" : "play.circle")
                     if !subtitle.isEmpty { Text(subtitle).font(.footnote).foregroundStyle(.secondary) }
-                }
-                if item.bookmarkCompleted == true {
-                    Spacer()
-                    Image(systemName: "checkmark.circle").foregroundStyle(.secondary).accessibilityHidden(true)
                 }
             }
         }
@@ -1147,6 +1158,19 @@ private struct DownloadMediaRow: View {
                 }
                 .tint(.blue)
             }
+        }
+    }
+}
+
+private struct DownloadFileSize: View {
+    let bytes: Int64?
+
+    var body: some View {
+        if let bytes, bytes > 0 {
+            Text(bytes.formatted(.byteCount(style: .file)))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
         }
     }
 }

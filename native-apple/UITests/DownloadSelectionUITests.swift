@@ -13,17 +13,7 @@ final class DownloadSelectionUITests: XCTestCase {
         saveTitle("Landfall", id: "harbor-lights-pilot", in: app)
         saveTitle("Night Watch", id: "harbor-lights-night-watch", in: app)
         saveTitle("Silent Coast", id: "silent-coast", in: app)
-        let closeSearch = app.navigationBars["Search"].buttons["Close"].firstMatch
-        if closeSearch.isHittable {
-            tap(closeSearch, in: app)
-        } else {
-            let clear = app.searchFields.firstMatch.buttons["Clear text"].firstMatch
-            if clear.isHittable { tap(clear, in: app) }
-            let hideKeyboard = app.keyboards.buttons["Hide keyboard"].firstMatch
-            if hideKeyboard.isHittable { tap(hideKeyboard, in: app) }
-        }
-
-        selectTab("Downloads", in: app)
+        openDownloadsAfterSearch(in: app)
         XCTAssertTrue(app.navigationBars["Downloads"].waitForExistence(timeout: 10), app.debugDescription)
         let show = app.buttons["downloads.series.harbor-lights"].firstMatch
         tap(show, in: app)
@@ -55,6 +45,58 @@ final class DownloadSelectionUITests: XCTestCase {
         XCTAssertTrue(storage.label.contains("1 item"), app.debugDescription)
         tap(savedMovie, in: app)
         XCTAssertTrue(app.buttons["playback-close"].waitForExistence(timeout: 8), app.debugDescription)
+    }
+
+    @MainActor
+    func testDownloadedRowsShowOfflineMetadataQualityAndIndividualSizes() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo"]
+        app.launch()
+        selectTab("Search", in: app)
+        saveTitle("Silent Coast", id: "silent-coast", in: app)
+        saveTitle("Landfall", id: "harbor-lights-pilot", in: app)
+        openDownloadsAfterSearch(in: app)
+
+        let movie = app.buttons["downloads.item.silent-coast"].firstMatch
+        XCTAssertTrue(movie.waitForExistence(timeout: 8), app.debugDescription)
+        let movieText = visibleText(in: movie)
+        XCTAssertTrue(movieText.contains("2025 • PG • Movie"), movieText)
+        XCTAssertTrue(movieText.localizedCaseInsensitiveContains("KB"), movieText)
+
+        let show = app.buttons["downloads.series.harbor-lights"].firstMatch
+        XCTAssertTrue(show.waitForExistence(timeout: 8), app.debugDescription)
+        let showText = visibleText(in: show)
+        XCTAssertTrue(showText.contains("1 episode"), showText)
+        XCTAssertTrue(showText.localizedCaseInsensitiveContains("KB"), showText)
+        tap(show, in: app)
+
+        let episode = app.buttons["downloads.item.harbor-lights-pilot"].firstMatch
+        XCTAssertTrue(episode.waitForExistence(timeout: 8), app.debugDescription)
+        let episodeText = visibleText(in: episode)
+        XCTAssertTrue(episodeText.contains("S1 E1 • Original"), episodeText)
+        XCTAssertTrue(episodeText.localizedCaseInsensitiveContains("KB"), episodeText)
+    }
+
+    @MainActor
+    private func visibleText(in row: XCUIElement) -> String {
+        ([row.label, row.value as? String ?? ""] + row.staticTexts.allElementsBoundByIndex.map(\.label))
+            .joined(separator: " ")
+    }
+
+    @MainActor
+    private func openDownloadsAfterSearch(in app: XCUIApplication) {
+        let closeSearch = app.navigationBars["Search"].buttons["Close"].firstMatch
+        if closeSearch.isHittable {
+            tap(closeSearch, in: app)
+        } else {
+            let clear = app.searchFields.firstMatch.buttons["Clear text"].firstMatch
+            if clear.isHittable { tap(clear, in: app) }
+            let hideKeyboard = app.keyboards.buttons["Hide keyboard"].firstMatch
+            if hideKeyboard.isHittable { tap(hideKeyboard, in: app) }
+        }
+
+        selectTab("Downloads", in: app)
     }
 
     @MainActor

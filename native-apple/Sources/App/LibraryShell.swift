@@ -919,7 +919,8 @@ struct MoonfinLibraryShell: View {
             runtimeTicks: demo ? 180_000_000 : item.runtimeTicks,
             mediaType: chapters.isEmpty ? item.type : "AudioBook", seriesID: item.seriesID,
             episodeMetadata: DownloadEpisodeMetadata(item), mediaSourceID: item.preferredMediaSourceID,
-            quality: quality, useBackgroundTransfer: useBackgroundTransfer, chapters: chapters, coverArtwork: coverArtwork
+            quality: quality, useBackgroundTransfer: useBackgroundTransfer, chapters: chapters, coverArtwork: coverArtwork,
+            presentationMetadata: DownloadPresentationMetadata(productionYear: item.productionYear, officialRating: item.officialRating)
         )
     }
 
