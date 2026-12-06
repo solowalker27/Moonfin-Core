@@ -157,14 +157,8 @@ final class MoonfinUITests: XCTestCase {
             XCTAssertTrue(next.waitForExistence(timeout: timeout))
             next.tap()
         }
-        let preview = element("setup.detailStyle.preview", in: app)
-        XCTAssertTrue(preview.waitForExistence(timeout: timeout))
         for (id, label) in [("minimalist", "Minimalist"), ("stage", "Stage")] {
-            let choice = app.buttons["setup.detailStyle.style.\(id)"]
-            for _ in 0..<4 where !choice.isHittable { app.swipeUp() }
-            XCTAssertTrue(choice.isHittable)
-            choice.tap()
-            XCTAssertEqual(preview.value as? String, label)
+            chooseDetailStyle(id, title: label, in: app)
         }
         finishDetailSetup(in: app)
         let featured = app.buttons["catalog.featured"]
@@ -224,17 +218,8 @@ final class MoonfinUITests: XCTestCase {
             XCTAssertTrue(next.waitForExistence(timeout: timeout))
             next.tap()
         }
-        let preview = element("setup.detailStyle.preview", in: app)
-        let choices = app.scrollViews["setup.detailStyle.content"]
-        XCTAssertTrue(preview.waitForExistence(timeout: timeout))
         for (id, name) in [("premiere", "Premiere"), ("classic", "Classic")] {
-            let option = app.buttons["setup.detailStyle.style.\(id)"]
-            for _ in 0..<4 where !option.isHittable {
-                if id == "premiere" { choices.swipeUp() } else { choices.swipeDown() }
-            }
-            XCTAssertTrue(option.isHittable)
-            option.tap()
-            XCTAssertEqual(preview.value as? String, name)
+            chooseDetailStyle(id, title: name, in: app)
         }
         finishDetailSetup(in: app)
         let featured = app.buttons["catalog.featured"]
@@ -312,10 +297,7 @@ final class MoonfinUITests: XCTestCase {
 
     private func verifyTabbedSeries(style: String, title: String) {
         let app = launchDemoWithDetailStyle(style, title: title)
-        let series = app.buttons["catalog.item.harbor-lights"].firstMatch
-        for _ in 0..<5 where !series.isHittable { app.swipeUp() }
-        XCTAssertTrue(series.isHittable)
-        series.tap()
+        openDemoSeriesFromHome(in: app)
         XCTAssertTrue(element("detail.style.\(style)", in: app).waitForExistence(timeout: timeout))
         let episodes = app.buttons["detail.tabs.episodes"]
         for _ in 0..<5 where !episodes.isHittable { app.swipeUp() }
@@ -352,29 +334,58 @@ final class MoonfinUITests: XCTestCase {
             XCTAssertTrue(next.waitForExistence(timeout: timeout))
             next.tap()
         }
+        chooseDetailStyle(style, title: title, in: app)
+        finishDetailSetup(in: app)
+        return app
+    }
+
+    private func chooseDetailStyle(_ style: String, title: String, in app: XCUIApplication) {
         let option = app.buttons["setup.detailStyle.style.\(style)"]
         let setup = app.scrollViews["setup.detailStyle.content"]
         let footer = app.buttons["setup.detailStyle.continue"]
-        for _ in 0..<5 {
-            if option.isHittable && option.frame.midY < footer.frame.minY - 8 { break }
-            setup.swipeUp()
-        }
-        XCTAssertTrue(option.isHittable)
-        option.tap()
+        XCTAssertTrue(footer.waitForExistence(timeout: timeout))
+        let statusBar = app.statusBars.firstMatch
+        let top = statusBar.exists ? statusBar.frame.maxY : setup.frame.minY
+        tapVisibleCenter(of: option, scrolling: setup, top: top + 12, bottom: footer.frame.minY - 16)
         let preview = element("setup.detailStyle.preview", in: app)
+        for _ in 0..<4 where !preview.exists { setup.swipeDown() }
+        XCTAssertTrue(preview.exists, "The setup preview should remain available after selecting \(title).")
         let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", title), object: preview)
-        XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: timeout), .completed)
-        finishDetailSetup(in: app)
-        return app
+        XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: timeout), .completed, "Could not select \(title).")
+    }
+
+    private func openDemoSeriesFromHome(in app: XCUIApplication) {
+        let home = app.navigationBars["Home"]
+        XCTAssertTrue(home.waitForExistence(timeout: timeout))
+        let tabBar = app.tabBars.firstMatch
+        let bottom = tabBar.exists && tabBar.frame.midY > app.frame.midY ? tabBar.frame.minY : app.frame.maxY
+        tapVisibleCenter(of: app.buttons["catalog.item.harbor-lights"].firstMatch,
+                         scrolling: app, top: home.frame.maxY + 12, bottom: bottom - 12)
+    }
+
+    // XCTest can report a clipped control as hittable even when its center is behind the footer or tab bar.
+    private func tapVisibleCenter(of element: XCUIElement, scrolling scroll: XCUIElement, top: CGFloat, bottom: CGFloat) {
+        for _ in 0..<6 {
+            if element.exists {
+                let center = element.frame.midY
+                if center < top {
+                    scroll.swipeDown()
+                    continue
+                }
+                if center <= bottom && element.isHittable {
+                    element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                    return
+                }
+            }
+            scroll.swipeUp()
+        }
+        XCTFail("Could not reveal the center of \(element).")
     }
 
     // Flutter spotlight_section_modal_test.dart dismisses the section before opening a card's title.
     func testSpotlightSectionsDismissAndOpenSeasonAndEpisodeTitles() {
         let app = launchDemoWithDetailStyle("spotlight", title: "Spotlight")
-        let series = app.buttons["catalog.item.harbor-lights"].firstMatch
-        for _ in 0..<5 where !series.isHittable { app.swipeUp() }
-        XCTAssertTrue(series.isHittable)
-        series.tap()
+        openDemoSeriesFromHome(in: app)
         let title = element("detail.style.spotlight", in: app)
         XCTAssertTrue(title.waitForExistence(timeout: timeout))
         let seasonsCard = app.buttons["detail.spotlight.card.seasons"]
