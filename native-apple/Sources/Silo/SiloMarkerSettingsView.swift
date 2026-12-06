@@ -3,6 +3,7 @@ import SwiftUI
 struct SiloMarkerSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage(SiloMarkerPreferences.storageKey) private var raw = SiloMarkerPreferences.defaultValue
+    @AppStorage(SiloCreditSkip.replaceWithNextUpKey) private var replaceCreditsWithNextUp = false
 
     var body: some View {
         NavigationStack {
@@ -16,6 +17,10 @@ struct SiloMarkerSettingsView: View {
                         }
                         .accessibilityIdentifier("silo.marker-settings.\(kind.rawValue)")
                     }
+                }
+                Section {
+                    Toggle("Show Next Up During Credits", isOn: $replaceCreditsWithNextUp)
+                        .accessibilityIdentifier("silo.marker-settings.next-up")
                 }
             }
             .navigationTitle("Playback Settings")

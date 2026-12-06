@@ -24,8 +24,10 @@ extension SiloClient {
             version = defaultVersion
         }
         let seriesID = SiloEpisodeIdentity(item.id).flatMap { $0.matches(item) ? $0.seriesID : nil }
+        let creditTitleID = item.kind == .movie || item.kind == .episode ? item.id : nil
         let source = SiloPlaybackSource(fileID: version.id, catalogTitleID: item.id, seriesID: seriesID,
-                                        versions: versions, selectedEdition: version.id != defaultVersion.id)
+                                        creditTitleID: creditTitleID, versions: versions,
+                                        selectedEdition: version.id != defaultVersion.id)
         return try await beginPlayback(source, startSeconds: startSeconds, formFactor: formFactor, forProfile: profile)
     }
 
@@ -33,7 +35,8 @@ extension SiloClient {
                             formFactor: String = "phone") async throws -> SiloPlaybackSession {
         guard activeProfile == profile else { throw CancellationError() }
         guard let extra = parent.localExtras.first(where: { $0.id == extraID }) else { throw SiloClientError.playbackUnavailable }
-        let source = SiloPlaybackSource(fileID: extra.fileID, catalogTitleID: nil, seriesID: nil, versions: [], selectedEdition: false)
+        let source = SiloPlaybackSource(fileID: extra.fileID, catalogTitleID: nil, seriesID: nil, creditTitleID: nil,
+                                        versions: [], selectedEdition: false)
         return try await beginPlayback(source, startSeconds: 0, formFactor: formFactor, forProfile: profile)
     }
 
@@ -60,7 +63,8 @@ extension SiloClient {
             let media = try playerPlan(plan, sessionID: id, fallbackFileID: source.fileID, forProfile: profile)
             return SiloPlaybackSession(client: self, plan: media, decision: plan, start: body, sessionID: id,
                                        installationID: capabilities.installationID, profile: profile,
-                                       titleID: source.catalogTitleID, seriesID: source.seriesID, versions: source.versions,
+                                       titleID: source.catalogTitleID, seriesID: source.seriesID, creditTitleID: source.creditTitleID,
+                                       versions: source.versions,
                                        fixedFileID: fixedFileID)
         } catch {
             let body = try? JSONSerialization.data(withJSONObject: ["installation_id": capabilities.installationID,
@@ -100,6 +104,7 @@ private struct SiloPlaybackSource {
     let fileID: String
     let catalogTitleID: String?
     let seriesID: String?
+    let creditTitleID: String?
     let versions: [SiloFileVersion]
     let selectedEdition: Bool
 }
@@ -143,6 +148,7 @@ actor SiloPlaybackSession {
     private let profile: SiloClient.ProfileIdentity
     private let titleID: String?
     private let seriesID: String?
+    private let creditTitleID: String?
     private let fixedFileID: String?
     private let start: Data
     private var audioByFileID: [String: [SiloAudioTrack]]
@@ -157,10 +163,14 @@ actor SiloPlaybackSession {
     private var downloadingRemoteSubtitle = false
     private var sequence = 0
     private var stopping: Task<Void, Error>?
+    private var stopRequiredConfirmation = false
+    private var terminalCreditPlan: UUID?
+    private var didAttemptCreditWatched = false
 
     fileprivate init(client: SiloClient, plan: SiloPlaybackPlan, decision: SiloPlaybackDecision.Plan, start: Data,
                      sessionID: String, installationID: String, profile: SiloClient.ProfileIdentity,
-                     titleID: String?, seriesID: String?, versions: [SiloFileVersion], fixedFileID: String?) {
+                     titleID: String?, seriesID: String?, creditTitleID: String?,
+                     versions: [SiloFileVersion], fixedFileID: String?) {
         self.client = client
         self.plan = plan
         currentPlan = plan
@@ -171,6 +181,7 @@ actor SiloPlaybackSession {
         self.profile = profile
         self.titleID = titleID
         self.seriesID = seriesID
+        self.creditTitleID = creditTitleID
         self.fixedFileID = fixedFileID
         audioByFileID = versions.reduce(into: [:]) { choices, version in
             choices[version.id] = choices[version.id] ?? version.indexedAudioTracks
@@ -378,15 +389,46 @@ actor SiloPlaybackSession {
         return media
     }
 
-    func progress(playerSeconds: Double, paused: Bool) async throws {
+    func acknowledgeCreditSkip(_ marker: SiloPlaybackMarker, playerSeconds: Double, playerDuration: Double,
+                               paused: Bool, for plan: SiloPlaybackPlan) async throws {
+        try checkPlan(plan)
+        let skip = SiloCreditSkip(marker: marker, offset: currentPlan.timelineOffset, playerDuration: playerDuration)
+        guard creditTitleID != nil, skip.reachedTarget(playerSeconds: playerSeconds),
+              markersByFileID[currentPlan.fileID]?.markers(sourceDuration: skip.sourceDuration).contains(marker) == true
+        else { throw CancellationError() }
+
+        try await progress(playerSeconds: playerSeconds, paused: paused, timeout: 5)
+        try checkPlan(plan)
+        if skip.isTerminal {
+            terminalCreditPlan = plan.subtitleRevision
+        } else {
+            await recordCreditWatched()
+        }
+    }
+
+    func markStoppedCreditSkip(for plan: SiloPlaybackPlan) async {
+        guard !Task.isCancelled, terminalCreditPlan == plan.subtitleRevision,
+              currentPlan.subtitleRevision == plan.subtitleRevision, stopRequiredConfirmation, let stopping,
+              (try? await stopping.value) != nil else { return }
+        await recordCreditWatched()
+    }
+
+    private func recordCreditWatched() async {
+        guard !Task.isCancelled, !didAttemptCreditWatched, let creditTitleID else { return }
+        didAttemptCreditWatched = true
+        _ = try? await client.send(["watched", creditTitleID], method: "POST", retryUnauthorized: false,
+                                   timeout: 5, forProfile: profile)
+    }
+
+    func progress(playerSeconds: Double, paused: Bool, timeout: TimeInterval? = nil) async throws {
         guard stopping == nil, !isReplanning, playerSeconds.isFinite else { return }
         let body = try sample(playerSeconds: playerSeconds, paused: paused)
         do {
-            try await client.send(["playback", sessionID, "progress"], method: "POST", body: body, forProfile: profile)
+            try await client.send(["playback", sessionID, "progress"], method: "POST", body: body, timeout: timeout, forProfile: profile)
         } catch SiloClientError.http(409) {
             guard stopping == nil, !isReplanning else { return }
             try await client.send(["playback", sessionID, "progress"], method: "POST",
-                body: sample(playerSeconds: playerSeconds, paused: paused), forProfile: profile)
+                body: sample(playerSeconds: playerSeconds, paused: paused), timeout: timeout, forProfile: profile)
         }
     }
 
@@ -422,6 +464,7 @@ actor SiloPlaybackSession {
             }
         }
         stopping = task
+        stopRequiredConfirmation = requireConfirmedStop
         try await task.value
     }
 

@@ -2115,6 +2115,128 @@ final class SiloPlaybackUITests: XCTestCase {
         XCTAssertEqual(stopped.unexpected, 0)
     }
 
+    @MainActor
+    func testSiloCreditSkipsCompleteOnlyTheAuthorizedTitleAndAdvanceAfterStop() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_CREDIT_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run the local Silo credits fixture.")
+        }
+        struct Receipt: Decodable {
+            struct Progress: Decodable {
+                let session: String
+                let position: Double
+                let status: Int
+            }
+            struct Watched: Decodable {
+                let item: String
+                let session: String
+                let status: Int
+            }
+            let events: [SiloSeasonQueueReceipt.Event]
+            let media: [String: Int]
+            let markers: [String]
+            let progress: [Progress]
+            let watched: [Watched]
+            let unexpected: Int
+        }
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/credits"))
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func waitFor(_ description: String, matching predicate: (Receipt) -> Bool) async throws -> Receipt {
+            var state = try await receipt()
+            for _ in 0..<48 where !predicate(state) {
+                try await Task.sleep(for: .milliseconds(250))
+                state = try await receipt()
+            }
+            XCTAssertTrue(predicate(state), description)
+            return state
+        }
+
+        continueAfterFailure = false
+        let app = signIntoCredentialFixture(at: address, additionalArguments: [
+            "-siloMediaSegmentActions", "outro:askToSkip", "-siloCreditsReplaceWithNextUp", "YES", "-autoplayNextEpisode", "NO"
+        ])
+        let close = app.buttons["silo.playback.close"]
+        let skip = app.buttons["silo.playback.skip-marker"]
+        func play(_ title: String, series: Bool = false) {
+            tap(app.descendants(matching: .any)["silo.title.\(title)"].firstMatch)
+            tap(app.buttons[series ? "silo.series.play" : "silo.play"])
+        }
+        func returnToCatalog(_ session: String) async throws {
+            tap(close)
+            _ = try await waitFor("This player should stop its own session.") {
+                $0.events.last?.kind == "stop" && $0.events.last?.session == session
+            }
+            XCTAssertTrue(close.waitForNonExistence(timeout: 8))
+            tap(app.navigationBars.buttons.firstMatch)
+        }
+
+        tap(app.buttons["silo.library.1"])
+        play("movie-credit-partial")
+        XCTAssertTrue(skip.waitForExistence(timeout: 12))
+        let before = try await receipt()
+        XCTAssertTrue(before.watched.isEmpty, "Showing a credit prompt cannot change watched state.")
+        XCTAssertEqual(skip.label, "Skip Credits")
+        tap(skip)
+        let partial = try await waitFor("A real seek across partial credits must mark the exact current title watched.") {
+            $0.watched.contains { $0.item == "movie-credit-partial" && $0.status == 204 }
+        }
+        XCTAssertEqual(partial.events.map(\.kind), ["start", "watched"])
+        XCTAssertGreaterThan(partial.media["partial"] ?? 0, 0)
+        XCTAssertTrue(close.exists, "A post-credit scene keeps playing in the same session.")
+        try await returnToCatalog("partial")
+
+        play("movie-credit-progress-denied")
+        tap(skip)
+        let progressDenied = try await waitFor("The fixture must deny the actual progress report following the seek.") {
+            $0.progress.contains { $0.session == "progress-denied" && $0.status == 403 }
+        }
+        XCTAssertFalse(progressDenied.watched.contains { $0.session == "progress-denied" })
+        try await returnToCatalog("progress-denied")
+
+        play("movie-credit-watched-denied")
+        tap(skip)
+        let watchedDenied = try await waitFor("A refused watched write must be sent once.") {
+            $0.watched.contains { $0.item == "movie-credit-watched-denied" && $0.status == 403 }
+        }
+        XCTAssertEqual(watchedDenied.watched.filter { $0.session == "watched-denied" }.count, 1)
+        XCTAssertTrue(close.exists)
+        try await returnToCatalog("watched-denied")
+
+        play("movie-credit-terminal")
+        tap(skip)
+        let terminal = try await waitFor("Terminal movie credits must stop and mark that movie without starting anything else.") {
+            $0.watched.contains { $0.item == "movie-credit-terminal" && $0.status == 204 }
+        }
+        XCTAssertEqual(terminal.events.suffix(3).map { "\($0.kind):\($0.session)" },
+                       ["start:solo-finale", "stop:solo-finale", "watched:solo-finale"])
+        XCTAssertTrue(close.waitForNonExistence(timeout: 10))
+        tap(app.navigationBars.buttons.firstMatch)
+
+        play("series-imdb-tt951", series: true)
+        let next = app.buttons["silo.playback.next-up"]
+        XCTAssertTrue(next.waitForExistence(timeout: 15), "Terminal credits should offer the exact authorized next episode when configured.")
+        XCTAssertTrue(app.staticTexts["Authorized Next Episode"].exists)
+        let beforeNext = try await receipt()
+        XCTAssertFalse(beforeNext.watched.contains { $0.session == "finale" })
+        tap(next)
+        let advanced = try await waitFor("The confirmed stop must precede the exact next episode's own media.") {
+            ($0.media["next"] ?? 0) > 0
+        }
+        XCTAssertEqual(advanced.events.suffix(4).map { "\($0.kind):\($0.session)" },
+                       ["start:finale", "stop:finale", "watched:finale", "start:next"])
+        XCTAssertEqual(advanced.events.last?.position, 0)
+        XCTAssertGreaterThan(advanced.events.last(where: { $0.kind == "stop" && $0.session == "finale" })?.position ?? 0, 156)
+        XCTAssertEqual(advanced.watched.filter { $0.session == "finale" }.map(\.item), ["episode-imdb-tt951-1-1"])
+        XCTAssertFalse(advanced.watched.contains { $0.session == "progress-denied" || $0.session == "next" })
+        XCTAssertEqual(advanced.unexpected, 0)
+        tap(close)
+        _ = try await waitFor("The replacement remains normally closeable.") {
+            $0.events.last?.kind == "stop" && $0.events.last?.session == "next"
+        }
+    }
+
     private struct SiloSeasonQueueReceipt: Decodable {
         struct Event: Decodable {
             let kind: String

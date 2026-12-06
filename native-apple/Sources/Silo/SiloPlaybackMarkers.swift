@@ -163,17 +163,23 @@ struct SiloMarkerPlaybackState {
 
     private var consumed = Set<SiloPlaybackMarker>()
     private var previousPosition: Double?
+    private var jumpedIntoCredits = false
+
+    mutating func recordTimeJump() {
+        jumpedIntoCredits = true
+    }
 
     mutating func decision(at position: Double, in markers: [SiloPlaybackMarker], preferences: SiloMarkerPreferences) -> Decision {
         if let previousPosition, position < previousPosition {
             consumed = consumed.filter { position > $0.start }
         }
         previousPosition = position
-        guard let marker = markers.first(where: { $0.start <= position && position < $0.end }),
-              !consumed.contains(marker) else { return .none }
+        let active = markers.first { $0.start <= position && position < $0.end }
+        if active?.kind != .credits { jumpedIntoCredits = false }
+        guard let marker = active, !consumed.contains(marker) else { return .none }
         let action = preferences[marker.kind]
         guard let minimum = action.minimumDuration, marker.end - marker.start >= minimum else { return .none }
-        if action == .prompt { return .prompt(marker) }
+        if action == .prompt || (marker.kind == .credits && jumpedIntoCredits) { return .prompt(marker) }
         consume(marker)
         return .automatic(marker)
     }

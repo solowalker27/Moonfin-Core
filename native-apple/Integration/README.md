@@ -129,6 +129,8 @@ Use the same looped MP4 with `python3 native-apple/Integration/run-silo-track-pr
 
 Use the looped MP4 with `python3 native-apple/Integration/run-silo-marker-fixture.py --media /tmp/moonfin-episode-browser.mp4`. Set `TEST_RUNNER_MOONFIN_SILO_MARKER_FIXTURE_URL` for `SiloPlaybackUITests/testSiloMarkerSkipsUseTheEffectiveFileAndSourceTimeline`. The signed playback uses a requested file and a distinct effective file, two intro prompts, an automatic recap skip, and a disabled preview. The fixture checks each actual seek on the source clock.
 
+Use the looped MP4 with `python3 native-apple/Integration/run-silo-credit-fixture.py --media /tmp/moonfin-episode-browser.mp4`. Set `TEST_RUNNER_MOONFIN_SILO_CREDIT_FIXTURE_URL` for `SiloPlaybackUITests/testSiloCreditSkipsCompleteOnlyTheAuthorizedTitleAndAdvanceAfterStop`. The signed fixture verifies a real credit seek and accepted progress before recording watched state, denied progress and watched requests, the terminal movie exit, and explicit Next Up after the exact episode’s confirmed stop.
+
 Run `MoonfinNativeUITests/SiloCuratedHomeUITests` with the same fixture to verify discovering and enabling a server-curated section for the signed-in profile.
 
 ## Custom Home rows fixture

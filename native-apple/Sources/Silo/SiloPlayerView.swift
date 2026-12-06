@@ -49,6 +49,12 @@ private struct SiloPlayerView: View {
         var id: UUID { plan.subtitleRevision }
     }
 
+    private struct CreditNextUpRequest: Equatable {
+        let marker: SiloPlaybackMarker
+        let planID: UUID
+        let episode: SiloEpisodeBrowserRequest
+    }
+
     let client: SiloClient
     let presentation: SiloPlayerPresentation
     let onSessionError: (any Error) -> Bool
@@ -59,6 +65,7 @@ private struct SiloPlayerView: View {
     @AppStorage(CaptionAppearance.storageKey) private var captionAppearanceData = Data()
     @AppStorage("autoplayNextEpisode") private var autoplayNextEpisode = true
     @AppStorage(SiloMarkerPreferences.storageKey) private var markerActions = SiloMarkerPreferences.defaultValue
+    @AppStorage(SiloCreditSkip.replaceWithNextUpKey) private var replaceCreditsWithNextUp = false
     @State private var advanceOperation: Task<Void, Never>?
     @State private var showEpisodes = false
     @State private var player = AVPlayer()
@@ -86,6 +93,9 @@ private struct SiloPlayerView: View {
     @State private var markerState = SiloMarkerPlaybackState()
     @State private var markerPrompt: SiloPlaybackMarker?
     @State private var markerSeek: Task<Void, Never>?
+    @State private var isSeekingPastCredits = false
+    @State private var endedDuringCreditSeek = false
+    @State private var creditNextUp: (request: CreditNextUpRequest, next: SiloQueuedEpisode)?
     @State private var errorMessage: String?
     @State private var isPreparing = true
     @State private var hasPlayed = false
@@ -101,6 +111,13 @@ private struct SiloPlayerView: View {
               title.kind == .movie || title.kind == .episode,
               SiloMarkerPreferences(raw: markerActions).needsMarkers else { return nil }
         return activePlan?.subtitleRevision
+    }
+
+    private var creditNextUpRequest: CreditNextUpRequest? {
+        guard replaceCreditsWithNextUp, let marker = markerPrompt, marker.kind == .credits, let plan = activePlan,
+              let duration = player.currentItem?.duration.seconds, let episode = episodeBrowserRequest,
+              SiloCreditSkip(marker: marker, offset: plan.timelineOffset, playerDuration: duration).isTerminal else { return nil }
+        return CreditNextUpRequest(marker: marker, planID: plan.subtitleRevision, episode: episode)
     }
 
     var body: some View {
@@ -144,11 +161,34 @@ private struct SiloPlayerView: View {
         }
         .overlay(alignment: .bottomTrailing) {
             if let markerPrompt {
-                Button(markerPrompt.kind.skipTitle, systemImage: "forward.end.fill") { skipMarker(markerPrompt) }
-                    .buttonStyle(.glassProminent)
-                    .accessibilityIdentifier("silo.playback.skip-marker")
-                    .padding(.trailing)
-                    .padding(.bottom, 68)
+                Group {
+                    if let creditNextUp, creditNextUp.request == creditNextUpRequest {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Next Up").font(.subheadline).foregroundStyle(.secondary)
+                            Text(creditNextUp.next.title.title).font(.headline)
+                            HStack {
+                                Button("Play Next Episode", systemImage: "play.fill") {
+                                    skipMarker(markerPrompt, nextEpisodeID: creditNextUp.next.title.id)
+                                }
+                                .buttonStyle(.glassProminent)
+                                .accessibilityIdentifier("silo.playback.next-up")
+                                Button("Keep Watching") {
+                                    markerState.consume(markerPrompt)
+                                    self.markerPrompt = nil
+                                }
+                                .buttonStyle(.glass)
+                            }
+                        }
+                        .padding()
+                        .background(.regularMaterial, in: .rect(cornerRadius: 18))
+                    } else {
+                        Button(markerPrompt.kind.skipTitle, systemImage: "forward.end.fill") { skipMarker(markerPrompt) }
+                            .buttonStyle(.glassProminent)
+                            .accessibilityIdentifier("silo.playback.skip-marker")
+                    }
+                }
+                .padding(.trailing)
+                .padding(.bottom, 68)
             }
         }
         .overlay(alignment: .topLeading) {
@@ -292,13 +332,19 @@ private struct SiloPlayerView: View {
         .task { await open() }
         .task(id: activePlan?.subtitleRevision) { await loadAudioChoices() }
         .task(id: markerPlanID) { await loadMarkers() }
+        .task(id: creditNextUpRequest) { await loadCreditNextUp() }
         .onDisappear {
             advanceOperation?.cancel()
             close()
         }
         .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { event in
             guard let item = event.object as? AVPlayerItem, item === player.currentItem, !didClose else { return }
-            finishEpisode()
+            if isSeekingPastCredits { endedDuringCreditSeek = true }
+            else { finishEpisode() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemTimeJumped)) { event in
+            guard let item = event.object as? AVPlayerItem, item === player.currentItem, !didClose, markerSeek == nil else { return }
+            markerState.recordTimeJump()
         }
     }
 
@@ -331,7 +377,7 @@ private struct SiloPlayerView: View {
             timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 10, preferredTimescale: 1_000),
                                                           queue: .main) { time in
                 Task { @MainActor in
-                    guard !didClose, !isChangingPlaybackPlan, player.timeControlStatus == .playing,
+                    guard !didClose, !isChangingPlaybackPlan, markerSeek == nil, player.timeControlStatus == .playing,
                           time.seconds.isFinite else { return }
                     hasPlayed = true
                     await reportProgress(result, playerSeconds: time.seconds, paused: false)
@@ -340,7 +386,7 @@ private struct SiloPlayerView: View {
             pauseObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { observed, _ in
                 let status = observed.timeControlStatus
                 Task { @MainActor in
-                    guard !didClose, !isChangingPlaybackPlan else { return }
+                    guard !didClose, !isChangingPlaybackPlan, markerSeek == nil else { return }
                     if status == .playing { hasPlayed = true }
                     if status == .paused, hasPlayed {
                         await reportProgress(result, playerSeconds: player.currentTime().seconds, paused: true)
@@ -678,42 +724,75 @@ private struct SiloPlayerView: View {
         }
     }
 
-    private func skipMarker(_ marker: SiloPlaybackMarker) {
+    private func loadCreditNextUp() async {
+        guard let request = creditNextUpRequest, case .catalog(let title, _, _, _, _) = presentation,
+              let next = try? await client.nextPlaybackEpisode(after: title, in: request.episode.scope,
+                                                                forProfile: request.episode.profile),
+              !Task.isCancelled, !didClose, creditNextUpRequest == request else { return }
+        creditNextUp = (request, next)
+    }
+
+    private func skipMarker(_ marker: SiloPlaybackMarker, nextEpisodeID: String? = nil) {
         guard !didClose, !isChangingPlaybackPlan, markerSeek == nil, let playback, let plan = activePlan else { return }
         let playerTime = player.currentTime().seconds
         let duration = player.currentItem?.duration.seconds ?? .nan
+        let initialSource = plan.sourcePosition(playerTime)
         guard let target = marker.playerTarget(offset: plan.timelineOffset, duration: duration, position: playerTime),
-              marker.start <= plan.sourcePosition(playerTime), plan.sourcePosition(playerTime) < marker.end else { return }
+              marker.start <= initialSource, initialSource < marker.end else { return }
         markerState.consume(marker)
         markerPrompt = nil
+        isSeekingPastCredits = marker.kind == .credits
         markerSeek = Task {
-            defer { markerSeek = nil }
+            defer {
+                markerSeek = nil
+                isSeekingPastCredits = false
+                let reachedNaturalEnd = endedDuringCreditSeek
+                endedDuringCreditSeek = false
+                if reachedNaturalEnd, !didClose { finishEpisode() }
+            }
             let sought = await player.seek(to: CMTime(seconds: target, preferredTimescale: 1_000),
                                            toleranceBefore: .zero, toleranceAfter: .zero)
             guard sought, !Task.isCancelled, !didClose, activePlan?.subtitleRevision == plan.subtitleRevision else { return }
             let landed = player.currentTime().seconds
-            if landed.isFinite {
-                await reportProgress(playback, playerSeconds: landed, paused: player.timeControlStatus == .paused)
+            guard landed.isFinite else { return }
+            let paused = player.timeControlStatus == .paused
+            if marker.kind != .credits {
+                await reportProgress(playback, playerSeconds: landed, paused: paused)
+                return
+            }
+            let skip = SiloCreditSkip(marker: marker, offset: plan.timelineOffset, playerDuration: duration)
+            guard (try? await playback.acknowledgeCreditSkip(marker, playerSeconds: landed, playerDuration: duration,
+                                                            paused: paused, for: plan)) != nil,
+                  skip.isTerminal, !Task.isCancelled, !didClose, activePlan?.subtitleRevision == plan.subtitleRevision else { return }
+
+            markerSeek = nil
+            stopThenAdvance(forProfile: episodeBrowserRequest?.profile, afterStop: {
+                await playback.markStoppedCreditSkip(for: plan)
+            }) {
+                try await resolveFollowingEpisode(expectedID: nextEpisodeID)
             }
         }
     }
 
     private func finishEpisode() {
-        guard hasPlayed, !isChangingPlaybackPlan, autoplayNextEpisode, let request = episodeBrowserRequest,
-              case .catalog(let title, _, _, _, _) = presentation else {
+        guard hasPlayed, !isChangingPlaybackPlan, autoplayNextEpisode, let request = episodeBrowserRequest else {
             close()
             dismiss()
             return
         }
-        stopThenAdvance(forProfile: request.profile) {
-            guard autoplayNextEpisode,
-                  let next = try await client.nextPlaybackEpisode(after: title, in: request.scope, forProfile: request.profile),
-                  autoplayNextEpisode else { return nil }
-            return .catalog(next.title, start: 0, selectedFileID: nil, forProfile: request.profile, seasonContext: next.scope)
-        }
+        stopThenAdvance(forProfile: request.profile) { try await resolveFollowingEpisode() }
     }
 
-    private func stopThenAdvance(forProfile profile: SiloClient.ProfileIdentity,
+    private func resolveFollowingEpisode(expectedID: String? = nil) async throws -> SiloPlayerPresentation? {
+        guard expectedID != nil || autoplayNextEpisode, let request = episodeBrowserRequest,
+              case .catalog(let title, _, _, _, _) = presentation,
+              let next = try await client.nextPlaybackEpisode(after: title, in: request.scope, forProfile: request.profile),
+              expectedID.map({ $0 == next.title.id }) ?? autoplayNextEpisode else { return nil }
+        return .catalog(next.title, start: 0, selectedFileID: nil, forProfile: request.profile, seasonContext: next.scope)
+    }
+
+    private func stopThenAdvance(forProfile profile: SiloClient.ProfileIdentity?,
+                                 afterStop: @escaping () async -> Void = {},
                                  resolve: @escaping () async throws -> SiloPlayerPresentation?) {
         guard let stop = close(requireConfirmedStop: true) else {
             dismiss()
@@ -722,6 +801,8 @@ private struct SiloPlayerView: View {
         advanceOperation = Task {
             do {
                 try await stop.value
+                try Task.checkCancellation()
+                await afterStop()
                 try Task.checkCancellation()
                 if let next = try await resolve(), await client.activeProfile == profile {
                     try Task.checkCancellation()
@@ -754,6 +835,7 @@ private struct SiloPlayerView: View {
         if let markerObserver { player.removeTimeObserver(markerObserver) }
         markerObserver = nil
         markerPrompt = nil
+        creditNextUp = nil
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
         let position = hasPlayed ? player.currentTime().seconds : nil
