@@ -55,12 +55,16 @@ struct DownloadedMedia: Codable, Identifiable {
     }
 
     static func available(_ records: [Self], in folder: URL) -> [Self] {
-        records.filter { record in
-            guard record.fileName == URL(fileURLWithPath: record.fileName).lastPathComponent else { return false }
-            let url = folder.appendingPathComponent(record.fileName)
-            let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
-            return values?.isRegularFile == true && values?.isSymbolicLink != true && (values?.fileSize ?? 0) > 0
-        }
+        records.filter { $0.localFileSize(in: folder) != nil }
+    }
+
+    func localFileSize(in folder: URL) -> Int64? {
+        guard fileName == URL(fileURLWithPath: fileName).lastPathComponent else { return nil }
+        let url = folder.appendingPathComponent(fileName)
+        let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
+        guard values?.isRegularFile == true, values?.isSymbolicLink != true,
+              let size = values?.fileSize, size > 0 else { return nil }
+        return Int64(size)
     }
 }
 
@@ -169,6 +173,19 @@ final class DownloadLibrary {
 
     func items(for accountID: String) -> [DownloadedMedia] {
         items.filter { $0.accountID == accountID }
+    }
+
+    struct StorageSummary {
+        var itemCount = 0
+        var totalBytes: Int64 = 0
+    }
+
+    func storageSummary(for accountID: String) -> StorageSummary {
+        items(for: accountID).reduce(into: StorageSummary()) { summary, item in
+            guard let size = item.localFileSize(in: folder) else { return }
+            summary.itemCount += 1
+            summary.totalBytes += size
+        }
     }
 
     func file(for item: DownloadedMedia) -> URL {
@@ -538,6 +555,10 @@ final class DownloadLibrary {
         noteWatch(itemID: itemID, accountID: accountID, pendingSync: true)
     }
 
+    func cancelAllTransfers(for accountID: String) {
+        transferIDs(for: accountID).forEach { cancel($0) }
+    }
+
     func cancel(_ id: String) {
         if let transfer = transferDetails[id], let seriesID = transfer.seriesID {
             skipEpisode(transfer.itemID, seriesID: seriesID, accountID: transfer.accountID)
@@ -855,6 +876,16 @@ struct DownloadsView: View {
         let filters = catalog.filters
         let filter = filters.contains(selectedFilter) ? selectedFilter : .all
         List {
+            Section {
+                DownloadStorageRow(summary: library.storageSummary(for: accountID))
+                NavigationLink {
+                    ActiveDownloadsView(library: library, accountID: accountID)
+                } label: {
+                    Label("Active Downloads", systemImage: "arrow.down.circle")
+                }
+                .badge(transfers.count)
+                .accessibilityIdentifier("downloads.active.open")
+            }
             if let session, !smartSubscriptions.isEmpty {
                 Section("Smart Downloads") {
                     ForEach(smartSubscriptions) { subscription in
@@ -871,26 +902,6 @@ struct DownloadsView: View {
                             }
                         }
                         .accessibilityIdentifier("downloads.smart.\(subscription.seriesID)")
-                    }
-                }
-            }
-            if !transfers.isEmpty {
-                Section("In Progress") {
-                    ForEach(transfers, id: \.self) { id in
-                        HStack {
-                            if let fraction = library.transferProgress[id] {
-                                ProgressView(value: fraction) {
-                                    Text(library.transfers[id, default: "Downloading"])
-                                }
-                            } else {
-                                ProgressView()
-                                Text(library.transfers[id, default: "Downloading"])
-                                Spacer()
-                            }
-                            Button("Cancel", systemImage: "xmark.circle") { library.cancel(id) }
-                                .labelStyle(.iconOnly)
-                                .buttonStyle(.borderless)
-                        }
                     }
                 }
             }
@@ -938,6 +949,14 @@ struct DownloadsView: View {
                     if item.isBook { reading = item } else { play(item) }
                 }
             }
+            if transfers.isEmpty && catalog.items.isEmpty && smartSubscriptions.isEmpty && failures.isEmpty {
+                ContentUnavailableView(
+                    "No Downloads", systemImage: "arrow.down.circle",
+                    description: Text("Download a title to use without an internet connection.")
+                )
+                .listRowBackground(Color.clear)
+                .accessibilityIdentifier("downloads.empty")
+            }
         }
         .toolbar {
             if filters.count > 1 {
@@ -949,15 +968,6 @@ struct DownloadsView: View {
                     Label("Filter Downloads", systemImage: "line.3.horizontal.decrease")
                 }
                 .accessibilityIdentifier("downloads.filter")
-            }
-        }
-        .overlay {
-            if transfers.isEmpty && catalog.items.isEmpty && smartSubscriptions.isEmpty && failures.isEmpty {
-                ContentUnavailableView(
-                    "No Downloads", systemImage: "arrow.down.circle",
-                    description: Text("Download a title to use without an internet connection.")
-                )
-                .accessibilityIdentifier("downloads.empty")
             }
         }
         .navigationTitle("Downloads")
