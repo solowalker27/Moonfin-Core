@@ -204,6 +204,7 @@ struct SiloTitle: Decodable, Identifiable, Sendable {
     let rating: String?
     let seriesTitle: String?
     let seriesID: String?
+    let playContentID: String?
     let progressUpdatedAt: String?
     let seasonNumber: Int?
     let episodeNumber: Int?
@@ -226,6 +227,7 @@ struct SiloTitle: Decodable, Identifiable, Sendable {
         case rating = "content_rating"
         case seriesTitle = "series_title"
         case seriesID = "series_id"
+        case playContentID = "play_content_id"
         case progressUpdatedAt = "progress_updated_at"
         case seasonNumber = "season_number"
         case episodeNumber = "episode_number"
@@ -265,6 +267,7 @@ struct SiloTitle: Decodable, Identifiable, Sendable {
         rating = try values.decodeIfPresent(String.self, forKey: .rating)
         seriesTitle = try values.decodeIfPresent(String.self, forKey: .seriesTitle)
         seriesID = try? values.identifier(forKey: .seriesID)
+        playContentID = try? values.identifier(forKey: .playContentID)
         progressUpdatedAt = try? values.decode(String.self, forKey: .progressUpdatedAt)
         seasonNumber = try values.decodeIfPresent(Int.self, forKey: .seasonNumber)
         episodeNumber = try values.decodeIfPresent(Int.self, forKey: .episodeNumber)

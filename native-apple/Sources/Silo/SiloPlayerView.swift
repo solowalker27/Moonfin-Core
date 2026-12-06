@@ -2,19 +2,19 @@ import AVKit
 import SwiftUI
 
 enum SiloPlayerPresentation: Identifiable {
-    case catalog(SiloTitle, start: Double, selectedFileID: String?)
+    case catalog(SiloTitle, start: Double, selectedFileID: String?, forProfile: SiloClient.ProfileIdentity? = nil)
     case extra(SiloLocalExtra, parent: SiloTitle, profile: SiloClient.ProfileIdentity)
 
     var id: String {
         switch self {
-        case .catalog(let title, _, _): title.id
+        case .catalog(let title, _, _, _): title.id
         case .extra(let extra, _, _): extra.id
         }
     }
 
     var title: String {
         switch self {
-        case .catalog(let title, _, _): title.title
+        case .catalog(let title, _, _, _): title.title
         case .extra(let extra, _, _): extra.title
         }
     }
@@ -240,8 +240,9 @@ struct SiloPlayerView: View {
         #endif
         let pending = Task {
             switch presentation {
-            case .catalog(let title, let start, let fileID):
-                try await client.startPlayback(title, startSeconds: start, selectedFileID: fileID, formFactor: formFactor)
+            case .catalog(let title, let start, let fileID, let profile):
+                try await client.startPlayback(title, startSeconds: start, selectedFileID: fileID,
+                                               formFactor: formFactor, forProfile: profile)
             case .extra(let extra, let parent, let profile):
                 try await client.startExtraPlayback(extra.id, parent: parent, forProfile: profile, formFactor: formFactor)
             }

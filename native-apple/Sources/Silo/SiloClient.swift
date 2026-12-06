@@ -404,10 +404,14 @@ actor SiloClient {
     }
 
     func detail(_ item: SiloTitle, forProfile profile: ProfileIdentity? = nil) async throws -> SiloTitle {
-        try await decoded(["catalog", "items", item.id], query: [URLQueryItem(name: "image_size", value: "large")], forProfile: profile)
+        try await detail(id: item.id, forProfile: profile)
     }
 
-    func children(of item: SiloTitle) async throws -> [SiloTitle] {
+    func detail(id: String, forProfile profile: ProfileIdentity? = nil) async throws -> SiloTitle {
+        try await decoded(["catalog", "items", id], query: [URLQueryItem(name: "image_size", value: "large")], forProfile: profile)
+    }
+
+    func children(of item: SiloTitle, forProfile profile: ProfileIdentity? = nil) async throws -> [SiloTitle] {
         var query = [URLQueryItem(name: "image_size", value: "medium")]
         let path: [String]
         switch item.kind {
@@ -418,7 +422,7 @@ actor SiloClient {
             path = ["catalog", "items", item.id, "episodes"]
         default: return []
         }
-        let result: SiloItems<SiloTitle> = try await decoded(path, query: query)
+        let result: SiloItems<SiloTitle> = try await decoded(path, query: query, forProfile: profile)
         return result.items
     }
 

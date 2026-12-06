@@ -110,6 +110,8 @@ Run `python3 native-apple/Integration/run-silo-collection-edit-fixture.py` and u
 
 `python3 native-apple/Integration/run-silo-home-dismissals-fixture.py` starts the fixture for `SiloPlaybackUITests/testDismissesExactSiloHomeCardsAfterAStaleResponseAndPreservesOtherShelves`. Set `TEST_RUNNER_MOONFIN_SILO_HOME_DISMISSALS_FIXTURE_URL` to the printed URL. The signed test verifies that a stale Continue Watching dismissal refreshes the progress cards before a second explicit action. It then hides a Next Up episode using its series ID and checks that unrelated progress and curated shelves remain. `SiloHomeDismissalTests` covers exact arguments, timestamp lookup and validation, and cancellation after a profile change.
 
+`python3 native-apple/Integration/run-silo-series-play-fixture.py` starts the fixture for `SiloPlaybackUITests/testPlaysTheAuthorizedSiloSeriesEpisodeAndItsFirstEpisodeFromTheBeginning`. Set `TEST_RUNNER_MOONFIN_SILO_SERIES_PLAY_FIXTURE_URL` to the printed URL. The signed iPhone resumes the advertised episode at its saved position and starts the first episode at zero. Both sessions fetch video and report an advanced playback position before Stop. `SiloSeriesPlaybackTests` verifies watch state, exact series and episode identities, denial, and profile changes.
+
 Run `MoonfinNativeUITests/SiloCuratedHomeUITests` with the same fixture to verify discovering and enabling a server-curated section for the signed-in profile.
 
 ## Custom Home rows fixture

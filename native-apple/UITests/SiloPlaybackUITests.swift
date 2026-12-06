@@ -1595,6 +1595,99 @@ final class SiloPlaybackUITests: XCTestCase {
         let unexpected: Int
     }
 
+    @MainActor
+    func testPlaysTheAuthorizedSiloSeriesEpisodeAndItsFirstEpisodeFromTheBeginning() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_SERIES_PLAY_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run the local Silo series playback fixture.")
+        }
+        continueAfterFailure = false
+        func receipt() async throws -> SiloSeriesPlayReceipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/series-play"))
+            return try JSONDecoder().decode(SiloSeriesPlayReceipt.self, from: data)
+        }
+
+        let app = signIntoCredentialFixture(at: address)
+        tap(app.buttons["silo.library.1"])
+        tap(app.descendants(matching: .any)["silo.title.series-imdb-tt800"].firstMatch)
+        let resume = app.buttons["silo.series.play"]
+        let beginning = app.buttons["silo.series.beginning"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 8), "The series needs a native control for Silo’s next episode.")
+        XCTAssertTrue(resume.label.contains("Resume"))
+        XCTAssertTrue(app.staticTexts["S1E3 Saved Episode"].exists)
+
+        func playAndClose(_ control: XCUIElement, session: String, start: Double) async throws {
+            tap(control)
+            let close = app.buttons["silo.playback.close"]
+            XCTAssertTrue(close.waitForExistence(timeout: 10))
+            var playing = try await receipt()
+            for _ in 0..<24 where (playing.media[session] ?? 0) == 0 {
+                try await Task.sleep(for: .milliseconds(250))
+                playing = try await receipt()
+            }
+            XCTAssertGreaterThan(playing.media[session] ?? 0, 0)
+            try await Task.sleep(for: .milliseconds(1_800))
+            tap(close)
+            for _ in 0..<24 where !playing.stops.contains(where: { $0.session == session }) {
+                try await Task.sleep(for: .milliseconds(250))
+                playing = try await receipt()
+            }
+            let stopped = try XCTUnwrap(playing.stops.first(where: { $0.session == session })?.position)
+            XCTAssertGreaterThan(stopped, start + 0.25)
+        }
+
+        try await playAndClose(resume, session: "series-1", start: 4.25)
+        let resumed = try await receipt()
+        XCTAssertTrue(resumed.seasonReads.isEmpty, "Resume should use the exact advertised episode without browsing other seasons.")
+        try await playAndClose(beginning, session: "series-2", start: 0)
+
+        tap(app.navigationBars.buttons.firstMatch)
+        tap(app.descendants(matching: .any)["silo.title.series-imdb-tt801"].firstMatch)
+        XCTAssertTrue(app.staticTexts["Series detail for Watched Candidate Series."].waitForExistence(timeout: 8))
+        XCTAssertTrue(beginning.waitForExistence(timeout: 8))
+        XCTAssertFalse(resume.exists)
+        tap(app.navigationBars.buttons.firstMatch)
+        tap(app.descendants(matching: .any)["silo.title.series-imdb-tt802"].firstMatch)
+        XCTAssertTrue(app.staticTexts["Series detail for Denied Candidate Series."].waitForExistence(timeout: 8))
+        var final = try await receipt()
+        for _ in 0..<24 where !final.lookups.contains(.init(id: "episode-imdb-tt802-1-3", status: 403)) {
+            try await Task.sleep(for: .milliseconds(250))
+            final = try await receipt()
+        }
+        XCTAssertTrue(final.lookups.contains(.init(id: "episode-imdb-tt802-1-3", status: 403)))
+        XCTAssertFalse(resume.exists)
+        XCTAssertFalse(beginning.exists)
+        XCTAssertTrue(app.staticTexts["Seasons"].exists)
+        XCTAssertEqual(final.starts, [
+            .init(session: "series-1", file: "episode-resume-file", start: 4.25),
+            .init(session: "series-2", file: "episode-first-file", start: 0),
+        ])
+        XCTAssertEqual(final.seasonReads, ["season-imdb-tt800-1"])
+        XCTAssertEqual(final.unexpected, 0)
+    }
+
+    private struct SiloSeriesPlayReceipt: Decodable {
+        struct Start: Decodable, Equatable {
+            let session: String
+            let file: String
+            let start: Double
+        }
+        struct Stop: Decodable {
+            let session: String
+            let position: Double?
+        }
+        struct Lookup: Decodable, Equatable {
+            let id: String
+            let status: Int
+        }
+        let starts: [Start]
+        let stops: [Stop]
+        let media: [String: Int]
+        let lookups: [Lookup]
+        let seasonReads: [String]
+        let unexpected: Int
+    }
+
     private struct SiloCollectionsReceipt: Decodable {
         struct Page: Codable, Equatable {
             let source: String

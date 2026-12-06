@@ -10,8 +10,9 @@ extension SiloClient {
     }
 
     func startPlayback(_ item: SiloTitle, startSeconds: Double, selectedFileID: String? = nil,
-                       formFactor: String = "phone") async throws -> SiloPlaybackSession {
-        guard let profile = activeProfile else { throw SiloClientError.profileRequired }
+                       formFactor: String = "phone", forProfile expected: ProfileIdentity? = nil) async throws -> SiloPlaybackSession {
+        guard let profile = expected ?? activeProfile else { throw SiloClientError.profileRequired }
+        guard activeProfile == profile else { throw CancellationError() }
         let versions = try await playbackVersions(item, forProfile: profile)
         guard let defaultVersion = versions.first else { throw SiloClientError.playbackUnavailable }
         let version: SiloFileVersion
