@@ -1,10 +1,39 @@
 import Foundation
 
+enum ScreensaverMaximumAge: String, Codable, CaseIterable, Identifiable, Sendable {
+    case any
+    case age0 = "0"
+    case age6 = "6"
+    case age12 = "12"
+    case age16 = "16"
+    case age18 = "18"
+
+    var id: Self { self }
+    var serverValue: String? { self == .any ? nil : rawValue }
+}
+
 struct ScreensaverArtworkRules: Codable, Equatable, Sendable {
     static let storageKey = "screensaver.libraryRules"
     var parents: Set<String> = []
     var requireRating = false
     var excludedGenres = ""
+    var maximumAge: ScreensaverMaximumAge = .any
+
+    init(parents: Set<String> = [], requireRating: Bool = false,
+         excludedGenres: String = "", maximumAge: ScreensaverMaximumAge = .any) {
+        self.parents = parents
+        self.requireRating = requireRating
+        self.excludedGenres = excludedGenres
+        self.maximumAge = maximumAge
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        parents = try values.decode(Set<String>.self, forKey: .parents)
+        requireRating = try values.decode(Bool.self, forKey: .requireRating)
+        excludedGenres = try values.decode(String.self, forKey: .excludedGenres)
+        maximumAge = try values.decodeIfPresent(ScreensaverMaximumAge.self, forKey: .maximumAge) ?? .any
+    }
 
     static func read(for account: String, in data: Data) -> Self {
         (try? JSONDecoder().decode([String: Self].self, from: data))?[account] ?? Self()
@@ -27,6 +56,11 @@ struct ScreensaverArtworkRules: Codable, Equatable, Sendable {
         }
     }
 
+    func cachedSlides(from items: [MediaItem], scope: ScreensaverArtwork) -> [MediaItem] {
+        guard parents.isEmpty, maximumAge == .any else { return [] }
+        return slides(from: items, scope: scope)
+    }
+
     private static func genreKey(_ value: String) -> String {
         value.trimmingCharacters(in: .whitespacesAndNewlines)
             .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
@@ -35,6 +69,8 @@ struct ScreensaverArtworkRules: Codable, Equatable, Sendable {
 
 struct ScreensaverArtworkClient: Sendable {
     let server: MediaServer
+
+    var supportsMaximumAge: Bool { server.session.kind != .plex }
 
     func request(parent: String?, scope: ScreensaverArtwork, rules: ScreensaverArtworkRules) throws -> URLRequest {
         let mediaTypes: String = switch scope {
@@ -52,11 +88,15 @@ struct ScreensaverArtworkClient: Sendable {
             URLQueryItem(name: "EnableTotalRecordCount", value: "false"),
         ]
         if let parent { query.append(URLQueryItem(name: "ParentId", value: parent)) }
+        if supportsMaximumAge, let age = rules.maximumAge.serverValue {
+            query.append(URLQueryItem(name: "MaxOfficialRating", value: age))
+        }
         if rules.requireRating { query.append(URLQueryItem(name: "HasParentalRating", value: "true")) }
         return try server.request(path: ["Users", server.session.userID, "Items"], query: query)
     }
 
     func slides(scope: ScreensaverArtwork, rules: ScreensaverArtworkRules) async -> [MediaItem] {
+        guard supportsMaximumAge || rules.maximumAge == .any else { return [] }
         let sources: [String?]
         if !rules.parents.isEmpty {
             sources = rules.parents.sorted().map(Optional.some)

@@ -33,6 +33,68 @@ final class ScreensaverArtworkTests: XCTestCase {
         XCTAssertEqual(query["EnableImageTypes"], "Backdrop,Logo")
     }
 
+    func testMaximumAgePreservesPreviousProfileRulesAndTheSeparateRatingRequirement() {
+        let old = Data(#"{"family":{"parents":["movies"],"requireRating":true,"excludedGenres":"Horror"}}"#.utf8)
+        var rules = ScreensaverArtworkRules.read(for: "family", in: old)
+        XCTAssertEqual(rules.maximumAge, .any)
+        XCTAssertTrue(rules.requireRating)
+        XCTAssertEqual(rules.parents, ["movies"])
+        XCTAssertEqual(rules.excludedGenres, "Horror")
+        rules.maximumAge = .age12
+        let storage = ScreensaverArtworkRules.save(rules, for: "family", in: old)
+        XCTAssertEqual(ScreensaverArtworkRules.read(for: "family", in: storage), rules)
+        XCTAssertEqual(ScreensaverArtworkRules.read(for: "adult", in: storage).maximumAge, .any)
+        XCTAssertEqual(ScreensaverMaximumAge.allCases.map(\.rawValue), ["any", "0", "6", "12", "16", "18"])
+    }
+
+    func testAuthorizedArtworkRequestsUseTheServerAgeFilterWithoutRequiringRatingsImplicitly() throws {
+        for kind in [ServerKind.jellyfin, .emby] {
+            let client = try artworkClient(kind)
+            var rules = ScreensaverArtworkRules(maximumAge: .age12)
+            let request = try client.request(parent: "collection-id", scope: .shows, rules: rules)
+            XCTAssertEqual(request.url?.path, "/base/Users/family/Items")
+            XCTAssertEqual(try query(request)["ParentId"], "collection-id")
+            XCTAssertEqual(try query(request)["IncludeItemTypes"], "Series")
+            XCTAssertEqual(try query(request)["MaxOfficialRating"], "12")
+            XCTAssertNil(try query(request)["HasParentalRating"])
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains(#"Token="family-token""#) == true)
+
+            rules.requireRating = true
+            let both = try client.request(parent: nil, scope: .moviesAndShows, rules: rules)
+            XCTAssertEqual(try query(both)["MaxOfficialRating"], "12")
+            XCTAssertEqual(try query(both)["HasParentalRating"], "true")
+
+            rules.maximumAge = .any
+            let unrestricted = try client.request(parent: nil, scope: .moviesAndShows, rules: rules)
+            XCTAssertNil(try query(unrestricted)["MaxOfficialRating"])
+            XCTAssertEqual(try query(unrestricted)["HasParentalRating"], "true")
+        }
+    }
+
+    func testAgeLimitedArtworkNeverUsesAnUnverifiedFallbackOrUnsupportedPlexRoute() async throws {
+        let candidates = [item("home-rated"), item("home-unrated", rating: nil)]
+        XCTAssertEqual(ScreensaverArtworkRules().cachedSlides(from: candidates, scope: .movies).map(\.id),
+                       ["home-rated", "home-unrated"])
+        let filtered = ScreensaverArtworkRules(maximumAge: .age16)
+        XCTAssertTrue(filtered.cachedSlides(from: candidates, scope: .movies).isEmpty)
+        XCTAssertTrue(ScreensaverArtworkRules(parents: ["movies"]).cachedSlides(from: candidates, scope: .movies).isEmpty)
+        let plex = try artworkClient(.plex)
+        let unsupported = await plex.slides(scope: .movies, rules: filtered)
+        XCTAssertTrue(unsupported.isEmpty)
+    }
+
+    private func artworkClient(_ kind: ServerKind) throws -> ScreensaverArtworkClient {
+        let url = try XCTUnwrap(URL(string: "https://media.example/base"))
+        return ScreensaverArtworkClient(server: MediaServer(session: .init(baseURL: url, serverName: "Fixture",
+            kind: kind, userID: "family", userName: "Family", token: "family-token", deviceID: "fixture")))
+    }
+
+    private func query(_ request: URLRequest) throws -> [String: String] {
+        let url = try XCTUnwrap(request.url)
+        let parts = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        return Dictionary(uniqueKeysWithValues: (parts.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+    }
+
     private func item(_ id: String, type: String = "Movie", rating: String? = "PG", genres: [String] = [], backdrop: Bool = true) -> MediaItem {
         var item = MediaItem(id: id, name: id, type: type)
         item.officialRating = rating

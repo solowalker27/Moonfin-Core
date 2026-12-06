@@ -17,6 +17,8 @@ IMAGE = (b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", pack(">IIBBBBB", 1, 1, 8, 2, 
 LIBRARY = {"Id": "family-source", "Name": "Family Library", "Type": "CollectionFolder", "CollectionType": "movies"}
 SLIDE = {"Id": "selected-backdrop", "Name": "Family Feature", "Type": "Movie", "OfficialRating": "PG",
          "BackdropImageTags": ["family-slide"]}
+RESTRICTED = {"Id": "restricted-backdrop", "Name": "Mature Feature", "Type": "Movie", "OfficialRating": "TV-MA",
+              "BackdropImageTags": ["mature-slide"]}
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -42,9 +44,14 @@ class Fixture(BaseHTTPRequestHandler):
         if path == "/System/Info/Public":
             self.reply(200, {"ServerName": "Artwork Fixture"})
         elif path == "/fixture/receipt":
-            self.reply(200, {"parent": self.server.parent, "images": self.server.images})
+            self.reply(200, {"parent": self.server.parent, "images": self.server.images,
+                             "maximumAge": self.server.maximum_age, "requiresRating": self.server.require_rating,
+                             "restrictedImages": self.server.restricted_images})
         elif path == "/Items/selected-backdrop/Images/Backdrop/0" and query.get("ApiKey") == ["screensaver-token"]:
             self.server.images += 1
+            self.reply(200, data=IMAGE)
+        elif path == "/Items/restricted-backdrop/Images/Backdrop/0" and query.get("ApiKey") == ["screensaver-token"]:
+            self.server.restricted_images += 1
             self.reply(200, data=IMAGE)
         elif 'Token="screensaver-token"' not in self.headers.get("Authorization", ""):
             self.reply(401)
@@ -52,7 +59,12 @@ class Fixture(BaseHTTPRequestHandler):
             self.reply(200, {"Items": [LIBRARY], "TotalRecordCount": 1})
         elif path == "/Users/viewer/Items" and query.get("SortBy") == ["Random"]:
             self.server.parent = query.get("ParentId", [None])[0]
-            slides = [SLIDE] if self.server.parent == LIBRARY["Id"] else []
+            self.server.maximum_age = query.get("MaxOfficialRating", [None])[0]
+            self.server.require_rating = query.get("HasParentalRating", [None])[0] == "true"
+            if self.server.parent == LIBRARY["Id"] or self.server.maximum_age == "12":
+                slides = [SLIDE]
+            else:
+                slides = [RESTRICTED]
             self.reply(200, {"Items": slides})
         elif path.endswith("/Latest"):
             self.reply(200, [])
@@ -66,5 +78,8 @@ if __name__ == "__main__":
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         server.parent = None
         server.images = 0
+        server.maximum_age = None
+        server.require_rating = False
+        server.restricted_images = 0
         print(f"MOONFIN_SCREENSAVER_ARTWORK_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

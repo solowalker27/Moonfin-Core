@@ -95,6 +95,17 @@ private struct ScreensaverArtworkFilters: View {
     var body: some View {
         Form {
             Section("Titles") {
+                if ScreensaverArtworkClient(server: server).supportsMaximumAge {
+                    Picker("Max Age Rating", selection: setting(\.maximumAge)) {
+                        ForEach(ScreensaverMaximumAge.allCases) { age in
+                            maximumAgeLabel(age)
+                                .tag(age)
+                                .accessibilityIdentifier("screensaver.maximumAge.\(age.rawValue)")
+                        }
+                    }
+                    .accessibilityValue(maximumAgeLabel(rules.maximumAge))
+                    .accessibilityIdentifier("screensaver.maximumAge")
+                }
                 Toggle("Require Content Rating", isOn: setting(\.requireRating))
                 TextField("Excluded Genres", text: setting(\.excludedGenres), prompt: Text("Separate genres with commas"))
                     .accessibilityIdentifier("screensaver.excludedGenres")
@@ -140,5 +151,9 @@ private struct ScreensaverArtworkFilters: View {
             updated[keyPath: key] = new
             stored = ScreensaverArtworkRules.save(updated, for: account, in: stored)
         })
+    }
+
+    private func maximumAgeLabel(_ age: ScreensaverMaximumAge) -> Text {
+        age == .any ? Text("Any") : Text("\(age.rawValue)+")
     }
 }
