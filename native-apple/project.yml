@@ -61,6 +61,8 @@ targets:
       - path: Sources
         excludes: [Games/LibretroHost, Reader/CLibArchive]
       - Resources
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
       - path: ../assets/fonts
         excludes: [NotoSansCJK-Regular.otf]
         buildPhase: resources

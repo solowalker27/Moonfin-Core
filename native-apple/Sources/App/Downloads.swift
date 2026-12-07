@@ -117,6 +117,7 @@ final class DownloadLibrary {
     private let background: (any BackgroundDownloadTransport)?
     private let wifiOnly: () -> Bool
     private let storageLimit: () -> Int
+    private let availableVolumeBytes: (URL) -> Int64?
     private let maximumConcurrent: () -> Int
     private let progressTime: () -> TimeInterval
     private let smartDownloadQuality: () -> OfflineDownloadQuality
@@ -160,7 +161,8 @@ final class DownloadLibrary {
                   },
                   smartDownloadQuality: {
                       OfflineDownloadQuality.smartDefault(UserDefaults.standard.string(forKey: OfflineDownloadQuality.smartDefaultKey))
-                  })
+                  },
+                  availableVolumeBytes: DownloadStoragePolicy.availableVolumeBytes)
     }
 
     init(folder: URL, background: (any BackgroundDownloadTransport)? = nil,
@@ -168,11 +170,13 @@ final class DownloadLibrary {
          storageLimit: @escaping () -> Int = { 0 },
          maximumConcurrent: @escaping () -> Int = { DownloadQueuePolicy.defaultLimit },
          progressTime: @escaping () -> TimeInterval = { Date.now.timeIntervalSinceReferenceDate },
-         smartDownloadQuality: @escaping () -> OfflineDownloadQuality = { .original }) {
+         smartDownloadQuality: @escaping () -> OfflineDownloadQuality = { .original },
+         availableVolumeBytes: @escaping (URL) -> Int64? = { _ in nil }) {
         self.folder = folder
         self.background = background
         self.wifiOnly = wifiOnly
         self.storageLimit = storageLimit
+        self.availableVolumeBytes = availableVolumeBytes
         self.maximumConcurrent = maximumConcurrent
         self.progressTime = progressTime
         self.smartDownloadQuality = smartDownloadQuality
@@ -240,19 +244,27 @@ final class DownloadLibrary {
 
     private func admitsStorage(for transfer: Transfer) -> Bool {
         let policy = DownloadStoragePolicy(limitMB: storageLimit())
-        guard policy.isLimited else { return true }
-        let completedBytes = items.reduce(Int64(0)) { total, item in
-            let used = total.addingReportingOverflow(item.localFileSize(in: folder) ?? 0)
-            return used.overflow ? Int64.max : used.partialValue
-        }
         let waiting = Set(waitingDownloads.map(\.id))
         let reservations = transferDetails.values.compactMap { active in
             active.id != transfer.id && !waiting.contains(active.id) ? active.estimatedBytes : nil
         }
-        if policy.admits(completedBytes: completedBytes, reservations: reservations,
-                         estimatedBytes: transfer.estimatedBytes ?? 0) { return true }
-        recordFailure(String(localized: "Storage limit reached. Free up space or increase the limit."), for: transfer)
-        return false
+        let estimate = transfer.estimatedBytes ?? 0
+        if policy.isLimited {
+            let completedBytes = items.reduce(Int64(0)) { total, item in
+                let used = total.addingReportingOverflow(item.localFileSize(in: folder) ?? 0)
+                return used.overflow ? Int64.max : used.partialValue
+            }
+            guard policy.admits(completedBytes: completedBytes, reservations: reservations, estimatedBytes: estimate) else {
+                recordFailure(String(localized: "Storage limit reached. Free up space or increase the limit."), for: transfer)
+                return false
+            }
+        }
+        guard DownloadStoragePolicy.admitsVolume(availableBytes: availableVolumeBytes(folder),
+                                                 reservations: reservations, estimatedBytes: estimate) else {
+            recordFailure(String(localized: "Not enough storage on this device. Free up space and try again."), for: transfer)
+            return false
+        }
+        return true
     }
 
     func transferIDs(for accountID: String) -> [String] {
