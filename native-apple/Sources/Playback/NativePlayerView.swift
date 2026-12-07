@@ -590,6 +590,7 @@ struct NativePlayerView: View {
         #else
         if !synchronized, !session.request.isLive, !session.request.isAudio {
             TVVideoPlaybackSurface(player: session.player, speeds: session.videoPlaybackSpeedOptions,
+                                   selectedSpeed: session.videoPlaybackSpeed, onSelectSpeed: session.setVideoPlaybackSpeed,
                                    onOpenEpisodes: canBrowseEpisodes ? openEpisodeBrowser : nil)
         } else {
             VideoPlayer(player: session.player)

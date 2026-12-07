@@ -67,6 +67,10 @@ final class PlaybackVideoSpeedUITests: XCTestCase {
         for _ in 0..<5 where !faster.hasFocus { remote.press(.down) }
         XCTAssertTrue(faster.hasFocus, app.debugDescription)
         remote.press(.select)
+        if !faster.waitForNonExistence(timeout: 3) {
+            remote.press(.menu)
+            XCTAssertTrue(faster.waitForNonExistence(timeout: 8), app.debugDescription)
+        }
         remote.press(.menu)
 
         let close = app.buttons["playback-close"].firstMatch
@@ -78,13 +82,19 @@ final class PlaybackVideoSpeedUITests: XCTestCase {
         XCTAssertTrue(detailPlay.hasFocus, app.debugDescription)
         remote.press(.select)
         openSpeedMenu(in: app, remote: remote)
-        XCTAssertTrue(faster.isSelected || faster.images["checkmark"].exists, app.debugDescription)
+        let selectedSpeed = app.cells.matching(NSPredicate(format: "label CONTAINS %@", "1.5×"))
+            .containing(.image, identifier: "checkmark").firstMatch
+        XCTAssertTrue(selectedSpeed.waitForExistence(timeout: 8), app.debugDescription)
     }
 
     private func openSpeedMenu(in app: XCUIApplication, remote: XCUIRemote) {
         let speed = app.cells["Playback Speed"].firstMatch
-        XCTAssertTrue(speed.waitForExistence(timeout: 10), app.debugDescription)
-        remote.press(.up)
+        if !speed.waitForExistence(timeout: 4) {
+            // AVKit can enter with its transient transport toolbar collapsed.
+            remote.press(.up)
+            XCTAssertTrue(speed.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        if !speed.hasFocus { remote.press(.up) }
         for _ in 0..<6 where !speed.hasFocus { remote.press(.right) }
         XCTAssertTrue(speed.hasFocus, app.debugDescription)
         remote.press(.select)

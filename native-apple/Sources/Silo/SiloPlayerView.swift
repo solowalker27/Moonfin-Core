@@ -471,7 +471,8 @@ private struct SiloPlayerView: View {
     @ViewBuilder
     private var videoSurface: some View {
         #if os(tvOS)
-        TVVideoPlaybackSurface(player: player, speeds: offersVideoSpeed ? videoSpeedOptions : [])
+        TVVideoPlaybackSurface(player: player, speeds: offersVideoSpeed ? videoSpeedOptions : [],
+                               selectedSpeed: videoSpeed, onSelectSpeed: selectVideoSpeed)
         #else
         VideoPlayer(player: player)
         #endif
