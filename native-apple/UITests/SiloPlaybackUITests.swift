@@ -2172,6 +2172,126 @@ final class SiloPlaybackUITests: XCTestCase {
     }
 
     @MainActor
+    func testSiloStillWatchingGatesTimerHandoffsAndCanContinueOrFinish() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_STILL_WATCHING_TIMER_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run the Silo Still Watching fixture with --hold-second-stop.")
+        }
+        continueAfterFailure = false
+        let app = signIntoCredentialFixture(at: address, additionalArguments: ["-autoplayNextEpisode", "YES"])
+        setSiloStillWatchingAfterTwo(in: app, countdown: "1 second")
+        playSiloStillWatchingFixture(in: app)
+        let prompt = app.alerts["Still Watching?"]
+        XCTAssertTrue(prompt.waitForExistence(timeout: 40))
+        let waiting = try await siloSeasonQueueReceipt(at: address)
+        XCTAssertEqual(waiting.events.map { "\($0.kind):\($0.session)" }, ["start:901-1", "stop:901-1", "start:901-2"])
+        XCTAssertGreaterThan(waiting.media["901-2"] ?? 0, 0)
+        XCTAssertNil(waiting.pendingStop)
+        XCTAssertNil(waiting.media["901-3"])
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertTrue(prompt.exists)
+        tap(prompt.buttons["Continue"])
+        let stopping = try await waitForSiloSeasonQueue(at: address) { $0.pendingStop != nil }
+        XCTAssertEqual(stopping.pendingStop?.session, "901-2")
+        XCTAssertEqual(try XCTUnwrap(stopping.pendingStop?.position), 9, accuracy: 0.3)
+        XCTAssertNil(stopping.media["901-3"])
+
+        var release = URLRequest(url: address.appendingPathComponent("fixture/release-stop"))
+        release.httpMethod = "POST"
+        let (_, response) = try await URLSession.shared.data(for: release)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        let resumed = try await waitForSiloSeasonQueue(at: address) { ($0.media["901-3"] ?? 0) > 0 }
+        XCTAssertEqual(resumed.events.prefix(5).map { "\($0.kind):\($0.session)" },
+                       ["start:901-1", "stop:901-1", "start:901-2", "stop:901-2", "start:901-3"])
+
+        _ = try await waitForSiloSeasonQueue(at: address) { ($0.media["901-4"] ?? 0) > 0 }
+        XCTAssertTrue(prompt.waitForExistence(timeout: 22), "Continue resets the count for the next two episodes.")
+        let waitingAgain = try await siloSeasonQueueReceipt(at: address)
+        XCTAssertEqual(waitingAgain.events.last?.session, "901-4")
+        XCTAssertEqual(waitingAgain.events.last?.kind, "start")
+        XCTAssertNil(waitingAgain.media["901-5"])
+        tap(prompt.buttons["Done"])
+        XCTAssertTrue(app.buttons["silo.playback.close"].waitForNonExistence(timeout: 10))
+        let finished = try await waitForSiloSeasonQueue(at: address) {
+            $0.events.contains { $0.kind == "stop" && $0.session == "901-4" }
+        }
+        XCTAssertEqual(finished.events.filter { $0.kind == "start" }.compactMap(\.file),
+                       ["file-901-1", "file-901-2", "file-901-3", "file-901-4"])
+        XCTAssertEqual(try XCTUnwrap(finished.events.last?.position), 9, accuracy: 0.3)
+        XCTAssertEqual(finished.unexpected, 0)
+    }
+
+    @MainActor
+    func testSiloStillWatchingPausesAnExplicitPreEndChoiceAndDoneCompletesOnlyThatEpisode() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_STILL_WATCHING_PREVIEW_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run a separate Silo Still Watching fixture.")
+        }
+        continueAfterFailure = false
+        let app = signIntoCredentialFixture(at: address, additionalArguments: [
+            "-autoplayNextEpisode", "NO", "-playback.nextUpDisplay", "extended", "-playback.nextUpTimeout", "0",
+        ])
+        setSiloStillWatchingAfterTwo(in: app)
+        playSiloStillWatchingFixture(in: app)
+        slowSiloPlayback(in: app)
+        let terminal = app.buttons["silo.playback.natural-next-up.play"]
+        XCTAssertTrue(terminal.waitForExistence(timeout: 25))
+        tap(terminal)
+        _ = try await waitForSiloSeasonQueue(at: address) { ($0.media["901-2"] ?? 0) > 0 }
+        let prompt = app.alerts["Still Watching?"]
+        XCTAssertFalse(prompt.exists, "One episode is below the two-episode threshold.")
+
+        let preview = app.buttons["silo.playback.preview-next-up.play"]
+        var sawPreview = false
+        for _ in 0..<110 {
+            if preview.exists {
+                sawPreview = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(180))
+        }
+        XCTAssertTrue(sawPreview)
+        preview.tap()
+        XCTAssertTrue(prompt.waitForExistence(timeout: 8))
+        try await Task.sleep(for: .seconds(2))
+        let waiting = try await waitForSiloSeasonQueue(at: address) {
+            $0.pausedSamples?.contains { sample in
+                sample.session == "901-2" && (8..<9.08).contains(sample.position ?? 0)
+            } == true
+        }
+        XCTAssertEqual(waiting.events.map { "\($0.kind):\($0.session)" }, ["start:901-1", "stop:901-1", "start:901-2"])
+        XCTAssertNil(waiting.media["901-3"])
+        tap(prompt.buttons["Done"])
+        XCTAssertTrue(app.buttons["silo.playback.close"].waitForNonExistence(timeout: 10))
+        let closed = try await waitForSiloSeasonQueue(at: address) { $0.events.count == 4 }
+        XCTAssertEqual(closed.events.last?.session, "901-2")
+        XCTAssertEqual(closed.events.last?.kind, "stop")
+        XCTAssertEqual(try XCTUnwrap(closed.events.last?.position), 9, accuracy: 0.3)
+        XCTAssertNil(closed.media["901-3"])
+        XCTAssertEqual(closed.unexpected, 0)
+    }
+
+    @MainActor
+    private func setSiloStillWatchingAfterTwo(in app: XCUIApplication, countdown: String? = nil) {
+        tap(app.buttons["silo.accountMenu"])
+        tap(app.buttons["silo.playback.settings"])
+        if let countdown {
+            tap(app.descendants(matching: .any)["silo.playback.nextUpTiming"].firstMatch)
+            tap(app.buttons[countdown])
+        }
+        tap(app.descendants(matching: .any)["silo.playback.stillWatching"].firstMatch)
+        tap(app.buttons["After 2 Episodes"])
+        tap(app.buttons["Done"])
+    }
+
+    @MainActor
+    private func playSiloStillWatchingFixture(in app: XCUIApplication) {
+        tap(app.buttons["silo.library.1"])
+        tap(app.descendants(matching: .any)["silo.title.series-imdb-tt901"].firstMatch)
+        tap(app.buttons["silo.series.play"])
+    }
+
+    @MainActor
     func testSiloAutoplayCrossesOnlyTheNearestAuthorizedSeason() async throws {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_CROSS_SEASON_FIXTURE_URL"],
               let address = URL(string: input), address.host == "127.0.0.1" else {
@@ -2723,11 +2843,13 @@ final class SiloPlaybackUITests: XCTestCase {
         let unexpected: Int
         let seasonLists: [Int]?
         let pendingStop: Event?
+        let pausedSamples: [Event]?
 
         enum CodingKeys: String, CodingKey {
             case events, media, lookups, seasons, unexpected
             case seasonLists = "season_lists"
             case pendingStop = "pending_stop"
+            case pausedSamples = "paused_samples"
         }
     }
 

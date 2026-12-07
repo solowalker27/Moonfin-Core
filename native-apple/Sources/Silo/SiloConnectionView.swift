@@ -113,6 +113,11 @@ struct SiloConnectionView: View {
                 }, set: { display in
                     guard activeAutomationScope == scope else { return }
                     accounts.setSiloNextUpDisplay(display, for: scope)
+                }), stillWatching: Binding(get: {
+                    accounts.playbackAutomation(for: scope).stillWatching
+                }, set: { behavior in
+                    guard activeAutomationScope == scope else { return }
+                    accounts.setSiloStillWatching(behavior, for: scope)
                 }))
             }
         }

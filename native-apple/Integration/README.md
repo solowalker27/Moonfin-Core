@@ -162,6 +162,15 @@ python3 native-apple/Integration/run-silo-season-queue-fixture.py --port 0 --med
 
 Use the printed URL for `TEST_RUNNER_MOONFIN_SILO_EXTENDED_NEXT_UP_FIXTURE_URL` or a separate instance for `TEST_RUNNER_MOONFIN_SILO_MINIMAL_NEXT_UP_FIXTURE_URL`. The signed tests slow actual playback to observe the one-second and half-second source-time previews, then verify Disabled and early Close. Run another instance with `--hold-first-stop` and use its URL for `TEST_RUNNER_MOONFIN_SILO_PLAY_FROM_PREVIEW_FIXTURE_URL` to verify Play Next from the preview and ordered handoff at the completed source position.
 
+For signed Silo Still Watching tests, create a nine-second clip and run separate authenticated five-episode fixtures.
+
+```sh
+ffmpeg -nostdin -v error -i native-apple/Resources/Demo.mp4 -t 9 -c copy -movflags +faststart /tmp/moonfin-silo-still-watching.mp4
+python3 native-apple/Integration/run-silo-still-watching-fixture.py --media /tmp/moonfin-silo-still-watching.mp4 --hold-second-stop
+```
+
+Use the printed URL for `TEST_RUNNER_MOONFIN_SILO_STILL_WATCHING_TIMER_FIXTURE_URL`. Run another instance without the hold flag for `TEST_RUNNER_MOONFIN_SILO_STILL_WATCHING_PREVIEW_FIXTURE_URL`. The signed tests verify the two-episode threshold, the original source position while paused, ordered Continue after Stop, the counter reset, and Done without a successor plan.
+
 `python3 native-apple/Integration/run-silo-cross-season-fixture.py` starts the signed fixture for `SiloPlaybackUITests/testSiloAutoplayCrossesOnlyTheNearestAuthorizedSeason`. Set `TEST_RUNNER_MOONFIN_SILO_CROSS_SEASON_FIXTURE_URL` to the printed URL. The fixture checks the finale’s source-clock stop before the next season’s zero-position media start, stopping when the nearest season is empty or denied, and closing before the finale ends.
 
 Use the Silo episode-browser fixture with a longer copy of the bundled video.

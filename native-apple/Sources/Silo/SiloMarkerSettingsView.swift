@@ -5,6 +5,7 @@ struct SiloMarkerSettingsView: View {
     @Binding var waitForPlayNext: Bool
     @Binding var nextUpCountdown: PlaybackNextUpTimeout?
     @Binding var nextUpDisplay: PlaybackNextUpDisplay
+    @Binding var stillWatching: StillWatchingBehavior
     @Environment(\.dismiss) private var dismiss
     @AppStorage(SiloCreditSkip.replaceWithNextUpKey) private var replaceCreditsWithNextUp = false
 
@@ -38,6 +39,17 @@ struct SiloMarkerSettingsView: View {
                         .disabled(waitForPlayNext)
                         .accessibilityIdentifier("silo.playback.nextUpTiming")
                     }
+                    Picker("Still Watching Prompt", selection: $stillWatching) {
+                        ForEach(StillWatchingBehavior.allCases) { behavior in
+                            if behavior == .disabled {
+                                Text("Off").tag(behavior)
+                            } else {
+                                Text("After \(behavior.rawValue) Episodes").tag(behavior)
+                            }
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .accessibilityIdentifier("silo.playback.stillWatching")
                     Toggle("Show Next Up During Credits", isOn: $replaceCreditsWithNextUp)
                         .accessibilityIdentifier("silo.marker-settings.next-up")
                 }

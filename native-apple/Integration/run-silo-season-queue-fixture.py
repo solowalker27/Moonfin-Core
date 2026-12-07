@@ -102,7 +102,7 @@ class SeasonQueueFixture(BASE["Fixture"]):
 
     def do_POST(self):
         path = urlsplit(self.path).path
-        if path == "/fixture/release-stop" and getattr(self.server, "hold_first_stop", False):
+        if path == "/fixture/release-stop" and getattr(self.server, "held_stop_session", None):
             self.server.stop_release.set()
             self.response(204)
             return
@@ -144,7 +144,7 @@ class SeasonQueueFixture(BASE["Fixture"]):
                 or body.get("installation_id") != "fixture-install" or session not in self.server.media_by_session):
             self.reject()
             return
-        if getattr(self.server, "hold_first_stop", False) and session == "901-1":
+        if session == getattr(self.server, "held_stop_session", None):
             with self.server.state_lock:
                 self.server.pending_stop = {"kind": "stop", "session": session, "position": body.get("position")}
             if not self.server.stop_release.wait(timeout=30):
@@ -171,7 +171,7 @@ def main():
         server.media = args.media.read_bytes()
         server.media_requests = 0
         server.events = []
-        server.hold_first_stop = args.hold_first_stop
+        server.held_stop_session = "901-1" if args.hold_first_stop else None
         server.pending_stop = None
         server.stop_release = threading.Event()
         server.media_by_session = {}
