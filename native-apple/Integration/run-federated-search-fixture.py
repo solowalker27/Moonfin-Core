@@ -55,6 +55,13 @@ class FixtureHandler(BaseHTTPRequestHandler):
     requests_first_search = False
     combined_home_activity = False
     home_activity_paging = False
+    home_next_up_cutoff = False
+    next_up_cutoff_requests = []
+    next_up_cutoff_lock = Lock()
+    next_up_cutoff_hold = Event()
+    next_up_cutoff_held = Event()
+    next_up_cutoff_release = Event()
+    next_up_cutoff_finished = Event()
     activity_paging_lock = Lock()
     activity_paging_requests = []
     activity_paging_pending = Event()
@@ -91,6 +98,21 @@ class FixtureHandler(BaseHTTPRequestHandler):
     rating = None
 
     def do_GET(self):
+        if self.home_next_up_cutoff and self.path.startswith("/next-up-cutoff/"):
+            control = self.path.rsplit("/", 1)[-1]
+            if control == "state":
+                with self.next_up_cutoff_lock:
+                    self.reply({"requests": self.next_up_cutoff_requests, "held": self.next_up_cutoff_held.is_set(),
+                                "finished": self.next_up_cutoff_finished.is_set()})
+            elif control == "hold":
+                self.next_up_cutoff_hold.set()
+                self.reply({})
+            elif control == "release":
+                self.next_up_cutoff_release.set()
+                self.reply({})
+            else:
+                self.send_error(404)
+            return
         if self.home_activity_paging and self.path.startswith("/activity-paging/"):
             tail = self.path.split("/")[-1]
             if tail == "state":
@@ -202,6 +224,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
                 self.wfile.write(self.genre_png)
             return
         if not self.authorized(server):
+            return
+        if self.home_next_up_cutoff and self.serve_home_next_up_cutoff(server, path, query):
             return
         if self.media_bar_sources and server == "scope" and self.serve_media_bar_source(path, query):
             return
@@ -1299,6 +1323,51 @@ class FixtureHandler(BaseHTTPRequestHandler):
         else:
             self.page([])
 
+    def serve_home_next_up_cutoff(self, server, path, query):
+        if server not in ("scope", "seerr") or path not in ("/UserItems/Resume", "/Shows/NextUp"):
+            return False
+        next_up = path == "/Shows/NextUp"
+        if query.get("Limit") != ["18"] or query.get("StartIndex") not in (None, ["18"]):
+            self.send_error(422)
+            return True
+        offset = int(query.get("StartIndex", ["0"])[0])
+        now = datetime.now(timezone.utc)
+        cutoff = query.get("NextUpDateCutoff", [None])[0]
+        if next_up and (query.get("UserId") != ["fixture"] or "SeriesId" in query or "LegacyNextUp" in query):
+            self.send_error(422)
+            return True
+        if not next_up and (cutoff is not None or query.get("MediaTypes") != ["Video"]):
+            self.send_error(422)
+            return True
+        try:
+            days = (now - datetime.fromisoformat(cutoff.replace("Z", "+00:00"))).total_seconds() / 86400 if cutoff else None
+        except (AttributeError, TypeError, ValueError):
+            self.send_error(422)
+            return True
+        with self.next_up_cutoff_lock:
+            self.next_up_cutoff_requests.append({"server": server, "path": path, "offset": offset, "cutoff": cutoff,
+                                                 "recordedAt": now.timestamp(), "user": query.get("UserId", [None])[0]})
+        if not offset:
+            suffix = str(round(days)) if days is not None else "unlimited"
+            item = ({"Id": f"cutoff-next-{suffix}", "Name": f"Next Up {suffix}", "Type": "Episode"}
+                    if next_up else {"Id": "cutoff-resume", "Name": "Cutoff Resume", "Type": "Movie"})
+            self.reply({"Items": [item] * 18, "TotalRecordCount": 20})
+            return True
+        held = next_up and self.next_up_cutoff_hold.is_set() and not self.next_up_cutoff_release.is_set()
+        if held:
+            self.next_up_cutoff_held.set()
+            self.next_up_cutoff_release.wait(timeout=90)
+        try:
+            item = ({"Id": "cutoff-next-retired" if held else "cutoff-next-page", "Name": "Next Up Page", "Type": "Episode"}
+                    if next_up else {"Id": "cutoff-resume-page", "Name": "Resume Page", "Type": "Movie"})
+            self.reply({"Items": [item] * 2, "TotalRecordCount": 20})
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            if held:
+                self.next_up_cutoff_finished.set()
+        return True
+
     def serve_home_activity_paging(self, server, path, query):
         if server not in ("scope", "seerr"):
             return False
@@ -1434,6 +1503,7 @@ if __name__ == "__main__":
     parser.add_argument("--requests-first-search", action="store_true")
     parser.add_argument("--combined-home-activity", action="store_true")
     parser.add_argument("--home-activity-paging", action="store_true")
+    parser.add_argument("--home-next-up-cutoff", action="store_true")
     parser.add_argument("--jellyfin-search-groups", action="store_true")
     parser.add_argument("--seasonal-home", action="store_true")
     parser.add_argument("--seasonal-suggestions", action="store_true")
@@ -1477,6 +1547,7 @@ if __name__ == "__main__":
     FixtureHandler.requests_first_search = args.requests_first_search
     FixtureHandler.combined_home_activity = args.combined_home_activity
     FixtureHandler.home_activity_paging = args.home_activity_paging
+    FixtureHandler.home_next_up_cutoff = args.home_next_up_cutoff
     FixtureHandler.jellyfin_search_groups = args.jellyfin_search_groups
     FixtureHandler.seasonal_home = args.seasonal_home or args.seasonal_suggestions
     FixtureHandler.seasonal_suggestions = args.seasonal_suggestions

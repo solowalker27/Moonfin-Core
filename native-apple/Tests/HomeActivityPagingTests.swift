@@ -131,4 +131,32 @@ final class HomeActivityPagingTests: XCTestCase {
         return Dictionary(uniqueKeysWithValues: (URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? [])
             .compactMap { item in item.value.map { (item.name, $0) } })
     }
+
+    func testContinuationRetainsTheLoadedBoundaryAndOnlyJellyfinUsesIt() throws {
+        let cutoff = try Date.ISO8601FormatStyle().parse("2026-02-07T06:30:00Z")
+        let owner = CombinedHomeActivityPaging.Scope(session: session(), homeRevision: 1, nextUpCutoff: cutoff)
+        let item = try item("first")
+        var pager = CombinedHomeActivityPaging(scope: owner, resume: page([item], total: 21, repeatCount: 18),
+                                               nextUp: page([item], total: 21, repeatCount: 18))
+        let request = try XCTUnwrap(pager.start())
+        XCTAssertEqual(request.scope.nextUpCutoff, cutoff)
+        for kind in [ServerKind.jellyfin, .emby] {
+            let server = MediaServer(session: session(kind: kind))
+            let next = try server.request(for: CombinedHomeActivityPaging.Source.nextUp.endpoint(
+                offset: try XCTUnwrap(request.offsets[.nextUp]), nextUpCutoff: request.scope.nextUpCutoff))
+            let resume = try server.request(for: CombinedHomeActivityPaging.Source.resume.endpoint(
+                offset: try XCTUnwrap(request.offsets[.resume]), nextUpCutoff: request.scope.nextUpCutoff))
+            let fields = try query(next)
+            XCTAssertEqual(fields["NextUpDateCutoff"], kind == .jellyfin ? "2026-02-07T06:30:00Z" : nil)
+            XCTAssertEqual(fields["LegacyNextUp"], kind == .emby ? "true" : nil)
+            XCTAssertEqual(fields["UserId"], "fixture")
+            XCTAssertEqual(fields["StartIndex"], "18")
+            XCTAssertNil(try query(resume)["NextUpDateCutoff"])
+            XCTAssertTrue(next.allHTTPHeaderFields?.values.contains { $0.contains("fixture-token") } == true)
+        }
+        let newWindow = CombinedHomeActivityPaging.Scope(session: session(), homeRevision: 1)
+        pager.finish(request, pages: [.nextUp: page([try self.item("retired")], total: 21)], currentScope: newWindow)
+        XCTAssertEqual(pager.items.map(\.id), ["first"])
+    }
+
 }

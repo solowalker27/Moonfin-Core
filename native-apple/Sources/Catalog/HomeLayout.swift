@@ -1,5 +1,20 @@
 import Foundation
 
+enum HomeNextUpWindow: Int, CaseIterable, Sendable {
+    case unlimited = 0
+    case days30 = 30
+    case days90 = 90
+    case days180 = 180
+    case days365 = 365
+    case days730 = 730
+
+    static func supports(_ kind: ServerKind) -> Bool { kind == .jellyfin }
+
+    func cutoff(at date: Date) -> Date? {
+        self == .unlimited ? nil : date.addingTimeInterval(-Double(rawValue) * 86_400)
+    }
+}
+
 struct HomeLayout {
     static let storageKey = "homeLayoutByAccount"
     static let featured = "builtin:featured"
@@ -27,6 +42,7 @@ struct HomeLayout {
         var latestOptions: FederatedHomeLatest.Options?
         var recentlyReleasedSeriesType: RecentlyReleasedSeriesType?
         var mergesContinueWatchingAndNextUp: Bool?
+        var nextUpMaxDays: Int?
         var genreOptions: FederatedHomeGenres.Options?
         var studioOptions: HomeStudioShelf.Options?
         var seasonalHomePreferences: SeasonalHomePreferences?
@@ -155,6 +171,20 @@ struct HomeLayout {
 
     mutating func setMergesContinueWatchingAndNextUp(_ enabled: Bool, accountID: String) {
         accounts[accountID, default: AccountLayout()].mergesContinueWatchingAndNextUp = enabled ? true : nil
+    }
+
+    func nextUpWindow(accountID: String) -> HomeNextUpWindow {
+        accounts[accountID]?.nextUpMaxDays.flatMap(HomeNextUpWindow.init(rawValue:)) ?? .unlimited
+    }
+
+    mutating func setNextUpWindow(_ window: HomeNextUpWindow, accountID: String) {
+        accounts[accountID, default: AccountLayout()].nextUpMaxDays = window.rawValue
+    }
+
+    mutating func seedNewJellyfinNextUpWindow(accountID: String) -> Bool {
+        guard accounts[accountID]?.nextUpMaxDays == nil else { return false }
+        setNextUpWindow(.days365, accountID: accountID)
+        return true
     }
 
     func hasEnabledGameShelves(accountID: String) -> Bool {
@@ -302,8 +332,9 @@ struct HomeLayout {
         }
     }
 
-    mutating func reset(accountID: String) {
+    mutating func reset(accountID: String, nextUpDefault: HomeNextUpWindow? = nil) {
         accounts[accountID] = nil
+        if let nextUpDefault { setNextUpWindow(nextUpDefault, accountID: accountID) }
     }
 
     private func mergedOrder(_ defaults: [String], accountID: String) -> [String] {

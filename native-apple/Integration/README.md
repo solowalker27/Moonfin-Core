@@ -258,6 +258,8 @@ Pass `--combined-home-activity` to the same fixture and set `TEST_RUNNER_MOONFIN
 
 Pass `--home-activity-paging` to the same fixture with `TEST_RUNNER_MOONFIN_HOME_ACTIVITY_PAGING_FIXTURE=1` for native combined Home paging. The signed iPhone checks the two raw offsets, a retry after one response fails, stable shelf order, exact episode navigation, and restoring the separate shelves while a page is held.
 
+Pass `--home-next-up-cutoff` with `TEST_RUNNER_MOONFIN_HOME_NEXT_UP_CUTOFF_FIXTURE=1` to verify the authenticated Jellyfin cutoff in Home and its combined pages. The existing-profile test uses the same fixture and simulator across builds. Run the previous signed build with `TEST_RUNNER_MOONFIN_HOME_NEXT_UP_CUTOFF_SEED_LEGACY=1` to save the fixture profile, then run the current build on that simulator without the seed flag. The fresh-profile test checks the 365-day default, No limit, and cancellation of a held page after changing the cutoff.
+
 Run `python3 native-apple/Integration/run-plex-smart-search-fixture.py` with separate Plex and Moonbase loopback origins. Pass its printed addresses to the signed tests with the `TEST_RUNNER_` prefix. Run `PlexSmartSearchProfileFixtureTests` once on the test simulator with `TEST_RUNNER_MOONFIN_PLEX_SMART_SEED_DEVICE=1`, then run `PlexSmartSearchUITests` on the same simulator. The hosted `PlexSmartSearchTests` also verify the exact companion and server token, and reject a held answer after moving to a replacement companion.
 
 The same fixture covers delayed People results and Live TV searches. It releases the People response after Movies is selected and verifies that the app preserves the selected category after People appears.

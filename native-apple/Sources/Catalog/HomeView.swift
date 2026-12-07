@@ -227,6 +227,10 @@ struct HomeView: View {
         !kidsModePolicy.enabled && layout.mergesContinueWatchingAndNextUp(accountID: accountID)
     }
 
+    private var localNextUpWindow: HomeNextUpWindow {
+        layout.nextUpWindow(accountID: accountID)
+    }
+
     private var localResumeItems: [MediaItem] {
         let items = catalog.shelves.first { $0.id == HomeLayout.resume }?.items ?? []
         return visibility.continueWatching(items, accountID: accountID)
@@ -247,7 +251,8 @@ struct HomeView: View {
               federatedActivitySources.isEmpty, catalog.homeRevision > 0,
               let session = catalog.server?.session, session == accounts.active, !session.token.isEmpty,
               CombinedHomeActivityPaging.supports(session.kind) else { return nil }
-        return .init(session: session, homeRevision: catalog.homeRevision)
+        return .init(session: session, homeRevision: catalog.homeRevision,
+                     nextUpCutoff: catalog.homeNextUpCutoff, nextUpWindowRevision: catalog.homeNextUpWindowRevision)
     }
 
     private var currentActivityPaging: CombinedHomeActivityPaging? {
@@ -907,6 +912,9 @@ struct HomeView: View {
         .onChange(of: catalog.loadingHome) { _, loading in
             if loading { activityPaging?.cancel() }
         }
+        .onChange(of: localNextUpWindow) { _, window in
+            Task { await catalog.updateHomeNextUpWindow(window) }
+        }
         .onChange(of: atCatalogRoot) { _, atRoot in
             if !atRoot { activityPaging?.cancel() }
         }
@@ -1303,6 +1311,10 @@ struct HomeLayoutEditor: View {
     @Environment(\.dismiss) private var dismiss
 
     private var layout: HomeLayout { HomeLayout(data: layoutData) }
+    private var supportsNextUpWindow: Bool {
+        guard let provider = customCatalog?.server?.session.kind else { return false }
+        return HomeNextUpWindow.supports(provider)
+    }
 
     var body: some View {
         let options = includesRecommendations ? layout.recommendations(accountID: accountID) : HomeRecommendationOptions()
@@ -1324,6 +1336,22 @@ struct HomeLayoutEditor: View {
                             update { $0.setMergesContinueWatchingAndNextUp(enabled, accountID: accountID) }
                         })
                         .accessibilityIdentifier("home.activity.merge")
+                        if supportsNextUpWindow {
+                            Picker("Max days in Next Up", selection: Binding {
+                                layout.nextUpWindow(accountID: accountID)
+                            } set: { window in
+                                update { $0.setNextUpWindow(window, accountID: accountID) }
+                            }) {
+                                ForEach(HomeNextUpWindow.allCases, id: \.self) { window in
+                                    if window == .unlimited {
+                                        Text("No limit").tag(window)
+                                    } else {
+                                        Text(nextUpDuration(days: window.rawValue)).tag(window)
+                                    }
+                                }
+                            }
+                            .accessibilityIdentifier("home.activity.next-up-cutoff")
+                        }
                     }
                 }
                 if customCatalog?.server != nil {
@@ -1450,7 +1478,7 @@ struct HomeLayoutEditor: View {
                 if includesReleaseOptions { releaseOptions }
                 Section {
                     Button("Restore Default Home", systemImage: "arrow.counterclockwise") {
-                        update { $0.reset(accountID: accountID) }
+                        update { $0.reset(accountID: accountID, nextUpDefault: supportsNextUpWindow ? .days365 : nil) }
                     }
                 }
             }
@@ -1571,6 +1599,13 @@ struct HomeLayoutEditor: View {
                 layout.setRecommendations(options, accountID: accountID)
             }
         }
+    }
+
+    private func nextUpDuration(days: Int) -> String {
+        let formatter = DateComponentsFormatter()
+        formatter.allowedUnits = [.day]
+        formatter.unitsStyle = .full
+        return formatter.string(from: DateComponents(day: days)) ?? String(localized: "\(days) days")
     }
 
     private func update(_ edit: (inout HomeLayout) -> Void) {

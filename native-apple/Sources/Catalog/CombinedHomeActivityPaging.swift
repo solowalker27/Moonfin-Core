@@ -6,16 +6,25 @@ struct CombinedHomeActivityPaging {
     struct Scope: Equatable, Sendable {
         let session: ServerSession
         let homeRevision: Int
+        let nextUpCutoff: Date?
+        let nextUpWindowRevision: Int
+
+        init(session: ServerSession, homeRevision: Int, nextUpCutoff: Date? = nil, nextUpWindowRevision: Int = 0) {
+            self.session = session
+            self.homeRevision = homeRevision
+            self.nextUpCutoff = nextUpCutoff
+            self.nextUpWindowRevision = nextUpWindowRevision
+        }
     }
 
     enum Source: Hashable, Sendable {
         case resume, nextUp
 
-        func endpoint(offset: Int) -> MediaServer.Endpoint {
+        func endpoint(offset: Int, nextUpCutoff: Date? = nil) -> MediaServer.Endpoint {
             let startIndex = offset == 0 ? nil : offset
             switch self {
             case .resume: return .resume(startIndex: startIndex, limit: CombinedHomeActivityPaging.pageSize)
-            case .nextUp: return .nextUp(startIndex: startIndex, limit: CombinedHomeActivityPaging.pageSize)
+            case .nextUp: return .nextUp(startIndex: startIndex, limit: CombinedHomeActivityPaging.pageSize, cutoff: nextUpCutoff)
             }
         }
     }
@@ -98,6 +107,6 @@ struct CombinedHomeActivityPaging {
 
     private static func load(_ source: Source, request: Request, server: MediaServer) async -> MediaPage? {
         guard !Task.isCancelled, let offset = request.offsets[source] else { return nil }
-        return try? await server.page(source.endpoint(offset: offset))
+        return try? await server.page(source.endpoint(offset: offset, nextUpCutoff: request.scope.nextUpCutoff))
     }
 }

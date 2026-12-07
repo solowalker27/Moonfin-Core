@@ -1520,6 +1520,137 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
+    func testSavedHomeNextUpCutoffMigratesExistingProfilesAndResetsTheLayout() async throws {
+        let fixture = try homeNextUpCutoffFixture()
+        let app: XCUIApplication
+        if ProcessInfo.processInfo.environment["MOONFIN_HOME_NEXT_UP_CUTOFF_SEED_LEGACY"] == "1" {
+            app = launchChooser()
+            signIn(on: fixture.appendingPathComponent("scope"), with: app, password: nil)
+        } else {
+            continueAfterFailure = false
+            app = XCUIApplication()
+            app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "lastUsed",
+                                   "-alwaysAuthenticateSavedProfiles", "NO"]
+            app.launch()
+        }
+        XCTAssertTrue(app.buttons["catalog.item.cutoff-next-unlimited"].waitForExistence(timeout: 12), app.debugDescription)
+        _ = try await nextUpCutoffReceipt(fixture) { receipt in
+            guard let initial = receipt.initialNextUp(on: "scope") else { return false }
+            return initial.cutoff == nil && initial.user == "fixture"
+        }
+        let picker = openHomeNextUpCutoff(in: app)
+        XCTAssertTrue(picker.waitForExistence(timeout: 8), "Edit Home needs the Jellyfin Next Up history cutoff.")
+        chooseHomeNextUp("30 days", picker: picker, in: app)
+        tap(app.buttons["Done"])
+        XCTAssertTrue(app.buttons["catalog.item.cutoff-next-30"].waitForExistence(timeout: 12), app.debugDescription)
+        let changed = try await nextUpCutoffReceipt(fixture) { $0.initialNextUp(on: "scope")?.within(days: 30) == true }
+        XCTAssertEqual(changed.initialNextUp(on: "scope")?.user, "fixture")
+
+        _ = openHomeNextUpCutoff(in: app)
+        let restore = app.buttons["Restore Default Home"]
+        scrollTo(restore, in: app)
+        tap(restore)
+        tap(app.buttons["Done"])
+        XCTAssertTrue(app.buttons["catalog.item.cutoff-next-365"].waitForExistence(timeout: 12), app.debugDescription)
+        _ = try await nextUpCutoffReceipt(fixture) { $0.initialNextUp(on: "scope")?.within(days: 365) == true }
+    }
+
+    @MainActor
+    func testNewHomeNextUpCutoffKeepsOneBoundaryAcrossPagesAndRetiresTheOldWindow() async throws {
+        let fixture = try homeNextUpCutoffFixture()
+        let app = launchChooser()
+        signIn(on: fixture.appendingPathComponent("seerr"), with: app, password: nil)
+        XCTAssertTrue(app.buttons["catalog.item.cutoff-next-365"].waitForExistence(timeout: 12), app.debugDescription)
+        _ = try await nextUpCutoffReceipt(fixture) { $0.initialNextUp(on: "seerr")?.within(days: 365) == true }
+
+        let picker = openHomeNextUpCutoff(in: app)
+        chooseHomeNextUp("30 days", picker: picker, in: app)
+        tap(app.buttons["Done"])
+        XCTAssertTrue(app.buttons["catalog.item.cutoff-next-30"].waitForExistence(timeout: 12), app.debugDescription)
+        let initial = try await nextUpCutoffReceipt(fixture) { $0.initialNextUp(on: "seerr")?.within(days: 30) == true }
+        let boundary = try XCTUnwrap(initial.initialNextUp(on: "seerr")?.cutoff)
+        setCombinedHomeActivity(true, in: app)
+        XCTAssertTrue(app.staticTexts["Continue Watching & Next Up"].waitForExistence(timeout: 10), app.debugDescription)
+        _ = try await URLSession.shared.data(from: fixture.appendingPathComponent("next-up-cutoff/hold"))
+        tap(app.buttons["home.activity.loadMore"])
+        let queued = try await nextUpCutoffReceipt(fixture) { $0.held }
+        let page = try XCTUnwrap(queued.requests.last { $0.server == "seerr" && $0.path == "/Shows/NextUp" && $0.offset == 18 })
+        XCTAssertEqual(page.cutoff, boundary)
+        XCTAssertEqual(page.user, "fixture")
+        XCTAssertTrue(queued.requests.filter { $0.path == "/UserItems/Resume" }.allSatisfy { $0.cutoff == nil })
+
+        let unlimitedPicker = openHomeNextUpCutoff(in: app)
+        chooseHomeNextUp("No limit", picker: unlimitedPicker, in: app)
+        tap(app.buttons["Done"])
+        XCTAssertTrue(app.buttons["catalog.item.cutoff-next-unlimited"].waitForExistence(timeout: 12), app.debugDescription)
+        _ = try await URLSession.shared.data(from: fixture.appendingPathComponent("next-up-cutoff/release"))
+        let final = try await nextUpCutoffReceipt(fixture) { $0.finished }
+        XCTAssertTrue(app.buttons["catalog.item.cutoff-next-unlimited"].exists)
+        XCTAssertFalse(app.buttons["catalog.item.cutoff-next-retired"].exists)
+        XCTAssertEqual(final.initialNextUp(on: "seerr")?.user, "fixture")
+        XCTAssertNil(final.initialNextUp(on: "seerr")?.cutoff)
+    }
+
+    @MainActor
+    private func openHomeNextUpCutoff(in app: XCUIApplication) -> XCUIElement {
+        tap(app.buttons["home.options"])
+        tap(app.buttons["Edit Home"])
+        XCTAssertTrue(app.navigationBars["Edit Home"].waitForExistence(timeout: 10), app.debugDescription)
+        return app.descendants(matching: .any)["home.activity.next-up-cutoff"].firstMatch
+    }
+
+    @MainActor
+    private func chooseHomeNextUp(_ label: String, picker: XCUIElement, in app: XCUIApplication) {
+        tap(picker)
+        tap(app.buttons[label].firstMatch)
+    }
+
+    private struct NextUpCutoffReceipt: Decodable {
+        struct Request: Decodable {
+            let server: String
+            let path: String
+            let offset: Int
+            let cutoff: String?
+            let recordedAt: Double
+            let user: String?
+
+            func within(days: Int) -> Bool {
+                guard let cutoff, cutoff.hasSuffix("Z"),
+                      let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: cutoff.contains(".")).parse(cutoff) else { return false }
+                return abs(recordedAt - date.timeIntervalSince1970 - Double(days * 86_400)) < 8
+            }
+        }
+
+        let requests: [Request]
+        let held: Bool
+        let finished: Bool
+
+        func initialNextUp(on server: String) -> Request? {
+            requests.last { $0.server == server && $0.path == "/Shows/NextUp" && $0.offset == 0 }
+        }
+    }
+
+    private func homeNextUpCutoffFixture() throws -> URL {
+        guard ProcessInfo.processInfo.environment["MOONFIN_HOME_NEXT_UP_CUTOFF_FIXTURE"] == "1" else {
+            throw XCTSkip("Run with the opt-in Jellyfin Next Up cutoff fixture.")
+        }
+        return try fixtureURL()
+    }
+
+    private func nextUpCutoffReceipt(_ fixture: URL, until condition: (NextUpCutoffReceipt) -> Bool) async throws -> NextUpCutoffReceipt {
+        let url = fixture.appendingPathComponent("next-up-cutoff/state")
+        for _ in 0..<40 {
+            let (data, response) = try await URLSession.shared.data(from: url)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            let receipt = try JSONDecoder().decode(NextUpCutoffReceipt.self, from: data)
+            if condition(receipt) { return receipt }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        throw NSError(domain: "Next Up cutoff fixture", code: 1,
+                      userInfo: [NSLocalizedDescriptionKey: "Expected authenticated Next Up boundary never arrived."])
+    }
+
+    @MainActor
     func testCombinedHomeActivityPagesIndependentlyAndRetainsDisplayedOrder() async throws {
         let fixture = try homeActivityPagingFixture()
         let app = launchChooser()

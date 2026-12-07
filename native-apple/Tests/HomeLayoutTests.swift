@@ -49,4 +49,61 @@ final class HomeLayoutTests: XCTestCase {
         XCTAssertEqual(layout.enabledRows(defaults: defaults, accountID: "owner"), defaults)
         XCTAssertEqual(layout.enabledRows(defaults: defaults, accountID: "guest"), Array(defaults.dropFirst()))
     }
+
+    func testNextUpWindowUsesTheFlutterChoicesAndExactElapsedUTCDays() throws {
+        XCTAssertEqual(HomeNextUpWindow.allCases.map(\.rawValue), [0, 30, 90, 180, 365, 730])
+        let springForward = try Date.ISO8601FormatStyle().parse("2026-03-09T06:30:00Z")
+        XCTAssertNil(HomeNextUpWindow.unlimited.cutoff(at: springForward))
+        let boundary = try XCTUnwrap(HomeNextUpWindow.days30.cutoff(at: springForward))
+        XCTAssertEqual(springForward.timeIntervalSince(boundary), 30 * 86_400)
+        XCTAssertEqual(boundary.ISO8601Format(), "2026-02-07T06:30:00Z")
+    }
+
+    @MainActor
+    func testOnlyANewJellyfinProfileGetsThe365DayDefaultAndResetStaysScoped() throws {
+        let domain = "org.moonfin.native.home-next-up-tests.\(UUID().uuidString)"
+        let userDefaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        let keychain = AccountKeychain(service: domain)
+        defer {
+            try? keychain.save([])
+            userDefaults.removePersistentDomain(forName: domain)
+        }
+        let server = try XCTUnwrap(URL(string: "https://fixture.example.test/media"))
+        func session(_ id: String, kind: ServerKind = .jellyfin) -> ServerSession {
+            ServerSession(baseURL: server, serverName: "Home Fixture", kind: kind,
+                          userID: id, userName: id, token: "fixture-token", deviceID: "fixture")
+        }
+        func currentLayout() -> HomeLayout { HomeLayout(data: userDefaults.data(forKey: HomeLayout.storageKey) ?? Data()) }
+        let existing = session("existing")
+        let new = session("new")
+        let emby = session("new", kind: .emby)
+        try keychain.save([existing])
+        var before = HomeLayout()
+        before.setMergesContinueWatchingAndNextUp(true, accountID: existing.accountID)
+        userDefaults.set(before.data, forKey: HomeLayout.storageKey)
+
+        let accounts = Accounts(demo: false, keychain: keychain, defaults: userDefaults)
+        try accounts.add(existing)
+        XCTAssertEqual(currentLayout().nextUpWindow(accountID: existing.accountID), .unlimited)
+        XCTAssertTrue(currentLayout().mergesContinueWatchingAndNextUp(accountID: existing.accountID))
+        try accounts.add(emby)
+        XCTAssertEqual(currentLayout().nextUpWindow(accountID: emby.accountID), .unlimited)
+        try accounts.add(new)
+        XCTAssertEqual(currentLayout().nextUpWindow(accountID: new.accountID), .days365)
+
+        var edited = currentLayout()
+        edited.setNextUpWindow(.days30, accountID: existing.accountID)
+        edited.setNextUpWindow(.unlimited, accountID: new.accountID)
+        userDefaults.set(edited.data, forKey: HomeLayout.storageKey)
+        try accounts.add(new)
+        XCTAssertEqual(currentLayout().nextUpWindow(accountID: new.accountID), .unlimited)
+
+        var reset = currentLayout()
+        reset.reset(accountID: existing.accountID, nextUpDefault: .days365)
+        XCTAssertEqual(reset.nextUpWindow(accountID: existing.accountID), .days365)
+        XCTAssertFalse(reset.mergesContinueWatchingAndNextUp(accountID: existing.accountID))
+        XCTAssertEqual(reset.nextUpWindow(accountID: new.accountID), .unlimited)
+        XCTAssertEqual(reset.nextUpWindow(accountID: emby.accountID), .unlimited)
+    }
+
 }

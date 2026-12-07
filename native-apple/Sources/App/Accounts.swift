@@ -433,9 +433,16 @@ final class Accounts {
 
     private func save(_ session: ServerSession) throws {
         guard !kidsMode.isEnabled else { throw ConnectionError.kidsModeLocked }
+        let isNewProfile = !saved.contains { $0.accountID == session.accountID }
         var updated = saved.filter { $0.accountID != session.accountID }
         updated.append(session)
         try keychain.save(updated)
+        if isNewProfile, HomeNextUpWindow.supports(session.kind) {
+            var layout = HomeLayout(data: defaults.data(forKey: HomeLayout.storageKey) ?? Data())
+            if layout.seedNewJellyfinNextUpWindow(accountID: session.accountID) {
+                defaults.set(layout.data, forKey: HomeLayout.storageKey)
+            }
+        }
         saved = updated
     }
 

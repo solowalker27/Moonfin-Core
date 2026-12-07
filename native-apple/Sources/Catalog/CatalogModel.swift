@@ -19,6 +19,7 @@ final class CatalogModel {
     private(set) var shelves: [Shelf] = []
     private(set) var homeResumePage: MediaPage?
     private(set) var homeNextUpPage: MediaPage?
+    private(set) var homeNextUpCutoff: Date?
     var homeNextUp: [MediaItem] { homeNextUpPage?.items ?? [] }
     private(set) var homeError: String?
     private(set) var libraryError: String?
@@ -26,6 +27,8 @@ final class CatalogModel {
     private(set) var homeRevision = 0
     private(set) var loadingLibraries = false
     private var loadedHome = false
+    private var homeNextUpWindow = HomeNextUpWindow.unlimited
+    private(set) var homeNextUpWindowRevision = 0
     private var refreshHomeAfterLoad = false
     private var loadedLibraries = false
     private var libraryNavigationRevision = 0
@@ -43,6 +46,10 @@ final class CatalogModel {
 
     init(session: ServerSession) {
         server = MediaServer(session: session)
+        if HomeNextUpWindow.supports(session.kind) {
+            let layout = HomeLayout(data: UserDefaults.standard.data(forKey: HomeLayout.storageKey) ?? Data())
+            homeNextUpWindow = layout.nextUpWindow(accountID: session.accountID)
+        }
     }
 
     private init() {
@@ -86,6 +93,16 @@ final class CatalogModel {
         libraryError = nil
     }
 
+    func updateHomeNextUpWindow(_ window: HomeNextUpWindow) async {
+        guard let server, HomeNextUpWindow.supports(server.session.kind), homeNextUpWindow != window else { return }
+        homeNextUpWindow = window
+        homeNextUpWindowRevision += 1
+        homeNextUpPage = nil
+        homeNextUpCutoff = nil
+        shelves.removeAll { $0.id == HomeLayout.nextUp }
+        await loadHome(force: true)
+    }
+
     func loadHome(force: Bool = false) async {
         guard let server, !loadedHome || force else { return }
         if loadingHome {
@@ -94,6 +111,8 @@ final class CatalogModel {
         }
         loadingHome = true
         homeError = nil
+        let windowRevision = homeNextUpWindowRevision
+        let cutoff = homeNextUpWindow.cutoff(at: .now)
         defer {
             loadingHome = false
             if refreshHomeAfterLoad {
@@ -104,13 +123,13 @@ final class CatalogModel {
             }
         }
         async let resume = try? server.page(.resume(startIndex: nil))
-        async let nextUp = try? server.page(.nextUp(startIndex: nil))
+        async let nextUp = try? server.page(.nextUp(startIndex: nil, cutoff: cutoff))
         async let latest = optionalPage(server, .latest(parentID: nil))
         async let latestConfiguration = try? server.latestConfiguration()
         let configuration = await latestConfiguration
         await loadLibraries(force: force, configuration: configuration)
         let (resumePage, nextUpPage, recentlyAdded) = await (resume, nextUp, latest)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, windowRevision == homeNextUpWindowRevision else { return }
         let continuing = resumePage?.items
         let next = nextUpPage?.items
         let resumeIDs = Set(continuing?.map(\.id) ?? [])
@@ -143,11 +162,12 @@ final class CatalogModel {
             for await entry in group { if let entry { result.append(entry) } }
             return result.sorted { $0.0 < $1.0 }.map(\.1)
         }
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, windowRevision == homeNextUpWindowRevision else { return }
         updated.append(contentsOf: libraryShelves)
         featuredTitles = FeaturedMediaBarSelection.titles(in: latestItems + libraryShelves.flatMap(\.items))
         homeResumePage = resumePage
         homeNextUpPage = nextUpPage
+        homeNextUpCutoff = cutoff
         shelves = updated
         homeError = updated.isEmpty && continuing == nil && next == nil && recentlyAdded == nil
             ? (libraryError ?? "Moonfin couldn’t load the server’s home rows.") : nil
