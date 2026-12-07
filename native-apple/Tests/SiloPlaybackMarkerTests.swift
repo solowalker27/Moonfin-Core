@@ -41,7 +41,7 @@ final class SiloPlaybackMarkerTests: XCTestCase {
         let preview = SiloPlaybackMarker(kind: .preview, start: 25, end: 29)
         let credits = SiloPlaybackMarker(kind: .credits, start: 45, end: 55)
         let markers = [intro, shortIntro, recap, preview, credits]
-        var choices = SiloMarkerPreferences(raw: SiloMarkerPreferences.defaultValue)
+        var choices = PlaybackMarkerPreferences(raw: PlaybackMarkerPreferences.defaultValue)
         var state = SiloMarkerPlaybackState()
         XCTAssertEqual(state.decision(at: 6, in: markers, preferences: choices), .prompt(intro))
         state.consume(intro)
@@ -59,8 +59,8 @@ final class SiloPlaybackMarkerTests: XCTestCase {
         XCTAssertEqual(state.decision(at: 25.5, in: markers, preferences: choices), .none)
         XCTAssertEqual(state.decision(at: 19, in: markers, preferences: choices), .none)
         XCTAssertEqual(state.decision(at: 20.1, in: markers, preferences: choices), .automatic(recap))
-        XCTAssertEqual(SiloMarkerPreferences(raw: choices.rawValue)[.recap], .automatic)
-        XCTAssertFalse(SiloMarkerPreferences(raw: "intro:doNothing,recap:bad,unknown:skip").needsMarkers)
+        XCTAssertEqual(PlaybackMarkerPreferences(raw: choices.rawValue)[.recap], .automatic)
+        XCTAssertFalse(PlaybackMarkerPreferences(raw: "intro:doNothing,recap:bad,unknown:skip").needsMarkers)
     }
 
     func testSeekTargetUsesTheEffectiveSourceOffsetAndStaysBeforeTheAssetEnd() throws {

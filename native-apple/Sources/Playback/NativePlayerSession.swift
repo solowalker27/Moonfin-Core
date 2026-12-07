@@ -179,6 +179,7 @@ final class NativePlayerSession {
     let request: PlaybackRequest
     private let startsPaused: Bool
     private let videoSpeedSelection: PlaybackVideoSpeedSelection
+    private let markerPreferences: PlaybackMarkerPreferences
     private let serverFactory: ServerFactory
     private let editLoader: EditLoader
     private let liveRecoveryTiming: LiveTVRecoveryTiming
@@ -213,6 +214,8 @@ final class NativePlayerSession {
     @ObservationIgnored private var canReportPosition = false
     @ObservationIgnored private var reportTask: Task<Bool, Never>?
     @ObservationIgnored private var markerTask: Task<Void, Never>?
+    @ObservationIgnored private var automaticMarkerSeek: Task<Void, Never>?
+    @ObservationIgnored private var markerState = PlaybackMarkerState()
     @ObservationIgnored private var navigationTask: Task<Void, Never>?
     @ObservationIgnored private var playbackInformationTask: Task<Void, Never>?
     @ObservationIgnored private var navigationClient: PlaybackNavigationClient?
@@ -259,6 +262,9 @@ final class NativePlayerSession {
         self.onActivity = onActivity
         self.startsPaused = startsPaused
         self.videoSpeedSelection = videoSpeedSelection ?? .shared
+        markerPreferences = PlaybackMarkerPreferences(
+            raw: UserDefaults.standard.string(forKey: PlaybackMarkerPreferences.storageKey) ?? PlaybackMarkerPreferences.defaultValue
+        )
         self.serverFactory = serverFactory
         self.editLoader = editLoader
         self.liveRecoveryTiming = liveRecoveryTiming
@@ -361,7 +367,7 @@ final class NativePlayerSession {
 
     func skipMarker() async {
         guard let marker else { return }
-        await seekFromNavigation(to: marker.range.upperBound)
+        await seekFromNavigation(to: marker.skipTarget)
     }
 
     #if MOONFIN_AETHER_COMPATIBILITY
@@ -666,7 +672,7 @@ final class NativePlayerSession {
         onActivity?()
     }
 
-    func seekFromNavigation(to position: Double) async {
+    func seekFromNavigation(to position: Double, reportsActivity: Bool = true) async {
         guard !request.isLive, !seeking, !isFinished, prompt == nil,
               position.isFinite, position >= 0 else { return }
         unpauseRewindPosition = nil
@@ -677,12 +683,12 @@ final class NativePlayerSession {
             guard attempt == generation, compatibilityPlayback === playback else { return }
             playback.sample()
             if startedReporting { reportProgress() }
-            onActivity?()
+            if reportsActivity { onActivity?() }
             return
         }
         #endif
         guard player.currentItem != nil else { return }
-        onActivity?()
+        if reportsActivity { onActivity?() }
         let target = timeline.resolve(mediaTime: position)
         if !target.isFinished, let stream, let parts = stream.plexMedia {
             let index = parts.partIndex(at: position)
@@ -1116,6 +1122,9 @@ final class NativePlayerSession {
         streamingQualityError = nil
         markerTask?.cancel()
         markerTask = nil
+        automaticMarkerSeek?.cancel()
+        automaticMarkerSeek = nil
+        markerState = PlaybackMarkerState()
         navigationTask?.cancel()
         navigationTask = nil
         playbackInformationTask?.cancel()
@@ -1780,12 +1789,38 @@ final class NativePlayerSession {
     }
 
     private func updateMarker(at position: Double) {
-        let active = segments.first { $0.range.contains(position) }
+        guard automaticMarkerSeek == nil, !isFinished, prompt == nil else { return }
+        let active: PlaybackServer.Segment?
+        switch markerState.decision(at: position, in: segments, preferences: markerPreferences) {
+        case .none:
+            active = nil
+        case .prompt(let segment):
+            active = segment
+        case .automatic(let segment):
+            active = nil
+            skipAutomatically(segment)
+        }
         if marker != active { marker = active }
+    }
+
+    private func skipAutomatically(_ segment: PlaybackServer.Segment) {
+        guard let item = player.currentItem else { return }
+        let attempt = generation
+        automaticMarkerSeek = Task { [weak self, weak item] in
+            guard let self, generation == attempt, !Task.isCancelled else { return }
+            if let item, player.currentItem === item, !seeking, !isFinished, prompt == nil,
+               segment.range.contains(currentMediaTime) {
+                await seekFromNavigation(to: segment.skipTarget, reportsActivity: false)
+            }
+            guard generation == attempt, !Task.isCancelled else { return }
+            automaticMarkerSeek = nil
+            updateMarker(at: currentMediaTime)
+        }
     }
 
     private var allowsMarkers: Bool {
         request.supportsMediaSegments && !request.isLive && !request.isAudio && !startsPaused && request.cinemaPreroll == nil
+            && (markerPreferences[.intro] != .disabled || markerPreferences[.credits] != .disabled)
     }
 
     private func loadMarkers(attempt: Int) {

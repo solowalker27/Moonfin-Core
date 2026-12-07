@@ -521,6 +521,15 @@ struct MoonfinSettingsView: View {
                     ForEach(PlaybackSkipInterval.allCases) { Text($0.title).tag($0) }
                 }
                 .accessibilityIdentifier("settings.playback.skipForward")
+                NavigationLink {
+                    Form {
+                        PlaybackMarkerPreferencePickers(kinds: [.intro, .credits], identifierPrefix: "playback.marker-settings")
+                    }
+                    .navigationTitle("Skip Segments")
+                } label: {
+                    Label("Skip Segments", systemImage: "forward.end")
+                }
+                .accessibilityIdentifier("settings.playback.skipSegments")
                 Toggle("Open Trailers Externally", isOn: opensTrailersExternally)
                     .accessibilityIdentifier("settings.externalTrailers")
                 Toggle("Autoplay Next Episode", isOn: $autoplayNextEpisode)

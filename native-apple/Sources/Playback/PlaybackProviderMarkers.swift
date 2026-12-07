@@ -19,7 +19,7 @@ enum PlaybackProviderMarkers {
             let startTicks = start.multipliedReportingOverflow(by: 10_000)
             let endTicks = end.multipliedReportingOverflow(by: 10_000)
             guard !startTicks.overflow, !endTicks.overflow else { return nil }
-            return prompt(type, from: startTicks.partialValue, to: endTicks.partialValue, runtimeTicks: limit)
+            return validSegment(type, from: startTicks.partialValue, to: endTicks.partialValue, runtimeTicks: limit)
         }
     }
 
@@ -32,18 +32,18 @@ enum PlaybackProviderMarkers {
         if let start = valid.first(where: { $0.marker == .introStart })?.ticks,
            let end = valid.first(where: { $0.marker == .introEnd })?.ticks
                 ?? valid.map(\.ticks).filter({ $0 > start }).min(),
-           let intro = prompt("Intro", from: start, to: end, runtimeTicks: runtimeTicks) {
+           let intro = validSegment("Intro", from: start, to: end, runtimeTicks: runtimeTicks) {
             segments.append(intro)
         }
         if let start = valid.first(where: { $0.marker == .creditsStart })?.ticks,
-           let runtimeTicks, let credits = prompt("Outro", from: start, to: runtimeTicks, runtimeTicks: runtimeTicks) {
+           let runtimeTicks, let credits = validSegment("Outro", from: start, to: runtimeTicks, runtimeTicks: runtimeTicks) {
             segments.append(credits)
         }
         return segments
     }
 
-    private static func prompt(_ type: String, from startTicks: Int64, to endTicks: Int64, runtimeTicks: Int64?) -> Segment? {
-        guard startTicks >= 0, endTicks > startTicks, endTicks - startTicks >= 30_000_000,
+    private static func validSegment(_ type: String, from startTicks: Int64, to endTicks: Int64, runtimeTicks: Int64?) -> Segment? {
+        guard startTicks >= 0, endTicks > startTicks,
               runtimeTicks.map({ endTicks <= $0 }) ?? true else { return nil }
         return Segment(type: type, startTicks: startTicks, endTicks: endTicks)
     }

@@ -36,7 +36,7 @@ struct PlaybackServer {
         }
     }
 
-    struct Segment: Decodable, Equatable {
+    struct Segment: Decodable, Hashable {
         let type: String
         let startTicks: Int64
         let endTicks: Int64
@@ -49,6 +49,11 @@ struct PlaybackServer {
 
         var title: String { type.caseInsensitiveCompare("Intro") == .orderedSame ? "Skip Intro" : "Skip Credits" }
         var range: Range<Double> { Double(startTicks) / 10_000_000..<Double(endTicks) / 10_000_000 }
+
+        var skipTarget: Double {
+            let milliseconds = endTicks / 10_000 + (endTicks % 10_000 == 0 ? 0 : 1)
+            return Double(milliseconds) / 1_000
+        }
     }
 
     enum PlaybackEvent: String {

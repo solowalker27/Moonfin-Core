@@ -5,7 +5,7 @@ import XCTest
 final class SiloCreditCompletionTests: XCTestCase {
     func testAnAutomaticCreditMarkerEnteredBySeekingRequestsConfirmation() {
         let marker = SiloPlaybackMarker(kind: .credits, start: 38, end: 58)
-        let preferences = SiloMarkerPreferences(raw: "outro:skip")
+        let preferences = PlaybackMarkerPreferences(raw: "outro:skip")
         var state = SiloMarkerPlaybackState()
         state.recordTimeJump()
         XCTAssertEqual(state.decision(at: 40, in: [marker], preferences: preferences), .prompt(marker))

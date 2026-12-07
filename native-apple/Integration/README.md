@@ -93,6 +93,8 @@ python3 native-apple/Integration/run-live-jellyfin.py <iphone-udid> --episode-br
 
 Run `python3 native-apple/Integration/run-provider-marker-fixture.py --provider plex` and an independent instance with `--provider emby`. Additional Emby instances with `--deny-markers` and `--flat-markers` exercise denied and item-level chapters. Set their printed `MOONFIN_PROVIDER_MARKER_*_URL` variables in the `MoonfinNativeTests` environment for `ProviderPlaybackMarkerTests`.
 
+Shared Intro and Credits preferences are available under Settings, Playback, and Skip Segments. The native player and Silo read the original Silo preference key. `SharedPlaybackMarkerPolicyTests` uses the same Plex and Emby fixtures to verify disabled and omitted modes, automatic seeks, rewind rearming, and source-scoped completion. `PlaybackMarkerSettingsUITests` checks the two independent mode selections and persistence.
+
 The signed tests seek across Plex parts on the whole-title clock, distinguish partial and terminal credits, and use the resolved Emby version’s chapters. The Emby fixture also supports `PlaybackEpisodeBrowserUITests/testEmbyOffersTheNativeIntroButtonAndSeeksToItsAuthorizedChapter` using `TEST_RUNNER_MOONFIN_PROVIDER_MARKER_EMBY_URL`. Start a separate fixture instance for the UI run so each run gets its own report timeline.
 
 ## Silo contract fixtures

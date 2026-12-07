@@ -68,7 +68,7 @@ private struct SiloPlayerView: View {
     #endif
     @AppStorage(CaptionAppearance.storageKey) private var captionAppearanceData = Data()
     @AppStorage("autoplayNextEpisode") private var autoplayNextEpisode = true
-    @AppStorage(SiloMarkerPreferences.storageKey) private var markerActions = SiloMarkerPreferences.defaultValue
+    @AppStorage(PlaybackMarkerPreferences.storageKey) private var markerActions = PlaybackMarkerPreferences.defaultValue
     @AppStorage(SiloCreditSkip.replaceWithNextUpKey) private var replaceCreditsWithNextUp = false
     @State private var advanceOperation: Task<Void, Never>?
     @State private var showEpisodes = false
@@ -117,7 +117,7 @@ private struct SiloPlayerView: View {
     private var markerPlanID: UUID? {
         guard case .catalog(let title, _, _, _, _) = presentation,
               title.kind == .movie || title.kind == .episode,
-              SiloMarkerPreferences(raw: markerActions).needsMarkers else { return nil }
+              PlaybackMarkerPreferences(raw: markerActions).needsMarkers else { return nil }
         return activePlan?.subtitleRevision
     }
 
@@ -809,7 +809,7 @@ private struct SiloPlayerView: View {
         let playerDuration = player.currentItem?.duration.seconds
         let sourceDuration = playerDuration.flatMap { $0.isFinite && $0 > 0 ? plan.sourcePosition($0) : nil }
         let decision = markerState.decision(at: plan.sourcePosition(playerTime),
-            in: response.value.markers(sourceDuration: sourceDuration), preferences: SiloMarkerPreferences(raw: markerActions))
+            in: response.value.markers(sourceDuration: sourceDuration), preferences: PlaybackMarkerPreferences(raw: markerActions))
         switch decision {
         case .none:
             if markerPrompt != nil { markerPrompt = nil }
