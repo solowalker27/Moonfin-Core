@@ -669,7 +669,7 @@ struct MoonfinLibraryShell: View {
             mediaSourceID: mediaSourceID, runtimeTicks: runtimeTicks,
             localURL: local, isAudio: isAudio, isLive: isLive, isEpisode: isEpisode, deviceID: session?.deviceID,
             maxStreamingBitrate: maximumBitrate > 0 ? maximumBitrate : nil,
-            supportsMediaSegments: local == nil && session?.kind == .jellyfin && !isLive && !isAudio,
+            supportsMediaSegments: local == nil && session != nil && !isLive && !isAudio,
             serverKind: session?.kind, isAudiobook: isAudiobook, accountID: accountID, audiobookArtworkURL: audiobookArtworkURL,
             unpauseRewind: PlaybackRewindPreferences(data: unpauseRewindData).interval(for: accountID)
         )

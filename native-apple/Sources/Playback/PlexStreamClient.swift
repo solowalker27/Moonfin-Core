@@ -146,6 +146,12 @@ struct PlexStreamClient {
         }
     }
 
+    func loadMarkers(itemID: String, runtime: Double?) async throws -> [PlaybackServer.Segment] {
+        let path = try PlexCatalog.route(for: .detail(itemID)).path
+        let data = try await send(PlexCatalog.Route(path: path, query: [URLQueryItem(name: "includeMarkers", value: "1")]))
+        return try PlaybackProviderMarkers.plex(data, itemID: itemID, runtime: runtime)
+    }
+
     func report(_ event: PlaybackServer.PlaybackEvent, playback: PlaybackRequest, stream: PlaybackServer.Stream,
                 seconds: Double, paused: Bool) async {
         let state = event == .stop ? "stopped" : (paused && event == .progress ? "paused" : "playing")

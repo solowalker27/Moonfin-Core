@@ -360,9 +360,8 @@ final class NativePlayerSession {
     }
 
     func skipMarker() async {
-        guard let marker, !seeking else { return }
-        onActivity?()
-        await seek(to: timeline.resolve(mediaTime: marker.range.upperBound))
+        guard let marker else { return }
+        await seekFromNavigation(to: marker.range.upperBound)
     }
 
     #if MOONFIN_AETHER_COMPATIBILITY
@@ -1359,6 +1358,7 @@ final class NativePlayerSession {
         } else {
             setEditMute(target.isMuted)
             seeking = false
+            updateMarker(at: target.mediaTime)
             if autoplay { player.playImmediately(atRate: rate) }
             if canReportPosition { reportPosition(currentMediaTime) }
             if startedReporting { reportProgress() }
@@ -1717,8 +1717,7 @@ final class NativePlayerSession {
         updateAudiobookSleep(position: position.mediaTime, playing: player.timeControlStatus == .playing)
         updateAudiobookPlaybackState(at: position.mediaTime)
         if afterSeek { updateSubtitleText() }
-        let activeMarker = segments.first { $0.range.contains(position.mediaTime) }
-        if marker != activeMarker { marker = activeMarker }
+        updateMarker(at: position.mediaTime)
         if canReportPosition, afterSeek || (lastPositionReport.map { Date().timeIntervalSince($0) >= 10 } ?? true) {
             reportPosition(position.mediaTime)
         }
@@ -1751,6 +1750,7 @@ final class NativePlayerSession {
                 lastObservedPlaybackTime = currentTime
                 setEditMute(timeline.resolve(playerTime: currentTime).isMuted)
                 updateAudioChapter(at: currentMediaTime)
+                updateMarker(at: currentMediaTime)
                 updateSubtitleText()
                 if shouldResume && expiredAudiobookSleep == nil { player.playImmediately(atRate: resumeRate) }
                 updateAudiobookPlaybackState(at: currentMediaTime)
@@ -1779,10 +1779,21 @@ final class NativePlayerSession {
         }
     }
 
+    private func updateMarker(at position: Double) {
+        let active = segments.first { $0.range.contains(position) }
+        if marker != active { marker = active }
+    }
+
+    private var allowsMarkers: Bool {
+        request.supportsMediaSegments && !request.isLive && !request.isAudio && !startsPaused && request.cinemaPreroll == nil
+    }
+
     private func loadMarkers(attempt: Int) {
-        guard request.supportsMediaSegments, !request.isLive, !request.isAudio, let server else { return }
+        guard allowsMarkers, request.serverKind != .emby, let server else { return }
+        let runtime = stream?.runtime
+        markerTask?.cancel()
         markerTask = Task {
-            guard let loaded = try? await server.loadSegments(), generation == attempt, !Task.isCancelled else { return }
+            guard let loaded = try? await server.loadSegments(runtime: runtime), generation == attempt, !Task.isCancelled else { return }
             segments = loaded
             timeChanged()
         }
@@ -1808,11 +1819,18 @@ final class NativePlayerSession {
             client = nil
         }
         navigationClient = client
+        navigationTask?.cancel()
+        let includeMarkers = allowsMarkers && request.serverKind == .emby
         navigationTask = Task {
-            let metadata = await client?.load(runtime: stream.runtime, includePreviews: !request.isAudio)
+            let metadata = await client?.load(runtime: stream.runtime, includePreviews: !request.isAudio,
+                                              includeMarkers: includeMarkers)
                 ?? PlaybackNavigationMetadata()
             guard generation == attempt, !Task.isCancelled else { return }
             setNavigation(metadata)
+            if includeMarkers, player.currentItem?.asset === asset {
+                segments = metadata.embyMarkers
+                timeChanged()
+            }
             guard metadata.chapters.isEmpty, request.localURL != nil else { return }
             let chapters = await PlaybackNavigationImages.localChapters(for: asset)
             guard generation == attempt, !Task.isCancelled else { return }

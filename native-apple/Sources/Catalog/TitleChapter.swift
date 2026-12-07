@@ -1,14 +1,30 @@
 import Foundation
 
 struct MediaChapterEntry: Decodable, Hashable, Sendable {
+    enum Marker: Int, Hashable, Sendable {
+        case chapter, introStart, introEnd, creditsStart
+
+        init?(name: String) {
+            switch name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "chapter": self = .chapter
+            case "introstart": self = .introStart
+            case "introend": self = .introEnd
+            case "creditsstart": self = .creditsStart
+            default: return nil
+            }
+        }
+    }
+
     let name: String?
     let ticks: Int64?
     let imageTag: String?
+    let marker: Marker?
 
     init(name: String?, ticks: Int64?, imageTag: String?) {
         self.name = name
         self.ticks = ticks
         self.imageTag = imageTag
+        marker = nil
     }
 
     init(from decoder: Decoder) {
@@ -16,6 +32,11 @@ struct MediaChapterEntry: Decodable, Hashable, Sendable {
         name = try? values?.decode(String.self, forKey: .name)
         ticks = try? values?.decode(Int64.self, forKey: .ticks)
         imageTag = try? values?.decode(String.self, forKey: .imageTag)
+        if let ordinal = try? values?.decode(Int.self, forKey: .markerType) {
+            marker = Marker(rawValue: ordinal)
+        } else {
+            marker = (try? values?.decode(String.self, forKey: .markerType)).flatMap(Marker.init(name:))
+        }
     }
 
     func title(index: Int) -> String {
@@ -24,7 +45,7 @@ struct MediaChapterEntry: Decodable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case name = "Name", ticks = "StartPositionTicks", imageTag = "ImageTag"
+        case name = "Name", ticks = "StartPositionTicks", imageTag = "ImageTag", markerType = "MarkerType"
     }
 }
 

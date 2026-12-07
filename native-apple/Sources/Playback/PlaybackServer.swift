@@ -301,7 +301,11 @@ struct PlaybackServer {
         await plex.restoreSubtitleSelection(in: original)
     }
 
-    func loadSegments() async throws -> [Segment] {
+    func loadSegments(runtime: Double?) async throws -> [Segment] {
+        if request.serverKind == .plex {
+            guard let plex, !request.accessToken.isEmpty else { return [] }
+            return try await plex.loadMarkers(itemID: request.itemID, runtime: runtime)
+        }
         let url = baseURL.appending(component: "MediaSegments").appending(component: request.itemID)
         let data = try await send(url)
         let index = try JSONDecoder().decode(Segments.self, from: data)

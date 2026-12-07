@@ -89,6 +89,12 @@ python3 native-apple/Integration/run-live-jellyfin.py <iphone-udid> --episode-br
 ```
 
 
+## Plex and Emby playback markers
+
+Run `python3 native-apple/Integration/run-provider-marker-fixture.py --provider plex` and an independent instance with `--provider emby`. Additional Emby instances with `--deny-markers` and `--flat-markers` exercise denied and item-level chapters. Set their printed `MOONFIN_PROVIDER_MARKER_*_URL` variables in the `MoonfinNativeTests` environment for `ProviderPlaybackMarkerTests`.
+
+The signed tests seek across Plex parts on the whole-title clock, distinguish partial and terminal credits, and use the resolved Emby version’s chapters. The Emby fixture also supports `PlaybackEpisodeBrowserUITests/testEmbyOffersTheNativeIntroButtonAndSeeksToItsAuthorizedChapter` using `TEST_RUNNER_MOONFIN_PROVIDER_MARKER_EMBY_URL`. Start a separate fixture instance for the UI run so each run gets its own report timeline.
+
 ## Silo contract fixtures
 
 Run `python3 native-apple/Integration/run-silo-fixture.py` to serve the local account and MP4 playback fixture. Set `TEST_RUNNER_MOONFIN_SILO_FIXTURE_URL` to the printed address when running `MoonfinNativeUITests/SiloPlaybackUITests`. The scenarios cover password and household PIN sign-in, device approval, byte-range playback, progress reporting, and switching quality at the current source position.

@@ -19,14 +19,17 @@ struct PlaybackPreview {
 struct PlaybackNavigationMetadata {
     let chapters: [PlaybackChapter]
     let previewManifest: PlaybackPreviewManifest?
+    let embyMarkers: [PlaybackServer.Segment]
 
-    init(chapters: [PlaybackChapter] = [], previewManifest: PlaybackPreviewManifest? = nil, runtime: Double? = nil) {
+    init(chapters: [PlaybackChapter] = [], previewManifest: PlaybackPreviewManifest? = nil, runtime: Double? = nil,
+         embyMarkers: [PlaybackServer.Segment] = []) {
         var starts = Set<Double>()
         self.chapters = chapters.filter { chapter in
             chapter.start.isFinite && chapter.start >= 0 && (runtime.map { chapter.start < $0 } ?? true)
                 && starts.insert(chapter.start).inserted
         }.sorted { $0.start < $1.start }
         self.previewManifest = previewManifest
+        self.embyMarkers = embyMarkers
     }
 
     func nextChapter(after position: Double) -> PlaybackChapter? {
@@ -91,7 +94,8 @@ struct PlaybackNavigationMetadata {
     }
 
     static func decodeItem(
-        _ data: Data, sourceID: String?, runtime: Double?, includePreviews: Bool = true
+        _ data: Data, sourceID: String?, runtime: Double?, includePreviews: Bool = true,
+        embyMarkerItemID: String? = nil
     ) throws -> Self {
         let item = try JSONDecoder().decode(NavigationItem.self, from: data)
         let source = sourceID.flatMap { id in
@@ -128,8 +132,13 @@ struct PlaybackNavigationMetadata {
         } else {
             manifest = nil
         }
+        let markers = if let embyMarkerItemID, item.id == embyMarkerItemID {
+            item.embyMarkers(sourceID: sourceID, runtime: runtime)
+        } else {
+            [PlaybackServer.Segment]()
+        }
         return Self(chapters: selectedChapters.isEmpty ? defaultChapters : selectedChapters, previewManifest: manifest,
-                    runtime: runtime)
+                    runtime: runtime, embyMarkers: markers)
     }
 }
 
@@ -190,32 +199,54 @@ private struct PlaybackFrameResponse: Decodable {
 }
 
 private struct NavigationItem: Decodable {
+    let id: String?
+    let runtimeTicks: Int64?
     let chapters: [MediaChapterEntry]
     let sources: [Source]
     let trickplay: [String: [String: OptionalValue<PlaybackPreviewGrid>]]
 
     enum CodingKeys: String, CodingKey {
+        case id = "Id", runtimeTicks = "RunTimeTicks"
         case chapters = "Chapters", sources = "MediaSources", trickplay = "Trickplay"
     }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try? values.decode(String.self, forKey: .id)
+        runtimeTicks = try? values.decode(Int64.self, forKey: .runtimeTicks)
         chapters = (try? values.decode([MediaChapterEntry].self, forKey: .chapters)) ?? []
         sources = (try? values.decode([OptionalValue<Source>].self, forKey: .sources))?.compactMap(\.value) ?? []
         trickplay = (try? values.decode([String: [String: OptionalValue<PlaybackPreviewGrid>]].self, forKey: .trickplay)) ?? [:]
     }
 
+    func embyMarkers(sourceID: String?, runtime: Double?) -> [PlaybackServer.Segment] {
+        let activeRuntime = runtime.flatMap { Int64(exactly: ($0 * 10_000_000).rounded()) }
+        let matches = sources.filter { source in
+            sourceID.map { source.id.caseInsensitiveCompare($0) == .orderedSame } ?? (sources.count == 1)
+        }
+        guard sources.isEmpty || matches.count == 1 else { return [] }
+        if let source = matches.first,
+           source.chapters.contains(where: { $0.marker == .introStart || $0.marker == .creditsStart }) {
+            return PlaybackProviderMarkers.emby(source.chapters, runtimeTicks: activeRuntime ?? source.runtimeTicks)
+        }
+        // With several versions, item-level chapters describe the default version.
+        guard sources.count <= 1 || matches.first?.id == sources.first?.id else { return [] }
+        return PlaybackProviderMarkers.emby(chapters, runtimeTicks: activeRuntime ?? runtimeTicks)
+    }
+
     struct Source: Decodable {
         let id: String
+        let runtimeTicks: Int64?
         let chapters: [MediaChapterEntry]
 
         enum CodingKeys: String, CodingKey {
-            case id = "Id", chapters = "Chapters"
+            case id = "Id", runtimeTicks = "RunTimeTicks", chapters = "Chapters"
         }
 
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             id = try values.decode(String.self, forKey: .id)
+            runtimeTicks = try? values.decode(Int64.self, forKey: .runtimeTicks)
             chapters = (try? values.decode([MediaChapterEntry].self, forKey: .chapters)) ?? []
         }
     }

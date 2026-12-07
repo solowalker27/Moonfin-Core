@@ -92,6 +92,20 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         tap(app.buttons["playback-close"])
     }
 
+    func testEmbyOffersTheNativeIntroButtonAndSeeksToItsAuthorizedChapter() async throws {
+        let address = try fixture("MOONFIN_PROVIDER_MARKER_EMBY_URL")
+        let app = openPlayer(at: address, provider: "Emby")
+        let intro = app.buttons["Skip Intro"]
+        XCTAssertTrue(intro.waitForExistence(timeout: 8), app.debugDescription)
+        intro.tap()
+        XCTAssertTrue(intro.waitForNonExistence(timeout: 8))
+        tap(app.buttons["playback-close"])
+        let reports = try await receipt(at: address) { $0.transport.last == "stop/episode-current" }
+        let position = try XCTUnwrap(reports.events.last(where: { $0.event == "stop" })?.ticks)
+        XCTAssertGreaterThanOrEqual(position, 80_000_000)
+        XCTAssertLessThan(position, 180_000_000, "The skip must use the selected edition’s chapter, not the default marker.")
+    }
+
     func testStockJellyfinBrowsesItsAuthorizedEpisodesAndPlaysTheSecondEpisode() throws {
         let env = ProcessInfo.processInfo.environment
         guard let rawAddress = env["MOONFIN_LIVE_JELLYFIN_URL"],
