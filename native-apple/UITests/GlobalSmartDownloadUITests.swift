@@ -108,6 +108,47 @@ final class GlobalSmartDownloadUITests: XCTestCase {
     }
 
     @MainActor
+    func testWatchedSmartFileIsReplacedAfterTheProviderRefusalAndRelaunch() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_GLOBAL_SMART_REPLACE_FIXTURE"] == "1" else {
+            throw XCTSkip("Run with the disposable Smart Downloads replacement fixture.")
+        }
+        let (app, url, base) = try openFixture()
+        openSettings(in: app)
+        let global = app.switches["settings.downloads.smart.enabled"].firstMatch
+        set(global, enabled: true, in: app)
+        closeSettings(in: app)
+        _ = try await waitForState(url) { $0.connected == 1 }
+        try await record("fresh", url: url)
+        _ = try await waitForState(url, timeout: .seconds(55)) { $0.transfers == ["fresh-2"] }
+        showSavedEpisodes(["fresh-2"], in: app)
+
+        var finishSaved = URLRequest(url: url.appending(path: "fixture/global-smart-watch-saved-episode"))
+        finishSaved.httpMethod = "POST"
+        let (_, response) = try await URLSession.shared.data(for: finishSaved)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        _ = try await waitForState(url, timeout: .seconds(55)) { $0.transfers == ["fresh-2", "fresh-3"] }
+        XCTAssertTrue(app.buttons["downloads.series.fresh"].firstMatch.waitForNonExistence(timeout: 12), app.debugDescription)
+
+        app.terminate()
+        app.launchArguments = base + ["-startupAccountBehavior", "lastUsed"]
+        app.launch()
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 20), app.debugDescription)
+        let restored = try await waitForState(url, timeout: .seconds(25)) {
+            $0.transfers == ["fresh-2", "fresh-3", "fresh-3"]
+        }
+        XCTAssertEqual(restored.remoteCapabilities, 0)
+        XCTAssertTrue(restored.history.allSatisfy { $0.owner == "viewer" && $0.filter == "IsPlayed" })
+        selectTab("Downloads", in: app)
+        let series = app.buttons["downloads.series.fresh"].firstMatch
+        tap(series, in: app)
+        XCTAssertFalse(app.buttons["downloads.item.fresh-2"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["downloads.item.fresh-3"].firstMatch.waitForExistence(timeout: 18), app.debugDescription)
+        tap(app.navigationBars.buttons["BackButton"].firstMatch, in: app)
+        openSettings(in: app)
+        set(global, enabled: false, in: app)
+    }
+
+    @MainActor
     private func showSavedEpisodes(_ ids: [String], in app: XCUIApplication) {
         selectTab("Downloads", in: app)
         let series = app.buttons["downloads.series.fresh"].firstMatch

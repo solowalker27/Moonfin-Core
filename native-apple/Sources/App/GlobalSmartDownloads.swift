@@ -9,6 +9,16 @@ struct GlobalSmartWatch: Equatable, Sendable {
     let playedAt: Date
 }
 
+struct GlobalSmartReplacementBatch: Codable, Equatable {
+    struct Entry: Codable, Equatable {
+        let watchedID: String
+        let replacementID: String
+    }
+
+    let title: String
+    var entries: [Entry]
+}
+
 struct GlobalSmartDownloadSettings: Codable, Equatable {
     static let readyRange = 1...10
 
@@ -17,6 +27,7 @@ struct GlobalSmartDownloadSettings: Codable, Equatable {
     private(set) var keepReady = 1
     private var processedAtBoundary: Set<String> = []
     private var lastAppliedKeepReady: Int?
+    private var replacementBatches: [String: GlobalSmartReplacementBatch]?
 
     var isEnabled: Bool { enabledAt != nil }
     var appliedKeepReady: Int {
@@ -34,6 +45,23 @@ struct GlobalSmartDownloadSettings: Codable, Equatable {
         processedThrough = enabledAt
         processedAtBoundary.removeAll()
         lastAppliedKeepReady = enabled ? self.keepReady : nil
+        replacementBatches = nil
+    }
+
+    var replacementSeriesIDs: [String] { replacementBatches?.keys.sorted() ?? [] }
+
+    func replacements(for seriesID: String) -> GlobalSmartReplacementBatch? {
+        replacementBatches?[seriesID]
+    }
+
+    mutating func storeReplacements(_ batch: GlobalSmartReplacementBatch, for seriesID: String) {
+        if batch.entries.isEmpty {
+            replacementBatches?[seriesID] = nil
+            if replacementBatches?.isEmpty == true { replacementBatches = nil }
+        } else {
+            if replacementBatches == nil { replacementBatches = [:] }
+            replacementBatches?[seriesID] = batch
+        }
     }
 
     mutating func markKeepReadyApplied() {
@@ -165,7 +193,7 @@ struct GlobalSmartDownloadSettingsSection: View {
                 .accessibilityIdentifier("settings.downloads.smart.keepReady")
             }
         } footer: {
-            Text("After you finish an episode, Moonfin can download the next unwatched episodes for this profile.")
+            Text("Moonfin downloads the next unwatched episodes for this profile and replaces watched Smart Downloads. Use Keep Download in Downloads to keep an episode.")
         }
     }
 }

@@ -121,15 +121,13 @@ enum SmartDownloadPlanner {
         episodes: [SmartDownloadEpisode], records: [SmartDownloadRecord],
         inFlightIDs: Set<String>, skippedIDs: Set<String>, keepReady: Int,
         removeWatched: Bool, enabledAt: Date, playingItemID: String?,
-        finishedAt: [String: Date], now: Date, readyRange: ClosedRange<Int> = Self.readyRange
+        finishedAt: [String: Date], now: Date, readyRange: ClosedRange<Int> = Self.readyRange,
+        minimumNewDownloads: Int = 0
     ) -> SmartDownloadPlan {
         var seen = Set<String>()
         let ordered = episodes
             .filter { $0.season != 0 && !$0.id.isEmpty && seen.insert($0.id).inserted }
-            .sorted {
-                ($0.season ?? Int.max, $0.number ?? Int.max, $0.title, $0.id) <
-                ($1.season ?? Int.max, $1.number ?? Int.max, $1.title, $1.id)
-            }
+            .sorted(by: airedBefore)
         let saved = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         func watched(_ episode: SmartDownloadEpisode) -> Bool {
             episode.id != playingItemID && (episode.playback?.played == true || finishedAt[episode.id] != nil)
@@ -148,8 +146,13 @@ enum SmartDownloadPlanner {
         let target = min(max(keepReady, readyRange.lowerBound), readyRange.upperBound)
         let toQueue = next.lazy.filter {
             saved[$0.id] == nil && !inFlightIDs.contains($0.id) && !skippedIDs.contains($0.id) && $0.id != playingItemID
-        }.prefix(max(0, target - held))
+        }.prefix(max(0, minimumNewDownloads, target - held))
         return SmartDownloadPlan(toQueue: Array(toQueue), toRemove: removable)
+    }
+
+    static func airedBefore(_ first: SmartDownloadEpisode, _ second: SmartDownloadEpisode) -> Bool {
+        (first.season ?? Int.max, first.number ?? Int.max, first.title, first.id) <
+        (second.season ?? Int.max, second.number ?? Int.max, second.title, second.id)
     }
 }
 

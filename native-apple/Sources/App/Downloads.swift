@@ -934,11 +934,14 @@ final class DownloadLibrary {
     }
 
     func cancel(_ id: String) {
-        if let transfer = transferDetails[id], transfer.automation != .followedSeries, transfer.automation != .globalSmart,
-           let seriesID = transfer.seriesID {
-            skipEpisode(transfer.itemID, seriesID: seriesID, accountID: transfer.accountID)
+        if let transfer = transferDetails[id] {
+            if transfer.automation == .globalSmart {
+                discardGlobalSmartReplacement(transfer.itemID, seriesID: transfer.seriesID, accountID: transfer.accountID)
+            } else if transfer.automation != .followedSeries, let seriesID = transfer.seriesID {
+                skipEpisode(transfer.itemID, seriesID: seriesID, accountID: transfer.accountID)
+            }
+            discardFailure(id, accountID: transfer.accountID)
         }
-        if let transfer = transferDetails[id] { discardFailure(id, accountID: transfer.accountID) }
         cancelTransfer(id)
     }
 
@@ -965,7 +968,11 @@ final class DownloadLibrary {
            let seriesID = item.seriesID, let accountID = item.accountID {
             skipEpisode(itemID, seriesID: seriesID, accountID: accountID)
         }
+        let wasCurrent = currentDownload(matching: item) != nil
         removeFile(item)
+        if wasCurrent, let itemID = item.itemID, let accountID = item.accountID, item.localFileSize(in: folder) == nil {
+            discardGlobalSmartReplacement(itemID, seriesID: item.seriesID, accountID: accountID)
+        }
     }
 
     func setKept(_ kept: Bool, for item: DownloadedMedia) {
@@ -1187,6 +1194,15 @@ final class DownloadLibrary {
         }
     }
 
+    private func discardGlobalSmartReplacement(_ itemID: String, seriesID: String?, accountID: String) {
+        var settings = globalSmartSettings(for: accountID)
+        guard let seriesID, var batch = settings.replacements(for: seriesID),
+              batch.entries.contains(where: { $0.replacementID == itemID }) else { return }
+        batch.entries.removeAll { $0.replacementID == itemID }
+        settings.storeReplacements(batch, for: seriesID)
+        _ = saveGlobalSmartSettings(settings, for: accountID)
+    }
+
     func refreshGlobalSmartDownloads(session: ServerSession, isAuthorized: () -> Bool) async {
         let server = MediaServer(session: session)
         let watches = GlobalSmartDownloadClient(server: server)
@@ -1220,8 +1236,9 @@ final class DownloadLibrary {
             let settings = globalSmartSettings(for: accountID)
             guard let enabledAt = settings.enabledAt else { return }
             func canContinue() -> Bool {
-                !Task.isCancelled && isAuthorized() && networkPolicy.rejection == nil
-                    && globalSmartSettings(for: accountID) == settings
+                guard !Task.isCancelled, isAuthorized(), networkPolicy.rejection == nil else { return false }
+                let current = globalSmartSettings(for: accountID)
+                return current.enabledAt == enabledAt && current.keepReady == settings.keepReady
             }
             guard canContinue() else { return }
 
@@ -1235,14 +1252,17 @@ final class DownloadLibrary {
                 guard canContinue() else { return }
                 let pending = watched.filter(settings.accepts)
                 let topUps = settings.isRaisingKeepReady ? globalReadyTopUpSeries(watched, accountID: accountID) : []
-                let targets = watched.filter { settings.accepts($0) || topUps.contains($0.seriesID) }
+                let cleanup = globalSmartCleanupSeries(watched, accountID: accountID, enabledAt: enabledAt)
+                let targets = watched.filter { watch in
+                    watch.itemID != playingItems[accountID]
+                        && (settings.accepts(watch) || topUps.contains(watch.seriesID) || cleanup.contains(watch.seriesID))
+                }
                 let watchesBySeries = Dictionary(grouping: targets, by: \.seriesID)
+                let seriesIDs = targets.map(\.seriesID) + settings.replacementSeriesIDs
                 var attempted: Set<String> = []
                 var handled: Set<String> = []
-                for watch in targets {
+                for seriesID in seriesIDs where attempted.insert(seriesID).inserted {
                     guard canContinue() else { return }
-                    let seriesID = watch.seriesID
-                    guard watch.itemID != playingItems[accountID], attempted.insert(seriesID).inserted else { continue }
                     if smartSubscription(seriesID: seriesID, accountID: accountID) != nil {
                         // Keep an explicit native per-series rule in charge of its own queue.
                         handled.insert(seriesID)
@@ -1256,9 +1276,13 @@ final class DownloadLibrary {
                         let finished = recent.reduce(into: [String: Date]()) { dates, completed in
                             dates[completed.itemID] = max(dates[completed.itemID] ?? .distantPast, completed.playedAt)
                         }
-                        guard show.contains(where: { $0.season != 0 && finished[$0.id] != nil }) else { continue }
-                        if queueGlobalSmartEpisodes(show, watch: watch, settings: settings, enabledAt: enabledAt,
-                                                    finished: finished, client: client) {
+                        let replacementBatch = settings.replacements(for: seriesID)
+                        guard replacementBatch != nil || show.contains(where: { $0.season != 0 && finished[$0.id] != nil })
+                        else { continue }
+                        let title = recent.first?.seriesTitle ?? replacementBatch?.title ?? String(localized: "Series")
+                        if await queueGlobalSmartEpisodes(show, seriesID: seriesID, seriesTitle: title, settings: settings,
+                                                          enabledAt: enabledAt, finished: finished, client: client,
+                                                          canContinue: canContinue) {
                             handled.insert(seriesID)
                         }
                     } catch where Task.isCancelled {
@@ -1269,7 +1293,7 @@ final class DownloadLibrary {
                     }
                 }
                 guard canContinue() else { return }
-                var updated = settings
+                var updated = globalSmartSettings(for: accountID)
                 updated.acknowledge(pending, handledSeries: handled, playingItemID: playingItems[accountID])
                 if topUps.isSubset(of: handled) { updated.markKeepReadyApplied() }
                 _ = saveGlobalSmartSettings(updated, for: accountID)
@@ -1291,24 +1315,98 @@ final class DownloadLibrary {
         })
     }
 
-    private func queueGlobalSmartEpisodes(_ episodes: [SmartDownloadEpisode], watch: GlobalSmartWatch,
+    private func globalSmartCleanupSeries(_ watched: [GlobalSmartWatch], accountID: String, enabledAt: Date) -> Set<String> {
+        let files = Dictionary(grouping: items(for: accountID), by: \.itemID)
+        return Set(watched.compactMap { watch in
+            guard files[watch.itemID]?.contains(where: {
+                ownsWatchedGlobalSmartFile($0, accountID: accountID, seriesID: watch.seriesID,
+                                          watchedAt: watch.playedAt, enabledAt: enabledAt)
+            }) == true else { return nil }
+            return watch.seriesID
+        })
+    }
+
+    private func ownsWatchedGlobalSmartFile(_ file: DownloadedMedia, accountID: String, seriesID: String,
+                                            watchedAt: Date, enabledAt: Date) -> Bool {
+        guard file.accountID == accountID, file.seriesID == seriesID, file.mediaType == "Episode",
+              file.automaticallyDownloaded == true, file.automaticKind == .globalSmart,
+              file.kept != true, file.bookmarkPendingSync != true, file.itemID != playingItems[accountID],
+              let downloadedAt = file.downloadedAt, watchedAt > downloadedAt, watchedAt > enabledAt else { return false }
+        return file.localFileSize(in: folder) != nil
+    }
+
+    private func queueGlobalSmartEpisodes(_ episodes: [SmartDownloadEpisode], seriesID: String, seriesTitle: String,
                                           settings: GlobalSmartDownloadSettings, enabledAt: Date,
-                                          finished: [String: Date], client: SmartDownloadClient) -> Bool {
+                                          finished: [String: Date], client: SmartDownloadClient,
+                                          canContinue: () -> Bool) async -> Bool {
         let accountID = client.server.session.accountID
-        let seriesID = watch.seriesID
-        let saved = items(for: accountID).compactMap { record -> SmartDownloadRecord? in
+        let episodesByID = Dictionary(grouping: episodes, by: \.id)
+        let watchedFiles = items(for: accountID).compactMap { file -> (DownloadedMedia, GlobalSmartWatch)? in
+            guard let id = file.itemID, let rows = episodesByID[id], rows.count == 1,
+                  let episode = rows.first, episode.season != 0, episode.playback?.played == true,
+                  let playedAt = episode.lastPlayedAt,
+                  ownsWatchedGlobalSmartFile(file, accountID: accountID, seriesID: seriesID,
+                                            watchedAt: playedAt, enabledAt: enabledAt) else { return nil }
+            return (file, GlobalSmartWatch(itemID: id, seriesID: seriesID, seriesTitle: seriesTitle, playedAt: playedAt))
+        }
+
+        if !watchedFiles.isEmpty { await Task.yield() }
+        guard canContinue(), smartSubscription(seriesID: seriesID, accountID: accountID) == nil else { return false }
+        let removable = watchedFiles.compactMap { file, watch -> (DownloadedMedia, GlobalSmartWatch)? in
+            guard let index = currentDownload(matching: file) else { return nil }
+            let current = items[index]
+            guard current.itemID == watch.itemID, current.downloadedAt == file.downloadedAt,
+                  ownsWatchedGlobalSmartFile(current, accountID: accountID, seriesID: seriesID,
+                                            watchedAt: watch.playedAt, enabledAt: enabledAt) else { return nil }
+            return (current, watch)
+        }
+
+        let downloaded = items(for: accountID).filter { $0.localFileSize(in: folder) != nil }
+        let saved = downloaded.compactMap { record -> SmartDownloadRecord? in
             guard let id = record.itemID else { return nil }
             return SmartDownloadRecord(id: id, downloadedAt: record.downloadedAt, automatic: false, kept: record.kept == true)
         }
+        let savedIDs = Set(saved.map(\.id))
         let inFlight = Set(transferDetails.values.filter { $0.accountID == accountID }.map(\.itemID))
+        let existingBatch = globalSmartSettings(for: accountID).replacements(for: seriesID)
+        let previousSources = Set(existingBatch?.entries.map(\.watchedID) ?? [])
+        let playing = playingItems[accountID]
+        let now = Date.now
+        var replacementBatch = existingBatch ?? GlobalSmartReplacementBatch(title: seriesTitle, entries: [])
+        replacementBatch.entries.removeAll { entry in
+            savedIDs.contains(entry.replacementID)
+                || episodesByID[entry.replacementID] == nil
+                || (entry.replacementID != playing && (episodesByID[entry.replacementID]?.first?.playback?.played == true
+                                                       || finished[entry.replacementID] != nil))
+        }
+        let retryIDs = Set(replacementBatch.entries.map(\.replacementID))
+        let newlyWatched = removable.map { $0.1 }.filter { settings.accepts($0) && !previousSources.contains($0.itemID) }
+            .sorted { ($0.playedAt, $0.itemID) < ($1.playedAt, $1.itemID) }
         let plan = SmartDownloadPlanner.plan(
-            episodes: episodes, records: saved, inFlightIDs: inFlight, skippedIDs: [],
+            episodes: episodes, records: saved, inFlightIDs: inFlight.union(retryIDs), skippedIDs: [],
             keepReady: settings.keepReady, removeWatched: false, enabledAt: enabledAt,
-            playingItemID: playingItems[accountID], finishedAt: finished, now: .now,
-            readyRange: GlobalSmartDownloadSettings.readyRange
+            playingItemID: playing, finishedAt: finished, now: now,
+            readyRange: GlobalSmartDownloadSettings.readyRange, minimumNewDownloads: newlyWatched.count
         )
+        replacementBatch.entries += zip(newlyWatched, plan.toQueue).map { watched, replacement in
+            GlobalSmartReplacementBatch.Entry(watchedID: watched.itemID, replacementID: replacement.id)
+        }
+        if replacementBatch != existingBatch, existingBatch != nil || !replacementBatch.entries.isEmpty {
+            var updated = globalSmartSettings(for: accountID)
+            updated.storeReplacements(replacementBatch, for: seriesID)
+            guard saveGlobalSmartSettings(updated, for: accountID) else { return false }
+        }
+
+        // Reclaim only the revalidated files, then use the same storage and
+        // FIFO admission as every other transfer, including recovered jobs.
+        for (file, _) in removable { removeFile(file) }
+        let retries = episodes.filter { episode in
+            retryIDs.contains(episode.id) && episodesByID[episode.id]?.count == 1 && episode.season != 0
+                && episode.isAvailable(at: now) && !inFlight.contains(episode.id) && episode.id != playing
+        }
+        let queue = (plan.toQueue + retries).sorted(by: SmartDownloadPlanner.airedBefore)
         setAutomaticError(nil, kind: .globalSmart, seriesID: seriesID, accountID: accountID)
-        let admitted = enqueueAutomaticEpisodes(plan.toQueue, seriesID: seriesID, seriesTitle: watch.seriesTitle,
+        let admitted = enqueueAutomaticEpisodes(queue, seriesID: seriesID, seriesTitle: seriesTitle,
                                                 quality: smartDownloadQuality(), kind: .globalSmart, client: client)
 
         // A waiting job can still encounter a lower cap at slot admission.
@@ -1316,7 +1414,7 @@ final class DownloadLibrary {
             guard let transfer = transferDetails[waiting.id] else { return false }
             return transfer.accountID == accountID && transfer.seriesID == seriesID && transfer.automation == .globalSmart
         }
-        return admitted == plan.toQueue.count && !waitingForSlot
+        return admitted == queue.count && !waitingForSlot
             && storageHold(kind: .globalSmart, seriesID: seriesID, accountID: accountID) == nil
             && automaticErrors[.globalSmart]?[accountID]?[seriesID] == nil
     }
