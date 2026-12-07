@@ -302,6 +302,13 @@ enum PlexCatalog {
         (try? Entry(from: decoder))?.mediaItem
     }
 
+    static func decodeSmartSearchItem(from decoder: Decoder) -> MediaItem? {
+        if let role = try? Directory(from: decoder), role.type == "person" {
+            return role.person
+        }
+        return decodeOwnedItem(from: decoder)
+    }
+
     static func collectionSection(_ data: Data) throws -> String? {
         let container = try JSONDecoder().decode(Response.self, from: data).container
         return (container?.metadata?.first?.librarySectionID ?? container?.librarySectionID)?.value

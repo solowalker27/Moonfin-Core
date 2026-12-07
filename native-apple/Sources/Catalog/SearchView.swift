@@ -20,9 +20,8 @@ struct SearchView: View {
     @State private var error: String?
     @State private var foreignSelection: FederatedSearch.Hit?
     @State private var pending = Set<NativeSearchSections.Phase>()
-    @State private var smartAvailability: NativeSmartSearch.Availability?
-    @State private var smartResults: NativeSmartSearchResult?
-    @State private var answeredTerm: String?
+    @State private var smartAvailability: (context: MoonbaseFeatureContext, status: NativeSmartSearch.Availability?)?
+    @State private var smartAnswer: NativeSmartSearch.Answer?
     @State private var seerrAccount: (context: MoonbaseFeatureContext, status: SeerrAccountStatus?)?
     @State private var seerrResults: (query: NativeSeerrSearch.Query, titles: [SeerrTitle])?
     @State private var gameInventory = NativeGameSearchInventory()
@@ -35,7 +34,16 @@ struct SearchView: View {
     private var history: [String] {
         kidsModePolicy.enabled ? [] : NativeSearchHistory(data: savedSearches).recent(for: accountID)
     }
-    private var smartAllowed: Bool { scopedLibrary == nil && !kidsModePolicy.enabled && smartAvailability?.enabled == true }
+    private var smartContext: MoonbaseFeatureContext? {
+        guard !kidsModePolicy.enabled, let session = catalog.server?.session, accounts.active == session else { return nil }
+        return accounts.featureMoonbaseContext(for: session)
+    }
+
+    private var smartQuery: NativeSmartSearch.Query? {
+        guard scopedLibrary == nil, let context = smartContext,
+              smartAvailability?.context == context, smartAvailability?.status?.enabled == true else { return nil }
+        return NativeSmartSearch.Query(term: term, context: context)
+    }
 
     private var libraryScopes: [CatalogSearchLibrary] {
         guard kidsModePolicy.allows(.libraries), let server = catalog.server else { return [] }
@@ -86,11 +94,6 @@ struct SearchView: View {
         let channelSearchAllowed: Bool
     }
 
-    private struct SmartQuery: Equatable {
-        let term: String
-        let allowed: Bool
-    }
-
     private enum ResultCategory: Hashable {
         case all, catalog(NativeSearchSections.Category), requests, games
 
@@ -105,7 +108,7 @@ struct SearchView: View {
     }
 
     var body: some View {
-        let supplemented = answeredTerm == term && smartAllowed ? smartResults : nil
+        let supplemented = smartAnswer?.result(for: smartQuery)
         let relevant = kidsModePolicy.visibleItems(supplemented?.items ?? [])
         let relevantIDs = Set(relevant.map(\.id))
         let current = loadedQuery == searchQuery ? responses : [:]
@@ -223,8 +226,8 @@ struct SearchView: View {
             if kidsModePolicy.allows(.libraries) { await catalog.loadLibraries() }
         }
         .task(id: searchQuery) { await search(searchQuery) }
-        .task(id: kidsModePolicy.enabled) { await checkSmartSearch() }
-        .task(id: SmartQuery(term: term, allowed: smartAllowed)) { await smartSearch(term) }
+        .task(id: smartContext) { await checkSmartSearch(smartContext) }
+        .task(id: smartQuery) { await smartSearch(smartQuery) }
         .task(id: seerrContext) { await checkSeerrAccount(seerrContext) }
         .task(id: seerrQuery) { await searchSeerr(seerrQuery) }
         .task(id: gameContext) {
@@ -439,14 +442,13 @@ struct SearchView: View {
         savedSearches = saved.data
     }
 
-    private func checkSmartSearch() async {
-        guard !kidsModePolicy.enabled, let server = catalog.server else {
-            smartAvailability = nil
-            return
-        }
-        let availability = await NativeSmartSearch(server: server).availability()
-        guard !Task.isCancelled else { return }
-        smartAvailability = availability
+    private func checkSmartSearch(_ context: MoonbaseFeatureContext?) async {
+        guard !Task.isCancelled, context == smartContext else { return }
+        guard let context else { smartAvailability = nil; return }
+        let client = NativeSmartSearch(server: MediaServer(session: context.session), companion: context.companion)
+        let status = await client.availability()
+        guard !Task.isCancelled, context == smartContext else { return }
+        smartAvailability = (context, status)
     }
 
     private func checkSeerrAccount(_ context: MoonbaseFeatureContext?) async {
@@ -476,18 +478,18 @@ struct SearchView: View {
         gameResults = (request, games)
     }
 
-    private func smartSearch(_ query: String) async {
-        smartResults = nil
-        answeredTerm = nil
-        guard smartAllowed, NativeSmartSearch.shouldSearch(query), let server = catalog.server else { return }
+    private func smartSearch(_ request: NativeSmartSearch.Query?) async {
+        guard !Task.isCancelled, request == smartQuery else { return }
+        guard let request else { smartAnswer = nil; return }
         do {
             try await Task.sleep(for: .milliseconds(400))
-            let result = try await NativeSmartSearch(server: server).search(query)
-            try Task.checkCancellation()
-            guard query == term, smartAllowed else { return }
-            smartResults = result
-            answeredTerm = query
-        } catch {}
+            let value = try await request.client.search(request.term)
+            guard !Task.isCancelled, request == smartQuery else { return }
+            smartAnswer = NativeSmartSearch.Answer(query: request, value: value)
+        } catch {
+            guard !Task.isCancelled, request == smartQuery else { return }
+            smartAnswer = nil
+        }
     }
 
     private func search(_ request: SearchQuery) async {
