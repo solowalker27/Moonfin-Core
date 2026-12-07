@@ -61,9 +61,9 @@ final class PlaybackUpcomingEpisodeTests: XCTestCase {
         XCTAssertNil(makeLookup(kind: .plex))
         let lookup = try XCTUnwrap(makeLookup())
         for (ping, detail, expectedReads) in [
-            (Data(#"{"seerrEnabled":true,"settingsSyncEnabled":false}"#.utf8), parent, 1),
+            (Data(#"{"seerrEnabled":true,"settingsSyncEnabled":false,"tmdbAvailable":false}"#.utf8), parent, 1),
             (Data(#"{"seerrEnabled":true,"installed":false}"#.utf8), parent, 1),
-            (Data(#"{"calendarAvailable":true}"#.utf8), parent, 1),
+            (Data(#"{"calendarAvailable":true,"tmdbAvailable":false}"#.utf8), parent, 1),
             (enabled, Data(#"{"Id":"foreign-series","Name":"Wrong Parent","Type":"Series","ProviderIds":{"Tvdb":"574"}}"#.utf8), 2),
             (enabled, Data(#"{"Id":"series","Name":"Wrong Type","Type":"Movie","ProviderIds":{"Tvdb":"574"}}"#.utf8), 2),
             (enabled, Data(#"{"Id":"series","Name":"No TVDB","Type":"Series","ProviderIds":{"Tvdb":"0"}}"#.utf8), 2),
@@ -104,6 +104,117 @@ final class PlaybackUpcomingEpisodeTests: XCTestCase {
         XCTAssertNil(PlaybackEpisodeBrowserRequest(playback: current, session: session(kind: .jellyfin, token: "other-token")))
         let authorized = try XCTUnwrap(PlaybackEpisodeBrowserRequest(playback: current, session: source))
         XCTAssertNotNil(PlaybackUpcomingEpisodeLookup(episode: authorized))
+    }
+
+    func testTMDbFallbackUsesTheParentProviderIdentityAndParsesADateOnTheLocalDay() async throws {
+        let lookup = try XCTUnwrap(makeLookup(kind: .emby))
+        let now = instant("2026-12-07T03:00:00Z")
+        for mode in ["empty", "denied", "disabled", "noTVDB"] {
+            var requests: [URLRequest] = []
+            let result = try await lookup.load(now: now, calendar: calendar, isCurrent: { true }) { request in
+                requests.append(request)
+                switch request.url?.path {
+                case "/scope/Moonfin/Ping" where mode == "disabled":
+                    return Data(#"{"Installed":true,"SeerrEnabled":false}"#.utf8)
+                case "/scope/Users/viewer/Items/series" where mode == "noTVDB":
+                    return Data(#"{"Id":"series","Type":"Series","Name":"Local Show","ProviderIds":{"Tmdb":"734"}}"#.utf8)
+                case "/scope/Moonfin/Seerr/Sonarr/Calendar" where mode == "denied":
+                    throw MediaServerError.http(403)
+                default:
+                    return self.fallbackFixture(request)
+                }
+            }
+            let airing = try XCTUnwrap(result, "Expected the authorized fallback when Sonarr was \(mode).")
+            XCTAssertEqual(airing.title, "The Harbor Returns")
+            XCTAssertEqual(airing.date, instant("2026-12-07T06:00:00Z"))
+            let proxy = try XCTUnwrap(requests.last)
+            XCTAssertEqual(proxy.url?.path, "/scope/Moonfin/Tmdb/NextEpisode")
+            XCTAssertEqual(URLComponents(url: try XCTUnwrap(proxy.url), resolvingAgainstBaseURL: false)?.queryItems,
+                           [URLQueryItem(name: "tmdbId", value: "734")])
+            XCTAssertTrue(proxy.value(forHTTPHeaderField: "Authorization")?.hasPrefix("MediaBrowser ") == true)
+            XCTAssertTrue(proxy.value(forHTTPHeaderField: "Authorization")?.contains("Token=\"viewer-token\"") == true)
+            XCTAssertEqual(requests.filter { $0.url?.path.contains("Sonarr") == true }.count, ["disabled", "noTVDB"].contains(mode) ? 0 : 1)
+        }
+    }
+
+    func testSonarrKeepsPrecedenceForBothAdjacentAndNonAdjacentEarliestAirings() async throws {
+        let lookup = try XCTUnwrap(makeLookup())
+        for nextNumber in [2, 3] {
+            var calls: [String] = []
+            let date = try await lookup.load(now: instant("2026-12-07T03:00:00Z"), calendar: calendar, isCurrent: { true }) { request in
+                calls.append(request.url?.path ?? "")
+                return self.fallbackFixture(request, sonarr: self.rows([
+                    self.row(utc: "2026-12-07T08:00:00Z", episode: nextNumber, name: "Sonarr First"),
+                    self.row(utc: "2026-12-08T08:00:00Z", episode: 2, name: "Sonarr Later"),
+                ]))
+            }
+            XCTAssertEqual(date?.title, nextNumber == 2 ? "Sonarr First" : nil)
+            XCTAssertEqual(calls, ["/scope/Moonfin/Ping", "/scope/Users/viewer/Items/series", "/scope/Moonfin/Seerr/Sonarr/Calendar"])
+        }
+    }
+
+    func testTMDbRejectsWrongNumbersPastMalformedAndNegativeResults() async throws {
+        let lookup = try XCTUnwrap(makeLookup())
+        let now = instant("2026-12-07T03:00:00Z")
+        for bad in [
+            #"{"success":false,"airDate":"2026-12-07","seasonNumber":1,"episodeNumber":2}"#,
+            #"{"success":true,"airDate":"2026-12-05","seasonNumber":1,"episodeNumber":2}"#,
+            #"{"success":true,"airDate":"2026-12-07","seasonNumber":1,"episodeNumber":3}"#,
+            #"{"success":true,"airDate":"2026-12-07","seasonNumber":3,"episodeNumber":1}"#,
+            #"{"success":true,"airDate":"2026-13-07","seasonNumber":1,"episodeNumber":2}"#,
+            #"{"success":true,"airDate":"2026-12-07","episodeNumber":2}"#,
+            #"{"success":true,"airDate":"2026-12-07","seasonNumber":1,"episodeNumber":"two"}"#,
+        ] {
+            var requestedProxy = false
+            let result = try await lookup.load(now: now, calendar: calendar, isCurrent: { true }) { request in
+                requestedProxy = requestedProxy || request.url?.path == "/scope/Moonfin/Tmdb/NextEpisode"
+                return self.fallbackFixture(request, tmdb: Data(bad.utf8))
+            }
+            XCTAssertTrue(requestedProxy)
+            XCTAssertNil(result)
+        }
+    }
+
+    func testInvalidationBeforeOrDuringTMDbNeverPublishesItsResult() async throws {
+        let lookup = try XCTUnwrap(makeLookup())
+        for invalidatedAt in ["/scope/Moonfin/Seerr/Sonarr/Calendar", "/scope/Moonfin/Tmdb/NextEpisode"] {
+            var authorized = true
+            var paths: [String] = []
+            let result = try await lookup.load(now: instant("2026-12-07T03:00:00Z"), calendar: calendar,
+                                               isCurrent: { authorized }) { request in
+                let path = request.url?.path ?? ""
+                paths.append(path)
+                if path == invalidatedAt { authorized = false }
+                return self.fallbackFixture(request)
+            }
+            XCTAssertEqual(paths.last, invalidatedAt)
+            XCTAssertNil(result)
+        }
+    }
+
+    func testExplicitSonarrSignOutLeavesOnlyTheSeparatelyAuthorizedTMDbProxy() async throws {
+        let lookup = try XCTUnwrap(makeLookup())
+        var paths: [String] = []
+        let airing = try await lookup.load(now: instant("2026-12-07T03:00:00Z"), calendar: calendar,
+                                           allowsSonarr: false, isCurrent: { true }) { request in
+            paths.append(request.url?.path ?? "")
+            return self.fallbackFixture(request)
+        }
+        XCTAssertEqual(airing?.title, "The Harbor Returns")
+        XCTAssertEqual(paths, ["/scope/Moonfin/Ping", "/scope/Users/viewer/Items/series", "/scope/Moonfin/Tmdb/NextEpisode"])
+    }
+
+    private func fallbackFixture(_ request: URLRequest, sonarr: Data = Data("[]".utf8),
+                                 tmdb: Data = Data(#"{"success":true,"airDate":"2026-12-07","seasonNumber":1,"episodeNumber":2,"name":"The Harbor Returns"}"#.utf8)) -> Data {
+        switch request.url?.path {
+        case "/scope/Moonfin/Ping":
+            Data(#"{"Installed":true,"SettingsSyncEnabled":true,"SeerrEnabled":true,"TmdbAvailable":true}"#.utf8)
+        case "/scope/Users/viewer/Items/series":
+            Data(#"{"Id":"series","Name":"Local Show","Type":"Series","ProviderIds":{"TVDB":"574","TMDB":"734"}}"#.utf8)
+        case "/scope/Moonfin/Seerr/Sonarr/Calendar": sonarr
+        case "/scope/Moonfin/Tmdb/NextEpisode": tmdb
+        default: Data()
+        }
     }
 
     func testUpcomingVisibilityPreferenceIsIndependentBetweenPlaybackProfiles() throws {
@@ -162,7 +273,7 @@ final class PlaybackUpcomingEpisodeTests: XCTestCase {
         episode.seriesName = "Local Show"
         episode.indexNumber = 1
         episode.parentIndexNumber = 1
-        episode.providerIDs = ["Tvdb": "972"]
+        episode.providerIDs = ["Tvdb": "972", "Tmdb": "951"]
         return PlaybackRequest(title: episode.name, itemID: episode.id, serverURL: session.baseURL, userID: session.userID,
                                authorization: session.authorization, accessToken: session.token, usesJellyfinEDL: true,
                                isEpisode: true, deviceID: session.deviceID, serverKind: session.kind,

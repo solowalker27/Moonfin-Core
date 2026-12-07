@@ -29,13 +29,15 @@ struct PlaybackUpcomingEpisodeLookup {
     static func supports(_ kind: ServerKind) -> Bool { kind == .jellyfin || kind == .emby }
 
     @MainActor
-    func load(now: Date = .now, calendar: Calendar = .current, isCurrent: () -> Bool,
+    func load(now: Date = .now, calendar: Calendar = .current, allowsSonarr: Bool = true, isCurrent: () -> Bool,
               send: (URLRequest) async throws -> Data = MediaServer.sendRequest) async throws -> PlaybackUpcomingEpisode? {
         guard !Task.isCancelled, isCurrent() else { return nil }
         let server = MediaServer(session: episode.profile)
         let ping = try await send(ReleaseCalendarClient(server: server).request(.availability))
-        guard !Task.isCancelled, isCurrent(),
-              try JSONDecoder().decode(ReleaseCalendarAvailability.self, from: ping).supportsSeerr else { return nil }
+        guard !Task.isCancelled, isCurrent() else { return nil }
+        let availability = try JSONDecoder().decode(ReleaseCalendarAvailability.self, from: ping)
+        let usesSonarr = allowsSonarr && availability.supportsSeerr
+        guard usesSonarr || availability.allowsTMDbProxy else { return nil }
 
         var detail = try server.request(path: ["Users", episode.profile.userID, "Items", episode.context.seriesID],
                                         query: [URLQueryItem(name: "Fields", value: "ProviderIds")])
@@ -43,10 +45,8 @@ struct PlaybackUpcomingEpisodeLookup {
         let detailData = try await send(detail)
         guard !Task.isCancelled, isCurrent() else { return nil }
         let parent = try JSONDecoder().decode(MediaItem.self, from: detailData)
-        guard parent.type == "Series", parent.id == episode.context.seriesID,
-              let providerIDs = parent.providerIDs,
-              let tvdbID = (providerIDs["Tvdb"] ?? providerIDs["tvdb"] ?? providerIDs["TVDB"]).flatMap(Int.init),
-              tvdbID > 0 else { return nil }
+        guard parent.type == "Series", parent.id == episode.context.seriesID, let providerIDs = parent.providerIDs else { return nil }
+        let seriesName = episode.context.seriesName ?? parent.name
 
         var wireCalendar = Calendar(identifier: .gregorian)
         wireCalendar.timeZone = calendar.timeZone
@@ -55,25 +55,80 @@ struct PlaybackUpcomingEpisodeLookup {
               let upperBound = wireCalendar.date(byAdding: .day, value: 1, to: lastDay) else { return nil }
         let window = ReleaseCalendarWindow(interval: DateInterval(start: today, end: upperBound), calendar: wireCalendar)
         let connection = MoonbaseFeatureConnection(server: server, companion: nil)
-        var request = try connection.request(path: ["Moonfin", "Seerr", "Sonarr", "Calendar"], query: [
-            URLQueryItem(name: "start", value: window.dateParameter(today)),
+        if usesSonarr,
+           let tvdbID = (providerIDs["Tvdb"] ?? providerIDs["tvdb"] ?? providerIDs["TVDB"]).flatMap(Int.init), tvdbID > 0 {
+            let firstAiring = try? await earliestSonarrAiring(seriesID: tvdbID, seriesName: seriesName,
+                                                             window: window, lastDay: lastDay, connection: connection, send: send)
+            guard !Task.isCancelled, isCurrent() else { return nil }
+            if let firstAiring { return follows(firstAiring) ? firstAiring : nil }
+        }
+
+        guard availability.allowsTMDbProxy,
+              let tmdbID = (providerIDs["Tmdb"] ?? providerIDs["tmdb"] ?? providerIDs["TMDB"]).flatMap(Int.init),
+              tmdbID > 0 else { return nil }
+        let request = try moonbaseRequest(connection, path: ["Moonfin", "Tmdb", "NextEpisode"],
+                                          query: [URLQueryItem(name: "tmdbId", value: String(tmdbID))], timeout: 10)
+        let data = try await send(request)
+        guard !Task.isCancelled, isCurrent(), let payload = try? JSONDecoder().decode(TMDbAiring.self, from: data),
+              let airing = payload.episode(seriesName: seriesName, window: window), airing.date >= today,
+              follows(airing) else { return nil }
+        return airing
+    }
+
+    @MainActor
+    private func earliestSonarrAiring(seriesID: Int, seriesName: String, window: ReleaseCalendarWindow, lastDay: Date,
+                                      connection: MoonbaseFeatureConnection, send: (URLRequest) async throws -> Data)
+        async throws -> PlaybackUpcomingEpisode? {
+        let request = try moonbaseRequest(connection, path: ["Moonfin", "Seerr", "Sonarr", "Calendar"], query: [
+            URLQueryItem(name: "start", value: window.dateParameter(window.interval.start)),
             URLQueryItem(name: "end", value: window.dateParameter(lastDay)),
-        ])
+        ], timeout: 25)
+        let rows = try JSONDecoder().decode([Airing].self, from: await send(request))
+        return rows.compactMap { $0.episode(series: seriesID, title: seriesName, window: window) }.min { $0.date < $1.date }
+    }
+
+    private func follows(_ airing: PlaybackUpcomingEpisode) -> Bool {
+        (airing.season == season && airing.episode == number + 1) || (airing.season == season + 1 && airing.episode == 1)
+    }
+
+    private func moonbaseRequest(_ connection: MoonbaseFeatureConnection, path: [String], query: [URLQueryItem],
+                                 timeout: TimeInterval) throws -> URLRequest {
+        var request = try connection.request(path: path, query: query)
         if let authorization = request.value(forHTTPHeaderField: "Authorization"), authorization.hasPrefix("Emby ") {
             request.setValue("MediaBrowser " + authorization.dropFirst("Emby ".count), forHTTPHeaderField: "Authorization")
         }
-        request.timeoutInterval = 25
-        let data = try await send(request)
-        guard !Task.isCancelled, isCurrent() else { return nil }
+        request.timeoutInterval = timeout
+        return request
+    }
 
-        let rows = try JSONDecoder().decode([Airing].self, from: data)
-        let seriesName = episode.context.seriesName ?? parent.name
-        let earliest = rows.compactMap { $0.episode(series: tvdbID, title: seriesName, window: window) }
-            .min { $0.date < $1.date }
-        guard let earliest,
-              (earliest.season == season && earliest.episode == number + 1)
-                || (earliest.season == season + 1 && earliest.episode == 1) else { return nil }
-        return earliest
+    private static func displayTitle(_ name: String?, seriesName: String) -> String {
+        name.flatMap { $0.isEmpty || $0 == "TBA" ? nil : $0 } ?? seriesName
+    }
+
+    private static func timestamp(_ value: String) -> Date? {
+        (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(value))
+            ?? (try? Date.ISO8601FormatStyle().parse(value))
+    }
+
+    private struct TMDbAiring: Decodable {
+        let success: Bool
+        let airDate: String?
+        let seasonNumber: Int?
+        let episodeNumber: Int?
+        let name: String?
+
+        func episode(seriesName: String, window: ReleaseCalendarWindow) -> PlaybackUpcomingEpisode? {
+            guard success, let airDate, let seasonNumber, let episodeNumber, seasonNumber >= 0, episodeNumber > 0 else { return nil }
+            let date: Date?
+            if airDate.count == 10 {
+                date = window.day(airDate).flatMap { window.dateParameter($0) == airDate ? $0 : nil }
+            } else {
+                date = PlaybackUpcomingEpisodeLookup.timestamp(airDate)
+            }
+            guard let date else { return nil }
+            return PlaybackUpcomingEpisode(title: PlaybackUpcomingEpisodeLookup.displayTitle(name, seriesName: seriesName),
+                                           season: seasonNumber, episode: episodeNumber, date: date)
+        }
     }
 
     private struct Airing: Decodable {
@@ -108,9 +163,8 @@ struct PlaybackUpcomingEpisodeLookup {
 
         func episode(series: Int, title: String, window: ReleaseCalendarWindow) -> PlaybackUpcomingEpisode? {
             guard let row, row.series.tvdbId == series, row.seasonNumber >= 0, row.episodeNumber > 0,
-                  let date = (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(row.airDateUtc))
-                      ?? (try? Date.ISO8601FormatStyle().parse(row.airDateUtc)), window.includes(date) else { return nil }
-            let name = row.title.flatMap { $0.isEmpty || $0 == "TBA" ? nil : $0 } ?? title
+                  let date = PlaybackUpcomingEpisodeLookup.timestamp(row.airDateUtc), window.includes(date) else { return nil }
+            let name = PlaybackUpcomingEpisodeLookup.displayTitle(row.title, seriesName: title)
             return PlaybackUpcomingEpisode(title: name, season: row.seasonNumber, episode: row.episodeNumber, date: date)
         }
     }

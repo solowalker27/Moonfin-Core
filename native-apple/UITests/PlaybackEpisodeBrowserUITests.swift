@@ -601,17 +601,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let first = "11111111111111111111111111111111"
         let app = openPlayer(at: address, provider: "Emby", nextUpAutoplay: true,
                              nextUpTimeout: 9_000, nextUpDisplay: "minimal")
-        func setPaused(_ paused: Bool) async throws {
-            let reportsState: (Receipt) -> Bool = { state in
-                state.events.last(where: { $0.event == "progress" })?.paused == paused
-                    || (!paused && state.events.contains { $0.event == "stopping" })
-            }
-            let state = try await receipt(at: address) { $0.events.contains { $0.event == "progress" } }
-            if reportsState(state) { return }
-            app.typeKey("k", modifierFlags: [])
-            _ = try await receipt(at: address, until: reportsState)
-        }
-        try await setPaused(true)
+        try await setUpcomingKeyboardPaused(true, in: app, at: address)
         let card = app.descendants(matching: .any)["playback.upcoming-air-date"].firstMatch
         let countdown = app.staticTexts["playback.upcoming-air-date.countdown"]
         jumpToPreviewChapter(1, in: app)
@@ -619,7 +609,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         jumpToPreviewChapter(2, in: app)
         XCTAssertTrue(card.waitForExistence(timeout: 8))
         XCTAssertFalse(countdown.exists)
-        try await setPaused(false)
+        try await setUpcomingKeyboardPaused(false, in: app, at: address)
         XCTAssertTrue(countdown.waitForExistence(timeout: 5), "The close timer starts after the original source ends.")
         XCTAssertTrue(app.buttons["playback-close"].waitForNonExistence(timeout: 12))
         let stopped = try await receipt(at: address)
@@ -646,6 +636,63 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertEqual(state.events.filter { $0.event == "upcoming-calendar" }.count, 1)
         XCTAssertFalse(state.events.contains { $0.event.hasPrefix("unexpected-upcoming") })
         tap(app.buttons["playback-close"])
+    }
+
+    func testUpcomingAirDateUsesTheAuthorizedParentTMDbWhenSonarrHasNoAiring() async throws {
+        let address = try fixture("MOONFIN_PLAYER_UPCOMING_TMDB_FIXTURE_URL")
+        let app = openPlayer(at: address, provider: "Jellyfin", nextUpAutoplay: true, nextUpDisplay: "extended")
+        try await setUpcomingKeyboardPaused(true, in: app, at: address)
+        jumpToPreviewChapter(1, in: app)
+        XCTAssertTrue(app.staticTexts["The Harbor Returns"].waitForExistence(timeout: 10),
+                      "The exhausted queue should get its date from the same account’s Moonbase TMDb proxy.")
+        XCTAssertEqual(app.staticTexts["playback.upcoming-air-date.episode-number"].label, "Season 1, Episode 2")
+        XCTAssertTrue(app.staticTexts["playback.upcoming-air-date.date"].label.contains("In 3 days"))
+        XCTAssertFalse(app.buttons["playback.next-up.play"].exists)
+        let open = try await receipt(at: address)
+        XCTAssertEqual(open.events.filter { $0.event.hasPrefix("upcoming-") }.map { "\($0.event)/\($0.item)" },
+                       ["upcoming-parent/gallery-first", "upcoming-calendar/sonarr", "upcoming-tmdb/734"])
+        tap(app.buttons["playback-close"])
+        let stopped = try await receipt(at: address) { $0.events.contains { $0.event == "stop" } }
+        XCTAssertEqual(stopped.transport.map { $0.components(separatedBy: "/").first }, ["negotiate", "start", "stop"])
+        XCTAssertFalse(stopped.events.contains { $0.event.hasPrefix("unexpected-upcoming") })
+    }
+
+    func testEmbyUpcomingAirDateUsesTMDbWhenSeerrIsUnavailable() async throws {
+        let address = try fixture("MOONFIN_PLAYER_UPCOMING_TMDB_WITHOUT_SEERR_URL")
+        let app = openPlayer(at: address, provider: "Emby", nextUpAutoplay: false, nextUpDisplay: "minimal")
+        try await setUpcomingKeyboardPaused(true, in: app, at: address)
+        jumpToPreviewChapter(2, in: app)
+        XCTAssertTrue(app.staticTexts["The Harbor Returns"].waitForExistence(timeout: 8))
+        let open = try await receipt(at: address)
+        XCTAssertEqual(open.events.filter { $0.event.hasPrefix("upcoming-") }.map { "\($0.event)/\($0.item)" },
+                       ["upcoming-parent/gallery-first", "upcoming-tmdb/734"])
+        XCTAssertFalse(open.events.contains { $0.event.hasPrefix("unexpected-upcoming") })
+        tap(app.buttons["playback-close"])
+    }
+
+    func testNonAdjacentEarliestSonarrAiringNeverTriggersTMDbFallback() async throws {
+        let address = try fixture("MOONFIN_PLAYER_UPCOMING_NONADJACENT_SONARR_URL")
+        let app = openPlayer(at: address, provider: "Jellyfin", nextUpAutoplay: true, nextUpDisplay: "extended")
+        try await setUpcomingKeyboardPaused(true, in: app, at: address)
+        _ = try await receipt(at: address) { $0.events.contains { $0.event == "upcoming-calendar" } }
+        jumpToPreviewChapter(1, in: app)
+        XCTAssertFalse(app.descendants(matching: .any)["playback.upcoming-air-date"].firstMatch.exists)
+        try await setUpcomingKeyboardPaused(false, in: app, at: address)
+        let ended = try await receipt(at: address) { $0.events.contains { $0.event == "stop" } }
+        XCTAssertFalse(ended.events.contains { $0.event == "upcoming-tmdb" || $0.event.hasPrefix("unexpected-upcoming") })
+        XCTAssertFalse(app.descendants(matching: .any)["playback.upcoming-air-date"].firstMatch.exists)
+        tap(app.buttons["playback-close"])
+    }
+
+    private func setUpcomingKeyboardPaused(_ paused: Bool, in app: XCUIApplication, at address: URL) async throws {
+        let reportsState: (Receipt) -> Bool = { state in
+            state.events.last(where: { $0.event == "progress" })?.paused == paused
+                || (!paused && state.events.contains { $0.event == "stopping" })
+        }
+        let state = try await receipt(at: address) { $0.events.contains { $0.event == "progress" } }
+        if reportsState(state) { return }
+        app.typeKey("k", modifierFlags: [])
+        _ = try await receipt(at: address, until: reportsState)
     }
 
     private func releaseUpcomingCalendar(at address: URL) async throws {

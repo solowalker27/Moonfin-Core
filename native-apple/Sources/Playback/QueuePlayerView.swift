@@ -7,6 +7,11 @@ struct QueuePlayerView: View {
         let autoplay: Bool
     }
 
+    private struct UpcomingEpisodeScope: Equatable {
+        let playbackID: UUID
+        let allowsSonarr: Bool
+    }
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -25,7 +30,7 @@ struct QueuePlayerView: View {
     @State private var nextUpPreview: (playbackID: UUID, presentation: PlaybackNextUpPreview)?
     @State private var dismissedPreview = false
     @State private var finishedLoadingQueue = false
-    @State private var upcomingEpisode: (playbackID: UUID, episode: PlaybackUpcomingEpisode)?
+    @State private var upcomingEpisode: (scope: UpcomingEpisodeScope, episode: PlaybackUpcomingEpisode)?
     @State private var upcomingSecondsRemaining: Int?
     @State private var dismissingUpcomingEpisode = false
     @State private var isClosing = false
@@ -132,7 +137,7 @@ struct QueuePlayerView: View {
         let request = queue.current
         let playbackID = queue.playbackID
         let countdown = countdownPrompt
-        let upcomingLookup = upcomingLookupID
+        let upcomingLookup = upcomingEpisodeScope
         let upcomingCountdown = upcomingCountdownID
         let browseRequest = episodeBrowserProfile.flatMap { PlaybackEpisodeBrowserRequest(playback: request, session: $0) }
         NativePlayerView(request: request, onFinish: { stopReport in
@@ -231,8 +236,9 @@ struct QueuePlayerView: View {
         .task(id: upcomingLookup) {
             upcomingEpisode = nil
             guard let upcomingLookup, let browseRequest, let lookup = PlaybackUpcomingEpisodeLookup(episode: browseRequest),
-                  let episode = try? await lookup.load(isCurrent: { upcomingLookupID == upcomingLookup }),
-                  !Task.isCancelled, upcomingLookupID == upcomingLookup else { return }
+                  let episode = try? await lookup.load(allowsSonarr: upcomingLookup.allowsSonarr,
+                                                       isCurrent: { upcomingEpisodeScope == upcomingLookup }),
+                  !Task.isCancelled, upcomingEpisodeScope == upcomingLookup else { return }
             upcomingEpisode = (upcomingLookup, episode)
         }
         .task(id: upcomingCountdown) {
@@ -336,22 +342,22 @@ struct QueuePlayerView: View {
         }
     }
 
-    private var upcomingLookupID: UUID? {
+    private var upcomingEpisodeScope: UpcomingEpisodeScope? {
         guard finishedLoadingQueue || hasReplacedEpisodeQueue, !isClosing, !dismissingUpcomingEpisode,
               automation.showsUpcomingEpisode, automation.display != .disabled, !kidsModePolicy.enabled,
               authorizesAutomation(), episodeBrowserAccess(), episodeTransition == nil,
               let profile = episodeBrowserProfile, PlaybackUpcomingEpisodeLookup.supports(profile.kind),
-              !SeerrAccountState.shared.blocks(SeerrAccountScope(session: profile, companion: nil)),
               queue.current.isEpisode, queue.current.episodeContext != nil,
               queue.upcoming.first.map({ $0.id == queue.current.id }) != false else { return nil }
-        return queue.playbackID
+        let allowsSonarr = !SeerrAccountState.shared.blocks(SeerrAccountScope(session: profile, companion: nil))
+        return UpcomingEpisodeScope(playbackID: queue.playbackID, allowsSonarr: allowsSonarr)
     }
 
     private var displayedUpcomingEpisode: PlaybackUpcomingEpisode? {
-        guard let upcomingEpisode, upcomingLookupID == upcomingEpisode.playbackID,
+        guard let upcomingEpisode, upcomingEpisodeScope == upcomingEpisode.scope,
               upcomingEpisode.episode.isUpcoming(), !showsQueue, !showsEpisodes, stillWatching.pending == nil else { return nil }
         if queue.didFinishCurrent { return upcomingEpisode.episode }
-        guard let preview = nextUpPreview, preview.playbackID == upcomingEpisode.playbackID,
+        guard let preview = nextUpPreview, preview.playbackID == upcomingEpisode.scope.playbackID,
               automation.display.includes(preview.presentation.window) else { return nil }
         return upcomingEpisode.episode
     }

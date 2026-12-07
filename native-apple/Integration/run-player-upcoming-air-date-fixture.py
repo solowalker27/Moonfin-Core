@@ -18,6 +18,7 @@ FIRST = NEXT_UP["FIRST"]
 SERIES = SHARED["SERIES"]
 PARENT = f"/scope/Users/{SHARED['USER']}/Items/{SERIES}"
 CALENDAR = "/scope/Moonfin/Seerr/Sonarr/Calendar"
+TMDB = "/scope/Moonfin/Tmdb/NextEpisode"
 
 
 class UpcomingAirDateFixture(NEXT_UP["NextUpFixture"]):
@@ -33,8 +34,8 @@ class UpcomingAirDateFixture(NEXT_UP["NextUpFixture"]):
         if route.path == "/scope/Moonfin/Ping":
             if not self.authorized("scope"):
                 return
-            return self.reply({"Installed": True, "SettingsSyncEnabled": True, "SeerrEnabled": True,
-                               "CalendarAvailable": False})
+            return self.reply({"Installed": True, "SettingsSyncEnabled": True, "SeerrEnabled": self.server.mode != "tmdb-no-sonarr",
+                               "CalendarAvailable": False, "TmdbAvailable": True})
         if route.path == PARENT and query.get("Fields") == ["ProviderIds"]:
             if not self.authorized("scope"):
                 return
@@ -43,7 +44,19 @@ class UpcomingAirDateFixture(NEXT_UP["NextUpFixture"]):
             self.record("upcoming-parent", SERIES)
             if self.server.mode == "denied-parent":
                 return self.send_error(403)
-            return self.reply({"Id": SERIES, "Name": "Tide Lines", "Type": "Series", "ProviderIds": {"Tvdb": "574"}})
+            return self.reply({"Id": SERIES, "Name": "Tide Lines", "Type": "Series",
+                               "ProviderIds": {"Tvdb": "574", "Tmdb": "734"}})
+        if route.path == TMDB:
+            if not self.authorized("scope"):
+                return
+            if not self.headers.get("Authorization", "").startswith("MediaBrowser "):
+                return self.send_error(403)
+            self.record("upcoming-tmdb", query.get("tmdbId", [""])[0])
+            if query != {"tmdbId": ["734"]} or self.server.mode not in ("tmdb", "tmdb-no-sonarr"):
+                return self.send_error(422)
+            airing = date.today() + timedelta(days=3)
+            return self.reply({"success": True, "airDate": airing.isoformat(), "seasonNumber": 1,
+                               "episodeNumber": 2, "name": "The Harbor Returns"})
         if route.path == CALENDAR:
             if not self.authorized("scope"):
                 return
@@ -55,9 +68,13 @@ class UpcomingAirDateFixture(NEXT_UP["NextUpFixture"]):
             if end - start != timedelta(days=90) or abs((date.today() - start).days) > 1:
                 return self.send_error(422)
             self.record("upcoming-calendar", "sonarr")
+            if self.server.mode == "tmdb":
+                return self.reply([])
+            if self.server.mode == "tmdb-no-sonarr":
+                return self.send_error(422)
             if not self.server.calendar_release.wait(timeout=40):
                 return self.send_error(409)
-            next_episode = 3 if self.server.mode == "held-selection" else 2
+            next_episode = 3 if self.server.mode in ("held-selection", "tmdb-no-adjacency") else 2
             return self.reply([
                 self.row(1, 574, -1, 1, next_episode, "Yesterday’s Tide"),
                 self.row(2, 110, 1, 1, next_episode, "Wrong Series’ Tide"),
@@ -84,7 +101,7 @@ class UpcomingAirDateFixture(NEXT_UP["NextUpFixture"]):
                 return self.send_error(403)
             self.server.calendar_release.set()
             return self.reply({})
-        if "/Moonfin/Calendar/Reminders" in path or "/Moonfin/Seerr/" in path:
+        if "/Moonfin/Calendar/Reminders" in path or "/Moonfin/Seerr/" in path or "/Moonfin/Tmdb/" in path:
             self.record("unexpected-upcoming-write", path)
             return self.send_error(422)
         return super().do_POST()
@@ -97,7 +114,8 @@ class UpcomingAirDateFixture(NEXT_UP["NextUpFixture"]):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=0)
-    parser.add_argument("--mode", choices=("exhausted", "held", "held-selection", "eligible", "denied-parent"), default="exhausted")
+    parser.add_argument("--mode", choices=("exhausted", "held", "held-selection", "eligible", "denied-parent",
+                                         "tmdb", "tmdb-no-sonarr", "tmdb-no-adjacency"), default="exhausted")
     parser.add_argument("--emby", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="moonfin-upcoming-air-date-") as scratch:
@@ -113,7 +131,7 @@ def main():
             server.edl = None if args.emby else NEXT_UP["EDL"]
             end_ticks = SHARED["RUNTIME"] if args.emby else 1_170_000_000
             server.preview_windows = True
-            current = {**NEXT_UP["ROWS"][FIRST], "ProviderIds": {"Tvdb": "110"},
+            current = {**NEXT_UP["ROWS"][FIRST], "ProviderIds": {"Tvdb": "110", "Tmdb": "951"},
                        "UserData": {"PlaybackPositionTicks": 300_000_000, "Played": False},
                        "Chapters": [{"Name": name, "StartPositionTicks": end_ticks - offset}
                                     for name, offset in [("Before Upcoming", 12_000_000), ("Inside Extended", 8_000_000),

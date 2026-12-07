@@ -9,10 +9,12 @@ struct ReleaseCalendarAvailability: Decodable, Sendable {
     var isAvailable: Bool { calendarEnabled && (settingsSyncEnabled || !requiresSettingsSync) }
     var supportsReminders: Bool { isAvailable && remindersEnabled }
     let supportsSeerr: Bool
+    let allowsTMDbProxy: Bool
     let countdown: ReleaseCalendarCountdownConfiguration
 
     private enum CodingKeys: String, CodingKey {
-        case installed, settingsSyncEnabled, calendarAvailable, calendarReminders, seerrEnabled
+        case installed, settingsSyncEnabled, calendarAvailable, calendarReminders, seerrEnabled, tmdbAvailable
+        case capitalizedTMDbAvailable = "TmdbAvailable"
         case capitalizedSeerrEnabled = "SeerrEnabled"
         case capitalizedInstalled = "Installed"
         case capitalizedSettingsSyncEnabled = "SettingsSyncEnabled"
@@ -29,6 +31,7 @@ struct ReleaseCalendarAvailability: Decodable, Sendable {
         calendarEnabled = installed && flag(.calendarAvailable, .capitalizedCalendarAvailable) == true
         settingsSyncEnabled = flag(.settingsSyncEnabled, .capitalizedSettingsSyncEnabled) != false
         supportsSeerr = installed && settingsSyncEnabled && flag(.seerrEnabled, .capitalizedSeerrEnabled) == true
+        allowsTMDbProxy = installed && flag(.tmdbAvailable, .capitalizedTMDbAvailable) != false
         remindersEnabled = flag(.calendarReminders, .capitalizedCalendarReminders) == true
         countdown = try ReleaseCalendarCountdownConfiguration(from: decoder)
     }
