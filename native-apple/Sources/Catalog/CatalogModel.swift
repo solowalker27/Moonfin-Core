@@ -17,6 +17,7 @@ final class CatalogModel {
     private(set) var featuredTitles: [MediaItem] = []
     var featured: MediaItem? { featuredTitles.first }
     private(set) var shelves: [Shelf] = []
+    private(set) var homeNextUp: [MediaItem] = []
     private(set) var homeError: String?
     private(set) var libraryError: String?
     private(set) var loadingHome = false
@@ -141,6 +142,7 @@ final class CatalogModel {
         guard !Task.isCancelled else { return }
         updated.append(contentsOf: libraryShelves)
         featuredTitles = FeaturedMediaBarSelection.titles(in: latestItems + libraryShelves.flatMap(\.items))
+        homeNextUp = next ?? []
         shelves = updated
         homeError = updated.isEmpty && continuing == nil && next == nil && recentlyAdded == nil
             ? (libraryError ?? "Moonfin couldn’t load the server’s home rows.") : nil

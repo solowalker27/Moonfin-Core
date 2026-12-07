@@ -26,6 +26,7 @@ struct HomeLayout {
         var releaseCalendarOptions: HomeReleaseCalendarOptions?
         var latestOptions: FederatedHomeLatest.Options?
         var recentlyReleasedSeriesType: RecentlyReleasedSeriesType?
+        var mergesContinueWatchingAndNextUp: Bool?
         var genreOptions: FederatedHomeGenres.Options?
         var studioOptions: HomeStudioShelf.Options?
         var seasonalHomePreferences: SeasonalHomePreferences?
@@ -142,8 +143,18 @@ struct HomeLayout {
         return mergedOrder(defaults, accountID: accountID).filter { available.contains($0) }
     }
 
-    func enabledRows(defaults: [String], accountID: String) -> [String] {
-        rows(defaults: defaults, accountID: accountID).filter { isEnabled(row: $0, accountID: accountID) }
+    func enabledRows(defaults: [String], accountID: String, mergingActivity: Bool = false) -> [String] {
+        rows(defaults: defaults, accountID: accountID).filter { row in
+            (!mergingActivity || row != Self.nextUp) && isEnabled(row: row, accountID: accountID)
+        }
+    }
+
+    func mergesContinueWatchingAndNextUp(accountID: String) -> Bool {
+        accounts[accountID]?.mergesContinueWatchingAndNextUp == true
+    }
+
+    mutating func setMergesContinueWatchingAndNextUp(_ enabled: Bool, accountID: String) {
+        accounts[accountID, default: AccountLayout()].mergesContinueWatchingAndNextUp = enabled ? true : nil
     }
 
     func hasEnabledGameShelves(accountID: String) -> Bool {

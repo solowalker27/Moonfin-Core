@@ -222,6 +222,24 @@ struct HomeView: View {
 
     private var pinnedLibraries: [MediaItem] { layout.pinned(in: catalog.libraries, accountID: accountID) }
 
+    private var mergesActivity: Bool {
+        !kidsModePolicy.enabled && layout.mergesContinueWatchingAndNextUp(accountID: accountID)
+    }
+
+    private var localResumeItems: [MediaItem] {
+        let items = catalog.shelves.first { $0.id == HomeLayout.resume }?.items ?? []
+        return visibility.continueWatching(items, accountID: accountID)
+    }
+
+    private var nextUpForCombinedShelf: [MediaItem] {
+        visibility.continueWatching(catalog.homeNextUp, accountID: accountID)
+    }
+
+    private func canHideFromContinueWatching(_ item: MediaItem) -> Bool {
+        !mergesActivity || localResumeItems.contains { $0.id == item.id }
+            || federatedResumeHits.contains { $0.session == catalog.server?.session && $0.item.id == item.id }
+    }
+
     private var federatedActivitySources: [ServerSession] {
         guard !kidsModePolicy.enabled, mergeOpenServerLibraries,
               let active = catalog.server?.session, accounts.active == active else { return [] }
@@ -231,7 +249,8 @@ struct HomeView: View {
 
     private func federatedActivityLoad(for row: String) -> FederatedActivityLoad? {
         let sources = federatedActivitySources
-        guard !sources.isEmpty, layout.isEnabled(row: row, accountID: accountID) else { return nil }
+        let visibilityRow = mergesActivity ? HomeLayout.resume : row
+        guard !sources.isEmpty, layout.isEnabled(row: visibilityRow, accountID: accountID) else { return nil }
         return FederatedActivityLoad(sources: sources, revision: max(1, catalog.homeRevision))
     }
 
@@ -244,7 +263,25 @@ struct HomeView: View {
     private func federatedNextUpHits(excluding continuing: [FederatedSearch.Hit]) -> [FederatedSearch.Hit] {
         guard let sources = federatedActivityLoad(for: HomeLayout.nextUp)?.sources,
               let federatedNextUp, federatedNextUp.sources == sources else { return [] }
-        return federatedNextUp.snapshot.visible(to: sources, excluding: Set(continuing.map(\.id)))
+        return federatedNextUp.snapshot.visible(to: sources, visibility: mergesActivity ? visibility : nil,
+                                               excluding: Set(continuing.map(\.id)))
+    }
+
+    private var federatedActivityShelves: [String: [FederatedSearch.Hit]] {
+        let resume = federatedResumeHits
+        if !mergesActivity {
+            let nextUp = federatedNextUpHits(excluding: resume)
+            return [HomeLayout.resume: resume, HomeLayout.nextUp: nextUp].filter { !$0.value.isEmpty }
+        }
+        guard !federatedActivitySources.isEmpty, let active = catalog.server?.session else { return [:] }
+        let nextUp = federatedNextUpHits(excluding: [])
+        func includingLocal(_ hits: [FederatedSearch.Hit], local: [MediaItem]) -> [FederatedSearch.Hit] {
+            if hits.contains(where: { $0.session == active }) { return hits }
+            return hits + local.map { FederatedSearch.Hit(session: active, item: $0) }
+        }
+        let combined = CombinedHomeActivity.hits(resume: includingLocal(resume, local: localResumeItems),
+                                                  nextUp: includingLocal(nextUp, local: nextUpForCombinedShelf))
+        return combined.isEmpty ? [:] : [HomeLayout.resume: combined]
     }
 
     private func recentLoad(for section: RecentHomeSection) -> FederatedLatestLoad? {
@@ -608,6 +645,12 @@ struct HomeView: View {
                 shelves[row.id] = CatalogModel.Shelf(title: row.title, items: items.map(catalog.resolved), stableID: row.id)
             }
         }
+        if mergesActivity {
+            let combined = CombinedHomeActivity.titles(resume: localResumeItems, nextUp: nextUpForCombinedShelf)
+            shelves[HomeLayout.resume] = combined.isEmpty ? nil : CatalogModel.Shelf(
+                title: String(localized: CombinedHomeActivity.title), items: combined, wide: true, stableID: HomeLayout.resume
+            )
+        }
         if kidsModePolicy.enabled {
             let continuing = kidsModePolicy.continuing(resume: shelves[HomeLayout.resume]?.items ?? [],
                                                        nextUp: shelves.removeValue(forKey: HomeLayout.nextUp)?.items ?? [])
@@ -626,7 +669,7 @@ struct HomeView: View {
 
     private func visibleRows(shelves: [String: CatalogModel.Shelf], additionalRows: Set<String>) -> [String] {
         let ids = availableRows.map(\.id) + catalog.shelves.map(\.id) + recommendationOptions.rowIDs
-        let preferred = layout.enabledRows(defaults: ids, accountID: accountID)
+        let preferred = layout.enabledRows(defaults: ids, accountID: accountID, mergingActivity: mergesActivity)
         return kidsModePolicy.homeRows(preferred, libraries: catalog.libraries).filter { id in
             switch id {
             case HomeLayout.featured: !featuredTitles.isEmpty && mediaBarHeight != nil
@@ -645,9 +688,7 @@ struct HomeView: View {
 
     var body: some View {
         let shelves = visibleShelves
-        let mergedResume = federatedResumeHits
-        let mergedNextUp = federatedNextUpHits(excluding: mergedResume)
-        let activity = [HomeLayout.resume: mergedResume, HomeLayout.nextUp: mergedNextUp].filter { !$0.value.isEmpty }
+        let activity = federatedActivityShelves
         let latest = Dictionary(uniqueKeysWithValues: (sharedLatestRows ?? []).map { ($0.id, $0) })
         let genres = genreSnapshot
         let genreRows = genres.map { !$0.cards.isEmpty || $0.canLoadMore } == true ? [HomeLayout.genres] : []
@@ -704,10 +745,13 @@ struct HomeView: View {
                                 pinnedShelf
                             } else if let hits = activity[row] {
                                 let isResume = row == HomeLayout.resume
-                                FederatedHomeActivityShelf(title: isResume ? "Continue Watching" : "Next Up",
-                                                           identifier: isResume ? "home.federated-resume" : "home.federated-next-up",
-                                                           hits: hits, catalog: catalog, open: openFederatedHomeHit,
-                                                           hide: isResume ? hide : nil, rowStyle: rowStyle, imageType: rowImageType(row))
+                                FederatedHomeActivityShelf(
+                                    title: mergesActivity ? "Continue Watching & Next Up" : isResume ? "Continue Watching" : "Next Up",
+                                    identifier: isResume ? "home.federated-resume" : "home.federated-next-up",
+                                    hits: hits, catalog: catalog, open: openFederatedHomeHit,
+                                    hide: isResume ? hide : nil, canHideFromContinueWatching: canHideFromContinueWatching,
+                                    rowStyle: rowStyle, imageType: rowImageType(row)
+                                )
                             } else if let shelf = latest[row] {
                                 recentShelf(shelf, section: .added)
                             } else if row == HomeLayout.recentlyReleased {
@@ -723,6 +767,7 @@ struct HomeView: View {
                             } else if let shelf = shelves[row] {
                                 MediaShelf(catalog: catalog, shelf: shelf, open: open,
                                            hideFromContinueWatching: row == HomeLayout.resume && !kidsModePolicy.enabled ? hide : nil,
+                                           canHideFromContinueWatching: canHideFromContinueWatching,
                                            seeAll: customRows.first { $0.id == row }.map(customRowAction), rowStyle: rowStyle, imageType: rowImageType(row))
                             } else if let managed = seerrShelf(for: row), let navigation = seerrHome.navigation {
                                 SeerrManagedHomeShelf(shelf: managed, navigation: navigation)
@@ -792,6 +837,7 @@ struct HomeView: View {
             HomeLayoutEditor(accountID: accountID, rows: availableRows, customCatalog: catalog,
                              includesReleaseOptions: calendarAvailability != nil, externalRowsFeature: externalRowsFeature,
                              includesLatestOptions: catalog.server != nil, includesSeasonalOptions: includesSeasonalOptions,
+                             includesActivityMerge: true,
                              imageTypeRows: imageTypeRows, allowsRowImageSync: rowImageSyncContext != nil,
                              retryRowImageSync: { rowImageSyncRetry += 1 },
                              latestSettingsAccounts: accounts, onLatestSettingsSaved: {
@@ -1184,6 +1230,7 @@ struct HomeLayoutEditor: View {
     var externalRowsFeature: ExternalHomeRowsFeature? = nil
     var includesLatestOptions = false
     var includesSeasonalOptions = false
+    var includesActivityMerge = false
     var imageTypeRows: [Row] = []
     var allowsRowImageSync = false
     var retryRowImageSync: () -> Void = {}
@@ -1206,6 +1253,16 @@ struct HomeLayoutEditor: View {
         let customIDs = Set(layout.customRows(accountID: accountID).map(\.id))
         NavigationStack {
             List {
+                if includesActivityMerge {
+                    Section {
+                        Toggle("Merge Continue Watching and Next Up", isOn: Binding {
+                            layout.mergesContinueWatchingAndNextUp(accountID: accountID)
+                        } set: { enabled in
+                            update { $0.setMergesContinueWatchingAndNextUp(enabled, accountID: accountID) }
+                        })
+                        .accessibilityIdentifier("home.activity.merge")
+                    }
+                }
                 if customCatalog?.server != nil {
                     Section("Genre Shelf") {
                         Picker("Media", selection: genreBinding(\.scope)) {

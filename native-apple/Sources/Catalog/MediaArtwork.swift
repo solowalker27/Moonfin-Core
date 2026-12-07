@@ -116,6 +116,7 @@ struct MediaShelf: View {
     let shelf: CatalogModel.Shelf
     let open: (MediaItem) -> Void
     var hideFromContinueWatching: ((MediaItem) -> Void)? = nil
+    var canHideFromContinueWatching: (MediaItem) -> Bool = { _ in true }
     var seeAll: (() -> Void)? = nil
     var rowStyle = NativeHomeRowsStyle.classic
     var imageType: NativeHomeRowImageType? = nil
@@ -140,7 +141,7 @@ struct MediaShelf: View {
                 imageType: imageType) { item, wide, artwork in
                 MediaTile(catalog: catalog, item: item, wide: wide, homeImageType: artwork, open: open)
                     .contextMenu {
-                        if let hideFromContinueWatching {
+                        if let hideFromContinueWatching, canHideFromContinueWatching(item) {
                             Button("Hide from Continue Watching", systemImage: "eye.slash") {
                                 hideFromContinueWatching(item)
                             }

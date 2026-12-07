@@ -53,6 +53,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
     personal_rating = False
     search_games = False
     requests_first_search = False
+    combined_home_activity = False
     requests_first_lock = Lock()
     requests_first_pending = {key: Event() for key in ("request", "manual", "stale")}
     requests_first_release = {key: Event() for key in ("request", "manual", "stale")}
@@ -116,7 +117,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
         if path == "/System/Info/Public":
             self.reply({"ServerName": f"{server.title()} Fixture"})
             return
-        if self.language_facets and server in ("alpha", "beta") and path == "/Users/Public":
+        if (self.language_facets or self.combined_home_activity) and server in ("alpha", "beta") and path == "/Users/Public":
             self.reply([{"Id": "fixture", "Name": "fixture-viewer", "HasPassword": False}])
             return
         if self.home_row_images and server == "scope" and path.startswith("/Items/row-art/Images/"):
@@ -187,6 +188,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
         if not self.authorized(server):
             return
         if self.media_bar_sources and server == "scope" and self.serve_media_bar_source(path, query):
+            return
+        if self.combined_home_activity and self.serve_combined_home_activity(server, path):
             return
         if path == "/Moonfin/Pin":
             self.reply({"enabled": server == "alpha"})
@@ -638,7 +641,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
             expected = [{"Username": "fixture-viewer", "Pw": "fixture-password"}]
             if (server in ("scope", "seerr") or self.language_facets and server in ("alpha", "beta")
                     or self.jellyfin_search_groups and server == "beta"
-                    or self.requests_first_search and server == "signedout"):
+                    or self.requests_first_search and server == "signedout"
+                    or self.combined_home_activity and server in ("alpha", "beta")):
                 expected.append({"Username": "fixture-viewer", "Pw": ""})
             if body in expected:
                 self.reply({"AccessToken": f"{server}-fixture-token",
@@ -1277,6 +1281,46 @@ class FixtureHandler(BaseHTTPRequestHandler):
         else:
             self.page([])
 
+    def serve_combined_home_activity(self, server, path):
+        def item(item_id, title, kind="Episode", played=None):
+            result = {"Id": item_id, "Name": title, "Type": kind}
+            if played is not None:
+                result["UserData"] = {"LastPlayedDate": played, "PlaybackPositionTicks": 600000000}
+            return result
+
+        if path == "/UserItems/Resume":
+            if server == "seerr":
+                self.send_error(503)
+            elif server == "scope":
+                self.page([
+                    item("combined-repeat", "Resume Copy", played="2026-11-09T10:00:00Z"),
+                    item("combined-old", "Older Watched Film", "Movie", "2026-11-04T10:00:00Z"),
+                ])
+            elif server in ("alpha", "beta"):
+                self.page([item("resume-shared", f"{server.title()} Resume Film", "Movie", "2026-12-02T20:00:00Z")])
+            else:
+                return False
+        elif path == "/Shows/NextUp":
+            if server == "scope":
+                self.page([
+                    item("combined-repeat", "Duplicate Next Up Copy", played="2026-11-10T10:00:00Z"),
+                    item("combined-next", "Newest Next Episode", played="2026-11-12T10:00:00Z"),
+                    item("combined-undated", "Undated Next Episode"),
+                ])
+            elif server == "seerr":
+                self.page([item("combined-partial", "Surviving Next Episode")])
+            elif server in ("alpha", "beta"):
+                self.page([{**item("next-shared", f"{server.title()} Next Episode"), "SeriesId": "next-series"}])
+            else:
+                return False
+        elif server == "scope" and path == "/Users/fixture/Items/combined-next":
+            self.reply(item("combined-next", "Exact Combined Next Episode Details"))
+        elif server == "seerr" and path == "/Users/fixture/Items/combined-partial":
+            self.reply(item("combined-partial", "Exact Surviving Episode Details"))
+        else:
+            return False
+        return True
+
     def page(self, items):
         self.reply({"Items": items, "TotalRecordCount": len(items)})
 
@@ -1320,6 +1364,7 @@ if __name__ == "__main__":
     parser.add_argument("--personal-rating", action="store_true")
     parser.add_argument("--search-games", action="store_true")
     parser.add_argument("--requests-first-search", action="store_true")
+    parser.add_argument("--combined-home-activity", action="store_true")
     parser.add_argument("--jellyfin-search-groups", action="store_true")
     parser.add_argument("--seasonal-home", action="store_true")
     parser.add_argument("--seasonal-suggestions", action="store_true")
@@ -1361,6 +1406,7 @@ if __name__ == "__main__":
     FixtureHandler.personal_rating = args.personal_rating
     FixtureHandler.search_games = args.search_games
     FixtureHandler.requests_first_search = args.requests_first_search
+    FixtureHandler.combined_home_activity = args.combined_home_activity
     FixtureHandler.jellyfin_search_groups = args.jellyfin_search_groups
     FixtureHandler.seasonal_home = args.seasonal_home or args.seasonal_suggestions
     FixtureHandler.seasonal_suggestions = args.seasonal_suggestions

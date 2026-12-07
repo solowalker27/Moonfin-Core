@@ -7,6 +7,7 @@ struct FederatedHomeActivityShelf: View {
     let catalog: CatalogModel
     let open: (FederatedSearch.Hit) -> Void
     var hide: ((MediaItem) -> Void)? = nil
+    var canHideFromContinueWatching: (MediaItem) -> Bool = { _ in true }
     var rowStyle = NativeHomeRowsStyle.classic
     var imageType: NativeHomeRowImageType? = nil
 
@@ -24,7 +25,7 @@ struct FederatedHomeActivityShelf: View {
                     }
                     .accessibilityHint(hit.session.serverName)
                     .contextMenu {
-                        if isLocal, let hide {
+                        if isLocal, let hide, canHideFromContinueWatching(hit.item) {
                             Button("Hide from Continue Watching", systemImage: "eye.slash") { hide(hit.item) }
                         }
                     }

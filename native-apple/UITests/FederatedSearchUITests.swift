@@ -1440,6 +1440,111 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
+    func testCombinesContinueWatchingAndNextUpAtTheResumePosition() throws {
+        let fixture = try combinedHomeActivityFixture()
+        let app = launchChooser()
+        signIn(on: fixture.appendingPathComponent("scope"), with: app, password: nil)
+        let resumeHeading = app.staticTexts["catalog.shelf.heading.builtin:resume"]
+        let nextHeading = app.staticTexts["catalog.shelf.heading.builtin:next"]
+        XCTAssertTrue(resumeHeading.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(nextHeading.exists, app.debugDescription)
+        XCTAssertLessThan(resumeHeading.frame.minY, nextHeading.frame.minY)
+
+        setCombinedHomeActivity(true, in: app)
+        let mergedHeading = app.staticTexts["Continue Watching & Next Up"]
+        XCTAssertTrue(mergedHeading.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(nextHeading.exists)
+        let next = app.buttons["Newest Next Episode"]
+        let continuing = app.buttons["Resume Copy"]
+        XCTAssertTrue(next.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(continuing.exists, app.debugDescription)
+        XCTAssertLessThan(next.frame.minX, continuing.frame.minX)
+        XCTAssertFalse(app.buttons["Duplicate Next Up Copy"].exists)
+        for _ in 0..<5 where !next.isHittable { app.swipeUp() }
+        tap(next)
+        XCTAssertTrue(app.staticTexts["Exact Combined Next Episode Details"].waitForExistence(timeout: 10), app.debugDescription)
+        tap(app.navigationBars.firstMatch.buttons["BackButton"].firstMatch)
+        XCTAssertTrue(mergedHeading.waitForExistence(timeout: 10), app.debugDescription)
+
+        setCombinedHomeActivity(false, in: app)
+        XCTAssertTrue(resumeHeading.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(nextHeading.exists, app.debugDescription)
+        XCTAssertLessThan(resumeHeading.frame.minY, nextHeading.frame.minY)
+        XCTAssertFalse(mergedHeading.exists)
+    }
+
+    @MainActor
+    func testCombinedHomeActivityKeepsNextUpWhenResumeFails() throws {
+        let fixture = try combinedHomeActivityFixture()
+        let app = launchChooser()
+        signIn(on: fixture.appendingPathComponent("seerr"), with: app, password: nil)
+        let nextHeading = app.staticTexts["catalog.shelf.heading.builtin:next"]
+        XCTAssertTrue(nextHeading.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["catalog.shelf.heading.builtin:resume"].exists)
+        setCombinedHomeActivity(true, in: app)
+        XCTAssertTrue(app.staticTexts["Continue Watching & Next Up"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(nextHeading.exists)
+        let next = app.buttons["Surviving Next Episode"]
+        for _ in 0..<5 where !next.isHittable { app.swipeUp() }
+        tap(next)
+        XCTAssertTrue(app.staticTexts["Exact Surviving Episode Details"].waitForExistence(timeout: 10), app.debugDescription)
+    }
+
+    @MainActor
+    func testCombinedHomeActivityPreservesBothServerCopiesAndRequiresTheSourcePIN() throws {
+        _ = try combinedHomeActivityFixture()
+        let app = try launchWithTwoOpenServers(usingPublicProfiles: true)
+        tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)
+        let merged = app.descendants(matching: .any)["catalog.merged-library.movies"].firstMatch
+        if !merged.waitForExistence(timeout: 3) {
+            tap(app.buttons["catalog.libraries.scope"])
+            tap(app.descendants(matching: .any)["Merge Movie and TV Libraries"].firstMatch)
+        }
+        tap(app.buttons.matching(identifier: "house").firstMatch)
+        setCombinedHomeActivity(true, in: app)
+        XCTAssertTrue(app.staticTexts["Continue Watching & Next Up"].waitForExistence(timeout: 10), app.debugDescription)
+        let alpha = app.buttons["Alpha Next Episode"]
+        let beta = app.buttons["Beta Next Episode"]
+        XCTAssertTrue(alpha.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(beta.exists, app.debugDescription)
+        for _ in 0..<5 where !alpha.isHittable { app.swipeUp() }
+        tap(alpha)
+        tap(app.buttons["Open on Alpha Fixture"])
+        let pin = app.secureTextFields["profilePIN.verify"]
+        tap(pin)
+        XCTAssertFalse(app.staticTexts["Alpha Next Details"].exists)
+        pin.typeText("4821")
+        tap(app.buttons["Unlock"])
+        XCTAssertTrue(app.staticTexts["Alpha Next Details"].waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["Beta Next Details"].exists)
+    }
+
+    private func combinedHomeActivityFixture() throws -> URL {
+        guard ProcessInfo.processInfo.environment["MOONFIN_COMBINED_HOME_ACTIVITY_FIXTURE"] == "1" else {
+            throw XCTSkip("Run this opt-in test with the combined Home activity fixture.")
+        }
+        return try fixtureURL()
+    }
+
+    @MainActor
+    private func setCombinedHomeActivity(_ enabled: Bool, in app: XCUIApplication) {
+        tap(app.buttons["home.options"])
+        tap(app.buttons["Edit Home"])
+        XCTAssertTrue(app.navigationBars["Edit Home"].waitForExistence(timeout: 10), app.debugDescription)
+        let preference = app.switches["home.activity.merge"]
+        let exists = preference.waitForExistence(timeout: 8)
+        XCTAssertTrue(exists, "Edit Home needs the Merge Continue Watching and Next Up switch.")
+        guard exists else { return }
+        let value = enabled ? "1" : "0"
+        if preference.value as? String != value {
+            preference.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        }
+        let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: preference)
+        XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 5), .completed, app.debugDescription)
+        tap(app.buttons["Done"])
+    }
+
+    @MainActor
     func testStudioPrefixSearchUsesTheAuthenticatedCatalogStudioFilter() throws {
         let url = try fixtureURL()
         let app = launchChooser()
