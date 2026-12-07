@@ -141,6 +141,10 @@ Run `python3 native-apple/Integration/run-home-custom-rows-fixture.py` and set `
 
 Run `python3 native-apple/Integration/run-screensaver-artwork-fixture.py` and set `TEST_RUNNER_MOONFIN_SCREENSAVER_ARTWORK_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/ScreensaverArtworkUITests`. The fixture checks that a signed-in Preview requests a backdrop from the selected library.
 
+## Jellyfin original-edition download fixture
+
+After building the signed iPhone tests, run `python3 native-apple/Integration/run-download-edition-fixture.py --device SIMULATOR_ID --xctestrun TEST_PRODUCT --result RESULT.xcresult` with Docker and FFmpeg. The runner starts disposable Jellyfin 12.4 and checks that choosing the alternate version downloads its exact bytes and caption, keeps the catalog identity, and opens offline.
+
 ## Plex original-file contract fixture
 
 Run `python3 native-apple/Integration/run-plex-download-fixture.py` to serve a permission-granted Plex response and a bundled MP4 on loopback. Set `TEST_RUNNER_MOONFIN_PLEX_DOWNLOAD_FIXTURE_URL` to the printed address for `LivePlexPlaybackTests/testPermittedLoopbackPlexProfileDownloadsAndPlaysTheSelectedVersion`. The fixture serves the selected edition only when the authenticated request includes Plex’s download flag.

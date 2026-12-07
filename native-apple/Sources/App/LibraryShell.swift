@@ -876,32 +876,37 @@ struct MoonfinLibraryShell: View {
             }
             return
         }
+        var item = item
+        let edition = OfflineDownloadEdition(item: item)
+        let downloadFileItemID = quality == .original ? edition.fileItemID : nil
+        if quality == .original { item.preferredMediaSourceID = edition.mediaSourceID }
         do {
             let request: URLRequest
             if demo, let url = Bundle.main.url(forResource: "Demo", withExtension: "mp4") {
                 request = URLRequest(url: url)
             } else if let session {
                 if (session.kind == .jellyfin || session.kind == .emby), item.shouldSaveAudiobookChapters {
-                    downloadAudiobook(item, quality: quality, session: session)
+                    downloadAudiobook(item, quality: quality, session: session, downloadFileItemID: downloadFileItemID)
                     return
                 }
                 request = try MediaServer(session: session).downloadRequest(for: item.id, mediaSourceID: item.preferredMediaSourceID,
-                                                                            quality: quality)
+                                                                            quality: quality, downloadFileItemID: downloadFileItemID)
             } else {
                 throw URLError(.fileDoesNotExist)
             }
-            saveDownload(item, request: request, quality: quality, useBackgroundTransfer: true)
+            saveDownload(item, request: request, quality: quality, useBackgroundTransfer: true, downloadFileItemID: downloadFileItemID)
         } catch {
             downloads.error = error.localizedDescription
         }
     }
 
-    private func downloadAudiobook(_ item: MediaItem, quality: OfflineDownloadQuality, session: ServerSession) {
+    private func downloadAudiobook(_ item: MediaItem, quality: OfflineDownloadQuality, session: ServerSession,
+                                  downloadFileItemID: String?) {
         var item = item
         item.preferredMediaSourceID = item.preferredMediaSourceID ?? item.mediaSources?.first?.id
         do {
             let request = try MediaServer(session: session).downloadRequest(
-                for: item.id, mediaSourceID: item.preferredMediaSourceID, quality: quality
+                for: item.id, mediaSourceID: item.preferredMediaSourceID, quality: quality, downloadFileItemID: downloadFileItemID
             )
             let client = PlaybackNavigationClient(baseURL: session.baseURL, authorization: session.authorization,
                 userID: session.userID, itemID: item.id, sourceID: item.preferredMediaSourceID, serverKind: session.kind)
@@ -914,7 +919,7 @@ struct MoonfinLibraryShell: View {
                 guard !Task.isCancelled, accounts.active?.accountID == session.accountID,
                       kidsModePolicy.allows(.download), kidsModePolicy.allows(item) else { return }
                 saveDownload(item, request: request, quality: quality, useBackgroundTransfer: true,
-                             chapters: navigation.chapters, coverArtwork: cover)
+                             chapters: navigation.chapters, coverArtwork: cover, downloadFileItemID: downloadFileItemID)
             }
         } catch {
             downloads.error = error.localizedDescription
@@ -923,7 +928,7 @@ struct MoonfinLibraryShell: View {
 
     private func saveDownload(_ item: MediaItem, request: URLRequest, quality: OfflineDownloadQuality,
                               useBackgroundTransfer: Bool, chapters: [PlaybackChapter] = [], coverArtwork: Data? = nil,
-                              estimatedBytes: Int64? = nil) {
+                              estimatedBytes: Int64? = nil, downloadFileItemID: String? = nil) {
         let estimate = estimatedBytes ?? DownloadStoragePolicy.estimate(
             runtimeTicks: item.runtimeTicks, sources: item.mediaSources ?? [], sourceID: item.preferredMediaSourceID,
             quality: quality
@@ -935,7 +940,7 @@ struct MoonfinLibraryShell: View {
             episodeMetadata: DownloadEpisodeMetadata(item), mediaSourceID: item.preferredMediaSourceID,
             quality: quality, useBackgroundTransfer: useBackgroundTransfer, chapters: chapters, coverArtwork: coverArtwork,
             presentationMetadata: DownloadPresentationMetadata(productionYear: item.productionYear, officialRating: item.officialRating),
-            estimatedBytes: estimate
+            estimatedBytes: estimate, downloadFileItemID: downloadFileItemID
         )
     }
 

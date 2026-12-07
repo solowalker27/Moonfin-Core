@@ -504,8 +504,8 @@ struct MediaServer: Sendable {
         try await transport(for: request).download(for: request)
     }
 
-    func downloadRequest(for itemID: String, mediaSourceID: String? = nil,
-                         quality: OfflineDownloadQuality = .original) throws -> URLRequest {
+    func downloadRequest(for itemID: String, mediaSourceID: String? = nil, quality: OfflineDownloadQuality = .original,
+                         downloadFileItemID: String? = nil) throws -> URLRequest {
         guard session.kind != .plex else { throw MediaServerError.invalidResponse }
         var query = mediaSourceID.map { [URLQueryItem(name: "MediaSourceId", value: $0)] } ?? []
         let path: [String]
@@ -524,7 +524,7 @@ struct MediaServer: Sendable {
                 URLQueryItem(name: "DeviceId", value: session.deviceID)
             ]
         } else {
-            path = ["Items", itemID, "Download"]
+            path = ["Items", downloadFileItemID ?? itemID, "Download"]
         }
         var request = try request(path: path, query: query)
         request.setValue("*/*", forHTTPHeaderField: "Accept")

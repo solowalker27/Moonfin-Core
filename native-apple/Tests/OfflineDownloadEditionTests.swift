@@ -1,0 +1,140 @@
+#if os(iOS)
+import Foundation
+import XCTest
+@testable import MoonfinNative
+
+@MainActor
+final class OfflineDownloadEditionTests: XCTestCase {
+    // Translated from test/util/download_media_source_test.dart.
+    func testJellyfinExplicitAlternateUsesItsOwnItemAndKeepsTheSelectedSource() throws {
+        let server = makeServer(.jellyfin)
+        var movie = try decode(#"""
+        {"Id":"jf1080","Name":"Version Test","Type":"Movie","MediaSources":[
+          {"Id":"jf1080","Container":"mp4","Size":55122},
+          {"Id":"jf720","Container":"webm","Size":7785066}
+        ]}
+        """#)
+        movie.preferredMediaSourceID = "jf720"
+        let edition = OfflineDownloadEdition(item: movie)
+        XCTAssertEqual(edition.mediaSourceID, "jf720")
+        XCTAssertEqual(edition.fileItemID, "jf720")
+        XCTAssertEqual(movie.id, "jf1080")
+        XCTAssertEqual(movie.mediaSources?.map(\.id), ["jf1080", "jf720"])
+
+        let request = try original(server, movie, edition)
+        XCTAssertEqual(request.url?.path, "/media/Items/jf720/Download")
+        XCTAssertEqual(query(in: request), [URLQueryItem(name: "MediaSourceId", value: "jf720")])
+        XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("fixture-viewer-token") == true)
+        XCTAssertFalse(request.url?.absoluteString.contains("fixture-viewer-token") ?? true)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "*/*")
+    }
+
+    func testEmbyUsesItsItemIDWithTheProviderSourceIDAndPreservesTranscoding() throws {
+        let server = makeServer(.emby)
+        var movie = try decode(#"""
+        {"Id":"23","Name":"Version Test","Type":"Movie","MediaSources":[
+          {"Id":"mediasource_24","ItemId":24,"Container":"webm","Size":7785066},
+          {"Id":"mediasource_23","ItemId":"23","Container":"mp4","Size":55122}
+        ]}
+        """#)
+        let automatic = OfflineDownloadEdition(item: movie)
+        XCTAssertEqual(automatic.fileItemID, "24")
+        let request = try original(server, movie, automatic)
+        XCTAssertEqual(request.url?.path, "/media/Items/24/Download")
+        XCTAssertEqual(query(in: request), [URLQueryItem(name: "MediaSourceId", value: "mediasource_24")])
+
+        movie.preferredMediaSourceID = "mediasource_23"
+        let primary = OfflineDownloadEdition(item: movie)
+        let explicit = try original(server, movie, primary)
+        XCTAssertEqual(explicit.url?.path, "/media/Items/23/Download")
+        XCTAssertEqual(query(in: explicit), [URLQueryItem(name: "MediaSourceId", value: "mediasource_23")])
+        let transcoded = try server.downloadRequest(for: movie.id, mediaSourceID: automatic.mediaSourceID,
+                                                   quality: .mobile360p, downloadFileItemID: automatic.fileItemID)
+        XCTAssertEqual(transcoded.url?.path, "/media/Videos/23/stream.mp4")
+        XCTAssertTrue(query(in: transcoded).contains(URLQueryItem(name: "MediaSourceId", value: "mediasource_24")))
+    }
+
+    func testOneSourceAndMissingMetadataKeepTheOriginalCatalogRoute() throws {
+        let server = makeServer(.emby)
+        var single = try decode(#"""
+        {"Id":"23","Name":"Single","Type":"Movie","MediaSources":[{"Id":"mediasource_99","ItemId":"99"}]}
+        """#)
+        single.preferredMediaSourceID = "mediasource_99"
+        let singleEdition = OfflineDownloadEdition(item: single)
+        XCTAssertEqual(try original(server, single, singleEdition).url?.path, "/media/Items/23/Download")
+        XCTAssertEqual(singleEdition.mediaSourceID, "mediasource_99")
+        let bare = try decode(#"{"Id":"bare","Name":"Bare","Type":"Movie"}"#)
+        let bareEdition = OfflineDownloadEdition(item: bare)
+        XCTAssertEqual(try original(server, bare, bareEdition).url?.path, "/media/Items/bare/Download")
+        XCTAssertNil(bareEdition.mediaSourceID)
+    }
+
+    func testMissingSelectionUsesTheFirstVersionAndNeverUsesSelectionAsAPath() throws {
+        let server = makeServer(.jellyfin)
+        var title = try decode(#"""
+        {"Id":"primary","Name":"Versions","Type":"Movie","MediaSources":[{"Id":"primary"},{"Id":"alternate"}]}
+        """#)
+        title.preferredMediaSourceID = "stale"
+        let edition = OfflineDownloadEdition(item: title)
+        XCTAssertEqual(try original(server, title, edition).url?.path, "/media/Items/primary/Download")
+        XCTAssertEqual(edition.mediaSourceID, "primary")
+        XCTAssertThrowsError(try server.downloadRequest(for: title.id, mediaSourceID: "alternate", downloadFileItemID: ".."))
+    }
+
+    func testRecoveredRetryUsesTheSameAlternateAndKeepsCatalogOwnership() throws {
+        let server = makeServer(.emby)
+        let account = server.session.accountID
+        let folder = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let background = Transport()
+        let retained = DownloadLibrary(folder: folder, background: background)
+        let request = try server.downloadRequest(for: "23", mediaSourceID: "mediasource_24", downloadFileItemID: "24")
+        retained.download(itemID: "23", title: "Version Test", accountID: account, request: request, runtimeTicks: nil,
+                          mediaType: "Movie", mediaSourceID: "mediasource_24", estimatedBytes: 12, downloadFileItemID: "24")
+        let attempt = try XCTUnwrap(background.started.first)
+
+        let replacement = Transport()
+        let recovered = DownloadLibrary(folder: folder, background: replacement)
+        replacement.receive?(.recovered(Set([attempt.id])))
+        replacement.receive?(.failed(attempt.id, URLError(.networkConnectionLost)))
+        let failure = try XCTUnwrap(recovered.failed(for: account).first)
+        XCTAssertEqual(failure.itemID, "23")
+        XCTAssertEqual(failure.mediaSourceID, "mediasource_24")
+        XCTAssertEqual(failure.estimatedBytes, 12)
+        XCTAssertTrue(recovered.failed(for: "other").isEmpty)
+        recovered.retry(failure.id, accountID: "other", session: server.session)
+        XCTAssertTrue(replacement.started.isEmpty)
+        recovered.retry(failure.id, accountID: account, session: server.session)
+        let retry = try XCTUnwrap(replacement.started.first)
+        XCTAssertEqual(retry.request.url?.path, "/media/Items/24/Download")
+        XCTAssertEqual(query(in: retry.request), [URLQueryItem(name: "MediaSourceId", value: "mediasource_24")])
+        XCTAssertEqual(recovered.transferIDs(for: account), ["\(account)|23"])
+    }
+
+    private func decode(_ json: String) throws -> MediaItem {
+        try JSONDecoder().decode(MediaItem.self, from: Data(json.utf8))
+    }
+
+    private func original(_ server: MediaServer, _ movie: MediaItem, _ edition: OfflineDownloadEdition) throws -> URLRequest {
+        try server.downloadRequest(for: movie.id, mediaSourceID: edition.mediaSourceID, downloadFileItemID: edition.fileItemID)
+    }
+
+    private func query(in request: URLRequest) -> [URLQueryItem] {
+        request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems } ?? []
+    }
+
+    private func makeServer(_ kind: ServerKind) -> MediaServer {
+        MediaServer(session: ServerSession(baseURL: URL(string: "https://example.test/media")!, serverName: "Fixture",
+                                           kind: kind, userID: "viewer", userName: "Viewer", token: "fixture-viewer-token",
+                                           deviceID: "phone"))
+    }
+
+    private final class Transport: BackgroundDownloadTransport {
+        var receive: ((BackgroundDownloadEvent) -> Void)?
+        var started: [(id: UUID, request: URLRequest)] = []
+        func connect(receive: @escaping (BackgroundDownloadEvent) -> Void) { self.receive = receive }
+        func start(_ request: URLRequest, id: UUID) { started.append((id, request)) }
+        func cancel(_ id: UUID) {}
+    }
+}
+#endif

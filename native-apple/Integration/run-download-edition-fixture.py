@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""Verify original-edition download selection against disposable stock Jellyfin and synthetic media."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+from runpy import run_path
+import secrets
+import subprocess
+import tempfile
+import time
+from urllib.parse import urlencode
+
+
+ROOT = Path(__file__).resolve().parents[1]
+Jellyfin = run_path(ROOT / "Integration/run-live-jellyfin.py")["Jellyfin"]
+TITLE = "Moonfin Alternate Edition Fixture"
+STEM = f"{TITLE} (2025)"
+TEST = "MoonfinNativeUITests/OfflineDownloadEditionUITests"
+
+
+def run(*command, environment=None, capture=False):
+    result = subprocess.run(command, check=True, env=environment, text=True, stdout=subprocess.PIPE if capture else None)
+    return result.stdout.strip() if capture else None
+
+
+def make_media(root):
+    directory = root / "media" / "movies" / STEM
+    directory.mkdir(parents=True)
+    (directory / f"{STEM}.nfo").write_text(f"<movie><title>{TITLE}</title><year>2025</year></movie>\n")
+    movies = {}
+    for label, dimensions, frequency, color in [
+        ("A Primary", "640x360", 400, "royalblue"), ("Z Alternate", "320x180", 820, "seagreen")
+    ]:
+        stem = directory / f"{STEM} - {label}"
+        movie = stem.with_suffix(".mp4")
+        run("ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", f"color={color}:{dimensions}:12:d=18",
+            "-f", "lavfi", "-i", f"sine=frequency={frequency}:duration=18", "-c:v", "libx264", "-preset", "ultrafast",
+            "-c:a", "aac", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(movie))
+        movies[label] = movie
+        language = "en" if label == "A Primary" else "fr"
+        stem.with_suffix(f".{language}.srt").write_text(f"1\n00:00:01,000 --> 00:00:09,000\n{label} caption\n")
+    return movies
+
+
+def initialize(address):
+    server = Jellyfin(address)
+    for _ in range(50):
+        try:
+            server.request("/health")
+            server.request("/Startup/Configuration")
+            break
+        except (OSError, RuntimeError):
+            time.sleep(1)
+    else:
+        raise RuntimeError("The disposable Jellyfin did not start")
+
+    user = "edition-viewer"
+    password = secrets.token_urlsafe(18)
+    server.request("/Startup/Configuration", "POST", {
+        "UICulture": "en-US", "MetadataCountryCode": "US", "PreferredMetadataLanguage": "en",
+    })
+    server.request("/Startup/FirstUser")
+    server.request("/Startup/User", "POST", {"Name": user, "Password": password})
+    server.request("/Startup/RemoteAccess", "POST", {"EnableRemoteAccess": True, "EnableAutomaticPortMapping": False})
+    server.request("/Startup/Complete", "POST")
+    authenticated = server.request("/Users/AuthenticateByName", "POST", {"Username": user, "Pw": password})
+    server.authorization += f', Token="{authenticated["AccessToken"]}"'
+    viewer = authenticated["User"]["Id"]
+    server.add_library("Edition Fixtures", "movies", "/media/movies")
+    time.sleep(2)
+    server.request("/Library/Refresh", "POST")
+    query = urlencode({"Recursive": "true", "IncludeItemTypes": "Movie", "Fields": "MediaSources"})
+    observed = []
+    for _ in range(35):
+        catalog = server.request(f"/Users/{viewer}/Items?{query}")["Items"]
+        observed = []
+        for entry in catalog:
+            item = server.request(f"/Users/{viewer}/Items/{entry['Id']}?Fields=MediaSources")
+            sources = item.get("MediaSources", [])
+            observed.append((item["Name"], [source.get("Name") for source in sources]))
+            if len(sources) == 2 and TITLE in item["Name"]:
+                return server, user, password, viewer, item, sources
+        time.sleep(1)
+    raise RuntimeError(f"Expected grouped Jellyfin fixture editions. Observed {observed!r}")
+
+
+def selection(server, movie, sources, media):
+    alternate = next(source for source in sources if "Z Alternate" in source.get("Path", ""))
+    if alternate["Id"] == movie["Id"]:
+        raise RuntimeError("The alternate is the canonical item. This would fail to exercise the version route.")
+    query = urlencode({"MediaSourceId": alternate["Id"]})
+    legacy = server.request(f"/Items/{movie['Id']}/Download?{query}")
+    chosen = server.request(f"/Items/{alternate['Id']}/Download?{query}")
+    if chosen != media["Z Alternate"].read_bytes():
+        raise RuntimeError("Stock Jellyfin did not serve the fixture’s alternate item bytes")
+    legacy_version = "primary" if legacy == media["A Primary"].read_bytes() else "alternate or unknown"
+    print(f"Stock Jellyfin primary-ID request with alternate source returned {legacy_version} bytes.", flush=True)
+    return alternate
+
+
+def verify(device, address, viewer, movie, alternate, expected):
+    container = Path(run("xcrun", "simctl", "get_app_container", device, "org.moonfin.native", "data", capture=True))
+    folder = container / "Library" / "Application Support" / "MoonfinDownloads"
+    records = json.loads((folder / "index.json").read_text())
+    account = f"jellyfin|{address}|{viewer}"
+    owned = [item for item in records if item.get("accountID") == account and item.get("itemID") == movie["Id"]
+             and item.get("mediaSourceID") == alternate["Id"]]
+    if len(owned) != 1:
+        raise RuntimeError("Expected one saved record with the canonical item identity and selected source")
+    local = folder / owned[0]["fileName"]
+    if local.suffix != expected.suffix or hashlib.sha256(local.read_bytes()).digest() != hashlib.sha256(expected.read_bytes()).digest():
+        raise RuntimeError("The saved original does not match the exact alternate encode and file extension")
+    captions = [(folder / f"{local.name}.caption-{track['id']}.js").read_text() for track in owned[0].get("offlineCaptions", [])]
+    if not any("Z Alternate caption" in cue for cue in captions) or any("A Primary caption" in cue for cue in captions):
+        raise RuntimeError("The saved alternate captions did not match the chosen source")
+    print("Verified canonical library identity, exact alternate MP4 bytes, and its own saved text caption.", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--device", required=True, help="Simulator ID with a signed test product")
+    parser.add_argument("--xctestrun", required=True, type=Path)
+    parser.add_argument("--result", required=True, type=Path)
+    options = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="moonfin-download-edition-stock-") as work:
+        root = Path(work)
+        media = make_media(root)
+        for name in ("config", "cache"):
+            (root / name).mkdir()
+        container = run("docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
+                        "--mount", f"type=bind,source={root / 'config'},target=/config",
+                        "--mount", f"type=bind,source={root / 'cache'},target=/cache",
+                        "--mount", f"type=bind,source={root / 'media'},target=/media,readonly",
+                        "ghcr.io/jellyfin/jellyfin:12.4", capture=True)
+        try:
+            address = "http://" + run("docker", "port", container, "8096/tcp", capture=True)
+            server, user, password, viewer, movie, sources = initialize(address)
+            alternate = selection(server, movie, sources, media)
+            environment = os.environ.copy()
+            for key, value in {"URL": address, "USER": user, "PASSWORD": password, "TITLE": movie["Name"],
+                               "ITEM": movie["Id"], "SELECTION": alternate["Name"]}.items():
+                environment[f"TEST_RUNNER_MOONFIN_EDITION_{key}"] = value
+            run("xcodebuild", "test-without-building", "-xctestrun", str(options.xctestrun.resolve()),
+                "-destination", f"id={options.device}", "-parallel-testing-enabled", "NO",
+                f"-only-testing:{TEST}", "-resultBundlePath", str(options.result.resolve()), environment=environment)
+            verify(options.device, address, viewer, movie, alternate, media["Z Alternate"])
+        finally:
+            run("docker", "stop", container, capture=True)
+
+
+if __name__ == "__main__":
+    main()

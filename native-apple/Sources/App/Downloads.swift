@@ -18,6 +18,7 @@ struct FailedDownload: Codable, Identifiable {
     var coverArtwork: Data? = nil
     var presentationMetadata: DownloadPresentationMetadata? = nil
     var estimatedBytes: Int64? = nil
+    var downloadFileItemID: String? = nil
 }
 
 struct DownloadedMedia: Codable, Identifiable {
@@ -96,6 +97,7 @@ final class DownloadLibrary {
         let coverArtwork: Data?
         let presentationMetadata: DownloadPresentationMetadata?
         let estimatedBytes: Int64?
+        let downloadFileItemID: String?
 
         var id: String { "\(accountID)|\(itemID)" }
     }
@@ -264,7 +266,8 @@ final class DownloadLibrary {
         episodeMetadata: DownloadEpisodeMetadata? = nil, mediaSourceID: String? = nil,
         quality: OfflineDownloadQuality = .original, useBackgroundTransfer: Bool = true,
         chapters: [PlaybackChapter] = [], coverArtwork: Data? = nil,
-        presentationMetadata: DownloadPresentationMetadata? = nil, estimatedBytes: Int64? = nil
+        presentationMetadata: DownloadPresentationMetadata? = nil, estimatedBytes: Int64? = nil,
+        downloadFileItemID: String? = nil
     ) {
         let id = "\(accountID)|\(itemID)"
         if let item = items.first(where: { $0.id == id }) {
@@ -300,7 +303,8 @@ final class DownloadLibrary {
                                 quality: quality == .original ? nil : quality,
                                 chapters: savedChapters.isEmpty ? nil : savedChapters,
                                 coverArtwork: AudiobookArtwork.validated(coverArtwork),
-                                presentationMetadata: presentationMetadata, estimatedBytes: estimate)
+                                presentationMetadata: presentationMetadata, estimatedBytes: estimate,
+                                downloadFileItemID: downloadFileItemID)
         guard admitsStorage(for: transfer) else { return }
         begin(transfer)
         if !isLocal, useBackgroundTransfer, let background, canUseBackgroundTransfer(for: request) {
@@ -480,7 +484,7 @@ final class DownloadLibrary {
             seriesID: transfer.seriesID, episodeMetadata: transfer.episodeMetadata,
             mediaSourceID: transfer.mediaSourceID, reason: reason, quality: transfer.quality, chapters: transfer.chapters,
             coverArtwork: transfer.coverArtwork, presentationMetadata: transfer.presentationMetadata,
-            estimatedBytes: transfer.estimatedBytes)
+            estimatedBytes: transfer.estimatedBytes, downloadFileItemID: transfer.downloadFileItemID)
         saveFailures(failedDownloads.filter { $0.id != transfer.id } + [failure])
     }
 
@@ -510,7 +514,8 @@ final class DownloadLibrary {
             let request: URLRequest
             if let session, session.accountID == accountID {
                 request = try MediaServer(session: session).downloadRequest(for: failure.itemID, mediaSourceID: failure.mediaSourceID,
-                                                                            quality: failure.quality ?? .original)
+                                                                            quality: failure.quality ?? .original,
+                                                                            downloadFileItemID: failure.downloadFileItemID)
             } else if session == nil, let localSource, localSource.isFileURL {
                 request = URLRequest(url: localSource)
             } else { return }
@@ -527,7 +532,8 @@ final class DownloadLibrary {
                  episodeMetadata: failure.episodeMetadata, mediaSourceID: failure.mediaSourceID,
                  quality: failure.quality ?? .original, useBackgroundTransfer: useBackgroundTransfer,
                  chapters: failure.chapters ?? [], coverArtwork: failure.coverArtwork,
-                 presentationMetadata: failure.presentationMetadata, estimatedBytes: estimatedBytes ?? failure.estimatedBytes)
+                 presentationMetadata: failure.presentationMetadata, estimatedBytes: estimatedBytes ?? failure.estimatedBytes,
+                 downloadFileItemID: failure.downloadFileItemID)
     }
 
     func discardFailure(_ id: String, accountID: String) {

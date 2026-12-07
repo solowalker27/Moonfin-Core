@@ -42,9 +42,11 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
         var subtitleStreams: PlaybackSubtitleTrack.MediaStreams?
         var mediaInformation: PlaybackInformation.Source?
         var chapters: [MediaChapterEntry]?
+        var downloadItemID: String?
 
         enum CodingKeys: String, CodingKey {
             case id = "Id", name = "Name", container = "Container", runtimeTicks = "RunTimeTicks"
+            case downloadItemID = "ItemId"
             case subtitleStreams = "MediaStreams", chapters = "Chapters"
         }
     }
@@ -235,6 +237,8 @@ extension MediaItem.Source {
         subtitleStreams = try fields.decodeIfPresent(PlaybackSubtitleTrack.MediaStreams.self, forKey: .subtitleStreams)
         mediaInformation = try? PlaybackInformation.Source(from: decoder)
         chapters = try? fields.decode([MediaChapterEntry].self, forKey: .chapters)
+        downloadItemID = (try? fields.decode(String.self, forKey: .downloadItemID))
+            .flatMap { $0.isEmpty ? nil : $0 } ?? (try? fields.decode(Int64.self, forKey: .downloadItemID)).map(String.init)
     }
 }
 
