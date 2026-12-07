@@ -159,6 +159,12 @@ final class LiveJellyfinPlaybackTests: XCTestCase {
         let playSession = try XCTUnwrap(playback.resolvedPlaySessionID)
         let policy = try await JellyfinEdlService(serverURL: server.session.baseURL, authorization: server.session.authorization)
             .load(itemID: media.id, mediaSourceID: query.first { $0.name.caseInsensitiveCompare("MediaSourceId") == .orderedSame }?.value)
+        if fixtureTitle != nil {
+            let edits = try XCTUnwrap(policy, "The generated Profile 7 fixture must include an EDL.")
+            XCTAssertEqual(edits.skipTarget(at: 2), 4)
+            XCTAssertTrue(edits.shouldMute(at: 6))
+            XCTAssertEqual(edits.skipTarget(at: 13), 14)
+        }
         await playback.seekFromNavigation(to: 6)
         try await waitForPlayback(playback) { time in
             (5.9..<9).contains(time) && playback.player.isMuted == (policy?.shouldMute(at: time) ?? false)

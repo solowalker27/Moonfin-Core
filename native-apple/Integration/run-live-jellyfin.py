@@ -30,10 +30,12 @@ SMART_SERIES = "Moonfin Smart Fixture"
 EDL_TITLE = "Moonfin EDL Fixture"
 PLAIN_TITLE = "Moonfin Plain Fixture"
 MATROSKA_TITLE = "Moonfin Matroska Fixture"
-NATIVE_REMUX_FIXTURES = {
-    "Moonfin HEVC Surround Fixture": "eac3",
-    "Moonfin HEVC Audio Fallback Fixture": "flac",
-}
+PROFILE7_TITLE = "Moonfin Profile 7 Fixture"
+NATIVE_REMUX_FIXTURES = [
+    ("Moonfin HEVC Surround Fixture", ["-c:a", "eac3", "-b:a", "384k"]),
+    # A known compressed audio rate lets Jellyfin derive the MKV video bitrate.
+    ("Moonfin HEVC Audio Fallback Fixture", ["-c:a", "dca", "-b:a", "768k", "-strict", "-2"]),
+]
 EDL = "0 4 0\n4 8 1\n12 14 3\n"
 
 
@@ -41,7 +43,7 @@ def run(*parts, capture=False, environment=None):
     return subprocess.run(parts, check=True, text=True, stdout=subprocess.PIPE if capture else None, env=environment).stdout
 
 
-def fixture_media(folder, include_smart, include_aether, native_remux=False):
+def fixture_media(folder, include_smart, include_aether, native_remux=False, profile7_source=None):
     movies = folder / "movies"
     for title in [EDL_TITLE, PLAIN_TITLE]:
         directory = movies / f"{title} (2025)"
@@ -86,18 +88,26 @@ def fixture_media(folder, include_smart, include_aether, native_remux=False):
         Path(str(stem) + ".nfo").write_text(f"<movie><title>{MATROSKA_TITLE}</title><year>2025</year></movie>\n")
 
     if native_remux:
-        for title, codec in NATIVE_REMUX_FIXTURES.items():
+        for title, audio_options in NATIVE_REMUX_FIXTURES:
             directory = movies / f"{title} (2025)"
             directory.mkdir()
             stem = directory / directory.name
-            audio_bitrate = ["-b:a", "384k"] if codec == "eac3" else []
             run("ffmpeg", "-hide_banner", "-loglevel", "error",
                 "-f", "lavfi", "-i", "testsrc2=duration=16:size=640x360:rate=24",
                 "-f", "lavfi", "-i", "anullsrc=channel_layout=5.1:sample_rate=48000",
                 "-t", "16", "-c:v", "libx265", "-preset", "fast",
                 "-x265-params", "pools=1:frame-threads=1:log-level=error", "-pix_fmt", "yuv420p",
-                "-c:a", codec, *audio_bitrate, str(stem) + ".mkv")
+                *audio_options, str(stem) + ".mkv")
             Path(str(stem) + ".nfo").write_text(f"<movie><title>{title}</title><year>2025</year></movie>\n")
+
+    if profile7_source is not None:
+        directory = movies / f"{PROFILE7_TITLE} (2025)"
+        sidecars = directory / "edl"
+        sidecars.mkdir(parents=True)
+        stem = directory / directory.name
+        shutil.copyfile(profile7_source, stem.with_suffix(".mkv"))
+        stem.with_suffix(".nfo").write_text(f"<movie><title>{PROFILE7_TITLE}</title><year>2025</year></movie>\n")
+        (sidecars / f"{directory.name}.edl").write_text(EDL)
 
     if include_smart:
         series = folder / "television" / f"{SMART_SERIES} (2025)"
@@ -140,7 +150,7 @@ class Jellyfin:
             raise RuntimeError(f"{method} {route.split('?')[0]} returned HTTP {error.code}") from None
 
     def setup(self, include_smart, include_aether, resume_rewind=False, episode_browser=False, playback_automation=False,
-              native_remux=False):
+              native_remux=False, include_profile7=False):
         for _ in range(40):
             try:
                 self.request("/health")
@@ -182,7 +192,9 @@ class Jellyfin:
         if include_aether:
             required_movies.add(MATROSKA_TITLE)
         if native_remux:
-            required_movies.update(NATIVE_REMUX_FIXTURES)
+            required_movies.update(title for title, _ in NATIVE_REMUX_FIXTURES)
+        if include_profile7:
+            required_movies.add(PROFILE7_TITLE)
         for _ in range(45):
             movies = {
                 item["Name"]: item for item in self.request(f"/Users/{user}/Items?{search}")["Items"]
@@ -194,10 +206,16 @@ class Jellyfin:
             raise RuntimeError("The generated fixture movies did not appear in the Jellyfin library")
 
         edited = movies[EDL_TITLE]
-        source_query = urlencode({"mediaSourceId": edited["MediaSources"][0]["Id"]})
-        exported = self.request(f"/Plugins/Edl/ByItem/{edited['Id']}?{source_query}")
-        if exported.decode().splitlines() != EDL.splitlines():
-            raise RuntimeError("The installed plugin did not return the expected EDL fixture")
+        self.verify_edl(edited)
+        if include_profile7:
+            profile7 = movies[PROFILE7_TITLE]
+            video = next((stream for stream in profile7["MediaSources"][0]["MediaStreams"]
+                          if stream["Type"] == "Video"), {})
+            if video.get("DvProfile") != 7 or video.get("VideoRangeType") != "DOVIWithEL":
+                raise RuntimeError("The Profile 7 fixture must contain a Dolby Vision enhancement layer with an HDR10 base")
+            if (profile7.get("RunTimeTicks") or 0) < 150_000_000:
+                raise RuntimeError("The Profile 7 fixture must be at least 15 seconds long")
+            self.verify_edl(profile7)
         print(f"Verified Jellyfin {info['Version']} and the plugin export on {self.address}", flush=True)
         environment = {
             "MOONFIN_LIVE_JELLYFIN_URL": self.address,
@@ -208,6 +226,8 @@ class Jellyfin:
             environment["MOONFIN_LIVE_AETHER_MATROSKA"] = "1"
         if native_remux:
             environment["MOONFIN_LIVE_JELLYFIN_NATIVE_REMUX"] = "1"
+        if include_profile7:
+            environment["MOONFIN_LIVE_JELLYFIN_PROFILE_SEVEN_TITLE"] = PROFILE7_TITLE
         if include_smart:
             series, episodes = self.wait_for_smart_series(user)
             environment["MOONFIN_LIVE_SMART_SERIES"] = SMART_SERIES
@@ -237,6 +257,12 @@ class Jellyfin:
             self.seed_resume_bookmark(edited, user)
             environment["MOONFIN_LIVE_JELLYFIN_REPORT_AUTHORIZATION"] = self.authorization
         return environment
+
+    def verify_edl(self, movie):
+        source_query = urlencode({"mediaSourceId": movie["MediaSources"][0]["Id"]})
+        exported = self.request(f"/Plugins/Edl/ByItem/{movie['Id']}?{source_query}")
+        if exported.decode().splitlines() != EDL.splitlines():
+            raise RuntimeError(f"The installed plugin did not return the expected EDL for {movie['Name']}")
 
     def seed_resume_bookmark(self, movie, user):
         item = movie["Id"]
@@ -291,6 +317,8 @@ def test_run(device, work, result, environment, include_aether, resume_rewind=Fa
             "testLiveJellyfinKeepsHEVCAndDolbyDigitalPlusForSurroundMKV",
             "testLiveJellyfinConvertsUnsupportedAudioWhileKeepingTheHEVCVideo",
         )]
+    if "MOONFIN_LIVE_JELLYFIN_PROFILE_SEVEN_TITLE" in environment:
+        suites.append(f"-only-testing:{EDL_SUITE}/testLiveJellyfinProfile7PlaysTheHEVCHDR10BaseOnTheSourceClock")
     if resume_rewind:
         # The catalog test uses a seeded bookmark the regular playback cases intentionally reset.
         suites = [f"-only-testing:{RESUME_SUITE}"]
@@ -352,6 +380,8 @@ def main():
     arguments.add_argument("--sync-play", action="store_true", help="Also verify shared playback with two Jellyfin sessions")
     arguments.add_argument("--aether-compatibility", action="store_true", help="Also verify Aether playback against a real Jellyfin Matroska title")
     arguments.add_argument("--native-remux", action="store_true", help="Verify AVKit Direct Play and HEVC HLS on synthetic Jellyfin media")
+    arguments.add_argument("--profile7-source", type=Path,
+                           help="Also run native remux and EDL tests with a synthetic Dolby Vision Profile 7 MKV")
     arguments.add_argument("--remote-subtitles", action="store_true",
                            help="Install a synthetic subtitle provider and verify in-session download and activation")
     arguments.add_argument("--resume-rewind", action="store_true", help="Verify signed catalog Resume against a seeded bookmark and real EDL")
@@ -360,6 +390,10 @@ def main():
     arguments.add_argument("--playback-automation", action="store_true",
                            help="Verify signed Settings and playback for two users on one stock Jellyfin server")
     options = arguments.parse_args()
+    if options.profile7_source is not None:
+        if not options.profile7_source.is_file() or options.profile7_source.suffix.lower() != ".mkv":
+            arguments.error("--profile7-source must point to an existing synthetic MKV fixture.")
+        options.native_remux = True
     if options.native_remux and any((options.smart_downloads, options.library_lists, options.sync_play,
                                    options.aether_compatibility, options.remote_subtitles, options.resume_rewind,
                                    options.episode_browser, options.playback_automation)):
@@ -390,7 +424,8 @@ def main():
         cache = root / "cache"
         cache.mkdir()
         media = root / "media"
-        fixture_media(media, include_series, options.aether_compatibility, native_remux=options.native_remux)
+        fixture_media(media, include_series, options.aether_compatibility, native_remux=options.native_remux,
+                      profile7_source=options.profile7_source)
         run(
             "docker", "run", "--rm", "--mount", f"type=bind,source={source},target=/source,readonly",
             "--mount", f"type=bind,source={plugin},target=/out",
@@ -422,7 +457,7 @@ def main():
             address = run("docker", "port", container, "8096/tcp", capture=True).strip()
             credentials = Jellyfin(f"http://{address}").setup(
                 include_series, options.aether_compatibility, options.resume_rewind, options.episode_browser,
-                options.playback_automation, native_remux=options.native_remux
+                options.playback_automation, native_remux=options.native_remux, include_profile7=options.profile7_source is not None
             )
             if options.library_lists:
                 credentials["MOONFIN_LIVE_LIBRARY_LISTS"] = "1"
