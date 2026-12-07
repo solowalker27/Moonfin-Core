@@ -30,7 +30,7 @@ struct NativePlayerView: View {
     @State private var cinemaSkipHidden = false
     @State private var cinemaSkipReveal = UUID()
     @State private var cinemaAdvance: Task<Void, Never>?
-    let onFinish: () -> Void
+    let onFinish: (Task<Bool, Never>?) -> Void
     let onReplay: (() -> Void)?
     let onClose: (() -> Void)?
     let syncPlay: SyncPlayPlayback?
@@ -74,7 +74,7 @@ struct NativePlayerView: View {
 
     init(
         request: PlaybackRequest,
-        onFinish: @escaping () -> Void = {},
+        onFinish: @escaping (Task<Bool, Never>?) -> Void = { _ in },
         onPosition: ((Int64) -> Void)? = nil,
         onReplay: (() -> Void)? = nil,
         onActivity: (() -> Void)? = nil,
@@ -144,7 +144,7 @@ struct NativePlayerView: View {
             .onChange(of: session.isFinished) { _, finished in
                 guard finished else { return }
                 if session.request.cinemaPreroll != nil { advanceCinemaPreroll() }
-                else { onFinish() }
+                else { onFinish(session.finishedStopReport) }
             }
             .onChange(of: session.prompt) { _, prompt in
                 if prompt != nil, session.request.cinemaPreroll != nil { advanceCinemaPreroll() }
@@ -737,7 +737,7 @@ struct NativePlayerView: View {
         cinemaAdvance = Task {
             await session.stopAndWaitForReporting()
             guard !Task.isCancelled else { return }
-            onFinish()
+            onFinish(nil)
         }
     }
 

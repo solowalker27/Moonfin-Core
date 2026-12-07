@@ -96,6 +96,28 @@ final class PlaybackQueueTests: XCTestCase {
         XCTAssertEqual(queue.nextUp?.itemID, "two")
     }
 
+    func testOfferedNextUpCannotSelectAReplacementVersionInsertedDuringQueueEdits() throws {
+        var queue = PlaybackQueue(request: request("one"))
+        var firstVersion = request("two")
+        firstVersion.mediaSourceID = "standard"
+        queue.append([firstVersion, request("three")])
+        XCTAssertTrue(queue.finish(playbackID: queue.playbackID))
+        let originalOffer = try XCTUnwrap(queue.nextUp)
+
+        queue.removeUpcoming(at: IndexSet(integer: 0))
+        var replacement = request("two")
+        replacement.mediaSourceID = "alternate"
+        queue.append([replacement])
+        queue.moveUpcoming(from: IndexSet(integer: 1), to: 0)
+        let currentOffer = try XCTUnwrap(queue.nextUp)
+        XCTAssertEqual(currentOffer.itemID, originalOffer.itemID)
+        XCTAssertNotEqual(originalOffer, currentOffer)
+        XCTAssertFalse(queue.advance(originalOffer))
+        XCTAssertEqual(queue.current.itemID, "one")
+        XCTAssertTrue(queue.advance(currentOffer))
+        XCTAssertEqual(queue.current.mediaSourceID, "alternate")
+    }
+
     // packages/playback_core/lib/src/queue_service.dart
     func testManualSelectionAndQueueEditsLeaveCurrentItemIntact() {
         var queue = PlaybackQueue(request: request("one"))

@@ -15,7 +15,10 @@ struct QueuePlayerView: View {
     @State private var pickedEpisodeTracks: (playbackID: UUID, selection: PlaybackEpisodeTrackSelection)?
     @State private var episodeTransition: Task<Void, Never>?
     @State private var hasReplacedEpisodeQueue = false
+    @AppStorage(PlaybackNextUpTimeout.storageKey) private var nextUpTimeout = PlaybackNextUpTimeout.sevenSeconds
     @State private var secondsRemaining = 0
+    @State private var finishedStopReport: (playbackID: UUID, task: Task<Bool, Never>)?
+    @State private var nextUpTransition: (offer: PlaybackQueue.NextUp, task: Task<Void, Never>)?
     @State private var transportSignal: RemotePlaybackSignal?
     @State private var transportPlayerID: UUID?
     @State private var preparingCinema: Bool
@@ -35,7 +38,7 @@ struct QueuePlayerView: View {
     let episodeBrowserAccess: @MainActor () -> Bool
     let makeEpisodePlayback: ((MediaItem) -> PlaybackRequest)?
 
-    private let autoplayDelay = 7
+    private var autoplayDelay: Int { nextUpTimeout.rawValue / 1_000 }
 
     init(
         request: PlaybackRequest,
@@ -113,10 +116,11 @@ struct QueuePlayerView: View {
         let playbackID = queue.playbackID
         let countdown = countdownPrompt
         let browseRequest = episodeBrowserProfile.flatMap { PlaybackEpisodeBrowserRequest(playback: request, session: $0) }
-        NativePlayerView(request: request, onFinish: {
+        NativePlayerView(request: request, onFinish: { stopReport in
             if request.cinemaPreroll != nil {
                 queue.advanceCinemaPreroll(playbackID: playbackID)
             } else if queue.finish(playbackID: playbackID) {
+                finishedStopReport = stopReport.map { (playbackID, $0) }
                 stillWatching.recordCompletion(isEpisode: request.isEpisode)
                 onFinish(request)
             }
@@ -142,7 +146,12 @@ struct QueuePlayerView: View {
                if let browseRequest, queue.playbackID == playbackID { openEpisodes(browseRequest, stop: transport) }
            },
            onQueueStep: { action in
-            guard queue.playbackID == playbackID else { return false }
+            guard queue.playbackID == playbackID, nextUpTransition == nil else { return false }
+            if action == .next, let offer = queue.nextUp {
+                stillWatching.noteActivity()
+                commitNextUp(offer)
+                return true
+            }
             let changed = action == .next ? queue.playUpcoming(at: 0) : queue.playPrevious()
             if changed { stillWatching.noteActivity() }
             return changed
@@ -186,23 +195,32 @@ struct QueuePlayerView: View {
         .task(id: countdown) {
             guard let countdown else { return }
             if advancesWithoutCountdown {
-                queue.advance(countdown)
+                commitNextUp(countdown)
             } else {
                 await runCountdown(for: countdown)
             }
         }
         .onChange(of: remoteSignal) { _, signal in
-            guard let signal, episodeTransition == nil else { return }
+            guard let signal, episodeTransition == nil, nextUpTransition == nil else { return }
             stillWatching.noteActivity()
             switch signal.command {
-            case .next: _ = queue.playUpcoming(at: 0)
+            case .next:
+                if let offer = queue.nextUp { commitNextUp(offer) }
+                else { queue.playUpcoming(at: 0) }
             case .previous: _ = queue.playPrevious()
             default:
                 transportPlayerID = queue.playbackID
                 transportSignal = signal
             }
         }
-        .onChange(of: queue.playbackID) { _, _ in
+        .onChange(of: queue.nextUp) { _, current in
+            guard let pending = nextUpTransition, pending.offer != current else { return }
+            pending.task.cancel()
+            nextUpTransition = nil
+        }
+        .onChange(of: queue.playbackID) { _, current in
+            if finishedStopReport?.playbackID != current { finishedStopReport = nil }
+            secondsRemaining = 0
             if showsEpisodes {
                 showsEpisodes = false
                 finishDismissingEpisodes()
@@ -210,6 +228,7 @@ struct QueuePlayerView: View {
         }
         .onDisappear {
             episodeTransition?.cancel()
+            nextUpTransition?.task.cancel()
             episodeBrowser?.close()
         }
     }
@@ -254,8 +273,9 @@ struct QueuePlayerView: View {
     private var advancesWithoutCountdown: Bool { autoplay && queue.current.isAudio }
 
     private var countdownPrompt: PlaybackQueue.NextUp? {
-        guard autoplay, !showsQueue, !showsEpisodes, episodeTransition == nil, stillWatching.pending == nil,
-              advancesWithoutCountdown || scenePhase == .active else { return nil }
+        guard autoplay, !showsQueue, !showsEpisodes, episodeTransition == nil, nextUpTransition == nil,
+              stillWatching.pending == nil,
+              advancesWithoutCountdown || (nextUpTimeout != .off && scenePhase == .active) else { return nil }
         return queue.nextUp
     }
 
@@ -279,11 +299,16 @@ struct QueuePlayerView: View {
                     }
                     ForEach(Array(queue.upcoming.enumerated()), id: \.offset) { offset, entry in
                         Button(entry.title) {
-                            if queue.playUpcoming(at: offset) {
+                            if offset == 0, let offer = queue.nextUp {
+                                stillWatching.noteActivity()
+                                showsQueue = false
+                                commitNextUp(offer)
+                            } else if queue.playUpcoming(at: offset) {
                                 stillWatching.noteActivity()
                                 showsQueue = false
                             }
                         }
+                        .disabled(nextUpTransition != nil)
                         .accessibilityIdentifier("playback.queue.item.\(entry.itemID)")
                     }
                     #if os(iOS)
@@ -320,7 +345,7 @@ struct QueuePlayerView: View {
                 .labelStyle(.iconOnly)
                 .accessibilityIdentifier("playback.next-up.dismiss")
             }
-            if autoplay {
+            if autoplay, nextUpTimeout != .off {
                 let remaining = secondsRemaining > 0 ? secondsRemaining : autoplayDelay
                 ProgressView(
                     value: Double(remaining), total: Double(autoplayDelay)
@@ -332,6 +357,7 @@ struct QueuePlayerView: View {
             }
             Button("Play Next", systemImage: "play.fill") { advanceEpisode(prompt) }
                 .buttonStyle(.borderedProminent)
+                .disabled(nextUpTransition != nil)
                 .accessibilityIdentifier("playback.next-up.play")
         }
         .padding(20)
@@ -354,16 +380,32 @@ struct QueuePlayerView: View {
     }
 
     private func advanceEpisode(_ prompt: PlaybackQueue.NextUp) {
-        guard queue.nextUp == prompt, let next = queue.upcoming.first else { return }
+        guard queue.nextUp == prompt, nextUpTransition == nil, let next = queue.upcoming.first else { return }
         if !stillWatching.holdAdvance(prompt, behavior: stillWatchingBehavior, nextIsEpisode: next.isEpisode) {
-            queue.advance(prompt)
+            commitNextUp(prompt)
         }
+    }
+
+    private func commitNextUp(_ prompt: PlaybackQueue.NextUp) {
+        guard queue.nextUp == prompt, nextUpTransition == nil else { return }
+        guard let stopReport = finishedStopReport, stopReport.playbackID == prompt.playbackID else {
+            queue.advance(prompt)
+            return
+        }
+        nextUpTransition = (prompt, Task {
+            defer {
+                if nextUpTransition?.offer == prompt { nextUpTransition = nil }
+            }
+            _ = await stopReport.task.value
+            guard !Task.isCancelled, queue.nextUp == prompt else { return }
+            queue.advance(prompt)
+        })
     }
 
     private func resolveStillWatching(continueWatching: Bool) {
         switch stillWatching.resolve(continueWatching: continueWatching, current: queue.nextUp) {
         case .none: break
-        case .advance(let prompt): queue.advance(prompt)
+        case .advance(let prompt): commitNextUp(prompt)
         case .exit: close()
         }
     }

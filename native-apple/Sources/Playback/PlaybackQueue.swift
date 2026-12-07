@@ -1,25 +1,53 @@
 import Foundation
 
+enum PlaybackNextUpTimeout: Int, CaseIterable, Identifiable {
+    static let storageKey = "playback.nextUpTimeout"
+
+    case off = 0
+    case sevenSeconds = 7_000
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .off: String(localized: "Off")
+        case .sevenSeconds: String(localized: "7 seconds")
+        }
+    }
+}
+
 struct PlaybackQueue {
     struct NextUp: Hashable {
         let playbackID: UUID
         let itemID: String
+        let occurrenceID: UUID?
+
+        init(playbackID: UUID, itemID: String, occurrenceID: UUID? = nil) {
+            self.playbackID = playbackID
+            self.itemID = itemID
+            self.occurrenceID = occurrenceID
+        }
     }
 
-    private var items: [PlaybackRequest]
+    private struct Entry {
+        let id = UUID()
+        var request: PlaybackRequest
+    }
+
+    private var items: [Entry]
     private var position = 0
     private(set) var playbackID = UUID()
     private var isFinished = false
     private var nextUpDismissed = false
 
     init(request: PlaybackRequest, prerolls: [PlaybackRequest] = []) {
-        items = prerolls + [request]
+        items = (prerolls + [request]).map(Entry.init(request:))
     }
 
     @discardableResult
     mutating func replaceSeason(with requests: [PlaybackRequest], startingAt index: Int) -> Bool {
         guard requests.indices.contains(index) else { return false }
-        items = requests
+        items = requests.map(Entry.init(request:))
         position = index
         playbackID = UUID()
         isFinished = false
@@ -27,22 +55,25 @@ struct PlaybackQueue {
         return true
     }
 
-    var current: PlaybackRequest { items[position] }
-    var previous: PlaybackRequest? { position > 0 ? items[position - 1] : nil }
-    var upcoming: ArraySlice<PlaybackRequest> { items.dropFirst(position + 1) }
+    var current: PlaybackRequest { items[position].request }
+    var previous: PlaybackRequest? { position > 0 ? items[position - 1].request : nil }
+    var upcoming: [PlaybackRequest] { upcomingEntries.map(\.request) }
+
+    private var upcomingEntries: ArraySlice<Entry> { items.dropFirst(position + 1) }
 
     var nextUp: NextUp? {
-        guard isFinished, !nextUpDismissed, let candidate = upcoming.first else { return nil }
-        return NextUp(playbackID: playbackID, itemID: candidate.itemID)
+        guard isFinished, !nextUpDismissed, let candidate = upcomingEntries.first else { return nil }
+        return NextUp(playbackID: playbackID, itemID: candidate.request.itemID, occurrenceID: candidate.id)
     }
 
     mutating func append(_ requests: [PlaybackRequest], allowRepeats: Bool = false) {
         if allowRepeats {
-            items.append(contentsOf: requests)
+            items.append(contentsOf: requests.map(Entry.init(request:)))
             return
         }
-        var known = Set(items.map(\.id))
-        items.append(contentsOf: requests.filter { known.insert($0.id).inserted })
+        var known = Set(items.map { $0.request.id })
+        let additional = requests.filter { known.insert($0.id).inserted }
+        items.append(contentsOf: additional.map(Entry.init(request:)))
     }
 
     @discardableResult
@@ -70,7 +101,7 @@ struct PlaybackQueue {
 
     @discardableResult
     mutating func playUpcoming(at offset: Int) -> Bool {
-        guard offset >= 0, offset < upcoming.count else { return false }
+        guard offset >= 0, offset < upcomingEntries.count else { return false }
         position += 1 + offset
         restartCurrent()
         return true
@@ -85,14 +116,14 @@ struct PlaybackQueue {
     }
 
     mutating func restartCurrent() {
-        items[position].resumeTicks = 0
+        items[position].request.resumeTicks = 0
         playbackID = UUID()
         isFinished = false
         nextUpDismissed = false
     }
 
     mutating func removeUpcoming(at offsets: IndexSet) {
-        let upcomingCount = upcoming.count
+        let upcomingCount = upcomingEntries.count
         for offset in offsets.reversed() where offset < upcomingCount {
             items.remove(at: position + 1 + offset)
         }

@@ -72,6 +72,7 @@ final class NativePlayerSession {
     #endif
 
     private(set) var isFinished = false
+    var finishedStopReport: Task<Bool, Never>? { isFinished ? reportTask : nil }
     private(set) var isCinemaPrerollPlaying = false
     private(set) var prompt: Prompt?
     private(set) var marker: PlaybackServer.Segment?

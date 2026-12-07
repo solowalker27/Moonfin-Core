@@ -372,14 +372,14 @@ struct MoonfinLibraryShell: View {
     @ViewBuilder
     private func player(for playback: PresentedPlayback, onClose: (() -> Void)? = nil) -> some View {
         if let syncPlay = playback.syncPlay {
-            NativePlayerView(request: playback.request, onFinish: {
+            NativePlayerView(request: playback.request, onFinish: { _ in
                 playbackFinished(playback.request)
                 Task { await syncPlay.coordinator.finished(syncPlay.selection) }
             }, onPosition: { ticks in
                 playbackPositionChanged(playback.request, ticks)
             }, syncPlay: syncPlay)
         } else if let watchParty = playback.watchParty {
-            NativePlayerView(request: playback.request, onFinish: {
+            NativePlayerView(request: playback.request, onFinish: { _ in
                 playbackFinished(playback.request)
             }, onPosition: { ticks in
                 playbackPositionChanged(playback.request, ticks)

@@ -23,6 +23,7 @@ struct MoonfinSettingsView: View {
     @AppStorage("autoplayNextEpisode") private var autoplayNextEpisode = true
     @AppStorage("stillWatchingBehavior") private var stillWatchingBehavior = StillWatchingBehavior.disabled
     @AppStorage("applyEDL") private var applyEDL = true
+    @AppStorage(PlaybackNextUpTimeout.storageKey) private var nextUpTimeout = PlaybackNextUpTimeout.sevenSeconds
     @AppStorage("maximumBitrate") private var maximumBitrate = 0
     @AppStorage(ServerMessageInbox.showHomeButtonKey) private var showServerMessages = false
     @AppStorage(RemoteReceiverClient.enabledKey) private var receivesRemoteControl = false
@@ -534,6 +535,11 @@ struct MoonfinSettingsView: View {
                     .accessibilityIdentifier("settings.externalTrailers")
                 Toggle("Autoplay Next Episode", isOn: $autoplayNextEpisode)
                     .accessibilityIdentifier("settings.autoplayNextEpisode")
+                Picker("Next Up Timeout", selection: $nextUpTimeout) {
+                    ForEach(PlaybackNextUpTimeout.allCases) { Text($0.title).tag($0) }
+                }
+                .accessibilityValue(Text(nextUpTimeout.title))
+                .accessibilityIdentifier("settings.playback.nextUpTimeout")
                 if let account = accounts.active {
                     NavigationLink {
                         NativeGameDownloadsView(accountID: account.accountID)

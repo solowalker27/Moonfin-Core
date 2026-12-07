@@ -89,6 +89,10 @@ python3 native-apple/Integration/run-live-jellyfin.py <iphone-udid> --episode-br
 ```
 
 
+## Explicit Next Up
+
+Use `python3 native-apple/Integration/run-next-up-fixture.py --hold-stop` and a second instance without the flag. Pass the printed loopback addresses to the signed iPhone UI tests as `TEST_RUNNER_MOONFIN_NEXT_UP_HELD_FIXTURE_URL` and `TEST_RUNNER_MOONFIN_NEXT_UP_DISMISS_FIXTURE_URL`. The fixtures use actual video, a source-matched Jellyfin EDL cut, and separate playback sessions. The tests exercise the off timeout, explicit selection after the edited end, the old Stop receipt, and dismissal with autoplay off.
+
 ## Plex and Emby playback markers
 
 Run `python3 native-apple/Integration/run-provider-marker-fixture.py --provider plex` and an independent instance with `--provider emby`. Additional Emby instances with `--deny-markers` and `--flat-markers` exercise denied and item-level chapters. Set their printed `MOONFIN_PROVIDER_MARKER_*_URL` variables in the `MoonfinNativeTests` environment for `ProviderPlaybackMarkerTests`.

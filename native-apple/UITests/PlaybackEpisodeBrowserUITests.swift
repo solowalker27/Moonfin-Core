@@ -197,6 +197,65 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         tap(app.buttons["playback-close"])
     }
 
+    func testZeroTimeoutHoldsTheEditedEndUntilPlayNextAndWaitsForTheOldStop() async throws {
+        let address = try fixture("MOONFIN_NEXT_UP_HELD_FIXTURE_URL")
+        let first = "11111111111111111111111111111111"
+        let next = "22222222222222222222222222222222"
+        let app = openPlayer(at: address, provider: "Jellyfin", nextUpAutoplay: true)
+        let play = app.buttons["playback.next-up.play"]
+        XCTAssertTrue(play.waitForExistence(timeout: 14), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["A Later Tide"].exists)
+        let ending = try await receipt(at: address) { $0.events.contains { $0.event == "stopping" && $0.item == first } }
+        XCTAssertTrue(ending.events.contains { $0.event == "edl" && $0.item == first })
+        let oldStop = try XCTUnwrap(ending.events.first { $0.event == "stopping" && $0.item == first })
+        XCTAssertEqual(oldStop.ticks, 1_200_000_000)
+        XCTAssertEqual(ending.transport, ["negotiate/\(first)", "start/\(first)"])
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Playing in")).firstMatch.exists)
+
+        try await Task.sleep(for: .milliseconds(7_500))
+        XCTAssertTrue(play.exists, "Zero timeout leaves Play Next available for an explicit choice.")
+        let withoutChoice = try await receipt(at: address)
+        XCTAssertEqual(withoutChoice.transport, ending.transport)
+
+        tap(play)
+        try await Task.sleep(for: .milliseconds(450))
+        let waitingForStop = try await receipt(at: address)
+        XCTAssertEqual(waitingForStop.transport, ending.transport)
+        try await releaseNextUpStop(at: address)
+        let changed = try await receipt(at: address) { $0.transport.last == "start/\(next)" }
+        XCTAssertEqual(changed.transport, ending.transport + ["stop/\(first)", "negotiate/\(next)", "start/\(next)"])
+        XCTAssertEqual(changed.events.last { $0.event == "start" }?.ticks, 0)
+        expectValue("A Later Tide", on: app.buttons["playback.queue"])
+        tap(app.buttons["playback-close"])
+        XCTAssertTrue(app.buttons["detail.play-container"].waitForExistence(timeout: 8))
+    }
+
+    func testDismissingZeroTimeoutWithAutoplayOffKeepsTheEditedEpisodeAndCanClose() async throws {
+        let address = try fixture("MOONFIN_NEXT_UP_DISMISS_FIXTURE_URL")
+        let first = "11111111111111111111111111111111"
+        let app = openPlayer(at: address, provider: "Jellyfin", nextUpAutoplay: false)
+        let play = app.buttons["playback.next-up.play"]
+        XCTAssertTrue(play.waitForExistence(timeout: 14), app.debugDescription)
+        let ended = try await receipt(at: address) { $0.transport.last == "stop/\(first)" }
+        XCTAssertEqual(ended.events.last { $0.event == "stop" }?.ticks, 1_200_000_000)
+        tap(app.buttons["playback.next-up.dismiss"])
+        XCTAssertTrue(play.waitForNonExistence(timeout: 8))
+        let dismissed = try await receipt(at: address)
+        XCTAssertEqual(dismissed.transport, ended.transport)
+        tap(app.buttons["playback-close"])
+        XCTAssertTrue(app.buttons["detail.play-container"].waitForExistence(timeout: 8))
+        let closed = try await receipt(at: address)
+        XCTAssertEqual(closed.transport, ended.transport)
+    }
+
+    private func releaseNextUpStop(at address: URL) async throws {
+        var request = URLRequest(url: address.appending(path: "next-up-fixture/release"))
+        request.httpMethod = "POST"
+        request.setValue("release-next-up", forHTTPHeaderField: "X-Moonfin-Fixture")
+        let (_, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+    }
+
     private func pickSecondSeasonEpisode(_ id: String, in app: XCUIApplication) {
         tap(app.buttons["playback.episodes.open"])
         let row = app.buttons["playback.episodes.item.\(id)"]
@@ -219,8 +278,11 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         return url
     }
 
-    private func openPlayer(at address: URL, provider: String) -> XCUIApplication {
-        let app = signIn(at: address.appendingPathComponent("scope"), provider: provider, username: "fixture-viewer")
+    private func openPlayer(at address: URL, provider: String, nextUpAutoplay: Bool? = nil) -> XCUIApplication {
+        let args = nextUpAutoplay.map {
+            ["-autoplayNextEpisode", $0 ? "YES" : "NO", "-playback.nextUpTimeout", "0", "-applyEDL", "YES"]
+        } ?? ["-autoplayNextEpisode", "NO"]
+        let app = signIn(at: address.appendingPathComponent("scope"), provider: provider, username: "fixture-viewer", playbackArguments: args)
         let featured = app.buttons["catalog.featured"]
         XCTAssertTrue(featured.waitForExistence(timeout: 12), app.debugDescription)
         XCTAssertEqual(featured.label, "Tide Lines")
@@ -230,11 +292,12 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         return app
     }
 
-    private func signIn(at address: URL, provider: String, username: String, password: String? = nil) -> XCUIApplication {
+    private func signIn(at address: URL, provider: String, username: String, password: String? = nil,
+                        playbackArguments: [String] = ["-autoplayNextEpisode", "NO"]) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
-                               "-resumePlayback", "YES", "-autoplayNextEpisode", "NO"]
+                               "-resumePlayback", "YES"] + playbackArguments
         app.launch()
         let server = app.textFields["login.address"]
         reveal(server, in: app, attempts: 22)
