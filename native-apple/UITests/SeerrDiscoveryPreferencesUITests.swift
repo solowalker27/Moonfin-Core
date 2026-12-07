@@ -108,11 +108,21 @@ final class SeerrNotificationsUITests: XCTestCase {
         let issues = toggle("issues", in: app)
         XCTAssertEqual(issues.value as? String, "0")
         XCTAssertFalse(allow.exists, "Reading the profile's preferences should leave permission unchanged.")
+        let beforePermission = try await receiveReceipt(from: address) { $0.openStreams == 1 }
         issues.tap()
 
         XCTAssertTrue(allow.waitForExistence(timeout: 8), springboard.debugDescription)
         allow.tap()
-        let saved = try await receiveReceipt(from: address) { $0.posts.last?["notifyOnIssues"] == true && $0.openStreams == 1 }
+        // Reenter the foreground so the fixture publishes to the stream that will receive the event.
+        XCUIDevice.shared.press(.home)
+        _ = try await receiveReceipt(from: address) { $0.openStreams == 0 }
+        app.activate()
+        let streamCall = "manager GET /Moonfin/Settings/Stream"
+        let previousStreamCount = beforePermission.calls.filter { $0 == streamCall }.count
+        let saved = try await receiveReceipt(from: address) {
+            $0.posts.last?["notifyOnIssues"] == true && $0.openStreams == 1
+                && $0.calls.filter { $0 == streamCall }.count > previousStreamCount
+        }
         XCTAssertEqual(saved.posts.last?["notifyOnIssues"], true)
 
         let title = "System issue for Fixture Signal"
