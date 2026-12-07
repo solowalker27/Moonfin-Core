@@ -106,4 +106,22 @@ final class HomeLayoutTests: XCTestCase {
         XCTAssertEqual(reset.nextUpWindow(accountID: emby.accountID), .unlimited)
     }
 
+
+    func testHomeActivityDefaultActionPreservesDetailsAndIsScopedToTheSavedProfile() {
+        var layout = HomeLayout()
+        XCTAssertEqual(layout.activityDefaultAction(accountID: "owner"), .details)
+        layout.setActivityDefaultAction(.play, accountID: "owner")
+        layout.setMergesContinueWatchingAndNextUp(true, accountID: "owner")
+
+        var stored = HomeLayout(data: layout.data)
+        XCTAssertEqual(stored.activityDefaultAction(accountID: "owner"), .play)
+        XCTAssertEqual(stored.activityDefaultAction(accountID: "viewer"), .details)
+
+        stored.setMergesContinueWatchingAndNextUp(false, accountID: "owner")
+        XCTAssertEqual(stored.activityDefaultAction(accountID: "owner"), .play)
+        stored.reset(accountID: "owner", nextUpDefault: .days365)
+        XCTAssertEqual(stored.activityDefaultAction(accountID: "owner"), .details)
+        XCTAssertEqual(stored.nextUpWindow(accountID: "owner"), .days365)
+    }
+
 }

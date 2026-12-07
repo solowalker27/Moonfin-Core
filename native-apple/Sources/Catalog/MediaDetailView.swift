@@ -45,7 +45,7 @@ struct MediaDetailView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.locale) private var locale
     @Environment(\.kidsModePolicy) private var kidsModePolicy
-    @Environment(\.featuredMediaBarPlaybackIntent) private var featuredPlaybackIntent
+    @Environment(\.homePlaybackIntent) private var homePlaybackIntent
     @Environment(\.quickLookActions) private var quickLookActions
     #if os(iOS)
     @Environment(DownloadLibrary.self) private var downloads
@@ -894,7 +894,7 @@ struct MediaDetailView: View {
     }
 
     private func startPrimaryPlayback() {
-        featuredPlaybackIntent?.cancel(for: item.id)
+        homePlaybackIntent?.cancel(for: item.id)
         guard kidsModePolicy.allows(current), kidsModePolicy.allows(.play) else { return }
         if current.isPlayable {
             play(itemForPlayback)
@@ -1168,7 +1168,7 @@ struct MediaDetailView: View {
             loaded.seasonContextNumber = item.seasonContextNumber
             fetched = loaded
             let accountID = catalog.server?.session.accountID ?? "demo"
-            if featuredPlaybackIntent?.take(authorized: loaded, accountID: accountID, policy: kidsModePolicy) == true {
+            if homePlaybackIntent?.take(authorized: loaded, accountID: accountID, policy: kidsModePolicy) == true {
                 startPrimaryPlayback()
             }
         } catch where Task.isCancelled {

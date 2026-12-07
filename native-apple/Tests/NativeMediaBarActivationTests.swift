@@ -43,4 +43,25 @@ final class NativeMediaBarActivationTests: XCTestCase {
         XCTAssertTrue(NativeMediaBarActivation.Intent(item: film, accountID: "viewer")
             .take(authorized: film, accountID: "viewer", policy: unrestricted))
     }
+
+    @MainActor
+    func testHomeActivityIntentAcceptsExactEpisodesAndStillRequiresTheSameUnlockedProfile() {
+        let episode = MediaItem(id: "episode", name: "Actual Next Up", type: "Episode")
+        let otherEpisode = MediaItem(id: "different", name: "Other Episode", type: "Episode")
+        let series = MediaItem(id: "series", name: "Series", type: "Series")
+        let movie = MediaItem(id: "movie", name: "Movie", type: "Movie")
+        let trailer = MediaItem(id: "trailer", name: "Trailer", type: "Trailer")
+        XCTAssertNil(NativeMediaBarActivation.playableItem(from: .local(episode), policy: unrestricted))
+        for item in [movie, episode, series] {
+            XCTAssertEqual(NativeMediaBarActivation.activityPlayableItem(item, policy: unrestricted)?.id, item.id)
+        }
+        XCTAssertNil(NativeMediaBarActivation.activityPlayableItem(trailer, policy: unrestricted))
+        let intent = NativeMediaBarActivation.Intent(item: episode, accountID: "viewer", source: .activity)
+        XCTAssertFalse(intent.take(authorized: otherEpisode, accountID: "viewer", policy: unrestricted))
+        XCTAssertFalse(intent.take(authorized: episode, accountID: "other", policy: unrestricted))
+        XCTAssertFalse(intent.take(authorized: episode, accountID: "viewer", policy: .init(enabled: true)))
+        XCTAssertTrue(intent.take(authorized: episode, accountID: "viewer", policy: unrestricted))
+        XCTAssertFalse(intent.take(authorized: episode, accountID: "viewer", policy: unrestricted))
+    }
+
 }

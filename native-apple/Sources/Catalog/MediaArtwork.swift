@@ -115,6 +115,7 @@ struct MediaShelf: View {
     let catalog: CatalogModel
     let shelf: CatalogModel.Shelf
     let open: (MediaItem) -> Void
+    var openDetails: ((MediaItem) -> Void)? = nil
     var hideFromContinueWatching: ((MediaItem) -> Void)? = nil
     var canHideFromContinueWatching: (MediaItem) -> Bool = { _ in true }
     var seeAll: (() -> Void)? = nil
@@ -157,6 +158,10 @@ struct MediaShelf: View {
                 imageType: imageType) { item, wide, artwork in
                 MediaTile(catalog: catalog, item: item, wide: wide, homeImageType: artwork, open: open)
                     .contextMenu {
+                        if let openDetails {
+                            Button("Go to Details", systemImage: "info.circle") { openDetails(item) }
+                                .accessibilityIdentifier("home.activity.open-details")
+                        }
                         if let hideFromContinueWatching, canHideFromContinueWatching(item) {
                             Button("Hide from Continue Watching", systemImage: "eye.slash") {
                                 hideFromContinueWatching(item)

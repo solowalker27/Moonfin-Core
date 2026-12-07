@@ -111,7 +111,8 @@ struct HomeView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @Environment(\.catalogIsAtRoot) private var atCatalogRoot
-    @Environment(\.catalogPlayFeatured) private var catalogPlayFeatured
+    @Environment(\.catalogPlayFromHome) private var catalogPlayFromHome
+    @Environment(\.catalogOpenFullDetails) private var catalogOpenFullDetails
     @Environment(\.calendar) private var calendar
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.locale) private var locale
@@ -225,6 +226,11 @@ struct HomeView: View {
 
     private var mergesActivity: Bool {
         !kidsModePolicy.enabled && layout.mergesContinueWatchingAndNextUp(accountID: accountID)
+    }
+
+    private var allowsLocalActivityAction: Bool {
+        guard let session = catalog.server?.session, accounts.active == session, !kidsModePolicy.enabled else { return false }
+        return federatedActivitySources.isEmpty
     }
 
     private var localNextUpWindow: HomeNextUpWindow {
@@ -878,7 +884,7 @@ struct HomeView: View {
             HomeLayoutEditor(accountID: accountID, rows: availableRows, customCatalog: catalog,
                              includesReleaseOptions: calendarAvailability != nil, externalRowsFeature: externalRowsFeature,
                              includesLatestOptions: catalog.server != nil, includesSeasonalOptions: includesSeasonalOptions,
-                             includesActivityMerge: true,
+                             includesActivityMerge: true, includesActivityAction: allowsLocalActivityAction,
                              imageTypeRows: imageTypeRows, allowsRowImageSync: rowImageSyncContext != nil,
                              retryRowImageSync: { rowImageSyncRetry += 1 },
                              latestSettingsAccounts: accounts, onLatestSettingsSaved: {
@@ -1138,8 +1144,11 @@ struct HomeView: View {
 
     private func catalogShelf(_ shelf: CatalogModel.Shelf, row: String) -> some View {
         let paging = row == HomeLayout.resume ? currentActivityPaging : nil
+        let playsOnSelect = (row == HomeLayout.resume || row == HomeLayout.nextUp)
+            && allowsLocalActivityAction && layout.activityDefaultAction(accountID: accountID) == .play
         return MediaShelf(
-            catalog: catalog, shelf: shelf, open: open,
+            catalog: catalog, shelf: shelf, open: playsOnSelect ? playActivityItem : open,
+            openDetails: playsOnSelect ? openActivityDetails : nil,
             hideFromContinueWatching: row == HomeLayout.resume && !kidsModePolicy.enabled ? hide : nil,
             canHideFromContinueWatching: canHideFromContinueWatching,
             seeAll: customRows.first { $0.id == row }.map(customRowAction),
@@ -1148,6 +1157,23 @@ struct HomeView: View {
             loadingMore: paging?.request != nil || (paging != nil && catalog.loadingHome),
             retryingMore: paging?.hasFailure == true
         )
+    }
+
+    private func playActivityItem(_ item: MediaItem) {
+        guard allowsLocalActivityAction else { return }
+        let resolved = catalog.resolved(item)
+        if let catalogPlayFromHome, let playable = NativeMediaBarActivation.activityPlayableItem(resolved, policy: kidsModePolicy) {
+            catalogPlayFromHome(.init(item: playable, accountID: accountID, source: .activity))
+        } else {
+            open(resolved)
+        }
+    }
+
+    private func openActivityDetails(_ item: MediaItem) {
+        guard allowsLocalActivityAction else { return }
+        let resolved = catalog.resolved(item)
+        if let catalogOpenFullDetails { catalogOpenFullDetails(resolved) }
+        else { open(resolved) }
     }
 
     private func recentShelf(_ shelf: FederatedHomeLatest.Row, section: RecentHomeSection) -> some View {
@@ -1263,9 +1289,9 @@ struct HomeView: View {
     }
 
     private func playFeatured(_ slide: NativeMediaBarSlide) {
-        guard let catalogPlayFeatured, catalog.isDemo || accounts.active == catalog.server?.session,
+        guard let catalogPlayFromHome, catalog.isDemo || accounts.active == catalog.server?.session,
               let item = NativeMediaBarActivation.playableItem(from: slide, policy: kidsModePolicy) else { return }
-        catalogPlayFeatured(.init(item: catalog.resolved(item), accountID: accountID))
+        catalogPlayFromHome(.init(item: catalog.resolved(item), accountID: accountID))
     }
 
     private func featuredBar(height: CGFloat) -> some View {
@@ -1275,7 +1301,7 @@ struct HomeView: View {
                            previewOptions: preferences.preview(for: accountID), releaseBadges: featuredReleaseBadges,
                            ratingOptions: preferences.ratingPresentation(for: accountID), ratingScores: featuredRatingScores,
                            browsingHome: allowsFeaturedRotation && !editingLayout, open: openFeatured,
-                           play: catalogPlayFeatured == nil ? nil : playFeatured, selection: $featuredSelection)
+                           play: catalogPlayFromHome == nil ? nil : playFeatured, selection: $featuredSelection)
     }
 
     private var heroHeight: CGFloat {
@@ -1302,6 +1328,7 @@ struct HomeLayoutEditor: View {
     var includesLatestOptions = false
     var includesSeasonalOptions = false
     var includesActivityMerge = false
+    var includesActivityAction = false
     var imageTypeRows: [Row] = []
     var allowsRowImageSync = false
     var retryRowImageSync: () -> Void = {}
@@ -1336,6 +1363,18 @@ struct HomeLayoutEditor: View {
                             update { $0.setMergesContinueWatchingAndNextUp(enabled, accountID: accountID) }
                         })
                         .accessibilityIdentifier("home.activity.merge")
+                        if includesActivityAction {
+                            Picker("Default Action", selection: Binding {
+                                layout.activityDefaultAction(accountID: accountID)
+                            } set: { action in
+                                update { $0.setActivityDefaultAction(action, accountID: accountID) }
+                            }) {
+                                ForEach(HomeActivityDefaultAction.allCases, id: \.self) { action in
+                                    Text(action.title).tag(action)
+                                }
+                            }
+                            .accessibilityIdentifier("home.activity.default-action")
+                        }
                         if supportsNextUpWindow {
                             Picker("Max days in Next Up", selection: Binding {
                                 layout.nextUpWindow(accountID: accountID)

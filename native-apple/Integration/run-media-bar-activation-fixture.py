@@ -17,6 +17,7 @@ CatalogFixture = preview["CatalogFixture"]
 MOVIE_ID = "gallery-first"
 SERIES_ID = "gallery-next"
 EPISODE_ID = "featured-resume-episode"
+NEXT_EPISODE_ID = "featured-next"
 PLAYABLE_IDS = {MOVIE_ID, EPISODE_ID}
 PLAYING = {"gallery-first": 30_000_000, "featured-resume-episode": 70_000_000}
 
@@ -31,12 +32,18 @@ def episode(item_id, name, index, **user_data):
 EPISODES = [
     episode("featured-played", "Previously Watched", 1, Played=True),
     episode(EPISODE_ID, "Resume This Episode", 2, Played=False, PlaybackPositionTicks=PLAYING[EPISODE_ID]),
-    episode("featured-next", "Next in the Season", 3, Played=False),
+    episode(NEXT_EPISODE_ID, "Next in the Season", 3, Played=False),
 ]
 
 
 class ActivationFixture(PreviewFixture):
     starts = {}
+    start_counts = {}
+    home_activity = False
+
+    @property
+    def playable_ids(self):
+        return PLAYABLE_IDS | {NEXT_EPISODE_ID} if self.home_activity else PLAYABLE_IDS
 
     @staticmethod
     def gallery_film(key):
@@ -49,9 +56,18 @@ class ActivationFixture(PreviewFixture):
     def do_GET(self):
         route = urlsplit(self.path)
         if route.path == "/activation-state":
-            self.reply({"starts": dict(self.starts)})
+            self.reply({"starts": dict(self.starts), "startCounts": dict(self.start_counts)})
             return
-        if route.path in {f"/scope/Videos/{item_id}/stream" for item_id in PLAYABLE_IDS}:
+        if self.home_activity and route.path == "/scope/UserItems/Resume":
+            if self.authorized("scope"):
+                self.page([self.gallery_film("first")])
+            return
+        if self.home_activity and route.path == "/scope/Shows/NextUp":
+            if self.authorized("scope") and parse_qs(route.query).get("UserId") == ["fixture"]:
+                series = dict(self.gallery_film("next"), UserData={"LastPlayedDate": "2026-12-02T10:00:00Z"})
+                self.page([EPISODES[2], series])
+            return
+        if route.path in {f"/scope/Videos/{item_id}/stream" for item_id in self.playable_ids}:
             return self.serve_stream(route)
         if route.path == f"/scope/Shows/{SERIES_ID}/Episodes":
             if self.authorized("scope") and parse_qs(route.query).get("UserId") == ["fixture"]:
@@ -62,15 +78,16 @@ class ActivationFixture(PreviewFixture):
                 self.page([{"Id": "fixture-season", "Name": "Season 1", "Type": "Season", "IndexNumber": 1,
                             "ParentId": SERIES_ID, "SeriesId": SERIES_ID, "ChildCount": len(EPISODES)}])
             return
-        if route.path == f"/scope/Users/fixture/Items/{EPISODE_ID}":
+        if route.path == f"/scope/Users/fixture/Items/{EPISODE_ID}" or (
+                self.home_activity and route.path == f"/scope/Users/fixture/Items/{NEXT_EPISODE_ID}"):
             if self.authorized("scope"):
-                self.reply(EPISODES[1])
+                self.reply(EPISODES[1] if route.path.endswith(EPISODE_ID) else EPISODES[2])
             return
         return CatalogFixture.do_GET(self)
 
     def do_HEAD(self):
         route = urlsplit(self.path)
-        if route.path in {f"/scope/Videos/{item_id}/stream" for item_id in PLAYABLE_IDS}:
+        if route.path in {f"/scope/Videos/{item_id}/stream" for item_id in self.playable_ids}:
             return self.serve_stream(route, headers_only=True)
         self.send_error(404)
 
@@ -81,7 +98,7 @@ class ActivationFixture(PreviewFixture):
             item_id = route.path.split("/")[3]
             if not self.authorized("scope"):
                 return
-            if (item_id not in PLAYABLE_IDS or parse_qs(route.query).get("userId") != ["fixture"]
+            if (item_id not in self.playable_ids or parse_qs(route.query).get("userId") != ["fixture"]
                     or data.get("UserId") != "fixture" or not data.get("EnableDirectPlay")):
                 return self.send_error(422)
             self.reply({"PlaySessionId": preview["TRAILER_SESSION"], "MediaSources": [
@@ -93,11 +110,13 @@ class ActivationFixture(PreviewFixture):
             data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}")
             if not self.authorized("scope"):
                 return
-            if data.get("ItemId") not in PLAYABLE_IDS:
+            if data.get("ItemId") not in self.playable_ids:
                 return self.send_error(422)
             if route.path == "/scope/Sessions/Playing":
-                type(self).starts[data["ItemId"]] = data.get("PositionTicks")
-                print("FEATURED_PLAY", data.get("ItemId"), data.get("PositionTicks"), flush=True)
+                item_id = data["ItemId"]
+                self.starts[item_id] = data.get("PositionTicks")
+                self.start_counts[item_id] = self.start_counts.get(item_id, 0) + 1
+                print("PLAYBACK_START", item_id, data.get("PositionTicks"), flush=True)
             self.reply({})
             return
         return CatalogFixture.do_POST(self)
@@ -106,7 +125,9 @@ class ActivationFixture(PreviewFixture):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--home-activity", action="store_true")
     args = parser.parse_args()
+    ActivationFixture.home_activity = args.home_activity
     with tempfile.TemporaryDirectory(prefix="moonfin-featured-activation-") as scratch:
         movie = Path(scratch) / "feature.mp4"
         subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi",

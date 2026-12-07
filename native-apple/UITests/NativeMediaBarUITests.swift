@@ -883,6 +883,118 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
+    func testHomeActivityCardsCanPlayOwnedItemsAndStillOpenDetails() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_HOME_ACTIVITY_ACTION_FIXTURE"] == "1",
+              let address = ProcessInfo.processInfo.environment["MOONFIN_MEDIA_BAR_ACTIVATION_FIXTURE_URL"],
+              let fixture = URL(string: address), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the authenticated Home activity playback fixture.")
+        }
+        continueAfterFailure = false
+        let app = launch(arguments: ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                                     "-resumePlayback", "YES"])
+        let server = app.textFields["login.address"]
+        let username = app.textFields["login.username"]
+        for _ in 0..<16 where !server.exists { app.swipeUp(velocity: .fast) }
+        tap(server, in: app)
+        server.typeText(fixture.appendingPathComponent("scope").absoluteString)
+        tap(username, in: app)
+        username.typeText("fixture-viewer")
+        tap(app.buttons["login.signIn"], in: app)
+
+        let movie = app.buttons["catalog.item.gallery-first"].firstMatch
+        let episode = app.buttons["catalog.item.featured-next"].firstMatch
+        let series = app.buttons["catalog.item.gallery-next"].firstMatch
+        let detailsBack = app.navigationBars["Details"].buttons["BackButton"].firstMatch
+        let close = app.buttons["playback-close"]
+        let activityPicker = element("home.activity.default-action", in: app)
+        let playback = app.buttons["playback.videoFit"]
+
+        tap(movie, in: app)
+        XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(close.exists)
+        let initial = try await homeActivityPlaybackReceipt(fixture)
+        XCTAssertTrue(initial.startCounts.isEmpty)
+        tap(detailsBack, in: app)
+        tap(app.buttons["home.options"], in: app)
+        tap(app.buttons["Edit Home"], in: app)
+        XCTAssertTrue(activityPicker.waitForExistence(timeout: 8), "Edit Home needs its activity-card Default Action picker.")
+        tap(activityPicker, in: app)
+        tap(app.buttons["Play immediately"].firstMatch, in: app)
+        tap(app.buttons["Done"], in: app)
+
+        tap(movie, in: app)
+        XCTAssertTrue(playback.waitForExistence(timeout: 12), app.debugDescription)
+        _ = try await homeActivityPlaybackReceipt(fixture, waitingFor: "gallery-first", expectedTicks: 30_000_000)
+        tap(close, in: app)
+        XCTAssertTrue(app.staticTexts["First Gallery Film"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.buttons["detail.play"].exists)
+        tap(detailsBack, in: app)
+
+        for _ in 0..<8 where !movie.isHittable { app.swipeUp() }
+        XCTAssertTrue(movie.isHittable)
+        movie.press(forDuration: 0.85)
+        tap(app.buttons["home.activity.open-details"], in: app)
+        XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(close.exists)
+        let manual = try await homeActivityPlaybackReceipt(fixture)
+        XCTAssertEqual(manual.startCounts, ["gallery-first": 1])
+        tap(detailsBack, in: app)
+
+        tap(episode, in: app)
+        XCTAssertTrue(playback.waitForExistence(timeout: 12), app.debugDescription)
+        _ = try await homeActivityPlaybackReceipt(fixture, waitingFor: "featured-next", expectedTicks: 0)
+        tap(close, in: app)
+        XCTAssertTrue(app.staticTexts["Next in the Season"].waitForExistence(timeout: 8), app.debugDescription)
+        tap(detailsBack, in: app)
+
+        tap(app.buttons["home.options"], in: app)
+        tap(app.buttons["Edit Home"], in: app)
+        let merge = app.switches["home.activity.merge"]
+        XCTAssertTrue(merge.waitForExistence(timeout: 8), app.debugDescription)
+        let toggle = merge.switches.firstMatch
+        if toggle.exists {
+            tap(toggle, in: app)
+        } else {
+            merge.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        }
+        XCTAssertEqual(merge.value as? String, "1")
+        tap(app.buttons["Done"], in: app)
+        let merged = app.staticTexts["catalog.shelf.heading.builtin:resume"]
+        XCTAssertTrue(merged.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(merged.label, "Continue Watching & Next Up")
+        tap(series, in: app)
+        XCTAssertTrue(playback.waitForExistence(timeout: 12), app.debugDescription)
+        let final = try await homeActivityPlaybackReceipt(fixture, waitingFor: "featured-resume-episode", expectedTicks: 70_000_000)
+        XCTAssertEqual(final.startCounts, ["gallery-first": 1, "featured-next": 1, "featured-resume-episode": 1])
+        tap(close, in: app)
+        XCTAssertTrue(app.buttons["detail.play-container"].waitForExistence(timeout: 8), app.debugDescription)
+        tap(detailsBack, in: app)
+        XCTAssertTrue(app.staticTexts["Continue Watching & Next Up"].waitForExistence(timeout: 8), app.debugDescription)
+    }
+
+    private struct HomeActivityPlaybackReceipt: Decodable {
+        let starts: [String: Int64]
+        let startCounts: [String: Int]
+    }
+
+    private func homeActivityPlaybackReceipt(_ fixture: URL, waitingFor itemID: String? = nil,
+                                             expectedTicks: Int64 = 0) async throws -> HomeActivityPlaybackReceipt {
+        for _ in 0..<45 {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("activation-state"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            let receipt = try JSONDecoder().decode(HomeActivityPlaybackReceipt.self, from: data)
+            guard let itemID else { return receipt }
+            if let actual = receipt.starts[itemID] {
+                XCTAssertEqual(Double(actual), Double(expectedTicks), accuracy: 12_000_000)
+                return receipt
+            }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        throw NSError(domain: "Home activity playback fixture", code: 1,
+                      userInfo: [NSLocalizedDescriptionKey: "The expected owned item never reported playback."])
+    }
+
+    @MainActor
     private func mediaBarPixels(in screenshot: XCUIScreenshot) throws -> [UInt8] {
         let image = try XCTUnwrap(screenshot.image.cgImage)
         let dimensions = 70

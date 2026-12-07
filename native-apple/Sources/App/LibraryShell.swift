@@ -1182,7 +1182,7 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
                 .navigationDestination(for: MediaItem.self, destination: destination)
                 .navigationDestination(for: NativeMediaBarActivation.Intent.self) { intent in
                     destination(intent.item)
-                        .environment(\.featuredMediaBarPlaybackIntent, intent)
+                        .environment(\.homePlaybackIntent, intent)
                 }
                 .navigationDestination(for: GenreCategory.self) { genre in
                     if let genreCatalog, !kidsModePolicy.enabled {
@@ -1192,7 +1192,8 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
                 }
         }
         .environment(\.catalogDetailDestination, { item in AnyView(destination(item)) })
-        .environment(\.catalogPlayFeatured, openAndPlayFeatured)
+        .environment(\.catalogOpenFullDetails, openPage)
+        .environment(\.catalogPlayFromHome, openAndPlayFromHome)
         .environment(\.quickLookLibraryLink, NativeQuickLookLibraryLink(offersPreview: offersQuickLook, open: open))
         .task {
             if let item = initialQuickLook {
@@ -1237,9 +1238,8 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
         kidsModePolicy.allows(item) && quickLookRouter?.style.opensQuickLook(for: item.type) == true
     }
 
-    private func openAndPlayFeatured(_ intent: NativeMediaBarActivation.Intent) {
-        guard path.isEmpty,
-              NativeMediaBarActivation.playableItem(from: .local(intent.item), policy: kidsModePolicy) != nil else { return }
+    private func openAndPlayFromHome(_ intent: NativeMediaBarActivation.Intent) {
+        guard path.isEmpty, intent.eligible(policy: kidsModePolicy) else { return }
         #if os(tvOS)
         // Open the Details route behind playback without a competing navigation focus transition.
         var entry = Transaction()
@@ -1258,5 +1258,6 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
 
 extension EnvironmentValues {
     @Entry var catalogDetailDestination: (@MainActor (MediaItem) -> AnyView)? = nil
+    @Entry var catalogOpenFullDetails: (@MainActor (MediaItem) -> Void)? = nil
     @Entry var catalogIsAtRoot: Bool = true
 }

@@ -1,14 +1,28 @@
 import SwiftUI
 
 enum NativeMediaBarActivation {
+    enum Source { case featured, activity }
+
     static func showsVisibleActions(_ mode: NativeMediaBarMode) -> Bool {
         mode == .makd || mode == .bookshelf || mode == .gallery
     }
 
     static func playableItem(from slide: NativeMediaBarSlide, policy: KidsModePolicy) -> MediaItem? {
-        guard let item = slide.localItem, !item.id.isEmpty, ["Movie", "Series"].contains(item.type),
-              policy.allows(item), policy.allows(.play) else { return nil }
+        guard let item = slide.localItem, allowsPlayback(item, source: .featured, policy: policy) else { return nil }
         return item
+    }
+
+    static func activityPlayableItem(_ item: MediaItem, policy: KidsModePolicy) -> MediaItem? {
+        allowsPlayback(item, source: .activity, policy: policy) ? item : nil
+    }
+
+    private static func allowsPlayback(_ item: MediaItem, source: Source, policy: KidsModePolicy) -> Bool {
+        guard !item.id.isEmpty, policy.allows(item), policy.allows(.play) else { return false }
+        let isFeaturedType = ["Movie", "Series"].contains(item.type)
+        switch source {
+        case .featured: return isFeaturedType
+        case .activity: return !policy.enabled && !item.isTrailer && (isFeaturedType || item.type == "Episode")
+        }
     }
 
     @MainActor
@@ -16,20 +30,26 @@ enum NativeMediaBarActivation {
         nonisolated let identity = UUID()
         let item: MediaItem
         let accountID: String
+        private let source: Source
         private var consumed = false
 
-        init(item: MediaItem, accountID: String) {
+        init(item: MediaItem, accountID: String, source: Source = .featured) {
             self.item = item
             self.accountID = accountID
+            self.source = source
         }
 
         nonisolated static func == (lhs: Intent, rhs: Intent) -> Bool { lhs.identity == rhs.identity }
 
         nonisolated func hash(into hasher: inout Hasher) { hasher.combine(identity) }
 
+        func eligible(policy: KidsModePolicy) -> Bool {
+            NativeMediaBarActivation.allowsPlayback(item, source: source, policy: policy)
+        }
+
         func take(authorized candidate: MediaItem, accountID: String, policy: KidsModePolicy) -> Bool {
             guard !consumed, self.accountID == accountID, candidate.id == item.id, candidate.type == item.type,
-                  NativeMediaBarActivation.playableItem(from: .local(candidate), policy: policy) != nil else { return false }
+                  NativeMediaBarActivation.allowsPlayback(candidate, source: source, policy: policy) else { return false }
             consumed = true
             return true
         }
@@ -59,6 +79,6 @@ extension View {
 }
 
 extension EnvironmentValues {
-    @Entry var catalogPlayFeatured: (@MainActor (NativeMediaBarActivation.Intent) -> Void)? = nil
-    @Entry var featuredMediaBarPlaybackIntent: NativeMediaBarActivation.Intent? = nil
+    @Entry var catalogPlayFromHome: (@MainActor (NativeMediaBarActivation.Intent) -> Void)? = nil
+    @Entry var homePlaybackIntent: NativeMediaBarActivation.Intent? = nil
 }

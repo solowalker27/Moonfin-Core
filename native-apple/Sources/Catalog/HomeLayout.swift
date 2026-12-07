@@ -1,5 +1,17 @@
 import Foundation
 
+enum HomeActivityDefaultAction: String, CaseIterable, Sendable {
+    case details
+    case play
+
+    var title: LocalizedStringResource {
+        switch self {
+        case .details: "Go to Details"
+        case .play: "Play immediately"
+        }
+    }
+}
+
 enum HomeNextUpWindow: Int, CaseIterable, Sendable {
     case unlimited = 0
     case days30 = 30
@@ -42,6 +54,7 @@ struct HomeLayout {
         var latestOptions: FederatedHomeLatest.Options?
         var recentlyReleasedSeriesType: RecentlyReleasedSeriesType?
         var mergesContinueWatchingAndNextUp: Bool?
+        var activityDefaultAction: String?
         var nextUpMaxDays: Int?
         var genreOptions: FederatedHomeGenres.Options?
         var studioOptions: HomeStudioShelf.Options?
@@ -171,6 +184,14 @@ struct HomeLayout {
 
     mutating func setMergesContinueWatchingAndNextUp(_ enabled: Bool, accountID: String) {
         accounts[accountID, default: AccountLayout()].mergesContinueWatchingAndNextUp = enabled ? true : nil
+    }
+
+    func activityDefaultAction(accountID: String) -> HomeActivityDefaultAction {
+        accounts[accountID]?.activityDefaultAction.flatMap(HomeActivityDefaultAction.init(rawValue:)) ?? .details
+    }
+
+    mutating func setActivityDefaultAction(_ action: HomeActivityDefaultAction, accountID: String) {
+        accounts[accountID, default: AccountLayout()].activityDefaultAction = action == .details ? nil : action.rawValue
     }
 
     func nextUpWindow(accountID: String) -> HomeNextUpWindow {
