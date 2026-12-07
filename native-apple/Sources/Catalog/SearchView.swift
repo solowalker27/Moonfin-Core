@@ -5,6 +5,7 @@ struct SearchView: View {
     let accounts: Accounts
     let open: (MediaItem) -> Void
     var remoteInput: RemoteSearchInput? = nil
+    var requestsFirstScope: SeerrAccountScope? = nil
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     #if os(iOS)
     @Environment(\.locale) private var locale
@@ -14,7 +15,7 @@ struct SearchView: View {
     @State private var query = ""
     @State private var responses: [NativeSearchSections.Phase: NativeSearchSections.Response] = [:]
     @State private var loadedQuery: SearchQuery?
-    @State private var selectedCategory = ResultCategory.all
+    @State private var categorySelection: ResultCategory?
     @State private var selectedLibraryID: String?
     @State private var channelLineups = SearchChannelLineups()
     @State private var error: String?
@@ -117,9 +118,16 @@ struct SearchView: View {
             people: visible(current[.people]?.matches ?? [], excluding: relevantIDs),
             channels: searchQuery.channelSearchAllowed ? visible(current[.channels]?.matches ?? [], excluding: relevantIDs) : []
         )
-        let selectedGroups = groups.filter { selectedCategory == .all || selectedCategory == .catalog($0.category) }
         let requests = seerrQuery
         let ordinary = requests == seerrResults?.query ? seerrResults?.titles ?? [] : []
+        let prefersRequests = NativeSeerrSearch.prefersRequests(from: requestsFirstScope, for: requests,
+                                                                hasResults: !ordinary.isEmpty)
+        let selection = Binding<ResultCategory>(get: {
+            let requested = categorySelection ?? (prefersRequests ? .requests : .all)
+            return requested == .requests && ordinary.isEmpty ? .all : requested
+        }, set: { categorySelection = $0 })
+        let selectedCategory = selection.wrappedValue
+        let selectedGroups = groups.filter { selectedCategory == .all || selectedCategory == .catalog($0.category) }
         let suggested = requests == nil ? [] : NativeSeerrSearch.titles(supplemented?.seerr ?? [], excluding: Set(ordinary.map(\.id)))
         let gameRequest = gameQuery
         let games = gameRequest == gameResults?.query ? gameResults?.results ?? [] : []
@@ -153,7 +161,7 @@ struct SearchView: View {
                         if selectedCategory == .all, !relevant.isEmpty { grid(relevant, title: "Smart Search") }
                         if unavailable { unavailableServers }
                         if !groups.isEmpty || !ordinary.isEmpty || !games.isEmpty {
-                            Picker("Result Category", selection: $selectedCategory) {
+                            Picker("Result Category", selection: selection) {
                                 Text("All Results").tag(ResultCategory.all)
                                 ForEach(groups) { group in
                                     Text(group.category.rawValue).tag(ResultCategory.catalog(group.category))
@@ -221,7 +229,9 @@ struct SearchView: View {
         .onChange(of: remoteInput?.updateID, initial: true) { _, _ in
             if let remoteInput { query = remoteInput.text }
         }
-        .onChange(of: searchQuery) { selectedCategory = .all }
+        .onChange(of: searchQuery) { previous, current in
+            if requestsFirstScope == nil || previous.term != current.term { categorySelection = nil }
+        }
         .task {
             if kidsModePolicy.allows(.libraries) { await catalog.loadLibraries() }
         }

@@ -216,6 +216,8 @@ Run `python3 native-apple/Integration/run-federated-search-fixture.py` and set `
 
 Pass `--jellyfin-search-groups` to the same fixture and set `TEST_RUNNER_MOONFIN_JELLYFIN_SEARCH_GROUPS_FIXTURE=1` to run the Jellyfin global Search tests. The fixture checks the untyped page, selective refills, and existing scoped requests. The signed iPhone opens a recovered movie, keeps guide programs and results from successful requests, and discards old results after query and profile changes.
 
+Pass `--requests-first-search` to this fixture and set `TEST_RUNNER_MOONFIN_REQUESTS_FIRST_SEARCH_FIXTURE=1` for the Discover Search tests. They check the native navigation push and Back, late and stale request responses, manual category selection, signed-out visibility, and typed request details without creating any requests.
+
 Run `python3 native-apple/Integration/run-plex-smart-search-fixture.py` with separate Plex and Moonbase loopback origins. Pass its printed addresses to the signed tests with the `TEST_RUNNER_` prefix. Run `PlexSmartSearchProfileFixtureTests` once on the test simulator with `TEST_RUNNER_MOONFIN_PLEX_SMART_SEED_DEVICE=1`, then run `PlexSmartSearchUITests` on the same simulator. The hosted `PlexSmartSearchTests` also verify the exact companion and server token, and reject a held answer after moving to a replacement companion.
 
 The same fixture covers delayed People results and Live TV searches. It releases the People response after Movies is selected and verifies that the app preserves the selected category after People appears.

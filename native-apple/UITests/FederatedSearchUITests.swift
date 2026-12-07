@@ -1789,6 +1789,198 @@ final class FederatedSearchUITests: XCTestCase {
         tap(app.buttons[category].firstMatch)
     }
 
+
+    // Flutter SearchScreen keeps a manual category when a different result group arrives late.
+    // test/ui/screens/search/search_late_people_test.dart
+    @MainActor
+    func testDiscoverPushesRequestsFirstSearchAndPreservesItsInlineSearchOnBack() async throws {
+        let fixture = try requestsFirstFixture()
+        let app = launchChooser()
+        signIn(on: fixture.appendingPathComponent("seerr"), with: app, password: nil)
+        openDiscover(in: app)
+        XCTAssertTrue(app.buttons["seerr.discovery.search-libraries"].waitForExistence(timeout: 8),
+                      "Discover needs the authorized global Search shortcut.")
+        let discoverSearch = app.searchFields.firstMatch
+        if !discoverSearch.exists { app.swipeDown() }
+        tap(discoverSearch)
+        discoverSearch.typeText("Discover Needle")
+        XCTAssertTrue(app.buttons["seerr.discovery.item.movie:5500"].waitForExistence(timeout: 10), app.debugDescription)
+        dismissSearchKeyboard(in: app)
+
+        pushRequestsFirstSearch(in: app)
+        let field = app.searchFields.firstMatch
+        tap(field)
+        field.typeText("Request Needle")
+        XCTAssertTrue(app.buttons["Request Library Movie"].waitForExistence(timeout: 10), app.debugDescription)
+        let categories = app.descendants(matching: .any)["catalog.search.category"].firstMatch
+        XCTAssertEqual(categories.value as? String, "All Results")
+        XCTAssertFalse(app.buttons["catalog.search.seerr.movie:5511"].exists)
+        try await waitForRequestsFirstSearch("request", at: fixture)
+        try await releaseRequestsFirstSearch("request", at: fixture)
+
+        let title = app.buttons["catalog.search.seerr.movie:5511"]
+        XCTAssertTrue(title.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(categories.value as? String, "Requests")
+        XCTAssertFalse(app.buttons["Request Library Movie"].exists)
+        tap(title)
+        XCTAssertTrue(app.staticTexts["Authenticated Requests-first Details"].waitForExistence(timeout: 10), app.debugDescription)
+        let receipt = try await requestsFirstReceipt(at: fixture)
+        XCTAssertEqual(receipt.detailReads, ["movie/5511"])
+        XCTAssertTrue(receipt.mutations.isEmpty)
+
+        tap(app.navigationBars.firstMatch.buttons["BackButton"].firstMatch)
+        XCTAssertTrue(app.navigationBars["Search"].waitForExistence(timeout: 10), app.debugDescription)
+        let searchBar = app.navigationBars["Search"]
+        let searchBack = searchBar.buttons["BackButton"].firstMatch
+        if !searchBack.exists {
+            let close = searchBar.buttons["Close"]
+            tap(close.isHittable ? close : searchBar.buttons["Cancel"])
+        }
+        tap(searchBack)
+        XCTAssertTrue(app.navigationBars["Discover"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(app.searchFields.firstMatch.value as? String, "Discover Needle")
+        XCTAssertTrue(app.buttons["seerr.discovery.item.movie:5500"].exists)
+    }
+
+    @MainActor
+    func testRequestsFirstSearchKeepsAManualCategoryUntilTheNextTerm() async throws {
+        let fixture = try requestsFirstFixture()
+        let app = launchChooser()
+        signIn(on: fixture.appendingPathComponent("seerr"), with: app, password: nil)
+        openDiscover(in: app)
+        pushRequestsFirstSearch(in: app)
+        let field = app.searchFields.firstMatch
+        tap(field)
+        field.typeText("Manual Needle")
+        XCTAssertTrue(app.buttons["Manual Library Movie"].waitForExistence(timeout: 10), app.debugDescription)
+        try await waitForRequestsFirstSearch("manual", at: fixture)
+        let categories = app.descendants(matching: .any)["catalog.search.category"].firstMatch
+        tapSearchCategory("Movies", in: app)
+        try await releaseRequestsFirstSearch("manual", at: fixture)
+        tap(categories)
+        XCTAssertTrue(app.buttons["Requests"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(categories.value as? String, "Movies")
+        tap(app.buttons["Movies"].firstMatch)
+        XCTAssertFalse(app.buttons["catalog.search.seerr.movie:5512"].exists)
+        XCTAssertTrue(app.buttons["Manual Library Movie"].exists)
+
+        tap(field)
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Manual Needle".count) + "Fresh Request")
+        XCTAssertTrue(app.buttons["catalog.search.seerr.movie:5513"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(categories.value as? String, "Requests")
+    }
+
+    @MainActor
+    func testRequestsFirstSearchOmitsTheShortcutForSignedOutDiscovery() throws {
+        let fixture = try requestsFirstFixture()
+        let app = launchChooser()
+        signIn(on: fixture.appendingPathComponent("signedout"), with: app, password: nil)
+        openDiscover(in: app)
+        XCTAssertTrue(app.staticTexts["Sign In to Seerr"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(app.buttons["seerr.discovery.search-libraries"].exists)
+    }
+
+    @MainActor
+    func testRequestsFirstSearchIgnoresAResponseFromThePreviousProfile() async throws {
+        let fixture = try requestsFirstFixture()
+        let app = launchChooser()
+        signIn(on: fixture.appendingPathComponent("seerr"), with: app, password: nil)
+        openDiscover(in: app)
+        pushRequestsFirstSearch(in: app)
+        let field = app.searchFields.firstMatch
+        tap(field)
+        field.typeText("Stale Request")
+        XCTAssertTrue(app.buttons["Stale Library Movie"].waitForExistence(timeout: 10), app.debugDescription)
+        try await waitForRequestsFirstSearch("stale", at: fixture)
+        dismissSearchKeyboard(in: app)
+
+        let settings = app.tabBars.buttons["Settings"].firstMatch
+        for _ in 0..<4 where !settings.isHittable { app.swipeDown() }
+        XCTAssertTrue(settings.isHittable, app.debugDescription)
+        settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 8), app.debugDescription)
+        tap(app.buttons["Switch or Add Account"])
+        signIn(on: fixture.appendingPathComponent("scope"), with: app, password: nil)
+        openSearch(in: app)
+        let currentField = app.searchFields.firstMatch
+        tap(currentField)
+        currentField.typeText("Stale Request")
+        let currentMovie = app.buttons["Current Profile Library Movie"].firstMatch
+        XCTAssertTrue(currentMovie.waitForExistence(timeout: 10), app.debugDescription)
+
+        try await releaseRequestsFirstSearch("stale", at: fixture)
+        XCTAssertFalse(app.buttons["catalog.search.seerr.movie:5514"].waitForExistence(timeout: 2))
+        XCTAssertTrue(currentMovie.exists)
+        let categories = app.descendants(matching: .any)["catalog.search.category"].firstMatch
+        XCTAssertEqual(categories.value as? String, "All Results")
+        let receipt = try await requestsFirstReceipt(at: fixture)
+        XCTAssertEqual(receipt.searches.filter { $0.term == "Stale Request" }.map(\.server), ["seerr"])
+        XCTAssertTrue(receipt.mutations.isEmpty)
+    }
+
+    private struct RequestsFirstReceipt: Decodable {
+        struct Entry: Decodable {
+            let term: String
+            let server: String
+        }
+
+        let searches: [Entry]
+        let detailReads: [String]
+        let mutations: [String]
+    }
+
+    private func requestsFirstFixture() throws -> URL {
+        guard ProcessInfo.processInfo.environment["MOONFIN_REQUESTS_FIRST_SEARCH_FIXTURE"] == "1" else {
+            throw XCTSkip("Run with the local Requests-first Search fixture.")
+        }
+        return try fixtureURL()
+    }
+
+    private func requestsFirstReceipt(at fixture: URL) async throws -> RequestsFirstReceipt {
+        let (data, _) = try await URLSession.shared.data(from: fixture.appendingPathComponent("requests-first/receipt"))
+        return try JSONDecoder().decode(RequestsFirstReceipt.self, from: data)
+    }
+
+    private func waitForRequestsFirstSearch(_ key: String, at fixture: URL) async throws {
+        let url = fixture.appendingPathComponent("requests-first/pending/\(key)")
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(10)
+        while clock.now < deadline {
+            let (data, _) = try await URLSession.shared.data(from: url)
+            if try JSONDecoder().decode(Bool.self, from: data) { return }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTFail("The authorized Seerr search did not reach the fixture.")
+    }
+
+    private func releaseRequestsFirstSearch(_ key: String, at fixture: URL) async throws {
+        _ = try await URLSession.shared.data(from: fixture.appendingPathComponent("requests-first/release/\(key)"))
+    }
+
+    @MainActor
+    private func openDiscover(in app: XCUIApplication) {
+        tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)
+        tap(app.buttons["catalog.seerr"].firstMatch)
+        XCTAssertTrue(app.navigationBars["Discover"].waitForExistence(timeout: 8), app.debugDescription)
+    }
+
+    @MainActor
+    private func pushRequestsFirstSearch(in app: XCUIApplication) {
+        let action = app.buttons["seerr.discovery.search-libraries"]
+        XCTAssertTrue(action.waitForExistence(timeout: 8), "Discover needs the authorized global Search shortcut.")
+        tap(action)
+        XCTAssertTrue(app.navigationBars["Search"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.tabBars.buttons["Libraries"].isSelected)
+    }
+
+    @MainActor
+    private func dismissSearchKeyboard(in app: XCUIApplication) {
+        if app.keyboards.firstMatch.exists {
+            tap(app.keyboards.buttons["Search"])
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), app.debugDescription)
+        }
+    }
+
     @MainActor
     private func enableMergedHomeGenres(in app: XCUIApplication) {
         tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)

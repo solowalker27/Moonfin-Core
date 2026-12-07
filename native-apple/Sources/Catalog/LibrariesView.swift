@@ -148,11 +148,12 @@ struct LibrariesView: View {
                         Section {
                             if showsDiscover, let seerr {
                                 NavigationLink {
-                                    SeerrView(client: SeerrClient(server: server, companion: discoverContext?.companion),
-                                              status: seerr, accountIsCurrent: { [accounts] in
+                                    let client = SeerrClient(server: server, companion: discoverContext?.companion)
+                                    SeerrView(client: client, status: seerr, accountIsCurrent: { [accounts] in
                                         accounts.active == server.session && !accounts.kidsMode.isEnabled
                                             && accounts.featureMoonbaseContext(for: server.session) == discoverContext
-                                    })
+                                    }, librarySearch: SearchView(catalog: catalog, accounts: accounts, open: open,
+                                                                 requestsFirstScope: client.accountScope))
                                 } label: {
                                     Label("Discover and Request", systemImage: "sparkle.magnifyingglass")
                                 }

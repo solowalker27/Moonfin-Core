@@ -4,6 +4,7 @@ struct SeerrView: View {
     let client: SeerrClient
     let status: SeerrAccountStatus
     let accountIsCurrent: @MainActor @Sendable () -> Bool
+    let librarySearch: SearchView
 
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @Environment(\.refreshSeerrNotificationAccess) private var refreshNotificationAccess
@@ -26,7 +27,13 @@ struct SeerrView: View {
                 SeerrDiscoveryView(client: client, issueUser: issueUser, watchlist: watchlist,
                                    account: SeerrDiscoverSettingsView.Account(client: client,
                                        displayName: issueUser?.displayTitle ?? status.displayName, isCurrent: accountIsCurrent),
-                                   term: $term, submittedSearch: $submittedSearch)
+                                   librarySearch: librarySearch, term: $term, submittedSearch: $submittedSearch)
+                    #if os(tvOS)
+                    .searchable(text: $term, prompt: "Movies and TV")
+                    #else
+                    .searchable(text: $term, placement: .navigationBarDrawer(displayMode: .always), prompt: "Movies and TV")
+                    #endif
+                    .onSubmit(of: .search) { submittedSearch.toggle() }
                     .toolbar {
                         ToolbarItem {
                             NavigationLink {
@@ -148,6 +155,7 @@ private struct SeerrDiscoveryView: View {
     let issueUser: SeerrIssueUser?
     let watchlist: SeerrWatchlistState
     let account: SeerrDiscoverSettingsView.Account
+    let librarySearch: SearchView
     @Binding var term: String
     @Binding var submittedSearch: Bool
 
@@ -251,8 +259,26 @@ private struct SeerrDiscoveryView: View {
         SeerrTitleNavigation(client: client, user: issueUser, watchlist: watchlist)
     }
 
+    private var canSearchLibraries: Bool {
+        account.isCurrent() && !SeerrAccountState.shared.isSignedOut(client.accountScope)
+    }
+
     var body: some View {
         List {
+            if canSearchLibraries {
+                Section {
+                    NavigationLink {
+                        if canSearchLibraries {
+                            librarySearch
+                        } else {
+                            ContentUnavailableView("Search Unavailable", systemImage: "lock")
+                        }
+                    } label: {
+                        Label("Search Libraries and Requests", systemImage: "magnifyingglass")
+                    }
+                    .accessibilityIdentifier("seerr.discovery.search-libraries")
+                }
+            }
             if query.term.isEmpty { discoverControls }
             Section(query.term.isEmpty ? feed.title : "Search Results") {
                 ForEach(visibleTitles) { item in
@@ -276,8 +302,6 @@ private struct SeerrDiscoveryView: View {
                                        systemImage: query.term.isEmpty ? "film" : "magnifyingglass")
             }
         }
-        .searchable(text: $term, prompt: "Movies and TV")
-        .onSubmit(of: .search) { submittedSearch.toggle() }
         .onChange(of: availableFeeds) { _, available in
             if !available.contains(feed) { feed = .trending }
         }

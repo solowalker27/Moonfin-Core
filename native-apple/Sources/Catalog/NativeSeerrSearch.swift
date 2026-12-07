@@ -23,6 +23,11 @@ enum NativeSeerrSearch {
         }
     }
 
+    static func prefersRequests(from origin: SeerrAccountScope?, for query: Query?, hasResults: Bool) -> Bool {
+        guard hasResults, let origin, let query else { return false }
+        return origin == SeerrAccountScope(session: query.context.session, companion: query.context.companion)
+    }
+
     static func titles(_ items: [SeerrTitle], excluding existing: Set<String> = []) -> [SeerrTitle] {
         var seen = existing
         return items.filter {

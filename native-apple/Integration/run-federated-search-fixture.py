@@ -52,6 +52,13 @@ class FixtureHandler(BaseHTTPRequestHandler):
     trailer_fallback = False
     personal_rating = False
     search_games = False
+    requests_first_search = False
+    requests_first_lock = Lock()
+    requests_first_pending = {key: Event() for key in ("request", "manual", "stale")}
+    requests_first_release = {key: Event() for key in ("request", "manual", "stale")}
+    requests_first_searches = []
+    requests_first_details = []
+    requests_first_mutations = []
     jellyfin_search_groups = False
     search_group_requests = []
     search_group_lock = Lock()
@@ -78,6 +85,9 @@ class FixtureHandler(BaseHTTPRequestHandler):
     rating = None
 
     def do_GET(self):
+        if self.requests_first_search and self.path.startswith("/requests-first/"):
+            self.requests_first_control()
+            return
         if self.jellyfin_search_groups and self.path.startswith("/group-search/"):
             self.search_group_control()
             return
@@ -235,6 +245,17 @@ class FixtureHandler(BaseHTTPRequestHandler):
                         "ImageTags": {"Logo": "fixture-title-logo"}})
         elif self.seasonal_suggestions and server == "scope" and path == "/Users/fixture/Items/Latest":
             self.page([{"Id": "regular-home", "Name": "Regular Home Film", "Type": "Movie"}])
+        elif self.requests_first_search and server == "signedout" and path == "/Moonfin/Seerr/Status":
+            self.reply({"enabled": True, "authenticated": False})
+        elif self.requests_first_search and server == "seerr" and path == "/Moonfin/Seerr/Api/discover/trending":
+            self.reply({"page": 1, "totalPages": 1, "results": []})
+        elif (self.requests_first_search and server == "seerr" and path == "/Moonfin/Seerr/Api/search"
+              and query.get("query", [""])[0] in self.requests_first_titles):
+            self.requests_first_results(server, query)
+        elif self.requests_first_search and server == "seerr" and path == "/Moonfin/Seerr/Api/movie/5511":
+            with self.requests_first_lock:
+                self.requests_first_details.append("movie/5511")
+            self.reply({"id": 5511, "title": "Typed Request Movie", "overview": "Authenticated Requests-first Details"})
         elif server == "seerr" and path == "/Moonfin/Seerr/Status":
             self.reply({"enabled": True, "authenticated": True, "displayName": "Fixture Viewer", "seerrUserId": 13})
         elif server == "seerr" and path == "/Moonfin/Ping":
@@ -458,6 +479,17 @@ class FixtureHandler(BaseHTTPRequestHandler):
                         "Overview": "The recovered result opened on its authenticated Jellyfin server."})
         elif path == "/Users/fixture/Items" and "SearchTerm" in query:
             term = query["SearchTerm"][0].casefold()
+            if self.requests_first_search:
+                title = {
+                    ("seerr", "request needle"): "Request Library Movie",
+                    ("seerr", "manual needle"): "Manual Library Movie",
+                    ("seerr", "stale request"): "Stale Library Movie",
+                    ("seerr", "fresh request"): "Fresh Library Movie",
+                    ("scope", "stale request"): "Current Profile Library Movie",
+                }.get((server, term))
+                if title:
+                    self.page([{"Id": "requests-first-library", "Name": title, "Type": "Movie"}])
+                    return
             if self.jellyfin_search_groups and term in (
                     "atlas needle", "short needle", "scoped needle", "stale needle", "fresh needle", "profile needle"):
                 self.search_group_page(server, term, query)
@@ -605,7 +637,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
         if path == "/Users/AuthenticateByName":
             expected = [{"Username": "fixture-viewer", "Pw": "fixture-password"}]
             if (server in ("scope", "seerr") or self.language_facets and server in ("alpha", "beta")
-                    or self.jellyfin_search_groups and server == "beta"):
+                    or self.jellyfin_search_groups and server == "beta"
+                    or self.requests_first_search and server == "signedout"):
                 expected.append({"Username": "fixture-viewer", "Pw": ""})
             if body in expected:
                 self.reply({"AccessToken": f"{server}-fixture-token",
@@ -613,6 +646,11 @@ class FixtureHandler(BaseHTTPRequestHandler):
             else:
                 self.send_error(401)
         elif self.authorized(server):
+            if self.requests_first_search and path.startswith("/Moonfin/Seerr/Api/request"):
+                with self.requests_first_lock:
+                    self.requests_first_mutations.append(path)
+                self.send_error(422)
+                return
             if self.home_row_image_sync and server == "scope" and path == "/Moonfin/Settings/Profile/mobile":
                 expected = {"profile": {"homeRowImageTypes": "nextup:poster,otherrow:future,latestmedia:banner"},
                             "clientId": "moonfin-native-apple"}
@@ -692,7 +730,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
     def target(self):
         address = urlsplit(self.path)
         _, server, *rest = address.path.split("/")
-        if server not in ("alpha", "beta", "scope", "seerr"):
+        if server not in ("alpha", "beta", "scope", "seerr") and not (self.requests_first_search and server == "signedout"):
             self.send_error(404)
             return None
         return server, "/" + "/".join(rest), parse_qs(address.query)
@@ -1098,6 +1136,56 @@ class FixtureHandler(BaseHTTPRequestHandler):
             self.send_error(422)
 
 
+
+    requests_first_titles = {
+        "Discover Needle": (None, 5500, "Remembered Discover Result"),
+        "Request Needle": ("request", 5511, "Typed Request Movie"),
+        "Manual Needle": ("manual", 5512, "Delayed Manual Test Request"),
+        "Fresh Request": (None, 5513, "Fresh Authorized Request"),
+        "Stale Request": ("stale", 5514, "Stale Unauthorized Profile Result"),
+    }
+
+    def requests_first_control(self):
+        if self.path == "/requests-first/receipt":
+            with self.requests_first_lock:
+                self.reply({"searches": self.requests_first_searches[:], "detailReads": self.requests_first_details[:],
+                            "mutations": self.requests_first_mutations[:]})
+            return
+        parts = self.path.split("/")
+        if len(parts) != 4:
+            self.send_error(404)
+            return
+        _, _, action, key = parts
+        if key not in self.requests_first_pending:
+            self.send_error(404)
+        elif action == "pending":
+            self.reply(self.requests_first_pending[key].is_set())
+        elif action == "release":
+            self.requests_first_release[key].set()
+            self.reply({})
+        else:
+            self.send_error(404)
+
+    def requests_first_results(self, server, query):
+        term = query["query"][0]
+        if query != {"query": [term], "page": ["1"]}:
+            self.send_error(422)
+            return
+        with self.requests_first_lock:
+            self.requests_first_searches.append({"term": term, "server": server})
+        key, identifier, title = self.requests_first_titles[term]
+        if key:
+            self.requests_first_pending[key].set()
+            if not self.requests_first_release[key].wait(timeout=90):
+                self.send_error(504)
+                return
+        try:
+            self.reply({"page": 1, "totalPages": 1, "results": [
+                {"id": identifier, "mediaType": "movie", "title": title}
+            ]})
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
     def search_group_control(self):
         if self.path == "/group-search/requests":
             with self.search_group_lock:
@@ -1231,6 +1319,7 @@ if __name__ == "__main__":
     parser.add_argument("--trailer-fallback", action="store_true")
     parser.add_argument("--personal-rating", action="store_true")
     parser.add_argument("--search-games", action="store_true")
+    parser.add_argument("--requests-first-search", action="store_true")
     parser.add_argument("--jellyfin-search-groups", action="store_true")
     parser.add_argument("--seasonal-home", action="store_true")
     parser.add_argument("--seasonal-suggestions", action="store_true")
@@ -1271,6 +1360,7 @@ if __name__ == "__main__":
     FixtureHandler.trailer_fallback = args.trailer_fallback
     FixtureHandler.personal_rating = args.personal_rating
     FixtureHandler.search_games = args.search_games
+    FixtureHandler.requests_first_search = args.requests_first_search
     FixtureHandler.jellyfin_search_groups = args.jellyfin_search_groups
     FixtureHandler.seasonal_home = args.seasonal_home or args.seasonal_suggestions
     FixtureHandler.seasonal_suggestions = args.seasonal_suggestions
