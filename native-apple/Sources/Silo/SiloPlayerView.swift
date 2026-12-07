@@ -109,6 +109,8 @@ private struct SiloPlayerView: View {
     #if os(iOS)
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @FocusState private var playerKeyboardFocused: Bool
+    @State private var actionChrome = PlaybackChromeVisibility()
+    @State private var transportStatus: AVPlayer.TimeControlStatus = .paused
     #endif
     @AppStorage(CaptionAppearance.storageKey) private var captionAppearanceData = Data()
     @Environment(Accounts.self) private var accounts: Accounts?
@@ -195,6 +197,13 @@ private struct SiloPlayerView: View {
     }
 
     #if os(iOS)
+    private var keepsPlayerActionsVisible: Bool {
+        voiceOverEnabled || isPreparing || isHoldingFrame || isChangingPlaybackPlan || errorMessage != nil
+            || showEpisodes || remoteSubtitles != nil || qualityError != nil || audioError != nil || subtitleError != nil
+    }
+
+    private var showsPlayerActions: Bool { keepsPlayerActionsVisible || actionChrome.isVisible }
+
     private var acceptsSpeedKeys: Bool {
         offersVideoSpeed && !voiceOverEnabled && !showEpisodes && remoteSubtitles == nil
             && qualityError == nil && audioError == nil && subtitleError == nil
@@ -358,6 +367,10 @@ private struct SiloPlayerView: View {
             .labelStyle(.iconOnly)
             .disabled(isHoldingFrame || isPreparing || isChangingPlaybackPlan || markerSeek != nil || errorMessage != nil)
             .padding()
+            #if os(iOS)
+            .playbackChromeVisibility(showsPlayerActions)
+            .simultaneousGesture(TapGesture().onEnded { actionChrome.reveal() })
+            #endif
         }
         .sheet(isPresented: $showEpisodes) {
             if let request = episodeBrowserRequest {
@@ -431,8 +444,14 @@ private struct SiloPlayerView: View {
                 .accessibilityIdentifier("silo.playback.close")
             }
             .padding()
+            #if os(iOS)
+            .playbackChromeVisibility(showsPlayerActions)
+            .simultaneousGesture(TapGesture().onEnded { actionChrome.reveal() })
+            #endif
         }
         #if os(iOS)
+        .playbackChromeAutoHide($actionChrome, while: !keepsPlayerActionsVisible && transportStatus == .playing)
+        .onChange(of: keepsPlayerActionsVisible) { _, _ in actionChrome.reveal() }
         .focusable(interactions: .edit)
         .focused($playerKeyboardFocused)
         .focusEffectDisabled()
@@ -552,6 +571,10 @@ private struct SiloPlayerView: View {
                                selectedSpeed: videoSpeed, onSelectSpeed: selectVideoSpeed)
         #else
         VideoPlayer(player: player)
+            .simultaneousGesture(TapGesture().onEnded {
+                if keepsPlayerActionsVisible { actionChrome.reveal() }
+                else { actionChrome.toggle() }
+            })
         #endif
     }
 
@@ -604,7 +627,12 @@ private struct SiloPlayerView: View {
             pauseObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { observed, _ in
                 let status = observed.timeControlStatus
                 Task { @MainActor in
-                    guard !didClose, finishedEpisode == nil, pendingEpisodeAdvance == nil,
+                    guard !didClose else { return }
+                    #if os(iOS)
+                    transportStatus = status
+                    if status == .paused { actionChrome.reveal() }
+                    #endif
+                    guard finishedEpisode == nil, pendingEpisodeAdvance == nil,
                           !isChangingPlaybackPlan, markerSeek == nil else { return }
                     if status == .playing {
                         hasPlayed = true
@@ -889,6 +917,9 @@ private struct SiloPlayerView: View {
 
     private func selectVideoSpeed(_ speed: PlaybackVideoSpeed) {
         guard offersVideoSpeed, videoSpeedOptions.contains(speed), speed != videoSpeed else { return }
+        #if os(iOS)
+        actionChrome.reveal()
+        #endif
         speed.apply(to: player)
         videoSpeed = speed
         PlaybackVideoSpeedSelection.shared.speed = speed

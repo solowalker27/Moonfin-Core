@@ -2786,6 +2786,82 @@ final class SiloPlaybackUITests: XCTestCase {
     }
 
     @MainActor
+    func testSiloVideoChromeHidesWhilePlayingAndStaysAvailableWhenPaused() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_CHROME_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run the local Silo playback fixture with a long video.")
+        }
+        continueAfterFailure = false
+        let app = openCredentialFixtureTitle(at: address)
+        let close = app.buttons["silo.playback.close"]
+        let speed = app.buttons["silo.playback.speed"]
+        let subtitles = app.buttons["silo.playback.subtitles"]
+        tap(app.buttons["silo.play"])
+        XCTAssertTrue(speed.waitForExistence(timeout: 12))
+        XCTAssertTrue(close.isHittable)
+        XCTAssertTrue(subtitles.isHittable)
+        let closeFrame = close.frame
+        let highlightedPixels = try brightPixels(in: closeFrame)
+        XCTAssertGreaterThan(highlightedPixels, 0)
+        let idle = try await waitsForDarkPlayerControl(in: closeFrame)
+        XCTAssertTrue(idle, "Silo’s overlay should hide after playing without interaction.")
+        XCTAssertTrue(app.descendants(matching: .any)["silo.playback"].firstMatch.exists)
+
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.55)).tap()
+        let pause = app.buttons["Pause"].firstMatch
+        XCTAssertTrue(pause.waitForExistence(timeout: 4))
+        XCTAssertGreaterThan(try brightPixels(in: closeFrame), 0, "A blank video tap should restore the Moonfin actions.")
+        pause.tap()
+        let play = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", "Play/Pause", "Play")).firstMatch
+        XCTAssertTrue(play.waitForExistence(timeout: 4))
+        try await Task.sleep(for: .seconds(6))
+        XCTAssertGreaterThan(try brightPixels(in: closeFrame), 0, "The Moonfin actions should stay visible while paused.")
+        let closePoint = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: closeFrame.midX - app.frame.minX, dy: closeFrame.midY - app.frame.minY))
+        closePoint.tap()
+        XCTAssertTrue(app.buttons["silo.play"].waitForExistence(timeout: 8))
+
+        struct Receipt: Decodable { let mediaRequests: Int; let position: Double?; let replanPosition: Double? }
+        let receiptURL = address.appendingPathComponent("fixture/playback")
+        let deadline = ContinuousClock.now + .seconds(8)
+        var receipt: Receipt?
+        repeat {
+            let (data, _) = try await URLSession.shared.data(from: receiptURL)
+            receipt = try JSONDecoder().decode(Receipt.self, from: data)
+            if receipt?.position != nil { break }
+            try await Task.sleep(for: .milliseconds(100))
+        } while ContinuousClock.now < deadline
+        XCTAssertGreaterThan(receipt?.mediaRequests ?? 0, 0)
+        XCTAssertGreaterThan(receipt?.position ?? 0, 4)
+        XCTAssertNil(receipt?.replanPosition)
+    }
+
+    @MainActor
+    private func brightPixels(in frame: CGRect) throws -> Int {
+        let screenshot = XCUIScreen.main.screenshot().image
+        let image = try XCTUnwrap(screenshot.cgImage)
+        let scale = CGFloat(image.width) / screenshot.size.width
+        let region = frame.applying(CGAffineTransform(scaleX: scale, y: scale)).integral
+        let control = try XCTUnwrap(image.cropping(to: region))
+        let size = 32
+        let context = try XCTUnwrap(CGContext(data: nil, width: size, height: size, bitsPerComponent: 8,
+                                               bytesPerRow: size, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+        context.draw(control, in: CGRect(x: 0, y: 0, width: size, height: size))
+        let pixels = try XCTUnwrap(context.data?.assumingMemoryBound(to: UInt8.self))
+        return (0..<(size * size)).count { pixels[$0] > 135 }
+    }
+
+    @MainActor
+    private func waitsForDarkPlayerControl(in frame: CGRect) async throws -> Bool {
+        let deadline = ContinuousClock.now + .seconds(10)
+        repeat {
+            if try brightPixels(in: frame) == 0 { return true }
+            try await Task.sleep(for: .milliseconds(350))
+        } while ContinuousClock.now < deadline
+        return false
+    }
+
+    @MainActor
     func testStandaloneSiloVideoUsesTheSharedPlaybackSpeedPicker() async throws {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_SPEED_FIXTURE_URL"],
               let address = URL(string: input), address.host == "127.0.0.1" else {
