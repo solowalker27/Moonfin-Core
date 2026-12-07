@@ -12,15 +12,7 @@ final class DownloadQueueUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         let defaults = ["-finishedWelcome", "YES", "-downloadWiFiOnly", "NO", "-downloadStorageLimitMB", "0"]
-        app.launchArguments = defaults + ["-startupAccountBehavior", "chooseEveryTime"]
-        app.launch()
-        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], "viewer")] {
-            for _ in 0..<30 where !field.isHittable { app.swipeUp(velocity: .fast) }
-            tap(field, in: app)
-            field.typeText(value)
-        }
-        tap(app.buttons["login.signIn"], in: app)
-        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
+        openFixture(at: address, in: app, defaults: defaults)
         clearPreviousFixtureTransfers(in: app)
 
         let limit = openSettings(in: app)
@@ -42,15 +34,7 @@ final class DownloadQueueUITests: XCTestCase {
         search.typeText("Queue Fixture")
         download("queue-first", in: app)
         download("queue-second", in: app)
-        let closeSearch = app.navigationBars["Search"].buttons["Close"].firstMatch
-        if closeSearch.isHittable {
-            tap(closeSearch, in: app)
-        } else {
-            let clear = app.searchFields.firstMatch.buttons["Clear text"].firstMatch
-            if clear.isHittable { tap(clear, in: app) }
-            let hideKeyboard = app.keyboards.buttons["Hide keyboard"].firstMatch
-            if hideKeyboard.isHittable { tap(hideKeyboard, in: app) }
-        }
+        closeSearch(in: app)
 
         selectTab("Downloads", in: app)
         tap(app.buttons["downloads.active.open"].firstMatch, in: app)
@@ -75,6 +59,109 @@ final class DownloadQueueUITests: XCTestCase {
             choose(previous, in: preference, app: app)
             XCTAssertEqual(selection(in: preference), previous)
         }
+    }
+
+    @MainActor
+    func testActiveDownloadShowsTransferCountersAndExpiresStalledRate() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_DOWNLOAD_PROGRESS_FIXTURE_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable measured download fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let defaults = ["-finishedWelcome", "YES", "-downloadWiFiOnly", "NO", "-downloadStorageLimitMB", "0"]
+        openFixture(at: address, in: app, defaults: defaults)
+        clearPreviousFixtureTransfers(in: app)
+        let previousRequests = try await requestStarts(at: url).count
+
+        let limit = openSettings(in: app)
+        let previous = selection(in: limit)
+        XCTAssertFalse(previous.isEmpty)
+        if previous != "1" { choose("1", in: limit, app: app) }
+        tap(app.navigationBars.buttons["BackButton"].firstMatch, in: app)
+        searchForFixture(in: app)
+        download("queue-first", in: app)
+        closeSearch(in: app)
+        openActiveDownloads(in: app)
+
+        let status = app.staticTexts["downloads.active.transfer-status"].firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 18), app.debugDescription)
+        let moving = NSPredicate(format: "exists == true AND label CONTAINS %@ AND label CONTAINS %@ AND label CONTAINS %@",
+                                 " of ", "/s", "remaining")
+        await fulfillment(of: [XCTNSPredicateExpectation(predicate: moving, object: status)], timeout: 22)
+        let stalled = NSPredicate(format: "exists == true AND label CONTAINS %@ AND NOT (label CONTAINS %@)",
+                                  " of ", "/s")
+        await fulfillment(of: [XCTNSPredicateExpectation(predicate: stalled, object: status)], timeout: 43)
+        XCTAssertFalse(status.label.contains("remaining"))
+
+        tap(app.navigationBars.buttons["BackButton"].firstMatch, in: app)
+        searchForFixture(in: app)
+        download("queue-second", in: app)
+        closeSearch(in: app)
+        openActiveDownloads(in: app)
+        let queued = app.staticTexts["Queued"].firstMatch
+        XCTAssertTrue(queued.waitForExistence(timeout: 8), app.debugDescription)
+        let initialRequests = try await requestStarts(at: url).dropFirst(previousRequests)
+        XCTAssertEqual(Array(initialRequests), ["queue-first"])
+        tap(app.buttons["Cancel First Queue Fixture"].firstMatch, in: app)
+        var starts = try await requestStarts(at: url)
+        for _ in 0..<16 where !starts.dropFirst(previousRequests).contains("queue-second") {
+            try await Task.sleep(for: .milliseconds(350))
+            starts = try await requestStarts(at: url)
+        }
+        XCTAssertEqual(Array(starts.dropFirst(previousRequests)), ["queue-first", "queue-second"])
+        XCTAssertFalse(status.exists, app.debugDescription)
+        XCTAssertFalse(queued.exists, app.debugDescription)
+        tap(app.buttons["Cancel Second Queue Fixture"].firstMatch, in: app)
+        XCTAssertTrue(app.descendants(matching: .any)["downloads.active.empty"].firstMatch.waitForExistence(timeout: 8))
+        if previous != "1" {
+            tap(app.navigationBars.buttons["BackButton"].firstMatch, in: app)
+            let preference = openSettings(in: app)
+            choose(previous, in: preference, app: app)
+        }
+    }
+
+    @MainActor
+    private func openFixture(at address: String, in app: XCUIApplication, defaults: [String]) {
+        app.launchArguments = defaults + ["-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], "viewer")] {
+            for _ in 0..<30 where !field.isHittable { app.swipeUp(velocity: .fast) }
+            tap(field, in: app)
+            field.typeText(value)
+        }
+        tap(app.buttons["login.signIn"], in: app)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
+    }
+
+    @MainActor
+    private func closeSearch(in app: XCUIApplication) {
+        let closeSearch = app.navigationBars["Search"].buttons["Close"].firstMatch
+        if closeSearch.isHittable {
+            tap(closeSearch, in: app)
+        } else {
+            let clear = app.searchFields.firstMatch.buttons["Clear text"].firstMatch
+            if clear.isHittable { tap(clear, in: app) }
+            let hideKeyboard = app.keyboards.buttons["Hide keyboard"].firstMatch
+            if hideKeyboard.isHittable { tap(hideKeyboard, in: app) }
+        }
+    }
+
+    @MainActor
+    private func searchForFixture(in app: XCUIApplication) {
+        selectTab("Search", in: app)
+        let search = app.searchFields.firstMatch
+        tap(search, in: app)
+        let clear = search.buttons["Clear text"].firstMatch
+        if clear.isHittable { tap(clear, in: app) }
+        search.typeText("Queue Fixture")
+    }
+
+    @MainActor
+    private func openActiveDownloads(in app: XCUIApplication) {
+        selectTab("Downloads", in: app)
+        tap(app.buttons["downloads.active.open"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Active Downloads"].waitForExistence(timeout: 8), app.debugDescription)
     }
 
     @MainActor

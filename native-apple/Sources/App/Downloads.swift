@@ -77,7 +77,7 @@ final class DownloadLibrary {
     static let production = DownloadLibrary(demo: false)
     private(set) var items: [DownloadedMedia] = []
     private(set) var transfers: [String: String] = [:]
-    private(set) var transferProgress: [String: Double] = [:]
+    private var transferProgress: [String: DownloadTransferProgress] = [:]
     private(set) var wifiAvailability: DownloadNetworkPolicy.WiFiAvailability = .unknown
     var error: String?
     let folder: URL
@@ -118,6 +118,9 @@ final class DownloadLibrary {
     private let wifiOnly: () -> Bool
     private let storageLimit: () -> Int
     private let maximumConcurrent: () -> Int
+    private let progressTime: () -> TimeInterval
+    @ObservationIgnored private var transferSamplers: [String: DownloadTransferProgressSampler] = [:]
+    @ObservationIgnored private var transferRateExpiry: Task<Void, Never>?
     @ObservationIgnored private var wifiObservation: Task<Void, Never>?
     private var tasks: [String: Task<Void, Never>] = [:]
     private var transferDetails: [String: Transfer] = [:]
@@ -159,12 +162,14 @@ final class DownloadLibrary {
     init(folder: URL, background: (any BackgroundDownloadTransport)? = nil,
          wifiOnly: @escaping () -> Bool = { false }, wifiUpdates: AsyncStream<Bool>? = nil,
          storageLimit: @escaping () -> Int = { 0 },
-         maximumConcurrent: @escaping () -> Int = { DownloadQueuePolicy.defaultLimit }) {
+         maximumConcurrent: @escaping () -> Int = { DownloadQueuePolicy.defaultLimit },
+         progressTime: @escaping () -> TimeInterval = { Date.now.timeIntervalSinceReferenceDate }) {
         self.folder = folder
         self.background = background
         self.wifiOnly = wifiOnly
         self.storageLimit = storageLimit
         self.maximumConcurrent = maximumConcurrent
+        self.progressTime = progressTime
         let fileManager = FileManager.default
         do {
             try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -206,7 +211,10 @@ final class DownloadLibrary {
         }
     }
 
-    deinit { wifiObservation?.cancel() }
+    deinit {
+        wifiObservation?.cancel()
+        transferRateExpiry?.cancel()
+    }
 
     var wifiOnlyEnabled: Bool { wifiOnly() }
 
@@ -251,6 +259,11 @@ final class DownloadLibrary {
 
     func isQueued(_ id: String, accountID: String) -> Bool {
         transferDetails[id]?.accountID == accountID && waitingDownloads.contains { $0.id == id }
+    }
+
+    func downloadProgress(for id: String, accountID: String) -> DownloadTransferProgress? {
+        guard transferDetails[id]?.accountID == accountID else { return nil }
+        return transferProgress[id]
     }
 
     func downloadConcurrencyChanged() {
@@ -428,6 +441,8 @@ final class DownloadLibrary {
         transfers[transfer.id] = nil
         transferDetails[transfer.id] = nil
         transferProgress[transfer.id] = nil
+        transferSamplers[transfer.id] = nil
+        stopTransferRateExpiryWhenIdle()
         tasks[transfer.id] = nil
         startWaitingDownloads()
     }
@@ -451,7 +466,7 @@ final class DownloadLibrary {
             }
         case .progress(let attempt, let received, let expected):
             guard let record = pending[attempt], backgroundAttempts[record.transfer.id] == attempt else { return }
-            transferProgress[record.transfer.id] = expected > 0 ? Double(max(0, min(received, expected))) / Double(expected) : nil
+            recordProgress(for: record.transfer, received: received, expected: expected)
         case .completed(let attempt, let source, let suggestedName):
             guard var record = pending[attempt], backgroundAttempts[record.transfer.id] == attempt else { return }
             do {
@@ -468,6 +483,47 @@ final class DownloadLibrary {
             recordFailure(error, for: record.transfer)
             endBackground(record)
         }
+    }
+
+    private func recordProgress(for transfer: Transfer, received: Int64, expected: Int64) {
+        var sampler = transferSamplers[transfer.id] ?? DownloadTransferProgressSampler()
+        let update = sampler.receive(received: received, expected: expected, original: transfer.quality == nil, at: progressTime())
+        transferSamplers[transfer.id] = sampler
+        guard let update else { return }
+        transferProgress[transfer.id] = update
+        if update.bytesPerSecond != nil {
+            startTransferRateExpiry()
+        } else {
+            stopTransferRateExpiryWhenIdle()
+        }
+    }
+
+    func expireStaleTransferRates() {
+        let time = progressTime()
+        for (id, var sampler) in transferSamplers {
+            guard let expired = sampler.expire(at: time) else { continue }
+            transferSamplers[id] = sampler
+            transferProgress[id] = expired
+        }
+        stopTransferRateExpiryWhenIdle()
+    }
+
+    private func startTransferRateExpiry() {
+        guard transferRateExpiry == nil else { return }
+        transferRateExpiry = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(2)) }
+                catch { return }
+                guard let self else { return }
+                expireStaleTransferRates()
+            }
+        }
+    }
+
+    private func stopTransferRateExpiryWhenIdle() {
+        guard transferRateExpiry != nil, !transferProgress.values.contains(where: { $0.bytesPerSecond != nil }) else { return }
+        transferRateExpiry?.cancel()
+        transferRateExpiry = nil
     }
 
     private func setPending(_ record: PendingDownload, active: Bool = true) throws {

@@ -41,8 +41,15 @@ struct ActiveDownloadsView: View {
                         Text("Queued").font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                } else if let fraction = library.transferProgress[id] {
-                    ProgressView(value: fraction) { Text(title) }
+                } else if let progress = library.downloadProgress(for: id, accountID: accountID), let fraction = progress.fraction {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ProgressView(value: fraction) { Text(title) }
+                        if let subtitle = statusLine(for: progress) {
+                            Text(subtitle)
+                                .font(.caption).foregroundStyle(.secondary)
+                                .accessibilityIdentifier("downloads.active.transfer-status")
+                        }
+                    }
                 } else {
                     ProgressView()
                     Text(title)
@@ -73,6 +80,23 @@ struct ActiveDownloadsView: View {
                 }
             }
         }
+    }
+
+    private func statusLine(for progress: DownloadTransferProgress) -> String? {
+        guard progress.receivedBytes > 0, let total = progress.totalBytes else { return nil }
+        let received = progress.receivedBytes.formatted(.byteCount(style: .file))
+        let expected = total.formatted(.byteCount(style: .file))
+        var parts = [String(localized: "\(received) of \(expected)")]
+        if let bytesPerSecond = progress.bytesPerSecond {
+            let speed = bytesPerSecond.formatted(.byteCount(style: .file))
+            parts.append(String(localized: "\(speed)/s"))
+        }
+        if let seconds = progress.etaSeconds {
+            let time = Duration.seconds(seconds).formatted(.units(allowed: [.hours, .minutes, .seconds],
+                                                                  width: .abbreviated, maximumUnitCount: 2))
+            parts.append(String(localized: "\(time) remaining"))
+        }
+        return parts.joined(separator: " · ")
     }
 }
 #endif

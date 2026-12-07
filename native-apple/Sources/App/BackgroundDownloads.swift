@@ -94,11 +94,16 @@ extension BackgroundDownloadSession: BackgroundDownloadTransport {
         self.receive = receive
         let session = session
         Task {
-            let recovered = await session.allTasks
-            for task in recovered where task.state != .canceling {
+            let recovered = await session.allTasks.filter { $0.state != .canceling }
+            for task in recovered {
                 if let id = Self.id(of: task) { tasks[id] = task }
             }
             receive(.recovered(Set(tasks.keys)))
+            for task in recovered {
+                let received = task.countOfBytesReceived
+                guard received > 0, let id = Self.id(of: task) else { continue }
+                receive(.progress(id, received: received, expected: task.countOfBytesExpectedToReceive))
+            }
         }
     }
 

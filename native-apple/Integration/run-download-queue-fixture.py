@@ -39,21 +39,43 @@ class QueueFixture(SHARED["Fixture"]):
             identifier = components[1]
             with self.server.lock:
                 self.server.starts.append(identifier)
-            if identifier == "queue-first":
-                sleep(180)
             try:
+                if self.server.paced:
+                    return self.serve_progress(identifier)
+                if identifier == "queue-first":
+                    sleep(180)
                 return self.serve_movie()
             except (BrokenPipeError, ConnectionResetError):
                 return
         return super().do_GET()
 
+    def serve_progress(self, identifier):
+        self.send_response(200)
+        self.send_header("Content-Type", "video/mp4")
+        if identifier == "queue-first":
+            self.send_header("Content-Length", str(len(self.server.movie)))
+        self.end_headers()
+        if self.command == "HEAD":
+            return
+        chunk_size = 96 * 1024
+        for offset in range(30):
+            start = offset * chunk_size
+            self.wfile.write(self.server.movie[start:start + chunk_size])
+            self.wfile.flush()
+            sleep(1)
+        sleep(90)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=0, help="Reuse the disposable account address when repeating a fixture run")
+    parser.add_argument("--progress", action="store_true", help="Send measured partial data and then stall each transfer")
     options = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", options.port), QueueFixture) as server:
         server.movie = (ROOT / "Resources/Demo.mp4").read_bytes()
+        server.paced = options.progress
+        if server.paced:
+            server.movie *= 32
         server.premiere_media = False
         server.premiere_tracks = False
         server.lock = Lock()
