@@ -208,6 +208,9 @@ struct AccountPINSettingsView: View {
                 let outcome = try await gate.update(pin, currentPIN: currentPIN)
                 message = outcome.message
                 if outcome == .accepted {
+                    #if os(iOS)
+                    accounts.profilePINPolicyChanged(for: account)
+                    #endif
                     enabled = pin != nil
                     next = ""
                     confirmation = ""

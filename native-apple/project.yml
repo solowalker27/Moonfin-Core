@@ -56,7 +56,8 @@ targets:
     platform: iOS
     info:
       properties:
-        UIBackgroundModes: [audio]
+        UIBackgroundModes: [audio, fetch]
+        BGTaskSchedulerPermittedIdentifiers: [$(PRODUCT_BUNDLE_IDENTIFIER).autodownload.refresh]
         NSMicrophoneUsageDescription: Use the microphone to search your libraries by voice.
     sources:
       - path: Sources

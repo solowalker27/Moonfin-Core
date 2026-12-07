@@ -51,6 +51,13 @@ final class Accounts {
     private var plexMoonbaseAddresses: [String: String]
     private var discoveredMoonbase: (ServerSession, PlexMoonbaseEndpoint)?
     private(set) var alwaysAuthenticate: Bool
+    #if os(iOS)
+    private(set) var profilePINPolicyRevision = 0
+
+    func profilePINPolicyChanged(for account: ServerSession) {
+        if active?.accountID == account.accountID { profilePINPolicyRevision += 1 }
+    }
+    #endif
     private(set) var isRestoring = false
     private(set) var siloStartup: SiloStartupDestination?
     private var preferredStartupAccountID: String?

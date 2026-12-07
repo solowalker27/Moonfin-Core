@@ -45,6 +45,49 @@ private struct MoonfinRootView: View {
     @AppStorage(NativeMediaBarPreferences.storageKey) private var mediaBarData = Data()
     @State private var finishedDemoWelcome = false
 
+    #if os(iOS)
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(DownloadLibrary.self) private var downloads
+    @AppStorage(AutoDownloadBackgroundRefresh.enabledKey) private var backgroundFollowEnabled = false
+    @AppStorage(AutoDownloadPreferences.enabledKey) private var followEnabled = true
+    @State private var hasEnteredForeground = false
+
+    private struct BackgroundFollowContext: Equatable {
+        let canConfigure: Bool
+        let candidate: ServerSession?
+        let pinPolicyRevision: Int
+    }
+
+    private var backgroundFollowContext: BackgroundFollowContext {
+        let candidate = accounts.active.flatMap { session in
+            let eligibleStartup = accounts.startupBehavior == .lastUsed || accounts.usesActiveProfileAtStartup
+            let hasOriginal = downloads.autoDownloadSubscriptions(for: session.accountID).contains { $0.quality == .original }
+            return backgroundFollowEnabled && followEnabled && eligibleStartup && hasOriginal
+                && !accounts.alwaysAuthenticate && !accounts.kidsMode.isEnabled ? session : nil
+        }
+        return BackgroundFollowContext(canConfigure: !demo && scenePhase == .active && !accounts.isRestoring,
+                                       candidate: candidate, pinPolicyRevision: accounts.profilePINPolicyRevision)
+    }
+
+    private func configureBackgroundFollow(_ context: BackgroundFollowContext) {
+        guard context.canConfigure, UIApplication.shared.isProtectedDataAvailable else { return }
+        let owner = context.candidate.flatMap { candidate -> String? in
+            guard AutoDownloadBackgroundRefresh.eligibleStartupAccount(in: .standard) == candidate.accountID,
+                  AutoDownloadBackgroundRefresh.permitsLocalProfile(candidate) else { return nil }
+            return candidate.accountID
+        }
+        AutoDownloadBackgroundRefresh.shared.configure(authorizedAccountID: owner)
+    }
+    #endif
+
+    private var canRestoreStartupAccount: Bool {
+        #if os(iOS)
+        hasEnteredForeground
+        #else
+        true
+        #endif
+    }
+
     var body: some View {
         Group {
             if demo {
@@ -73,12 +116,27 @@ private struct MoonfinRootView: View {
                 WelcomeView(skip: nil) { finishedWelcome = true }
             }
         }
-        .task {
+        .task(id: canRestoreStartupAccount) {
+            guard canRestoreStartupAccount else { return }
             #if os(iOS)
             if !demo { SeerrSystemNotifications.shared.bind(to: accounts) }
             #endif
             await accounts.restoreStartupAccount()
         }
+        #if os(iOS)
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            if phase == .active { hasEnteredForeground = true }
+            if phase == .background, hasEnteredForeground, !demo {
+                AutoDownloadBackgroundRefresh.shared.rescheduleWhenBackgrounded()
+            }
+        }
+        .onChange(of: backgroundFollowContext, initial: true) { _, context in
+            configureBackgroundFollow(context)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+            configureBackgroundFollow(backgroundFollowContext)
+        }
+        #endif
         .onChange(of: accounts.active?.accountID, initial: true) { _, id in
             guard !demo, let id else { return }
             var preferences = NativeDetailStylePreferences(data: detailStyleData)

@@ -1,5 +1,6 @@
 #if os(iOS)
 import Foundation
+import Network
 import SwiftUI
 
 struct FailedDownload: Codable, Identifiable {
@@ -116,6 +117,11 @@ final class DownloadLibrary {
         let id: String
         let request: URLRequest
         let useBackgroundTransfer: Bool
+        let requiresBackgroundTransfer: Bool
+    }
+
+    enum FollowedEpisodeCheck: Equatable {
+        case foreground, background
     }
 
     private let background: (any BackgroundDownloadTransport)?
@@ -367,7 +373,8 @@ final class DownloadLibrary {
         quality: OfflineDownloadQuality = .original, useBackgroundTransfer: Bool = true,
         chapters: [PlaybackChapter] = [], coverArtwork: Data? = nil,
         presentationMetadata: DownloadPresentationMetadata? = nil, estimatedBytes: Int64? = nil,
-        downloadFileItemID: String? = nil
+        downloadFileItemID: String? = nil,
+        requiresBackgroundTransfer: Bool = false
     ) {
         let id = "\(accountID)|\(itemID)"
         if let item = items.first(where: { $0.id == id }) {
@@ -405,7 +412,8 @@ final class DownloadLibrary {
                                 presentationMetadata: presentationMetadata, estimatedBytes: estimate,
                                 downloadFileItemID: downloadFileItemID, automaticKind: automatic ? automaticKind : nil)
         begin(transfer)
-        waitingDownloads.append(WaitingDownload(id: id, request: request, useBackgroundTransfer: useBackgroundTransfer))
+        waitingDownloads.append(WaitingDownload(id: id, request: request, useBackgroundTransfer: useBackgroundTransfer,
+                                                requiresBackgroundTransfer: requiresBackgroundTransfer))
         startWaitingDownloads()
     }
 
@@ -417,7 +425,8 @@ final class DownloadLibrary {
         while !waitingDownloads.isEmpty && transferDetails.count - waitingDownloads.count < limit {
             let next = waitingDownloads.removeFirst()
             guard let transfer = transferDetails[next.id] else { continue }
-            start(transfer, request: next.request, useBackgroundTransfer: next.useBackgroundTransfer)
+            start(transfer, request: next.request, useBackgroundTransfer: next.useBackgroundTransfer,
+                  requiresBackgroundTransfer: next.requiresBackgroundTransfer)
         }
     }
 
@@ -429,7 +438,8 @@ final class DownloadLibrary {
         startWaitingDownloads()
     }
 
-    private func start(_ transfer: Transfer, request: URLRequest, useBackgroundTransfer: Bool) {
+    private func start(_ transfer: Transfer, request: URLRequest, useBackgroundTransfer: Bool,
+                       requiresBackgroundTransfer: Bool) {
         let id = transfer.id
         let isLocal = request.url?.isFileURL == true
         let policy = networkPolicy
@@ -453,6 +463,10 @@ final class DownloadLibrary {
                 recordFailure(error, for: transfer)
                 end(transfer)
             }
+            return
+        }
+        guard !requiresBackgroundTransfer else {
+            end(transfer)
             return
         }
         tasks[id] = Task {
@@ -933,13 +947,35 @@ final class DownloadLibrary {
         return true
     }
 
-    func refreshFollowedEpisodes(session: ServerSession, onlySeriesID: String? = nil, canContinue: () -> Bool) async {
+    func canCheckFollowedEpisodesInBackground() async -> Bool {
+        let interface = wifiOnlyEnabled ? NWInterface.InterfaceType.wifi : nil
+        var path = OfflineDownloadConnection.changes(requiredInterface: interface).makeAsyncIterator()
+        guard await path.next() == true, !Task.isCancelled else { return false }
+        while wifiOnlyEnabled && wifiAvailability == .unknown {
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return false }
+        }
+        return networkPolicy.rejection == nil
+    }
+
+    private var availableBackgroundFollowSlots: Int {
+        guard background != nil, !drainingDownloads else { return 0 }
+        return max(0, DownloadQueuePolicy.effectiveLimit(maximumConcurrent()) - transferDetails.count)
+    }
+
+    func refreshFollowedEpisodes(session: ServerSession, onlySeriesID: String? = nil,
+                                 mode: FollowedEpisodeCheck = .foreground, canContinue: () -> Bool) async {
         guard session.kind == .jellyfin || session.kind == .emby, autoDownloadsEnabled, !Task.isCancelled, canContinue() else { return }
         let accountID = session.accountID
         let client = SmartDownloadClient(server: MediaServer(session: session))
-        let subscriptions = autoDownloadSubscriptions(for: accountID).filter { onlySeriesID == nil || $0.seriesID == onlySeriesID }
+        let subscriptions = autoDownloadSubscriptions(for: accountID).filter {
+            (onlySeriesID == nil || $0.seriesID == onlySeriesID) && (mode == .foreground || $0.quality == .original)
+        }
         for subscription in subscriptions {
             guard autoDownloadsEnabled, !Task.isCancelled, canContinue() else { return }
+            if mode == .background {
+                guard availableBackgroundFollowSlots > 0, networkPolicy.rejection == nil,
+                      canUseBackgroundTransfer(for: URLRequest(url: session.baseURL)) else { return }
+            }
             let seriesID = subscription.seriesID
             let identity = subscription.identity
             guard autoDownloadSubscription(seriesID: seriesID, accountID: accountID)?.identity == identity,
@@ -950,17 +986,21 @@ final class DownloadLibrary {
                 continue
             }
             do {
-                let episodes = try await client.followedEpisodes(for: seriesID)
+                let episodes = try await client.followedEpisodes(for: seriesID, wifiOnly: mode == .background && wifiOnlyEnabled)
                 try Task.checkCancellation()
                 guard autoDownloadsEnabled, canContinue(),
                       autoDownloadSubscription(seriesID: seriesID, accountID: accountID)?.identity == identity else { continue }
+                if mode == .background {
+                    guard availableBackgroundFollowSlots > 0, networkPolicy.rejection == nil else { return }
+                }
                 setAutomaticError(nil, kind: .followedSeries, seriesID: seriesID, accountID: accountID)
                 let saved = Set(items(for: accountID).compactMap(\.itemID))
                 let inFlight = Set(transferDetails.values.filter { $0.accountID == accountID }.map(\.itemID))
                 let plan = AutoDownloadPlanner.plan(episodes: episodes, followedAt: subscription.createdAt, now: .now,
                                                     downloadedIDs: saved, inFlightIDs: inFlight, keepUnwatched: followKeepUnwatched())
                 let queued = enqueueAutomaticEpisodes(plan.map(\.media), seriesID: seriesID, seriesTitle: subscription.title,
-                                                      quality: subscription.quality, kind: .followedSeries, client: client)
+                                                      quality: subscription.quality, kind: .followedSeries, client: client,
+                                                      requiresBackgroundTransfer: mode == .background)
                 let error = automaticErrors[.followedSeries]?[accountID]?[seriesID]
                 recordFollowedCheck(for: identity, queued: queued, error: error)
             } catch where Task.isCancelled {
@@ -1209,7 +1249,8 @@ final class DownloadLibrary {
 
     @discardableResult
     private func enqueueAutomaticEpisodes(_ episodes: [SmartDownloadEpisode], seriesID: String, seriesTitle: String,
-                                          quality: OfflineDownloadQuality, kind: AutomaticDownloadKind, client: SmartDownloadClient) -> Int {
+                                          quality: OfflineDownloadQuality, kind: AutomaticDownloadKind, client: SmartDownloadClient,
+                                          requiresBackgroundTransfer: Bool = false) -> Int {
         let accountID = client.server.session.accountID
         let candidates: [(episode: SmartDownloadEpisode, prepared: SmartDownloadClient.PreparedDownload)] =
             episodes.compactMap { episode in
@@ -1231,7 +1272,8 @@ final class DownloadLibrary {
         setStorageHold(hold, kind: kind, seriesID: seriesID, accountID: accountID)
         guard ready > 0 else { return 0 }
 
-        let scheduled = candidates.prefix(ready)
+        let count = requiresBackgroundTransfer ? min(ready, availableBackgroundFollowSlots) : ready
+        let scheduled = candidates.prefix(count)
         whileHoldingDownloads {
             for (episode, prepared) in scheduled {
                 download(
@@ -1240,7 +1282,8 @@ final class DownloadLibrary {
                     automaticKind: kind, episodeMetadata: DownloadEpisodeMetadata(seriesName: seriesTitle,
                                                                                   season: episode.season, episode: episode.number),
                     mediaSourceID: prepared.mediaSourceID, quality: prepared.quality, useBackgroundTransfer: prepared.useBackgroundTransfer,
-                    presentationMetadata: episode.presentationMetadata, estimatedBytes: prepared.estimatedBytes
+                    presentationMetadata: episode.presentationMetadata, estimatedBytes: prepared.estimatedBytes,
+                    requiresBackgroundTransfer: requiresBackgroundTransfer
                 )
             }
         }

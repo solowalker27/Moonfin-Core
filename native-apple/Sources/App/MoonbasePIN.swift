@@ -29,6 +29,15 @@ struct MoonbasePINClient: Sendable {
         }
     }
 
+    func permitsBackgroundAccess() async throws -> Bool {
+        guard let reply = try await send(path) else { return false }
+        switch reply.response.statusCode {
+        case 200: return reply.payload?.enabled == false
+        case 404: return true
+        default: return false
+        }
+    }
+
     func verify(_ pin: String) async throws -> Verdict {
         guard let reply = try await send(path + ["Verify"], method: "POST", fields: ["pin": pin]) else {
             return .unavailable

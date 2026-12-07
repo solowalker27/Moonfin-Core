@@ -176,6 +176,10 @@ Run `python3 native-apple/Integration/run-screensaver-artwork-fixture.py` and se
 
 Run `python3 native-apple/Integration/run-download-volume-fixture.py` and pass its loopback URL as `TEST_RUNNER_MOONFIN_DOWNLOAD_VOLUME_FIXTURE_URL` to `MoonfinNativeUITests/DownloadVolumeStorageUITests`. The fixture advertises an oversized file, verifies the visible refusal, and serves a separate small file for offline playback. The signed iOS product bundles the [Apple disk-space reason](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype) for this local check.
 
+## Auto-download background refresh
+
+Run `AutoDownloadBackgroundRefreshTests` and `AutoDownloadBackgroundFollowTests` for the scheduler, expiration and authorized Original-transfer contract. Signed simulator tests also check the app bundle and persisted opt-in. Observe system-granted launches separately on a device. [Apple background task documentation](https://developer.apple.com/documentation/uikit/using-background-tasks-to-update-your-app)
+
 ## Auto-download newly added episodes fixture
 
 Run `python3 native-apple/Integration/run-auto-download-fixture.py` and pass its loopback URL as `TEST_RUNNER_MOONFIN_AUTO_DOWNLOAD_FIXTURE_URL` to `MoonfinNativeUITests/AutoDownloadSubscriptionsUITests`. The signed fixture follows a series, adds eligible episodes after relaunch, and verifies that stopping the subscription keeps saved files and prevents new transfers.

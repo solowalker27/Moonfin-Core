@@ -169,6 +169,74 @@ final class AutoDownloadSubscriptionsUITests: XCTestCase {
     }
 
     @MainActor
+    func testBackgroundRefreshIsOptInAndRemainsPausedWithAutoDownloadOff() throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_AUTO_DOWNLOAD_FIXTURE_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Auto-download series fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], "viewer")] {
+            revealLoginControl(field, in: app)
+            tap(field, in: app)
+            field.typeText(value)
+        }
+        let signIn = app.buttons["login.signIn"]
+        revealLoginControl(signIn, in: app)
+        tap(signIn, in: app)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
+        let automatic = app.switches["settings.downloads.auto.enabled"].firstMatch
+        let refresh = app.switches["settings.downloads.auto.background"].firstMatch
+
+        func openBackgroundPreference() {
+            selectTab("Settings", in: app)
+            let link = app.buttons["settings.downloads"].firstMatch
+            for _ in 0..<9 where !link.isHittable { app.swipeUp() }
+            tap(link, in: app)
+            for _ in 0..<7 where !automatic.isHittable || !refresh.exists { app.swipeUp() }
+            XCTAssertTrue(automatic.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(refresh.waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        func set(_ option: XCUIElement, to enabled: Bool) {
+            let value = enabled ? "1" : "0"
+            guard option.value as? String != value else { return }
+            XCTAssertTrue(option.isHittable, app.debugDescription)
+            let control = option.switches.firstMatch
+            if control.isHittable {
+                control.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            } else {
+                option.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+            }
+            let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: option)
+            XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 4), .completed, app.debugDescription)
+        }
+
+        openBackgroundPreference()
+        let previousAuto = automatic.value as? String == "1"
+        let previousRefresh = refresh.value as? String == "1"
+        set(automatic, to: true)
+        set(refresh, to: false)
+        set(refresh, to: true)
+        set(automatic, to: false)
+        XCTAssertFalse(refresh.isEnabled)
+
+        app.terminate()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "lastUsed"]
+        app.launch()
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
+        openBackgroundPreference()
+        XCTAssertEqual(refresh.value as? String, "1")
+        XCTAssertFalse(refresh.isEnabled)
+        set(automatic, to: true)
+        XCTAssertTrue(refresh.isEnabled)
+        set(refresh, to: previousRefresh)
+        set(automatic, to: previousAuto)
+    }
+
+    @MainActor
     private func waitForRow(_ row: XCUIElement, text: String, in app: XCUIApplication) async throws {
         for _ in 0..<18 where !rowText(row).localizedCaseInsensitiveContains(text) {
             try await Task.sleep(for: .milliseconds(350))

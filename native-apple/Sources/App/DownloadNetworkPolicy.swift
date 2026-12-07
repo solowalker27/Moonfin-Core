@@ -38,6 +38,7 @@ struct DownloadSettingsView: View {
     @AppStorage(DownloadQueuePolicy.preferenceKey) private var maximumConcurrent = DownloadQueuePolicy.defaultLimit
     @AppStorage(OfflineDownloadQuality.smartDefaultKey) private var smartDefaultQuality = OfflineDownloadQuality.original.rawValue
     @AppStorage(AutoDownloadPreferences.enabledKey) private var autoDownloadsEnabled = true
+    @AppStorage(AutoDownloadBackgroundRefresh.enabledKey) private var backgroundRefreshEnabled = false
     @AppStorage(AutoDownloadPreferences.keepUnwatchedKey) private var keepUnwatched = AutoDownloadPlanner.defaultKeepUnwatched
 
     private var qualitySelection: Binding<OfflineDownloadQuality> {
@@ -93,6 +94,9 @@ struct DownloadSettingsView: View {
             Section {
                 Toggle("Auto-download New Episodes", isOn: $autoDownloadsEnabled)
                     .accessibilityIdentifier("settings.downloads.auto.enabled")
+                Toggle("Background App Refresh", isOn: $backgroundRefreshEnabled)
+                    .disabled(!autoDownloadsEnabled)
+                    .accessibilityIdentifier("settings.downloads.auto.background")
                 Picker("Unwatched Episodes to Keep", selection: $keepUnwatched) {
                     ForEach(AutoDownloadPreferences.keepUnwatchedChoices, id: \.self) { count in
                         Text(count == 0 ? String(localized: "Keep All") : count.formatted()).tag(count)
@@ -101,7 +105,7 @@ struct DownloadSettingsView: View {
                 .pickerStyle(.menu)
                 .accessibilityIdentifier("settings.downloads.auto.keepUnwatched")
             } footer: {
-                Text("Each followed series uses its chosen quality. Pausing Auto-download keeps your followed series and saved episodes.")
+                Text("Pausing keeps your followed series and saved episodes. Background checks require an Original-quality series and a saved profile that opens without a PIN. iOS chooses when to check.")
             }
         }
         .navigationTitle("Download Settings")

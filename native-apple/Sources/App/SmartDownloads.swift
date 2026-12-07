@@ -199,17 +199,18 @@ struct SmartDownloadClient {
         try await episodes(for: seriesID, fields: "MediaSources")
     }
 
-    func followedEpisodes(for seriesID: String) async throws -> [AutoDownloadEpisode] {
-        try await episodes(for: seriesID, fields: "MediaSources,DateCreated")
+    func followedEpisodes(for seriesID: String, wifiOnly: Bool = false) async throws -> [AutoDownloadEpisode] {
+        try await episodes(for: seriesID, fields: "MediaSources,DateCreated", wifiOnly: wifiOnly)
     }
 
-    private func episodes<Episode: Decodable>(for seriesID: String, fields: String) async throws -> [Episode] {
-        let request = try server.request(path: ["Shows", seriesID, "Episodes"], query: [
+    private func episodes<Episode: Decodable>(for seriesID: String, fields: String, wifiOnly: Bool = false) async throws -> [Episode] {
+        var request = try server.request(path: ["Shows", seriesID, "Episodes"], query: [
             URLQueryItem(name: "UserId", value: server.session.userID),
             URLQueryItem(name: "EnableUserData", value: "true"),
             URLQueryItem(name: "EnableImages", value: "false"),
             URLQueryItem(name: "Fields", value: fields)
         ])
+        if wifiOnly { request.allowsCellularAccess = false }
         let data = try await server.send(request)
         return try JSONDecoder().decode(EpisodePage<Episode>.self, from: data).items
     }

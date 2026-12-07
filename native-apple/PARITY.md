@@ -157,6 +157,7 @@ The fixture-based UI suite runs without a media server. The translated scenarios
 | Seerr server shelves | A signed iPhone fixture browsed a server-managed shelf across two pages, verified the blocklist and disabled-row handling, then pinned and opened the shelf from Home. |
 | Active Downloads transfer progress | Signed iPhone and iPad tests showed byte counts, measured transfer rate and estimated time remaining for a paced download. Rate and ETA expired during a stall while the byte count stayed visible. A queued download with unknown length started without an estimate. |
 | Download transfer queue | Signed iPhone and iPad tests reopened the one-slot setting, showed a second transfer waiting, and canceled it before any media request. The iPad fixture also verified that a recovered active transfer occupied its slot. |
+| Auto-download background checks | Signed iPhone and iPad verified the opt-in setting. Simulator contract tests covered scheduling, expiration, protected-data and profile gates, and handing eligible Original transfers to the native background service. System-granted launches remain a device check. |
 | Auto-download pause and check status | Signed iPhone and iPad tests kept followed series and their last check while paused, then queued eligible Originals on Check Now. Both preserved the accepted count after relaunch. |
 | Auto-download newly added episodes | Signed iPhone and iPad followed a series at a pinned quality, reopened the subscription and downloaded only eligible newly added episodes. The fixtures verified authorized requests, an explicit Stop Following, and offline playback of the retained files. Foreground checks can hand eligible originals to the native background transfer service. |
 | Smart Downloads storage ordering | Signed iPhone and iPad tests held both episodes when the first would not fit, started neither transfer during a repeat check, and downloaded both in order after raising the limit. Focused tests covered an admission-time capacity change and existing manual files. |
@@ -207,6 +208,8 @@ The signed iPhone suite on `4571d6420` passed 1,202 unit tests and two UI tests 
 The arm64 iPhone and iPad Release product at `5cf00cac7` compiled against the device SDK with the Voice Search microphone description and disk-space reason present in the app bundle.
 
 ## Live Jellyfin verification
+
+The signed native catalog at `baf6b146d` found the title on stock Jellyfin 12.4, resumed through its real EDL after a five-second rewind, and reported the original source clock.
 
 The signed iPhone build at `3e05b03ef` passed all 18 stock Jellyfin 12.4 tests with EDL after the storage-aware Smart Downloads planner shipped.
 

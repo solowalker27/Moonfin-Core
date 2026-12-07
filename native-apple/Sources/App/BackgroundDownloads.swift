@@ -129,6 +129,7 @@ extension BackgroundDownloadSession: BackgroundDownloadTransport {
 final class MoonfinDownloadAppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?)
         -> Bool {
+        AutoDownloadBackgroundRefresh.shared.register()
         SeerrSystemNotifications.shared.configure()
         return true
     }
