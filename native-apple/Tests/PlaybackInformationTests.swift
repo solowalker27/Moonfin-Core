@@ -16,6 +16,100 @@ final class PlaybackInformationTests: XCTestCase {
         XCTAssertFalse(String(describing: information).contains("media.example.net"))
     }
 
+    // Jellyfin 12.4 only binds TranscodingInfo to a device, so this presentation uses the installed route.
+    func testJellyfinPreparedRouteDoesNotClaimEncodingFromOfferedCodecsOrReasons() throws {
+        let information = try preparedInformation(
+            query: "VideoCodec=h264,hevc&AudioCodec=eac3,aac&VideoBitrate=3808000&TranscodeReasons=ContainerNotSupported&api_key=fixture-private"
+        )
+        XCTAssertEqual(information.displayedMethod(for: .jellyfin), "Server Stream")
+        XCTAssertEqual(information.output?.videoCodec, "H.264, HEVC")
+        XCTAssertEqual(information.output?.audioCodec, "Dolby Digital Plus, AAC")
+        XCTAssertEqual(information.output?.videoBitRate, 3_808_000)
+        XCTAssertEqual(information.transcodeReasons, ["Container is unsupported"])
+        XCTAssertFalse(String(describing: information).contains("fixture-private"))
+    }
+
+    func testJellyfinKeepsKnownDirectMethodsAndOtherProvidersUnchanged() throws {
+        for (rawMethod, expected) in [("DirectPlay", "Direct Play"), ("DirectStream", "Direct Stream")] {
+            let information = PlaybackInformation(method: rawMethod)
+            XCTAssertEqual(information.displayedMethod(for: .jellyfin), expected)
+            XCTAssertNil(information.output)
+        }
+        let prepared = try preparedInformation(query: "VideoCodec=h264&AudioCodec=aac")
+        let unaffectedProviders: [ServerKind?] = [.emby, .plex, nil]
+        for provider in unaffectedProviders {
+            XCTAssertEqual(prepared.displayedMethod(for: provider), "Transcoding")
+        }
+    }
+
+    func testStockJellyfinRoutesThatExplicitlyDisallowCopyKeepTranscoding() throws {
+        let routes = [
+            ("/jellyfin/Videos/title/master.m3u8", "VideoCodec=h264,hevc&allowVideoStreamCopy=false"),
+            ("/jellyfin/Videos/title/main.m3u8", "AudioCodec=aac&AllowAudioStreamCopy=FALSE"),
+            ("/jellyfin/Videos/title/stream.mp4", "VideoCodec=h264&allowVideoStreamCopy=false&Static=false"),
+            ("/jellyfin/Audio/title/stream.mp3", "AudioCodec=mp3&AllowAudioStreamCopy=false"),
+        ]
+        for (route, query) in routes {
+            let information = try preparedInformation(path: route, query: query)
+            XCTAssertEqual(information.displayedMethod(for: .jellyfin), "Transcoding", route)
+        }
+    }
+
+    func testJellyfinKeepsUncertainOrContradictoryOutputAsServerStream() throws {
+        let queries = [
+            "VideoCodec=h264&AllowVideoStreamCopy=true",
+            "VideoCodec=h264&AllowVideoStreamCopy=false&allowvideostreamcopy=true",
+            "VideoCodec=h264&videocodec=copy&AllowVideoStreamCopy=false",
+            "VideoCodec=copy,h264&AllowVideoStreamCopy=false",
+            "VideoCodec=&AllowVideoStreamCopy=false",
+            "AudioCodec=aac&AllowVideoStreamCopy=false",
+            "VideoCodec=h264&AllowVideoStreamCopy=false&Static=true",
+            "VideoCodec=h264&AllowVideoStreamCopy=false&Static=false&static=true",
+            "VideoCodec=h264,,hevc&AllowVideoStreamCopy=false",
+            "AudioCodec=aac&AllowAudioStreamCopy=false&AudioStreamIndex=-1",
+            "AudioCodec=aac&AllowAudioStreamCopy=false&AudioStreamIndex=2",
+            "VideoCodec=h264&AllowVideoStreamCopy=false&VideoStreamIndex=-1",
+        ]
+        for query in queries {
+            let information = try preparedInformation(query: query)
+            XCTAssertEqual(information.displayedMethod(for: .jellyfin), "Server Stream", query)
+        }
+        let unknownRoute = try preparedInformation(path: "/jellyfin/relay/master.m3u8",
+                                                   query: "VideoCodec=h264&AllowVideoStreamCopy=false")
+        let unknownAudio = try preparedInformation(path: "/jellyfin/Audio/title/stream.mp3",
+                                                   query: "VideoCodec=h264&AllowVideoStreamCopy=false")
+        let noSourceTrack = try preparedInformation(query: "VideoCodec=h264&AllowVideoStreamCopy=false",
+                                                     includeSource: false)
+        for information in [unknownRoute, unknownAudio, noSourceTrack] {
+            XCTAssertEqual(information.displayedMethod(for: .jellyfin), "Server Stream")
+        }
+    }
+
+    func testJellyfinPresentationLeavesCaptionProfileEvidenceUnchanged() throws {
+        let direct = try preparedInformation(method: "DirectPlay", query: "")
+        let prepared = try preparedInformation(query: "VideoCodec=hevc")
+        XCTAssertEqual(direct.displayedMethod(for: .jellyfin), "Direct Play")
+        XCTAssertEqual(prepared.displayedMethod(for: .jellyfin), "Server Stream")
+        XCTAssertTrue(direct.usesHDRCaptionProfile)
+        XCTAssertFalse(prepared.usesHDRCaptionProfile)
+        XCTAssertEqual(prepared.video?.range, "HDR10")
+    }
+
+    private func preparedInformation(method: String = "Transcode",
+                                     path: String = "/jellyfin/Videos/title/master.m3u8",
+                                     query: String, includeSource: Bool = true) throws -> PlaybackInformation {
+        let url = try XCTUnwrap(URL(string: "https://jellyfin.example.invalid" + path + "?" + query))
+        let metadata = #"""
+        {"MediaStreams":[
+            {"Type":"Video","Index":0,"Codec":"hevc","VideoRangeType":"HDR10"},
+            {"Type":"Audio","Index":1,"Codec":"aac","Channels":6}
+        ]}
+        """#
+        let source = includeSource
+            ? try JSONDecoder().decode(PlaybackInformation.Source.self, from: Data(metadata.utf8)) : nil
+        return PlaybackInformation(method: method, streamURL: url, source: source)
+    }
+
     func testResolverDescribesTheSelectedVersionAndIgnoresMalformedTrackDetails() async throws {
         let url = try XCTUnwrap(URL(string: "https://media.example.net/jellyfin"))
         let request = PlaybackRequest(title: "Movie", itemID: "film", serverURL: url, userID: "viewer",

@@ -9,6 +9,7 @@ struct PlaybackInformation {
     let transcodeReasons: [String]
     let output: TranscodeOutput?
     private let isTranscoding: Bool
+    private let jellyfinRouteRequiresEncoding: Bool
     private var tracks: [Track]
 
     var video: Track? { tracks.first { $0.kind == .video } }
@@ -30,6 +31,9 @@ struct PlaybackInformation {
         tracks = source?.tracks ?? []
 
         let query = streamURL.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems } ?? []
+        jellyfinRouteRequiresEncoding = isTranscoding && Self.jellyfinRequiresEncoding(
+            route: streamURL, query: query, inputTracks: source?.tracks ?? []
+        )
         if isTranscoding {
             let rawReasons = query.first { $0.name.caseInsensitiveCompare("TranscodeReasons") == .orderedSame }?.value
             transcodeReasons = Self.reasons(rawReasons)
@@ -38,6 +42,55 @@ struct PlaybackInformation {
             transcodeReasons = []
             output = nil
         }
+    }
+
+    func displayedMethod(for provider: ServerKind?) -> String {
+        // Jellyfin can copy streams through TranscodingUrl. Codec lists describe the requested output.
+        if provider == .jellyfin, isTranscoding, !jellyfinRouteRequiresEncoding {
+            return String(localized: "Server Stream")
+        }
+        return methodTitle
+    }
+
+    private static func jellyfinRequiresEncoding(route: URL?, query: [URLQueryItem], inputTracks: [Track]) -> Bool {
+        guard let components = route?.pathComponents.suffix(3), components.count == 3,
+              let group = components.first?.lowercased(), group == "videos" || group == "audio",
+              let endpoint = components.last?.lowercased(),
+              endpoint == "master.m3u8" || endpoint == "main.m3u8" || endpoint == "stream" || endpoint.hasPrefix("stream.") else {
+            return false
+        }
+
+        func values(_ name: String) -> [URLQueryItem] {
+            query.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+        }
+        func uniqueValue(_ name: String) -> String? {
+            let matches = values(name)
+            return matches.count == 1 ? nonempty(matches.first?.value) : nil
+        }
+        let staticValues = values("Static")
+        guard staticValues.isEmpty || uniqueValue("Static")?.lowercased() == "false" else { return false }
+
+        func disablesCopy(of stream: String) -> Bool {
+            guard uniqueValue("Allow\(stream)StreamCopy")?.lowercased() == "false",
+                  let offered = uniqueValue("\(stream)Codec") else { return false }
+            return offered.split(separator: ",", omittingEmptySubsequences: false).allSatisfy { component in
+                guard let codec = nonempty(String(component)), codec.caseInsensitiveCompare("copy") != .orderedSame else {
+                    return false
+                }
+                return codec.range(of: #"^[A-Za-z0-9_-]{1,32}$"#, options: .regularExpression) != nil
+            }
+        }
+
+        func selectsTrack(_ kind: Track.Kind, indexParameter: String) -> Bool {
+            guard !values(indexParameter).isEmpty else { return inputTracks.contains { $0.kind == kind } }
+            guard let index = uniqueValue(indexParameter).flatMap(Int.init) else { return false }
+            return inputTracks.contains { $0.kind == kind && $0.id == index }
+        }
+
+        let requiresVideoEncoding = group == "videos"
+            && selectsTrack(.video, indexParameter: "VideoStreamIndex") && disablesCopy(of: "Video")
+        let requiresAudioEncoding = selectsTrack(.audio, indexParameter: "AudioStreamIndex") && disablesCopy(of: "Audio")
+        return requiresVideoEncoding || requiresAudioEncoding
     }
 
     func addingAssetTracks(_ asset: AVAsset, includeVideo: Bool = true) async -> Self {

@@ -4,12 +4,14 @@ struct PlaybackInformationView: View {
     @Environment(\.dismiss) private var dismiss
     let session: NativePlayerSession
 
+    private var isJellyfin: Bool { session.request.serverKind == .jellyfin }
+
     var body: some View {
         NavigationStack {
             if let information = session.playbackInformation {
                 Form {
                     Section("Playback") {
-                        row("Method", information.methodTitle, id: "method")
+                        row("Method", information.displayedMethod(for: session.request.serverKind), id: "method")
                         row("Container", information.container, id: "container")
                         row("Source Bitrate", bitrate(information.bitRate), id: "sourceBitrate")
                         row("File Size", information.size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) },
@@ -44,19 +46,16 @@ struct PlaybackInformationView: View {
                     }
 
                     if let output = information.output {
-                        Section("Requested Transcode Output") {
-                            row("Video Codec", output.videoCodec, id: "outputVideoCodec")
-                            row("Audio Codec", output.audioCodec, id: "outputAudioCodec")
-                            row("Video Bitrate", bitrate(output.videoBitRate), id: "outputVideoBitrate")
-                            row("Audio Bitrate", bitrate(output.audioBitRate), id: "outputAudioBitrate")
-                        }
+                        requestedOutput(output)
                     }
 
                     if !information.transcodeReasons.isEmpty {
-                        Section("Transcode Reasons") {
+                        Section {
                             ForEach(information.transcodeReasons, id: \.self) { reason in
                                 Text(verbatim: reason)
                             }
+                        } header: {
+                            if isJellyfin { Text("Stream Reasons") } else { Text("Transcode Reasons") }
                         }
                     }
                 }
@@ -67,6 +66,18 @@ struct PlaybackInformationView: View {
                     }
                 }
             }
+        }
+    }
+
+    private func requestedOutput(_ output: PlaybackInformation.TranscodeOutput) -> some View {
+        let title: LocalizedStringKey = isJellyfin ? "Requested Output" : "Requested Transcode Output"
+        let videoCodec: LocalizedStringKey = isJellyfin ? "Offered Video Codecs" : "Video Codec"
+        let audioCodec: LocalizedStringKey = isJellyfin ? "Offered Audio Codecs" : "Audio Codec"
+        return Section(title) {
+            row(videoCodec, output.videoCodec, id: "outputVideoCodec")
+            row(audioCodec, output.audioCodec, id: "outputAudioCodec")
+            row("Video Bitrate", bitrate(output.videoBitRate), id: "outputVideoBitrate")
+            row("Audio Bitrate", bitrate(output.audioBitRate), id: "outputAudioBitrate")
         }
     }
 

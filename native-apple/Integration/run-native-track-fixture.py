@@ -95,6 +95,18 @@ class Fixture(BaseHTTPRequestHandler):
         return getattr(self.server, "title_chapters", False)
 
     @property
+    def premiere_media(self):
+        return getattr(self.server, "premiere_media", False)
+
+    @property
+    def premiere_tracks(self):
+        return getattr(self.server, "premiere_tracks", False)
+
+    @property
+    def playback_information(self):
+        return getattr(self.server, "playback_information", False)
+
+    @property
     def standard_source(self):
         return CHAPTER_STANDARD if self.title_chapters else SOURCE
 
@@ -117,6 +129,12 @@ class Fixture(BaseHTTPRequestHandler):
 
     def data(self, payload):
         self.reply(200, json.dumps(payload).encode())
+
+    def log_request(self, code="-", size="-"):
+        if self.playback_information:
+            self.log_message('"%s %s %s" %s %s', self.command, urlsplit(self.path).path, self.request_version, code, size)
+        else:
+            super().log_request(code, size)
 
     def authorized(self):
         return f'Token="{TOKEN}"' in self.headers.get("Authorization", "")
@@ -142,6 +160,12 @@ class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
         route = urlsplit(self.path)
         query = parse_qs(route.query)
+        if self.playback_information and route.path == "/fixture/playback-information":
+            with self.server.playback_information_lock:
+                return self.data({
+                    "manifestReads": self.server.playback_information_manifest_reads,
+                    "sessionReads": self.server.playback_information_session_reads,
+                })
         if self.title_chapters and route.path == "/fixture/title-chapters":
             with self.server.chapter_lock:
                 return self.data({"startReports": self.server.chapter_reports, "edlSources": self.server.chapter_edl_sources})
@@ -149,20 +173,28 @@ class Fixture(BaseHTTPRequestHandler):
             return self.serve_movie()
         if route.path == "/System/Info/Public":
             return self.data({"ServerName": "Native Track Fixture"})
-        if self.server.premiere_tracks and route.path.startswith(f"/Videos/{ITEM}/"):
+        if (self.premiere_tracks or self.playback_information) and route.path.startswith(f"/Videos/{ITEM}/"):
             name = route.path.rsplit("/", 1)[-1]
+            source = self.standard_source if self.playback_information else self.alternate_source
             rendition = self.server.renditions.get(name)
             if (rendition and query.get("api_key") == [TOKEN] and query.get("PlaySessionId") == [SESSION]
-                    and query.get("MediaSourceId") == [self.alternate_source]):
+                    and query.get("MediaSourceId") == [source]):
+                if self.playback_information and name == "master.m3u8":
+                    with self.server.playback_information_lock:
+                        self.server.playback_information_manifest_reads += 1
                 mime = "application/vnd.apple.mpegurl" if name.endswith(".m3u8") else "video/mp2t"
                 return self.serve_movie(rendition, mime)
             return self.reply(422)
         if route.path == f"/Videos/{ITEM}/stream" and query.get("api_key") == [TOKEN]:
-            expected_source = self.alternate_source if self.server.premiere_media else self.standard_source
+            expected_source = self.alternate_source if self.premiere_media else self.standard_source
             if query.get("PlaySessionId") == [SESSION] and query.get("MediaSourceId") == [expected_source]:
                 return self.serve_movie()
         if not self.authorized():
             return self.reply(401)
+        if self.playback_information and route.path == "/Sessions":
+            with self.server.playback_information_lock:
+                self.server.playback_information_session_reads += 1
+            return self.data([])
         if self.title_chapters and route.path == f"/Plugins/Edl/ByItem/{ITEM}":
             source = query.get("mediaSourceId", [""])[0]
             with self.server.chapter_lock:
@@ -170,9 +202,9 @@ class Fixture(BaseHTTPRequestHandler):
             return self.reply(200, b"18 24 0\n", "text/plain") if source == self.alternate_source else self.reply(422)
         if route.path == f"/Users/viewer/Items/{ITEM}":
             fields = set(query.get("Fields", [""])[0].split(","))
-            if self.server.premiere_media and "Chapters" not in fields and not {"MediaSources", "MediaStreams"} <= fields:
+            if self.premiere_media and "Chapters" not in fields and not {"MediaSources", "MediaStreams"} <= fields:
                 return self.reply(422)
-            return self.data(self.premiere_title() if self.server.premiere_media else TITLE)
+            return self.data(self.premiere_title() if self.premiere_media else TITLE)
         if route.path == "/Users/viewer/Items" and query.get("SearchTerm") == [TITLE["Name"]]:
             return self.data({"Items": [TITLE], "TotalRecordCount": 1})
         if route.path.endswith("/Latest"):
@@ -189,10 +221,19 @@ class Fixture(BaseHTTPRequestHandler):
         if not self.authorized():
             return self.reply(401)
         if route == f"/Items/{ITEM}/PlaybackInfo":
-            if self.server.premiere_tracks:
+            if self.playback_information:
+                options = urlencode({"VideoCodec": "h264,hevc", "AudioCodec": "eac3,aac",
+                                     "TranscodeReasons": "ContainerNotSupported"})
+                return self.data({"PlaySessionId": SESSION, "MediaSources": [{
+                    "Id": self.standard_source, "Container": "mpegts", "SupportsDirectPlay": False,
+                    "TranscodingUrl": f"/Videos/{ITEM}/master.m3u8?{options}", "RunTimeTicks": TITLE["RunTimeTicks"],
+                    "MediaStreams": [{"Type": "Video", "Index": 0, "Codec": "h264"},
+                                     {"Type": "Audio", "Index": 2, "Codec": "aac", "Channels": 1}],
+                }]})
+            if self.premiere_tracks:
                 return self.play_track_choices(payload)
-            source = self.alternate_source if self.server.premiere_media else self.standard_source
-            if self.server.premiere_media and payload.get("MediaSourceId") != source:
+            source = self.alternate_source if self.premiere_media else self.standard_source
+            if self.premiere_media and payload.get("MediaSourceId") != source:
                 return self.reply(422)
             return self.data({"PlaySessionId": SESSION, "MediaSources": [{
                 "Id": source, "Container": "mp4", "SupportsDirectPlay": True, "RunTimeTicks": TITLE["RunTimeTicks"],
@@ -233,7 +274,7 @@ class Fixture(BaseHTTPRequestHandler):
                                        "Language": "jpn", "Channels": 1},
                               {"Type": "Subtitle", "Index": 3, "Codec": "mov_text", "Language": "eng"}]},
         ]}
-        if self.server.premiere_tracks:
+        if self.premiere_tracks:
             title["MediaSources"][0]["MediaStreams"].append(
                 {"Type": "Subtitle", "Index": 3, "Codec": "mov_text", "Title": "Standard English Captions", "Language": "eng"})
             title["MediaSources"][1]["MediaStreams"].insert(1,
@@ -259,7 +300,10 @@ def main():
     parser.add_argument("--premiere-media", action="store_true")
     parser.add_argument("--premiere-tracks", action="store_true")
     parser.add_argument("--title-chapters", action="store_true")
+    parser.add_argument("--playback-information", action="store_true")
     args = parser.parse_args()
+    if args.playback_information and (args.premiere_media or args.premiere_tracks or args.title_chapters):
+        parser.error("Use --playback-information on its own.")
     with TemporaryDirectory(prefix="moonfin-native-tracks-") as work:
         with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
             folder = Path(work)
@@ -267,6 +311,13 @@ def main():
             server.premiere_media = args.premiere_media or args.premiere_tracks or args.title_chapters
             server.premiere_tracks = args.premiere_tracks
             server.title_chapters = args.title_chapters
+            server.playback_information = args.playback_information
+            if args.playback_information:
+                server.playback_information_lock = Lock()
+                server.playback_information_manifest_reads = 0
+                server.playback_information_session_reads = 0
+                server.renditions = fixture_renditions(folder, SOURCE)
+                server.renditions["master.m3u8"] = server.renditions["japanese-off.m3u8"]
             if args.title_chapters:
                 server.chapter_lock = Lock()
                 server.chapter_reports = []
