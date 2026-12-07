@@ -9,6 +9,11 @@ struct QueuePlayerView: View {
     @State private var queue: PlaybackQueue
     @State private var stillWatching = StillWatchingState()
     @State private var showsQueue = false
+    @State private var showsEpisodes = false
+    @State private var episodeBrowser: PlaybackEpisodeBrowser?
+    @State private var episodeStop: PlaybackEpisodeStop?
+    @State private var episodeTransition: Task<Void, Never>?
+    @State private var hasReplacedEpisodeQueue = false
     @State private var secondsRemaining = 0
     @State private var transportSignal: RemotePlaybackSignal?
     @State private var transportPlayerID: UUID?
@@ -25,6 +30,9 @@ struct QueuePlayerView: View {
     let screensaverCatalog: CatalogModel?
     let liveTVSession: ServerSession?
     let loadCinemaPrerolls: (@MainActor () async -> [PlaybackRequest])?
+    let episodeBrowserProfile: ServerSession?
+    let episodeBrowserAccess: @MainActor () -> Bool
+    let makeEpisodePlayback: ((MediaItem) -> PlaybackRequest)?
 
     private let autoplayDelay = 7
 
@@ -39,7 +47,10 @@ struct QueuePlayerView: View {
         remoteSignal: RemotePlaybackSignal? = nil,
         screensaverCatalog: CatalogModel? = nil,
         liveTVSession: ServerSession? = nil,
-        loadCinemaPrerolls: (@MainActor () async -> [PlaybackRequest])? = nil
+        loadCinemaPrerolls: (@MainActor () async -> [PlaybackRequest])? = nil,
+        episodeBrowserProfile: ServerSession? = nil,
+        episodeBrowserAccess: @escaping @MainActor () -> Bool = { false },
+        makeEpisodePlayback: ((MediaItem) -> PlaybackRequest)? = nil
     ) {
         _queue = State(initialValue: PlaybackQueue(request: request))
         _preparingCinema = State(initialValue: loadCinemaPrerolls != nil)
@@ -53,6 +64,9 @@ struct QueuePlayerView: View {
         self.screensaverCatalog = screensaverCatalog
         self.liveTVSession = liveTVSession
         self.loadCinemaPrerolls = loadCinemaPrerolls
+        self.episodeBrowserProfile = episodeBrowserProfile
+        self.episodeBrowserAccess = episodeBrowserAccess
+        self.makeEpisodePlayback = makeEpisodePlayback
     }
 
     var body: some View {
@@ -97,6 +111,7 @@ struct QueuePlayerView: View {
         let request = queue.current
         let playbackID = queue.playbackID
         let countdown = countdownPrompt
+        let browseRequest = episodeBrowserProfile.flatMap { PlaybackEpisodeBrowserRequest(playback: request, session: $0) }
         NativePlayerView(request: request, onFinish: {
             if request.cinemaPreroll != nil {
                 queue.advanceCinemaPreroll(playbackID: playbackID)
@@ -119,9 +134,12 @@ struct QueuePlayerView: View {
                guard queue.playbackID == playbackID, kidsModePolicy.allows(.liveTV) else { return }
                queue = PlaybackQueue(request: next)
            },
-           allowsKeyboardInput: !showsQueue && stillWatching.pending == nil,
+           allowsKeyboardInput: !showsQueue && !showsEpisodes && episodeTransition == nil && stillWatching.pending == nil,
            hasNextAudioItem: !queue.upcoming.isEmpty,
-           onShowQueue: queue.previous != nil || !queue.upcoming.isEmpty ? { showsQueue = true } : nil,
+           onShowQueue: episodeTransition == nil && (queue.previous != nil || !queue.upcoming.isEmpty) ? { showsQueue = true } : nil,
+           onShowEpisodes: browseRequest == nil || episodeTransition != nil || !episodeBrowserAccess() ? nil : { transport in
+               if let browseRequest, queue.playbackID == playbackID { openEpisodes(browseRequest, stop: transport) }
+           },
            onQueueStep: { action in
             guard queue.playbackID == playbackID else { return false }
             let changed = action == .next ? queue.playUpcoming(at: 0) : queue.playPrevious()
@@ -143,6 +161,12 @@ struct QueuePlayerView: View {
             }
         }
         .sheet(isPresented: $showsQueue) { queueSheet }
+        .sheet(isPresented: $showsEpisodes, onDismiss: finishDismissingEpisodes) {
+            if let episodeBrowser {
+                PlaybackEpisodeBrowserView(browser: episodeBrowser, onDismiss: { showsEpisodes = false },
+                                           onPick: switchEpisode)
+            }
+        }
         .alert("Still Watching?", isPresented: Binding(get: { stillWatching.pending != nil }, set: { _ in })) {
             Button("Continue") { resolveStillWatching(continueWatching: true) }
             Button("Stop", role: .cancel) { resolveStillWatching(continueWatching: false) }
@@ -152,8 +176,9 @@ struct QueuePlayerView: View {
         #endif
         .preferredColorScheme(.dark)
         .task {
+            guard !hasReplacedEpisodeQueue else { return }
             let upcoming = await loadUpcoming()
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, !hasReplacedEpisodeQueue else { return }
             queue.append(upcoming, allowRepeats: allowRepeats)
         }
         .task(id: countdown) {
@@ -165,7 +190,7 @@ struct QueuePlayerView: View {
             }
         }
         .onChange(of: remoteSignal) { _, signal in
-            guard let signal else { return }
+            guard let signal, episodeTransition == nil else { return }
             stillWatching.noteActivity()
             switch signal.command {
             case .next: _ = queue.playUpcoming(at: 0)
@@ -175,12 +200,55 @@ struct QueuePlayerView: View {
                 transportSignal = signal
             }
         }
+        .onChange(of: queue.playbackID) { _, _ in
+            if showsEpisodes {
+                showsEpisodes = false
+                finishDismissingEpisodes()
+            }
+        }
+        .onDisappear {
+            episodeTransition?.cancel()
+            episodeBrowser?.close()
+        }
+    }
+
+    private func openEpisodes(_ request: PlaybackEpisodeBrowserRequest, stop: PlaybackEpisodeStop) {
+        guard episodeBrowserAccess(), episodeTransition == nil else { return }
+        let browser = episodeBrowser.flatMap { $0.isFor(request) ? $0 : nil }
+            ?? PlaybackEpisodeBrowser(request: request, policy: kidsModePolicy, isCurrent: episodeBrowserAccess)
+        episodeBrowser = browser
+        episodeStop = stop
+        browser.open(request, policy: kidsModePolicy)
+        showsEpisodes = true
+    }
+
+    private func finishDismissingEpisodes() {
+        episodeBrowser?.close()
+        episodeStop = nil
+    }
+
+    private func switchEpisode(_ choice: PlaybackEpisodeSelection) {
+        guard episodeBrowserAccess(), episodeTransition == nil, let stop = episodeStop,
+              let makeEpisodePlayback, choice.episodes.indices.contains(choice.index) else { return }
+        let current = queue.playbackID
+        var requests = choice.episodes.map(makeEpisodePlayback)
+        requests[choice.index].resumeTicks = max(0, choice.episodes[choice.index].userData?.positionTicks ?? 0)
+        guard requests[choice.index].id != queue.current.id else { return }
+        showsEpisodes = false
+        episodeBrowser?.close()
+        episodeTransition = Task {
+            defer { episodeTransition = nil }
+            await stop.perform()
+            guard !Task.isCancelled, episodeBrowserAccess(), queue.playbackID == current else { return }
+            hasReplacedEpisodeQueue = true
+            if queue.replaceSeason(with: requests, startingAt: choice.index) { stillWatching.noteActivity() }
+        }
     }
 
     private var advancesWithoutCountdown: Bool { autoplay && queue.current.isAudio }
 
     private var countdownPrompt: PlaybackQueue.NextUp? {
-        guard autoplay, !showsQueue, stillWatching.pending == nil,
+        guard autoplay, !showsQueue, !showsEpisodes, episodeTransition == nil, stillWatching.pending == nil,
               advancesWithoutCountdown || scenePhase == .active else { return nil }
         return queue.nextUp
     }

@@ -27,6 +27,7 @@ struct PlaybackRequest: Identifiable {
     var unpauseRewind: PlaybackRewindInterval = .disabled
     var cinemaPreroll: CinemaPreroll? = nil
     var trackSelection: PlaybackTrackSelection? = nil
+    var episodeContext: PlaybackEpisodeContext? = nil
 
     var id: String { (serverURL?.absoluteString ?? "") + "#" + itemID }
 

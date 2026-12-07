@@ -381,7 +381,10 @@ struct MoonfinLibraryShell: View {
             },
             onFinish: playbackFinished, onPosition: playbackPositionChanged, onClose: onClose,
             remoteSignal: remoteSignal, screensaverCatalog: catalog, liveTVSession: session,
-            loadCinemaPrerolls: cinemaPrerollLoader(for: playback)
+            loadCinemaPrerolls: cinemaPrerollLoader(for: playback),
+            episodeBrowserProfile: session,
+            episodeBrowserAccess: { accounts.active == session && kidsModePolicy.allows(.play) },
+            makeEpisodePlayback: { makeRequest(for: $0, startAtBeginning: true) }
         )
         .environment(remoteVolume)
     }
@@ -612,7 +615,10 @@ struct MoonfinLibraryShell: View {
                 ? session.flatMap { MediaServer(session: $0).audiobookArtwork(for: item) } : nil,
             chapterStart: chapterStart
         )
-        if !synchronized { request.trackSelection = item.preferredTrackSelection }
+        if !synchronized {
+            request.trackSelection = item.preferredTrackSelection
+            request.episodeContext = PlaybackEpisodeContext(item: item)
+        }
         return request
     }
 

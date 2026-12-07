@@ -67,6 +67,7 @@ struct NativePlayerView: View {
     let allowsKeyboardInput: Bool
     let hasNextAudioItem: Bool
     let onShowQueue: (() -> Void)?
+    let onShowEpisodes: ((PlaybackEpisodeStop) -> Void)?
     let onQueueStep: ((PlaybackKeyboardAction) -> Bool)?
     let reserveCinemaSkip: (() -> Bool)?
 
@@ -85,6 +86,7 @@ struct NativePlayerView: View {
         allowsKeyboardInput: Bool = true,
         hasNextAudioItem: Bool = false,
         onShowQueue: (() -> Void)? = nil,
+        onShowEpisodes: ((PlaybackEpisodeStop) -> Void)? = nil,
         onQueueStep: ((PlaybackKeyboardAction) -> Bool)? = nil,
         reserveCinemaSkip: (() -> Bool)? = nil
     ) {
@@ -102,6 +104,7 @@ struct NativePlayerView: View {
         self.allowsKeyboardInput = allowsKeyboardInput
         self.hasNextAudioItem = hasNextAudioItem
         self.onShowQueue = onShowQueue
+        self.onShowEpisodes = onShowEpisodes
         self.onQueueStep = onQueueStep
         self.reserveCinemaSkip = reserveCinemaSkip
     }
@@ -199,6 +202,14 @@ struct NativePlayerView: View {
         }
         .overlay(alignment: .topLeading) {
             HStack {
+                #if os(iOS)
+                if canBrowseEpisodes {
+                    Button("Episodes", systemImage: "rectangle.stack.badge.play", action: openEpisodeBrowser)
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.glass)
+                        .accessibilityIdentifier("playback.episodes.open")
+                }
+                #endif
                 if offersNavigation {
                     Button {
                         session.pauseForNavigation()
@@ -551,11 +562,22 @@ struct NativePlayerView: View {
         }
         #else
         if !synchronized, !session.request.isLive, !session.request.isAudio {
-            TVVideoPlaybackSurface(player: session.player, speeds: session.videoPlaybackSpeedOptions)
+            TVVideoPlaybackSurface(player: session.player, speeds: session.videoPlaybackSpeedOptions,
+                                   onOpenEpisodes: canBrowseEpisodes ? openEpisodeBrowser : nil)
         } else {
             VideoPlayer(player: session.player)
         }
         #endif
+    }
+
+    private var canBrowseEpisodes: Bool {
+        !synchronized && onShowEpisodes != nil && !session.isLoading && session.prompt == nil
+    }
+
+    private func openEpisodeBrowser() {
+        guard canBrowseEpisodes else { return }
+        let session = session
+        onShowEpisodes?(PlaybackEpisodeStop { await session.stopAndWaitForReporting() })
     }
 
     #if os(iOS)

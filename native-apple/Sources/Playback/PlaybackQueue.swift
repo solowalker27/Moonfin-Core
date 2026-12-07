@@ -16,6 +16,17 @@ struct PlaybackQueue {
         items = prerolls + [request]
     }
 
+    @discardableResult
+    mutating func replaceSeason(with requests: [PlaybackRequest], startingAt index: Int) -> Bool {
+        guard requests.indices.contains(index) else { return false }
+        items = requests
+        position = index
+        playbackID = UUID()
+        isFinished = false
+        nextUpDismissed = false
+        return true
+    }
+
     var current: PlaybackRequest { items[position] }
     var previous: PlaybackRequest? { position > 0 ? items[position - 1] : nil }
     var upcoming: ArraySlice<PlaybackRequest> { items.dropFirst(position + 1) }

@@ -21,6 +21,7 @@ EDL_SUITE = "MoonfinNativeTests/LiveJellyfinPlaybackTests"
 RESUME_SUITE = "MoonfinNativeUITests/PlaybackResumeRewindUITests"
 AETHER_SUITE = "MoonfinNativeTests/AetherCompatibilityTests/testLiveJellyfinNegotiatesAndKeepsMatroskaPlaybackProgress"
 SMART_SUITE = "MoonfinNativeTests/LiveSmartDownloadsTests"
+EPISODE_BROWSER_SUITE = "MoonfinNativeUITests/PlaybackEpisodeBrowserUITests/testStockJellyfinBrowsesItsAuthorizedEpisodesAndPlaysTheSecondEpisode"
 LISTS_SUITE = "MoonfinNativeTests/LiveLibraryListsTests"
 SYNCPLAY_SUITE = "MoonfinNativeTests/LiveSyncPlayTests"
 REMOTE_SUBTITLE_SUITE = "MoonfinNativeTests/LiveRemoteSubtitleDownloadTests"
@@ -119,7 +120,7 @@ class Jellyfin:
         except HTTPError as error:
             raise RuntimeError(f"{method} {route.split('?')[0]} returned HTTP {error.code}") from None
 
-    def setup(self, include_smart, include_aether, resume_rewind=False):
+    def setup(self, include_smart, include_aether, resume_rewind=False, episode_browser=False):
         for _ in range(40):
             try:
                 self.request("/health")
@@ -184,8 +185,16 @@ class Jellyfin:
         if include_aether:
             environment["MOONFIN_LIVE_AETHER_MATROSKA"] = "1"
         if include_smart:
-            self.wait_for_smart_series(user)
+            series, episodes = self.wait_for_smart_series(user)
             environment["MOONFIN_LIVE_SMART_SERIES"] = SMART_SERIES
+            if episode_browser:
+                libraries = self.request(f"/Users/{user}/Views")["Items"]
+                library = next(item for item in libraries if item["Name"] == "Moonfin Smart TV")
+                environment["MOONFIN_LIVE_EPISODE_BROWSER_LIBRARY"] = library["Id"]
+                environment["MOONFIN_LIVE_EPISODE_BROWSER_SERIES"] = series["Id"]
+                environment["MOONFIN_LIVE_EPISODE_BROWSER_FIRST"] = episodes[1]["Id"]
+                environment["MOONFIN_LIVE_EPISODE_BROWSER_SECOND"] = episodes[2]["Id"]
+                environment["MOONFIN_LIVE_EPISODE_BROWSER_SECOND_TITLE"] = episodes[2]["Name"]
         if resume_rewind:
             self.seed_resume_bookmark(edited, user)
             environment["MOONFIN_LIVE_JELLYFIN_REPORT_AUTHORIZATION"] = self.authorization
@@ -221,13 +230,14 @@ class Jellyfin:
             series = next((item for item in results if item["Name"] == SMART_SERIES), None)
             if series:
                 episodes = self.request(f"/Shows/{series['Id']}/Episodes?UserId={user}")["Items"]
-                if {1, 2} <= {item.get("IndexNumber") for item in episodes}:
-                    return
+                indexed = {item.get("IndexNumber"): item for item in episodes}
+                if {1, 2} <= indexed.keys():
+                    return series, indexed
             time.sleep(1)
         raise RuntimeError("The generated Smart Downloads episodes did not appear in the Jellyfin library")
 
 
-def test_run(device, work, result, environment, include_aether, resume_rewind=False):
+def test_run(device, work, result, environment, include_aether, resume_rewind=False, episode_browser=False):
     destination = "id=" + device
     derived_data = work / "DerivedData"
     remote_subtitles = environment.get("MOONFIN_LIVE_JELLYFIN_REMOTE_SUBTITLES") == "1"
@@ -242,7 +252,10 @@ def test_run(device, work, result, environment, include_aether, resume_rewind=Fa
         project = NATIVE / "MoonfinNativeAether.xcodeproj"
         signing = []
         suites.append(f"-only-testing:{AETHER_SUITE}")
-    if "MOONFIN_LIVE_SMART_SERIES" in environment:
+    if episode_browser:
+        suites = [f"-only-testing:{EPISODE_BROWSER_SUITE}"]
+        signing = []
+    elif "MOONFIN_LIVE_SMART_SERIES" in environment:
         suites.append(f"-only-testing:{SMART_SUITE}")
     if environment.get("MOONFIN_LIVE_LIBRARY_LISTS") == "1":
         suites.append(f"-only-testing:{LISTS_SUITE}")
@@ -260,7 +273,7 @@ def test_run(device, work, result, environment, include_aether, resume_rewind=Fa
         target for group in config.get("TestConfigurations", []) for target in group["TestTargets"]
     ] if "TestConfigurations" in config else [config["MoonfinNativeTests"]]
     for target in targets:
-        if target["BlueprintName"] == "MoonfinNativeTests" and not resume_rewind:
+        if target["BlueprintName"] == "MoonfinNativeTests" and not resume_rewind and not episode_browser:
             target.setdefault("EnvironmentVariables", {}).update(environment)
     test_file = products / "LiveJellyfin.xctestrun"
     with os.fdopen(os.open(test_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as out:
@@ -268,7 +281,7 @@ def test_run(device, work, result, environment, include_aether, resume_rewind=Fa
     # Xcode forwards TEST_RUNNER_ variables to the UI runner. Scheme environment
     # variables for an application-hosted XCTest target are set in its test plan.
     runner_environment = None
-    if resume_rewind:
+    if resume_rewind or episode_browser:
         runner_environment = os.environ.copy()
         runner_environment.update((f"TEST_RUNNER_{key}", value) for key, value in environment.items())
     run(
@@ -290,10 +303,16 @@ def main():
     arguments.add_argument("--remote-subtitles", action="store_true",
                            help="Install a synthetic subtitle provider and verify in-session download and activation")
     arguments.add_argument("--resume-rewind", action="store_true", help="Verify signed catalog Resume against a seeded bookmark and real EDL")
+    arguments.add_argument("--episode-browser", action="store_true",
+                           help="Verify signed playback and episode switching using the stock Jellyfin series")
     options = arguments.parse_args()
     if options.resume_rewind and any((options.smart_downloads, options.library_lists, options.sync_play,
                                       options.aether_compatibility, options.remote_subtitles)):
         arguments.error("--resume-rewind runs its own fixture; run the other opt-in suites separately.")
+    if options.episode_browser and any((options.resume_rewind, options.smart_downloads, options.library_lists,
+                                       options.sync_play, options.aether_compatibility, options.remote_subtitles)):
+        arguments.error("--episode-browser runs its own fixture; run the other opt-in suites separately.")
+    include_series = options.smart_downloads or options.episode_browser
     source = options.plugin_source.resolve()
     if not (source / "src/Jellyfin.Plugin.Edl/Jellyfin.Plugin.Edl.csproj").is_file():
         arguments.error("Pass the path of the Jellyfin EDL plugin checkout with --plugin-source.")
@@ -309,7 +328,7 @@ def main():
         cache = root / "cache"
         cache.mkdir()
         media = root / "media"
-        fixture_media(media, options.smart_downloads, options.aether_compatibility)
+        fixture_media(media, include_series, options.aether_compatibility)
         run(
             "docker", "run", "--rm", "--mount", f"type=bind,source={source},target=/source,readonly",
             "--mount", f"type=bind,source={plugin},target=/out",
@@ -340,7 +359,7 @@ def main():
         try:
             address = run("docker", "port", container, "8096/tcp", capture=True).strip()
             credentials = Jellyfin(f"http://{address}").setup(
-                options.smart_downloads, options.aether_compatibility, options.resume_rewind
+                include_series, options.aether_compatibility, options.resume_rewind, options.episode_browser
             )
             if options.library_lists:
                 credentials["MOONFIN_LIVE_LIBRARY_LISTS"] = "1"
@@ -348,7 +367,8 @@ def main():
                 credentials["MOONFIN_LIVE_SYNCPLAY"] = "1"
             if options.remote_subtitles:
                 credentials["MOONFIN_LIVE_JELLYFIN_REMOTE_SUBTITLES"] = "1"
-            test_run(options.device, root, result.absolute(), credentials, options.aether_compatibility, options.resume_rewind)
+            test_run(options.device, root, result.absolute(), credentials, options.aether_compatibility,
+                     options.resume_rewind, options.episode_browser)
         finally:
             run("docker", "stop", container, capture=True)
     print(f"Live Jellyfin test result: {result}")

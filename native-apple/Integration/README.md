@@ -72,6 +72,17 @@ Run `python3 native-apple/Integration/run-live-hls-fixture.py` to serve generate
 
 Run `MoonfinNativeTests/LiveHLSRecoveryTests` with the same fixture to exercise 503 segment failures, retained DVR delay after retuning, and tuner release when the retry budget runs out or the viewer closes playback. The player waits for a live stream to advance, tries to resume inside the existing window, then retunes with fresh provider sessions as needed.
 
+## Episodes during playback
+
+Run `python3 native-apple/Integration/run-episode-browser-fixture.py` and set `TEST_RUNNER_MOONFIN_EPISODE_BROWSER_FIXTURE_URL` to its printed loopback address. Start a second instance with `--deny-seasons` and set `TEST_RUNNER_MOONFIN_EPISODE_BROWSER_DENIED_INDEX_FIXTURE_URL` to the second address. Run `PlaybackEpisodeBrowserUITests` on an iPhone simulator to exercise authorization, season switching, real playback, exact resume, provider denial and Stop ordering.
+
+Run the signed stock Jellyfin episode test with the local EDL installation and generated TV library.
+
+```sh
+python3 native-apple/Integration/run-live-jellyfin.py <iphone-udid> --episode-browser --plugin-source <jellyfin-edl>
+```
+
+
 ## Silo contract fixtures
 
 Run `python3 native-apple/Integration/run-silo-fixture.py` to serve the local account and MP4 playback fixture. Set `TEST_RUNNER_MOONFIN_SILO_FIXTURE_URL` to the printed address when running `MoonfinNativeUITests/SiloPlaybackUITests`. The scenarios cover password and household PIN sign-in, device approval, byte-range playback, progress reporting, and switching quality at the current source position.
