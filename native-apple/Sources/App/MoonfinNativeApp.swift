@@ -138,7 +138,10 @@ private struct MoonfinRootView: View {
             configureBackgroundFollow(backgroundFollowContext)
         }
         #endif
-        .onChange(of: accounts.active?.accountID, initial: true) { _, id in
+        .onChange(of: accounts.active?.accountID, initial: true) { previous, id in
+            #if os(iOS)
+            if !demo, let previous, previous != id { DownloadStorageAlerts.shared.closeProfile(previous) }
+            #endif
             guard !demo, let id else { return }
             var preferences = NativeDetailStylePreferences(data: detailStyleData)
             if preferences.claimSetupChoice(for: id) { detailStyleData = preferences.data }

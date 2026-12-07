@@ -493,6 +493,75 @@ final class AutoDownloadSubscriptionsUITests: XCTestCase {
     }
 
     @MainActor
+    func testStorageHoldRemainsVisibleWithOptionalSystemNotificationPermission() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_FOLLOWED_STORAGE_ALERT_FIXTURE_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable followed-episode storage fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-downloadWiFiOnly", "NO", "-downloadStorageLimitMB", "1"]
+        app.launch()
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], "viewer")] {
+            revealLoginControl(field, in: app)
+            tap(field, in: app)
+            field.typeText(value)
+        }
+        let signIn = app.buttons["login.signIn"]
+        revealLoginControl(signIn, in: app)
+        tap(signIn, in: app)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
+        let previousAuto = setAutoDownloadEnabled(true, in: app)
+
+        let downloadsSettings = app.buttons["settings.downloads"].firstMatch
+        for _ in 0..<9 where !downloadsSettings.isHittable { app.swipeUp() }
+        tap(downloadsSettings, in: app)
+        let permission = app.buttons["settings.downloads.notifications.permission"].firstMatch
+        let allowed = app.descendants(matching: .any)["settings.downloads.notifications.allowed"].firstMatch
+        for _ in 0..<6 where !permission.exists && !allowed.exists { app.swipeUp() }
+        XCTAssertTrue(permission.exists || allowed.exists, app.debugDescription)
+        if permission.exists && permission.label == "Enable Download Notifications" {
+            tap(permission, in: app)
+            let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+            let deny = springboard.alerts.buttons.matching(NSPredicate(format: "label MATCHES[c] %@", "Don.?t Allow")).firstMatch
+            if deny.waitForExistence(timeout: 5) { deny.tap() }
+            let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Open Notification Settings"),
+                                                   object: permission)
+            await fulfillment(of: [changed], timeout: 8)
+        }
+        tap(app.navigationBars.buttons["BackButton"].firstMatch, in: app)
+
+        selectTab("Search", in: app)
+        let search = app.searchFields.firstMatch
+        tap(search, in: app)
+        search.typeText("Followed Episodes Fixture")
+        tap(app.buttons["catalog.item.follow-series"].firstMatch, in: app)
+        let follow = app.buttons["detail.autoDownloadNewEpisodes"].firstMatch
+        for _ in 0..<6 where !follow.isHittable { app.swipeUp() }
+        tap(follow, in: app)
+        tap(app.buttons["Original"].firstMatch, in: app)
+        let close = app.buttons["detail.quickLook.close"].firstMatch
+        tap(close.exists ? close : app.navigationBars.buttons["BackButton"].firstMatch, in: app)
+        closeSearch(in: app)
+        selectTab("Downloads", in: app)
+
+        let subscription = app.buttons["downloads.auto.follow-series"].firstMatch
+        XCTAssertTrue(subscription.waitForExistence(timeout: 10), app.debugDescription)
+        let check = app.buttons["downloads.auto.checkNow"].firstMatch
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: check)
+        await fulfillment(of: [ready], timeout: 12)
+        try await publish(at: url)
+        tap(check, in: app)
+        let hold = app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] %@", "waiting for storage")).firstMatch
+        XCTAssertTrue(hold.waitForExistence(timeout: 12), app.debugDescription)
+        let blocked = try await state(at: url)
+        XCTAssertTrue(blocked.transfers.isEmpty)
+        XCTAssertFalse(app.buttons["downloads.series.follow-series"].exists, app.debugDescription)
+        if !previousAuto { _ = setAutoDownloadEnabled(false, in: app) }
+    }
+
+    @MainActor
     private func waitForRow(_ row: XCUIElement, text: String, in app: XCUIApplication) async throws {
         for _ in 0..<18 where !rowText(row).localizedCaseInsensitiveContains(text) {
             try await Task.sleep(for: .milliseconds(350))
@@ -573,8 +642,13 @@ final class AutoDownloadSubscriptionsUITests: XCTestCase {
         let upper = form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.26))
         let lower = form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.51))
         let navigationBottom = app.navigationBars.firstMatch.frame.maxY
-        for _ in 0..<5 where !control.isHittable {
-            if control.frame.midY <= navigationBottom + 24 {
+        let keyboard = app.keyboards.firstMatch
+        for _ in 0..<8 {
+            let midpoint = control.frame.midY
+            let keyboardTop = keyboard.exists ? keyboard.frame.minY : app.frame.maxY
+            let fieldBottom = keyboardTop > navigationBottom ? min(keyboardTop, app.frame.maxY) : app.frame.maxY
+            if control.isHittable, midpoint > navigationBottom + 24, midpoint < fieldBottom - 24 { break }
+            if midpoint <= navigationBottom + 24 {
                 upper.press(forDuration: 0.05, thenDragTo: lower)
             } else {
                 lower.press(forDuration: 0.05, thenDragTo: upper)

@@ -1,6 +1,8 @@
 #if os(iOS)
 import Foundation
 import SwiftUI
+import UIKit
+import UserNotifications
 
 struct DownloadNetworkPolicy {
     static let wifiOnlyKey = "downloadWiFiOnly"
@@ -91,6 +93,7 @@ struct DownloadSettingsView: View {
                 }
                 .pickerStyle(.menu)
                 .accessibilityIdentifier("settings.downloads.storageLimit")
+                DownloadNotificationAccessRow()
             }
             Section {
                 Toggle("Auto-download New Episodes", isOn: $autoDownloadsEnabled)
@@ -123,6 +126,43 @@ struct DownloadSettingsView: View {
         guard amount > 0 else { return String(localized: "No Limit") }
         let capacity = (Double(amount) / 1_024).formatted(.number.precision(.fractionLength(0...3)))
         return String(localized: "\(capacity) GB")
+    }
+}
+private struct DownloadNotificationAccessRow: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
+    @State private var status: UNAuthorizationStatus?
+
+    var body: some View {
+        Group {
+            if let status, DownloadStorageAlerts.allowsPosting(status) {
+                LabeledContent("Download Notifications", value: "Allowed")
+                    .accessibilityIdentifier("settings.downloads.notifications.allowed")
+            } else if status == .notDetermined {
+                Button("Enable Download Notifications") {
+                    Task {
+                        await SeerrSystemNotifications.shared.requestAuthorizationIfNeeded()
+                        await readAuthorization()
+                    }
+                }
+                .accessibilityIdentifier("settings.downloads.notifications.permission")
+            } else if status != nil {
+                Button("Open Notification Settings") {
+                    if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
+                }
+                .accessibilityIdentifier("settings.downloads.notifications.permission")
+            } else {
+                LabeledContent("Download Notifications") { ProgressView() }
+            }
+        }
+        .task(id: scenePhase) {
+            if scenePhase == .active { await readAuthorization() }
+        }
+    }
+
+    private func readAuthorization() async {
+        let current = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        if !Task.isCancelled { status = current }
     }
 }
 #endif

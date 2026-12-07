@@ -134,6 +134,7 @@ final class DownloadLibrary {
     private let followDownloadsEnabled: () -> Bool
     private let followKeepUnwatched: () -> Int
     private let followRemovalDelay: () -> AutoDownloadRemovalDelay
+    private let followStorageAlerts: DownloadStorageAlerts?
     @ObservationIgnored private var transferSamplers: [String: DownloadTransferProgressSampler] = [:]
     @ObservationIgnored private var transferRateExpiry: Task<Void, Never>?
     @ObservationIgnored private var wifiObservation: Task<Void, Never>?
@@ -189,7 +190,8 @@ final class DownloadLibrary {
                   },
                   followRemovalDelay: {
                       AutoDownloadRemovalDelay.setting(UserDefaults.standard.object(forKey: AutoDownloadRemovalDelay.preferenceKey) as? Int)
-                  })
+                  },
+                  followStorageAlerts: demo ? nil : .shared)
     }
 
     init(folder: URL, background: (any BackgroundDownloadTransport)? = nil,
@@ -201,7 +203,8 @@ final class DownloadLibrary {
          availableVolumeBytes: @escaping (URL) -> Int64? = { _ in nil },
          followDownloadsEnabled: @escaping () -> Bool = { true },
          followKeepUnwatched: @escaping () -> Int = { AutoDownloadPlanner.defaultKeepUnwatched },
-         followRemovalDelay: @escaping () -> AutoDownloadRemovalDelay = { .never }) {
+         followRemovalDelay: @escaping () -> AutoDownloadRemovalDelay = { .never },
+         followStorageAlerts: DownloadStorageAlerts? = nil) {
         self.folder = folder
         self.background = background
         self.wifiOnly = wifiOnly
@@ -213,6 +216,7 @@ final class DownloadLibrary {
         self.followDownloadsEnabled = followDownloadsEnabled
         self.followKeepUnwatched = followKeepUnwatched
         self.followRemovalDelay = followRemovalDelay
+        self.followStorageAlerts = followStorageAlerts
         let fileManager = FileManager.default
         do {
             try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -973,9 +977,11 @@ final class DownloadLibrary {
         guard session.kind == .jellyfin || session.kind == .emby, autoDownloadsEnabled, !Task.isCancelled, canContinue() else { return }
         let accountID = session.accountID
         let client = SmartDownloadClient(server: MediaServer(session: session))
-        let subscriptions = autoDownloadSubscriptions(for: accountID).filter {
+        let allSubscriptions = autoDownloadSubscriptions(for: accountID)
+        let subscriptions = allSubscriptions.filter {
             (onlySeriesID == nil || $0.seriesID == onlySeriesID) && (mode == .foreground || $0.quality == .original)
         }
+        var checked: Set<AutoDownloadSubscription.Identity> = []
         for subscription in subscriptions {
             guard autoDownloadsEnabled, !Task.isCancelled, canContinue() else { return }
             let seriesID = subscription.seriesID
@@ -1015,6 +1021,9 @@ final class DownloadLibrary {
                                                       requiresBackgroundTransfer: mode == .background)
                 let error = automaticErrors[.followedSeries]?[accountID]?[seriesID]
                 recordFollowedCheck(for: identity, queued: queued, error: error)
+                if error == nil || storageHold(kind: .followedSeries, seriesID: seriesID, accountID: accountID) != nil {
+                    checked.insert(identity)
+                }
             } catch where Task.isCancelled {
                 return
             } catch {
@@ -1026,6 +1035,16 @@ final class DownloadLibrary {
                 setStorageHold(nil, kind: .followedSeries, seriesID: seriesID, accountID: accountID)
                 recordFollowedCheck(for: identity, queued: 0, error: message)
             }
+        }
+
+        guard onlySeriesID == nil, let followStorageAlerts, !checked.isEmpty,
+              checked == Set(allSubscriptions.map(\.identity)) else { return }
+        let blocked = allSubscriptions.reduce(into: 0) { count, subscription in
+            count += storageHold(kind: .followedSeries, seriesID: subscription.seriesID, accountID: accountID)?.count ?? 0
+        }
+        await followStorageAlerts.report(accountID: accountID, blocked: blocked) {
+            autoDownloadsEnabled && networkPolicy.rejection == nil && canContinue()
+                && checked == Set(autoDownloadSubscriptions(for: accountID).map(\.identity))
         }
     }
 
