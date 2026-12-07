@@ -53,6 +53,11 @@ final class AutoDownloadEventDebouncer {
         schedule(session, delay: Self.playbackDelay, playback: true)
     }
 
+    func readyChanged(for session: ServerSession) {
+        guard let scope, scope.session == session, scope.canCheck(session) else { return }
+        schedule(session, delay: Self.playbackDelay, playback: false)
+    }
+
     private func schedule(_ session: ServerSession, delay: Duration, playback: Bool) {
         guard !playbackCheckPending else { return }
         pending?.cancel()

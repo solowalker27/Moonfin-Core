@@ -16,8 +16,16 @@ struct GlobalSmartDownloadSettings: Codable, Equatable {
     private(set) var processedThrough: Date?
     private(set) var keepReady = 1
     private var processedAtBoundary: Set<String> = []
+    private var lastAppliedKeepReady: Int?
 
     var isEnabled: Bool { enabledAt != nil }
+    var appliedKeepReady: Int {
+        guard isEnabled else { return 0 }
+        // Earlier settings only recorded the requested count.
+        let stored = lastAppliedKeepReady ?? 0
+        return stored > 0 ? min(stored, Self.readyRange.upperBound) : Self.readyRange.lowerBound
+    }
+    var isRaisingKeepReady: Bool { isEnabled && keepReady > appliedKeepReady }
 
     mutating func configure(enabled: Bool, keepReady: Int, now: Date) {
         self.keepReady = min(max(keepReady, Self.readyRange.lowerBound), Self.readyRange.upperBound)
@@ -25,6 +33,12 @@ struct GlobalSmartDownloadSettings: Codable, Equatable {
         enabledAt = enabled ? now : nil
         processedThrough = enabledAt
         processedAtBoundary.removeAll()
+        lastAppliedKeepReady = enabled ? self.keepReady : nil
+    }
+
+    mutating func markKeepReadyApplied() {
+        guard isEnabled else { return }
+        lastAppliedKeepReady = keepReady
     }
 
     func accepts(_ watch: GlobalSmartWatch) -> Bool {

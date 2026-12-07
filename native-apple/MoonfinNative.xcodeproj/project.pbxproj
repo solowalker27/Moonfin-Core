@@ -108,6 +108,7 @@
 		136A23FA44D16F94161B5FD6 /* GlobalSmartDownloadTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA7BB1AC335EFAFAC9B51E1A /* GlobalSmartDownloadTests.swift */; };
 		136D98050B019DA2B462E703 /* CompressedComicReaderUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B43D9A084A23F65F5AA8B410 /* CompressedComicReaderUITests.swift */; };
 		13B8886E0FEEDCD038F6E2B6 /* SiloMarkerSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 79EC12D014210CF410FC09C5 /* SiloMarkerSettingsView.swift */; };
+		13D009A83DE8ABC16620096D /* GlobalSmartReadyTopUpTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B58A24443668B1CF68F02F4B /* GlobalSmartReadyTopUpTests.swift */; };
 		1435118BE774E04619CE4183 /* FederatedHomeLatestShelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = F960333B92DB7079E25BCC24 /* FederatedHomeLatestShelf.swift */; };
 		14652510D6E8E322E569EB3B /* SiloTitleMembershipTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84E063805ED4692BD45F6007 /* SiloTitleMembershipTests.swift */; };
 		147A07333529DEBC94F1CD99 /* RemoteSubtitleDownloadUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D5D1DCE4243D408BF1A7F01 /* RemoteSubtitleDownloadUITests.swift */; };
@@ -1985,6 +1986,7 @@
 		B5191F59C6C4FEC37EE29EFA /* PlexDownloadTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlexDownloadTests.swift; sourceTree = "<group>"; };
 		B5603647873AC73B0A42C7C9 /* DownloadActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadActivity.swift; sourceTree = "<group>"; };
 		B5616AD028205FDE53CEFF81 /* HomeLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeLayoutTests.swift; sourceTree = "<group>"; };
+		B58A24443668B1CF68F02F4B /* GlobalSmartReadyTopUpTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalSmartReadyTopUpTests.swift; sourceTree = "<group>"; };
 		B5D6803009ED618379852021 /* MoonfinNativeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoonfinNativeApp.swift; sourceTree = "<group>"; };
 		B6239FB001BCB9401AA90764 /* SeerrRequestManagement.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SeerrRequestManagement.swift; sourceTree = "<group>"; };
 		B628FE1A08B97254A94C2CC2 /* PlexMultipartTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlexMultipartTests.swift; sourceTree = "<group>"; };
@@ -2463,6 +2465,7 @@
 				5B6A48E432BFCEAC1A877F31 /* FollowedEpisodeCleanupTests.swift */,
 				2469EC2D241AC64F74585CDE /* GenreBrowseTests.swift */,
 				BA7BB1AC335EFAFAC9B51E1A /* GlobalSmartDownloadTests.swift */,
+				B58A24443668B1CF68F02F4B /* GlobalSmartReadyTopUpTests.swift */,
 				FD8EACF5B174B0A7B8DE9BE8 /* HomeActivityPagingTests.swift */,
 				BB8D8F7790A1D363213AB3FC /* HomeCustomRowsTests.swift */,
 				9C84B4DEA82AB220522DF639 /* HomeGameShelvesTests.swift */,
@@ -4622,6 +4625,7 @@
 				5F23B2EFE1B264E9DEC74744 /* FollowedEpisodeCleanupTests.swift in Sources */,
 				2E88DC5FF0255BA71B57DF4C /* GenreBrowseTests.swift in Sources */,
 				136A23FA44D16F94161B5FD6 /* GlobalSmartDownloadTests.swift in Sources */,
+				13D009A83DE8ABC16620096D /* GlobalSmartReadyTopUpTests.swift in Sources */,
 				0AC8474879C7062C2FC1C20A /* HomeActivityPagingTests.swift in Sources */,
 				DC40FF46A35A84094ABD15E7 /* HomeCustomRowsTests.swift in Sources */,
 				AB19317621332F7523985039 /* HomeGameShelvesTests.swift in Sources */,

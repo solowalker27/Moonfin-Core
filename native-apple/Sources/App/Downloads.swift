@@ -1226,16 +1226,20 @@ final class DownloadLibrary {
             guard canContinue() else { return }
 
             do {
-                let pending = try await GlobalSmartWatchHistory.read(after: settings.processedThrough ?? enabledAt,
-                    includeBoundary: settings.processedThrough != enabledAt) { offset, limit in
+                let historyStart = settings.isRaisingKeepReady ? enabledAt : settings.processedThrough ?? enabledAt
+                let watched = try await GlobalSmartWatchHistory.read(after: historyStart,
+                    includeBoundary: historyStart != enabledAt) { offset, limit in
                     guard canContinue() else { throw CancellationError() }
                     return try await history(offset, limit)
-                }.filter(settings.accepts)
+                }.filter { $0.playedAt > enabledAt }
                 guard canContinue() else { return }
-                let watchesBySeries = Dictionary(grouping: pending, by: \.seriesID)
+                let pending = watched.filter(settings.accepts)
+                let topUps = settings.isRaisingKeepReady ? globalReadyTopUpSeries(watched, accountID: accountID) : []
+                let targets = watched.filter { settings.accepts($0) || topUps.contains($0.seriesID) }
+                let watchesBySeries = Dictionary(grouping: targets, by: \.seriesID)
                 var attempted: Set<String> = []
                 var handled: Set<String> = []
-                for watch in pending {
+                for watch in targets {
                     guard canContinue() else { return }
                     let seriesID = watch.seriesID
                     guard watch.itemID != playingItems[accountID], attempted.insert(seriesID).inserted else { continue }
@@ -1267,12 +1271,24 @@ final class DownloadLibrary {
                 guard canContinue() else { return }
                 var updated = settings
                 updated.acknowledge(pending, handledSeries: handled, playingItemID: playingItems[accountID])
+                if topUps.isSubset(of: handled) { updated.markKeepReadyApplied() }
                 _ = saveGlobalSmartSettings(updated, for: accountID)
             } catch {
                 if !canContinue() { return }
                 // The history read did not reach a safe acknowledgement point.
             }
         } while globalSmartRescan.contains(accountID)
+    }
+
+    private func globalReadyTopUpSeries(_ watched: [GlobalSmartWatch], accountID: String) -> Set<String> {
+        let playing = playingItems[accountID]
+        let watchedSeries = Set(watched.lazy.filter { $0.itemID != playing }.map(\.seriesID))
+        return Set(items(for: accountID).compactMap { saved in
+            guard let seriesID = saved.seriesID, watchedSeries.contains(seriesID),
+                  saved.mediaType == "Episode" || saved.episodeMetadata != nil,
+                  saved.localFileSize(in: folder) != nil else { return nil }
+            return seriesID
+        })
     }
 
     private func queueGlobalSmartEpisodes(_ episodes: [SmartDownloadEpisode], watch: GlobalSmartWatch,

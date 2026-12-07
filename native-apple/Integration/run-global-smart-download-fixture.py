@@ -65,8 +65,9 @@ class GlobalSmartFixture(SHARED["ForegroundFixture"]):
                     if query.get("EnableImages") == ["false"] and query.get("Fields") == ["MediaSources"]:
                         self.server.episode_requests.append(series)
                     watched_at = self.server.watches.get(series)
-                    return self.data({"Items": [self.episode(series, 1, watched_at), self.episode(series, 2),
-                                                self.episode(series, 3)], "TotalRecordCount": 3})
+                    rows = [self.episode(series, number, watched_at if number == 1 else None)
+                            for number in range(1, self.server.episode_count + 1)]
+                    return self.data({"Items": rows, "TotalRecordCount": len(rows)})
         if route.path.startswith("/Items/") and route.path.endswith("/Download"):
             item = route.path.split("/")[2]
             if item.split("-")[0] in (OLD, FRESH, PAUSED, FOREIGN):
@@ -96,11 +97,13 @@ class GlobalSmartFixture(SHARED["ForegroundFixture"]):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--provider", choices=("jellyfin", "emby"), default="jellyfin")
+    parser.add_argument("--episode-count", type=int, choices=range(3, 8), default=3)
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", 0), GlobalSmartFixture) as server:
         server.movie = (ROOT / "Resources/Demo.mp4").read_bytes()
         server.premiere_media = server.premiere_tracks = False
         server.provider = args.provider
+        server.episode_count = args.episode_count
         server.lock = Lock()
         server.sockets = set()
         server.connected = server.connections = server.peak_connections = 0

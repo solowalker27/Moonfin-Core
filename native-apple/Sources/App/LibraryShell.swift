@@ -167,6 +167,10 @@ struct MoonfinLibraryShell: View {
                 guard enabledAt != nil, let session else { return }
                 Task { await downloads.refreshGlobalSmartDownloads(session: session) { authorizesAutoDownload(session) } }
             }
+            .onChange(of: globalSmartReadyCount) { previous, current in
+                guard previous != nil, current != nil, let session else { return }
+                followedEvents.readyChanged(for: session)
+            }
             .onDisappear { followedEvents.stop() }
             .task(id: scenePhase == .active && kidsModePolicy.allows(.downloads)) {
                 await refreshDownloadsOnConnection()
@@ -289,6 +293,11 @@ struct MoonfinLibraryShell: View {
     private var globalSmartActivation: Date? {
         guard let session, GlobalSmartDownloadClient.supports(session.kind) else { return nil }
         return downloads.globalSmartSettings(for: session.accountID).enabledAt
+    }
+
+    private var globalSmartReadyCount: Int? {
+        guard let session, globalSmartActivation != nil else { return nil }
+        return downloads.globalSmartSettings(for: session.accountID).keepReady
     }
 
     private var followedEventSession: ServerSession? {

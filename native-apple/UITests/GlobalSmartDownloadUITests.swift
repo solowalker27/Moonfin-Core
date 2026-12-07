@@ -19,34 +19,7 @@ final class GlobalSmartDownloadUITests: XCTestCase {
 
     @MainActor
     func testFreshOwnWatchQueuesOnceAcrossRelaunchWithHistoryAndPausedWatchesExcluded() async throws {
-        guard let address = ProcessInfo.processInfo.environment["MOONFIN_GLOBAL_SMART_FIXTURE_URL"],
-              let url = URL(string: address), url.host() == "127.0.0.1" else {
-            throw XCTSkip("Run with the disposable global Smart Downloads fixture.")
-        }
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        let base = ["-finishedWelcome", "YES", "-downloadWiFiOnly", "NO", "-downloadStorageLimitMB", "0",
-                    "-defaultDownloadQuality", "original", "-receiveMediaServerRemoteControl", "NO"]
-        app.launchArguments = base + ["-startupAccountBehavior", "chooseEveryTime"]
-        app.launch()
-        let serverAddress = app.textFields["login.address"]
-        revealLoginControl(serverAddress, in: app)
-        tap(serverAddress, in: app)
-        serverAddress.typeText(address)
-        if ProcessInfo.processInfo.environment["MOONFIN_GLOBAL_SMART_FIXTURE_PROVIDER"] == "emby" {
-            let type = app.buttons["login.type"]
-            revealLoginControl(type, in: app)
-            tap(type, in: app)
-            tap(app.buttons["Emby"].firstMatch, in: app)
-        }
-        let username = app.textFields["login.username"]
-        revealLoginControl(username, in: app)
-        tap(username, in: app)
-        username.typeText("viewer")
-        let signIn = app.buttons["login.signIn"]
-        revealLoginControl(signIn, in: app)
-        tap(signIn, in: app)
-        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
+        let (app, url, base) = try openFixture()
 
         let initial = try await state(url)
         XCTAssertTrue(initial.history.isEmpty)
@@ -92,6 +65,90 @@ final class GlobalSmartDownloadUITests: XCTestCase {
         XCTAssertEqual(resumed.transfers, ["fresh-2"])
         openSettings(in: app)
         set(global, enabled: false, in: app)
+    }
+
+    @MainActor
+    func testRaisingReadyTopsUpAnAlreadySavedOwnSeriesAndLoweringPreservesItsFiles() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_GLOBAL_SMART_READY_FIXTURE"] == "1" else {
+            throw XCTSkip("Run with the disposable four-episode Ready top-up fixture.")
+        }
+        let (app, url, _) = try openFixture()
+        openSettings(in: app)
+        let global = app.switches["settings.downloads.smart.enabled"].firstMatch
+        set(global, enabled: true, in: app)
+        closeSettings(in: app)
+        _ = try await waitForState(url) { $0.connected == 1 }
+        try await record("fresh", url: url)
+        let afterWatch = try await waitForState(url, timeout: .seconds(50)) { $0.transfers == ["fresh-2"] }
+        showSavedEpisodes(["fresh-2"], in: app)
+
+        openSettings(in: app)
+        let ready = app.buttons["settings.downloads.smart.keepReady"].firstMatch
+        tap(ready, in: app)
+        tap(app.buttons["3"].firstMatch, in: app)
+        closeSettings(in: app)
+
+        let afterRaise = try await waitForState(url) {
+            Set($0.transfers) == ["fresh-2", "fresh-3", "fresh-4"] && $0.history.count > afterWatch.history.count
+        }
+        XCTAssertEqual(afterRaise.transfers.count, 3)
+        XCTAssertEqual(afterRaise.episodes, ["fresh", "fresh"])
+        showSavedEpisodes(["fresh-2", "fresh-3", "fresh-4"], in: app)
+
+        openSettings(in: app)
+        tap(ready, in: app)
+        tap(app.buttons["1"].firstMatch, in: app)
+        closeSettings(in: app)
+        let afterLower = try await waitForState(url) { $0.history.count > afterRaise.history.count }
+        XCTAssertEqual(Set(afterLower.transfers), ["fresh-2", "fresh-3", "fresh-4"])
+        XCTAssertEqual(afterLower.episodes, ["fresh", "fresh"])
+        showSavedEpisodes(["fresh-2", "fresh-3", "fresh-4"], in: app)
+        openSettings(in: app)
+        set(global, enabled: false, in: app)
+    }
+
+    @MainActor
+    private func showSavedEpisodes(_ ids: [String], in app: XCUIApplication) {
+        selectTab("Downloads", in: app)
+        let series = app.buttons["downloads.series.fresh"].firstMatch
+        tap(series, in: app)
+        for id in ids {
+            XCTAssertTrue(app.buttons["downloads.item.\(id)"].firstMatch.waitForExistence(timeout: 15), app.debugDescription)
+        }
+        tap(app.navigationBars.buttons["BackButton"].firstMatch, in: app)
+    }
+
+    @MainActor
+    private func openFixture() throws -> (XCUIApplication, URL, [String]) {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_GLOBAL_SMART_FIXTURE_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable global Smart Downloads fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let base = ["-finishedWelcome", "YES", "-downloadWiFiOnly", "NO", "-downloadStorageLimitMB", "0",
+                    "-defaultDownloadQuality", "original", "-receiveMediaServerRemoteControl", "NO"]
+        app.launchArguments = base + ["-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+        let serverAddress = app.textFields["login.address"]
+        revealLoginControl(serverAddress, in: app)
+        tap(serverAddress, in: app)
+        serverAddress.typeText(address)
+        if ProcessInfo.processInfo.environment["MOONFIN_GLOBAL_SMART_FIXTURE_PROVIDER"] == "emby" {
+            let type = app.buttons["login.type"]
+            revealLoginControl(type, in: app)
+            tap(type, in: app)
+            tap(app.buttons["Emby"].firstMatch, in: app)
+        }
+        let username = app.textFields["login.username"]
+        revealLoginControl(username, in: app)
+        tap(username, in: app)
+        username.typeText("viewer")
+        let signIn = app.buttons["login.signIn"]
+        revealLoginControl(signIn, in: app)
+        tap(signIn, in: app)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
+        return (app, url, base)
     }
 
     private func state(_ url: URL) async throws -> State {
