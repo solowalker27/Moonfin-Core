@@ -6,6 +6,12 @@ struct PlaybackAutomationOptions: Equatable {
     var timeout = PlaybackNextUpTimeout.sevenSeconds
     var stillWatching = StillWatchingBehavior.disabled
     var siloWaitForPlayNext: Bool?
+    var siloNextUpCountdown: PlaybackNextUpTimeout?
+
+    var siloNextUpTimeout: PlaybackNextUpTimeout? {
+        guard display != .disabled else { return nil }
+        return waitsForSiloNextEpisode ? .off : siloNextUpCountdown
+    }
 
     var waitsForSiloNextEpisode: Bool {
         display != .disabled && (siloWaitForPlayNext ?? (timeout == .off))
@@ -18,6 +24,7 @@ enum PlaybackAutomationEdit {
     case timeout(PlaybackNextUpTimeout)
     case stillWatching(StillWatchingBehavior)
     case siloWaitForPlayNext(Bool)
+    case siloNextUpCountdown(PlaybackNextUpTimeout?)
 }
 
 struct PlaybackAutomationSelection: Equatable {
@@ -44,6 +51,7 @@ struct PlaybackAutomationPreferences: Codable {
         var timeout: Int?
         var stillWatching: Int?
         var siloWaitForPlayNext: Bool?
+        var siloNextUpCountdown: Int?
 
         init(legacy: [String: Any] = [:]) {
             autoplay = Self.boolean(legacy["autoplayNextEpisode"])
@@ -62,6 +70,8 @@ struct PlaybackAutomationPreferences: Codable {
             case .timeout(let value): timeout = value.rawValue
             case .stillWatching(let value): stillWatching = value.rawValue
             case .siloWaitForPlayNext(let value): siloWaitForPlayNext = value
+            case .siloNextUpCountdown(let value):
+                siloNextUpCountdown = value == .off ? nil : value?.rawValue
             }
         }
 
@@ -71,6 +81,7 @@ struct PlaybackAutomationPreferences: Codable {
             timeout = timeout ?? other.timeout
             stillWatching = stillWatching ?? other.stillWatching
             siloWaitForPlayNext = siloWaitForPlayNext ?? other.siloWaitForPlayNext
+            siloNextUpCountdown = siloNextUpCountdown ?? other.siloNextUpCountdown
         }
 
         var options: PlaybackAutomationOptions {
@@ -79,7 +90,10 @@ struct PlaybackAutomationPreferences: Codable {
                 display: display.flatMap(PlaybackNextUpDisplay.init(rawValue:)) ?? .extended,
                 timeout: timeout.flatMap(PlaybackNextUpTimeout.init(rawValue:)) ?? .sevenSeconds,
                 stillWatching: stillWatching.flatMap(StillWatchingBehavior.init(rawValue:)) ?? .disabled,
-                siloWaitForPlayNext: siloWaitForPlayNext
+                siloWaitForPlayNext: siloWaitForPlayNext,
+                siloNextUpCountdown: siloNextUpCountdown.flatMap { value in
+                    value > 0 ? PlaybackNextUpTimeout(rawValue: value) : nil
+                }
             )
         }
 

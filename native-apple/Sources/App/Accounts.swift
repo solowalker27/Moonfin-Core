@@ -186,6 +186,11 @@ final class Accounts {
         setPlaybackAutomation(.siloWaitForPlayNext(enabled), in: scope)
     }
 
+    func setSiloNextUpCountdown(_ timeout: PlaybackNextUpTimeout?, for scope: String) {
+        guard !demo, !kidsMode.isEnabled, scope.hasPrefix("silo:") else { return }
+        setPlaybackAutomation(.siloNextUpCountdown(timeout), in: scope)
+    }
+
     func adoptPlaybackAutomation(for scope: String) {
         let arguments = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
         let applicationValues = defaults === UserDefaults.standard

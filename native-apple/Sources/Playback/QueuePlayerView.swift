@@ -454,15 +454,8 @@ struct QueuePlayerView: View {
     }
 
     private func runCountdown(_ countdown: NextUpCountdown) async {
-        let seconds = countdown.timeout.seconds
-        let deadline = ContinuousClock.now + .seconds(seconds)
         do {
-            for remaining in stride(from: seconds, through: 1, by: -1) {
-                try Task.checkCancellation()
-                secondsRemaining = remaining
-                try await Task.sleep(until: deadline - .seconds(remaining - 1), clock: .continuous)
-            }
-            try Task.checkCancellation()
+            try await countdown.timeout.countDown { secondsRemaining = $0 }
             guard countdownPrompt == countdown else { return }
             if countdown.autoplay {
                 advanceEpisode(countdown.offer)

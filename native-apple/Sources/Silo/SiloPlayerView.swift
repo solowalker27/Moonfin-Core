@@ -59,8 +59,17 @@ private struct SiloPlayerView: View {
         let request: SiloEpisodeBrowserRequest
         let planID: UUID
         let playerSeconds: Double
+        let timeout: PlaybackNextUpTimeout
         var next: SiloQueuedEpisode?
         var isAdvancing = false
+    }
+
+    private struct NextUpCountdown: Equatable {
+        let planID: UUID
+        let request: SiloEpisodeBrowserRequest
+        let nextEpisodeID: String
+        let timeout: PlaybackNextUpTimeout
+        let autoplay: Bool
     }
 
     let client: SiloClient
@@ -82,6 +91,7 @@ private struct SiloPlayerView: View {
     @AppStorage(SiloCreditSkip.replaceWithNextUpKey) private var replaceCreditsWithNextUp = false
     @State private var advanceOperation: Task<Void, Never>?
     @State private var finishedEpisode: FinishedEpisode?
+    @State private var nextUpSecondsRemaining = 0
     @State private var showEpisodes = false
     @State private var player = AVPlayer()
     @State private var videoSpeed = PlaybackVideoSpeed.normal
@@ -402,6 +412,7 @@ private struct SiloPlayerView: View {
         .task(id: activePlan?.subtitleRevision) { await loadAudioChoices() }
         .task(id: markerPlanID) { await loadMarkers() }
         .task(id: creditNextUpRequest) { await loadCreditNextUp() }
+        .task(id: nextUpCountdown) { await countDownToNextEpisode() }
         .onDisappear {
             advanceOperation?.cancel()
             close()
@@ -427,6 +438,16 @@ private struct SiloPlayerView: View {
             Text(next.title.title)
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
+            if let countdown = nextUpCountdown {
+                let total = countdown.timeout.seconds
+                let remaining = nextUpSecondsRemaining > 0 ? min(nextUpSecondsRemaining, total) : total
+                let interval = Duration.seconds(remaining).formatted(.units(allowed: [.seconds], width: .wide))
+                let label: LocalizedStringKey = countdown.autoplay ? "Playing in \(interval)" : "Closing in \(interval)"
+                ProgressView(value: Double(remaining), total: Double(total)) {
+                    Text(label).font(.caption).monospacedDigit()
+                }
+                .accessibilityIdentifier("silo.playback.natural-next-up.countdown")
+            }
             actions {
                 Button("Play Next", systemImage: "play.fill", action: playFinishedEpisodeSuccessor)
                     .buttonStyle(.glassProminent)
@@ -936,9 +957,9 @@ private struct SiloPlayerView: View {
             return
         }
         let playerSeconds = player.currentTime().seconds
-        if playbackAutomation.waitsForSiloNextEpisode, let plan = activePlan, playerSeconds.isFinite,
+        if let timeout = playbackAutomation.siloNextUpTimeout, let plan = activePlan, playerSeconds.isFinite,
            case .catalog(let title, _, _, _, _) = presentation {
-            holdFinishedEpisode(title, request: request, plan: plan, playerSeconds: playerSeconds)
+            holdFinishedEpisode(title, request: request, plan: plan, playerSeconds: playerSeconds, timeout: timeout)
         } else if autoplayNextEpisode {
             stopThenAdvance(forProfile: request.profile) { try await resolveFollowingEpisode() }
         } else {
@@ -948,8 +969,9 @@ private struct SiloPlayerView: View {
     }
 
     private func holdFinishedEpisode(_ title: SiloTitle, request: SiloEpisodeBrowserRequest,
-                                     plan: SiloPlaybackPlan, playerSeconds: Double) {
-        finishedEpisode = FinishedEpisode(request: request, planID: plan.subtitleRevision, playerSeconds: playerSeconds)
+                                     plan: SiloPlaybackPlan, playerSeconds: Double, timeout: PlaybackNextUpTimeout) {
+        finishedEpisode = FinishedEpisode(request: request, planID: plan.subtitleRevision,
+                                         playerSeconds: playerSeconds, timeout: timeout)
         player.pause()
         showEpisodes = false
         remoteSubtitles = nil
@@ -959,7 +981,7 @@ private struct SiloPlayerView: View {
             do {
                 if let next = try await client.nextPlaybackEpisode(after: title, in: request.scope, forProfile: request.profile),
                    await client.activeProfile == request.profile, !Task.isCancelled, !didClose,
-                   activePlan?.subtitleRevision == plan.subtitleRevision, playbackAutomation.waitsForSiloNextEpisode {
+                   activePlan?.subtitleRevision == plan.subtitleRevision, playbackAutomation.siloNextUpTimeout == timeout {
                     finishedEpisode?.next = next
                     return
                 }
@@ -972,9 +994,37 @@ private struct SiloPlayerView: View {
         }
     }
 
+    private var nextUpCountdown: NextUpCountdown? {
+        guard !didClose, let finishedEpisode, !finishedEpisode.isAdvancing, let next = finishedEpisode.next,
+              finishedEpisode.timeout != .off, playbackAutomation.siloNextUpTimeout == finishedEpisode.timeout,
+              activePlan?.subtitleRevision == finishedEpisode.planID else { return nil }
+        return NextUpCountdown(planID: finishedEpisode.planID, request: finishedEpisode.request,
+                               nextEpisodeID: next.title.id, timeout: finishedEpisode.timeout, autoplay: autoplayNextEpisode)
+    }
+
+    private func countDownToNextEpisode() async {
+        guard let countdown = nextUpCountdown else { return }
+        do {
+            try await countdown.timeout.countDown { nextUpSecondsRemaining = $0 }
+            guard await client.activeProfile == countdown.request.profile,
+                  !Task.isCancelled, nextUpCountdown == countdown else { return }
+            if countdown.autoplay {
+                playFinishedEpisodeSuccessor()
+            } else {
+                close()
+                dismiss()
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            return
+        }
+    }
+
     private func playFinishedEpisodeSuccessor() {
         guard !didClose, let finishedEpisode, !finishedEpisode.isAdvancing, let next = finishedEpisode.next,
-              playbackAutomation.waitsForSiloNextEpisode, activePlan?.subtitleRevision == finishedEpisode.planID else { return }
+              playbackAutomation.siloNextUpTimeout == finishedEpisode.timeout,
+              activePlan?.subtitleRevision == finishedEpisode.planID else { return }
         self.finishedEpisode?.isAdvancing = true
         stopThenAdvance(forProfile: finishedEpisode.request.profile, keepingFrame: true) {
             .catalog(next.title, start: 0, selectedFileID: nil, forProfile: finishedEpisode.request.profile,

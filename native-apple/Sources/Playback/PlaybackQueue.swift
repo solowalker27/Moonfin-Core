@@ -25,6 +25,18 @@ struct PlaybackNextUpTimeout: RawRepresentable, Hashable, Identifiable {
         if self == .off { return String(localized: "Off") }
         return Duration.seconds(seconds).formatted(.units(allowed: [.seconds], width: .wide))
     }
+
+    @MainActor
+    func countDown(onTick: (Int) -> Void) async throws {
+        guard seconds > 0 else { return }
+        let deadline = ContinuousClock.now + .seconds(seconds)
+        for remaining in stride(from: seconds, through: 1, by: -1) {
+            try Task.checkCancellation()
+            onTick(remaining)
+            try await Task.sleep(until: deadline - .seconds(remaining - 1), clock: .continuous)
+        }
+        try Task.checkCancellation()
+    }
 }
 
 enum PlaybackNextUpWindow {

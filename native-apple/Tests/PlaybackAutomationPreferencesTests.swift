@@ -134,6 +134,39 @@ final class PlaybackAutomationPreferencesTests: XCTestCase {
         XCTAssertFalse(migrated.options(for: first).waitsForSiloNextEpisode)
     }
 
+    func testSiloCountdownIsProfileScopedAndPreservesManualDisabledAndLegacyChoices() throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        let server = try XCTUnwrap(URL(string: "https://silo.example.invalid"))
+        let first = SiloHomeRows.scope(baseURL: server, accountID: "account", profileID: "first")
+        let second = SiloHomeRows.scope(baseURL: server, accountID: "account", profileID: "second")
+        let selected = try XCTUnwrap(PlaybackNextUpTimeout(rawValue: 6_000))
+        fixture.defaults.set(15_000, forKey: PlaybackNextUpTimeout.storageKey)
+        let accounts = fixture.accounts()
+        accounts.adoptPlaybackAutomation(for: first)
+        XCTAssertNil(accounts.playbackAutomation(for: first).siloNextUpTimeout)
+        accounts.setSiloNextUpCountdown(selected, for: first)
+        XCTAssertEqual(fixture.accounts().playbackAutomation(for: first).siloNextUpTimeout, selected)
+        XCTAssertNil(accounts.playbackAutomation(for: second).siloNextUpTimeout)
+        XCTAssertEqual(accounts.playbackAutomation(for: first).timeout.rawValue, 15_000)
+
+        accounts.setSiloWaitForPlayNext(true, for: first)
+        XCTAssertEqual(accounts.playbackAutomation(for: first).siloNextUpTimeout, .off)
+        accounts.setSiloWaitForPlayNext(false, for: first)
+        XCTAssertEqual(accounts.playbackAutomation(for: first).siloNextUpTimeout, selected)
+
+        var migrated = PlaybackAutomationPreferences(data: nil)
+        migrated.set(.timeout(.off), for: first)
+        XCTAssertEqual(migrated.options(for: first).siloNextUpTimeout, .off)
+        migrated.set(.siloNextUpCountdown(selected), for: first)
+        migrated.set(.display(.disabled), for: first)
+        XCTAssertNil(migrated.options(for: first).siloNextUpTimeout)
+        XCTAssertEqual(migrated.options(for: first).siloNextUpCountdown, selected)
+        accounts.setSiloNextUpCountdown(nil, for: first)
+        XCTAssertNil(fixture.accounts().playbackAutomation(for: first).siloNextUpTimeout)
+        XCTAssertEqual(fixture.accounts().playbackAutomation(for: first).timeout.rawValue, 15_000)
+    }
+
     private struct Fixture {
         let domain = "org.moonfin.native.test.playback-automation.\(UUID().uuidString)"
         let defaults: UserDefaults

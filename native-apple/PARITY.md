@@ -119,6 +119,7 @@ The fixture-based UI suite runs without a media server. The translated scenarios
 | Combined Home row pagination | Signed iPhone and iPad tests paged each authorized source from its own cursor, kept the existing card order, retried only a failed source, and opened the added episode. The protected-account sibling also passed. |
 | Combined Continue Watching and Next Up | Signed iPhone and iPad tests enabled the combined Home row, checked recent order and exact title navigation, and restored the separate rows. A signed iPhone also checked a partial source failure and server-qualified identity after a PIN. Separate rows remain the local default. |
 | Silo manual Next Up | Playback Settings offers Wait for Play Next for the signed-in Silo profile. At natural completion, an authorized immediate successor can wait indefinitely over the final frame. Play Next waits for the current episode’s source-clock Stop before planning playback from the start of the successor. Done reports the completed episode and returns to its title. The Silo choice preserves the stored countdown value. |
+| Silo Next Up countdown | Playback Settings offers Immediately or a 1–30 second countdown for the signed-in profile. The countdown begins when the eligible successor is available at natural completion. With autoplay on it advances after the current episode’s confirmed Stop. With autoplay off it reports the completed episode and returns to the title. Wait for Play Next pauses the countdown behavior while retaining the profile’s selected duration. |
 | Requests-first Search | A signed iPhone opened global Search from authorized Discover and prioritized Requests when the results arrived. A manual category choice held for the same term, Back restored the Discover query, and opening the typed result made no request changes. |
 | Plex companion Smart Search | Signed iPhone tests opened exact Plex item and person results, kept the ordinary media-server search available, and ignored a delayed response from a prior query or companion. Provider and Seerr authorization were checked independently. |
 | Jellyfin global search coverage | A signed iPhone recovered movies, series and collections hidden by an episode-heavy result page, preserved programs, and retained results through a partial refill failure. The signed fixtures verified a library-scoped request and late replies after changing queries or profiles. |
@@ -223,7 +224,7 @@ The signed iPhone regression at `b1a2acecb` passed 1,240 unit tests and six offl
 
 ## Live Jellyfin verification
 
-The signed iPhone regression at `6ce914bf1` passed all 18 tests against stock Jellyfin 12.4 with the EDL plugin.
+The signed iPhone regression at `25ef4c50b` passed all 18 tests against stock Jellyfin 12.4 with the EDL plugin.
 
 The signed native catalog at `baf6b146d` found the title on stock Jellyfin 12.4, resumed through its real EDL after a five-second rewind, and reported the original source clock.
 
