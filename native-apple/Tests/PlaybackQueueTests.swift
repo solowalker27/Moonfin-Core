@@ -78,6 +78,15 @@ final class PlaybackQueueTests: XCTestCase {
         XCTAssertNil(queue.nextUp)
     }
 
+    func testNextUpTimeoutOffersTheFlutterRangeInWholeSeconds() {
+        XCTAssertEqual(PlaybackNextUpTimeout.allCases.map(\.rawValue), Array(stride(from: 0, through: 30_000, by: 1_000)))
+        XCTAssertEqual(PlaybackNextUpTimeout(rawValue: 7_000), .sevenSeconds)
+        XCTAssertEqual(PlaybackNextUpTimeout(rawValue: 0), .off)
+        XCTAssertNil(PlaybackNextUpTimeout(rawValue: -1_000))
+        XCTAssertNil(PlaybackNextUpTimeout(rawValue: 3_500))
+        XCTAssertNil(PlaybackNextUpTimeout(rawValue: 31_000))
+    }
+
     func testAStaleCountdownCannotAdvanceAfterReplayOrClosingNextUp() throws {
         var queue = PlaybackQueue(request: request("one"))
         queue.append([request("two")])

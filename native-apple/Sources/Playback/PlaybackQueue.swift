@@ -1,18 +1,29 @@
 import Foundation
 
-enum PlaybackNextUpTimeout: Int, CaseIterable, Identifiable {
+struct PlaybackNextUpTimeout: RawRepresentable, Hashable, Identifiable {
     static let storageKey = "playback.nextUpTimeout"
+    static let off = Self(seconds: 0)
+    static let sevenSeconds = Self(seconds: 7)
+    private static let supportedSeconds = 0...30
+    static let allCases = supportedSeconds.map { Self(seconds: $0) }
 
-    case off = 0
-    case sevenSeconds = 7_000
+    let rawValue: Int
 
-    var id: Self { self }
+    init?(rawValue: Int) {
+        guard rawValue.isMultiple(of: 1_000), Self.supportedSeconds.contains(rawValue / 1_000) else { return nil }
+        self.rawValue = rawValue
+    }
+
+    private init(seconds: Int) {
+        rawValue = seconds * 1_000
+    }
+
+    var id: Int { rawValue }
+    var seconds: Int { rawValue / 1_000 }
 
     var title: String {
-        switch self {
-        case .off: String(localized: "Off")
-        case .sevenSeconds: String(localized: "7 seconds")
-        }
+        if self == .off { return String(localized: "Off") }
+        return Duration.seconds(seconds).formatted(.units(allowed: [.seconds], width: .wide))
     }
 }
 

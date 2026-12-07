@@ -248,6 +248,72 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertEqual(closed.transport, ended.transport)
     }
 
+    // Translates the Flutter playback prompt controller's timeout advance,
+    // autoplay-off exit, and manual dismissal cases using edited AVPlayer media.
+    func testCustomTimeoutAdvancesFromTheEditedEndAfterOneOldStop() async throws {
+        let address = try fixture("MOONFIN_NEXT_UP_TIMER_HELD_FIXTURE_URL")
+        let first = "11111111111111111111111111111111"
+        let next = "22222222222222222222222222222222"
+        let app = openPlayer(at: address, provider: "Jellyfin", nextUpAutoplay: true, nextUpTimeout: 5_000)
+        let play = app.buttons["playback.next-up.play"]
+        XCTAssertTrue(play.waitForExistence(timeout: 14), app.debugDescription)
+        XCTAssertTrue(nextUpCountdown(in: app).exists)
+        let ending = try await receipt(at: address) { $0.events.contains { $0.event == "stopping" && $0.item == first } }
+        XCTAssertEqual(ending.events.first { $0.event == "stopping" }?.ticks, 1_200_000_000)
+        XCTAssertEqual(ending.transport, ["negotiate/\(first)", "start/\(first)"])
+
+        let deadline = ContinuousClock.now + .seconds(7)
+        while play.isEnabled && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertTrue(play.exists)
+        XCTAssertFalse(play.isEnabled, "The elapsed countdown waits for the held Stop receipt.")
+        let beforeRelease = try await receipt(at: address)
+        XCTAssertEqual(beforeRelease.transport, ending.transport)
+        try await releaseNextUpStop(at: address)
+
+        let changed = try await receipt(at: address) { $0.transport.last == "start/\(next)" }
+        XCTAssertEqual(changed.transport, ending.transport + ["stop/\(first)", "negotiate/\(next)", "start/\(next)"])
+        XCTAssertEqual(changed.events.last { $0.event == "start" }?.ticks, 0)
+        expectValue("A Later Tide", on: app.buttons["playback.queue"])
+        tap(app.buttons["playback-close"])
+    }
+
+    func testCustomTimeoutWithAutoplayOffReturnsToTheTitleWithoutAnotherRequest() async throws {
+        let address = try fixture("MOONFIN_NEXT_UP_TIMER_OFF_FIXTURE_URL")
+        let first = "11111111111111111111111111111111"
+        let app = openPlayer(at: address, provider: "Jellyfin", nextUpAutoplay: false, nextUpTimeout: 5_000)
+        XCTAssertTrue(app.buttons["playback.next-up.play"].waitForExistence(timeout: 14), app.debugDescription)
+        XCTAssertTrue(nextUpCountdown(in: app, autoplay: false).exists, app.debugDescription)
+        XCTAssertTrue(app.buttons["playback-close"].waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["detail.play-container"].waitForExistence(timeout: 8), app.debugDescription)
+
+        let ended = try await receipt(at: address) { $0.transport.last == "stop/\(first)" }
+        XCTAssertEqual(ended.transport, ["negotiate/\(first)", "start/\(first)", "stop/\(first)"])
+        XCTAssertEqual(ended.events.last { $0.event == "stop" }?.ticks, 1_200_000_000)
+    }
+
+    func testDismissingTheCustomCountdownCancelsItWithoutAdvancing() async throws {
+        let address = try fixture("MOONFIN_NEXT_UP_TIMER_DISMISS_FIXTURE_URL")
+        let first = "11111111111111111111111111111111"
+        let app = openPlayer(at: address, provider: "Jellyfin", nextUpAutoplay: true, nextUpTimeout: 5_000)
+        let dismiss = app.buttons["playback.next-up.dismiss"]
+        XCTAssertTrue(dismiss.waitForExistence(timeout: 14), app.debugDescription)
+        XCTAssertTrue(nextUpCountdown(in: app).exists)
+        tap(dismiss)
+        XCTAssertTrue(dismiss.waitForNonExistence(timeout: 8))
+        try await Task.sleep(for: .milliseconds(7_500))
+        let ended = try await receipt(at: address) { $0.transport.last == "stop/\(first)" }
+        XCTAssertEqual(ended.transport, ["negotiate/\(first)", "start/\(first)", "stop/\(first)"])
+        XCTAssertEqual(ended.events.last { $0.event == "stop" }?.ticks, 1_200_000_000)
+        tap(app.buttons["playback-close"])
+    }
+
+    private func nextUpCountdown(in app: XCUIApplication, autoplay: Bool = true) -> XCUIElement {
+        let prefix = autoplay ? "Playing in" : "Closing in"
+        return app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
+    }
+
     private func releaseNextUpStop(at address: URL) async throws {
         var request = URLRequest(url: address.appending(path: "next-up-fixture/release"))
         request.httpMethod = "POST"
@@ -278,9 +344,10 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         return url
     }
 
-    private func openPlayer(at address: URL, provider: String, nextUpAutoplay: Bool? = nil) -> XCUIApplication {
+    private func openPlayer(at address: URL, provider: String, nextUpAutoplay: Bool? = nil,
+                            nextUpTimeout: Int = 0) -> XCUIApplication {
         let args = nextUpAutoplay.map {
-            ["-autoplayNextEpisode", $0 ? "YES" : "NO", "-playback.nextUpTimeout", "0", "-applyEDL", "YES"]
+            ["-autoplayNextEpisode", $0 ? "YES" : "NO", "-playback.nextUpTimeout", "\(nextUpTimeout)", "-applyEDL", "YES"]
         } ?? ["-autoplayNextEpisode", "NO"]
         let app = signIn(at: address.appendingPathComponent("scope"), provider: provider, username: "fixture-viewer", playbackArguments: args)
         let featured = app.buttons["catalog.featured"]

@@ -1,6 +1,12 @@
 import SwiftUI
 
 struct QueuePlayerView: View {
+    private struct NextUpCountdown: Hashable {
+        let offer: PlaybackQueue.NextUp
+        let timeout: PlaybackNextUpTimeout
+        let autoplay: Bool
+    }
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.kidsModePolicy) private var kidsModePolicy
@@ -37,8 +43,6 @@ struct QueuePlayerView: View {
     let episodeBrowserProfile: ServerSession?
     let episodeBrowserAccess: @MainActor () -> Bool
     let makeEpisodePlayback: ((MediaItem) -> PlaybackRequest)?
-
-    private var autoplayDelay: Int { nextUpTimeout.rawValue / 1_000 }
 
     init(
         request: PlaybackRequest,
@@ -194,10 +198,10 @@ struct QueuePlayerView: View {
         }
         .task(id: countdown) {
             guard let countdown else { return }
-            if advancesWithoutCountdown {
-                commitNextUp(countdown)
+            if countdown.timeout == .off {
+                commitNextUp(countdown.offer)
             } else {
-                await runCountdown(for: countdown)
+                await runCountdown(countdown)
             }
         }
         .onChange(of: remoteSignal) { _, signal in
@@ -214,6 +218,7 @@ struct QueuePlayerView: View {
             }
         }
         .onChange(of: queue.nextUp) { _, current in
+            secondsRemaining = 0
             guard let pending = nextUpTransition, pending.offer != current else { return }
             pending.task.cancel()
             nextUpTransition = nil
@@ -272,11 +277,14 @@ struct QueuePlayerView: View {
 
     private var advancesWithoutCountdown: Bool { autoplay && queue.current.isAudio }
 
-    private var countdownPrompt: PlaybackQueue.NextUp? {
-        guard autoplay, !showsQueue, !showsEpisodes, episodeTransition == nil, nextUpTransition == nil,
-              stillWatching.pending == nil,
-              advancesWithoutCountdown || (nextUpTimeout != .off && scenePhase == .active) else { return nil }
-        return queue.nextUp
+    private var showsTimedNextUp: Bool { !queue.current.isAudio && nextUpTimeout != .off }
+
+    private var countdownPrompt: NextUpCountdown? {
+        guard !showsQueue, !showsEpisodes, episodeTransition == nil, nextUpTransition == nil,
+              stillWatching.pending == nil, let offer = queue.nextUp else { return nil }
+        if advancesWithoutCountdown { return NextUpCountdown(offer: offer, timeout: .off, autoplay: true) }
+        guard showsTimedNextUp, scenePhase == .active else { return nil }
+        return NextUpCountdown(offer: offer, timeout: nextUpTimeout, autoplay: autoplay)
     }
 
     private var queueSheet: some View {
@@ -345,12 +353,13 @@ struct QueuePlayerView: View {
                 .labelStyle(.iconOnly)
                 .accessibilityIdentifier("playback.next-up.dismiss")
             }
-            if autoplay, nextUpTimeout != .off {
-                let remaining = secondsRemaining > 0 ? secondsRemaining : autoplayDelay
-                ProgressView(
-                    value: Double(remaining), total: Double(autoplayDelay)
-                ) {
-                    Text("Playing in \(remaining) seconds")
+            if showsTimedNextUp, nextUpTransition == nil {
+                let total = nextUpTimeout.seconds
+                let remaining = secondsRemaining > 0 ? min(secondsRemaining, total) : total
+                let interval = Duration.seconds(remaining).formatted(.units(allowed: [.seconds], width: .wide))
+                let label: LocalizedStringKey = autoplay ? "Playing in \(interval)" : "Closing in \(interval)"
+                ProgressView(value: Double(remaining), total: Double(total)) {
+                    Text(label)
                         .font(.caption)
                         .monospacedDigit()
                 }
@@ -365,15 +374,23 @@ struct QueuePlayerView: View {
         .background(.regularMaterial, in: .rect(cornerRadius: 24))
     }
 
-    private func runCountdown(for prompt: PlaybackQueue.NextUp) async {
+    private func runCountdown(_ countdown: NextUpCountdown) async {
+        let seconds = countdown.timeout.seconds
+        let deadline = ContinuousClock.now + .seconds(seconds)
         do {
-            for remaining in stride(from: autoplayDelay, through: 1, by: -1) {
+            for remaining in stride(from: seconds, through: 1, by: -1) {
                 try Task.checkCancellation()
                 secondsRemaining = remaining
-                try await Task.sleep(for: .seconds(1))
+                try await Task.sleep(until: deadline - .seconds(remaining - 1), clock: .continuous)
             }
             try Task.checkCancellation()
-            advanceEpisode(prompt)
+            guard countdownPrompt == countdown else { return }
+            if countdown.autoplay {
+                advanceEpisode(countdown.offer)
+            } else {
+                queue.dismissNextUp()
+                close()
+            }
         } catch {
             return
         }

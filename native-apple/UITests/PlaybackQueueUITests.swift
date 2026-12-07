@@ -67,6 +67,43 @@ final class PlaybackQueueUITests: XCTestCase {
         close.tap()
     }
 
+    @MainActor
+    func testCustomNextUpTimeoutPersistsInNativeSettingsAfterRelaunch() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo"]
+        app.launch()
+        let picker = openNextUpTimeout(in: app)
+        let previous = picker.value as? String
+        let choice = previous == "3 seconds" ? "4 seconds" : "3 seconds"
+        pickNextUpTimeout(choice, from: picker, in: app)
+
+        app.terminate()
+        app.launch()
+        let reopened = openNextUpTimeout(in: app)
+        XCTAssertEqual(reopened.value as? String, choice)
+        pickNextUpTimeout(previous ?? "7 seconds", from: reopened, in: app)
+    }
+
+    @MainActor
+    private func openNextUpTimeout(in app: XCUIApplication) -> XCUIElement {
+        let settings = app.tabBars.buttons["Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 8))
+        settings.tap()
+        let picker = app.descendants(matching: .any)["settings.playback.nextUpTimeout"].firstMatch
+        for _ in 0..<8 where !picker.isHittable { app.swipeUp() }
+        XCTAssertTrue(picker.waitForExistence(timeout: 8) && picker.isHittable, app.debugDescription)
+        return picker
+    }
+
+    @MainActor
+    private func pickNextUpTimeout(_ title: String, from picker: XCUIElement, in app: XCUIApplication) {
+        picker.tap()
+        let choice = app.buttons[title].firstMatch
+        XCTAssertTrue(choice.waitForExistence(timeout: 8), app.debugDescription)
+        choice.tap()
+    }
+
     private func launchEpisode(autoplay: Bool) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--demo", "-autoplayNextEpisode", autoplay ? "YES" : "NO"]
