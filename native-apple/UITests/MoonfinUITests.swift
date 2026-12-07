@@ -599,6 +599,106 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertTrue(element("detail.play", in: app).waitForExistence(timeout: timeout))
     }
 
+
+    // test/data/services/voice_search_controller_test.dart and SearchScreen's _applyVoiceSearchResult.
+    #if os(iOS)
+    func testVoiceSearchPreviewsTranscriptAndSavesOnlyTheFinalSearch() {
+        let app = launchDemo(extraArguments: ["--voice-search-fixture", "transcript"])
+        destination("Search", in: app).tap()
+        let clearHistory = app.buttons["Clear Recent Searches"].firstMatch
+        if clearHistory.exists { clearHistory.tap() }
+        let start = app.buttons["catalog.search.voice.start"].firstMatch
+        XCTAssertTrue(start.waitForExistence(timeout: timeout), app.debugDescription)
+        guard start.exists else { return }
+        XCTAssertFalse(app.buttons["catalog.search.voice.stop"].exists)
+        start.tap()
+
+        let field = app.searchFields.firstMatch
+        let preview = NSPredicate(format: "value == %@", "Silent")
+        XCTAssertTrue(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: preview, object: field)], timeout: 5) == .completed)
+        XCTAssertTrue(app.buttons["catalog.search.voice.stop"].exists)
+
+        let result = NSPredicate(format: "value == %@", "Silent Coast")
+        XCTAssertTrue(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: result, object: field)], timeout: timeout) == .completed)
+        XCTAssertTrue(start.waitForExistence(timeout: timeout))
+        let clear = field.buttons["Clear text"].firstMatch
+        XCTAssertTrue(clear.waitForExistence(timeout: timeout), app.debugDescription)
+        clear.tap()
+
+        XCTAssertTrue(app.buttons["Silent Coast"].firstMatch.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertFalse(app.buttons["Silent"].exists)
+    }
+
+    func testVoiceSearchIgnoresAnOldTranscriptAfterLeavingSearch() {
+        let app = launchDemo(extraArguments: ["--voice-search-fixture", "departure"])
+        let search = destination("Search", in: app)
+        search.tap()
+        let start = app.buttons["catalog.search.voice.start"].firstMatch
+        XCTAssertTrue(start.waitForExistence(timeout: timeout), app.debugDescription)
+        guard start.exists else { return }
+        start.tap()
+        XCTAssertTrue(app.buttons["catalog.search.voice.stop"].waitForExistence(timeout: timeout))
+        destination("Home", in: app).tap()
+        XCTAssertTrue(app.staticTexts["Continue Watching"].waitForExistence(timeout: timeout))
+        search.tap()
+        XCTAssertTrue(start.waitForExistence(timeout: timeout))
+        XCTAssertFalse(app.buttons["Stale Voice Transcript"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["catalog.search.voice.stop"].exists)
+    }
+
+    func testVoiceSearchExplainsDeniedMicrophoneAccess() {
+        let app = launchDemo(extraArguments: ["--voice-search-fixture", "denied"])
+        destination("Search", in: app).tap()
+        let start = app.buttons["catalog.search.voice.start"].firstMatch
+        XCTAssertTrue(start.waitForExistence(timeout: timeout), app.debugDescription)
+        guard start.exists else { return }
+        XCTAssertFalse(app.staticTexts["Allow microphone access in Settings to use Voice Search."].exists)
+        start.tap()
+        XCTAssertTrue(app.staticTexts["Allow microphone access in Settings to use Voice Search."].waitForExistence(timeout: timeout))
+        XCTAssertTrue(start.exists)
+        XCTAssertFalse(app.buttons["catalog.search.voice.stop"].exists)
+    }
+
+    func testVoiceSearchExplainsUnavailableOnDeviceRecognition() {
+        let app = launchDemo(extraArguments: ["--voice-search-fixture", "unavailable"])
+        destination("Search", in: app).tap()
+        let start = app.buttons["catalog.search.voice.start"].firstMatch
+        XCTAssertTrue(start.waitForExistence(timeout: timeout), app.debugDescription)
+        guard start.exists else { return }
+        start.tap()
+        XCTAssertTrue(app.staticTexts["On-device Voice Search is unavailable for your language or device."].waitForExistence(timeout: timeout))
+        XCTAssertTrue(start.exists)
+    }
+
+    func testVoiceSearchReportsWhenItDoesNotFindSpeech() {
+        let app = launchDemo(extraArguments: ["--voice-search-fixture", "empty"])
+        destination("Search", in: app).tap()
+        let start = app.buttons["catalog.search.voice.start"].firstMatch
+        XCTAssertTrue(start.waitForExistence(timeout: timeout), app.debugDescription)
+        guard start.exists else { return }
+        start.tap()
+        XCTAssertTrue(app.staticTexts["No speech detected."].waitForExistence(timeout: timeout))
+        XCTAssertTrue(start.exists)
+    }
+
+    func testVoiceSearchRequestsSystemMicrophonePermissionOnlyWhenTapped() {
+        let app = launchDemo()
+        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        destination("Search", in: app).tap()
+        let start = app.buttons["catalog.search.voice.start"].firstMatch
+        XCTAssertTrue(start.waitForExistence(timeout: timeout), app.debugDescription)
+        guard start.exists else { return }
+        XCTAssertFalse(system.alerts.firstMatch.exists)
+
+        start.tap()
+        let permission = system.alerts.firstMatch
+        XCTAssertTrue(permission.waitForExistence(timeout: timeout), system.debugDescription)
+        XCTAssertTrue(permission.label.localizedCaseInsensitiveContains("microphone"), permission.debugDescription)
+        permission.buttons["kTCCServiceMicrophone-deny-button"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Allow microphone access in Settings to use Voice Search."].waitForExistence(timeout: timeout))
+    }
+    #endif
+
     // test/ui/widgets/quick_connect_code_dialog_test.dart
     func testQuickConnectDismissalLeavesSettingsUsable() {
         let app = launchDemo()

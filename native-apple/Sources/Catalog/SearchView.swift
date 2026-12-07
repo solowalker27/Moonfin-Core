@@ -6,6 +6,11 @@ struct SearchView: View {
     let open: (MediaItem) -> Void
     var remoteInput: RemoteSearchInput? = nil
     @Environment(\.kidsModePolicy) private var kidsModePolicy
+    #if os(iOS)
+    @Environment(\.locale) private var locale
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var voiceSearch = NativeVoiceSearch.make()
+    #endif
     @State private var query = ""
     @State private var responses: [NativeSearchSections.Phase: NativeSearchSections.Response] = [:]
     @State private var loadedQuery: SearchQuery?
@@ -183,9 +188,19 @@ struct SearchView: View {
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Movies, shows, artists")
         #endif
         .safeAreaInset(edge: .top, spacing: 0) {
+            #if os(iOS)
+            VStack(spacing: 0) {
+                if !libraryScopes.isEmpty { libraryScopeMenu }
+                voiceSearchStatus
+            }
+            #else
             if !libraryScopes.isEmpty { libraryScopeMenu }
+            #endif
         }
         .toolbar {
+            #if os(iOS)
+            ToolbarItem(placement: .topBarTrailing) { voiceSearchButton }
+            #endif
             if canSearchOtherServers && scopedLibrary == nil {
                 ToolbarItem {
                     Menu("Search Scope", systemImage: "server.rack") {
@@ -216,8 +231,89 @@ struct SearchView: View {
             await gameInventory.retain(identity)
         }
         .task(id: gameQuery) { await searchGames(gameQuery) }
-        .onSubmit(of: .search) { remember(term) }
+        .onSubmit(of: .search) {
+            #if os(iOS)
+            voiceSearch.cancel()
+            #endif
+            remember(term)
+        }
+        #if os(iOS)
+        .onDisappear { voiceSearch.cancel() }
+        .onChange(of: accounts.active) { _, _ in
+            if voiceSearch.phase.isRunning { query = "" }
+            voiceSearch.cancel()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background || (phase != .active && voiceSearch.phase == .listening) {
+                voiceSearch.cancel()
+            }
+        }
+        #endif
     }
+
+    #if os(iOS)
+    private var voiceSearchButton: some View {
+        let running = voiceSearch.phase.isRunning
+        return Button {
+            if running {
+                voiceSearch.stop()
+            } else {
+                let session = accounts.active
+                guard catalog.server?.session == session else { return }
+                voiceSearch.start(locale: NativeVoiceSearch.recognitionLocale(locale, .autoupdatingCurrent)) { transcript in
+                    guard accounts.active == session, catalog.server?.session == session else { return }
+                    query = transcript
+                } submit: { final in
+                    guard accounts.active == session, catalog.server?.session == session else { return }
+                    query = final
+                    remember(final)
+                }
+            }
+        } label: {
+            if running {
+                Label("Stop Voice Search", systemImage: "stop.circle")
+            } else {
+                Label("Voice Search", systemImage: "mic")
+            }
+        }
+        .disabled(voiceSearch.phase == .finishing)
+        .accessibilityIdentifier(running ? "catalog.search.voice.stop" : "catalog.search.voice.start")
+    }
+
+    @ViewBuilder
+    private var voiceSearchStatus: some View {
+        switch voiceSearch.phase {
+        case .idle:
+            EmptyView()
+        case .preparing:
+            voiceStatus(Text("Preparing Voice Search…"), systemImage: "mic")
+        case .listening:
+            voiceStatus(Text("Listening…"), systemImage: "waveform")
+        case .finishing:
+            voiceStatus(Text("Finishing Voice Search…"), systemImage: "waveform")
+        case .failed(.microphoneDenied):
+            voiceStatus(Text("Allow microphone access in Settings to use Voice Search."), systemImage: "mic.slash")
+        case .failed(.unavailable):
+            voiceStatus(Text("On-device Voice Search is unavailable for your language or device."), systemImage: "mic.slash")
+        case .failed(.interrupted):
+            voiceStatus(Text("Voice Search couldn’t finish. Try again."), systemImage: "mic.slash")
+        case .failed(.noSpeech):
+            voiceStatus(Text("No speech detected."), systemImage: "waveform.slash")
+        case .failed(.noMatch):
+            voiceStatus(Text("Did not catch that. Try again."), systemImage: "waveform.slash")
+        }
+    }
+
+    private func voiceStatus(_ title: Text, systemImage: String) -> some View {
+        Label { title } icon: { Image(systemName: systemImage) }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, CatalogLayout.inset)
+            .padding(.vertical, 8)
+            .background(.bar)
+    }
+    #endif
 
     private var libraryScopeMenu: some View {
         HStack {

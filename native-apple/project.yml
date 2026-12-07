@@ -57,6 +57,7 @@ targets:
     info:
       properties:
         UIBackgroundModes: [audio]
+        NSMicrophoneUsageDescription: Use the microphone to search your libraries by voice.
     sources:
       - path: Sources
         excludes: [Games/LibretroHost, Reader/CLibArchive]

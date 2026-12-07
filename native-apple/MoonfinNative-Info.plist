@@ -27,6 +27,8 @@
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Connect to your media server on your local network.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Use the microphone to search your libraries by voice.</string>
 	<key>UIAppFonts</key>
 	<array>
 		<string>Roboto-Regular.ttf</string>
