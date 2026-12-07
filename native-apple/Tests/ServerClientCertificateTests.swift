@@ -76,6 +76,9 @@ final class ServerClientCertificateTests: XCTestCase {
         let (file, _) = try await transport.download(for: chosenRequest)
         defer { try? FileManager.default.removeItem(at: file) }
         XCTAssertTrue(try JSONDecoder().decode(Peer.self, from: Data(contentsOf: file)).authenticated)
+        let (trackedFile, _) = try await transport.download(for: chosenRequest, progress: { _, _ in })
+        defer { try? FileManager.default.removeItem(at: trackedFile) }
+        XCTAssertTrue(try JSONDecoder().decode(Peer.self, from: Data(contentsOf: trackedFile)).authenticated)
         let (bytes, _) = try await transport.bytes(for: chosenRequest)
         var streamed = Data()
         for try await byte in bytes { streamed.append(byte) }
@@ -83,8 +86,12 @@ final class ServerClientCertificateTests: XCTestCase {
 
         let (peerData, _) = try await noCertificate.data(for: optionalRequest)
         XCTAssertFalse(try JSONDecoder().decode(Peer.self, from: peerData).authenticated)
-        let (_, redirectResponse) = try await transport.data(for: URLRequest(url: fixture.required.appending(path: "OtherPort")))
+        let redirected = URLRequest(url: fixture.required.appending(path: "OtherPort"))
+        let (_, redirectResponse) = try await transport.data(for: redirected)
         XCTAssertEqual((redirectResponse as? HTTPURLResponse)?.statusCode, 302)
+        let (refusedFile, refusedRedirect) = try await transport.download(for: redirected, progress: { _, _ in })
+        defer { try? FileManager.default.removeItem(at: refusedFile) }
+        XCTAssertEqual((refusedRedirect as? HTTPURLResponse)?.statusCode, 302)
 
         try reloaded.remove(for: known)
         XCTAssertFalse(try reloaded.contains(known))

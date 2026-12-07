@@ -135,6 +135,7 @@ final class DownloadLibrary {
     private let followKeepUnwatched: () -> Int
     private let followRemovalDelay: () -> AutoDownloadRemovalDelay
     private let followStorageAlerts: DownloadStorageAlerts?
+    private let activity: DownloadActivity?
     @ObservationIgnored private var transferSamplers: [String: DownloadTransferProgressSampler] = [:]
     @ObservationIgnored private var transferRateExpiry: Task<Void, Never>?
     @ObservationIgnored private var wifiObservation: Task<Void, Never>?
@@ -144,6 +145,7 @@ final class DownloadLibrary {
     private var drainingDownloads = false
     private var pending: [UUID: PendingDownload] = [:]
     private var backgroundAttempts: [String: UUID] = [:]
+    private var foregroundAttempts: [String: UUID] = [:]
     private var restoring: Set<UUID> = []
     private var subscriptions: [SmartDownloadSubscription] = []
     private var followedSubscriptions: [AutoDownloadSubscription] = []
@@ -191,7 +193,7 @@ final class DownloadLibrary {
                   followRemovalDelay: {
                       AutoDownloadRemovalDelay.setting(UserDefaults.standard.object(forKey: AutoDownloadRemovalDelay.preferenceKey) as? Int)
                   },
-                  followStorageAlerts: demo ? nil : .shared)
+                  followStorageAlerts: demo ? nil : .shared, activity: demo ? nil : .shared)
     }
 
     init(folder: URL, background: (any BackgroundDownloadTransport)? = nil,
@@ -204,7 +206,7 @@ final class DownloadLibrary {
          followDownloadsEnabled: @escaping () -> Bool = { true },
          followKeepUnwatched: @escaping () -> Int = { AutoDownloadPlanner.defaultKeepUnwatched },
          followRemovalDelay: @escaping () -> AutoDownloadRemovalDelay = { .never },
-         followStorageAlerts: DownloadStorageAlerts? = nil) {
+         followStorageAlerts: DownloadStorageAlerts? = nil, activity: DownloadActivity? = nil) {
         self.folder = folder
         self.background = background
         self.wifiOnly = wifiOnly
@@ -217,6 +219,7 @@ final class DownloadLibrary {
         self.followKeepUnwatched = followKeepUnwatched
         self.followRemovalDelay = followRemovalDelay
         self.followStorageAlerts = followStorageAlerts
+        self.activity = activity
         let fileManager = FileManager.default
         do {
             try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -463,7 +466,7 @@ final class DownloadLibrary {
             return
         }
         let request = isLocal ? request : policy.applyingRestriction(to: request)
-        if !isLocal, useBackgroundTransfer, let background, canUseBackgroundTransfer(for: request) {
+        if !isLocal, transfer.quality == nil, useBackgroundTransfer, let background, canUseBackgroundTransfer(for: request) {
             do {
                 let attempt = UUID()
                 try setPending(PendingDownload(attempt: attempt, transfer: transfer))
@@ -479,8 +482,19 @@ final class DownloadLibrary {
             end(transfer)
             return
         }
+        let run = transfer.quality.flatMap { quality in
+            activity?.begin(request: request, accountID: transfer.accountID, itemID: transfer.itemID,
+                            title: transfer.title, type: transfer.mediaType, runtimeTicks: transfer.runtimeTicks,
+                            quality: quality, policy: policy)
+        }
+        let attempt = UUID()
+        foregroundAttempts[id] = attempt
         tasks[id] = Task {
-            defer { end(transfer) }
+            var hasMedia = false
+            defer {
+                run?.finish(hasMedia: hasMedia)
+                end(transfer)
+            }
             var temporaryURL: URL?
             defer {
                 if let temporaryURL { try? FileManager.default.removeItem(at: temporaryURL) }
@@ -492,11 +506,20 @@ final class DownloadLibrary {
                     source = url
                     suggestedName = url.lastPathComponent
                 } else {
-                    let (temporary, response) = try await MediaServer.download(request)
+                    let (temporary, response) = try await MediaServer.download(run?.request ?? request) { received, expected in
+                        Task { @MainActor [weak self] in
+                            run?.receivedMedia()
+                            guard let self, foregroundAttempts[id] == attempt else { return }
+                            recordProgress(for: transfer, received: received, expected: expected)
+                        }
+                    }
                     source = temporary
                     temporaryURL = temporary
                     guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else {
                         throw URLError(.badServerResponse)
+                    }
+                    if run != nil, let size = try? temporary.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+                        hasMedia = size > 0
                     }
                     suggestedName = response.suggestedFilename
                 }
@@ -552,6 +575,7 @@ final class DownloadLibrary {
         transferProgress[transfer.id] = nil
         transferSamplers[transfer.id] = nil
         stopTransferRateExpiryWhenIdle()
+        foregroundAttempts[transfer.id] = nil
         tasks[transfer.id] = nil
         startWaitingDownloads()
     }

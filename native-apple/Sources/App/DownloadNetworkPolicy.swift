@@ -35,6 +35,8 @@ struct DownloadNetworkPolicy {
 
 struct DownloadSettingsView: View {
     @Environment(DownloadLibrary.self) private var downloads
+    @Environment(Accounts.self) private var accounts
+    @AppStorage(DownloadActivity.preferenceKey) private var reportActivity = true
     @AppStorage(DownloadNetworkPolicy.wifiOnlyKey) private var wifiOnly = false
     @AppStorage(DownloadStoragePolicy.limitMBKey) private var storageLimitMB = 0
     @AppStorage(DownloadQueuePolicy.preferenceKey) private var maximumConcurrent = DownloadQueuePolicy.defaultLimit
@@ -84,6 +86,17 @@ struct DownloadSettingsView: View {
                 }
                 .pickerStyle(.menu)
                 .accessibilityIdentifier("settings.downloads.maximumConcurrent")
+                if let kind = accounts.active?.kind, DownloadActivity.supports(kind) {
+                    Toggle(isOn: $reportActivity) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Show Downloads on the Server")
+                            Text("Let server administrators see transcoded downloads in the server dashboard.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityIdentifier("settings.downloads.reportActivity")
+                }
             }
             Section("Storage") {
                 Picker("Storage Limit", selection: $storageLimitMB) {

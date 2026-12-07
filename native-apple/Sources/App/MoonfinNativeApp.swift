@@ -120,7 +120,10 @@ private struct MoonfinRootView: View {
         .task(id: canRestoreStartupAccount) {
             guard canRestoreStartupAccount else { return }
             #if os(iOS)
-            if !demo { SeerrSystemNotifications.shared.bind(to: accounts) }
+            if !demo {
+                SeerrSystemNotifications.shared.bind(to: accounts)
+                DownloadActivity.shared.bind(to: accounts)
+            }
             #endif
             await accounts.restoreStartupAccount()
         }
@@ -140,7 +143,10 @@ private struct MoonfinRootView: View {
         #endif
         .onChange(of: accounts.active?.accountID, initial: true) { previous, id in
             #if os(iOS)
-            if !demo, let previous, previous != id { DownloadStorageAlerts.shared.closeProfile(previous) }
+            if !demo, let previous, previous != id {
+                DownloadStorageAlerts.shared.closeProfile(previous)
+                DownloadActivity.shared.closeProfile(previous)
+            }
             #endif
             guard !demo, let id else { return }
             var preferences = NativeDetailStylePreferences(data: detailStyleData)

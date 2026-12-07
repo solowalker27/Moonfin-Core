@@ -180,6 +180,10 @@ Run `python3 native-apple/Integration/run-home-custom-rows-fixture.py` and set `
 
 Run `python3 native-apple/Integration/run-screensaver-artwork-fixture.py` and set `TEST_RUNNER_MOONFIN_SCREENSAVER_ARTWORK_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/ScreensaverArtworkUITests`. The fixture checks that a signed-in Preview requests a backdrop from the selected library.
 
+## Download activity fixtures
+
+Run `python3 native-apple/Integration/run-download-activity-fixture.py` and set `TEST_RUNNER_MOONFIN_DOWNLOAD_ACTIVITY_FIXTURE_URL` for `MoonfinNativeUITests/DownloadActivityUITests`. To verify real dashboard and concurrent bookmark behavior, run `run-download-activity-stock-contract.py --server jellyfin` or `--server emby` with Docker and FFmpeg. The runner also supports signed simulator execution with `--signed-device`, `--products` and `--result-bundle`.
+
 ## Download device storage fixture
 
 Run `python3 native-apple/Integration/run-download-volume-fixture.py` and pass its loopback URL as `TEST_RUNNER_MOONFIN_DOWNLOAD_VOLUME_FIXTURE_URL` to `MoonfinNativeUITests/DownloadVolumeStorageUITests`. The fixture advertises an oversized file, verifies the visible refusal, and serves a separate small file for offline playback. The signed iOS product bundles the [Apple disk-space reason](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype) for this local check.

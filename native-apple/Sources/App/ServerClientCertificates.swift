@@ -76,10 +76,23 @@ final class ServerHTTPTransport: @unchecked Sendable {
         return try await session.bytes(for: request, delegate: delegate)
     }
 
-    func download(for request: URLRequest) async throws -> (URL, URLResponse) {
+    func download(for request: URLRequest, progress: (@Sendable (Int64, Int64) -> Void)? = nil)
+        async throws -> (URL, URLResponse) {
         try beginRequest()
         defer { endRequest() }
-        return try await session.download(for: request)
+        guard let progress, let delegate = session.delegate as? ServerRedirects else {
+            return try await session.download(for: request)
+        }
+        let cancellation = ServerDownloadCancellation()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let task = session.downloadTask(with: request)
+                delegate.trackDownload(task, progress: progress, continuation: continuation)
+                cancellation.start(task)
+            }
+        } onCancel: {
+            cancellation.cancel()
+        }
     }
 
     // A task cannot be created once URLSession has been invalidated, even if a
@@ -104,6 +117,27 @@ final class ServerHTTPTransport: @unchecked Sendable {
         lock.withLock {
             users -= 1
             if retired && users == 0 { session.finishTasksAndInvalidate() }
+        }
+    }
+
+    private final class ServerDownloadCancellation: @unchecked Sendable {
+        private let lock = NSLock()
+        private var task: URLSessionDownloadTask?
+        private var cancelled = false
+
+        func start(_ task: URLSessionDownloadTask) {
+            lock.withLock {
+                self.task = task
+                if cancelled { task.cancel() }
+                else { task.resume() }
+            }
+        }
+
+        func cancel() {
+            lock.withLock {
+                cancelled = true
+                task?.cancel()
+            }
         }
     }
 

@@ -28,7 +28,9 @@ struct ServerSession: Codable, Equatable, Sendable {
     let deviceID: String
     var plexHome: PlexHomeCredential? = nil
 
-    var authorization: String {
+    var authorization: String { authorization(deviceName: nil) }
+
+    func authorization(deviceName: String?) -> String {
         guard kind != .plex else { return "" }
         let scheme = kind == .jellyfin ? "MediaBrowser" : "Emby"
         #if os(tvOS)
@@ -37,7 +39,7 @@ struct ServerSession: Codable, Equatable, Sendable {
         let device = "iPhone or iPad"
         #endif
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1"
-        let fields = [("Client", "Moonfin"), ("Device", device), ("DeviceId", deviceID), ("Version", version)]
+        let fields = [("Client", "Moonfin"), ("Device", deviceName ?? device), ("DeviceId", deviceID), ("Version", version)]
         let authenticated = token.isEmpty ? fields : fields + [("Token", token)]
         let values = authenticated.map { name, value in
             let escaped = value.unicodeScalars.map { scalar in
@@ -506,8 +508,9 @@ struct MediaServer: Sendable {
         return try JSONDecoder().decode(MediaItem.self, from: data)
     }
 
-    static func download(_ request: URLRequest) async throws -> (URL, URLResponse) {
-        try await transport(for: request).download(for: request)
+    static func download(_ request: URLRequest, progress: (@Sendable (Int64, Int64) -> Void)? = nil)
+        async throws -> (URL, URLResponse) {
+        try await transport(for: request).download(for: request, progress: progress)
     }
 
     func downloadRequest(for itemID: String, mediaSourceID: String? = nil, quality: OfflineDownloadQuality = .original,
@@ -643,7 +646,15 @@ struct MediaServer: Sendable {
     }
 }
 
-class ServerRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+class ServerRedirects: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private struct Download {
+        let progress: @Sendable (Int64, Int64) -> Void
+        let continuation: CheckedContinuation<(URL, URLResponse), Error>
+        var lastUpdate: ContinuousClock.Instant?
+    }
+
+    private let downloadLock = NSLock()
+    private var downloads: [Int: Download] = [:]
     private let origin: ServerClientCertificateOrigin?
     private let credential: URLCredential?
 
@@ -652,6 +663,50 @@ class ServerRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     init(origin: ServerClientCertificateOrigin? = nil, credential: URLCredential? = nil) {
         self.origin = origin
         self.credential = credential
+    }
+
+    func trackDownload(_ task: URLSessionDownloadTask, progress: @escaping @Sendable (Int64, Int64) -> Void,
+                       continuation: CheckedContinuation<(URL, URLResponse), Error>) {
+        downloadLock.withLock {
+            downloads[task.taskIdentifier] = Download(progress: progress, continuation: continuation)
+        }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
+                    totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+        guard bytesWritten > 0, let response = downloadTask.response as? HTTPURLResponse,
+              (200..<300).contains(response.statusCode) else { return }
+        let now = ContinuousClock.now
+        let progress = downloadLock.withLock {
+            let id = downloadTask.taskIdentifier
+            guard var download = downloads[id],
+                  download.lastUpdate.map({ $0.duration(to: now) >= .milliseconds(200) }) ?? true else {
+                return nil as (@Sendable (Int64, Int64) -> Void)?
+            }
+            download.lastUpdate = now
+            downloads[id] = download
+            return download.progress
+        }
+        progress?(totalBytesWritten, totalBytesExpectedToWrite)
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        guard let download = downloadLock.withLock({ downloads.removeValue(forKey: downloadTask.taskIdentifier) }) else { return }
+        do {
+            guard let response = downloadTask.response else { throw URLError(.badServerResponse) }
+            let directory = FileManager.default.temporaryDirectory
+            let retained = directory.appendingPathComponent("moonfin-download-\(UUID())")
+            // Foundation removes its own temporary file after returning to the session.
+            try FileManager.default.moveItem(at: location, to: retained)
+            download.continuation.resume(returning: (retained, response))
+        } catch {
+            download.continuation.resume(throwing: error)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let download = downloadLock.withLock({ downloads.removeValue(forKey: task.taskIdentifier) }) else { return }
+        download.continuation.resume(throwing: error ?? URLError(.badServerResponse))
     }
 
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
