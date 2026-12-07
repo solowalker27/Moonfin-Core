@@ -186,6 +186,11 @@ final class Accounts {
         setPlaybackAutomation(.siloWaitForPlayNext(enabled), in: scope)
     }
 
+    func setSiloNextUpDisplay(_ display: PlaybackNextUpDisplay, for scope: String) {
+        guard !demo, !kidsMode.isEnabled, scope.hasPrefix("silo:") else { return }
+        setPlaybackAutomation(.display(display), in: scope)
+    }
+
     func setSiloNextUpCountdown(_ timeout: PlaybackNextUpTimeout?, for scope: String) {
         guard !demo, !kidsMode.isEnabled, scope.hasPrefix("silo:") else { return }
         setPlaybackAutomation(.siloNextUpCountdown(timeout), in: scope)

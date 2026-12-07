@@ -161,13 +161,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8122)
     parser.add_argument("--hold-first-stop", action="store_true")
+    parser.add_argument("--media", type=Path, default=Path(__file__).resolve().parents[1] / "Resources" / "Demo.mp4")
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", args.port), SeasonQueueFixture) as server:
         server.state_lock = threading.Lock()
         server.enable_subtitles = False
         server.enable_remote_subtitles = False
         server.library_navigation = False
-        server.media = (Path(__file__).resolve().parents[1] / "Resources" / "Demo.mp4").read_bytes()
+        server.media = args.media.read_bytes()
         server.media_requests = 0
         server.events = []
         server.hold_first_stop = args.hold_first_stop

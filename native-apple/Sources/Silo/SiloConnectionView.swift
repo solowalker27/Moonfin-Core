@@ -108,7 +108,12 @@ struct SiloConnectionView: View {
                 }, set: { timeout in
                     guard activeAutomationScope == scope else { return }
                     accounts.setSiloNextUpCountdown(timeout, for: scope)
-                }), allowsNextUp: accounts.playbackAutomation(for: scope).display != .disabled)
+                }), nextUpDisplay: Binding(get: {
+                    accounts.playbackAutomation(for: scope).display
+                }, set: { display in
+                    guard activeAutomationScope == scope else { return }
+                    accounts.setSiloNextUpDisplay(display, for: scope)
+                }))
             }
         }
         .toolbar {

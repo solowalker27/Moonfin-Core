@@ -153,6 +153,15 @@ Run `python3 native-apple/Integration/run-silo-season-queue-fixture.py --port 0 
 
 Run the same season-queue fixture with `--port 0 --hold-first-stop` for `SiloPlaybackUITests/testSiloTimedNextUpAutoplayWaitsForTheOldStopBeforeStartingTheSuccessor` and set `TEST_RUNNER_MOONFIN_SILO_TIMED_NEXT_UP_AUTOPLAY_FIXTURE_URL`. For `testSiloTimedNextUpPersistsAndExpiresWithoutStartingWhenAutoplayIsOff`, run a separate instance with `--port 0` and set `TEST_RUNNER_MOONFIN_SILO_TIMED_NEXT_UP_NO_AUTOPLAY_FIXTURE_URL`. The tests set a real profile countdown, verify ordered session handoff after expiration, and check that Done or expiry with autoplay off reports the completed episode and returns to the title.
 
+Generate a 27-second copy of the bundled clip for the Silo pre-end fixture:
+
+```sh
+ffmpeg -nostdin -v error -stream_loop 1 -i native-apple/Resources/Demo.mp4 -t 27 -c copy -movflags +faststart /tmp/moonfin-silo-next-up-preview.mp4
+python3 native-apple/Integration/run-silo-season-queue-fixture.py --port 0 --media /tmp/moonfin-silo-next-up-preview.mp4
+```
+
+Use the printed URL for `TEST_RUNNER_MOONFIN_SILO_EXTENDED_NEXT_UP_FIXTURE_URL` or a separate instance for `TEST_RUNNER_MOONFIN_SILO_MINIMAL_NEXT_UP_FIXTURE_URL`. The signed tests slow actual playback to observe the one-second and half-second source-time previews, then verify Disabled and early Close. Run another instance with `--hold-first-stop` and use its URL for `TEST_RUNNER_MOONFIN_SILO_PLAY_FROM_PREVIEW_FIXTURE_URL` to verify Play Next from the preview and ordered handoff at the completed source position.
+
 `python3 native-apple/Integration/run-silo-cross-season-fixture.py` starts the signed fixture for `SiloPlaybackUITests/testSiloAutoplayCrossesOnlyTheNearestAuthorizedSeason`. Set `TEST_RUNNER_MOONFIN_SILO_CROSS_SEASON_FIXTURE_URL` to the printed URL. The fixture checks the finale’s source-clock stop before the next season’s zero-position media start, stopping when the nearest season is empty or denied, and closing before the finale ends.
 
 Use the Silo episode-browser fixture with a longer copy of the bundled video.
