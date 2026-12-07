@@ -159,6 +159,7 @@ The fixture-based UI suite runs without a media server. The translated scenarios
 | Seerr server shelves | A signed iPhone fixture browsed a server-managed shelf across two pages, verified the blocklist and disabled-row handling, then pinned and opened the shelf from Home. |
 | Active Downloads transfer progress | Signed iPhone and iPad tests showed byte counts, measured transfer rate and estimated time remaining for a paced download. Rate and ETA expired during a stall while the byte count stayed visible. A queued download with unknown length started without an estimate. |
 | Download transfer queue | Signed iPhone and iPad tests reopened the one-slot setting, showed a second transfer waiting, and canceled it before any media request. The iPad fixture also verified that a recovered active transfer occupied its slot. |
+| Followed-episode foreground updates | Signed Jellyfin iPhone and Emby iPad fixtures reused one authorized session connection, coalesced a burst into one Original download, and checked only the active user’s watch changes. Pause and sign-out stopped further checks. |
 | Watched followed-episode cleanup | Signed iPhone and iPad tests preserved both followed files under Never, then removed only the watched file when explicitly enabled. Focused tests covered policy delays, exact file ownership, protected files and existing scheduler behavior. |
 | Auto-download background checks | Signed iPhone and iPad verified the opt-in setting. Simulator contract tests covered scheduling, expiration, protected-data and profile gates, and handing eligible Original transfers to the native background service. System-granted launches remain a device check. |
 | Auto-download pause and check status | Signed iPhone and iPad tests kept followed series and their last check while paused, then queued eligible Originals on Check Now. Both preserved the accepted count after relaunch. |
@@ -213,6 +214,8 @@ The arm64 iPhone and iPad Release product at `5cf00cac7` compiled against the de
 The signed iPad regression at `a388b6567` passed 1,225 unit tests and the offline playback UI test. The test setup skipped 97 opt-in cases. The built app contained the resolved background refresh identifier.
 
 ## Live Jellyfin verification
+
+The signed iPhone regression at `6ce914bf1` passed all 18 tests against stock Jellyfin 12.4 with the EDL plugin.
 
 The signed native catalog at `baf6b146d` found the title on stock Jellyfin 12.4, resumed through its real EDL after a five-second rewind, and reported the original source clock.
 

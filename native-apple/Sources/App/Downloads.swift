@@ -996,7 +996,7 @@ final class DownloadLibrary {
                 continue
             }
             do {
-                let episodes = try await client.followedEpisodes(for: seriesID, wifiOnly: mode == .background && wifiOnlyEnabled)
+                let episodes = try await client.followedEpisodes(for: seriesID, wifiOnly: wifiOnlyEnabled)
                 try Task.checkCancellation()
                 guard autoDownloadsEnabled, canContinue(),
                       autoDownloadSubscription(seriesID: seriesID, accountID: accountID)?.identity == identity else { continue }

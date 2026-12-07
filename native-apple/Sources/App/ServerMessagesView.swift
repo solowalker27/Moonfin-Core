@@ -38,6 +38,15 @@ struct ServerMessagesHost: ViewModifier {
     private struct Relay: Equatable {
         let scope: Refresh
         let remoteControl: Bool
+        let wifiOnly: Bool
+    }
+
+    struct EmbyFollowEvents {
+        let active: Bool
+        let wifiOnly: Bool
+        let receive: (Data, ServerSession) -> Void
+
+        static let off = Self(active: false, wifiOnly: false, receive: { _, _ in })
     }
 
     private struct NotificationProbe: Equatable {
@@ -72,6 +81,7 @@ struct ServerMessagesHost: ViewModifier {
     let embyRemoteControl: Bool
     let onRemoteControl: (RemoteReceiverEvent) async -> Void
     let onOpenLibraryItem: (MediaItem, SeerrNotificationAccess) -> Void
+    var embyFollowEvents = EmbyFollowEvents.off
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var loadedSource: Source?
@@ -124,8 +134,11 @@ struct ServerMessagesHost: ViewModifier {
 
     private var relay: Relay {
         let inboxUsesRelay = source?.session.kind != .plex && listensForInbox
-        let active = scenePhase == .active && (inboxUsesRelay || currentNotificationAccess != nil || embyRemoteControl)
-        return Relay(scope: Refresh(source: source, active: active), remoteControl: embyRemoteControl)
+        let shared = inboxUsesRelay || currentNotificationAccess != nil || embyRemoteControl
+        let follows = source?.session.kind == .emby && embyFollowEvents.active
+        let active = scenePhase == .active && (shared || follows)
+        return Relay(scope: Refresh(source: source, active: active), remoteControl: embyRemoteControl,
+                     wifiOnly: follows && !shared && embyFollowEvents.wifiOnly)
     }
 
     func body(content: Content) -> some View {
@@ -264,8 +277,9 @@ struct ServerMessagesHost: ViewModifier {
             }
         case .emby:
             let client = RemoteReceiverClient(server: server)
-            await client.listenSession(registeringRemoteControl: relay.remoteControl) { frame in
+            await client.listenSession(registeringRemoteControl: relay.remoteControl, wifiOnly: relay.wifiOnly) { frame in
                 guard !Task.isCancelled, self.source == source, scenePhase == .active else { return }
+                embyFollowEvents.receive(frame, source.session)
                 if let event = MoonbaseMessageEvents.embyEvent(frame) {
                     await receive(event, from: source)
                 } else if relay.remoteControl, let event = RemoteReceiverEvent.decode(frame) {

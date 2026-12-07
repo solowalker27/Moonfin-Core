@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(iOS)
+import Network
+#endif
 
 private struct NotifiedLibraryItem: Equatable {
     let item: MediaItem
@@ -28,6 +31,9 @@ struct MoonfinLibraryShell: View {
     #if os(iOS)
     @Environment(DownloadLibrary.self) private var downloads
     @State private var plexDownloadsAllowed = false
+    @State private var followedEvents = AutoDownloadEventDebouncer()
+    @AppStorage(AutoDownloadPreferences.enabledKey) private var followsNewEpisodes = true
+    @AppStorage(DownloadNetworkPolicy.wifiOnlyKey) private var wifiOnlyDownloads = false
     #endif
     @State private var playback: PresentedPlayback?
     @State private var quickLook: PresentedQuickLook?
@@ -78,6 +84,46 @@ struct MoonfinLibraryShell: View {
         receivesRemoteControl && scenePhase == .active && !kidsModePolicy.enabled && remoteClient != nil
     }
 
+    private struct JellyfinSessionSocket: Equatable {
+        var session: ServerSession?
+        var remoteControl = false
+        var wifiOnly = false
+    }
+
+    private var jellyfinSessionSocket: JellyfinSessionSocket {
+        guard let session, session.kind == .jellyfin else { return JellyfinSessionSocket() }
+        #if os(iOS)
+        let following = followedEventSession == session
+        let wifiOnly = wifiOnlyDownloads && !remoteControlActive
+        #else
+        let following = false
+        let wifiOnly = false
+        #endif
+        guard remoteControlActive || following else { return JellyfinSessionSocket() }
+        return JellyfinSessionSocket(session: session, remoteControl: remoteControlActive, wifiOnly: wifiOnly)
+    }
+
+    private var embyFollowEvents: ServerMessagesHost.EmbyFollowEvents {
+        #if os(iOS)
+        ServerMessagesHost.EmbyFollowEvents(active: followedEventSession?.kind == .emby, wifiOnly: wifiOnlyDownloads,
+                                         receive: receiveFollowedFrame)
+        #else
+        .off
+        #endif
+    }
+
+    private func listenForJellyfinSessionEvents(_ socket: JellyfinSessionSocket) async {
+        guard let session = socket.session else { return }
+        let client = RemoteReceiverClient(server: MediaServer(session: session))
+        await client.listenSession(registeringRemoteControl: socket.remoteControl, wifiOnly: socket.wifiOnly) { frame in
+            guard !Task.isCancelled, accounts.active == session else { return }
+            #if os(iOS)
+            receiveFollowedFrame(frame, from: session)
+            #endif
+            if socket.remoteControl, let event = RemoteReceiverEvent.decode(frame) { await handleRemoteControl(event) }
+        }
+    }
+
     private var moonbaseEndpoint: PlexMoonbaseEndpoint? {
         session.flatMap { accounts.plexFeatureMoonbaseEndpoint(for: $0) }
     }
@@ -112,6 +158,37 @@ struct MoonfinLibraryShell: View {
     }
 
     var body: some View {
+        #if os(iOS)
+        sessionSurface
+            .environment(\.authorizesAutoDownload, authorizesAutoDownload)
+            .onChange(of: followedEventSession, initial: true) { _, source in
+                followedEvents.configure(session: source, canCheck: canCheckFollowedEvents, perform: runFollowedEventCheck)
+            }
+            .onDisappear { followedEvents.stop() }
+            .task(id: scenePhase == .active && kidsModePolicy.allows(.downloads)) {
+                await refreshDownloadsOnConnection()
+            }
+            .task(id: scenePhase == .active && downloads.wifiAvailability == .available) {
+                await refreshDownloadsOnWiFi()
+            }
+            .task(id: captionRepairTargets) {
+                guard !captionRepairTargets.isEmpty, let session else { return }
+                await downloads.restoreOfflineSubtitles(session: session)
+            }
+            .alert("Downloads", isPresented: Binding(
+                get: { downloads.error != nil },
+                set: { if !$0 { downloads.error = nil } }
+            )) {
+                Button("OK", role: .cancel) { downloads.error = nil }
+            } message: {
+                Text(downloads.error ?? "")
+            }
+        #else
+        sessionSurface
+        #endif
+    }
+
+    private var sessionSurface: some View {
         ScreensaverHost(catalog: catalog, available: playback == nil && !kidsModePolicy.enabled,
                         previewRequest: screensaverPreviewRequest, remoteActivity: remoteActivity,
                         onVisibilityChanged: { screensaverShowing = $0 }) {
@@ -122,7 +199,7 @@ struct MoonfinLibraryShell: View {
                 allowed: !kidsModePolicy.enabled, playerPresented: playback != nil,
                 embyRemoteControl: session?.kind == .emby && remoteControlActive,
                 onRemoteControl: handleRemoteControl,
-                onOpenLibraryItem: openNotificationLibraryItem
+                onOpenLibraryItem: openNotificationLibraryItem, embyFollowEvents: embyFollowEvents
             ))
             .environment(\.kidsModePolicy, kidsModePolicy)
             .environment(\.releaseCalendarPlayback, releaseCalendarPlayback)
@@ -172,11 +249,7 @@ struct MoonfinLibraryShell: View {
                 await presentWatchParty(watchParties?.playbackSelection)
             }
             .onDisappear { watchParties?.disconnect() }
-            .task(id: remoteControlActive) {
-                if remoteControlActive, let remoteClient, remoteClient.server.session.kind == .jellyfin {
-                    await remoteClient.listen(deliver: handleRemoteControl)
-                }
-            }
+            .task(id: jellyfinSessionSocket) { await listenForJellyfinSessionEvents(jellyfinSessionSocket) }
             .onChange(of: selectedTab) { _, tab in
                 if tab != .search { remoteSearchInput = nil }
             }
@@ -203,32 +276,34 @@ struct MoonfinLibraryShell: View {
             } message: {
                 Text(syncPlay?.error ?? "")
             }
-            #if os(iOS)
-            .environment(\.authorizesAutoDownload, authorizesAutoDownload)
-            .task(id: scenePhase == .active && kidsModePolicy.allows(.downloads)) {
-                await refreshDownloadsOnConnection()
-            }
-            .task(id: scenePhase == .active && downloads.wifiAvailability == .available) {
-                await refreshDownloadsOnWiFi()
-            }
-            .task(id: captionRepairTargets) {
-                guard !captionRepairTargets.isEmpty, let session else { return }
-                await downloads.restoreOfflineSubtitles(session: session)
-            }
-            .alert("Downloads", isPresented: Binding(
-                get: { downloads.error != nil },
-                set: { if !$0 { downloads.error = nil } }
-            )) {
-                Button("OK", role: .cancel) { downloads.error = nil }
-            } message: {
-                Text(downloads.error ?? "")
-            }
-            #endif
     }
 
     #if os(iOS)
     private func authorizesAutoDownload(_ candidate: ServerSession) -> Bool {
         scenePhase == .active && accounts.active == candidate && kidsModePolicy.allows(.downloads)
+    }
+
+    private var followedEventSession: ServerSession? {
+        guard followsNewEpisodes, let session, session.kind == .jellyfin || session.kind == .emby,
+              !wifiOnlyDownloads || downloads.wifiAvailability == .available,
+              canCheckFollowedEvents(session) else { return nil }
+        return session
+    }
+
+    private func canCheckFollowedEvents(_ session: ServerSession) -> Bool {
+        authorizesAutoDownload(session) && downloads.autoDownloadsEnabled
+            && (!downloads.wifiOnlyEnabled || downloads.wifiAvailability == .available)
+            && !downloads.autoDownloadSubscriptions(for: session.accountID).isEmpty
+    }
+
+    private func receiveFollowedFrame(_ frame: Data, from session: ServerSession) {
+        followedEvents.receive(frame, from: session)
+    }
+
+    private func runFollowedEventCheck(_ session: ServerSession) async {
+        var path = OfflineDownloadConnection.changes(requiredInterface: downloads.wifiOnlyEnabled ? .wifi : nil).makeAsyncIterator()
+        guard await path.next() == true, !Task.isCancelled, canCheckFollowedEvents(session) else { return }
+        await downloads.refreshFollowedEpisodes(session: session) { canCheckFollowedEvents(session) }
     }
 
     private func refreshDownloadsOnConnection() async {

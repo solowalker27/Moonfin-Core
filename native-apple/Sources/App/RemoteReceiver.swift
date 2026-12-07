@@ -159,14 +159,9 @@ struct RemoteReceiverClient {
         return try server.request(path: ["Sessions", "Capabilities", "Full"], method: "POST", body: data)
     }
 
-    func listen(deliver: (RemoteReceiverEvent) async -> Void) async {
-        await listenSession(registeringRemoteControl: true) { frame in
-            if let event = RemoteReceiverEvent.decode(frame) { await deliver(event) }
-        }
-    }
-
-    func listenSession(registeringRemoteControl: Bool, receive: (Data) async -> Void) async {
-        guard let request = try? socketRequest() else { return }
+    func listenSession(registeringRemoteControl: Bool, wifiOnly: Bool = false, receive: (Data) async -> Void) async {
+        guard var request = try? socketRequest() else { return }
+        if wifiOnly { request.allowsCellularAccess = false }
         while !Task.isCancelled {
             do { try await connect(request, registeringRemoteControl: registeringRemoteControl, receive: receive) }
             catch is CancellationError { return }

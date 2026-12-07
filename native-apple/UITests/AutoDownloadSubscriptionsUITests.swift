@@ -334,6 +334,165 @@ final class AutoDownloadSubscriptionsUITests: XCTestCase {
     }
 
     @MainActor
+    func testForegroundFollowEventsDebounceAndCancelOnPauseAndSignOut() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_FOLLOWED_EVENTS_FIXTURE_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable followed-episode event fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-downloadWiFiOnly", "NO", "-downloadStorageLimitMB", "0",
+                               "-receiveMediaServerRemoteControl", "NO"]
+        app.launch()
+        let addressField = app.textFields["login.address"]
+        revealLoginControl(addressField, in: app)
+        tap(addressField, in: app)
+        addressField.typeText(address)
+        if ProcessInfo.processInfo.environment["MOONFIN_FOLLOWED_EVENTS_FIXTURE_PROVIDER"] == "emby" {
+            let type = app.buttons["login.type"]
+            revealLoginControl(type, in: app)
+            tap(type, in: app)
+            tap(app.buttons["Emby"].firstMatch, in: app)
+        }
+        let username = app.textFields["login.username"]
+        revealLoginControl(username, in: app)
+        tap(username, in: app)
+        username.typeText("viewer")
+        let signIn = app.buttons["login.signIn"]
+        revealLoginControl(signIn, in: app)
+        tap(signIn, in: app)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
+        let previousAuto = setAutoDownloadEnabled(true, in: app)
+
+        selectTab("Search", in: app)
+        let search = app.searchFields.firstMatch
+        tap(search, in: app)
+        search.typeText("Followed Episodes Fixture")
+        tap(app.buttons["catalog.item.follow-series"].firstMatch, in: app)
+        let follow = app.buttons["detail.autoDownloadNewEpisodes"].firstMatch
+        for _ in 0..<6 where !follow.isHittable { app.swipeUp() }
+        tap(follow, in: app)
+        tap(app.buttons["Original"].firstMatch, in: app)
+        let close = app.buttons["detail.quickLook.close"].firstMatch
+        tap(close.exists ? close : app.navigationBars.buttons["BackButton"].firstMatch, in: app)
+        closeSearch(in: app)
+        selectTab("Downloads", in: app)
+        let subscription = app.buttons["downloads.auto.follow-series"].firstMatch
+        XCTAssertTrue(subscription.waitForExistence(timeout: 10), app.debugDescription)
+        try await waitForRow(subscription, text: "nothing new", in: app)
+
+        struct EventState: Decodable {
+            let checks: Int
+            let transfers: [Transfer]
+            let connected: Int
+            let peakConnections: Int
+            let dispatched: Int
+            let remoteCapabilities: Int
+        }
+        func readEvents() async throws -> EventState {
+            let (data, _) = try await URLSession.shared.data(from: url.appending(path: "fixture/event-state"))
+            return try JSONDecoder().decode(EventState.self, from: data)
+        }
+        func waitForEvents(timeout: Duration, where predicate: (EventState) -> Bool,
+                           line: UInt = #line) async throws -> EventState {
+            let deadline = ContinuousClock.now.advanced(by: timeout)
+            var status = try await readEvents()
+            while !predicate(status), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(200))
+                status = try await readEvents()
+            }
+            XCTAssertTrue(predicate(status), app.debugDescription, line: line)
+            return status
+        }
+        func sendEvents(_ packets: [[String: Any]]) async throws {
+            var request = URLRequest(url: url.appending(path: "fixture/events"))
+            request.httpMethod = "POST"
+            request.httpBody = try JSONSerialization.data(withJSONObject: packets)
+            let (_, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        }
+        func libraryAdded(_ item: String) -> [String: Any] {
+            ["MessageType": "LibraryChanged", "Data": ["ItemsAdded": [item]]]
+        }
+        func userChanged(_ user: String) -> [String: Any] {
+            ["MessageType": "UserDataChanged", "Data": ["UserId": user, "UserDataList": [["ItemId": "follow-import"]]]]
+        }
+
+        let initial = try await waitForEvents(timeout: .seconds(12)) { $0.connected == 1 }
+        XCTAssertTrue(initial.transfers.isEmpty)
+        XCTAssertEqual(initial.remoteCapabilities, 0)
+        try await publish(at: url)
+        let start = ContinuousClock.now
+        try await sendEvents([libraryAdded("follow-import"), libraryAdded("follow-premiere"), userChanged("other"),
+                              ["MessageType": "GeneralCommand", "Data": ["Name": "GoHome"]]])
+        let added = try await waitForEvents(timeout: .seconds(39)) { $0.transfers.count == 2 }
+        XCTAssertGreaterThanOrEqual(start.duration(to: .now), .seconds(29))
+        XCTAssertEqual(added.checks, initial.checks + 1)
+        XCTAssertEqual(added.transfers, [Transfer(item: "follow-import", quality: "original"),
+                                         Transfer(item: "follow-premiere", quality: "original")])
+        XCTAssertEqual(added.dispatched, 4)
+        XCTAssertEqual(added.remoteCapabilities, 0)
+        XCTAssertTrue(app.navigationBars["Downloads"].exists, app.debugDescription)
+
+        selectTab("Settings", in: app)
+        let downloadsSettings = app.buttons["settings.downloads"].firstMatch
+        for _ in 0..<9 where !downloadsSettings.isHittable { app.swipeUp() }
+        tap(downloadsSettings, in: app)
+        let automatic = app.switches["settings.downloads.auto.enabled"].firstMatch
+        for _ in 0..<6 where !automatic.isHittable { app.swipeUp() }
+        func toggleFollowing() {
+            let control = automatic.switches.firstMatch
+            if control.isHittable {
+                control.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            } else {
+                automatic.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+            }
+        }
+        try await sendEvents([userChanged("viewer")])
+        toggleFollowing()
+        XCTAssertEqual(automatic.value as? String, "0")
+        _ = try await waitForEvents(timeout: .seconds(10)) { $0.connected == 0 }
+        try await Task.sleep(for: .seconds(31))
+        let paused = try await readEvents()
+        XCTAssertEqual(paused.checks, added.checks)
+
+        toggleFollowing()
+        XCTAssertEqual(automatic.value as? String, "1")
+        _ = try await waitForEvents(timeout: .seconds(12)) { $0.connected == 1 }
+        try await sendEvents([userChanged("viewer")])
+        let watched = try await waitForEvents(timeout: .seconds(37)) { $0.checks > paused.checks }
+        XCTAssertEqual(watched.checks, paused.checks + 1)
+        XCTAssertEqual(watched.transfers, added.transfers)
+        XCTAssertEqual(watched.peakConnections, 1)
+        XCTAssertEqual(watched.remoteCapabilities, 0)
+
+        tap(app.navigationBars.buttons["BackButton"].firstMatch, in: app)
+        let remove = app.buttons["Remove Account"].firstMatch
+        for _ in 0..<9 where !remove.isHittable { app.swipeDown() }
+        try await sendEvents([userChanged("viewer")])
+        tap(remove, in: app)
+        let prompt = app.staticTexts["Remove this account from Moonfin?"].firstMatch
+        XCTAssertTrue(prompt.waitForExistence(timeout: 8), app.debugDescription)
+        let confirmations = app.buttons.matching(identifier: "Remove Account").allElementsBoundByIndex
+        let confirmation = try XCTUnwrap(confirmations.last(where: \.isHittable), app.debugDescription)
+        tap(confirmation, in: app)
+        XCTAssertTrue(app.navigationBars["Connect to a Server"].waitForExistence(timeout: 12), app.debugDescription)
+        _ = try await waitForEvents(timeout: .seconds(10)) { $0.connected == 0 }
+        try await Task.sleep(for: .seconds(31))
+        let signedOut = try await readEvents()
+        XCTAssertEqual(signedOut.checks, watched.checks)
+        XCTAssertEqual(signedOut.remoteCapabilities, 0)
+
+        if !previousAuto {
+            app.terminate()
+            app.launchArguments = ["--demo"]
+            app.launch()
+            _ = setAutoDownloadEnabled(false, in: app)
+        }
+    }
+
+    @MainActor
     private func waitForRow(_ row: XCUIElement, text: String, in app: XCUIApplication) async throws {
         for _ in 0..<18 where !rowText(row).localizedCaseInsensitiveContains(text) {
             try await Task.sleep(for: .milliseconds(350))
