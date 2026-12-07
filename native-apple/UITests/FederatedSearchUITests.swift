@@ -1632,6 +1632,163 @@ final class FederatedSearchUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Télé Culture"].waitForExistence(timeout: 10))
     }
 
+
+    // test/data/repositories/search_repository_groups_test.dart
+    @MainActor
+    func testJellyfinGlobalSearchRecoversGroupsFromAnEpisodeHeavyPage() async throws {
+        let fixture = try jellyfinSearchGroupsFixture()
+        let previous = try await searchGroupRequests(at: fixture, term: "atlas needle").count
+        let app = launchChooser()
+        signIn(on: fixture.appendingPathComponent("scope"), with: app, password: nil)
+        openSearch(in: app)
+        let field = app.searchFields.firstMatch
+        tap(field)
+        field.typeText("Atlas Needle")
+
+        let recovered = app.buttons["catalog.item.group-movie-recovered"]
+        XCTAssertTrue(recovered.waitForExistence(timeout: 12), "The full page should not hide a matching movie.")
+        tapSearchCategory("Movies", in: app)
+        XCTAssertEqual(app.buttons.matching(identifier: "catalog.item.group-movie-primary").count, 1)
+        XCTAssertTrue(recovered.exists)
+        tapSearchCategory("TV Shows", in: app)
+        XCTAssertTrue(app.buttons["catalog.item.group-series"].exists)
+        tapSearchCategory("Collections", in: app)
+        XCTAssertTrue(app.buttons["catalog.item.group-collection"].exists)
+        tapSearchCategory("Programs", in: app)
+        XCTAssertTrue(app.buttons["catalog.item.group-program"].exists)
+        tapSearchCategory("Movies", in: app)
+        tap(recovered)
+        XCTAssertTrue(app.staticTexts["Recovered Movie Details"].waitForExistence(timeout: 10), app.debugDescription)
+
+        let requests = try await searchGroupRequests(at: fixture, term: "atlas needle").dropFirst(previous)
+        XCTAssertEqual(requests.filter { $0.shape == "initial" }.count, 1)
+        XCTAssertFalse(requests.contains { $0.types == "Episode" })
+        XCTAssertTrue(requests.contains { $0.types == "Folder,CollectionFolder,UserView" && $0.shape == "refill" })
+        XCTAssertTrue(requests.allSatisfy { $0.server == "scope" })
+    }
+
+    @MainActor
+    func testJellyfinGlobalSearchDoesNotRefillShortOrScopedResults() async throws {
+        let fixture = try jellyfinSearchGroupsFixture()
+        let shortPrevious = try await searchGroupRequests(at: fixture, term: "short needle").count
+        let scopedPrevious = try await searchGroupRequests(at: fixture, term: "scoped needle").count
+        let app = launchChooser()
+        signIn(on: fixture.appendingPathComponent("scope"), with: app, password: nil)
+        tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)
+        XCTAssertTrue(app.buttons["catalog.library.books"].waitForExistence(timeout: 8), app.debugDescription)
+        openSearch(in: app)
+        let field = app.searchFields.firstMatch
+        tap(field)
+        field.typeText("Short Needle")
+        XCTAssertTrue(app.buttons["catalog.item.group-short"].waitForExistence(timeout: 10))
+        let short = try await searchGroupRequests(at: fixture, term: "short needle").dropFirst(shortPrevious)
+        XCTAssertEqual(short.map(\.shape), ["initial"])
+
+        tap(app.buttons["catalog.search.library-scope"])
+        tap(app.buttons["Scope Reading Room"])
+        tap(field)
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Short Needle".count) + "Scoped Needle")
+        XCTAssertTrue(app.buttons["catalog.item.group-book-0"].waitForExistence(timeout: 10))
+        tapSearchCategory("Audiobooks", in: app)
+        XCTAssertTrue(app.buttons["catalog.item.group-audiobook"].waitForExistence(timeout: 10), app.debugDescription)
+        let scoped = try await searchGroupRequests(at: fixture, term: "scoped needle").dropFirst(scopedPrevious)
+        XCTAssertEqual(scoped.map(\.shape).sorted(), ["scoped", "scoped"])
+        XCTAssertEqual(scoped.compactMap(\.types).sorted(), ["AudioBook", "Book"])
+    }
+
+    @MainActor
+    func testJellyfinGlobalSearchIgnoresARefillForAnEarlierQuery() async throws {
+        let fixture = try jellyfinSearchGroupsFixture()
+        let app = launchChooser()
+        signIn(on: fixture.appendingPathComponent("scope"), with: app, password: nil)
+        openSearch(in: app)
+        let field = app.searchFields.firstMatch
+        tap(field)
+        field.typeText("Stale Needle")
+        try await waitForJellyfinSearchRefill("stale", at: fixture)
+
+        tap(field)
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Stale Needle".count) + "Fresh Needle")
+        let current = app.buttons["catalog.item.group-fresh"]
+        XCTAssertTrue(current.waitForExistence(timeout: 10), app.debugDescription)
+        _ = try await URLSession.shared.data(from: fixture.appendingPathComponent("group-search/release/stale"))
+        XCTAssertFalse(app.buttons["catalog.item.group-delayed"].waitForExistence(timeout: 2))
+        XCTAssertTrue(current.exists)
+    }
+
+    @MainActor
+    func testJellyfinGlobalSearchIgnoresARefillFromThePreviousProfile() async throws {
+        let fixture = try jellyfinSearchGroupsFixture()
+        let previous = try await searchGroupRequests(at: fixture, term: "profile needle").count
+        let app = launchChooser()
+        signIn(on: fixture.appendingPathComponent("scope"), with: app, password: nil)
+        openSearch(in: app)
+        let field = app.searchFields.firstMatch
+        tap(field)
+        field.typeText("Profile Needle")
+        try await waitForJellyfinSearchRefill("profile", at: fixture)
+        if app.keyboards.firstMatch.exists {
+            tap(app.keyboards.buttons["Search"])
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), app.debugDescription)
+        }
+
+        let settings = app.tabBars.buttons["Settings"].firstMatch
+        for _ in 0..<4 where !settings.isHittable { app.swipeDown() }
+        XCTAssertTrue(settings.isHittable, app.debugDescription)
+        settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 8), app.debugDescription)
+        tap(app.buttons["Switch or Add Account"])
+        signIn(on: fixture.appendingPathComponent("beta"), with: app, password: nil)
+        openSearch(in: app)
+        let currentField = app.searchFields.firstMatch
+        tap(currentField)
+        currentField.typeText("Profile Needle")
+        let current = app.buttons["catalog.item.group-new-profile"]
+        XCTAssertTrue(current.waitForExistence(timeout: 10), app.debugDescription)
+        _ = try await URLSession.shared.data(from: fixture.appendingPathComponent("group-search/release/profile"))
+        XCTAssertFalse(app.buttons["catalog.item.group-delayed"].waitForExistence(timeout: 2))
+        XCTAssertTrue(current.exists)
+        let requests = try await searchGroupRequests(at: fixture, term: "profile needle").dropFirst(previous)
+        XCTAssertEqual(requests.filter { $0.server == "beta" }.map(\.shape), ["initial"])
+    }
+
+    private struct SearchGroupRequest: Decodable {
+        let server: String
+        let term: String
+        let shape: String
+        let types: String?
+    }
+
+    private func jellyfinSearchGroupsFixture() throws -> URL {
+        guard ProcessInfo.processInfo.environment["MOONFIN_JELLYFIN_SEARCH_GROUPS_FIXTURE"] == "1" else {
+            throw XCTSkip("Run this test with the local Jellyfin search groups fixture.")
+        }
+        return try fixtureURL()
+    }
+
+    private func searchGroupRequests(at fixture: URL, term: String) async throws -> [SearchGroupRequest] {
+        let (data, _) = try await URLSession.shared.data(from: fixture.appendingPathComponent("group-search/requests"))
+        return try JSONDecoder().decode([SearchGroupRequest].self, from: data).filter { $0.term == term }
+    }
+
+    private func waitForJellyfinSearchRefill(_ key: String, at fixture: URL) async throws {
+        let url = fixture.appendingPathComponent("group-search/pending/\(key)")
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(10)
+        while clock.now < deadline {
+            let (data, _) = try await URLSession.shared.data(from: url)
+            if try JSONDecoder().decode(Bool.self, from: data) { return }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTFail("The Jellyfin Movie refill did not start.")
+    }
+
+    @MainActor
+    private func tapSearchCategory(_ category: String, in app: XCUIApplication) {
+        tap(app.descendants(matching: .any)["catalog.search.category"].firstMatch)
+        tap(app.buttons[category].firstMatch)
+    }
+
     @MainActor
     private func enableMergedHomeGenres(in app: XCUIApplication) {
         tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)

@@ -74,7 +74,7 @@ struct SearchView: View {
     private var searchQuery: SearchQuery {
         let library = scopedLibrary
         let sources = library == nil && canSearchOtherServers && searchOtherOpenServers ? accounts.federatedSearchSources : []
-        return SearchQuery(term: term, sources: sources, library: library,
+        return SearchQuery(term: term, sources: sources, library: library, visibility: kidsModePolicy,
                            channelSearchAllowed: library == nil && kidsModePolicy.allows(.liveTV))
     }
 
@@ -82,6 +82,7 @@ struct SearchView: View {
         let term: String
         let sources: [ServerSession]
         let library: CatalogSearchLibrary?
+        let visibility: KidsModePolicy
         let channelSearchAllowed: Bool
     }
 
@@ -515,6 +516,9 @@ struct SearchView: View {
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
         }
 
+        let loadTitles: FederatedSearch.Loader = { source, term in
+            try await MediaServer(session: source).searchTitles(term) { request.visibility.allows($0) }
+        }
         await NativeSearchSections().run(phases: phases) { phase in
             if let library = request.library, let source = sources.first {
                 let items = try await library.search(request.term, on: MediaServer(session: source))
@@ -525,12 +529,12 @@ struct SearchView: View {
                 return .init(matches: items.map { .init(item: $0, session: nil) })
             }
             if phase == .titles, request.sources.isEmpty, let source = sources.first {
-                let items = try await MediaServer(session: source).page(.search(request.term)).items
+                let items = try await loadTitles(source, request.term)
                 return .init(matches: items.map { .init(item: $0, session: source) })
             }
             let response = switch phase {
             case .titles:
-                try await FederatedSearch().search(request.term, sources: sources)
+                try await FederatedSearch(load: loadTitles).search(request.term, sources: sources)
             case .people:
                 try await FederatedSearch { source, term in
                     try await MediaServer(session: source).page(.peopleSearch(term)).items

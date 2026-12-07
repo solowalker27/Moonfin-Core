@@ -52,6 +52,11 @@ class FixtureHandler(BaseHTTPRequestHandler):
     trailer_fallback = False
     personal_rating = False
     search_games = False
+    jellyfin_search_groups = False
+    search_group_requests = []
+    search_group_lock = Lock()
+    search_group_pending = {name: Event() for name in ("stale", "profile")}
+    search_group_release = {name: Event() for name in ("stale", "profile")}
     seasonal_home = False
     seasonal_suggestions = False
     media_bar_logo = False
@@ -73,6 +78,9 @@ class FixtureHandler(BaseHTTPRequestHandler):
     rating = None
 
     def do_GET(self):
+        if self.jellyfin_search_groups and self.path.startswith("/group-search/"):
+            self.search_group_control()
+            return
         if self.merged_library_alphabet and self.path == "/merged-alphabet/pending":
             self.reply(self.merged_alphabet_pending.is_set())
             return
@@ -445,8 +453,15 @@ class FixtureHandler(BaseHTTPRequestHandler):
                         "UserData": {"LastPlayedDate": "2026-12-03T20:00:00Z"}}] if server == "beta" else [])
         elif path == "/Users/fixture/Items" and query.get("Studios") == ["Moonfin Studio"] and "SearchTerm" not in query:
             self.page([{"Id": "studio-film", "Name": "Movie by Moonfin Studio", "Type": "Movie"}])
+        elif self.jellyfin_search_groups and path == "/Users/fixture/Items/group-movie-recovered" and server == "scope":
+            self.reply({"Id": "group-movie-recovered", "Name": "Recovered Movie Details", "Type": "Movie",
+                        "Overview": "The recovered result opened on its authenticated Jellyfin server."})
         elif path == "/Users/fixture/Items" and "SearchTerm" in query:
             term = query["SearchTerm"][0].casefold()
+            if self.jellyfin_search_groups and term in (
+                    "atlas needle", "short needle", "scoped needle", "stale needle", "fresh needle", "profile needle"):
+                self.search_group_page(server, term, query)
+                return
             item = self.movie(server, "Alien")
             if self.search_games and server in ("alpha", "beta") and term == "arcade needle":
                 self.page([self.movie(server, "Arcade Film")])
@@ -589,7 +604,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(length) or b"{}")
         if path == "/Users/AuthenticateByName":
             expected = [{"Username": "fixture-viewer", "Pw": "fixture-password"}]
-            if server in ("scope", "seerr") or self.language_facets and server in ("alpha", "beta"):
+            if (server in ("scope", "seerr") or self.language_facets and server in ("alpha", "beta")
+                    or self.jellyfin_search_groups and server == "beta"):
                 expected.append({"Username": "fixture-viewer", "Pw": ""})
             if body in expected:
                 self.reply({"AccessToken": f"{server}-fixture-token",
@@ -1081,6 +1097,98 @@ class FixtureHandler(BaseHTTPRequestHandler):
         else:
             self.send_error(422)
 
+
+    def search_group_control(self):
+        if self.path == "/group-search/requests":
+            with self.search_group_lock:
+                self.reply(self.search_group_requests[:])
+            return
+        parts = self.path.split("/")
+        if len(parts) != 4:
+            self.send_error(404)
+            return
+        _, _, action, key = parts
+        if key not in self.search_group_pending:
+            self.send_error(404)
+        elif action == "pending":
+            self.reply(self.search_group_pending[key].is_set())
+        elif action == "release":
+            self.search_group_release[key].set()
+            self.reply({})
+        else:
+            self.send_error(404)
+
+    def search_group_page(self, server, term, query):
+        types = query.get("IncludeItemTypes", [None])[0]
+        parent = query.get("ParentId", [None])[0]
+        limit = query.get("Limit")
+        exclusions = query.get("ExcludeItemTypes")
+        shape = "invalid"
+        if query.get("Recursive") == ["true"]:
+            if parent == "books" and limit == ["24"] and types in ("Book", "AudioBook") and not exclusions:
+                shape = "scoped"
+            elif parent is None and limit == ["240"] and not types and exclusions == [
+                "Person,Studio,Genre,MusicGenre,TvChannel"
+            ]:
+                shape = "initial"
+            elif parent is None and limit == ["24"] and types and not exclusions:
+                shape = "refill"
+            elif parent is None and limit == ["60"] and types and not exclusions:
+                shape = "legacy"
+
+        with self.search_group_lock:
+            self.search_group_requests.append({"server": server, "term": term, "shape": shape, "types": types})
+        if shape == "invalid" or server not in ("scope", "beta"):
+            self.send_error(422)
+            return
+
+        def item(identifier, name, kind="Movie"):
+            return {"Id": identifier, "Name": name, "Type": kind}
+
+        if term == "scoped needle" and shape == "scoped":
+            if types == "Book":
+                self.page([item(f"group-book-{index}", f"Scoped Book {index + 1}", "Book") for index in range(24)])
+            else:
+                self.page([item("group-audiobook", "Scoped Audiobook", "AudioBook")])
+            return
+        short = {
+            "short needle": item("group-short", "Short Signal"),
+            "fresh needle": item("group-fresh", "Fresh Signal"),
+        }
+        if server == "beta":
+            self.page([item("group-new-profile", "New Profile Signal")] if term == "profile needle" else [])
+        elif term in short:
+            self.page([short[term]])
+        elif term == "scoped needle":
+            self.page([])
+        elif shape in ("initial", "legacy"):
+            primary = item("group-movie-primary", "Primary Movie")
+            program = item("group-program", "Atlas Program", "Program")
+            episodes = [item(f"group-episode-{index}", f"Atlas Episode {index + 1}", "Episode") for index in range(238)]
+            self.page([primary, program, *episodes] if shape == "initial" else [primary, *episodes[:59]])
+        elif shape == "refill":
+            if types == "Folder,CollectionFolder,UserView":
+                self.send_error(503)
+            elif types == "Movie" and term in ("stale needle", "profile needle"):
+                key = term.split()[0]
+                self.search_group_pending[key].set()
+                if not self.search_group_release[key].wait(timeout=90):
+                    self.send_error(504)
+                    return
+                try:
+                    self.page([item("group-delayed", "Delayed Old Movie")])
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+            else:
+                responses = {
+                    "Movie": [item("group-movie-primary", "Primary Movie"), item("group-movie-recovered", "Recovered Movie")],
+                    "Series": [item("group-series", "Atlas Recovered Show", "Series")],
+                    "BoxSet": [item("group-collection", "Atlas Recovered Collection", "BoxSet")],
+                }
+                self.page(responses.get(types, []))
+        else:
+            self.page([])
+
     def page(self, items):
         self.reply({"Items": items, "TotalRecordCount": len(items)})
 
@@ -1123,6 +1231,7 @@ if __name__ == "__main__":
     parser.add_argument("--trailer-fallback", action="store_true")
     parser.add_argument("--personal-rating", action="store_true")
     parser.add_argument("--search-games", action="store_true")
+    parser.add_argument("--jellyfin-search-groups", action="store_true")
     parser.add_argument("--seasonal-home", action="store_true")
     parser.add_argument("--seasonal-suggestions", action="store_true")
     parser.add_argument("--media-bar-logo", action="store_true")
@@ -1162,6 +1271,7 @@ if __name__ == "__main__":
     FixtureHandler.trailer_fallback = args.trailer_fallback
     FixtureHandler.personal_rating = args.personal_rating
     FixtureHandler.search_games = args.search_games
+    FixtureHandler.jellyfin_search_groups = args.jellyfin_search_groups
     FixtureHandler.seasonal_home = args.seasonal_home or args.seasonal_suggestions
     FixtureHandler.seasonal_suggestions = args.seasonal_suggestions
     FixtureHandler.media_bar_logo = args.media_bar_logo

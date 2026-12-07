@@ -204,6 +204,8 @@ Run `python3 native-apple/Integration/run-plex-download-fixture.py` to serve a p
 
 Run `python3 native-apple/Integration/run-federated-search-fixture.py` and set `TEST_RUNNER_MOONFIN_FEDERATED_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/FederatedSearchUITests`. Two loopback server paths require independent credentials and return the same item ID. The UI tests verify both results in Search and merged Movies, then exercise the server-backed PIN before opening the selected title.
 
+Pass `--jellyfin-search-groups` to the same fixture and set `TEST_RUNNER_MOONFIN_JELLYFIN_SEARCH_GROUPS_FIXTURE=1` to run the Jellyfin global Search tests. The fixture checks the untyped page, selective refills, and existing scoped requests. The signed iPhone opens a recovered movie, keeps guide programs and results from successful requests, and discards old results after query and profile changes.
+
 The same fixture covers delayed People results and Live TV searches. It releases the People response after Movies is selected and verifies that the app preserves the selected category after People appears.
 
 ## Seerr discovery fixture

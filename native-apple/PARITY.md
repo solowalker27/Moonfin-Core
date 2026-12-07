@@ -114,6 +114,7 @@ The fixture-based UI suite runs without a media server. The translated scenarios
 | Provider Intro and Credits prompts | Plex loads authorized whole-title markers and seeks across physical parts on the original clock. Emby uses the active edition’s chapters, or item chapters on the default edition. Signed playback verifies the prompts, disabled unsupported types, partial and terminal credits, and continued playback when marker metadata is unavailable. |
 | Shared Intro and Credits settings | Settings offers Do Nothing, Ask to Skip, and Skip Automatically for both segments. The native players retain the original Silo preference key. Signed playback verifies minimum durations, deliberate rewind rearming, source-clock seeks and terminal credits reporting. |
 | Next Up timeout | Settings offers Off and 1–30 seconds. Queue playback can wait for an explicit choice, advance at the configured timeout, or return to the title when autoplay is off. Signed Jellyfin verifies the edited source end, a held Stop before the next episode, and cancellation of the countdown when dismissed. |
+| Jellyfin global search coverage | A signed iPhone recovered movies, series and collections hidden by an episode-heavy result page, preserved programs, and retained results through a partial refill failure. The signed fixtures verified a library-scoped request and late replies after changing queries or profiles. |
 | Voice Search | Signed iPhone and iPad tests covered partial and final transcripts, final search history, no-speech status and cancellation. The iPhone also verified the real permission prompt appeared after the microphone was tapped. Transcript input was deterministic. |
 | Playback keyboard focus after Info | The signed iPad Pro and iPad Air restored keyboard focus after Playback Info closed. Both changed speed and closed playback with the keyboard. The signed iPhone comparison passed. |
 | Video playback speed | Signed iPhone tests changed the rate with the picker and keyboard, preserved the source position while paused, and retained the selection when advancing the episode queue. Live Jellyfin with EDL, authenticated Silo, pinned Aether and the native Apple TV speed picker passed. |
@@ -202,6 +203,8 @@ The signed iPhone build with the download-progress changes passed 1,174 unit tes
 The signed iPad suite at `2efa7659f` passed 1,190 unit tests and two keyboard and offline-playback UI tests, with 81 opt-in cases skipped. The product contained the declared disk-space reason.
 
 The signed iPhone suite on `4571d6420` passed 1,202 unit tests and two UI tests covering offline playback and persistent skip preferences. The test setup skipped 94 opt-in cases.
+
+The arm64 iPhone and iPad Release product at `5cf00cac7` compiled against the device SDK with the Voice Search microphone description and disk-space reason present in the app bundle.
 
 ## Live Jellyfin verification
 
