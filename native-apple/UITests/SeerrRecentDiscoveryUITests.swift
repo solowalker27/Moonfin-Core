@@ -127,6 +127,94 @@ final class SeerrRecentDiscoveryUITests: XCTestCase {
     }
 
     @MainActor
+    func testCategoryShelvesOpenExactPagedResultsAndRecoverOneGenreIndependently() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_SEERR_CATEGORY_SHELVES_FIXTURE"] == "1" else {
+            throw XCTSkip("Run with the opt-in Discover Category Shelves fixture.")
+        }
+        let fixture = try discoverShelvesFixture()
+        let app = try openDiscover(username: "viewer")
+        choose("Shelves", in: app)
+        let movieGenre = app.buttons["seerr.discovery.shelf.movieGenres.28"]
+        for _ in 0..<6 where !movieGenre.exists { app.swipeUp() }
+        XCTAssertTrue(movieGenre.waitForExistence(timeout: 8), "Discover Shelves needs its Movie and Series Genre rows.")
+        XCTAssertEqual(app.buttons.matching(identifier: "seerr.discovery.shelf.movieGenres.28").count, 1)
+        XCTAssertFalse(app.buttons["seerr.discovery.shelf.movieGenres.0"].exists)
+        reveal(app.buttons["seerr.discovery.shelf.studios.2"], in: app)
+        tapVisible(app.buttons["seerr.discovery.shelf.seriesGenres.retry"], in: app)
+        reveal(app.buttons["seerr.discovery.shelf.seriesGenres.28"], in: app)
+        reveal(app.buttons["seerr.discovery.shelf.networks.213"], in: app)
+
+        let ready = try await shelfReceipt(fixture)
+        XCTAssertEqual(ready.calls("/discover/genreslider/movie", user: "viewer"), 1)
+        XCTAssertEqual(ready.calls("/discover/genreslider/tv", user: "viewer"), 2)
+        XCTAssertTrue(ready.categoryPages.isEmpty, "Shelves should request filtered browse only after navigation.")
+        XCTAssertTrue(ready.mutations.isEmpty)
+
+        tapVisible(movieGenre, in: app)
+        XCTAssertTrue(app.navigationBars["Fixture Movie Action"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.buttons["seerr.related.item.movie:951"].waitForExistence(timeout: 10), app.debugDescription)
+        for key in ["tv:956", "movie:957", "movie:958"] {
+            XCTAssertFalse(app.buttons["seerr.related.item.\(key)"].exists)
+        }
+        tapVisible(app.buttons["seerr.category.more"], in: app)
+        XCTAssertEqual(app.buttons.matching(identifier: "seerr.related.item.movie:951").count, 1)
+        tapVisible(app.buttons["seerr.related.item.movie:955"], in: app)
+        XCTAssertTrue(app.navigationBars["Exact Category Movie Details"].waitForExistence(timeout: 10), app.debugDescription)
+        back(in: app)
+        back(in: app)
+
+        tapVisible(app.buttons["seerr.discovery.shelf.seriesGenres.28"], in: app)
+        XCTAssertTrue(app.navigationBars["Fixture Series Action"].waitForExistence(timeout: 10), app.debugDescription)
+        tapVisible(app.buttons["seerr.related.item.tv:951"], in: app)
+        XCTAssertTrue(app.navigationBars["Exact Category Series Details"].waitForExistence(timeout: 10), app.debugDescription)
+        back(in: app)
+        back(in: app)
+
+        tapVisible(app.buttons["seerr.discovery.shelf.studios.2"], in: app)
+        XCTAssertTrue(app.navigationBars["Disney"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.buttons["seerr.related.item.movie:953"].waitForExistence(timeout: 10), app.debugDescription)
+        back(in: app)
+        tapVisible(app.buttons["seerr.discovery.shelf.networks.213"], in: app)
+        XCTAssertTrue(app.navigationBars["Netflix"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.buttons["seerr.related.item.tv:954"].waitForExistence(timeout: 10), app.debugDescription)
+        back(in: app)
+
+        openShelfEditor(in: app)
+        reveal(app.switches["seerr.discovery.shelves.toggle.seriesGenres"], in: app)
+        setShelf("seriesGenres", enabled: false, in: app)
+        closeShelfEditor(in: app)
+        let picker = app.descendants(matching: .any)["seerr.discovery.feed"].firstMatch
+        for _ in 0..<6 where !picker.exists || !picker.isHittable { app.swipeDown() }
+        choose("Trending", in: app)
+        choose("Shelves", in: app)
+        reveal(app.buttons["seerr.discovery.shelf.networks.213"], in: app)
+        XCTAssertFalse(app.buttons["seerr.discovery.shelf.seriesGenres.28"].exists)
+        let receipt = try await shelfReceipt(fixture)
+        XCTAssertEqual(receipt.calls("/discover/genreslider/tv", user: "viewer"), 2)
+        XCTAssertEqual(receipt.calls("/movie/955", user: "viewer"), 1)
+        XCTAssertEqual(receipt.calls("/tv/951", user: "viewer"), 1)
+        XCTAssertEqual(receipt.categoryPages.map(\.path), [
+            "/discover/movies", "/discover/movies", "/discover/tv", "/discover/movies", "/discover/tv",
+        ])
+        XCTAssertEqual(receipt.categoryPages.map(\.query), [
+            ["page": "1", "sortBy": "popularity.desc", "genre": "28"],
+            ["page": "2", "sortBy": "popularity.desc", "genre": "28"],
+            ["page": "1", "sortBy": "popularity.desc", "genre": "28"],
+            ["page": "1", "sortBy": "popularity.desc", "studio": "2"],
+            ["page": "1", "sortBy": "popularity.desc", "network": "213"],
+        ])
+        XCTAssertTrue(receipt.categoryPages.allSatisfy { $0.user == "viewer" })
+        XCTAssertEqual(receipt.calls("/media", user: "viewer"), 0)
+        XCTAssertTrue(receipt.mutations.isEmpty)
+        XCTAssertEqual(receipt.unauthorized, [])
+    }
+
+    @MainActor
+    private func back(in app: XCUIApplication) {
+        tapVisible(app.navigationBars.firstMatch.buttons["BackButton"].firstMatch, in: app)
+    }
+
+    @MainActor
     func testPopularAndUpcomingShelvesKeepExactKindsAndStopReadingAHiddenShelf() async throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_SEERR_POPULAR_UPCOMING_SHELVES_FIXTURE"] == "1" else {
             throw XCTSkip("Run with the opt-in Popular and Upcoming Discover fixture.")
@@ -182,11 +270,17 @@ final class SeerrRecentDiscoveryUITests: XCTestCase {
             let user: String
             let path: String
             let requestedBy: String?
+            let query: [String: String]?
         }
 
         let reads: [Read]
         let mutations: [String]
+        let unauthorized: [String]?
         let held: Bool
+
+        var categoryPages: [Read] {
+            reads.filter { entry in ["genre", "studio", "network"].contains { entry.query?[$0] != nil } }
+        }
 
         func calls(_ path: String, user: String) -> Int {
             reads.filter { $0.path == path && $0.user == user }.count

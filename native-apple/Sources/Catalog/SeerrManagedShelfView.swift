@@ -123,6 +123,7 @@ struct SeerrPagedTitlesView: View {
     let navigation: SeerrTitleNavigation
     var kind: SeerrKind? = nil
     let moreIdentifier: String
+    var isCurrent: @MainActor () -> Bool = { true }
     let endpoint: (Int) -> SeerrClient.Endpoint
 
     @AppStorage(SeerrDiscoveryPreferences.storageKey) private var preferenceData = Data()
@@ -137,26 +138,30 @@ struct SeerrPagedTitlesView: View {
     }
 
     var body: some View {
-        List {
-            ForEach(visibleItems) { navigation.titleLink($0) }
-            if loading || !started {
-                ProgressView("Loading Titles")
-            } else if let error {
-                Text(error).foregroundStyle(.secondary)
-                Button("Try Again") { Task { await load() } }
-            } else if results.nextPage != nil {
-                Button("Load More") { Task { await load() } }
-                    .accessibilityIdentifier(moreIdentifier)
-            } else if visibleItems.isEmpty {
-                ContentUnavailableView("No Titles", systemImage: "film")
+        if isCurrent() {
+            List {
+                ForEach(visibleItems) { navigation.titleLink($0, isCurrent: isCurrent) }
+                if loading || !started {
+                    ProgressView("Loading Titles")
+                } else if let error {
+                    Text(error).foregroundStyle(.secondary)
+                    Button("Try Again") { Task { await load() } }
+                } else if results.nextPage != nil {
+                    Button("Load More") { Task { await load() } }
+                        .accessibilityIdentifier(moreIdentifier)
+                } else if visibleItems.isEmpty {
+                    ContentUnavailableView("No Titles", systemImage: "film")
+                }
             }
+            .navigationTitle(title)
+            .task { if !started { await load() } }
+        } else {
+            ContentUnavailableView("Discovery Unavailable", systemImage: "lock")
         }
-        .navigationTitle(title)
-        .task { if !started { await load() } }
     }
 
     private func load() async {
-        guard !loading, let page = results.nextPage else { return }
+        guard !loading, isCurrent(), let page = results.nextPage else { return }
         loading = true
         error = nil
         defer {
@@ -166,8 +171,9 @@ struct SeerrPagedTitlesView: View {
         do {
             let response = try await navigation.client.send(endpoint(page), as: SeerrPage.self)
             try Task.checkCancellation()
+            guard isCurrent() else { return }
             results.append(response, requestedPage: page, kind: kind)
-        } catch where !Task.isCancelled {
+        } catch where !Task.isCancelled && isCurrent() {
             self.error = error.localizedDescription
         } catch {}
     }

@@ -143,6 +143,7 @@ struct SeerrBrowseOptions: Hashable, Sendable {
 struct SeerrDiscoveryGenre: Decodable, Identifiable, Sendable {
     let id: Int
     let name: String
+    let backdrops: [String]?
 }
 
 struct SeerrDiscoveryLanguage: Decodable, Identifiable, Sendable {

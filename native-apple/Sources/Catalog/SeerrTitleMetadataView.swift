@@ -53,9 +53,14 @@ struct SeerrTitleNavigation {
     let user: SeerrIssueUser?
     let watchlist: SeerrWatchlistState
 
-    func titleLink(_ title: SeerrTitle, identifier: String? = nil) -> some View {
+    func titleLink(_ title: SeerrTitle, identifier: String? = nil,
+                   isCurrent: @escaping @MainActor () -> Bool = { true }) -> some View {
         NavigationLink {
-            SeerrTitleView(client: client, initial: title, issueUser: user, sharedWatchlist: watchlist)
+            if isCurrent() {
+                SeerrTitleView(client: client, initial: title, issueUser: user, sharedWatchlist: watchlist)
+            } else {
+                ContentUnavailableView("Discovery Unavailable", systemImage: "lock")
+            }
         } label: {
             SeerrTitleRow(item: title)
         }

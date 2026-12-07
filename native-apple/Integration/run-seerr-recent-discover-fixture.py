@@ -35,6 +35,20 @@ EXPANDED_SHELVES = {
     "/discover/movies/upcoming": [{"id": 941, "title": "Upcoming Exact Movie"}],
     "/discover/tv/upcoming": [{"id": 942, "name": "Upcoming Exact Series"}],
 }
+CATEGORY_GENRES = {
+    "/discover/genreslider/movie": [
+        {"id": 28, "name": "Fixture Movie Action", "backdrops": ["/movie-category.jpg"]},
+        {"id": 28, "name": "Duplicate Fixture Movie Action"},
+        {"id": 0, "name": "Invalid Fixture Genre"},
+    ],
+    "/discover/genreslider/tv": [{"id": 28, "name": "Fixture Series Action"}],
+}
+CATEGORY_FILTERS = {
+    ("/discover/movies", "genre", "28"): (951, "Category Movie", "title", "movie"),
+    ("/discover/tv", "genre", "28"): (951, "Category Series", "name", "tv"),
+    ("/discover/movies", "studio", "2"): (953, "Category Studio Movie", "title", "movie"),
+    ("/discover/tv", "network", "213"): (954, "Category Network Series", "name", "tv"),
+}
 
 REQUESTS = [
     {"id": 54, "type": "movie", "status": 1, "requestedBy": {"id": 99},
@@ -47,16 +61,25 @@ REQUESTS = [
 class Fixture(BaseHTTPRequestHandler):
     discover_shelves = False
     expanded_shelves = False
+    category_shelves = False
     hold_watchlist = Event()
     watchlist_held = Event()
     watchlist_released = Event()
     state_lock = Lock()
     reads = []
     mutations = []
+    unauthorized = []
 
     def observe(self, username, path, query):
         with self.state_lock:
-            self.reads.append({"user": username, "path": path, "requestedBy": query.get("requestedBy", [None])[0]})
+            self.reads.append({"user": username, "path": path, "requestedBy": query.get("requestedBy", [None])[0],
+                               "query": {key: values[0] for key, values in query.items() if len(values) == 1}})
+
+    def do_PUT(self):
+        if self.discover_shelves:
+            with self.state_lock:
+                self.mutations.append(f"PUT {urlsplit(self.path).path}")
+        self.respond({}, 404)
 
     def do_DELETE(self):
         if self.discover_shelves:
@@ -94,7 +117,8 @@ class Fixture(BaseHTTPRequestHandler):
             choice = path.rsplit("/", 1)[-1]
             if choice == "state":
                 with self.state_lock:
-                    self.respond({"reads": self.reads, "mutations": self.mutations, "held": self.watchlist_held.is_set()})
+                    self.respond({"reads": self.reads, "mutations": self.mutations, "unauthorized": self.unauthorized,
+                                  "held": self.watchlist_held.is_set()})
             elif choice == "hold":
                 self.hold_watchlist.set()
                 self.respond({"holding": True})
@@ -110,6 +134,9 @@ class Fixture(BaseHTTPRequestHandler):
         auth = self.headers.get("Authorization", "")
         username = next((name for name in USERS if f'Token="fixture-{name}"' in auth), None)
         if username is None:
+            if self.category_shelves and path.startswith(ROOT + "/"):
+                with self.state_lock:
+                    self.unauthorized.append(path.removeprefix(ROOT))
             self.respond({}, 401)
             return
         if self.discover_shelves and path.startswith(ROOT + "/"):
@@ -123,6 +150,24 @@ class Fixture(BaseHTTPRequestHandler):
             self.respond({"Items": [], "TotalRecordCount": 0})
         elif path == ROOT + "/auth/me":
             self.respond(USERS[username])
+        elif self.category_shelves and path.removeprefix(ROOT) in CATEGORY_GENRES:
+            route = path.removeprefix(ROOT)
+            if url.query:
+                self.respond({}, 422)
+                return
+            with self.state_lock:
+                attempt = sum(entry["path"] == route and entry["user"] == username for entry in self.reads)
+            if route.endswith("/tv") and attempt == 1:
+                self.respond({}, 503)
+                return
+            self.respond(CATEGORY_GENRES[route])
+        elif self.category_shelves and path in (ROOT + "/discover/movies", ROOT + "/discover/tv") and any(
+                key in parse_qs(url.query) for key in ("genre", "studio", "network")):
+            self.category_page(path.removeprefix(ROOT), parse_qs(url.query))
+        elif self.category_shelves and path == ROOT + "/movie/955":
+            self.respond({"id": 955, "title": "Exact Category Movie Details"})
+        elif self.category_shelves and path == ROOT + "/tv/951":
+            self.respond({"id": 951, "name": "Exact Category Series Details"})
         elif self.expanded_shelves and path.removeprefix(ROOT) in EXPANDED_SHELVES:
             if parse_qs(url.query) != {"page": ["1"]}:
                 self.respond({}, 422)
@@ -181,14 +226,40 @@ class Fixture(BaseHTTPRequestHandler):
         else:
             self.respond({}, 404)
 
+    def category_page(self, path, query):
+        for (route, parameter, value), (identifier, label, name_key, kind) in CATEGORY_FILTERS.items():
+            if path != route or query.get(parameter) != [value]:
+                continue
+            page = query.get("page")
+            if query != {"page": page, "sortBy": ["popularity.desc"], parameter: [value]}:
+                break
+            if page == ["1"]:
+                other_kind = "tv" if kind == "movie" else "movie"
+                self.respond({"page": 1, "totalPages": 2 if parameter == "genre" and kind == "movie" else 1, "results": [
+                    {"id": identifier, name_key: label},
+                    {"id": 956, "title": "Wrong Category Kind", "mediaType": other_kind},
+                    {"id": 957, name_key: "Adult Category Result", "adult": True},
+                    {"id": 958, name_key: "Blocked Category Result", "mediaInfo": {"status": 6}},
+                ]})
+                return
+            if page == ["2"] and parameter == "genre" and kind == "movie":
+                self.respond({"page": 2, "totalPages": 2, "results": [
+                    {"id": identifier, "title": label}, {"id": 955, "title": "Second Category Movie"},
+                ]})
+                return
+            break
+        self.respond({}, 422)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--discover-shelves", action="store_true")
     parser.add_argument("--popular-upcoming-shelves", action="store_true")
+    parser.add_argument("--category-shelves", action="store_true")
     args = parser.parse_args()
-    Fixture.discover_shelves = args.discover_shelves or args.popular_upcoming_shelves
-    Fixture.expanded_shelves = args.popular_upcoming_shelves
+    Fixture.discover_shelves = args.discover_shelves or args.popular_upcoming_shelves or args.category_shelves
+    Fixture.expanded_shelves = args.popular_upcoming_shelves or args.category_shelves
+    Fixture.category_shelves = args.category_shelves
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         print(f"MOONFIN_SEERR_RECENT_DISCOVER_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

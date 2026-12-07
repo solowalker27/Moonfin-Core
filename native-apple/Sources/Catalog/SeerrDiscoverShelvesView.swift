@@ -15,8 +15,14 @@ struct SeerrDiscoverShelvesView: View {
                 ContentUnavailableView("No Shelves Selected", systemImage: "rectangle.stack")
             } else {
                 ForEach(rows) { row in
-                    SeerrDiscoverShelfPreview(shelf: row.shelf, access: access, watchlist: watchlist,
-                                              accountIsCurrent: accountIsCurrent, refresh: refresh)
+                    if let source = row.shelf.categorySource {
+                        SeerrDiscoverCategoryShelfPreview(shelf: row.shelf, source: source, access: access,
+                                                          watchlist: watchlist, accountIsCurrent: accountIsCurrent,
+                                                          refresh: refresh)
+                    } else {
+                        SeerrDiscoverShelfPreview(shelf: row.shelf, access: access, watchlist: watchlist,
+                                                  accountIsCurrent: accountIsCurrent, refresh: refresh)
+                    }
                 }
             }
         }
@@ -102,6 +108,102 @@ private struct SeerrDiscoverShelfPreview: View {
                 failure = request
             } catch {}
         }
+    }
+}
+
+private struct SeerrDiscoverCategoryShelfPreview: View {
+    let shelf: SeerrDiscoverShelf
+    let source: SeerrDiscoverCategorySource
+    let access: SeerrDiscoverShelfAccess
+    let watchlist: SeerrWatchlistState
+    let accountIsCurrent: @MainActor @Sendable () -> Bool
+    let refresh: Int
+
+    private struct Load: Equatable {
+        let access: SeerrDiscoverShelfAccess
+        let refresh: Int
+        let retry: Int
+    }
+
+    @State private var result: (load: Load, categories: [SeerrDiscoverCategory])?
+    @State private var failure: Load?
+    @State private var retry = 0
+
+    private var load: Load { Load(access: access, refresh: refresh, retry: retry) }
+    private var identifier: String { "seerr.discovery.shelf.\(shelf.rawValue)" }
+
+    var body: some View {
+        let request = load
+        let categories = result?.load == request ? result?.categories : nil
+        Section {
+            if let categories, !categories.isEmpty {
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: CatalogLayout.spacing) {
+                        ForEach(categories) { category in categoryLink(category) }
+                    }
+                    .scrollTargetLayout()
+                }
+                .scrollIndicators(.hidden)
+                .scrollTargetBehavior(.viewAligned)
+            } else if failure == request {
+                Button("Try Again", systemImage: "arrow.clockwise") { retry += 1 }
+                    .accessibilityIdentifier("\(identifier).retry")
+            } else if categories == nil {
+                ProgressView()
+            }
+        } header: {
+            if categories?.isEmpty != true {
+                Text(shelf.title)
+                    .accessibilityIdentifier("\(identifier).heading")
+            }
+        }
+        .task(id: request) {
+            guard result?.load != request, failure != request, request.access.isCurrent(accountIsCurrent) else { return }
+            do {
+                let categories = try await source.load(using: request.access)
+                guard !Task.isCancelled, request.access.isCurrent(accountIsCurrent), request == load else { return }
+                result = (request, categories)
+            } catch where !Task.isCancelled && request.access.isCurrent(accountIsCurrent) && request == load {
+                failure = request
+            } catch {}
+        }
+        #if os(tvOS)
+        .focusSection()
+        #endif
+    }
+
+    private func categoryLink(_ category: SeerrDiscoverCategory) -> some View {
+        NavigationLink {
+            let navigation = SeerrTitleNavigation(client: access.client, user: access.user, watchlist: watchlist)
+            SeerrPagedTitlesView(title: category.name, navigation: navigation, kind: category.filter.mediaKind,
+                                 moreIdentifier: "seerr.category.more",
+                                 isCurrent: { access.isCurrent(accountIsCurrent) }) { page in
+                .categoryBrowse(category.filter, page: page)
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                AsyncImage(url: category.artwork) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFit()
+                    } else {
+                        Image(systemName: category.filter.symbol)
+                            .font(.title2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: CatalogLayout.gridMinimum * 0.55)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .accessibilityHidden(true)
+                Text(category.name)
+                    .font(.callout.weight(.medium))
+                    .lineLimit(2)
+            }
+            .frame(width: CatalogLayout.gridMinimum * 1.2, alignment: .leading)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("\(identifier).\(category.id)")
     }
 }
 

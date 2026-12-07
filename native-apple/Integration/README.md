@@ -257,6 +257,8 @@ Run `python3 native-apple/Integration/run-seerr-recent-discover-fixture.py --dis
 
 Pass `--popular-upcoming-shelves` to the recent Discover fixture and set `TEST_RUNNER_MOONFIN_SEERR_POPULAR_UPCOMING_SHELVES_FIXTURE=1` alongside the Discover Shelves environment to exercise the four typed preview sources. The signed iPhone opens a movie and series sharing a TMDb number, then checks that hiding an Upcoming shelf prevents another read.
 
+Pass `--category-shelves` and set `TEST_RUNNER_MOONFIN_SEERR_CATEGORY_SHELVES_FIXTURE=1` alongside the Discover Shelves environment to exercise Movie Genres, Studios, Series Genres, and Networks. The walkthrough checks an independent genre retry, exact filtered paging and typed title navigation, and the effect of hiding a genre shelf.
+
 Run `python3 native-apple/Integration/run-seerr-details-fixture.py` and set `TEST_RUNNER_MOONFIN_SEERR_DETAILS_FIXTURE_URL` when running `MoonfinNativeUITests/SeerrDetailsUITests`. The signed-in fixture covers regional provider information, a cast member's filmography, and paged recommendations.
 
 Run `python3 native-apple/Integration/run-seerr-shelves-fixture.py` and set `TEST_RUNNER_MOONFIN_SEERR_SHELVES_FIXTURE_URL` when running `MoonfinNativeUITests/SeerrManagedShelvesUITests`. The test browses an administrator-defined shelf over two pages, verifies the blocklist, and pins the shelf to Home.

@@ -307,6 +307,8 @@ struct SeerrClient: Sendable {
         case managedShelves
         case managedShelf(SeerrManagedShelf, page: Int)
         case companyBrowse(kind: SeerrCompanyKind, providerID: Int, page: Int)
+        case genreSlider(kind: SeerrKind)
+        case categoryBrowse(SeerrDiscoverCategoryFilter, page: Int)
         case popular(kind: SeerrKind, page: Int)
         case browse(kind: SeerrKind, options: SeerrBrowseOptions, page: Int)
         case upcoming(kind: SeerrKind, page: Int)
@@ -399,6 +401,14 @@ struct SeerrClient: Sendable {
         case .companyBrowse(let kind, let providerID, let page):
             guard let path = kind.path(providerID: providerID) else { throw MediaServerError.invalidURL }
             return try read(api + path, query: [URLQueryItem(name: "page", value: String(max(1, page)))])
+        case .genreSlider(let kind):
+            return try read(api + ["discover", "genreslider", kind.rawValue])
+        case .categoryBrowse(let filter, let page):
+            guard let filterItem = filter.queryItem else { throw MediaServerError.invalidURL }
+            let kind = filter.mediaKind
+            let category = kind == .tv ? "tv" : "movies"
+            let query = SeerrBrowseOptions().query(kind: kind, page: page) + [filterItem]
+            return try read(api + ["discover", category], query: query)
         case .popular(let kind, let page):
             let category = kind == .tv ? "tv" : "movies"
             return try read(api + ["discover", category], query: [URLQueryItem(name: "page", value: String(max(1, page)))])
