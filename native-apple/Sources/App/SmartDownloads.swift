@@ -91,8 +91,31 @@ struct SmartDownloadPlan {
     let toRemove: [String]
 }
 
+struct SmartDownloadStorageHold: Equatable {
+    let count: Int
+    let firstEpisodeTitle: String
+
+    var message: String {
+        if count == 1 {
+            String(localized: "One episode is waiting for storage. \(firstEpisodeTitle) will download first.")
+        } else {
+            String(localized: "\(count) episodes are waiting for storage. \(firstEpisodeTitle) will download first.")
+        }
+    }
+}
+
 enum SmartDownloadPlanner {
     static let readyRange = 1...5
+
+    static func storagePrefixCount(estimates: [Int64?], headroom: Int64?) -> Int {
+        guard var remaining = headroom else { return estimates.count }
+        for (index, estimate) in estimates.enumerated() {
+            let bytes = max(0, estimate ?? 0)
+            guard bytes <= remaining else { return index }
+            remaining -= bytes
+        }
+        return estimates.count
+    }
 
     static func plan(
         episodes: [SmartDownloadEpisode], records: [SmartDownloadRecord],

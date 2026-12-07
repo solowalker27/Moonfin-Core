@@ -141,6 +141,7 @@ final class DownloadLibrary {
     private var playingItems: [String: String] = [:]
     private var recentWatches: [String: [String: Date]] = [:]
     private var smartErrors: [String: [String: String]] = [:]
+    private var smartStorageHolds: [String: [String: SmartDownloadStorageHold]] = [:]
     private var index: URL { folder.appendingPathComponent("index.json") }
     private var subscriptionsIndex: URL { folder.appendingPathComponent("smart-downloads.json") }
     private var failedIndex: URL { folder.appendingPathComponent("failed-downloads.json") }
@@ -250,11 +251,7 @@ final class DownloadLibrary {
         }
         let estimate = transfer.estimatedBytes ?? 0
         if policy.isLimited {
-            let completedBytes = items.reduce(Int64(0)) { total, item in
-                let used = total.addingReportingOverflow(item.localFileSize(in: folder) ?? 0)
-                return used.overflow ? Int64.max : used.partialValue
-            }
-            guard policy.admits(completedBytes: completedBytes, reservations: reservations, estimatedBytes: estimate) else {
+            guard policy.admits(completedBytes: completedDownloadBytes(), reservations: reservations, estimatedBytes: estimate) else {
                 recordFailure(String(localized: "Storage limit reached. Free up space or increase the limit."), for: transfer)
                 return false
             }
@@ -265,6 +262,20 @@ final class DownloadLibrary {
             return false
         }
         return true
+    }
+
+    private func completedDownloadBytes() -> Int64 {
+        items.reduce(Int64(0)) { total, item in
+            let used = total.addingReportingOverflow(item.localFileSize(in: folder) ?? 0)
+            return used.overflow ? Int64.max : used.partialValue
+        }
+    }
+
+    private func smartStorageHeadroom() -> Int64? {
+        let policy = DownloadStoragePolicy(limitMB: storageLimit())
+        return policy.headroom(completedBytes: policy.isLimited ? completedDownloadBytes() : 0,
+                               reservations: transferDetails.values.compactMap(\.estimatedBytes),
+                               availableVolumeBytes: availableVolumeBytes(folder))
     }
 
     func transferIDs(for accountID: String) -> [String] {
@@ -393,7 +404,12 @@ final class DownloadLibrary {
         let id = transfer.id
         let isLocal = request.url?.isFileURL == true
         let policy = networkPolicy
-        guard (isLocal || admitsRemoteDownload(using: policy, automatic: transfer.automatic)), admitsStorage(for: transfer) else {
+        guard isLocal || admitsRemoteDownload(using: policy, automatic: transfer.automatic) else {
+            end(transfer)
+            return
+        }
+        guard admitsStorage(for: transfer) else {
+            holdFollowingSmartDownloads(after: transfer)
             end(transfer)
             return
         }
@@ -441,6 +457,24 @@ final class DownloadLibrary {
                 recordFailure(error, for: transferDetails[id] ?? transfer)
             }
         }
+    }
+
+    private func holdFollowingSmartDownloads(after transfer: Transfer) {
+        let accountID = transfer.accountID
+        guard transfer.automatic, let seriesID = transfer.seriesID,
+              smartSubscription(seriesID: seriesID, accountID: accountID) != nil else { return }
+        // Capacity can change while a batch waits for a slot. Put the
+        // remaining episodes back into the series plan instead of skipping
+        // ahead to a smaller episode after the first storage refusal.
+        let later = waitingDownloads.compactMap { transferDetails[$0.id] }.filter {
+            $0.accountID == accountID && $0.seriesID == seriesID && $0.automatic
+        }
+        let ids = Set(later.map(\.id))
+        waitingDownloads.removeAll { ids.contains($0.id) }
+        for episode in later { end(episode) }
+        let alreadyHeld = smartStorageHold(seriesID: seriesID, accountID: accountID)?.count ?? 0
+        let hold = SmartDownloadStorageHold(count: 1 + later.count + alreadyHeld, firstEpisodeTitle: transfer.title)
+        setSmartStorageHold(hold, seriesID: seriesID, accountID: accountID)
     }
 
     private func canUseBackgroundTransfer(for request: URLRequest) -> Bool {
@@ -840,6 +874,15 @@ final class DownloadLibrary {
         smartErrors[accountID]?[seriesID]
     }
 
+    func smartStorageHold(seriesID: String, accountID: String) -> SmartDownloadStorageHold? {
+        smartStorageHolds[accountID]?[seriesID]
+    }
+
+    private func setSmartStorageHold(_ hold: SmartDownloadStorageHold?, seriesID: String, accountID: String) {
+        guard smartStorageHold(seriesID: seriesID, accountID: accountID) != hold else { return }
+        smartStorageHolds[accountID, default: [:]][seriesID] = hold
+    }
+
     func setSmartDownloadPlayback(itemID: String?, accountID: String) {
         playingItems[accountID] = itemID
     }
@@ -938,6 +981,7 @@ final class DownloadLibrary {
         let remaining = subscriptions.filter { $0.accountID != accountID || $0.seriesID != seriesID }
         guard saveSubscriptions(remaining) else { return false }
         smartErrors[accountID]?[seriesID] = nil
+        setSmartStorageHold(nil, seriesID: seriesID, accountID: accountID)
         let automatic = transferDetails.values.filter {
             $0.accountID == accountID && $0.seriesID == seriesID && $0.automatic
         }
@@ -1011,15 +1055,34 @@ final class DownloadLibrary {
             enabledAt: subscription.enabledAt, playingItemID: playingItems[accountID] ?? playingItemID,
             finishedAt: watched, now: .now
         )
-        smartErrors[accountID]?[seriesID] = nil
+        if smartError(seriesID: seriesID, accountID: accountID) != nil {
+            smartErrors[accountID]?[seriesID] = nil
+        }
         let removable = Set(plan.toRemove)
         for file in files where file.bookmarkPendingSync != true && file.itemID.map(removable.contains) == true {
             removeFile(file)
         }
         let quality = smartDownloadQuality()
-        for episode in plan.toQueue {
-            do {
-                let prepared = try client.prepareDownload(episode, quality: quality)
+        let candidates: [(episode: SmartDownloadEpisode, prepared: SmartDownloadClient.PreparedDownload)] =
+            plan.toQueue.compactMap { episode in
+                do {
+                    return (episode, try client.prepareDownload(episode, quality: quality))
+                } catch {
+                    smartErrors[accountID, default: [:]][seriesID] = error.localizedDescription
+                    return nil
+                }
+            }
+        let headroom = candidates.isEmpty ? nil : smartStorageHeadroom()
+        let estimates = candidates.map { $0.prepared.estimatedBytes }
+        let ready = SmartDownloadPlanner.storagePrefixCount(estimates: estimates, headroom: headroom)
+        let hold = candidates.dropFirst(ready).first.map {
+            SmartDownloadStorageHold(count: candidates.count - ready, firstEpisodeTitle: $0.episode.title)
+        }
+        setSmartStorageHold(hold, seriesID: seriesID, accountID: accountID)
+        guard ready > 0 else { return }
+
+        whileHoldingDownloads {
+            for (episode, prepared) in candidates.prefix(ready) {
                 download(
                     itemID: episode.id, title: episode.title, accountID: accountID, request: prepared.request,
                     runtimeTicks: episode.runtimeTicks, mediaType: "Episode", seriesID: seriesID, automatic: true,
@@ -1027,8 +1090,6 @@ final class DownloadLibrary {
                     mediaSourceID: prepared.mediaSourceID, quality: prepared.quality, useBackgroundTransfer: prepared.useBackgroundTransfer,
                     presentationMetadata: episode.presentationMetadata, estimatedBytes: prepared.estimatedBytes
                 )
-            } catch {
-                smartErrors[accountID, default: [:]][seriesID] = error.localizedDescription
             }
         }
     }
@@ -1144,7 +1205,9 @@ struct DownloadsView: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(subscription.title)
-                                if let error = library.smartError(seriesID: subscription.seriesID, accountID: accountID) {
+                                if let hold = library.smartStorageHold(seriesID: subscription.seriesID, accountID: accountID) {
+                                    Text(hold.message).font(.footnote).foregroundStyle(.secondary)
+                                } else if let error = library.smartError(seriesID: subscription.seriesID, accountID: accountID) {
                                     Text(error).font(.footnote).foregroundStyle(.secondary)
                                 }
                             }
