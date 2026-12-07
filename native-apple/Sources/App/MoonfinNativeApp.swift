@@ -123,6 +123,7 @@ private struct MoonfinRootView: View {
             if !demo {
                 SeerrSystemNotifications.shared.bind(to: accounts)
                 DownloadActivity.shared.bind(to: accounts)
+                DownloadTerminalNotices.shared.bind(to: accounts)
             }
             #endif
             await accounts.restoreStartupAccount()
@@ -146,6 +147,10 @@ private struct MoonfinRootView: View {
             if !demo, let previous, previous != id {
                 DownloadStorageAlerts.shared.closeProfile(previous)
                 DownloadActivity.shared.closeProfile(previous)
+                Task { await DownloadTerminalNotices.shared.closeProfile(previous) }
+            }
+            if !demo, let id, previous != id {
+                Task { await DownloadTerminalNotices.shared.openProfile(id) }
             }
             #endif
             guard !demo, let id else { return }

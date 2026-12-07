@@ -198,6 +198,10 @@ Run `python3 native-apple/Integration/run-home-custom-rows-fixture.py` and set `
 
 Run `python3 native-apple/Integration/run-screensaver-artwork-fixture.py` and set `TEST_RUNNER_MOONFIN_SCREENSAVER_ARTWORK_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/ScreensaverArtworkUITests`. The fixture checks that a signed-in Preview requests a backdrop from the selected library.
 
+## Download completion and failure notifications
+
+Run `python3 native-apple/Integration/run-terminal-download-notice-fixture.py` and set `TEST_RUNNER_MOONFIN_TERMINAL_NOTICE_FIXTURE_URL` for `DownloadTerminalNoticeUITests` and `LiveDownloadTerminalNoticeTests`. On a task-owned signed iPhone, the UI grants permission and exercises a successful save, a failure, and cancellation. The hosted test checks actual delivered requests.
+
 ## Download activity fixtures
 
 Run `python3 native-apple/Integration/run-download-activity-fixture.py` and set `TEST_RUNNER_MOONFIN_DOWNLOAD_ACTIVITY_FIXTURE_URL` for `MoonfinNativeUITests/DownloadActivityUITests`. To verify real dashboard and concurrent bookmark behavior, run `run-download-activity-stock-contract.py --server jellyfin` or `--server emby` with Docker and FFmpeg. The runner also supports signed simulator execution with `--signed-device`, `--products` and `--result-bundle`.

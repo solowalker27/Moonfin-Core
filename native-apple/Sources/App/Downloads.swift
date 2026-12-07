@@ -136,6 +136,8 @@ final class DownloadLibrary {
     private let followRemovalDelay: () -> AutoDownloadRemovalDelay
     private let followStorageAlerts: DownloadStorageAlerts?
     private let activity: DownloadActivity?
+    private let terminalNotices: DownloadTerminalNotices?
+    @ObservationIgnored private var terminalBatches: [String: UUID] = [:]
     @ObservationIgnored private var transferSamplers: [String: DownloadTransferProgressSampler] = [:]
     @ObservationIgnored private var transferRateExpiry: Task<Void, Never>?
     @ObservationIgnored private var wifiObservation: Task<Void, Never>?
@@ -197,7 +199,8 @@ final class DownloadLibrary {
                   followRemovalDelay: {
                       AutoDownloadRemovalDelay.setting(UserDefaults.standard.object(forKey: AutoDownloadRemovalDelay.preferenceKey) as? Int)
                   },
-                  followStorageAlerts: demo ? nil : .shared, activity: demo ? nil : .shared)
+                  followStorageAlerts: demo ? nil : .shared, activity: demo ? nil : .shared,
+                  terminalNotices: demo ? nil : .shared)
     }
 
     init(folder: URL, background: (any BackgroundDownloadTransport)? = nil,
@@ -210,7 +213,8 @@ final class DownloadLibrary {
          followDownloadsEnabled: @escaping () -> Bool = { true },
          followKeepUnwatched: @escaping () -> Int = { AutoDownloadPlanner.defaultKeepUnwatched },
          followRemovalDelay: @escaping () -> AutoDownloadRemovalDelay = { .never },
-         followStorageAlerts: DownloadStorageAlerts? = nil, activity: DownloadActivity? = nil) {
+         followStorageAlerts: DownloadStorageAlerts? = nil, activity: DownloadActivity? = nil,
+         terminalNotices: DownloadTerminalNotices? = nil) {
         self.folder = folder
         self.background = background
         self.wifiOnly = wifiOnly
@@ -224,6 +228,7 @@ final class DownloadLibrary {
         self.followRemovalDelay = followRemovalDelay
         self.followStorageAlerts = followStorageAlerts
         self.activity = activity
+        self.terminalNotices = terminalNotices
         let fileManager = FileManager.default
         do {
             try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -399,7 +404,7 @@ final class DownloadLibrary {
         chapters: [PlaybackChapter] = [], coverArtwork: Data? = nil,
         presentationMetadata: DownloadPresentationMetadata? = nil, estimatedBytes: Int64? = nil,
         downloadFileItemID: String? = nil,
-        requiresBackgroundTransfer: Bool = false
+        requiresBackgroundTransfer: Bool = false, terminalBatch: UUID? = nil
     ) {
         let id = "\(accountID)|\(itemID)"
         if let item = items.first(where: { $0.id == id }) {
@@ -436,6 +441,8 @@ final class DownloadLibrary {
                                 coverArtwork: AudiobookArtwork.validated(coverArtwork),
                                 presentationMetadata: presentationMetadata, estimatedBytes: estimate,
                                 downloadFileItemID: downloadFileItemID, automaticKind: automatic ? automaticKind : nil)
+        let noticeItem = DownloadTerminalNoticeItem(id: itemID, title: title, episode: episodeMetadata)
+        terminalBatches[id] = terminalBatch ?? terminalNotices?.begin(accountID: accountID, items: [noticeItem])
         begin(transfer)
         waitingDownloads.append(WaitingDownload(id: id, request: request, useBackgroundTransfer: useBackgroundTransfer,
                                                 requiresBackgroundTransfer: requiresBackgroundTransfer))
@@ -583,6 +590,7 @@ final class DownloadLibrary {
     }
 
     private func end(_ transfer: Transfer) {
+        finishTerminalNotice(for: transfer, result: .canceled)
         transfers[transfer.id] = nil
         transferDetails[transfer.id] = nil
         transferProgress[transfer.id] = nil
@@ -730,6 +738,17 @@ final class DownloadLibrary {
             throw error
         }
         discardFailure(transfer.id, accountID: transfer.accountID)
+        finishTerminalNotice(for: transfer, result: .stored)
+    }
+
+    private func finishTerminalNotice(for transfer: Transfer, result: DownloadTerminalNotices.Result) {
+        guard let batch = terminalBatches.removeValue(forKey: transfer.id) else { return }
+        finishTerminalNotice(batch, itemID: transfer.itemID, result: result)
+    }
+
+    private func finishTerminalNotice(_ batch: UUID, itemID: String, result: DownloadTerminalNotices.Result) {
+        guard let terminalNotices else { return }
+        Task { await terminalNotices.finish(batch, itemID: itemID, result: result) }
     }
 
     private func recordFailure(_ error: Error, for transfer: Transfer) {
@@ -737,6 +756,8 @@ final class DownloadLibrary {
         let reason = !isAutomaticEpisode && (error as? URLError)?.code == .notConnectedToInternet
             ? "The server is unreachable. Reconnect and try again." : "The download couldn’t be saved."
         recordFailure(reason, for: transfer)
+        let notice: DownloadTerminalNotices.Result = (error as? URLError)?.code == .cancelled ? .canceled : .failed(reason)
+        finishTerminalNotice(for: transfer, result: notice)
     }
 
     private func recordFailure(_ reason: String, for transfer: Transfer) {
@@ -1523,6 +1544,12 @@ final class DownloadLibrary {
 
         let count = requiresBackgroundTransfer ? min(ready, availableBackgroundFollowSlots) : ready
         let scheduled = candidates.prefix(count)
+        let noticeItems = scheduled.map { episode, _ in
+            DownloadTerminalNoticeItem(id: episode.id, title: episode.title,
+                                       episode: DownloadEpisodeMetadata(seriesName: seriesTitle, season: episode.season,
+                                                                        episode: episode.number))
+        }
+        let terminalBatch = terminalNotices?.begin(accountID: accountID, items: noticeItems)
         whileHoldingDownloads {
             for (episode, prepared) in scheduled {
                 download(
@@ -1532,8 +1559,11 @@ final class DownloadLibrary {
                                                                                   season: episode.season, episode: episode.number),
                     mediaSourceID: prepared.mediaSourceID, quality: prepared.quality, useBackgroundTransfer: prepared.useBackgroundTransfer,
                     presentationMetadata: episode.presentationMetadata, estimatedBytes: prepared.estimatedBytes,
-                    requiresBackgroundTransfer: requiresBackgroundTransfer
+                    requiresBackgroundTransfer: requiresBackgroundTransfer, terminalBatch: terminalBatch
                 )
+                if let terminalBatch, terminalBatches["\(accountID)|\(episode.id)"] != terminalBatch {
+                    finishTerminalNotice(terminalBatch, itemID: episode.id, result: .canceled)
+                }
             }
         }
         return scheduled.filter { entry in

@@ -186,12 +186,13 @@ final class SeerrSystemNotifications: NSObject, UNUserNotificationCenterDelegate
         -> UNNotificationPresentationOptions {
         if SeerrSystemNotificationPayload(request: notification.request) != nil { return [.banner, .list, .sound] }
         let identifier = notification.request.identifier
-        return await canPresentStorageAlert(identifier) ? [.banner, .list, .sound] : []
+        return await canPresentDownloadNotice(identifier) ? [.banner, .list, .sound] : []
     }
 
-    private func canPresentStorageAlert(_ identifier: String) -> Bool {
+    private func canPresentDownloadNotice(_ identifier: String) -> Bool {
         guard let accounts, !accounts.kidsMode.isEnabled, let owner = accounts.active?.accountID else { return false }
         return DownloadStorageAlertRequest.matches(identifier, accountID: owner)
+            || DownloadTerminalNoticeRequest.matches(identifier, accountID: owner)
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
