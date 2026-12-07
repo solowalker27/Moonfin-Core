@@ -121,6 +121,8 @@ struct PlaybackQueue {
 
     private var upcomingEntries: ArraySlice<Entry> { items.dropFirst(position + 1) }
 
+    var didFinishCurrent: Bool { isFinished }
+
     var nextUp: NextUp? { isFinished ? nextOffer : nil }
 
     var nextUpPreview: NextUp? {

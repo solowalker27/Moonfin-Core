@@ -7,6 +7,7 @@ struct PlaybackAutomationOptions: Equatable {
     var stillWatching = StillWatchingBehavior.disabled
     var siloWaitForPlayNext: Bool?
     var siloNextUpCountdown: PlaybackNextUpTimeout?
+    var showsUpcomingEpisode = true
 
     var siloNextUpTimeout: PlaybackNextUpTimeout? {
         guard display != .disabled else { return nil }
@@ -25,6 +26,7 @@ enum PlaybackAutomationEdit {
     case stillWatching(StillWatchingBehavior)
     case siloWaitForPlayNext(Bool)
     case siloNextUpCountdown(PlaybackNextUpTimeout?)
+    case showUpcomingEpisode(Bool)
 }
 
 struct PlaybackAutomationSelection: Equatable {
@@ -52,6 +54,7 @@ struct PlaybackAutomationPreferences: Codable {
         var stillWatching: Int?
         var siloWaitForPlayNext: Bool?
         var siloNextUpCountdown: Int?
+        var showsUpcomingEpisode: Bool?
 
         init(legacy: [String: Any] = [:]) {
             autoplay = Self.boolean(legacy["autoplayNextEpisode"])
@@ -72,6 +75,7 @@ struct PlaybackAutomationPreferences: Codable {
             case .siloWaitForPlayNext(let value): siloWaitForPlayNext = value
             case .siloNextUpCountdown(let value):
                 siloNextUpCountdown = value == .off ? nil : value?.rawValue
+            case .showUpcomingEpisode(let value): showsUpcomingEpisode = value
             }
         }
 
@@ -82,6 +86,7 @@ struct PlaybackAutomationPreferences: Codable {
             stillWatching = stillWatching ?? other.stillWatching
             siloWaitForPlayNext = siloWaitForPlayNext ?? other.siloWaitForPlayNext
             siloNextUpCountdown = siloNextUpCountdown ?? other.siloNextUpCountdown
+            showsUpcomingEpisode = showsUpcomingEpisode ?? other.showsUpcomingEpisode
         }
 
         var options: PlaybackAutomationOptions {
@@ -93,7 +98,8 @@ struct PlaybackAutomationPreferences: Codable {
                 siloWaitForPlayNext: siloWaitForPlayNext,
                 siloNextUpCountdown: siloNextUpCountdown.flatMap { value in
                     value > 0 ? PlaybackNextUpTimeout(rawValue: value) : nil
-                }
+                },
+                showsUpcomingEpisode: showsUpcomingEpisode ?? true
             )
         }
 

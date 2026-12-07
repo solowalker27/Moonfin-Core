@@ -8,10 +8,12 @@ struct ReleaseCalendarAvailability: Decodable, Sendable {
 
     var isAvailable: Bool { calendarEnabled && (settingsSyncEnabled || !requiresSettingsSync) }
     var supportsReminders: Bool { isAvailable && remindersEnabled }
+    let supportsSeerr: Bool
     let countdown: ReleaseCalendarCountdownConfiguration
 
     private enum CodingKeys: String, CodingKey {
-        case installed, settingsSyncEnabled, calendarAvailable, calendarReminders
+        case installed, settingsSyncEnabled, calendarAvailable, calendarReminders, seerrEnabled
+        case capitalizedSeerrEnabled = "SeerrEnabled"
         case capitalizedInstalled = "Installed"
         case capitalizedSettingsSyncEnabled = "SettingsSyncEnabled"
         case capitalizedCalendarAvailable = "CalendarAvailable"
@@ -23,9 +25,10 @@ struct ReleaseCalendarAvailability: Decodable, Sendable {
         func flag(_ key: CodingKeys, _ capitalized: CodingKeys) -> Bool? {
             try? values.decode(Bool.self, forKey: values.contains(key) ? key : capitalized)
         }
-        calendarEnabled = flag(.installed, .capitalizedInstalled) != false
-            && flag(.calendarAvailable, .capitalizedCalendarAvailable) == true
+        let installed = flag(.installed, .capitalizedInstalled) != false
+        calendarEnabled = installed && flag(.calendarAvailable, .capitalizedCalendarAvailable) == true
         settingsSyncEnabled = flag(.settingsSyncEnabled, .capitalizedSettingsSyncEnabled) != false
+        supportsSeerr = installed && settingsSyncEnabled && flag(.seerrEnabled, .capitalizedSeerrEnabled) == true
         remindersEnabled = flag(.calendarReminders, .capitalizedCalendarReminders) == true
         countdown = try ReleaseCalendarCountdownConfiguration(from: decoder)
     }

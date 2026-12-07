@@ -550,6 +550,12 @@ struct MoonfinSettingsView: View {
                 .accessibilityValue(Text(nextUpDisplay.wrappedValue.title))
                 .accessibilityIdentifier("settings.playback.nextUpDisplay")
                 if nextUpDisplay.wrappedValue != .disabled {
+                    if let kind = accounts.active?.kind, PlaybackUpcomingEpisodeLookup.supports(kind) {
+                        Toggle("Next Air Date at End",
+                               isOn: automationPreference(\.showsUpcomingEpisode, edit: PlaybackAutomationEdit.showUpcomingEpisode))
+                            .accessibilityHint("Shows when the next episode airs if it’s still missing from your library.")
+                            .accessibilityIdentifier("settings.playback.upcomingEpisodeAirDate")
+                    }
                     let nextUpTimeout = automationPreference(\.timeout, edit: PlaybackAutomationEdit.timeout)
                     Picker("Next Up Timeout", selection: nextUpTimeout) {
                         ForEach(PlaybackNextUpTimeout.allCases) { Text($0.title).tag($0) }

@@ -526,6 +526,136 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertEqual(ended.transport, ["negotiate/\(first)", "start/\(first)", "stop/\(first)"])
     }
 
+    func testAnExhaustedEditedEpisodeShowsOnlyItsAuthorizedUpcomingAirDateAndClosesAtEOF() async throws {
+        let address = try fixture("MOONFIN_PLAYER_UPCOMING_FIXTURE_URL")
+        let first = "11111111111111111111111111111111"
+        let app = openPlayer(at: address, provider: "Jellyfin", nextUpAutoplay: true, nextUpDisplay: "extended")
+        try await setTransportPaused(true, in: app, at: address)
+        let card = app.descendants(matching: .any)["playback.upcoming-air-date"].firstMatch
+        let done = app.buttons["playback.upcoming-air-date.dismiss"]
+        jumpToPreviewChapter(0, in: app)
+        XCTAssertFalse(card.exists)
+        jumpToPreviewChapter(1, in: app)
+        XCTAssertTrue(card.waitForExistence(timeout: 10), "Upcoming needs the exact authenticated parent series and Sonarr date.")
+        XCTAssertTrue(app.staticTexts["A Wednesday at Sea"].exists)
+        XCTAssertEqual(app.staticTexts["playback.upcoming-air-date.episode-number"].label, "Season 1, Episode 2")
+        XCTAssertTrue(app.staticTexts["playback.upcoming-air-date.date"].exists)
+        XCTAssertTrue(done.isHittable)
+        XCTAssertFalse(app.buttons["playback.next-up.play"].exists)
+        let preview = try await receipt(at: address)
+        XCTAssertEqual(preview.events.filter { $0.event.hasPrefix("upcoming-") }.map { "\($0.event)/\($0.item)" },
+                       ["upcoming-parent/gallery-first", "upcoming-calendar/sonarr"])
+        XCTAssertEqual(preview.transport, ["negotiate/\(first)", "start/\(first)"])
+        XCTAssertFalse(preview.events.contains { $0.event == "stopping" })
+        XCTAssertFalse(preview.events.contains { $0.event.hasPrefix("unexpected-upcoming") })
+        try await setTransportPaused(false, in: app, at: address)
+        let completed = try await receipt(at: address) { $0.transport.last == "stop/\(first)" }
+        XCTAssertEqual(completed.events.first(where: { $0.event == "stop" })?.ticks, 1_200_000_000)
+        XCTAssertTrue(done.waitForExistence(timeout: 8), "The Upcoming card retains the completed frame until Done.")
+        tap(done)
+        XCTAssertTrue(app.buttons["playback-close"].waitForNonExistence(timeout: 8))
+        let closed = try await receipt(at: address)
+        XCTAssertEqual(closed.transport, ["negotiate/\(first)", "start/\(first)", "stop/\(first)"])
+        XCTAssertFalse(closed.events.contains { $0.event.hasPrefix("unexpected-upcoming") })
+    }
+
+    func testAPlayableQueueSuccessorPreventsAnyUpcomingMetadataRead() async throws {
+        let address = try fixture("MOONFIN_PLAYER_ELIGIBLE_SUCCESSOR_FIXTURE_URL")
+        let app = openPlayer(at: address, provider: "Jellyfin", nextUpAutoplay: false, nextUpDisplay: "extended")
+        try await setTransportPaused(true, in: app, at: address)
+        jumpToPreviewChapter(1, in: app)
+        XCTAssertTrue(app.buttons["playback.next-up.play"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.descendants(matching: .any)["playback.upcoming-air-date"].firstMatch.exists)
+        let state = try await receipt(at: address)
+        XCTAssertFalse(state.events.contains { $0.event.contains("upcoming-") })
+        tap(app.buttons["playback-close"])
+    }
+
+    func testDisabledNextUpPreventsAnyUpcomingMetadataRead() async throws {
+        let address = try fixture("MOONFIN_PLAYER_UPCOMING_DISABLED_FIXTURE_URL")
+        let app = openPlayer(at: address, provider: "Jellyfin", nextUpAutoplay: false, nextUpDisplay: "disabled")
+        try await setTransportPaused(true, in: app, at: address)
+        jumpToPreviewChapter(1, in: app)
+        try await setTransportPaused(false, in: app, at: address)
+        XCTAssertTrue(app.buttons["playback-close"].waitForNonExistence(timeout: 8))
+        let state = try await receipt(at: address)
+        XCTAssertFalse(state.events.contains { $0.event.contains("upcoming-") })
+    }
+
+    func testClosingPlaybackInvalidatesAnOutstandingUpcomingAirDate() async throws {
+        let address = try fixture("MOONFIN_PLAYER_UPCOMING_HELD_FIXTURE_URL")
+        let app = openPlayer(at: address, provider: "Jellyfin", nextUpAutoplay: false, nextUpDisplay: "minimal")
+        _ = try await receipt(at: address) { $0.events.contains { $0.event == "upcoming-calendar" } }
+        tap(app.buttons["playback-close"])
+        XCTAssertTrue(app.buttons["playback-close"].waitForNonExistence(timeout: 8))
+        try await releaseUpcomingCalendar(at: address)
+        XCTAssertFalse(app.descendants(matching: .any)["playback.upcoming-air-date"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["detail.play-container"].exists)
+        let state = try await receipt(at: address) { $0.events.contains { $0.event == "stop" } }
+        XCTAssertEqual(state.transport.map { $0.components(separatedBy: "/").first }, ["negotiate", "start", "stop"])
+        XCTAssertFalse(state.events.contains { $0.event.hasPrefix("unexpected-upcoming") })
+    }
+
+    func testEmbyMinimalUpcomingCardStartsItsCloseTimerAtNaturalEOF() async throws {
+        let address = try fixture("MOONFIN_PLAYER_UPCOMING_EMBY_FIXTURE_URL")
+        let first = "11111111111111111111111111111111"
+        let app = openPlayer(at: address, provider: "Emby", nextUpAutoplay: true,
+                             nextUpTimeout: 9_000, nextUpDisplay: "minimal")
+        func setPaused(_ paused: Bool) async throws {
+            let reportsState: (Receipt) -> Bool = { state in
+                state.events.last(where: { $0.event == "progress" })?.paused == paused
+                    || (!paused && state.events.contains { $0.event == "stopping" })
+            }
+            let state = try await receipt(at: address) { $0.events.contains { $0.event == "progress" } }
+            if reportsState(state) { return }
+            app.typeKey("k", modifierFlags: [])
+            _ = try await receipt(at: address, until: reportsState)
+        }
+        try await setPaused(true)
+        let card = app.descendants(matching: .any)["playback.upcoming-air-date"].firstMatch
+        let countdown = app.staticTexts["playback.upcoming-air-date.countdown"]
+        jumpToPreviewChapter(1, in: app)
+        XCTAssertFalse(card.exists)
+        jumpToPreviewChapter(2, in: app)
+        XCTAssertTrue(card.waitForExistence(timeout: 8))
+        XCTAssertFalse(countdown.exists)
+        try await setPaused(false)
+        XCTAssertTrue(countdown.waitForExistence(timeout: 5), "The close timer starts after the original source ends.")
+        XCTAssertTrue(app.buttons["playback-close"].waitForNonExistence(timeout: 12))
+        let stopped = try await receipt(at: address)
+        XCTAssertEqual(stopped.transport, ["negotiate/\(first)", "start/\(first)", "stop/\(first)"])
+        XCTAssertEqual(stopped.events.first(where: { $0.event == "stop" })?.ticks, 1_200_000_000)
+        XCTAssertFalse(stopped.events.contains { $0.event.hasPrefix("unexpected-upcoming") })
+    }
+
+    func testReplacingAnEpisodeWhileSonarrIsHeldDiscardsTheOldQueueLookup() async throws {
+        let address = try fixture("MOONFIN_PLAYER_UPCOMING_HELD_SELECTION_URL")
+        let first = "11111111111111111111111111111111"
+        let earlier = "22222222222222222222222222222222"
+        let app = openPlayer(at: address, provider: "Jellyfin", nextUpAutoplay: false, nextUpDisplay: "extended")
+        _ = try await receipt(at: address) { $0.events.contains { $0.event == "upcoming-calendar" } }
+        tap(app.buttons["playback.episodes.open"])
+        tap(app.buttons["playback.episodes.item.\(earlier)"])
+        let replacement = try await receipt(at: address) { $0.transport.last == "start/\(earlier)" }
+        XCTAssertEqual(replacement.transport, ["negotiate/\(first)", "start/\(first)", "stop/\(first)",
+                                               "negotiate/\(earlier)", "start/\(earlier)"])
+        XCTAssertEqual(replacement.events.last(where: { $0.event == "start" })?.ticks, 80_000_000)
+        try await releaseUpcomingCalendar(at: address)
+        XCTAssertFalse(app.descendants(matching: .any)["playback.upcoming-air-date"].firstMatch.exists)
+        let state = try await receipt(at: address)
+        XCTAssertEqual(state.events.filter { $0.event == "upcoming-calendar" }.count, 1)
+        XCTAssertFalse(state.events.contains { $0.event.hasPrefix("unexpected-upcoming") })
+        tap(app.buttons["playback-close"])
+    }
+
+    private func releaseUpcomingCalendar(at address: URL) async throws {
+        var release = URLRequest(url: address.appending(path: "player-upcoming-fixture/release"))
+        release.httpMethod = "POST"
+        release.setValue("release-upcoming-air-date", forHTTPHeaderField: "X-Moonfin-Fixture")
+        let (_, response) = try await URLSession.shared.data(for: release)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+    }
+
     private func jumpToPreviewChapter(_ index: Int, in app: XCUIApplication) {
         tap(app.buttons["playback.timeline.open"])
         tap(app.buttons["playback.timeline.chapter.\(index)"])

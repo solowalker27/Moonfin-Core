@@ -99,6 +99,10 @@ For configurable countdown tests, start three independent fixtures. Pass the add
 
 The display cases use `--preview-windows` to generate source-clock chapter jumps around the one-second and half-second windows. Pass the edited held fixture as `TEST_RUNNER_MOONFIN_NEXT_UP_EXTENDED_FIXTURE_URL`. For Minimal and Disabled, add `--unedited` and pass the independent addresses as `TEST_RUNNER_MOONFIN_NEXT_UP_MINIMAL_FIXTURE_URL`, `TEST_RUNNER_MOONFIN_NEXT_UP_DISABLED_FIXTURE_URL` (with `--hold-stop`), and `TEST_RUNNER_MOONFIN_NEXT_UP_DISABLED_OFF_FIXTURE_URL`.
 
+## Upcoming Episode during playback
+
+Run `python3 native-apple/Integration/run-player-upcoming-air-date-fixture.py` and pass its URL as `TEST_RUNNER_MOONFIN_PLAYER_UPCOMING_FIXTURE_URL` to the Upcoming Episode cases in `PlaybackEpisodeBrowserUITests`. The runner has exhausted, held response, held selection, eligible and denied modes, plus a separate Emby option. The tests use real AVPlayer media and the authorized parent and Sonarr routes.
+
 ## Plex and Emby playback markers
 
 Run `python3 native-apple/Integration/run-provider-marker-fixture.py --provider plex` and an independent instance with `--provider emby`. Additional Emby instances with `--deny-markers` and `--flat-markers` exercise denied and item-level chapters. Set their printed `MOONFIN_PROVIDER_MARKER_*_URL` variables in the `MoonfinNativeTests` environment for `ProviderPlaybackMarkerTests`.
