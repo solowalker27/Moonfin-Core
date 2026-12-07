@@ -131,4 +131,148 @@ final class ServerAdministrationTests: XCTestCase {
         XCTAssertNil(request.httpBody)
         XCTAssertTrue(try XCTUnwrap(request.value(forHTTPHeaderField: "Authorization")).contains("authenticated-token"))
     }
+
+    func testMediaSummaryUsesExactFreshReadsAndOnlyRefillsTheMissingMetric() async throws {
+        let trace = MediaSummaryTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            try Self.assertReadRequest(request)
+            await trace.record(request)
+            switch request.url?.path {
+            case "/media/Users/Me": return Self.adminPolicy
+            case "/media/Items/Counts":
+                return Data(#"{"MovieCount":12,"SeriesCount":3,"EpisodeCount":24,"AlbumCount":0,"SongCount":16,"MusicVideoCount":4,"BoxSetCount":6}"#.utf8)
+            case "/media/Items":
+                return Data(#"{"TotalRecordCount":7,"Items":[]}"#.utf8)
+            default: throw MediaServerError.http(404)
+            }
+        }
+        let summary = try await client.mediaSummary()
+        XCTAssertEqual(summary[.movies], 12)
+        XCTAssertEqual(summary[.albums], 0)
+        XCTAssertEqual(summary[.books], 7)
+        XCTAssertEqual(summary.count, 8)
+        let requests = await trace.requests
+        XCTAssertEqual(requests.map(\.path), ["/media/Users/Me", "/media/Items/Counts", "/media/Users/Me", "/media/Items"])
+        XCTAssertEqual(requests.map(\.query), [[:], [:], [:], Self.bookCountQuery])
+    }
+
+    func testEmbyMediaSummaryLeavesAnUnavailableFallbackAbsentAndKeepsOtherValues() async throws {
+        let trace = MediaSummaryTrace()
+        let client = makeClient(kind: .emby) { request in
+            try Self.assertReadRequest(request)
+            await trace.record(request)
+            switch request.url?.path {
+            case "/media/Users/current": return Self.adminPolicy
+            case "/media/Items/Counts":
+                return Data(#"{"MovieCount":12,"SeriesCount":3,"EpisodeCount":24,"AlbumCount":0,"SongCount":16,"MusicVideoCount":4,"BoxSetCount":6}"#.utf8)
+            case "/media/Items": throw MediaServerError.http(503)
+            default: throw MediaServerError.http(404)
+            }
+        }
+        let summary = try await client.mediaSummary()
+        XCTAssertEqual(summary[.collections], 6)
+        XCTAssertEqual(summary[.albums], 0)
+        XCTAssertNil(summary[.books])
+        let requests = await trace.requests
+        XCTAssertEqual(requests.map(\.path), ["/media/Users/current", "/media/Items/Counts", "/media/Users/current", "/media/Items"])
+        XCTAssertEqual(requests.last?.query, Self.bookCountQuery)
+    }
+
+    func testMediaSummaryRechecksCurrentNonDisabledAdministratorBeforeAnyFallback() async throws {
+        let trace = MediaSummaryTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            let count = await trace.record(request)
+            switch (request.url?.path, count) {
+            case ("/media/Users/Me", 1): return Self.adminPolicy
+            case ("/media/Items/Counts", 2): return Data(#"{"MovieCount":1}"#.utf8)
+            case ("/media/Users/Me", 3):
+                return Data(#"{"Policy":{"IsAdministrator":true,"IsDisabled":true}}"#.utf8)
+            default:
+                XCTFail("A disabled administrator must make no fallback read.")
+                throw MediaServerError.http(404)
+            }
+        }
+        do {
+            _ = try await client.mediaSummary()
+            XCTFail("A revoked administrator must not receive the old summary.")
+        } catch MediaServerError.http(403) {}
+        let requests = await trace.requests
+        XCTAssertEqual(requests.map(\.path), ["/media/Users/Me", "/media/Items/Counts", "/media/Users/Me"])
+    }
+
+    func testMediaSummaryNeverSendsCountsForAnOrdinaryOrDisabledProfile() async throws {
+        for policy in [#"{"IsAdministrator":false,"IsDisabled":false}"#, #"{"IsAdministrator":true,"IsDisabled":true}"#] {
+            let trace = MediaSummaryTrace()
+            let client = makeClient(kind: .jellyfin) { request in
+                await trace.record(request)
+                return Data("{\"Policy\":\(policy)}".utf8)
+            }
+            do {
+                _ = try await client.mediaSummary()
+                XCTFail("This account must not read server media counts.")
+            } catch MediaServerError.http(403) {}
+            let requests = await trace.requests
+            XCTAssertEqual(requests.map(\.path), ["/media/Users/Me"])
+        }
+    }
+
+    func testMediaSummaryDoesNotTreatADeniedCountsRouteAsMissingMetrics() async throws {
+        let trace = MediaSummaryTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            await trace.record(request)
+            if request.url?.path == "/media/Users/Me" { return Self.adminPolicy }
+            throw MediaServerError.http(403)
+        }
+        do {
+            _ = try await client.mediaSummary()
+            XCTFail("The counts route denied access.")
+        } catch MediaServerError.http(403) {}
+        let requests = await trace.requests
+        XCTAssertEqual(requests.map(\.path), ["/media/Users/Me", "/media/Items/Counts"])
+    }
+
+    @MainActor
+    func testMediaSummaryStopsBetweenHeldPermissionAndAChangedLocalScope() async throws {
+        let trace = MediaSummaryTrace()
+        let scope = MediaSummaryScope()
+        let client = makeClient(kind: .jellyfin) { request in
+            await trace.record(request)
+            await scope.retire()
+            return Self.adminPolicy
+        }
+        do {
+            _ = try await client.mediaSummary(isCurrent: { scope.current })
+            XCTFail("Replacing the active media profile must cancel the load.")
+        } catch is CancellationError {}
+        let requests = await trace.requests
+        XCTAssertEqual(requests.map(\.path), ["/media/Users/Me"])
+    }
+
+    private static let adminPolicy = Data(#"{"Policy":{"IsAdministrator":true,"IsDisabled":false}}"#.utf8)
+    private static let bookCountQuery = [
+        "IncludeItemTypes": "Book", "Recursive": "true", "Limit": "1", "EnableTotalRecordCount": "true",
+    ]
+
+    @MainActor private final class MediaSummaryScope {
+        private(set) var current = true
+        func retire() { current = false }
+    }
+
+    private actor MediaSummaryTrace {
+        struct Entry: Sendable {
+            let path: String?
+            let query: [String: String]
+        }
+
+        private(set) var requests: [Entry] = []
+
+        @discardableResult
+        func record(_ request: URLRequest) -> Int {
+            let fields = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?.queryItems ?? []
+            let query = Dictionary(uniqueKeysWithValues: fields.compactMap { field in field.value.map { (field.name, $0) } })
+            requests.append(Entry(path: request.url?.path, query: query))
+            return requests.count
+        }
+    }
+
 }

@@ -951,3 +951,152 @@ final class MoonfinUITests: XCTestCase {
         return button.exists ? button : app.staticTexts[name].firstMatch
     }
 }
+
+#if os(iOS)
+final class AdministrationMediaSummaryUITests: XCTestCase {
+    @MainActor
+    func testAdministratorMediaSummaryKeepsRealZeroAndOnlyRefillsTheMissingMetric() async throws {
+        let fixture = try fixtureURL()
+        let app = launch()
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        let movies = metric("movies", in: app)
+        XCTAssertTrue(movies.waitForExistence(timeout: 10), "Server Administration needs its Media Summary section.")
+        XCTAssertEqual(movies.value as? String, "12")
+        XCTAssertEqual(metric("albums", in: app).value as? String, "0")
+        XCTAssertEqual(metric("books", in: app).value as? String, "7")
+        let first = try await receipt(fixture) { $0.reads.count == 2 }
+        XCTAssertEqual(first.reads, [
+            .init(profile: "admin", path: "/Items/Counts", query: [:]),
+            .init(profile: "admin", path: "/Items", query: Self.bookQuery),
+        ])
+        XCTAssertTrue(first.writes.isEmpty)
+
+        _ = try await URLSession.shared.data(from: fixture.appendingPathComponent("admin-fixture/fail-books"))
+        tap(app.buttons["Refresh"].firstMatch, in: app)
+        let books = metric("books", in: app)
+        let unavailable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Unavailable"), object: books)
+        await fulfillment(of: [unavailable], timeout: 12)
+        XCTAssertEqual(movies.value as? String, "12")
+        XCTAssertEqual(metric("albums", in: app).value as? String, "0")
+        XCTAssertTrue(app.staticTexts["Operations"].exists)
+        let refreshed = try await receipt(fixture) { $0.reads.count == 4 }
+        XCTAssertEqual(refreshed.reads, first.reads + first.reads)
+        XCTAssertTrue(refreshed.writes.isEmpty)
+    }
+
+    @MainActor
+    func testHeldAdministratorMediaSummaryDoesNotFollowTheViewerProfile() async throws {
+        let fixture = try fixtureURL()
+        let app = launch()
+        connect("admin", fixture: fixture, in: app)
+        _ = try await URLSession.shared.data(from: fixture.appendingPathComponent("admin-fixture/hold-counts"))
+        openAdmin(in: app)
+        _ = try await receipt(fixture) { $0.held }
+        tap(app.navigationBars["Server Administration"].buttons["BackButton"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 8))
+        tap(app.buttons["Switch or Add Account"], in: app)
+        connect("viewer", fixture: fixture, in: app)
+        openSettings(in: app)
+        _ = try await URLSession.shared.data(from: fixture.appendingPathComponent("admin-fixture/release-counts"))
+        let state = try await receipt(fixture) { $0.finished }
+        XCTAssertFalse(app.buttons["Server Administration"].waitForExistence(timeout: 3))
+        XCTAssertFalse(metric("movies", in: app).exists)
+        XCTAssertEqual(state.reads, [.init(profile: "admin", path: "/Items/Counts", query: [:])])
+        XCTAssertTrue(state.writes.isEmpty)
+    }
+
+    private static let bookQuery = [
+        "IncludeItemTypes": ["Book"], "Recursive": ["true"], "Limit": ["1"], "EnableTotalRecordCount": ["true"],
+    ]
+
+    private struct Receipt: Decodable {
+        struct Read: Decodable, Equatable {
+            let profile: String
+            let path: String
+            let query: [String: [String]]
+        }
+
+        struct Write: Decodable {
+            let method: String
+            let path: String
+        }
+
+        let reads: [Read]
+        let writes: [Write]
+        let held: Bool
+        let finished: Bool
+    }
+
+    private func fixtureURL() throws -> URL {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_MEDIA_SUMMARY_FIXTURE_URL"],
+              let fixture = URL(string: address), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated administrator Media Summary fixture.")
+        }
+        return fixture
+    }
+
+    private func receipt(_ fixture: URL, until condition: (Receipt) -> Bool) async throws -> Receipt {
+        let url = fixture.appendingPathComponent("admin-fixture/state")
+        for _ in 0..<40 {
+            let (data, response) = try await URLSession.shared.data(from: url)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            let state = try JSONDecoder().decode(Receipt.self, from: data)
+            if condition(state) { return state }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        throw NSError(domain: "Media Summary fixture", code: 1,
+                      userInfo: [NSLocalizedDescriptionKey: "Expected read-only administrator traffic never arrived."])
+    }
+
+    @MainActor
+    private func launch() -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+        return app
+    }
+
+    @MainActor
+    private func connect(_ username: String, fixture: URL, in app: XCUIApplication) {
+        for (field, value) in [(app.textFields["login.address"], fixture.absoluteString),
+                               (app.textFields["login.username"], username)] {
+            tap(field, in: app)
+            field.typeText(value)
+        }
+        tap(app.buttons["login.signIn"], in: app)
+    }
+
+    @MainActor
+    private func openSettings(in app: XCUIApplication) {
+        let gear = app.buttons["gearshape"].firstMatch
+        let sidebar = app.buttons["Show Sidebar"].firstMatch
+        if !gear.exists, sidebar.exists && sidebar.isHittable { sidebar.tap() }
+        tap(gear, in: app)
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 12), app.debugDescription)
+    }
+
+    @MainActor
+    private func openAdmin(in app: XCUIApplication) {
+        openSettings(in: app)
+        tap(app.buttons["Server Administration"], in: app)
+        XCTAssertTrue(app.navigationBars["Server Administration"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Operations"].waitForExistence(timeout: 10), app.debugDescription)
+    }
+
+    @MainActor
+    private func metric(_ name: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)["admin.media-summary.\(name)"].firstMatch
+    }
+
+    @MainActor
+    private func tap(_ target: XCUIElement, in app: XCUIApplication) {
+        for _ in 0..<7 where !target.exists || !target.isHittable { app.swipeUp() }
+        for _ in 0..<7 where !target.exists || !target.isHittable { app.swipeDown() }
+        XCTAssertTrue(target.waitForExistence(timeout: 10) && target.isHittable, app.debugDescription)
+        target.tap()
+    }
+}
+#endif

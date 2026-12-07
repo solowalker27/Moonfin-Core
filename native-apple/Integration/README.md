@@ -308,6 +308,10 @@ Run `python3 native-apple/Integration/run-release-calendar-fixture.py` and set `
 
 Run `python3 native-apple/Integration/run-calendar-countdown-fixture.py` and set `TEST_RUNNER_MOONFIN_CALENDAR_COUNTDOWN_FIXTURE_URL` for `MoonfinNativeUITests/ReleaseCalendarCountdownUITests`. The fixture verifies the cross-month release window, Countdown navigation, and the featured event’s details. Use the same fixture for `MoonfinNativeUITests/HomeReleaseCalendarUITests` to enable Upcoming TV Shows on Home and open an episode.
 
+## Administrator Media Overview fixture
+
+Run `python3 native-apple/Integration/run-admin-media-summary-fixture.py` and set `TEST_RUNNER_MOONFIN_ADMIN_MEDIA_SUMMARY_FIXTURE_URL` to the printed URL. The signed iPhone cases check a real zero, one missing count, a partial fallback failure, and a held response after switching to a regular viewer. Start a fresh fixture for each case to keep the recorded reads independent.
+
 ## Moonbase server messages fixture
 
 Run `python3 native-apple/Integration/run-server-messages-fixture.py` and set `TEST_RUNNER_MOONFIN_SERVER_MESSAGES_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/ServerMessagesUITests`. The fixture authenticates a Jellyfin profile, serves a popup and an inbox-only message, and sends a new broadcast over the settings event stream after the app relaunches.

@@ -301,7 +301,9 @@ struct MoonfinSettingsView: View {
             if let account = accounts.active, kidsModePolicy.allows(.administration), administrationAccount == account {
                 Section("Server") {
                     NavigationLink {
-                        ServerAdministrationView(session: account)
+                        ServerAdministrationView(session: account, isCurrent: { [accounts] in
+                            accounts.active == account && !accounts.kidsMode.isEnabled
+                        })
                     } label: {
                         Label("Server Administration", systemImage: "server.rack")
                     }

@@ -2,6 +2,8 @@ import Foundation
 import SwiftUI
 
 struct ServerAdministrationClient: Sendable {
+    typealias CurrentScope = @MainActor @Sendable () -> Bool
+
     private let server: MediaServer
     private let send: @Sendable (URLRequest) async throws -> Data
 
@@ -23,14 +25,24 @@ struct ServerAdministrationClient: Sendable {
 
     func administrationRequest(
         path: [String], query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil,
-        accept: String = "application/json", contentType: String? = nil
+        accept: String = "application/json", contentType: String? = nil, isCurrent: CurrentScope? = nil
     ) async throws -> Data {
+        try await checkScope(isCurrent)
         guard try await isAdministrator() else { throw MediaServerError.http(403) }
+        try await checkScope(isCurrent)
         var request = try server.request(path: path, query: query, method: method, body: body)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue(accept, forHTTPHeaderField: "Accept")
         if let contentType { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
-        return try await send(request)
+        let data = try await send(request)
+        try await checkScope(isCurrent)
+        return data
+    }
+
+    private func checkScope(_ isCurrent: CurrentScope?) async throws {
+        guard let isCurrent else { return }
+        try Task.checkCancellation()
+        guard await isCurrent() else { throw CancellationError() }
     }
 
     func load() async throws -> ServerAdministrationSnapshot {
@@ -117,6 +129,113 @@ struct ServerAdministrationClient: Sendable {
     private struct AdministrationAccount: Decodable {
         let policy: AdministrationPolicy?
         enum CodingKeys: String, CodingKey { case policy = "Policy" }
+    }
+}
+
+enum AdministrationMediaMetric: String, CaseIterable, Identifiable, Sendable {
+    case movies, series, episodes, albums, songs, books, collections, musicVideos
+
+    var id: Self { self }
+
+    var title: LocalizedStringResource {
+        switch self {
+        case .movies: "Movies"
+        case .series: "Series"
+        case .episodes: "Episodes"
+        case .albums: "Albums"
+        case .songs: "Songs"
+        case .books: "Books"
+        case .collections: "Collections"
+        case .musicVideos: "Music Videos"
+        }
+    }
+
+    fileprivate var fields: (count: String, itemType: String) {
+        switch self {
+        case .movies: ("MovieCount", "Movie")
+        case .series: ("SeriesCount", "Series")
+        case .episodes: ("EpisodeCount", "Episode")
+        case .albums: ("AlbumCount", "MusicAlbum")
+        case .songs: ("SongCount", "Audio")
+        case .books: ("BookCount", "Book")
+        case .collections: ("BoxSetCount", "BoxSet")
+        case .musicVideos: ("MusicVideoCount", "MusicVideo")
+        }
+    }
+}
+
+extension ServerAdministrationClient {
+    func mediaSummary(isCurrent: @escaping CurrentScope = { true }) async throws -> [AdministrationMediaMetric: Int] {
+        var result: [AdministrationMediaMetric: Int]
+        do {
+            let data = try await administrationRequest(path: ["Items", "Counts"], isCurrent: isCurrent)
+            result = try JSONDecoder().decode(AdministrationMediaCounts.self, from: data).counts
+        } catch MediaServerError.http(let status) where status == 401 || status == 403 {
+            throw MediaServerError.http(status)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            result = [:]
+        }
+
+        for metric in AdministrationMediaMetric.allCases where result[metric] == nil {
+            do {
+                let data = try await administrationRequest(path: ["Items"], query: [
+                    URLQueryItem(name: "IncludeItemTypes", value: metric.fields.itemType),
+                    URLQueryItem(name: "Recursive", value: "true"),
+                    URLQueryItem(name: "Limit", value: "1"),
+                    URLQueryItem(name: "EnableTotalRecordCount", value: "true"),
+                ], isCurrent: isCurrent)
+                result[metric] = try JSONDecoder().decode(AdministrationMediaCountPage.self, from: data).count
+            } catch MediaServerError.http(let status) where status == 401 || status == 403 {
+                throw MediaServerError.http(status)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                continue
+            }
+        }
+        try await checkScope(isCurrent)
+        return result
+    }
+}
+
+private struct AdministrationMediaCounts: Decodable {
+    let counts: [AdministrationMediaMetric: Int]
+
+    private struct CountKey: CodingKey {
+        let stringValue: String
+        let intValue: Int? = nil
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { return nil }
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CountKey.self)
+        counts = Dictionary(uniqueKeysWithValues: AdministrationMediaMetric.allCases.compactMap { metric in
+            let raw = try? values.decode(Double.self, forKey: CountKey(stringValue: metric.fields.count))
+            return Self.validCount(raw).map { (metric, $0) }
+        })
+    }
+
+    static func validCount(_ raw: Double?) -> Int? {
+        guard let raw, raw >= 0 else { return nil }
+        return Int(exactly: raw.rounded(.towardZero))
+    }
+}
+
+private struct AdministrationMediaCountPage: Decodable {
+    let count: Int?
+
+    private enum CodingKeys: String, CodingKey {
+        case total = "TotalRecordCount"
+        case items = "Items"
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let raw = try? values.decode(Double.self, forKey: .total)
+        count = AdministrationMediaCounts.validCount(raw) ?? (try? values.nestedUnkeyedContainer(forKey: .items))?.count
     }
 }
 
@@ -319,10 +438,12 @@ enum AdministrationTaskError: LocalizedError {
 
 struct ServerAdministrationView: View {
     let session: ServerSession
+    let isCurrent: ServerAdministrationClient.CurrentScope
     @State private var summary: ServerAdministrationSnapshot?
     @State private var error: String?
     @State private var refreshing = false
     @State private var refreshCount = 0
+    @State private var mediaOverviewRevision = 0
 
     var body: some View {
         List {
@@ -338,6 +459,9 @@ struct ServerAdministrationView: View {
                     if summary.system.hasPendingRestart == true {
                         Label("Restart Pending", systemImage: "arrow.clockwise")
                     }
+                }
+                if isCurrent() {
+                    AdministrationMediaOverview(session: session, revision: mediaOverviewRevision, isCurrent: isCurrent)
                 }
                 Section("Operations") {
                     let client = ServerAdministrationClient(session: session)
@@ -480,6 +604,7 @@ struct ServerAdministrationView: View {
             let dashboard = try await ServerAdministrationClient(session: session).load()
             try Task.checkCancellation()
             summary = dashboard
+            mediaOverviewRevision += 1
             error = nil
         } catch where Task.isCancelled {
             return
@@ -487,5 +612,58 @@ struct ServerAdministrationView: View {
             summary = nil
             self.error = error.localizedDescription
         }
+    }
+}
+
+private struct AdministrationMediaOverview: View {
+    let session: ServerSession
+    let revision: Int
+    let isCurrent: ServerAdministrationClient.CurrentScope
+
+    @State private var result: (revision: Int, values: [AdministrationMediaMetric: Int])?
+
+    var body: some View {
+        Section("Media Overview") {
+            if let result, result.revision == revision {
+                if result.values.isEmpty {
+                    Text("Could not load server media totals.").foregroundStyle(.secondary)
+                } else {
+                    ForEach(AdministrationMediaMetric.allCases) { metric in
+                        let value = result.values[metric]?.formatted()
+                        LabeledContent {
+                            if let value {
+                                Text(value).monospacedDigit()
+                            } else {
+                                Text("Unavailable").foregroundStyle(.secondary)
+                            }
+                        } label: {
+                            Text(metric.title)
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text(metric.title))
+                        .accessibilityValue(value.map { Text($0) } ?? Text("Unavailable"))
+                        .accessibilityIdentifier("admin.media-summary.\(metric.rawValue)")
+                    }
+                }
+            } else {
+                ProgressView()
+                    .accessibilityLabel("Loading Media Overview")
+            }
+        }
+        .task(id: revision) { await load(revision) }
+    }
+
+    private func load(_ revision: Int) async {
+        guard isCurrent(), result?.revision != revision else { return }
+        let values: [AdministrationMediaMetric: Int]
+        do {
+            values = try await ServerAdministrationClient(session: session).mediaSummary(isCurrent: isCurrent)
+        } catch is CancellationError {
+            return
+        } catch {
+            values = [:]
+        }
+        guard !Task.isCancelled, isCurrent(), self.revision == revision else { return }
+        result = (revision, values)
     }
 }
