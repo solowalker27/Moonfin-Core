@@ -100,6 +100,11 @@ struct SeerrManagedShelf: Decodable, Hashable, Sendable {
             item.isVisibleInSeerrDiscovery && seen.insert(item.id).inserted
         }
     }
+
+    static func inlinePreview(_ page: SeerrPage, policy: SeerrDiscoverContentPolicy) -> [SeerrTitle] {
+        let visible = policy.visible(page.media).filter { ![4, 5].contains($0.mediaInfo?.status ?? 0) }
+        return Array(displayTitles(visible).prefix(10))
+    }
 }
 
 struct SeerrPagedTitleResults {

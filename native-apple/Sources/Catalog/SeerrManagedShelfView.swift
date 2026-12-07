@@ -123,6 +123,7 @@ struct SeerrPagedTitlesView: View {
     let navigation: SeerrTitleNavigation
     var kind: SeerrKind? = nil
     let moreIdentifier: String
+    var initialPage: SeerrPage? = nil
     var isCurrent: @MainActor () -> Bool = { true }
     let endpoint: (Int) -> SeerrClient.Endpoint
 
@@ -154,7 +155,15 @@ struct SeerrPagedTitlesView: View {
                 }
             }
             .navigationTitle(title)
-            .task { if !started { await load() } }
+            .task {
+                guard !started, isCurrent() else { return }
+                if let initialPage {
+                    results.append(initialPage, requestedPage: 1, kind: kind)
+                    started = true
+                } else {
+                    await load()
+                }
+            }
         } else {
             ContentUnavailableView("Discovery Unavailable", systemImage: "lock")
         }

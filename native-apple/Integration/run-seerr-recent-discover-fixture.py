@@ -49,6 +49,13 @@ CATEGORY_FILTERS = {
     ("/discover/movies", "studio", "2"): (953, "Category Studio Movie", "title", "movie"),
     ("/discover/tv", "network", "213"): (954, "Category Network Series", "name", "tv"),
 }
+INLINE_SOURCES = [
+    {"id": 82, "type": 13, "order": 3, "title": "Inline Film Shelf", "data": "2301"},
+    {"id": 83, "type": 20, "order": 1, "title": "Disabled Inline Shelf", "data": "US,77", "enabled": False},
+    {"id": 84, "type": 4, "title": "Duplicate Built-In Shelf"},
+    {"id": 21, "type": 21, "order": 0, "title": "Inline Series Shelf", "data": "GB,10"},
+    {"id": 82, "type": 13, "title": "Duplicate Inline Shelf", "data": "4422"},
+]
 
 REQUESTS = [
     {"id": 54, "type": "movie", "status": 1, "requestedBy": {"id": 99},
@@ -62,9 +69,15 @@ class Fixture(BaseHTTPRequestHandler):
     discover_shelves = False
     expanded_shelves = False
     category_shelves = False
+    inline_managed_shelves = False
     hold_watchlist = Event()
     watchlist_held = Event()
     watchlist_released = Event()
+    fail_managed_settings = Event()
+    hold_managed_page = Event()
+    managed_page_held = Event()
+    managed_page_released = Event()
+    managed_page_finished = Event()
     state_lock = Lock()
     reads = []
     mutations = []
@@ -118,12 +131,22 @@ class Fixture(BaseHTTPRequestHandler):
             if choice == "state":
                 with self.state_lock:
                     self.respond({"reads": self.reads, "mutations": self.mutations, "unauthorized": self.unauthorized,
-                                  "held": self.watchlist_held.is_set()})
+                                  "held": self.watchlist_held.is_set(), "managedHeld": self.managed_page_held.is_set(),
+                                  "managedFinished": self.managed_page_finished.is_set()})
             elif choice == "hold":
                 self.hold_watchlist.set()
                 self.respond({"holding": True})
             elif choice == "release":
                 self.watchlist_released.set()
+                self.respond({"released": True})
+            elif self.inline_managed_shelves and choice == "fail-managed-settings":
+                self.fail_managed_settings.set()
+                self.respond({"failing": True})
+            elif self.inline_managed_shelves and choice == "hold-managed-page":
+                self.hold_managed_page.set()
+                self.respond({"holding": True})
+            elif self.inline_managed_shelves and choice == "release-managed-page":
+                self.managed_page_released.set()
                 self.respond({"released": True})
             else:
                 self.respond({}, 404)
@@ -134,7 +157,7 @@ class Fixture(BaseHTTPRequestHandler):
         auth = self.headers.get("Authorization", "")
         username = next((name for name in USERS if f'Token="fixture-{name}"' in auth), None)
         if username is None:
-            if self.category_shelves and path.startswith(ROOT + "/"):
+            if (self.category_shelves or self.inline_managed_shelves) and path.startswith(ROOT + "/"):
                 with self.state_lock:
                     self.unauthorized.append(path.removeprefix(ROOT))
             self.respond({}, 401)
@@ -150,6 +173,23 @@ class Fixture(BaseHTTPRequestHandler):
             self.respond({"Items": [], "TotalRecordCount": 0})
         elif path == ROOT + "/auth/me":
             self.respond(USERS[username])
+        elif self.inline_managed_shelves and path == ROOT + "/settings/discover":
+            if url.query:
+                self.respond({}, 422)
+            elif username == "viewer" and self.fail_managed_settings.is_set():
+                self.fail_managed_settings.clear()
+                self.respond({}, 503)
+            elif username == "reviewer":
+                self.respond([dict(INLINE_SOURCES[0], title="Reviewer Managed Shelf", data="2311")])
+            else:
+                self.respond(INLINE_SOURCES)
+        elif self.inline_managed_shelves and path in (ROOT + "/discover/movies", ROOT + "/discover/tv") and any(
+                key in parse_qs(url.query) for key in ("keywords", "watchRegion")):
+            self.managed_page(username, path.removeprefix(ROOT), parse_qs(url.query))
+        elif self.inline_managed_shelves and path == ROOT + "/movie/965":
+            self.respond({"id": 965, "title": "Exact Inline Managed Film Details"})
+        elif self.inline_managed_shelves and path.removeprefix(ROOT) in CATEGORY_GENRES:
+            self.respond([])
         elif self.category_shelves and path.removeprefix(ROOT) in CATEGORY_GENRES:
             route = path.removeprefix(ROOT)
             if url.query:
@@ -250,16 +290,52 @@ class Fixture(BaseHTTPRequestHandler):
             break
         self.respond({}, 422)
 
+    def managed_page(self, username, path, query):
+        if path == "/discover/movies" and username == "reviewer" and query == {"keywords": ["2311"], "page": ["1"]}:
+            if self.hold_managed_page.is_set():
+                self.managed_page_held.set()
+                self.managed_page_released.wait(timeout=100)
+            try:
+                self.respond({"page": 1, "totalPages": 1, "results": [{"id": 969, "title": "Reviewer Scope Only"}]})
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            finally:
+                self.managed_page_finished.set()
+        elif path == "/discover/movies" and username == "viewer" and query == {"keywords": ["2301"], "page": ["1"]}:
+            self.respond({"page": 1, "totalPages": 2, "results": [
+                {"id": 961, "title": "Inline Managed Film"},
+                {"id": 961, "title": "Duplicate Managed Film"},
+                {"id": 962, "title": "Available Managed Film", "mediaInfo": {"status": 5}},
+                {"id": 963, "title": "Adult Managed Film", "adult": True},
+                {"id": 964, "title": "Blocked Managed Film", "mediaInfo": {"status": 6}},
+            ]})
+        elif path == "/discover/movies" and username == "viewer" and query == {"keywords": ["2301"], "page": ["2"]}:
+            self.respond({"page": 2, "totalPages": 2, "results": [{"id": 965, "title": "Second Inline Managed Film"}]})
+        elif path == "/discover/tv" and username == "viewer" and query == {
+                "watchRegion": ["GB"], "watchProviders": ["10"], "page": ["1"]}:
+            with self.state_lock:
+                attempt = sum(entry["user"] == username and entry["path"] == path and
+                              entry["query"].get("watchProviders") == "10" for entry in self.reads)
+            if attempt == 1:
+                self.respond({}, 503)
+            else:
+                self.respond({"page": 1, "totalPages": 1, "results": [{"id": 961, "name": "Inline Managed Series"}]})
+        else:
+            self.respond({}, 422)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--discover-shelves", action="store_true")
     parser.add_argument("--popular-upcoming-shelves", action="store_true")
     parser.add_argument("--category-shelves", action="store_true")
+    parser.add_argument("--inline-managed-shelves", action="store_true")
     args = parser.parse_args()
-    Fixture.discover_shelves = args.discover_shelves or args.popular_upcoming_shelves or args.category_shelves
-    Fixture.expanded_shelves = args.popular_upcoming_shelves or args.category_shelves
+    Fixture.discover_shelves = (args.discover_shelves or args.popular_upcoming_shelves or args.category_shelves
+                                or args.inline_managed_shelves)
+    Fixture.expanded_shelves = args.popular_upcoming_shelves or args.category_shelves or args.inline_managed_shelves
     Fixture.category_shelves = args.category_shelves
+    Fixture.inline_managed_shelves = args.inline_managed_shelves
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         print(f"MOONFIN_SEERR_RECENT_DISCOVER_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

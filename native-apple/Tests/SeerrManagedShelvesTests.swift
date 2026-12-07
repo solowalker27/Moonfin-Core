@@ -67,6 +67,56 @@ final class SeerrManagedShelvesTests: XCTestCase {
         XCTAssertEqual(SeerrManagedShelf.displayTitles(page.media).map(\.id), ["movie:8", "tv:8"])
     }
 
+    func testInlinePreviewFiltersAvailableAdultAndBlockedBeforeItsLimitAndDeduplicates() throws {
+        let page = try decode(SeerrPage.self, json: """
+            {"results":[
+              {"id":8,"title":"Unrequested Movie"},
+              {"id":8,"title":"Duplicate Unrequested Movie"},
+              {"id":8,"name":"Unrequested Series"},
+              {"id":9,"mediaType":"person","name":"A Person"},
+              {"id":10,"title":"Blocked","mediaInfo":{"status":6}},
+              {"id":11,"title":"Partial","mediaInfo":{"status":4}},
+              {"id":12,"name":"Available","mediaInfo":{"status":5}},
+              {"id":13,"title":"Adult Movie","adult":true}
+            ]}
+            """)
+        XCTAssertEqual(SeerrManagedShelf.inlinePreview(page, policy: .init(hidesAdultContent: true)).map(\.id),
+                       ["movie:8", "tv:8"])
+        XCTAssertEqual(SeerrManagedShelf.inlinePreview(page, policy: .init(hidesAdultContent: false)).map(\.id),
+                       ["movie:8", "tv:8", "movie:13"])
+        XCTAssertEqual(SeerrManagedShelf.displayTitles(page.media).map(\.id),
+                       ["movie:8", "tv:8", "movie:11", "tv:12", "movie:13"])
+        let titles = (1...30).map { "{\"id\":\($0),\"title\":\"Fixture Movie \($0)\"}" }
+        let longPage = try decode(SeerrPage.self, json: "{\"results\":[\(titles.joined(separator: ","))]}")
+        XCTAssertEqual(SeerrManagedShelf.inlinePreview(longPage, policy: .init(hidesAdultContent: true)).map(\.tmdbID),
+                       Array(1...10))
+    }
+
+    func testManagedReadsKeepTheExactAuthorizedPlexCompanionAndToken() throws {
+        let session = ServerSession(baseURL: URL(string: "https://server.example.test/media")!, serverName: "Fixture",
+                                    kind: .plex, userID: "viewer", userName: "Fixture",
+                                    token: "profile-token", deviceID: "phone",
+                                    plexHome: PlexHomeCredential(cloudToken: "cloud-token", serverIdentifier: "fixture"))
+        let oldEndpoint = try PlexMoonbaseEndpoint("https://old.example.test/old")
+        let newEndpoint = try PlexMoonbaseEndpoint("https://new.example.test/new")
+        let old = SeerrClient(server: MediaServer(session: session), companion: oldEndpoint)
+        let current = SeerrClient(server: MediaServer(session: session), companion: newEndpoint)
+        let oldRequest = try old.request(.managedShelves)
+        let settings = try current.request(.managedShelves)
+        let slider = try current.request(.managedShelf(shelf(type: 13, data: "91"), page: 2))
+        XCTAssertNotEqual(old.accountScope, current.accountScope)
+        XCTAssertEqual(oldRequest.url?.host, "old.example.test")
+        XCTAssertEqual(settings.url?.absoluteString, "https://new.example.test/new/Moonfin/Seerr/Api/settings/discover")
+        XCTAssertEqual(slider.url?.absoluteString, "https://new.example.test/new/Moonfin/Seerr/Api/discover/movies?keywords=91&page=2")
+        for request in [settings, slider] {
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Plex-Token"), "profile-token")
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+        }
+        XCTAssertThrowsError(try SeerrClient(server: MediaServer(session: session), companion: nil).request(.managedShelves))
+    }
+
+
     @discardableResult
     private func assertRoute(_ type: Int, _ data: String, _ path: String, _ expected: [String: String]) throws -> URLRequest {
         let request = try client().request(.managedShelf(shelf(type: type, data: data), page: 3))

@@ -162,6 +162,8 @@ private struct SeerrDiscoveryView: View {
     @AppStorage(SeerrDiscoveryPreferences.storageKey) private var preferenceData = Data()
     @State private var feed = Feed.trending
     @State private var shelvesRefresh = 0
+    @State private var managedShelvesRetry = 0
+    @State private var managedShelvesResult: (request: ManagedShelvesRequest, phase: SeerrInlineManagedShelvesPhase)?
     @State private var movies = SeerrBrowseOptions()
     @State private var series = SeerrBrowseOptions()
     @State private var showsFilters = false
@@ -228,6 +230,12 @@ private struct SeerrDiscoveryView: View {
         }
     }
 
+    private struct ManagedShelvesRequest: Equatable {
+        let access: SeerrDiscoverShelfAccess
+        let refresh: Int
+        let retry: Int
+    }
+
     private var availableFeeds: [Feed] {
         Feed.allCases.filter { source in
             switch source {
@@ -272,7 +280,13 @@ private struct SeerrDiscoveryView: View {
         return SeerrDiscoverShelfAccess(client: client, user: issueUser, revision: state.authorizationID(for: client.accountScope))
     }
 
+    private var managedShelvesRequest: ManagedShelvesRequest? {
+        guard query.term.isEmpty, feed == .shelves, let shelvesAccess else { return nil }
+        return ManagedShelvesRequest(access: shelvesAccess, refresh: shelvesRefresh, retry: managedShelvesRetry)
+    }
+
     var body: some View {
+        let managedRequest = managedShelvesRequest
         List {
             if canSearchLibraries {
                 Section {
@@ -292,7 +306,10 @@ private struct SeerrDiscoveryView: View {
             if query.term.isEmpty, feed == .shelves {
                 if let shelvesAccess {
                     SeerrDiscoverShelvesView(access: shelvesAccess, watchlist: watchlist,
-                                             accountIsCurrent: account.isCurrent, refresh: shelvesRefresh)
+                                             accountIsCurrent: account.isCurrent, refresh: shelvesRefresh,
+                                             managedPhase: managedShelvesResult?.request == managedRequest
+                                                 ? managedShelvesResult?.phase ?? .loading : .loading,
+                                             retryManagedShelves: { managedShelvesRetry += 1 })
                         .id(shelvesAccess.scope)
                 }
             } else {
@@ -315,6 +332,7 @@ private struct SeerrDiscoveryView: View {
             }
             await load(page: 1, current: current)
         }
+        .task(id: managedRequest) { await loadManagedShelves(managedRequest) }
         #if os(iOS)
         .refreshable {
             moreTask?.cancel()
@@ -333,6 +351,26 @@ private struct SeerrDiscoveryView: View {
                 }
             }
         }
+    }
+
+    private func loadManagedShelves(_ request: ManagedShelvesRequest?) async {
+        guard !Task.isCancelled, request == managedShelvesRequest else { return }
+        guard let request else {
+            managedShelvesResult = nil
+            return
+        }
+        guard managedShelvesResult?.request != request, request.access.isCurrent(account.isCurrent) else { return }
+        let phase: SeerrInlineManagedShelvesPhase
+        do {
+            let settings = try await request.access.client.send(.managedShelves, as: SeerrManagedShelves.self)
+            phase = .loaded(settings.shelves)
+        } catch MediaServerError.http(let status) where status == 403 || status == 404 {
+            phase = .loaded([])
+        } catch {
+            phase = .failed
+        }
+        guard !Task.isCancelled, request == managedShelvesRequest, request.access.isCurrent(account.isCurrent) else { return }
+        managedShelvesResult = (request, phase)
     }
 
     @ViewBuilder private var feedTitles: some View {

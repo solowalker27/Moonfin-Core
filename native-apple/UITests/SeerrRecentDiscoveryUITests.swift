@@ -127,6 +127,99 @@ final class SeerrRecentDiscoveryUITests: XCTestCase {
     }
 
     @MainActor
+    func testInlineManagedShelvesKeepServerOrderAndPageWithinTheAuthenticatedViewer() async throws {
+        let fixture = try managedShelvesFixture()
+        let app = try openDiscover(username: "viewer")
+        let initial = try await shelfReceipt(fixture)
+        XCTAssertTrue(initial.managedPages.isEmpty)
+        _ = try await URLSession.shared.data(from: fixture.appendingPathComponent("shelf-fixture/fail-managed-settings"))
+        choose("Shelves", in: app)
+        XCTAssertTrue(app.buttons["seerr.discovery.shelf.trending.movie:4"].waitForExistence(timeout: 12))
+        let settingsRetry = app.buttons["seerr.discovery.managed.retry"]
+        for _ in 0..<8 where !settingsRetry.exists { app.swipeUp() }
+        XCTAssertTrue(settingsRetry.waitForExistence(timeout: 8), "Shelves needs the inline server discovery list and independent retry.")
+        tapVisible(settingsRetry, in: app)
+
+        let filmHeading = app.staticTexts["seerr.discovery.managed.82:13.heading"]
+        let seriesHeading = app.staticTexts["seerr.discovery.managed.21:21.heading"]
+        let film = app.buttons["seerr.discovery.managed.82:13.movie:961"]
+        reveal(film, in: app)
+        tapVisible(app.buttons["seerr.discovery.managed.21:21.retry"], in: app)
+        reveal(app.buttons["seerr.discovery.managed.21:21.tv:961"], in: app)
+        XCTAssertLessThan(filmHeading.frame.minY, seriesHeading.frame.minY)
+        XCTAssertEqual(app.buttons.matching(identifier: "seerr.discovery.managed.82:13.movie:961").count, 1)
+        for filtered in 962...964 {
+            XCTAssertFalse(app.buttons["seerr.discovery.managed.82:13.movie:\(filtered)"].exists)
+        }
+        XCTAssertFalse(app.staticTexts["Disabled Inline Shelf"].exists)
+        XCTAssertFalse(app.staticTexts["Duplicate Built-In Shelf"].exists)
+        XCTAssertFalse(app.staticTexts["Duplicate Inline Shelf"].exists)
+
+        let previews = try await shelfReceipt(fixture)
+        tapVisible(app.buttons["seerr.discovery.managed.82:13.all"], in: app)
+        XCTAssertTrue(app.navigationBars["Inline Film Shelf"].waitForExistence(timeout: 10), app.debugDescription)
+        tapVisible(app.buttons["seerr.shelf.more"], in: app)
+        tapVisible(app.buttons["seerr.related.item.movie:965"], in: app)
+        XCTAssertTrue(app.navigationBars["Exact Inline Managed Film Details"].waitForExistence(timeout: 10), app.debugDescription)
+        back(in: app)
+        back(in: app)
+        reveal(film, in: app)
+        let receipt = try await shelfReceipt(fixture)
+        XCTAssertGreaterThanOrEqual(receipt.calls("/settings/discover", user: "viewer"), initial.calls("/settings/discover", user: "viewer") + 2)
+        XCTAssertEqual(receipt.calls("/settings/discover", user: "viewer"), previews.calls("/settings/discover", user: "viewer"))
+        XCTAssertTrue(receipt.managedPages.allSatisfy { $0.user == "viewer" })
+        let moviePages = receipt.managedPages.filter { $0.path == "/discover/movies" }
+        XCTAssertEqual(moviePages.map(\.query), [
+            ["keywords": "2301", "page": "1"], ["keywords": "2301", "page": "2"],
+        ])
+        let seriesPages = receipt.managedPages.filter { $0.path == "/discover/tv" }
+        XCTAssertEqual(seriesPages.map(\.query), Array(repeating: ["watchRegion": "GB", "watchProviders": "10", "page": "1"], count: 2))
+        XCTAssertEqual(receipt.calls("/movie/965", user: "viewer"), 1)
+        XCTAssertEqual(receipt.unauthorized, [])
+        XCTAssertTrue(receipt.mutations.isEmpty)
+    }
+
+    @MainActor
+    func testInlineManagedShelvesDiscardAHeldPageAcrossProfileSwitch() async throws {
+        let fixture = try managedShelvesFixture()
+        let app = try openDiscover(username: "reviewer")
+        _ = try await URLSession.shared.data(from: fixture.appendingPathComponent("shelf-fixture/hold-managed-page"))
+        choose("Shelves", in: app)
+        let reviewerHeading = app.staticTexts["Reviewer Managed Shelf"]
+        reveal(reviewerHeading, in: app)
+        _ = try await shelfReceipt(fixture) { $0.managedHeld == true }
+        let settings = app.tabBars.buttons["Settings"].firstMatch
+        for _ in 0..<7 where !settings.isHittable { app.swipeDown() }
+        tapVisible(settings, in: app)
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10), app.debugDescription)
+        tapVisible(app.buttons["Switch or Add Account"], in: app)
+        connect(username: "viewer", address: fixture.absoluteString, in: app)
+        enterDiscover(in: app)
+        choose("Shelves", in: app)
+        let viewerFilm = app.buttons["seerr.discovery.managed.82:13.movie:961"]
+        reveal(viewerFilm, in: app)
+        _ = try await URLSession.shared.data(from: fixture.appendingPathComponent("shelf-fixture/release-managed-page"))
+        let receipt = try await shelfReceipt(fixture) { $0.managedFinished == true }
+        XCTAssertTrue(viewerFilm.exists)
+        XCTAssertFalse(reviewerHeading.exists)
+        XCTAssertFalse(app.buttons["seerr.discovery.managed.82:13.movie:969"].exists)
+        let reviewer = receipt.managedPages.filter { $0.user == "reviewer" }
+        XCTAssertEqual(reviewer.map(\.query), [["keywords": "2311", "page": "1"]])
+        let viewer = receipt.managedPages.filter { $0.user == "viewer" && $0.path == "/discover/movies" }
+        XCTAssertTrue(viewer.contains { $0.query == ["keywords": "2301", "page": "1"] })
+        XCTAssertTrue(viewer.allSatisfy { $0.query?["keywords"] == "2301" })
+        XCTAssertEqual(receipt.unauthorized, [])
+        XCTAssertTrue(receipt.mutations.isEmpty)
+    }
+
+    private func managedShelvesFixture() throws -> URL {
+        guard ProcessInfo.processInfo.environment["MOONFIN_SEERR_INLINE_MANAGED_SHELVES_FIXTURE"] == "1" else {
+            throw XCTSkip("Run with the opt-in inline managed Discover Shelves fixture.")
+        }
+        return try discoverShelvesFixture()
+    }
+
+    @MainActor
     func testCategoryShelvesOpenExactPagedResultsAndRecoverOneGenreIndependently() async throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_SEERR_CATEGORY_SHELVES_FIXTURE"] == "1" else {
             throw XCTSkip("Run with the opt-in Discover Category Shelves fixture.")
@@ -277,9 +370,15 @@ final class SeerrRecentDiscoveryUITests: XCTestCase {
         let mutations: [String]
         let unauthorized: [String]?
         let held: Bool
+        let managedHeld: Bool?
+        let managedFinished: Bool?
 
         var categoryPages: [Read] {
             reads.filter { entry in ["genre", "studio", "network"].contains { entry.query?[$0] != nil } }
+        }
+
+        var managedPages: [Read] {
+            reads.filter { $0.query?["keywords"] != nil || $0.query?["watchProviders"] != nil }
         }
 
         func calls(_ path: String, user: String) -> Int {

@@ -1,31 +1,73 @@
 import SwiftUI
 
+enum SeerrInlineManagedShelvesPhase {
+    case loading
+    case loaded([SeerrManagedShelf])
+    case failed
+}
+
 struct SeerrDiscoverShelvesView: View {
     let access: SeerrDiscoverShelfAccess
     let watchlist: SeerrWatchlistState
     let accountIsCurrent: @MainActor @Sendable () -> Bool
     let refresh: Int
+    let managedPhase: SeerrInlineManagedShelvesPhase
+    let retryManagedShelves: () -> Void
 
     @AppStorage(SeerrDiscoverShelfPreferences.storageKey) private var preferences = Data()
 
     var body: some View {
         if access.isCurrent(accountIsCurrent) {
             let rows = SeerrDiscoverShelfPreferences(data: preferences).eligibleRows(for: access).filter(\.enabled)
-            if rows.isEmpty {
+            if rows.isEmpty, case .loaded(let shelves) = managedPhase, shelves.isEmpty {
                 ContentUnavailableView("No Shelves Selected", systemImage: "rectangle.stack")
-            } else {
-                ForEach(rows) { row in
-                    if let source = row.shelf.categorySource {
-                        SeerrDiscoverCategoryShelfPreview(shelf: row.shelf, source: source, access: access,
-                                                          watchlist: watchlist, accountIsCurrent: accountIsCurrent,
-                                                          refresh: refresh)
-                    } else {
-                        SeerrDiscoverShelfPreview(shelf: row.shelf, access: access, watchlist: watchlist,
-                                                  accountIsCurrent: accountIsCurrent, refresh: refresh)
-                    }
+            }
+            ForEach(rows) { row in
+                if let source = row.shelf.categorySource {
+                    SeerrDiscoverCategoryShelfPreview(shelf: row.shelf, source: source, access: access,
+                                                      watchlist: watchlist, accountIsCurrent: accountIsCurrent,
+                                                      refresh: refresh)
+                } else {
+                    SeerrDiscoverShelfPreview(shelf: row.shelf, access: access, watchlist: watchlist,
+                                              accountIsCurrent: accountIsCurrent, refresh: refresh)
+                }
+            }
+            switch managedPhase {
+            case .loading:
+                Section("Server Shelves") { ProgressView("Loading Shelves") }
+            case .loaded(let shelves):
+                ForEach(shelves, id: \.homeRowID) { shelf in
+                    SeerrDiscoverManagedShelfPreview(shelf: shelf, access: access, watchlist: watchlist,
+                                                     accountIsCurrent: accountIsCurrent, refresh: refresh)
+                }
+            case .failed:
+                Section("Server Shelves") {
+                    Button("Try Again", systemImage: "arrow.clockwise", action: retryManagedShelves)
+                        .accessibilityIdentifier("seerr.discovery.managed.retry")
                 }
             }
         }
+    }
+}
+
+private struct SeerrDiscoverPreviewTitles: View {
+    let titles: [SeerrTitle]
+    let navigation: SeerrTitleNavigation
+    let identifier: String
+    var isCurrent: @MainActor () -> Bool = { true }
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            LazyHStack(spacing: CatalogLayout.spacing) {
+                ForEach(titles) { title in
+                    navigation.titleLink(title, identifier: "\(identifier).\(title.id)", isCurrent: isCurrent)
+                        .frame(width: CatalogLayout.gridMinimum * 1.9, alignment: .leading)
+                }
+            }
+            .scrollTargetLayout()
+        }
+        .scrollIndicators(.hidden)
+        .scrollTargetBehavior(.viewAligned)
     }
 }
 
@@ -66,17 +108,7 @@ private struct SeerrDiscoverShelfPreview: View {
         let titles = shelf.preview(source, policy: policy)
         Section {
             if !titles.isEmpty {
-                ScrollView(.horizontal) {
-                    LazyHStack(spacing: CatalogLayout.spacing) {
-                        ForEach(titles) { title in
-                            navigation.titleLink(title, identifier: "\(identifier).\(title.id)")
-                                .frame(width: CatalogLayout.gridMinimum * 1.9, alignment: .leading)
-                        }
-                    }
-                    .scrollTargetLayout()
-                }
-                .scrollIndicators(.hidden)
-                .scrollTargetBehavior(.viewAligned)
+                SeerrDiscoverPreviewTitles(titles: titles, navigation: navigation, identifier: identifier)
             } else if failure == request {
                 Button("Try Again", systemImage: "arrow.clockwise") { retry += 1 }
                     .accessibilityIdentifier("\(identifier).retry")
@@ -108,6 +140,80 @@ private struct SeerrDiscoverShelfPreview: View {
                 failure = request
             } catch {}
         }
+    }
+}
+
+private struct SeerrDiscoverManagedShelfPreview: View {
+    let shelf: SeerrManagedShelf
+    let access: SeerrDiscoverShelfAccess
+    let watchlist: SeerrWatchlistState
+    let accountIsCurrent: @MainActor @Sendable () -> Bool
+    let refresh: Int
+
+    private struct Load: Equatable {
+        let access: SeerrDiscoverShelfAccess
+        let shelf: SeerrManagedShelf
+        let refresh: Int
+        let retry: Int
+    }
+
+    @AppStorage(SeerrDiscoveryPreferences.storageKey) private var contentPreferences = Data()
+    @State private var result: (load: Load, page: SeerrPage)?
+    @State private var failure: Load?
+    @State private var retry = 0
+
+    private var load: Load { Load(access: access, shelf: shelf, refresh: refresh, retry: retry) }
+    private var identifier: String { "seerr.discovery.managed.\(shelf.id):\(shelf.kind.rawValue)" }
+    private var navigation: SeerrTitleNavigation {
+        SeerrTitleNavigation(client: access.client, user: access.user, watchlist: watchlist)
+    }
+
+    var body: some View {
+        let request = load
+        let page = result?.load == request ? result?.page : nil
+        let policy = SeerrDiscoveryPreferences(data: contentPreferences).contentPolicy(accountID: access.scope.account.accountID)
+        let titles = page.map { SeerrManagedShelf.inlinePreview($0, policy: policy) } ?? []
+        Section {
+            if !titles.isEmpty {
+                SeerrDiscoverPreviewTitles(titles: titles, navigation: navigation, identifier: identifier,
+                                           isCurrent: { access.isCurrent(accountIsCurrent) })
+            } else if failure == request {
+                Button("Try Again", systemImage: "arrow.clockwise") { retry += 1 }
+                    .accessibilityIdentifier("\(identifier).retry")
+            } else if page == nil {
+                ProgressView("Loading Titles")
+            }
+        } header: {
+            if page == nil || !titles.isEmpty {
+                HStack {
+                    Text(shelf.title)
+                        .accessibilityIdentifier("\(identifier).heading")
+                    if let page, !titles.isEmpty {
+                        Spacer()
+                        NavigationLink("See All") {
+                            SeerrPagedTitlesView(title: shelf.title, navigation: navigation, moreIdentifier: "seerr.shelf.more",
+                                                 initialPage: page, isCurrent: { access.isCurrent(accountIsCurrent) }) { page in
+                                .managedShelf(shelf, page: page)
+                            }
+                        }
+                        .accessibilityIdentifier("\(identifier).all")
+                    }
+                }
+            }
+        }
+        .task(id: request) {
+            guard result?.load != request, failure != request, request.access.isCurrent(accountIsCurrent) else { return }
+            do {
+                let page = try await request.access.client.send(.managedShelf(request.shelf, page: 1), as: SeerrPage.self)
+                guard !Task.isCancelled, request.access.isCurrent(accountIsCurrent), request == load else { return }
+                result = (request, page)
+            } catch where !Task.isCancelled && request.access.isCurrent(accountIsCurrent) && request == load {
+                failure = request
+            } catch {}
+        }
+        #if os(tvOS)
+        .focusSection()
+        #endif
     }
 }
 
