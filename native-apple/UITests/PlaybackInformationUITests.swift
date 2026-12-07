@@ -2,14 +2,13 @@ import XCTest
 
 #if os(iOS)
 final class PlaybackInformationUITests: XCTestCase {
+    @MainActor
     func testHardwareKeyboardOpensPlaybackInformationAndReturnsToTheTitle() {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["--demo", "-resumePlayback", "NO"]
         app.launch()
-        let featured = app.buttons["The Silent Coast"].firstMatch
-        XCTAssertTrue(featured.waitForExistence(timeout: 10))
-        featured.tap()
+        openKeyboardFixtureMovie(in: app)
         let play = app.buttons["detail.play"]
         XCTAssertTrue(play.waitForExistence(timeout: 8))
         play.tap()

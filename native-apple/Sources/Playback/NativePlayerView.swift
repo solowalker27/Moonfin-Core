@@ -25,6 +25,7 @@ struct NativePlayerView: View {
     @AppStorage(PlaybackVideoFitPreferences.storageKey) private var videoFitData = Data()
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @FocusState private var playerKeyboardFocused: Bool
+    @State private var keyboardFocusRequest = UUID()
     #endif
     @State private var cinemaSkipHidden = false
     @State private var cinemaSkipReveal = UUID()
@@ -152,7 +153,7 @@ struct NativePlayerView: View {
         let offersNavigation = !synchronized && session.offersNavigation
         let hasPlaybackInformation = session.playbackInformation != nil
         let showsNowPlaying = canUseAudiobookControls && !session.request.isLive
-        return ZStack {
+        let content = ZStack {
             Color.black.ignoresSafeArea()
             playbackSurface
                 .ignoresSafeArea()
@@ -358,26 +359,29 @@ struct NativePlayerView: View {
         }
         .preferredColorScheme(.dark)
         #if os(iOS)
-        .focusable(interactions: .edit)
-        .focused($playerKeyboardFocused)
-        .focusEffectDisabled()
-        .task(id: keyboardAvailable) {
-            guard keyboardAvailable else {
-                playerKeyboardFocused = false
-                return
+        let playerPresentation = content
+            .focusable(interactions: .edit)
+            .focused($playerKeyboardFocused)
+            .focusEffectDisabled()
+            .task(id: keyboardAvailable ? keyboardFocusRequest : nil) {
+                guard keyboardAvailable else {
+                    playerKeyboardFocused = false
+                    return
+                }
+                await Task.yield()
+                if !Task.isCancelled { playerKeyboardFocused = true }
             }
-            await Task.yield()
-            if !Task.isCancelled { playerKeyboardFocused = true }
-        }
-        .onKeyPress(phases: [.down, .repeat], action: handleKeyboard)
-        #endif
-        #if os(tvOS)
-        .onExitCommand {
+            .onChange(of: session.isLoading) { _, loading in
+                if !loading, keyboardAvailable { restorePlaybackKeyboardFocus() }
+            }
+            .onKeyPress(phases: [.down, .repeat], action: handleKeyboard)
+        #else
+        let playerPresentation = content.onExitCommand {
             if showsPrimarySubtitleDelay { showsPrimarySubtitleDelay = false }
             else { close() }
         }
         #endif
-        .sheet(isPresented: $showsNavigation, onDismiss: session.resumeAfterNavigation) {
+        return playerPresentation.sheet(isPresented: $showsNavigation, onDismiss: session.resumeAfterNavigation) {
             PlaybackNavigationView(session: session)
         }
         .sheet(isPresented: $showsLiveChannels, onDismiss: switchToSelectedLiveChannel) {
@@ -404,7 +408,7 @@ struct NativePlayerView: View {
         )) {
             Button("OK", role: .cancel) { channelError = nil }
         } message: { Text(channelError ?? "") }
-        .sheet(isPresented: $showsPlaybackInformation) {
+        .sheet(isPresented: $showsPlaybackInformation, onDismiss: restorePlaybackKeyboardFocus) {
             PlaybackInformationView(session: session)
         }
         .sheet(isPresented: $showsAudiobookControls) {
@@ -505,6 +509,14 @@ struct NativePlayerView: View {
         } message: { prompt in
             Text(prompt.message)
         }
+    }
+
+    private func restorePlaybackKeyboardFocus() {
+        #if os(iOS)
+        // The sheet can still own keyboard focus after its presentation binding changes.
+        playerKeyboardFocused = false
+        keyboardFocusRequest = UUID()
+        #endif
     }
 
     private func changeAudiobookSpeed(_ speed: Double) {

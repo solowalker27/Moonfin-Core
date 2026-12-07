@@ -109,6 +109,7 @@ The fixture-based UI suite runs without a media server. The translated scenarios
 | Plex burned subtitles | Real Plex HLS switched English, French and Off while preserving the paused EDL timeline, then reported one Stop and released every encoder. Signed iPhone tests and the tvOS build passed. |
 | Native media tracks | Signed iPhone verified Japanese audio, French embedded captions, Off and native AVKit-to-overlay selection reconciliation. Six live Jellyfin EDL playback and caption checks and the tvOS build also passed. |
 | In-player Episodes | Signed iPhone tests browsed real stock Jellyfin episodes and started the selected episode. Strict Jellyfin and Emby fixtures checked saved resume, authorization before stopping, and playback-plan failure after the handoff. |
+| Playback keyboard focus after Info | The signed iPad Pro and iPad Air restored keyboard focus after Playback Info closed. Both changed speed and closed playback with the keyboard. The signed iPhone comparison passed. |
 | Video playback speed | Signed iPhone tests changed the rate with the picker and keyboard, preserved the source position while paused, and retained the selection when advancing the episode queue. Live Jellyfin with EDL, authenticated Silo, pinned Aether and the native Apple TV speed picker passed. |
 | Hardware playback keyboard | Three translated shortcut tests passed. A signed iPhone opened native Playback Info with I and closed playback with H after dismissing the sheet, returning to the same title. |
 | Chapter navigation | Six iPhone tests and a native UI test cover chapter selection, a rendered seek preview, and mapping between the displayed timeline and an EDL cut. |
@@ -182,6 +183,8 @@ The signed iPhone regression on `233e69a86` passed 1,129 unit tests and two play
 The Apple TV Featured fix passed five consecutive signed checks for immediate Siri Remote Menu and reopening from the same title. Three companion checks passed for native pause and resume, playback from title details, and dismissing Runner.
 
 ## Live Jellyfin verification
+
+The signed iPhone regression at `6cc005973` passed 17 tests against stock Jellyfin 12.4 and the EDL plugin after the native transfer queue shipped, including Smart Downloads, captions, original-source playback reporting and synchronized playback.
 
 The signed iPhone run on `40a50f6e1` passed 17 stock Jellyfin 12.4 tests with the EDL plugin, including a rate change across a cut, direct and forced HLS playback, captions, Smart Downloads, playlists and two-session SyncPlay.
 

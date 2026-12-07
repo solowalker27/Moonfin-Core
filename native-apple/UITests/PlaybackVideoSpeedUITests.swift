@@ -8,9 +8,7 @@ final class PlaybackVideoSpeedUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--demo"]
         app.launch()
-        let movie = app.buttons["The Silent Coast"].firstMatch
-        XCTAssertTrue(movie.waitForExistence(timeout: 10))
-        movie.tap()
+        openKeyboardFixtureMovie(in: app)
         let play = app.descendants(matching: .any)["detail.play"].firstMatch
         let close = app.descendants(matching: .any)["playback-close"].firstMatch
 
@@ -38,8 +36,7 @@ final class PlaybackVideoSpeedUITests: XCTestCase {
 
         app.terminate()
         app.launch()
-        XCTAssertTrue(movie.waitForExistence(timeout: 10))
-        movie.tap()
+        openKeyboardFixtureMovie(in: app)
         XCTAssertTrue(play.waitForExistence(timeout: 10))
         play.tap()
         XCTAssertTrue(speed.waitForExistence(timeout: 10))
