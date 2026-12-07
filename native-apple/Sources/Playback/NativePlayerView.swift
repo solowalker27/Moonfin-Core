@@ -31,6 +31,8 @@ struct NativePlayerView: View {
     @State private var cinemaSkipReveal = UUID()
     @State private var cinemaAdvance: Task<Void, Never>?
     let onFinish: (Task<Bool, Never>?) -> Void
+    let onNextUpPreview: ((PlaybackNextUpPreview) -> Void)?
+    let isPresentingNextUp: Bool
     let onReplay: (() -> Void)?
     let onClose: (() -> Void)?
     let syncPlay: SyncPlayPlayback?
@@ -75,6 +77,8 @@ struct NativePlayerView: View {
     init(
         request: PlaybackRequest,
         onFinish: @escaping (Task<Bool, Never>?) -> Void = { _ in },
+        onNextUpPreview: ((PlaybackNextUpPreview) -> Void)? = nil,
+        isPresentingNextUp: Bool = false,
         onPosition: ((Int64) -> Void)? = nil,
         onReplay: (() -> Void)? = nil,
         onActivity: (() -> Void)? = nil,
@@ -94,9 +98,12 @@ struct NativePlayerView: View {
     ) {
         _session = State(initialValue: NativePlayerSession(
             request: request, onPosition: onPosition, onActivity: onActivity, startsPaused: syncPlay != nil || watchParty != nil,
+            observesNextUp: onNextUpPreview != nil && syncPlay == nil && watchParty == nil,
             episodeTrackSelection: episodeTrackSelection
         ))
         self.onFinish = onFinish
+        self.onNextUpPreview = onNextUpPreview
+        self.isPresentingNextUp = isPresentingNextUp
         self.onReplay = onReplay
         self.onClose = onClose
         self.syncPlay = syncPlay
@@ -141,13 +148,19 @@ struct NativePlayerView: View {
             .onChange(of: session.offersPrimarySubtitleDelay) { _, available in
                 if !available { showsPrimarySubtitleDelay = false }
             }
+            .onChange(of: session.nextUpWindow) { _, window in
+                guard !synchronized else { return }
+                onNextUpPreview?(PlaybackNextUpPreview(window: window, finish: session.finishFromNextUp))
+            }
             .onChange(of: session.isFinished) { _, finished in
                 guard finished else { return }
                 if session.request.cinemaPreroll != nil { advanceCinemaPreroll() }
                 else { onFinish(session.finishedStopReport) }
             }
             .onChange(of: session.prompt) { _, prompt in
-                if prompt != nil, session.request.cinemaPreroll != nil { advanceCinemaPreroll() }
+                guard prompt != nil else { return }
+                if session.request.cinemaPreroll != nil { advanceCinemaPreroll() }
+                onNextUpPreview?(PlaybackNextUpPreview(window: .outside, finish: session.finishFromNextUp))
             }
     }
 
@@ -658,7 +671,7 @@ struct NativePlayerView: View {
         switch action {
         case .togglePlayback: session.togglePlayback()
         case .skipSegment:
-            guard session.marker != nil else { return .ignored }
+            guard session.marker != nil, !isPresentingNextUp else { return .ignored }
             Task { await session.skipMarker() }
         case .seekBack, .seekForward:
             guard !session.request.isLive || session.liveTVTimeShift != nil else { return .ignored }
@@ -712,7 +725,7 @@ struct NativePlayerView: View {
             .accessibilityIdentifier("playback.cinema.skip")
             .padding(.horizontal)
             .padding(.bottom, 64)
-        } else if let marker = session.marker, !synchronized {
+        } else if let marker = session.marker, !synchronized, !isPresentingNextUp {
             Button(marker.title, systemImage: "forward.end") {
                 Task { await session.skipMarker() }
             }

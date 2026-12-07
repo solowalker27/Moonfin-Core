@@ -95,6 +95,8 @@ Use `python3 native-apple/Integration/run-next-up-fixture.py --hold-stop` and a 
 
 For configurable countdown tests, start three independent fixtures. Pass the address with `--hold-stop` as `TEST_RUNNER_MOONFIN_NEXT_UP_TIMER_HELD_FIXTURE_URL`. Pass two normal addresses as `TEST_RUNNER_MOONFIN_NEXT_UP_TIMER_OFF_FIXTURE_URL` and `TEST_RUNNER_MOONFIN_NEXT_UP_TIMER_DISMISS_FIXTURE_URL` for autoplay-off expiry and manual dismissal.
 
+The display cases use `--preview-windows` to generate source-clock chapter jumps around the one-second and half-second windows. Pass the edited held fixture as `TEST_RUNNER_MOONFIN_NEXT_UP_EXTENDED_FIXTURE_URL`. For Minimal and Disabled, add `--unedited` and pass the independent addresses as `TEST_RUNNER_MOONFIN_NEXT_UP_MINIMAL_FIXTURE_URL`, `TEST_RUNNER_MOONFIN_NEXT_UP_DISABLED_FIXTURE_URL` (with `--hold-stop`), and `TEST_RUNNER_MOONFIN_NEXT_UP_DISABLED_OFF_FIXTURE_URL`.
+
 ## Plex and Emby playback markers
 
 Run `python3 native-apple/Integration/run-provider-marker-fixture.py --provider plex` and an independent instance with `--provider emby`. Additional Emby instances with `--deny-markers` and `--flat-markers` exercise denied and item-level chapters. Set their printed `MOONFIN_PROVIDER_MARKER_*_URL` variables in the `MoonfinNativeTests` environment for `ProviderPlaybackMarkerTests`.

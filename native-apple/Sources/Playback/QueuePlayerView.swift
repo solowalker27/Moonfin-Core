@@ -9,6 +9,7 @@ struct QueuePlayerView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @AppStorage("stillWatchingBehavior") private var stillWatchingBehavior = StillWatchingBehavior.disabled
     @AppStorage(ScreensaverContext.audioPreferenceKey) private var showsScreensaverDuringAudio = false
@@ -21,8 +22,12 @@ struct QueuePlayerView: View {
     @State private var pickedEpisodeTracks: (playbackID: UUID, selection: PlaybackEpisodeTrackSelection)?
     @State private var episodeTransition: Task<Void, Never>?
     @State private var hasReplacedEpisodeQueue = false
+    @AppStorage(PlaybackNextUpDisplay.storageKey) private var nextUpDisplay = PlaybackNextUpDisplay.extended
     @AppStorage(PlaybackNextUpTimeout.storageKey) private var nextUpTimeout = PlaybackNextUpTimeout.sevenSeconds
     @State private var secondsRemaining = 0
+    @State private var nextUpPreview: (playbackID: UUID, presentation: PlaybackNextUpPreview)?
+    @State private var dismissedPreview = false
+    @State private var selectedPreview: PlaybackQueue.NextUp?
     @State private var finishedStopReport: (playbackID: UUID, task: Task<Bool, Never>)?
     @State private var nextUpTransition: (offer: PlaybackQueue.NextUp, task: Task<Void, Never>)?
     @State private var transportSignal: RemotePlaybackSignal?
@@ -127,8 +132,17 @@ struct QueuePlayerView: View {
                 finishedStopReport = stopReport.map { (playbackID, $0) }
                 stillWatching.recordCompletion(isEpisode: request.isEpisode)
                 onFinish(request)
+                if let selected = selectedPreview {
+                    selectedPreview = nil
+                    advanceEpisode(selected)
+                } else if bypassesVideoPrompt && (!autoplay || queue.nextUp == nil) {
+                    close()
+                }
             }
-        }, onPosition: { ticks in
+        }, onNextUpPreview: { preview in
+            guard queue.playbackID == playbackID else { return }
+            nextUpPreview = preview.window == .outside ? nil : (playbackID, preview)
+        }, isPresentingNextUp: displayedNextUp != nil, onPosition: { ticks in
             if request.cinemaPreroll == nil { onPosition(request, ticks) }
         }, onReplay: {
             if queue.playbackID == playbackID {
@@ -169,9 +183,8 @@ struct QueuePlayerView: View {
         })
         .id(playbackID)
         .overlay(alignment: .bottomTrailing) {
-            if let nextUp = queue.nextUp, let candidate = queue.upcoming.first,
-               !advancesWithoutCountdown, stillWatching.pending == nil {
-                nextUpCard(nextUp, title: candidate.title)
+            if let nextUp = displayedNextUp, let candidate = queue.upcoming.first {
+                nextUpCard(nextUp, candidate: candidate)
                     .padding()
             }
         }
@@ -225,6 +238,9 @@ struct QueuePlayerView: View {
         }
         .onChange(of: queue.playbackID) { _, current in
             if finishedStopReport?.playbackID != current { finishedStopReport = nil }
+            if nextUpPreview?.playbackID != current { nextUpPreview = nil }
+            dismissedPreview = false
+            selectedPreview = nil
             secondsRemaining = 0
             if showsEpisodes {
                 showsEpisodes = false
@@ -275,15 +291,31 @@ struct QueuePlayerView: View {
         }
     }
 
-    private var advancesWithoutCountdown: Bool { autoplay && queue.current.isAudio }
+    private var bypassesVideoPrompt: Bool {
+        !queue.current.isAudio && (nextUpDisplay == .disabled || dismissedPreview)
+    }
 
-    private var showsTimedNextUp: Bool { !queue.current.isAudio && nextUpTimeout != .off }
+    private var showsTimedNextUp: Bool {
+        !queue.current.isAudio && !bypassesVideoPrompt && nextUpTimeout != .off
+    }
+
+    private var displayedNextUp: PlaybackQueue.NextUp? {
+        guard stillWatching.pending == nil, !bypassesVideoPrompt, !showsQueue, !showsEpisodes else { return nil }
+        if queue.current.isAudio { return autoplay ? nil : queue.nextUp }
+        guard let offer = queue.nextUpPreview else { return nil }
+        if queue.nextUp == offer { return offer }
+        guard let preview = nextUpPreview, preview.playbackID == offer.playbackID,
+              nextUpDisplay.includes(preview.presentation.window) else { return nil }
+        return offer
+    }
 
     private var countdownPrompt: NextUpCountdown? {
         guard !showsQueue, !showsEpisodes, episodeTransition == nil, nextUpTransition == nil,
               stillWatching.pending == nil, let offer = queue.nextUp else { return nil }
-        if advancesWithoutCountdown { return NextUpCountdown(offer: offer, timeout: .off, autoplay: true) }
-        guard showsTimedNextUp, scenePhase == .active else { return nil }
+        if autoplay, queue.current.isAudio || bypassesVideoPrompt || queue.nextUpPreview == nil {
+            return NextUpCountdown(offer: offer, timeout: .off, autoplay: true)
+        }
+        guard showsTimedNextUp, scenePhase == .active, queue.nextUpPreview == offer else { return nil }
         return NextUpCountdown(offer: offer, timeout: nextUpTimeout, autoplay: autoplay)
     }
 
@@ -339,39 +371,74 @@ struct QueuePlayerView: View {
         }
     }
 
-    private func nextUpCard(_ prompt: PlaybackQueue.NextUp, title: String) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top) {
+    private func nextUpCard(_ prompt: PlaybackQueue.NextUp, candidate: PlaybackRequest) -> some View {
+        let compact = nextUpDisplay == .minimal && !queue.current.isAudio
+        return VStack(alignment: .leading, spacing: compact ? 6 : 12) {
+            HStack(alignment: .top, spacing: 12) {
+                if !compact, !typeSize.isAccessibilitySize, let artwork = candidate.nextUpArtworkURL {
+                    AsyncImage(url: artwork) { phase in
+                        if let image = phase.image {
+                            image.resizable().scaledToFill()
+                                .frame(width: 52, height: 76)
+                                .clipShape(.rect(cornerRadius: 8))
+                        }
+                    }
+                    .accessibilityHidden(true)
+                }
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Next Up").font(.subheadline).foregroundStyle(.secondary)
-                    Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+                    if !compact, let episode = candidate.episodeContext?.episodeNumber {
+                        if let season = candidate.episodeContext?.seasonNumber {
+                            Text("S\(season) · E\(episode)")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .accessibilityLabel(Text("Season \(season), Episode \(episode)"))
+                                .accessibilityIdentifier("playback.next-up.episode-number")
+                        } else {
+                            Text("Episode \(episode)").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Text(candidate.title).font(compact ? .subheadline : .headline)
+                        .lineLimit(compact && !typeSize.isAccessibilitySize ? 1 : 3)
+                        .accessibilityAddTraits(.isHeader)
                 }
-                Spacer(minLength: 12)
+                Spacer(minLength: 4)
                 Button("Dismiss Next Up", systemImage: "xmark") {
-                    queue.dismissNextUp()
+                    if queue.nextUp == prompt { queue.dismissNextUp() }
+                    else { dismissedPreview = true }
                 }
                 .labelStyle(.iconOnly)
                 .accessibilityIdentifier("playback.next-up.dismiss")
             }
-            if showsTimedNextUp, nextUpTransition == nil {
+            if queue.nextUp == prompt, showsTimedNextUp, nextUpTransition == nil {
                 let total = nextUpTimeout.seconds
                 let remaining = secondsRemaining > 0 ? min(secondsRemaining, total) : total
                 let interval = Duration.seconds(remaining).formatted(.units(allowed: [.seconds], width: .wide))
                 let label: LocalizedStringKey = autoplay ? "Playing in \(interval)" : "Closing in \(interval)"
                 ProgressView(value: Double(remaining), total: Double(total)) {
-                    Text(label)
-                        .font(.caption)
-                        .monospacedDigit()
+                    Text(label).font(.caption).monospacedDigit()
                 }
+                .accessibilityIdentifier("playback.next-up.countdown")
             }
-            Button("Play Next", systemImage: "play.fill") { advanceEpisode(prompt) }
+            Button("Play Next", systemImage: "play.fill") { playOfferedNextUp(prompt) }
                 .buttonStyle(.borderedProminent)
-                .disabled(nextUpTransition != nil)
+                .disabled(nextUpTransition != nil || selectedPreview != nil)
+                .accessibilityLabel(Text("Play Next, \(candidate.title)"))
                 .accessibilityIdentifier("playback.next-up.play")
         }
-        .padding(20)
-        .frame(maxWidth: 310, alignment: .leading)
-        .background(.regularMaterial, in: .rect(cornerRadius: 24))
+        .padding(compact ? 12 : 20)
+        .frame(maxWidth: compact ? 240 : 310, alignment: .leading)
+        .background(.regularMaterial, in: .rect(cornerRadius: compact ? 18 : 24))
+        .accessibilityElement(children: .contain)
+    }
+
+    private func playOfferedNextUp(_ offer: PlaybackQueue.NextUp) {
+        guard displayedNextUp == offer, selectedPreview == nil else { return }
+        if queue.nextUp == offer {
+            advanceEpisode(offer)
+        } else if let preview = nextUpPreview, preview.playbackID == offer.playbackID {
+            selectedPreview = offer
+            if !preview.presentation.finish(nextUpDisplay) { selectedPreview = nil }
+        }
     }
 
     private func runCountdown(_ countdown: NextUpCountdown) async {

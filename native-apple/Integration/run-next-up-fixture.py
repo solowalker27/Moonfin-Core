@@ -45,14 +45,14 @@ class NextUpFixture(SHARED["EpisodesFixture"]):
                 return
             if query.get("UserId") != [SHARED["USER"]] or query.get("SeasonId", [None]) not in (["season-1"], [None]):
                 return self.send_error(422)
-            return self.page(list(ROWS.values()))
+            return self.page(list(self.server.rows.values()))
         detail = re.fullmatch(r"/scope/Users/fixture/Items/([a-f0-9]{32})", path)
         if detail:
             if not self.authorized("scope"):
                 return
-            if detail[1] not in ROWS:
+            if detail[1] not in self.server.rows:
                 return self.send_error(404)
-            return self.reply(ROWS[detail[1]])
+            return self.reply(self.server.rows[detail[1]])
         edits = re.fullmatch(r"/scope/Plugins/Edl/ByItem/([a-f0-9]{32})", path)
         if edits:
             if not self.authorized("scope"):
@@ -61,17 +61,21 @@ class NextUpFixture(SHARED["EpisodesFixture"]):
             if item not in SOURCES or query.get("mediaSourceId") != [SOURCES[item]]:
                 return self.send_error(403)
             self.record("edl", item, source=SOURCES[item])
-            if item != FIRST:
+            if item != FIRST or self.server.edl is None:
                 return self.send_error(404)
+            edits = self.server.edl
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
-            self.send_header("Content-Length", str(len(EDL)))
+            self.send_header("Content-Length", str(len(edits)))
             self.end_headers()
-            self.wfile.write(EDL)
+            self.wfile.write(edits)
             return
         if path.startswith("/scope/MediaSegments/"):
             if not self.authorized("scope"):
                 return
+            if self.server.preview_windows and path.endswith(FIRST):
+                return self.reply({"Items": [{"Type": "Outro", "StartTicks": 1_140_000_000,
+                                               "EndTicks": SHARED["RUNTIME"]}]})
             return self.reply({"Items": []})
         return super().do_GET()
 
@@ -110,6 +114,8 @@ class NextUpFixture(SHARED["EpisodesFixture"]):
             self.record("stop", item, ticks=ticks)
         elif path == "/scope/Sessions/Playing":
             self.record("start", item, ticks=ticks)
+        elif path.endswith("/Progress") and self.server.preview_windows:
+            self.record("progress", item, ticks=ticks, paused=body.get("IsPaused"))
         return self.reply({})
 
     def stream(self, item, query, headers_only):
@@ -130,6 +136,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--hold-stop", action="store_true")
+    parser.add_argument("--preview-windows", action="store_true")
+    parser.add_argument("--unedited", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="moonfin-next-up-") as scratch:
         movie = SHARED["generate_movie"](Path(scratch) / "episode.mp4")
@@ -139,6 +147,17 @@ def main():
             server.different_audio_default = False
             server.event_lock = Lock()
             server.events = []
+            server.edl = None if args.unedited else EDL
+            server.preview_windows = args.preview_windows
+            server.rows = dict(ROWS)
+            if args.preview_windows:
+                end = 120 if args.unedited else 117
+                server.rows[FIRST] = SHARED["episode"](FIRST, "The First Light", 1, 1, 950_000_000)
+                server.rows[FIRST]["Chapters"] = [
+                    {"Name": name, "StartPositionTicks": end * 10_000_000 - before_end}
+                    for name, before_end in [("Before Next Up", 12_000_000), ("Inside Extended", 8_000_000),
+                                             ("Inside Minimal", 3_000_000)]
+                ]
             server.stop_release = Event()
             if not args.hold_stop:
                 server.stop_release.set()

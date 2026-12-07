@@ -28,6 +28,7 @@ struct PlaybackRequest: Identifiable {
     var cinemaPreroll: CinemaPreroll? = nil
     var trackSelection: PlaybackTrackSelection? = nil
     var episodeContext: PlaybackEpisodeContext? = nil
+    var nextUpArtworkURL: URL? = nil
 
     var id: String { (serverURL?.absoluteString ?? "") + "#" + itemID }
 

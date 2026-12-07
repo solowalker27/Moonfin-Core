@@ -14,6 +14,10 @@ struct EdlPlaybackPolicy {
         Self.containing(position, in: cuts)?.upperBound
     }
 
+    func lastPlayableBoundary(through end: Double) -> Double {
+        cuts.last(where: { $0.lowerBound < end && $0.upperBound >= end })?.lowerBound ?? end
+    }
+
     func shouldMute(at position: Double) -> Bool {
         Self.containing(position, in: muteRanges) != nil
     }
@@ -110,6 +114,15 @@ struct PlaybackTimeline {
     let policy: EdlPlaybackPolicy?
     var offset: Double = 0
     var duration: Double? = nil
+
+    func nextUpWindow(at sourceTime: Double) -> PlaybackNextUpWindow {
+        guard let duration, duration.isFinite, duration > offset,
+              sourceTime.isFinite, sourceTime >= offset else { return .outside }
+        let end = policy?.lastPlayableBoundary(through: duration) ?? duration
+        let remaining = end - sourceTime
+        guard remaining > 0, remaining <= 1 else { return .outside }
+        return remaining <= 0.5 ? .minimal : .extended
+    }
 
     func resolve(mediaTime requestedTime: Double) -> Position {
         let start = max(offset, requestedTime)

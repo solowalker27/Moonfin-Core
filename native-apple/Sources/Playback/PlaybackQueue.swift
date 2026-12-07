@@ -27,6 +27,43 @@ struct PlaybackNextUpTimeout: RawRepresentable, Hashable, Identifiable {
     }
 }
 
+enum PlaybackNextUpWindow {
+    case outside
+    case extended
+    case minimal
+}
+
+enum PlaybackNextUpDisplay: String, CaseIterable, Identifiable {
+    static let storageKey = "playback.nextUpDisplay"
+
+    case extended
+    case minimal
+    case disabled
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .extended: String(localized: "Extended")
+        case .minimal: String(localized: "Minimal")
+        case .disabled: String(localized: "Disabled")
+        }
+    }
+
+    func includes(_ window: PlaybackNextUpWindow) -> Bool {
+        switch self {
+        case .extended: window != .outside
+        case .minimal: window == .minimal
+        case .disabled: false
+        }
+    }
+}
+
+struct PlaybackNextUpPreview {
+    let window: PlaybackNextUpWindow
+    let finish: @MainActor (PlaybackNextUpDisplay) -> Bool
+}
+
 struct PlaybackQueue {
     struct NextUp: Hashable {
         let playbackID: UUID
@@ -72,8 +109,17 @@ struct PlaybackQueue {
 
     private var upcomingEntries: ArraySlice<Entry> { items.dropFirst(position + 1) }
 
-    var nextUp: NextUp? {
-        guard isFinished, !nextUpDismissed, let candidate = upcomingEntries.first else { return nil }
+    var nextUp: NextUp? { isFinished ? nextOffer : nil }
+
+    var nextUpPreview: NextUp? {
+        guard let next = upcomingEntries.first?.request, next.id != current.id,
+              !current.isAudio, !current.isLive, current.cinemaPreroll == nil,
+              !next.isAudio, !next.isLive, next.runtimeTicks.map({ $0 > 0 }) != false else { return nil }
+        return nextOffer
+    }
+
+    private var nextOffer: NextUp? {
+        guard !nextUpDismissed, let candidate = upcomingEntries.first else { return nil }
         return NextUp(playbackID: playbackID, itemID: candidate.request.itemID, occurrenceID: candidate.id)
     }
 

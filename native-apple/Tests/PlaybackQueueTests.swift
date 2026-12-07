@@ -78,6 +78,48 @@ final class PlaybackQueueTests: XCTestCase {
         XCTAssertNil(queue.nextUp)
     }
 
+    // The Flutter controller checks integral source-clock boundaries at 1000ms and 500ms.
+    func testNextUpDisplayUsesTheExactSourceWindowForEachMode() {
+        let timeline = PlaybackTimeline(policy: nil, offset: 10, duration: 120)
+        XCTAssertEqual(timeline.nextUpWindow(at: 118.999), .outside)
+        XCTAssertEqual(timeline.nextUpWindow(at: 119), .extended)
+        XCTAssertEqual(timeline.nextUpWindow(at: 119.499), .extended)
+        XCTAssertEqual(timeline.nextUpWindow(at: 119.5), .minimal)
+        XCTAssertEqual(timeline.nextUpWindow(at: 120), .outside)
+        XCTAssertEqual(timeline.nextUpWindow(at: .nan), .outside)
+        XCTAssertEqual(PlaybackTimeline(policy: nil).nextUpWindow(at: 119.5), .outside)
+        XCTAssertTrue(PlaybackNextUpDisplay.extended.includes(.extended))
+        XCTAssertTrue(PlaybackNextUpDisplay.extended.includes(.minimal))
+        XCTAssertFalse(PlaybackNextUpDisplay.minimal.includes(.extended))
+        XCTAssertTrue(PlaybackNextUpDisplay.minimal.includes(.minimal))
+        XCTAssertFalse(PlaybackNextUpDisplay.disabled.includes(.minimal))
+    }
+
+    func testNextUpWindowUsesATerminalCutWithoutChangingEDLCompletion() throws {
+        let edits = try EdlPlaybackPolicy.parse("80 90 0\n117 120 0\n119 120 1")
+        let timeline = PlaybackTimeline(policy: edits, duration: 120)
+        XCTAssertEqual(timeline.nextUpWindow(at: 89), .outside)
+        XCTAssertEqual(timeline.nextUpWindow(at: 115.999), .outside)
+        XCTAssertEqual(timeline.nextUpWindow(at: 116), .extended)
+        XCTAssertEqual(timeline.nextUpWindow(at: 116.5), .minimal)
+        XCTAssertEqual(timeline.nextUpWindow(at: 117), .outside)
+        XCTAssertTrue(timeline.resolve(mediaTime: 117).isFinished)
+        XCTAssertEqual(timeline.resolve(mediaTime: 117).mediaTime, 120)
+    }
+
+    func testPreviewCandidateSharesTheFinishedOfferAndRejectsARepeatedCurrentTitle() throws {
+        var queue = PlaybackQueue(request: request("one"))
+        queue.append([request("one"), request("two")], allowRepeats: true)
+        XCTAssertNil(queue.nextUpPreview)
+        queue.removeUpcoming(at: [0])
+        let preview = try XCTUnwrap(queue.nextUpPreview)
+        XCTAssertNil(queue.nextUp)
+        XCTAssertTrue(queue.finish(playbackID: queue.playbackID))
+        XCTAssertEqual(queue.nextUp, preview)
+        queue.dismissNextUp()
+        XCTAssertNil(queue.nextUpPreview)
+    }
+
     func testNextUpTimeoutOffersTheFlutterRangeInWholeSeconds() {
         XCTAssertEqual(PlaybackNextUpTimeout.allCases.map(\.rawValue), Array(stride(from: 0, through: 30_000, by: 1_000)))
         XCTAssertEqual(PlaybackNextUpTimeout(rawValue: 7_000), .sevenSeconds)

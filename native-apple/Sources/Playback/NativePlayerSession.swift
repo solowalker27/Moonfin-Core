@@ -72,6 +72,7 @@ final class NativePlayerSession {
     #endif
 
     private(set) var isFinished = false
+    private(set) var nextUpWindow = PlaybackNextUpWindow.outside
     var finishedStopReport: Task<Bool, Never>? { isFinished ? reportTask : nil }
     private(set) var isCinemaPrerollPlaying = false
     private(set) var prompt: Prompt?
@@ -179,6 +180,7 @@ final class NativePlayerSession {
 
     let request: PlaybackRequest
     private let startsPaused: Bool
+    private let observesNextUp: Bool
     private let videoSpeedSelection: PlaybackVideoSpeedSelection
     private let markerPreferences: PlaybackMarkerPreferences
     private let serverFactory: ServerFactory
@@ -250,6 +252,7 @@ final class NativePlayerSession {
         onPosition: ((Int64) -> Void)? = nil,
         onActivity: (() -> Void)? = nil,
         startsPaused: Bool = false,
+        observesNextUp: Bool = false,
         videoSpeedSelection: PlaybackVideoSpeedSelection? = nil,
         serverFactory: @escaping ServerFactory = { PlaybackServer(request: $0, baseURL: $1) },
         editLoader: @escaping EditLoader = NativePlayerSession.fetchEdits,
@@ -262,6 +265,7 @@ final class NativePlayerSession {
         self.onPosition = onPosition
         self.onActivity = onActivity
         self.startsPaused = startsPaused
+        self.observesNextUp = observesNextUp
         self.videoSpeedSelection = videoSpeedSelection ?? .shared
         markerPreferences = PlaybackMarkerPreferences(
             raw: UserDefaults.standard.string(forKey: PlaybackMarkerPreferences.storageKey) ?? PlaybackMarkerPreferences.defaultValue
@@ -411,7 +415,8 @@ final class NativePlayerSession {
         playback.engine.setRate(videoPlaybackSpeed.rawValue)
         compatibilityClock = Task { [weak self] in
             let deadline = ContinuousClock.now + .seconds(15)
-            while !Task.isCancelled, let self, self.generation == attempt, self.compatibilityPlayback === playback {
+            while !Task.isCancelled, let self, self.generation == attempt, self.compatibilityPlayback === playback,
+                  !self.isFinished {
                 playback.sample()
                 if playback.hasFirstFrame, self.isLoading {
                     self.isLoading = false
@@ -431,6 +436,7 @@ final class NativePlayerSession {
                 }
                 if !self.isLoading {
                     let time = self.currentMediaTime
+                    self.updateNextUpWindow(at: time)
                     if self.canReportPosition, Date.now.timeIntervalSince(self.lastPositionReport ?? .distantPast) >= 2 {
                         self.reportPosition(time)
                     }
@@ -1102,6 +1108,7 @@ final class NativePlayerSession {
 
     func stop() {
         generation += 1
+        nextUpWindow = .outside
         cancelLiveRecoveryWatch()
         liveRecoveryWork?.cancel()
         liveRecoveryWork = nil
@@ -1728,6 +1735,7 @@ final class NativePlayerSession {
         updateAudiobookPlaybackState(at: position.mediaTime)
         if afterSeek { updateSubtitleText() }
         updateMarker(at: position.mediaTime)
+        updateNextUpWindow(at: position.mediaTime)
         if canReportPosition, afterSeek || (lastPositionReport.map { Date().timeIntervalSince($0) >= 10 } ?? true) {
             reportPosition(position.mediaTime)
         }
@@ -1761,6 +1769,7 @@ final class NativePlayerSession {
                 setEditMute(timeline.resolve(playerTime: currentTime).isMuted)
                 updateAudioChapter(at: currentMediaTime)
                 updateMarker(at: currentMediaTime)
+                updateNextUpWindow(at: currentMediaTime)
                 updateSubtitleText()
                 if shouldResume && expiredAudiobookSleep == nil { player.playImmediately(atRate: resumeRate) }
                 updateAudiobookPlaybackState(at: currentMediaTime)
@@ -2117,6 +2126,37 @@ final class NativePlayerSession {
         player.pause()
     }
 
+    private var nextUpTimeline: PlaybackTimeline {
+        var result = timeline
+        if result.duration == nil, result.offset == 0 {
+            result.duration = navigationDuration
+            #if MOONFIN_AETHER_COMPATIBILITY
+            if let playback = compatibilityPlayback { result.duration = playback.engine.duration }
+            #endif
+        }
+        return result
+    }
+
+    private func updateNextUpWindow(at sourceTime: Double) {
+        guard observesNextUp, !request.isAudio, !request.isLive, request.cinemaPreroll == nil else { return }
+        let window = nextUpTimeline.nextUpWindow(at: sourceTime)
+        if window != nextUpWindow { nextUpWindow = window }
+    }
+
+    func finishFromNextUp(display: PlaybackNextUpDisplay) -> Bool {
+        let previewTimeline = nextUpTimeline
+        guard observesNextUp else { return false }
+        if isFinished { return true }
+        guard !seeking, !isLoading, prompt == nil,
+              display.includes(previewTimeline.nextUpWindow(at: currentMediaTime)),
+              let duration = previewTimeline.duration else { return false }
+        #if MOONFIN_AETHER_COMPATIBILITY
+        compatibilityPlayback?.engine.pause()
+        #endif
+        finish(at: duration)
+        return true
+    }
+
     private func finish(at time: Double) {
         if updateAudiobookSleep(position: time, playing: false, reachedEnd: true) || expiredAudiobookSleep != nil {
             audiobookSleepFinishedAt = time
@@ -2124,6 +2164,7 @@ final class NativePlayerSession {
         }
         cancelAudiobookSleep()
         isFinished = true
+        nextUpWindow = .outside
         liveTVTimeShift = nil
         resetExternalSubtitles()
         player.pause()

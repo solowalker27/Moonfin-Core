@@ -658,6 +658,9 @@ struct MoonfinLibraryShell: View {
         if !synchronized {
             request.trackSelection = item.preferredTrackSelection
             request.episodeContext = PlaybackEpisodeContext(item: item)
+            if item.imageTags?["Primary"] != nil, let session {
+                request.nextUpArtworkURL = MediaServer(session: session).artwork(for: item, wide: false)
+            }
         }
         return request
     }

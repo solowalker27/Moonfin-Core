@@ -7,6 +7,7 @@ struct PlaybackEpisodeContext: Equatable, Sendable {
     let seriesName: String?
     let seasonID: String?
     let seasonNumber: Int?
+    let episodeNumber: Int?
 
     init?(item: MediaItem) {
         guard item.type == "Episode", let seriesID = item.seriesID, !seriesID.isEmpty else { return nil }
@@ -14,6 +15,7 @@ struct PlaybackEpisodeContext: Equatable, Sendable {
         seriesName = item.seriesName
         seasonID = [item.seasonContextID, item.seasonID, item.parentID].compactMap { $0 }.first { !$0.isEmpty }
         seasonNumber = item.seasonContextNumber ?? item.parentIndexNumber
+        episodeNumber = item.indexNumber
     }
 }
 

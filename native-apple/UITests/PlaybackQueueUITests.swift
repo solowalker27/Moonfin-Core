@@ -86,11 +86,36 @@ final class PlaybackQueueUITests: XCTestCase {
     }
 
     @MainActor
+    func testNextUpDisplayOffersThreeNativeChoicesAndPersistsMinimal() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo"]
+        app.launch()
+        let picker = openNextUpSetting("settings.playback.nextUpDisplay", in: app)
+        let previous = picker.value as? String ?? "Extended"
+        picker.tap()
+        for title in ["Extended", "Minimal", "Disabled"] {
+            XCTAssertTrue(app.buttons[title].firstMatch.waitForExistence(timeout: 6), title)
+        }
+        app.buttons["Minimal"].firstMatch.tap()
+        app.terminate()
+        app.launch()
+        let reopened = openNextUpSetting("settings.playback.nextUpDisplay", in: app)
+        XCTAssertEqual(reopened.value as? String, "Minimal")
+        pickNextUpTimeout(previous, from: reopened, in: app)
+    }
+
+    @MainActor
     private func openNextUpTimeout(in app: XCUIApplication) -> XCUIElement {
+        openNextUpSetting("settings.playback.nextUpTimeout", in: app)
+    }
+
+    @MainActor
+    private func openNextUpSetting(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
         let settings = app.tabBars.buttons["Settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 8))
         settings.tap()
-        let picker = app.descendants(matching: .any)["settings.playback.nextUpTimeout"].firstMatch
+        let picker = app.descendants(matching: .any)[identifier].firstMatch
         for _ in 0..<8 where !picker.isHittable { app.swipeUp() }
         XCTAssertTrue(picker.waitForExistence(timeout: 8) && picker.isHittable, app.debugDescription)
         return picker
