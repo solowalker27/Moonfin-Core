@@ -31,10 +31,12 @@ EDL_TITLE = "Moonfin EDL Fixture"
 PLAIN_TITLE = "Moonfin Plain Fixture"
 MATROSKA_TITLE = "Moonfin Matroska Fixture"
 PROFILE7_TITLE = "Moonfin Profile 7 Fixture"
+AAC_SURROUND_TITLE = "Moonfin HEVC AAC 7.1 Fixture"
 NATIVE_REMUX_FIXTURES = [
     ("Moonfin HEVC Surround Fixture", ["-c:a", "eac3", "-b:a", "384k"]),
     # A known compressed audio rate lets Jellyfin derive the MKV video bitrate.
     ("Moonfin HEVC Audio Fallback Fixture", ["-c:a", "dca", "-b:a", "768k", "-strict", "-2"]),
+    (AAC_SURROUND_TITLE, ["-c:a", "aac", "-b:a", "512k", "-metadata:s:a:0", "title=AAC 7.1"]),
 ]
 EDL = "0 4 0\n4 8 1\n12 14 3\n"
 
@@ -92,9 +94,14 @@ def fixture_media(folder, include_smart, include_aether, native_remux=False, pro
             directory = movies / f"{title} (2025)"
             directory.mkdir()
             stem = directory / directory.name
+            if title == AAC_SURROUND_TITLE:
+                tones = "|".join(f"0.04*sin(2*PI*{frequency}*t)" for frequency in range(250, 1450, 150))
+                audio_input = f"aevalsrc={tones}:s=48000:c=7.1"
+            else:
+                audio_input = "anullsrc=channel_layout=5.1:sample_rate=48000"
             run("ffmpeg", "-hide_banner", "-loglevel", "error",
                 "-f", "lavfi", "-i", "testsrc2=duration=16:size=640x360:rate=24",
-                "-f", "lavfi", "-i", "anullsrc=channel_layout=5.1:sample_rate=48000",
+                "-f", "lavfi", "-i", audio_input,
                 "-t", "16", "-c:v", "libx265", "-preset", "fast",
                 "-x265-params", "pools=1:frame-threads=1:log-level=error", "-pix_fmt", "yuv420p",
                 *audio_options, str(stem) + ".mkv")
@@ -315,6 +322,7 @@ def test_run(device, work, result, environment, include_aether, resume_rewind=Fa
             "testDirectPlayAppliesLiveJellyfinEDLAndSavesProgress",
             "testForcedLiveJellyfinTranscodeKeepsEDLOnTheSourceTimeline",
             "testLiveJellyfinKeepsHEVCAndDolbyDigitalPlusForSurroundMKV",
+            "testLiveJellyfinKeepsAllEightChannelsOfAnAACSurroundTrack",
             "testLiveJellyfinConvertsUnsupportedAudioWhileKeepingTheHEVCVideo",
         )]
     if "MOONFIN_LIVE_JELLYFIN_PROFILE_SEVEN_TITLE" in environment:

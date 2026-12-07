@@ -15,7 +15,7 @@ final class NativePlaybackNegotiationTests: XCTestCase {
             XCTAssertEqual(hls["Protocol"] as? String, "hls")
             XCTAssertEqual(hls["VideoCodec"] as? String, "h264,hevc")
             XCTAssertEqual(hls["AudioCodec"] as? String, "aac,ac3,eac3")
-            XCTAssertEqual(hls["MaxAudioChannels"] as? String, "6")
+            XCTAssertEqual(hls["MaxAudioChannels"] as? String, "8")
             let codecs = try XCTUnwrap(profile["CodecProfiles"] as? [[String: Any]])
             let hevc = try XCTUnwrap(codecs.first { ($0["Codec"] as? String) == "hevc" })
             let conditions = try XCTUnwrap(hevc["Conditions"] as? [[String: Any]])

@@ -505,7 +505,7 @@ struct PlaybackServer {
             var routes = profile["TranscodingProfiles"] as? [[String: Any]] ?? []
             routes.insert([
                 "Container": "mp4", "Type": "Video", "Protocol": "hls", "Context": "Streaming",
-                "VideoCodec": "h264,hevc", "AudioCodec": "aac,ac3,eac3", "MaxAudioChannels": "6",
+                "VideoCodec": "h264,hevc", "AudioCodec": "aac,ac3,eac3", "MaxAudioChannels": "8",
                 "MinSegments": 1, "SegmentLength": 3, "CopyTimestamps": false
             ], at: 0)
             profile["TranscodingProfiles"] = routes

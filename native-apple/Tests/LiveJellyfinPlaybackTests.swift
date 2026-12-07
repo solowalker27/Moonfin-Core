@@ -156,6 +156,10 @@ final class LiveJellyfinPlaybackTests: XCTestCase {
             XCTAssertTrue(runtime.isVideoDirect)
         }
         XCTAssertTrue(runtime.isAudioDirect)
+        if let configuredChannels = environment["MOONFIN_LIVE_JELLYFIN_PROFILE_SEVEN_AUDIO_CHANNELS"] {
+            let channels = try XCTUnwrap(Int(configuredChannels))
+            XCTAssertEqual(runtime.audioChannels, channels)
+        }
         let playSession = try XCTUnwrap(playback.resolvedPlaySessionID)
         let policy = try await JellyfinEdlService(serverURL: server.session.baseURL, authorization: server.session.authorization)
             .load(itemID: media.id, mediaSourceID: query.first { $0.name.caseInsensitiveCompare("MediaSourceId") == .orderedSame }?.value)
@@ -193,6 +197,24 @@ final class LiveJellyfinPlaybackTests: XCTestCase {
         let runtime = try await activeTranscoding(on: server, itemID: media.id)
         XCTAssertEqual(runtime.audioCodec, "eac3")
         XCTAssertEqual(runtime.audioChannels, 6)
+        XCTAssertTrue(runtime.isVideoDirect)
+        XCTAssertTrue(runtime.isAudioDirect)
+    }
+
+    @MainActor
+    func testLiveJellyfinKeepsAllEightChannelsOfAnAACSurroundTrack() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_LIVE_JELLYFIN_NATIVE_REMUX"] == "1" else {
+            throw XCTSkip("Run with the synthetic Jellyfin AAC 7.1 fixture.")
+        }
+        let (server, media) = try await fixture(named: "Moonfin HEVC AAC 7.1 Fixture")
+        let playback = NativePlayerSession(request: request(for: media, on: server))
+        defer { playback.stop() }
+        await playback.start()
+        try await waitForPlayback(playback) { $0 > 0.15 && $0 < 5 }
+        let runtime = try await activeTranscoding(on: server, itemID: media.id)
+        XCTAssertEqual(runtime.videoCodec, "hevc")
+        XCTAssertEqual(runtime.audioCodec, "aac")
+        XCTAssertEqual(runtime.audioChannels, 8)
         XCTAssertTrue(runtime.isVideoDirect)
         XCTAssertTrue(runtime.isAudioDirect)
     }

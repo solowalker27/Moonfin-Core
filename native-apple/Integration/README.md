@@ -22,7 +22,7 @@ Pass `--library-lists` to create and edit a private playlist on the disposable s
 
 Pass `--sync-play` to use two authenticated device sessions to create and join a group, start shared AVPlayer playback, pause, seek, resume and stop on both sessions. The tests also cover queue edits, repeat and shuffle, correcting a forced playback gap, and reconnecting a client.
 
-Run `--native-remux` separately to verify HEVC and Dolby Digital Plus stream copy, HEVC copy while converting DTS to AAC, and the MP4 Direct Play and H.264 conversion EDL regressions. Pass `--profile7-source /path/to/synthetic-profile7.mkv` to include a synthetic HEVC Main 10 MKV with a Profile 7 enhancement layer. The server verifies the media range and the fixture’s EDL export. A simulator without HDR may select Jellyfin’s SDR fallback. The physical iPhone test requires HEVC video and audio stream copy.
+Run `--native-remux` separately to verify HEVC stream copy with Dolby Digital Plus 5.1 and AAC 7.1, HEVC copy while converting DTS to AAC, and the MP4 Direct Play and H.264 conversion EDL regressions. Pass `--profile7-source /path/to/synthetic-profile7.mkv` to include a synthetic HEVC Main 10 MKV with a Profile 7 enhancement layer. The server verifies the media range and the fixture’s EDL export. A simulator without HDR may select Jellyfin’s SDR fallback. The physical iPhone test requires HEVC video and audio stream copy.
 
 Pass `--aether-compatibility` to prepare the opt-in signed iPhone build and add a Matroska title to the live server. The test resolves the authenticated direct stream, decodes video, pauses and seeks, and checks that Jellyfin stores the final source position. The EDL suite runs in the same build.
 
