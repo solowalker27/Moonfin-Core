@@ -3,6 +3,7 @@ import SwiftUI
 struct SeerrView: View {
     let client: SeerrClient
     let status: SeerrAccountStatus
+    let accountIsCurrent: @MainActor @Sendable () -> Bool
 
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @Environment(\.refreshSeerrNotificationAccess) private var refreshNotificationAccess
@@ -13,7 +14,8 @@ struct SeerrView: View {
     @State private var watchlist = SeerrWatchlistState()
 
     private var canAccessSeerr: Bool {
-        kidsModePolicy.allows(.requests) && (authenticated ?? status.authenticated ?? false)
+        kidsModePolicy.allows(.requests) && !SeerrAccountState.shared.isSignedOut(client.accountScope)
+            && (authenticated ?? status.authenticated ?? false)
     }
 
     var body: some View {
@@ -22,6 +24,8 @@ struct SeerrView: View {
                 ContentUnavailableView("Discovery Unavailable", systemImage: "lock")
             } else if canAccessSeerr {
                 SeerrDiscoveryView(client: client, issueUser: issueUser, watchlist: watchlist,
+                                   account: SeerrDiscoverSettingsView.Account(client: client,
+                                       displayName: issueUser?.displayTitle ?? status.displayName, isCurrent: accountIsCurrent),
                                    term: $term, submittedSearch: $submittedSearch)
                     .toolbar {
                         ToolbarItem {
@@ -52,7 +56,7 @@ struct SeerrView: View {
                         }
                     }
             } else {
-                SeerrSignInView(client: client) {
+                SeerrSignInView(client: client, accountIsCurrent: accountIsCurrent) {
                     authenticated = true
                     refreshNotificationAccess()
                 }
@@ -60,7 +64,13 @@ struct SeerrView: View {
         }
         .navigationTitle("Discover")
         .task(id: canAccessSeerr) {
-            guard canAccessSeerr else { return }
+            guard canAccessSeerr else {
+                issueUser = nil
+                watchlist = SeerrWatchlistState()
+                term = ""
+                submittedSearch = false
+                return
+            }
             let user = try? await client.send(.issueUser, as: SeerrIssueUser.self)
             if !Task.isCancelled { issueUser = user }
         }
@@ -69,6 +79,7 @@ struct SeerrView: View {
 
 private struct SeerrSignInView: View {
     let client: SeerrClient
+    let accountIsCurrent: @MainActor @Sendable () -> Bool
     let completion: () -> Void
 
     @State private var mode = SeerrClient.LoginMode.local
@@ -112,19 +123,18 @@ private struct SeerrSignInView: View {
     }
 
     private func signIn(usingPlex: Bool = false) async {
-        guard !waiting else { return }
+        guard !waiting, accountIsCurrent() else { return }
         waiting = true
         defer { waiting = false }
         error = nil
         do {
             if usingPlex {
-                let status = try await client.establishAccount()
+                let status = try await client.signInWithPlex()
                 guard status.authenticated == true else { throw SeerrServiceError.rejected }
             } else {
-                let login = SeerrClient.Endpoint.login(username: username, password: password, mode: mode)
-                let result = try await client.send(login, as: SeerrSessionResult.self)
-                guard result.success else { throw SeerrServiceError.rejected }
+                try await client.signIn(username: username, password: password, mode: mode)
             }
+            guard accountIsCurrent() else { return }
             password = ""
             completion()
         } catch {
@@ -137,6 +147,7 @@ private struct SeerrDiscoveryView: View {
     let client: SeerrClient
     let issueUser: SeerrIssueUser?
     let watchlist: SeerrWatchlistState
+    let account: SeerrDiscoverSettingsView.Account
     @Binding var term: String
     @Binding var submittedSearch: Bool
 
@@ -331,7 +342,7 @@ private struct SeerrDiscoveryView: View {
                 .accessibilityIdentifier("seerr.discovery.filters")
             }
             NavigationLink {
-                SeerrDiscoverSettingsView(accountID: accountID)
+                SeerrDiscoverSettingsView(accountID: accountID, account: account)
             } label: {
                 Label("Discover Settings", systemImage: "gearshape")
             }

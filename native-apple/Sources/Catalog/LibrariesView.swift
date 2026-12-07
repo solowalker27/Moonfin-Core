@@ -6,6 +6,11 @@ struct LibrariesView: View {
         let localOrder: [String]
     }
 
+    private struct DiscoveryLoad: Equatable {
+        let context: MoonbaseFeatureContext?
+        let signedOut: Bool
+    }
+
     let catalog: CatalogModel
     let accounts: Accounts
     let open: (MediaItem) -> Void
@@ -43,6 +48,9 @@ struct LibrariesView: View {
     var body: some View {
         let discovery = mergeSources.isEmpty || loadedSources != mergeSources ? nil : merged
         let discoverContext = kidsModePolicy.allows(.requests) ? featureContext : nil
+        let signedOut = discoverContext.map {
+            SeerrAccountState.shared.isSignedOut(SeerrAccountScope(session: $0.session, companion: $0.companion))
+        } ?? false
         let calendarContext = kidsModePolicy.allows(.calendar) ? featureContext : nil
         let seerr = self.seerr?.0 == discoverContext ? self.seerr?.1 : nil
         let calendar = self.calendar?.0 == calendarContext ? self.calendar?.1 : nil
@@ -140,7 +148,11 @@ struct LibrariesView: View {
                         Section {
                             if showsDiscover, let seerr {
                                 NavigationLink {
-                                    SeerrView(client: SeerrClient(server: server, companion: discoverContext?.companion), status: seerr)
+                                    SeerrView(client: SeerrClient(server: server, companion: discoverContext?.companion),
+                                              status: seerr, accountIsCurrent: { [accounts] in
+                                        accounts.active == server.session && !accounts.kidsMode.isEnabled
+                                            && accounts.featureMoonbaseContext(for: server.session) == discoverContext
+                                    })
                                 } label: {
                                     Label("Discover and Request", systemImage: "sparkle.magnifyingglass")
                                 }
@@ -168,7 +180,9 @@ struct LibrariesView: View {
         }
         .task { await catalog.loadLibraries() }
         .task(id: mergeLoad) { await loadMergedLibraries(mergeLoad.sources) }
-        .task(id: discoverContext) { await loadSeerrStatus(discoverContext) }
+        .task(id: DiscoveryLoad(context: discoverContext, signedOut: signedOut)) {
+            await loadSeerrStatus(discoverContext)
+        }
         .task(id: discoverContext) { await externalCharts.discover(context: discoverContext) }
         .task(id: calendarContext) { await loadCalendarAvailability(calendarContext) }
         .navigationTitle("Libraries")

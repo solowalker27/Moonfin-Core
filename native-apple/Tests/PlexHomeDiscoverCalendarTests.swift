@@ -150,8 +150,54 @@ final class PlexCompanionNotificationIntegrationTests: XCTestCase {
         XCTAssertEqual(mediaReceipt.itemReads, ["/library/metadata/777"])
     }
 
+    func testExplicitPlexSignOutPreventsAutomaticRelinkAndKeepsOtherCompanionSignedIn() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        func fixtureAddress(_ key: String) throws -> URL {
+            guard let raw = environment[key], let url = URL(string: raw), url.host == "127.0.0.1" else {
+                throw XCTSkip("Run with three signed synthetic Plex fixture origins.")
+            }
+            return url
+        }
+        let media = try fixtureAddress("MOONFIN_PLEX_SEERR_PMS")
+        let first = try fixtureAddress("MOONFIN_PLEX_SEERR_COMPANION")
+        let other = try fixtureAddress("MOONFIN_PLEX_SEERR_REPLACEMENT")
+        let server = MediaServer(session: plexNotificationProfile(at: media))
+        let primary = SeerrClient(server: server, companion: try PlexMoonbaseEndpoint(first.absoluteString))
+        let replacement = SeerrClient(server: server, companion: try PlexMoonbaseEndpoint(other.absoluteString))
+        let primaryBefore = try await primary.establishAccount()
+        let replacementBefore = try await replacement.establishAccount()
+        XCTAssertTrue(primaryBefore.authenticated == true)
+        XCTAssertTrue(replacementBefore.authenticated == true)
+        XCTAssertEqual(primaryBefore.seerrUserId, replacementBefore.seerrUserId)
+
+        try await primary.signOut(authorized: { true })
+        for _ in 0..<3 {
+            let status = try await primary.establishAccount()
+            XCTAssertTrue(status.enabled == true)
+            XCTAssertTrue(status.authenticated == false)
+        }
+        let replacementAfter = try await replacement.establishAccount()
+        XCTAssertTrue(replacementAfter.authenticated == true)
+        let signedOut = try await receipt(at: first)
+        XCTAssertEqual(signedOut.loginCount, 1)
+        XCTAssertEqual(signedOut.logoutCount, 1)
+
+        let explicit = try await primary.signInWithPlex()
+        XCTAssertTrue(explicit.authenticated == true)
+        let primaryAfter = try await receipt(at: first)
+        let otherAfter = try await receipt(at: other)
+        XCTAssertEqual(primaryAfter.loginCount, 2)
+        XCTAssertEqual(primaryAfter.logoutCount, 1)
+        XCTAssertEqual(otherAfter.loginCount, 1)
+        XCTAssertEqual(otherAfter.logoutCount, 0)
+        XCTAssertEqual(primaryAfter.invalidAuth, [])
+        XCTAssertEqual(otherAfter.invalidAuth, [])
+    }
+
     private struct Receipt: Decodable {
         let openStreams: Int
+        let loginCount: Int
+        let logoutCount: Int
         let invalidAuth: [[String]]
         let writes: [[String: Bool]]
     }

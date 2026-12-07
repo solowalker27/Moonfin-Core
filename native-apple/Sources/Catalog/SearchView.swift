@@ -40,8 +40,11 @@ struct SearchView: View {
     private var scopedLibrary: CatalogSearchLibrary? { libraryScopes.first { $0.id == selectedLibraryID } }
 
     private var seerrContext: MoonbaseFeatureContext? {
-        guard kidsModePolicy.allows(.requests), let session = catalog.server?.session, accounts.active == session else { return nil }
-        return accounts.featureMoonbaseContext(for: session)
+        guard kidsModePolicy.allows(.requests), let session = catalog.server?.session, accounts.active == session,
+              let context = accounts.featureMoonbaseContext(for: session),
+              !SeerrAccountState.shared.isSignedOut(SeerrAccountScope(session: session, companion: context.companion))
+        else { return nil }
+        return context
     }
 
     private var seerrQuery: NativeSeerrSearch.Query? {

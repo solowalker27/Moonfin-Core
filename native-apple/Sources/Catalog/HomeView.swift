@@ -441,13 +441,20 @@ struct HomeView: View {
         chartOptions.first { $0.homeRowID == row }
     }
 
+    private var seerrHomeContext: MoonbaseFeatureContext? {
+        guard let context = discoverContext, !SeerrAccountState.shared.isSignedOut(
+            SeerrAccountScope(session: context.session, companion: context.companion)
+        ) else { return nil }
+        return context
+    }
+
     private var currentSeerrShelves: [SeerrManagedShelf] {
-        guard let discoverContext, discoverContext == seerrHome.context else { return [] }
+        guard let seerrHomeContext, seerrHomeContext == seerrHome.context else { return [] }
         return seerrHome.shelves
     }
 
     private func seerrShelf(for row: String) -> SeerrManagedShelf? {
-        guard let discoverContext, discoverContext == seerrHome.context else { return nil }
+        guard let seerrHomeContext, seerrHomeContext == seerrHome.context else { return nil }
         return seerrHome.shelf(for: row)
     }
 
@@ -745,7 +752,7 @@ struct HomeView: View {
                 .refreshable {
                     await catalog.loadHome(force: true)
                     await loadSupplements(enabledSupplements)
-                    await loadSeerrHome(discoverContext)
+                    await loadSeerrHome(seerrHomeContext)
                     await externalCharts.discover(context: discoverContext)
                     await externalCharts.load(chartQuery, refresh: true)
                     await checkCalendarAvailability(calendarContext)
@@ -831,7 +838,7 @@ struct HomeView: View {
         }
         .task(id: calendarContext) { await checkCalendarAvailability(calendarContext) }
         .task(id: releaseLoad) { await loadCalendarReleases(request: releaseLoad) }
-        .task(id: discoverContext) { await loadSeerrHome(discoverContext) }
+        .task(id: seerrHomeContext) { await loadSeerrHome(seerrHomeContext) }
         .task(id: discoverContext) { await externalCharts.discover(context: discoverContext) }
         .task(id: chartQuery) { await externalCharts.load(chartQuery) }
         .task(id: rowImageSyncLoad) { await syncRowImages(rowImageSyncLoad) }
@@ -865,7 +872,7 @@ struct HomeView: View {
         let allowed = context != nil && context?.session == server?.session
         let existingDenial = seasonalSeerrDenial
         await seerrHome.load(server: server, companion: context?.companion, allowed: allowed)
-        if !Task.isCancelled, context == discoverContext, context == seerrHome.context, seerrHome.navigation != nil,
+        if !Task.isCancelled, context == seerrHomeContext, context == seerrHome.context, seerrHome.navigation != nil,
            seasonalSeerrDenial == existingDenial {
             seasonalSeerrDenial = nil
         }

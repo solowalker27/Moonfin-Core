@@ -75,7 +75,8 @@ class Companion(SHARED["JSONFixture"]):
             with self.server.lock:
                 self.write_json({"calls": self.server.calls[:], "openStreams": len(self.server.streams),
                                  "preferences": self.server.preferences, "invalidAuth": self.server.invalid_auth[:],
-                                 "writes": self.server.writes[:], "loginCount": self.server.login_count})
+                                 "writes": self.server.writes[:], "loginCount": self.server.login_count,
+                                 "logoutCount": self.server.logout_count})
             return
         if not self.authorized("GET", path):
             return
@@ -146,6 +147,18 @@ class Companion(SHARED["JSONFixture"]):
                 return self.write_json({}, 200)
         self.write_json({}, 403)
 
+    def do_DELETE(self):
+        url = urlsplit(self.path)
+        if not self.authorized("DELETE", url.path):
+            return
+        if url.path != SEERR + "/Logout" or url.query:
+            return self.write_json({}, 404)
+        with self.server.lock:
+            self.server.calls.append(["DELETE", url.path])
+            self.server.signed_in = False
+            self.server.logout_count += 1
+        self.write_json({}, 200)
+
     def stream_events(self):
         queue = Queue()
         with self.server.lock:
@@ -175,6 +188,7 @@ def prepare(server, name):
     server.entitled = True
     server.preferences_writable = True
     server.login_count = 0
+    server.logout_count = 0
     server.calls = []
     server.invalid_auth = []
     server.streams = set()

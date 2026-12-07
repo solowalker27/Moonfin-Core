@@ -52,11 +52,22 @@ private extension KeyedDecodingContainer where Key == SeerrNotificationField {
 struct SeerrNotificationAccess: Sendable {
     let client: SeerrNotificationClient
     let user: SeerrIssueUser
+    let authorizationID: UUID?
+
+    init(client: SeerrNotificationClient, user: SeerrIssueUser, authorizationID: UUID? = nil) {
+        self.client = client
+        self.user = user
+        self.authorizationID = authorizationID
+    }
 
     var seerr: SeerrClient { SeerrClient(server: client.server, companion: client.companion) }
 
     func libraryItem(for route: SeerrNotificationRoute) async throws -> MediaItem {
         let server = client.server
+        guard await !SeerrAccountState.shared.blocks(client.accountScope),
+              await SeerrAccountState.shared.authorizationID(for: client.accountScope) == authorizationID else {
+            throw SeerrServiceError.signedOut
+        }
         guard let id = route.itemID(for: server.session.kind) else { throw MediaServerError.invalidURL }
         try Task.checkCancellation()
         let item = try await server.item(id)
@@ -76,6 +87,8 @@ struct SeerrNotificationClient: Sendable {
     let server: MediaServer
     var companion: PlexMoonbaseEndpoint? = nil
 
+    var accountScope: SeerrAccountScope { SeerrAccountScope(session: server.session, companion: companion) }
+
     private var connection: MoonbaseFeatureConnection { MoonbaseFeatureConnection(server: server, companion: companion) }
 
     private var canRequest: Bool {
@@ -83,6 +96,8 @@ struct SeerrNotificationClient: Sendable {
     }
 
     func access() async -> SeerrNotificationAccess? {
+        guard await !SeerrAccountState.shared.blocks(accountScope) else { return nil }
+        let authorizationID = await SeerrAccountState.shared.authorizationID(for: accountScope)
         guard canRequest, let ping = try? connection.request(path: ["Moonfin", "Ping"]),
               let data = try? await connection.send(ping), !Task.isCancelled,
               let capability = try? JSONDecoder().decode(SeerrNotificationCapability.self, from: data),
@@ -91,8 +106,10 @@ struct SeerrNotificationClient: Sendable {
         guard let status = try? await seerr.establishAccount(), !Task.isCancelled,
               status.enabled == true, status.authenticated == true,
               let user = try? await seerr.send(.issueUser, as: SeerrIssueUser.self), !Task.isCancelled,
-              user.id > 0, status.seerrUserId == nil || status.seerrUserId == user.id else { return nil }
-        return SeerrNotificationAccess(client: self, user: user)
+              user.id > 0, status.seerrUserId == nil || status.seerrUserId == user.id,
+              await !SeerrAccountState.shared.blocks(accountScope),
+              await SeerrAccountState.shared.authorizationID(for: accountScope) == authorizationID else { return nil }
+        return SeerrNotificationAccess(client: self, user: user, authorizationID: authorizationID)
     }
 
     func preferencesRequest(saving preferences: SeerrNotificationPreferences? = nil) throws -> URLRequest {
@@ -103,12 +120,14 @@ struct SeerrNotificationClient: Sendable {
     }
 
     func preferences() async throws -> SeerrNotificationPreferences {
+        guard await !SeerrAccountState.shared.blocks(accountScope) else { throw SeerrServiceError.signedOut }
         let data = try await connection.send(preferencesRequest())
         try Task.checkCancellation()
         return try JSONDecoder().decode(SeerrNotificationPreferences.self, from: data)
     }
 
     func save(_ preferences: SeerrNotificationPreferences) async throws {
+        guard await !SeerrAccountState.shared.blocks(accountScope) else { throw SeerrServiceError.signedOut }
         try Task.checkCancellation()
         _ = try await connection.send(preferencesRequest(saving: preferences))
         try Task.checkCancellation()

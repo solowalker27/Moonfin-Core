@@ -7,18 +7,20 @@ struct SeerrSystemNotificationScope: Hashable, Sendable {
     let accountID: String
     let seerrUserID: Int
     let companionURL: URL?
+    let authorizationID: UUID?
 
-    init(accountID: String, seerrUserID: Int, companionURL: URL? = nil) {
+    init(accountID: String, seerrUserID: Int, companionURL: URL? = nil, authorizationID: UUID? = nil) {
         self.accountID = accountID
         self.seerrUserID = seerrUserID
         self.companionURL = companionURL
+        self.authorizationID = authorizationID
     }
 }
 
 extension SeerrNotificationAccess {
     var systemNotificationScope: SeerrSystemNotificationScope {
         SeerrSystemNotificationScope(accountID: client.server.session.accountID, seerrUserID: user.id,
-                                     companionURL: client.companion?.baseURL)
+                                     companionURL: client.companion?.baseURL, authorizationID: authorizationID)
     }
 }
 
@@ -56,8 +58,16 @@ struct SeerrSystemNotificationPayload: Identifiable, Sendable {
         } else {
             companionURL = nil
         }
+        let authorizationID: UUID?
+        if let value = fields["authorizationID"] {
+            guard let raw = value as? String, let id = UUID(uuidString: raw) else { return nil }
+            authorizationID = id
+        } else {
+            authorizationID = nil
+        }
         id = identifier
-        scope = SeerrSystemNotificationScope(accountID: accountID, seerrUserID: userID, companionURL: companionURL)
+        scope = SeerrSystemNotificationScope(accountID: accountID, seerrUserID: userID,
+                                             companionURL: companionURL, authorizationID: authorizationID)
     }
 
     func route(authorizedFor activeScope: SeerrSystemNotificationScope) -> SeerrNotificationRoute? {
@@ -81,6 +91,7 @@ struct SeerrSystemNotificationPayload: Identifiable, Sendable {
         content.sound = .default
         content.userInfo = ["accountID": scope.accountID, "seerrUserID": scope.seerrUserID]
         if let companionURL = scope.companionURL { content.userInfo["companionURL"] = companionURL.absoluteString }
+        if let authorizationID = scope.authorizationID { content.userInfo["authorizationID"] = authorizationID.uuidString }
         switch event.route {
         case .requests:
             content.userInfo["route"] = "/seerr/requests"
@@ -195,6 +206,8 @@ final class SeerrSystemNotifications: NSObject, UNUserNotificationCenterDelegate
 
     private func currentActionAccess(for scope: SeerrSystemNotificationScope) -> SeerrNotificationAccess? {
         guard let accounts, let access = actionAccess, access.systemNotificationScope == scope,
+              !SeerrAccountState.shared.blocks(access.client.accountScope),
+              SeerrAccountState.shared.authorizationID(for: access.client.accountScope) == scope.authorizationID,
               accounts.active == access.client.server.session, !accounts.kidsMode.isEnabled,
               access.user.canManageRequests else { return nil }
         let session = access.client.server.session

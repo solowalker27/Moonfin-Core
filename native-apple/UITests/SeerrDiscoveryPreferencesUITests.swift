@@ -358,6 +358,122 @@ final class SeerrNotificationsUITests: XCTestCase {
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
     }
 
+    @MainActor
+    func testSeerrAccountSignOutKeepsMediaProfilesAndRequiresExplicitSignIn() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_SEERR_SIGN_OUT_FIXTURE_URL"],
+              let address = URL(string: raw), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the signed loopback Seerr account fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+        connect(.disabled, address: raw, in: app)
+        openTab("Settings", symbol: "gearshape", in: app)
+        tap(app.buttons["Switch or Add Account"], in: app)
+        connect(.manager, address: raw, in: app)
+        openDiscoverSettings(in: app)
+
+        let signOut = app.buttons["seerr.account.signout"]
+        let identity = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Signed In Seerr Viewer")).firstMatch
+        XCTAssertTrue(identity.waitForExistence(timeout: 10), app.debugDescription)
+        tap(signOut, in: app)
+        tap(app.buttons["seerr.account.signout.confirm"].firstMatch, in: app)
+        let denied = try await waitForSignOutReceipt(at: address) { $0.attempts.count == 1 }
+        XCTAssertEqual(denied.attempts, [.init(profile: "manager", status: 403)])
+        XCTAssertTrue(app.staticTexts["Couldn’t sign out of Seerr."].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(denied.authenticated, ["manager": true, "disabled": true])
+
+        tap(app.buttons["seerr.notifications.settings"], in: app)
+        let issues = toggle("issues", in: app)
+        if issues.value as? String == "0" { issues.tap() }
+        let allow = springboard.alerts.buttons["Allow"].firstMatch
+        if allow.waitForExistence(timeout: 10) { allow.tap() }
+        _ = try await waitForSignOutReceipt(at: address) { $0.posts.last?["notifyOnIssues"] == true }
+        XCUIDevice.shared.press(.home)
+        _ = try await waitForSignOutReceipt(at: address) { $0.openStreams == 0 }
+        app.activate()
+        _ = try await waitForSignOutReceipt(at: address) { $0.openStreams == 1 }
+        tap(app.navigationBars["Notification Settings"].buttons.firstMatch, in: app)
+        tap(app.navigationBars["Discover Settings"].buttons.firstMatch, in: app)
+        let oldTitle = "Previous Seerr account title"
+        try await publish(["title": oldTitle, "body": "This event is for the Seerr account before signing out.",
+                           "kind": "issue", "route": "/seerr/media/101?mediaType=movie"], at: address)
+        XCTAssertTrue(app.staticTexts[oldTitle].waitForExistence(timeout: 10))
+        revealNotificationCenter(in: app)
+        XCTAssertTrue(springboard.staticTexts[oldTitle].firstMatch.waitForExistence(timeout: 17), springboard.debugDescription)
+        app.activate()
+        tap(app.buttons["seerr.discovery.settings"], in: app)
+        tap(signOut, in: app)
+        tap(app.buttons["seerr.account.signout.confirm"].firstMatch, in: app)
+        let signedOut = try await waitForSignOutReceipt(at: address) { $0.attempts.count == 2 && $0.openStreams == 0 }
+        XCTAssertEqual(signedOut.attempts, [.init(profile: "manager", status: 403), .init(profile: "manager", status: 204)])
+        XCTAssertEqual(signedOut.authenticated, ["manager": false, "disabled": true])
+
+        let signIn = app.buttons["Sign In"].firstMatch
+        XCTAssertTrue(signIn.waitForExistence(timeout: 15), app.debugDescription)
+        revealNotificationCenter(in: app)
+        let delivered = springboard.staticTexts[oldTitle].firstMatch
+        if delivered.waitForExistence(timeout: 3) {
+            delivered.tap()
+            if delivered.exists {
+                let center = delivered.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                let left = center.withOffset(CGVector(dx: -135, dy: 0))
+                let right = center.withOffset(CGVector(dx: 145, dy: 0))
+                left.press(forDuration: 0.1, thenDragTo: right)
+                let defaultOpen = springboard.buttons["Open"].firstMatch
+                if defaultOpen.waitForExistence(timeout: 2) { defaultOpen.tap() }
+            }
+        }
+        app.activate()
+        XCTAssertTrue(signIn.waitForExistence(timeout: 10), app.debugDescription)
+        let afterStaleTap = try await signOutReceipt(at: address)
+        XCTAssertEqual(afterStaleTap.itemReads, [])
+        XCTAssertEqual(afterStaleTap.logins, [])
+
+        let email = app.textFields["Email"].firstMatch
+        tap(email, in: app)
+        email.typeText("test@example.com")
+        let password = app.secureTextFields["Password"].firstMatch
+        tap(password, in: app)
+        password.typeText("fixture-password")
+        tap(signIn, in: app)
+        let signedBackIn = try await waitForSignOutReceipt(at: address) { $0.logins == ["manager"] && $0.openStreams == 1 }
+        XCTAssertEqual(signedBackIn.authenticated, ["manager": true, "disabled": true])
+        XCTAssertEqual(signedBackIn.attempts.count, 2)
+    }
+
+    private struct SignOutReceipt: Decodable {
+        struct Attempt: Decodable, Equatable {
+            let profile: String
+            let status: Int
+        }
+
+        let authenticated: [String: Bool]
+        let attempts: [Attempt]
+        let logins: [String]
+        let itemReads: [String]
+        let posts: [[String: Bool]]
+        let openStreams: Int
+    }
+
+    private func signOutReceipt(at address: URL) async throws -> SignOutReceipt {
+        let (data, _) = try await URLSession.shared.data(from: address.appending(path: "fixture/receipt"))
+        return try JSONDecoder().decode(SignOutReceipt.self, from: data)
+    }
+
+    private func waitForSignOutReceipt(at address: URL,
+                                      matching: (SignOutReceipt) -> Bool) async throws -> SignOutReceipt {
+        for _ in 0..<60 {
+            let receipt = try await signOutReceipt(at: address)
+            if matching(receipt) { return receipt }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        throw ReceiptError.timeout
+    }
+
     // Flutter hands /item/:itemId to the active server's library details route.
     @MainActor
     func testLibraryItemNotificationsOpenOnlyVisibleTitlesInAppAndFromNotificationCenter() async throws {

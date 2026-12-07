@@ -335,6 +335,21 @@ final class SeerrSystemNotificationTests: XCTestCase {
         XCTAssertNil(payload.route(authorizedFor: replacement))
     }
 
+    func testExplicitSignOutGenerationPreventsOldSystemActionsAfterSigningBackIn() throws {
+        let prior = SeerrSystemNotificationScope(accountID: "jellyfin|fixture|manager", seerrUserID: 31)
+        let current = SeerrSystemNotificationScope(accountID: prior.accountID, seerrUserID: prior.seerrUserID,
+                                                   authorizationID: UUID())
+        let event = try XCTUnwrap(SeerrNotificationEvent(["kind": "request", "requestId": "27",
+                                                         "title": "Previous request", "route": "/seerr/requests"]))
+        let oldRequest = SeerrSystemNotificationPayload.request(for: event, scope: prior, allowRequestActions: true)
+        let newRequest = SeerrSystemNotificationPayload.request(for: event, scope: current, allowRequestActions: true)
+        let oldPayload = try XCTUnwrap(SeerrSystemNotificationPayload(request: oldRequest))
+        let newPayload = try XCTUnwrap(SeerrSystemNotificationPayload(request: newRequest))
+        XCTAssertNil(oldPayload.route(authorizedFor: current))
+        XCTAssertNil(oldPayload.decision("approve", authorizedFor: current))
+        XCTAssertEqual(newPayload.decision("approve", authorizedFor: current), .approve)
+    }
+
     func testRouteLessSummaryStillDeliversAndExternalPayloadCannotOpen() throws {
         let event = try XCTUnwrap(SeerrNotificationEvent(["title": "Library update", "body": "Several titles were added"]))
         let request = SeerrSystemNotificationPayload.request(for: event, scope: scope)

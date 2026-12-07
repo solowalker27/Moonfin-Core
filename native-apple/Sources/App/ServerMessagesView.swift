@@ -54,6 +54,7 @@ struct ServerMessagesHost: ViewModifier {
         let event: SeerrNotificationEvent
         let source: Source
         let seerrUserID: Int
+        let authorizationID: UUID?
 
         var id: UUID { event.id }
     }
@@ -94,6 +95,9 @@ struct ServerMessagesHost: ViewModifier {
 
     private var notificationSource: Source? {
         #if os(iOS)
+        guard let source, !SeerrAccountState.shared.blocks(
+            SeerrAccountScope(session: source.session, companion: source.endpoint)
+        ) else { return nil }
         return source
         #else
         return nil
@@ -103,7 +107,9 @@ struct ServerMessagesHost: ViewModifier {
     private var notificationSettingsAccess: SeerrNotificationAccess? {
         guard let notificationAccess,
               notificationAccess.client.server.session == notificationSource?.session,
-              notificationAccess.client.companion == notificationSource?.endpoint else { return nil }
+              notificationAccess.client.companion == notificationSource?.endpoint,
+              SeerrAccountState.shared.authorizationID(for: notificationAccess.client.accountScope)
+                == notificationAccess.authorizationID else { return nil }
         return notificationAccess
     }
 
@@ -203,12 +209,14 @@ struct ServerMessagesHost: ViewModifier {
             #endif
             .overlay(alignment: .top) {
                 if let notification, canPresent, notification.source == notificationSource,
-                   notification.seerrUserID == currentNotificationAccess?.user.id {
+                   notification.seerrUserID == currentNotificationAccess?.user.id,
+                   notification.authorizationID == currentNotificationAccess?.authorizationID {
                     SeerrNotificationBanner(event: notification.event) {
                         if self.notification?.id == notification.id { self.notification = nil }
                     } open: { route in
                         guard self.notification?.id == notification.id, notification.source == notificationSource,
-                              notification.seerrUserID == currentNotificationAccess?.user.id else { return }
+                              notification.seerrUserID == currentNotificationAccess?.user.id,
+                              notification.authorizationID == currentNotificationAccess?.authorizationID else { return }
                         openNotification(route)
                     }
                     .padding(.horizontal)
@@ -229,7 +237,8 @@ struct ServerMessagesHost: ViewModifier {
             .sheet(item: $notificationPresentation) { selection in
                 if currentNotificationAccess?.client.server.session == selection.access.client.server.session,
                    currentNotificationAccess?.client.companion == selection.access.client.companion,
-                   currentNotificationAccess?.user.id == selection.access.user.id {
+                   currentNotificationAccess?.user.id == selection.access.user.id,
+                   currentNotificationAccess?.authorizationID == selection.access.authorizationID {
                     SeerrNotificationDestination(route: selection.route, access: selection.access)
                 }
             }
@@ -273,7 +282,10 @@ struct ServerMessagesHost: ViewModifier {
             if listensForInbox { await inbox?.refresh() }
         case .seerr(let event):
             guard let access = currentNotificationAccess else { return }
-            if canPresent { notification = NotificationDelivery(event: event, source: source, seerrUserID: access.user.id) }
+            if canPresent {
+                notification = NotificationDelivery(event: event, source: source, seerrUserID: access.user.id,
+                                                    authorizationID: access.authorizationID)
+            }
             #if os(iOS)
             await SeerrSystemNotifications.shared.deliver(event, scope: access.systemNotificationScope,
                                                         allowRequestActions: access.user.canManageRequests)
@@ -307,6 +319,7 @@ struct ServerMessagesHost: ViewModifier {
                 && currentNotificationAccess?.client.server.session == requested.access.client.server.session
                 && currentNotificationAccess?.client.companion == requested.access.client.companion
                 && currentNotificationAccess?.user.id == requested.access.user.id
+                && currentNotificationAccess?.authorizationID == requested.access.authorizationID
         }
         guard isCurrent() else { return }
         do {

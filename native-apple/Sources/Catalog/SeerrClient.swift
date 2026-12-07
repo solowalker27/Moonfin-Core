@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 enum SeerrKind: String, Decodable, Sendable {
     case movie, tv
@@ -225,6 +226,70 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
     }
 }
 
+struct SeerrAccountScope: Codable, Hashable, Sendable {
+    let accountID: String
+    let companionURL: URL?
+
+    init(session: ServerSession, companion: PlexMoonbaseEndpoint?) {
+        accountID = session.accountID
+        companionURL = session.kind == .plex ? companion?.baseURL : nil
+    }
+}
+
+@MainActor
+@Observable
+final class SeerrAccountState {
+    static let shared = SeerrAccountState()
+
+    private struct Entry: Codable {
+        let authorizationID: UUID
+        var signedOut: Bool
+    }
+
+    private static let key = "seerr.accountSessions"
+    private var entries: [SeerrAccountScope: Entry]
+    private var signingOut: Set<SeerrAccountScope> = []
+
+    private init() {
+        let data = UserDefaults.standard.data(forKey: Self.key)
+        entries = data.flatMap { try? JSONDecoder().decode([SeerrAccountScope: Entry].self, from: $0) } ?? [:]
+    }
+
+    func isSignedOut(_ scope: SeerrAccountScope) -> Bool { entries[scope]?.signedOut == true }
+
+    func isSigningOut(_ scope: SeerrAccountScope) -> Bool { signingOut.contains(scope) }
+
+    func blocks(_ scope: SeerrAccountScope) -> Bool { isSignedOut(scope) || isSigningOut(scope) }
+
+    func authorizationID(for scope: SeerrAccountScope) -> UUID? { entries[scope]?.authorizationID }
+
+    func beginSignOut(_ scope: SeerrAccountScope) -> Bool {
+        guard !blocks(scope) else { return false }
+        return signingOut.insert(scope).inserted
+    }
+
+    func finishSignOut(_ scope: SeerrAccountScope, succeeded: Bool) {
+        if succeeded {
+            entries[scope] = Entry(authorizationID: UUID(), signedOut: true)
+            save()
+        }
+        signingOut.remove(scope)
+    }
+
+    func didSignIn(_ scope: SeerrAccountScope) {
+        guard var entry = entries[scope], entry.signedOut else { return }
+        entry.signedOut = false
+        entries[scope] = entry
+        save()
+    }
+
+    private func save() {
+        if let data = try? JSONEncoder().encode(entries) {
+            UserDefaults.standard.set(data, forKey: Self.key)
+        }
+    }
+}
+
 struct SeerrClient: Sendable {
     enum LoginMode: String, CaseIterable, Identifiable, Sendable {
         case jellyfin, local
@@ -234,6 +299,7 @@ struct SeerrClient: Sendable {
 
     enum Endpoint {
         case status
+        case logout
         case login(username: String, password: String, mode: LoginMode)
         case plexLogin(token: String)
         case discover(page: Int)
@@ -267,10 +333,19 @@ struct SeerrClient: Sendable {
         case comment(issueID: Int, message: String)
         case issueStatus(issueID: Int, status: SeerrIssueStatus)
         case deleteIssue(id: Int)
+
+        var requiresLinkedAccount: Bool {
+            switch self {
+            case .status, .logout, .login, .plexLogin: return false
+            default: return true
+            }
+        }
     }
 
     let server: MediaServer
     var companion: PlexMoonbaseEndpoint? = nil
+
+    var accountScope: SeerrAccountScope { SeerrAccountScope(session: server.session, companion: companion) }
 
     private var connection: MoonbaseFeatureConnection { MoonbaseFeatureConnection(server: server, companion: companion) }
     var arrQueueClient: SeerrArrQueueClient { SeerrArrQueueClient(server: server, companion: companion) }
@@ -288,6 +363,8 @@ struct SeerrClient: Sendable {
         switch endpoint {
         case .status:
             return try read(root + ["Status"])
+        case .logout:
+            return try connection.request(path: root + ["Logout"], method: "DELETE")
         case .login(let username, let password, let mode):
             return try post(root + ["Login"], values: ["username": username, "password": password, "authType": mode.rawValue])
         case .plexLogin(let token):
@@ -434,13 +511,57 @@ struct SeerrClient: Sendable {
     }
 
     func establishAccount() async throws -> SeerrAccountStatus {
-        guard server.session.kind == .plex else { return try await send(.status, as: SeerrAccountStatus.self) }
-        return try await PlexSeerrAccountChecks.shared.establish(for: self)
+        let status = if server.session.kind == .plex {
+            try await PlexSeerrAccountChecks.shared.establish(for: self)
+        } else {
+            try await send(.status, as: SeerrAccountStatus.self)
+        }
+        if await SeerrAccountState.shared.blocks(accountScope) {
+            return SeerrAccountStatus(enabled: status.enabled, authenticated: false, displayName: nil, seerrUserId: nil)
+        }
+        return status
     }
 
-    fileprivate func establishPlexAccount() async throws -> SeerrAccountStatus {
+    func signOut(authorized: @escaping @MainActor @Sendable () -> Bool) async throws {
+        guard await authorized(), await SeerrAccountState.shared.beginSignOut(accountScope) else {
+            throw CancellationError()
+        }
+        do {
+            if server.session.kind == .plex {
+                await PlexSeerrAccountChecks.shared.cancel(for: self)
+            }
+            try Task.checkCancellation()
+            guard await authorized() else { throw CancellationError() }
+            _ = try await send(.logout)
+            await SeerrAccountState.shared.finishSignOut(accountScope, succeeded: true)
+        } catch {
+            await SeerrAccountState.shared.finishSignOut(accountScope, succeeded: false)
+            throw error
+        }
+    }
+
+    func signIn(username: String, password: String, mode: LoginMode) async throws {
+        guard await !SeerrAccountState.shared.isSigningOut(accountScope) else { throw CancellationError() }
+        let result = try await send(.login(username: username, password: password, mode: mode), as: SeerrSessionResult.self)
+        guard result.success else { throw SeerrServiceError.rejected }
+        await SeerrAccountState.shared.didSignIn(accountScope)
+    }
+
+    func signInWithPlex() async throws -> SeerrAccountStatus {
+        guard await !SeerrAccountState.shared.isSigningOut(accountScope) else { throw CancellationError() }
+        if await !SeerrAccountState.shared.isSignedOut(accountScope) { return try await establishAccount() }
+        let status = try await establishPlexAccount(explicit: true)
+        if status.authenticated == true {
+            await SeerrAccountState.shared.didSignIn(accountScope)
+        }
+        return status
+    }
+
+    fileprivate func establishPlexAccount(explicit: Bool = false) async throws -> SeerrAccountStatus {
         let status = try await send(.status, as: SeerrAccountStatus.self)
-        guard let login = try plexSignInRequest(ifNeeded: status) else { return status }
+        let blocked = await SeerrAccountState.shared.blocks(accountScope)
+        guard (explicit || !blocked), let login = try plexSignInRequest(ifNeeded: status) else { return status }
+        try Task.checkCancellation()
         guard let data = try? await connection.send(login),
               let result = try? decode(SeerrSessionResult.self, data: data), result.success else {
             try Task.checkCancellation()
@@ -459,11 +580,18 @@ struct SeerrClient: Sendable {
     }
 
     func send(_ endpoint: Endpoint) async throws -> Data {
-        try await connection.send(request(endpoint))
+        try await checkLinkedAccount(for: endpoint)
+        return try await connection.send(request(endpoint))
     }
 
     func response(for endpoint: Endpoint) async throws -> (Data, HTTPURLResponse) {
-        try await connection.response(for: request(endpoint))
+        try await checkLinkedAccount(for: endpoint)
+        return try await connection.response(for: request(endpoint))
+    }
+
+    private func checkLinkedAccount(for endpoint: Endpoint) async throws {
+        guard endpoint.requiresLinkedAccount else { return }
+        if await SeerrAccountState.shared.blocks(accountScope) { throw SeerrServiceError.signedOut }
     }
 
     func decode<Value: Decodable>(_ type: Value.Type, data: Data) throws -> Value {
@@ -492,10 +620,20 @@ private actor PlexSeerrAccountChecks {
 
     private var checks: [Key: Task<SeerrAccountStatus, Error>] = [:]
 
+    func cancel(for client: SeerrClient) async {
+        guard let task = checks[key(for: client)] else { return }
+        task.cancel()
+        _ = await task.result
+    }
+
+    private func key(for client: SeerrClient) -> Key {
+        Key(endpoint: client.companion?.baseURL, userID: client.server.session.userID,
+            resourceToken: client.server.session.token)
+    }
+
     func establish(for client: SeerrClient) async throws -> SeerrAccountStatus {
         try Task.checkCancellation()
-        let key = Key(endpoint: client.companion?.baseURL, userID: client.server.session.userID,
-                      resourceToken: client.server.session.token)
+        let key = key(for: client)
         if let existing = checks[key] { return try await existing.value }
         let task = Task { try await client.establishPlexAccount() }
         checks[key] = task
@@ -505,13 +643,14 @@ private actor PlexSeerrAccountChecks {
 }
 
 enum SeerrServiceError: LocalizedError {
-    case pickSeasons, rejected, unavailable
+    case pickSeasons, rejected, unavailable, signedOut
 
     var errorDescription: String? {
         switch self {
         case .pickSeasons: "Choose at least one season."
         case .rejected: "Seerr couldn’t sign in with these credentials."
         case .unavailable: "Media requests are unavailable on this server."
+        case .signedOut: "Sign in to Seerr to continue."
         }
     }
 }
