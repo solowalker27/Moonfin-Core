@@ -59,7 +59,9 @@ struct SeerrNotificationAccess: Sendable {
 struct SeerrNotificationClient: Sendable {
     let server: MediaServer
 
-    private var canRequest: Bool { server.session.kind == .jellyfin && !server.session.token.isEmpty }
+    private var canRequest: Bool {
+        [.jellyfin, .emby].contains(server.session.kind) && !server.session.token.isEmpty
+    }
 
     func access() async -> SeerrNotificationAccess? {
         guard canRequest, let ping = try? server.request(path: ["Moonfin", "Ping"]),

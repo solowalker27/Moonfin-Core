@@ -160,9 +160,15 @@ struct RemoteReceiverClient {
     }
 
     func listen(deliver: (RemoteReceiverEvent) async -> Void) async {
+        await listenSession(registeringRemoteControl: true) { frame in
+            if let event = RemoteReceiverEvent.decode(frame) { await deliver(event) }
+        }
+    }
+
+    func listenSession(registeringRemoteControl: Bool, receive: (Data) async -> Void) async {
         guard let request = try? socketRequest() else { return }
         while !Task.isCancelled {
-            do { try await connect(request, deliver: deliver) }
+            do { try await connect(request, registeringRemoteControl: registeringRemoteControl, receive: receive) }
             catch is CancellationError { return }
             catch {
                 // WebSocket transport errors may include the authenticated request URL.
@@ -171,7 +177,17 @@ struct RemoteReceiverClient {
         }
     }
 
-    private func connect(_ request: URLRequest, deliver: (RemoteReceiverEvent) async -> Void) async throws {
+    static func embyKeepAliveInterval(_ frame: Data) -> Duration? {
+        guard frame.count <= RemoteReceiverEvent.maximumMessageSize,
+              let packet = try? JSONSerialization.jsonObject(with: frame) as? [String: Any],
+              packet["MessageType"] as? String == "ForceKeepAlive" else { return nil }
+        let interval = (packet["Data"] as? NSNumber).flatMap { number in
+            CFGetTypeID(number) == CFBooleanGetTypeID() ? nil : number.doubleValue
+        } ?? 60
+        return .seconds(Int(min(30, max(1, (interval / 2).rounded(.down)))))
+    }
+
+    private func connect(_ request: URLRequest, registeringRemoteControl: Bool, receive: (Data) async -> Void) async throws {
         let delegate = MediaServerSocketConnection()
         let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
         let socket = session.webSocketTask(with: request)
@@ -180,13 +196,9 @@ struct RemoteReceiverClient {
         try await withTaskCancellationHandler {
             socket.resume()
             try await delegate.waitUntilOpen()
-            _ = try await server.send(capabilityRequest(enabled: true))
-            let keepAlive = Task {
-                while !Task.isCancelled {
-                    try await Task.sleep(for: .seconds(12))
-                    try await socket.send(.string(#"{"MessageType":"KeepAlive"}"#))
-                }
-            }
+            if registeringRemoteControl { _ = try await server.send(capabilityRequest(enabled: true)) }
+            var interval = Duration.seconds(12)
+            var keepAlive = sendKeepAlives(on: socket, every: interval)
             defer { keepAlive.cancel() }
             while !Task.isCancelled {
                 let message = try await socket.receive()
@@ -197,10 +209,27 @@ struct RemoteReceiverClient {
                 case .string(let string): payload = Data(string.utf8)
                 @unknown default: continue
                 }
-                if let event = RemoteReceiverEvent.decode(payload) { await deliver(event) }
+                if server.session.kind == .emby, let requested = Self.embyKeepAliveInterval(payload) {
+                    if requested != interval {
+                        keepAlive.cancel()
+                        interval = requested
+                        keepAlive = sendKeepAlives(on: socket, every: interval)
+                    }
+                } else {
+                    await receive(payload)
+                }
             }
         } onCancel: {
             socket.cancel(with: .goingAway, reason: nil)
+        }
+    }
+
+    private func sendKeepAlives(on socket: URLSessionWebSocketTask, every interval: Duration) -> Task<Void, Error> {
+        Task {
+            while !Task.isCancelled {
+                try await Task.sleep(for: interval)
+                try await socket.send(.string(#"{"MessageType":"KeepAlive"}"#))
+            }
         }
     }
 }

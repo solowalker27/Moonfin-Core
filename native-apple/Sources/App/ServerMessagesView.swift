@@ -35,6 +35,11 @@ struct ServerMessagesHost: ViewModifier {
         let active: Bool
     }
 
+    private struct Relay: Equatable {
+        let scope: Refresh
+        let remoteControl: Bool
+    }
+
     private struct NotificationProbe: Equatable {
         let scope: Refresh
         let revision: UUID?
@@ -55,6 +60,8 @@ struct ServerMessagesHost: ViewModifier {
     let companion: PlexMoonbaseEndpoint?
     let allowed: Bool
     let playerPresented: Bool
+    let embyRemoteControl: Bool
+    let onRemoteControl: (RemoteReceiverEvent) async -> Void
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var loadedSource: Source?
@@ -76,7 +83,7 @@ struct ServerMessagesHost: ViewModifier {
 
     private var notificationSource: Source? {
         #if os(iOS)
-        if let source, source.session.kind == .jellyfin { return source }
+        if let source, [.jellyfin, .emby].contains(source.session.kind) { return source }
         #endif
         return nil
     }
@@ -94,6 +101,11 @@ struct ServerMessagesHost: ViewModifier {
 
     private var listensForInbox: Bool {
         checkedInboxSource == source && source != nil && inbox?.isUnsupported == false
+    }
+
+    private var relay: Relay {
+        let active = scenePhase == .active && (listensForInbox || currentNotificationAccess != nil || embyRemoteControl)
+        return Relay(scope: Refresh(source: source, active: active), remoteControl: embyRemoteControl)
     }
 
     func body(content: Content) -> some View {
@@ -140,23 +152,7 @@ struct ServerMessagesHost: ViewModifier {
                 openPendingSystemNotification()
                 #endif
             }
-            .task(id: Refresh(source: source, active: scenePhase == .active && (listensForInbox || currentNotificationAccess != nil))) {
-                guard scenePhase == .active, let source, source.session.kind == .jellyfin,
-                      listensForInbox || currentNotificationAccess != nil else { return }
-                await MoonbaseMessageEvents.listen(server: MediaServer(session: source.session)) { event in
-                    guard !Task.isCancelled, self.source == source, scenePhase == .active else { return }
-                    switch event {
-                    case .inboxChanged:
-                        if listensForInbox { await inbox?.refresh() }
-                    case .seerr(let event):
-                        guard let access = currentNotificationAccess else { return }
-                        if canPresent { notification = event }
-                        #if os(iOS)
-                        await SeerrSystemNotifications.shared.deliver(event, scope: access.systemNotificationScope)
-                        #endif
-                    }
-                }
-            }
+            .task(id: relay) { await listen(for: relay) }
             .onChange(of: notificationSource) {
                 notificationAccess = nil
                 notificationAccessVerified = false
@@ -212,6 +208,43 @@ struct ServerMessagesHost: ViewModifier {
                     }
                 }
             }
+    }
+
+    private func listen(for relay: Relay) async {
+        guard relay.scope.active, let source = relay.scope.source else { return }
+        let server = MediaServer(session: source.session)
+        switch source.session.kind {
+        case .jellyfin:
+            await MoonbaseMessageEvents.listen(server: server) { event in
+                await receive(event, from: source)
+            }
+        case .emby:
+            let client = RemoteReceiverClient(server: server)
+            await client.listenSession(registeringRemoteControl: relay.remoteControl) { frame in
+                guard !Task.isCancelled, self.source == source, scenePhase == .active else { return }
+                if let event = MoonbaseMessageEvents.embyEvent(frame) {
+                    await receive(event, from: source)
+                } else if relay.remoteControl, let event = RemoteReceiverEvent.decode(frame) {
+                    await onRemoteControl(event)
+                }
+            }
+        default:
+            break
+        }
+    }
+
+    private func receive(_ event: MoonbaseMessageEvents.Event, from source: Source) async {
+        guard !Task.isCancelled, self.source == source, scenePhase == .active else { return }
+        switch event {
+        case .inboxChanged:
+            if listensForInbox { await inbox?.refresh() }
+        case .seerr(let event):
+            guard let access = currentNotificationAccess else { return }
+            if canPresent { notification = event }
+            #if os(iOS)
+            await SeerrSystemNotifications.shared.deliver(event, scope: access.systemNotificationScope)
+            #endif
+        }
     }
 
     private func clearNotifications() {

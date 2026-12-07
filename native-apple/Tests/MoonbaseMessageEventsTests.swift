@@ -48,6 +48,51 @@ final class SeerrNotificationTests: XCTestCase {
         XCTAssertNil(MoonbaseMessageEvents.event(Data(repeating: 65, count: 8_193)))
     }
 
+    // Flutter forwards only MoonfinEvent frames to the companion dispatcher.
+    func testEmbySessionFramesKeepTheirEnvelopeSeparateFromRemoteCommands() throws {
+        let linked = Data(#"{"MessageType":"MoonfinEvent","Data":{"Type":"seerrNotification","Title":"Emby issue","Body":"A user reported Heat","Route":"/seerr/media/15?mediaType=movie"}}"#.utf8)
+        guard case let .seerr(event) = MoonbaseMessageEvents.embyEvent(linked) else {
+            XCTFail("Expected the Emby companion relay frame.")
+            return
+        }
+        XCTAssertEqual(event.title, "Emby issue")
+        XCTAssertEqual(event.route, .media(kind: .movie, id: 15))
+        XCTAssertNil(MoonbaseMessageEvents.event(linked))
+        XCTAssertNil(RemoteReceiverEvent.decode(linked))
+
+        let summary = Data(#"{"MessageType":"MoonfinEvent","Data":{"type":"seerrNotification","body":"Several titles were added"}}"#.utf8)
+        guard case let .seerr(summaryEvent) = MoonbaseMessageEvents.embyEvent(summary) else {
+            XCTFail("Expected the route-less Emby summary.")
+            return
+        }
+        XCTAssertNil(summaryEvent.route)
+        XCTAssertEqual(summaryEvent.body, "Several titles were added")
+        guard case .inboxChanged = MoonbaseMessageEvents.embyEvent(Data(#"{"MessageType":"MoonfinEvent","Data":{"type":"messagesChanged"}}"#.utf8)) else {
+            XCTFail("Expected the Emby inbox refresh.")
+            return
+        }
+
+        for frame in [
+            #"{"type":"seerrNotification","title":"Missing envelope"}"#,
+            #"{"MessageType":"GeneralCommand","Data":{"type":"seerrNotification","title":"Wrong envelope"}}"#,
+            #"{"MessageType":"MoonfinEvent","Data":"seerrNotification"}"#,
+            #"{"MessageType":"moonfinevent","Data":{"type":"seerrNotification","title":"Wrong message type casing"}}"#,
+        ] {
+            XCTAssertNil(MoonbaseMessageEvents.embyEvent(Data(frame.utf8)), frame)
+        }
+        XCTAssertNil(MoonbaseMessageEvents.embyEvent(Data(repeating: 65, count: 8_193)))
+    }
+
+    func testEmbyKeepAliveUsesHalfTheServerInterval() {
+        func interval(_ frame: String) -> Duration? {
+            RemoteReceiverClient.embyKeepAliveInterval(Data(frame.utf8))
+        }
+        XCTAssertEqual(interval(#"{"MessageType":"ForceKeepAlive","Data":2}"#), .seconds(1))
+        XCTAssertEqual(interval(#"{"MessageType":"ForceKeepAlive","Data":60}"#), .seconds(30))
+        XCTAssertEqual(interval(#"{"MessageType":"ForceKeepAlive"}"#), .seconds(30))
+        XCTAssertNil(interval(#"{"MessageType":"MoonfinEvent","Data":2}"#))
+    }
+
     func testOnlyKnownInternalRoutesCanOpenForTheSignedInProfile() {
         XCTAssertEqual(SeerrNotificationRoute("/seerr/requests"), .requests)
         XCTAssertEqual(SeerrNotificationRoute("/seerr/media/19?mediaType=tv"), .media(kind: .tv, id: 19))
@@ -75,9 +120,16 @@ final class SeerrNotificationTests: XCTestCase {
         XCTAssertEqual(body, ["notifyOnNewRequests": false, "notifyOnLibraryAdded": true,
                               "notifyOnIssues": true, "notifyOnNewMedia": false])
 
-        for kind in [ServerKind.emby, .plex] {
-            XCTAssertThrowsError(try SeerrNotificationClient(server: server(kind)).preferencesRequest())
-        }
+        let emby = SeerrNotificationClient(server: server(.emby))
+        XCTAssertThrowsError(try MoonbaseMessageEvents.request(for: emby.server))
+        let embyRead = try emby.preferencesRequest()
+        XCTAssertEqual(embyRead.httpMethod, "GET")
+        XCTAssertEqual(embyRead.url?.path, "/proxy/Moonfin/Notifications/Prefs")
+        XCTAssertTrue(embyRead.value(forHTTPHeaderField: "Authorization")?.hasPrefix("Emby ") == true)
+        let embyWrite = try emby.preferencesRequest(saving: preferences)
+        XCTAssertEqual(embyWrite.httpMethod, "POST")
+        XCTAssertEqual(try JSONDecoder().decode([String: Bool].self, from: XCTUnwrap(embyWrite.httpBody)), body)
+        XCTAssertThrowsError(try SeerrNotificationClient(server: server(.plex)).preferencesRequest())
     }
 
     func testCapabilityRequiresAnEnabledPluginAndSeerr() throws {

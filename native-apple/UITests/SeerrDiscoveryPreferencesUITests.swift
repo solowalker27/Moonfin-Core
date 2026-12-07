@@ -215,6 +215,139 @@ final class SeerrNotificationsUITests: XCTestCase {
         XCTAssertEqual(switched.posts.last, enabled)
     }
 
+    @MainActor
+    func testEmbyRelaysSeerrEventsWithoutOptingIntoRemoteControl() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_EMBY_SEERR_NOTIFICATIONS_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the authenticated loopback Emby companion fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+        connect(.manager, address: input, in: app, provider: "Emby")
+        openDiscoverSettings(in: app)
+        tap(app.buttons["seerr.notifications.settings"], in: app)
+        let issues = toggle("issues", in: app)
+        XCTAssertEqual(issues.value as? String, "0")
+        issues.tap()
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let decline = springboard.alerts.buttons.matching(NSPredicate(format: "label MATCHES[c] %@", "Don.?t Allow")).firstMatch
+        if decline.waitForExistence(timeout: 4) { decline.tap() }
+
+        let initial = try await receiveEmbyReceipt(from: address) {
+            $0.posts.last?["notifyOnIssues"] == true && $0.socketProfiles == ["manager"] && $0.keepAlives > 0
+        }
+        XCTAssertEqual(initial.sseRequests, 0)
+        XCTAssertEqual(initial.remoteCapabilities, [])
+        XCTAssertEqual(initial.rejectedNotifications, 0)
+
+        try await sendEmbyFixture(["MessageType": "GeneralCommand", "Data": [
+            "Name": "DisplayMessage", "Arguments": ["Header": "Ignored remote command", "Text": "This is not a Seerr event."]
+        ]], action: "frame", at: address)
+        try await sendEmbyFixture(["MessageType": "MoonfinEvent", "Data": [
+            "Type": "seerrNotification", "Title": "Emby fixture issue", "Body": "The Emby relay reported a title.",
+            "Route": "/seerr/media/101?mediaType=movie"
+        ]], action: "frame", at: address)
+        XCTAssertTrue(app.staticTexts["Emby fixture issue"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.alerts["Ignored remote command"].exists)
+        tap(app.buttons["seerr.notification.open"], in: app)
+        XCTAssertTrue(app.staticTexts["Exactly the title identified by the notification route."].waitForExistence(timeout: 10))
+        tap(app.buttons["seerr.notification.route.close"], in: app)
+
+        try await sendEmbyFixture(nil, action: "disconnect", at: address)
+        let reconnected = try await receiveEmbyReceipt(from: address, timeout: 25) {
+            $0.connections > initial.connections && $0.socketProfiles == ["manager"]
+        }
+        XCTAssertEqual(reconnected.remoteCapabilities, [])
+        try await sendEmbyFixture(["MessageType": "MoonfinEvent", "Data": [
+            "type": "seerrNotification", "title": "Emby relay reconnected", "body": "There is no page to open."
+        ]], action: "frame", at: address)
+        XCTAssertTrue(app.staticTexts["Emby relay reconnected"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["seerr.notification.open"].exists)
+        tap(app.buttons["seerr.notification.dismiss"], in: app)
+
+        openTab("Settings", symbol: "gearshape", in: app)
+        let remote = app.switches["settings.receiveRemoteControl"]
+        for _ in 0..<6 where !remote.isHittable { app.swipeUp() }
+        XCTAssertTrue(remote.waitForExistence(timeout: 10), app.debugDescription)
+        let remoteSwitch = remote.switches.firstMatch.exists ? remote.switches.firstMatch : remote
+        XCTAssertEqual(remoteSwitch.value as? String, "0")
+        remoteSwitch.tap()
+        XCTAssertEqual(remoteSwitch.value as? String, "1")
+        let combined = try await receiveEmbyReceipt(from: address) {
+            $0.remoteCapabilities == [true] && $0.socketProfiles == ["manager"]
+        }
+        XCTAssertEqual(combined.sseRequests, 0)
+        try await sendEmbyFixture(["MessageType": "GeneralCommand", "Data": [
+            "Name": "DisplayMessage", "Arguments": ["Header": "Allowed remote command", "Text": "The same connection receives remote commands."]
+        ]], action: "frame", at: address)
+        let remoteNotice = app.alerts["Allowed remote command"]
+        XCTAssertTrue(remoteNotice.waitForExistence(timeout: 10))
+        tap(remoteNotice.buttons["OK"], in: app)
+        try await sendEmbyFixture(["MessageType": "MoonfinEvent", "Data": [
+            "type": "seerrNotification", "title": "Emby relay with remote enabled", "body": "One connection handles both."
+        ]], action: "frame", at: address)
+        XCTAssertTrue(app.staticTexts["Emby relay with remote enabled"].waitForExistence(timeout: 10))
+        tap(app.buttons["seerr.notification.dismiss"], in: app)
+
+        remoteSwitch.tap()
+        XCTAssertEqual(remoteSwitch.value as? String, "0")
+        let stoppedRemote = try await receiveEmbyReceipt(from: address) {
+            $0.remoteCapabilities == [true, false] && $0.socketProfiles == ["manager"]
+        }
+        XCTAssertEqual(stoppedRemote.sseRequests, 0)
+        let switchAccount = app.buttons["Switch or Add Account"]
+        for _ in 0..<6 where !switchAccount.isHittable { app.swipeDown() }
+        tap(switchAccount, in: app)
+        connect(.disabled, address: input, in: app, provider: "Emby")
+        openDiscoverSettings(in: app)
+        XCTAssertFalse(app.buttons["seerr.notifications.settings"].exists)
+        try await sendEmbyFixture(["MessageType": "MoonfinEvent", "Data": [
+            "type": "seerrNotification", "title": "Previous Emby profile only", "route": "/seerr/requests"
+        ]], action: "frame", at: address)
+        let switched = try await receiveEmbyReceipt(from: address) { $0.socketProfiles.isEmpty }
+        XCTAssertFalse(app.staticTexts["Previous Emby profile only"].exists)
+        XCTAssertEqual(switched.sseRequests, 0)
+        XCTAssertEqual(switched.remoteCapabilities, [true, false])
+        XCTAssertEqual(switched.rejectedNotifications, 0)
+        XCTAssertTrue(switched.calls.allSatisfy { !$0.hasPrefix("disabled ") })
+    }
+
+    private struct EmbyReceipt: Decodable {
+        let posts: [[String: Bool]]
+        let calls: [String]
+        let socketProfiles: [String]
+        let connections: Int
+        let keepAlives: Int
+        let remoteCapabilities: [Bool]
+        let sseRequests: Int
+        let rejectedNotifications: Int
+    }
+
+    private func receiveEmbyReceipt(from address: URL, timeout: Int = 12,
+                                    matching: (EmbyReceipt) -> Bool) async throws -> EmbyReceipt {
+        var lastReceipt: EmbyReceipt?
+        for _ in 0..<(timeout * 4) {
+            let (data, _) = try await URLSession.shared.data(from: address.appending(path: "fixture/receipt"))
+            let receipt = try JSONDecoder().decode(EmbyReceipt.self, from: data)
+            if matching(receipt) { return receipt }
+            lastReceipt = receipt
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        XCTFail("The Emby fixture did not reach the expected state. \(String(describing: lastReceipt))")
+        throw ReceiptError.timeout
+    }
+
+    private func sendEmbyFixture(_ fields: [String: Any]?, action: String, at address: URL) async throws {
+        var request = URLRequest(url: address.appending(path: "fixture/" + action))
+        request.httpMethod = "POST"
+        if let fields { request.httpBody = try JSONSerialization.data(withJSONObject: fields) }
+        let (_, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+    }
+
     private enum Profile: String { case manager, disabled }
 
     private struct Receipt: Decodable {
@@ -250,7 +383,11 @@ final class SeerrNotificationsUITests: XCTestCase {
     }
 
     @MainActor
-    private func connect(_ profile: Profile, address: String, in app: XCUIApplication) {
+    private func connect(_ profile: Profile, address: String, in app: XCUIApplication, provider: String? = nil) {
+        if let provider {
+            tap(app.buttons["login.type"], in: app, scroll: true)
+            tap(app.buttons[provider], in: app)
+        }
         let server = app.textFields["login.address"]
         for _ in 0..<35 {
             if server.exists { break }

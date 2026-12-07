@@ -112,7 +112,9 @@ struct MoonfinLibraryShell: View {
         }
             .modifier(ServerMessagesHost(
                 session: session, companion: moonbaseEndpoint,
-                allowed: !kidsModePolicy.enabled, playerPresented: playback != nil
+                allowed: !kidsModePolicy.enabled, playerPresented: playback != nil,
+                embyRemoteControl: session?.kind == .emby && remoteControlActive,
+                onRemoteControl: handleRemoteControl
             ))
             .environment(\.kidsModePolicy, kidsModePolicy)
             .environment(\.releaseCalendarPlayback, releaseCalendarPlayback)
@@ -163,7 +165,7 @@ struct MoonfinLibraryShell: View {
             }
             .onDisappear { watchParties?.disconnect() }
             .task(id: remoteControlActive) {
-                if remoteControlActive, let remoteClient {
+                if remoteControlActive, let remoteClient, remoteClient.server.session.kind == .jellyfin {
                     await remoteClient.listen(deliver: handleRemoteControl)
                 }
             }

@@ -169,6 +169,8 @@ Run `python3 native-apple/Integration/run-seerr-request-management-fixture.py` a
 
 Run `python3 native-apple/Integration/run-seerr-notifications-fixture.py` and set `TEST_RUNNER_MOONFIN_SEERR_NOTIFICATIONS_FIXTURE_URL` to the printed loopback URL for `MoonfinNativeUITests/SeerrNotificationsUITests`. Run each case separately with a fresh fixture and a fresh iPhone simulator for the iOS permission prompt. `testFirstEnabledSeerrPreferenceDeliversAndOpensASystemNotification` grants permission and opens the reported title from Notification Center. `testSavesActiveProfileNotificationsAndOpensOnlyAuthorizedForegroundRoutes` declines permission and checks that the companion still saves preferences, opens authorized in-app routes, and cancels its stream after a profile change.
 
+Run `python3 native-apple/Integration/run-emby-seerr-notifications-fixture.py` and set `TEST_RUNNER_MOONFIN_EMBY_SEERR_NOTIFICATIONS_FIXTURE_URL` for `SeerrNotificationsUITests/testEmbyRelaysSeerrEventsWithoutOptingIntoRemoteControl`. Use a fresh iPhone simulator with remote control off. The loopback fixture verifies the authenticated Emby session WebSocket through a proxy prefix, profile-scoped notification preferences and routes, and reconnects. The same socket accepts remote commands after enabling Receive Remote Control.
+
 ## Release calendar progress fixture
 
 Run `python3 native-apple/Integration/run-release-calendar-fixture.py` and set `TEST_RUNNER_MOONFIN_RELEASE_CALENDAR_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/ReleaseCalendarProgressUITests`. The signed-in fixture opens Calendar with Seerr Discover disabled, exercises My Shows and verifies that Spoiler Safe hides title and plot in both the agenda and episode details.

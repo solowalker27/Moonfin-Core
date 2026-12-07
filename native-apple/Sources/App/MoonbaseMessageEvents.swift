@@ -9,6 +9,7 @@ enum MoonbaseMessageEvents {
     }
 
     static func request(for server: MediaServer) throws -> URLRequest {
+        guard server.session.kind == .jellyfin else { throw MediaServerError.invalidURL }
         var request = try server.request(path: ["Moonfin", "Settings", "Stream"])
         request.timeoutInterval = 75
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
@@ -22,8 +23,20 @@ enum MoonbaseMessageEvents {
 
     static func event(_ line: Data) -> Event? {
         guard line.count <= maximumLineLength, line.starts(with: "data:".utf8),
-              let payload = try? JSONSerialization.jsonObject(with: Data(line.dropFirst(5))) as? [String: Any],
-              let type = (payload["type"] ?? payload["Type"]) as? String else { return nil }
+              let payload = try? JSONSerialization.jsonObject(with: Data(line.dropFirst(5))) as? [String: Any] else { return nil }
+        return event(payload)
+    }
+
+    static func embyEvent(_ frame: Data) -> Event? {
+        guard frame.count <= maximumLineLength,
+              let envelope = try? JSONSerialization.jsonObject(with: frame) as? [String: Any],
+              envelope["MessageType"] as? String == "MoonfinEvent",
+              let payload = envelope["Data"] as? [String: Any] else { return nil }
+        return event(payload)
+    }
+
+    private static func event(_ payload: [String: Any]) -> Event? {
+        guard let type = (payload["type"] ?? payload["Type"]) as? String else { return nil }
         switch type {
         case "messagesChanged", "adminMessage": return .inboxChanged
         case "seerrNotification": return SeerrNotificationEvent(payload).map(Event.seerr)
