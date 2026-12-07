@@ -13,6 +13,23 @@ struct SmartDownloadEpisode: Decodable, Identifiable {
         }
     }
 
+    struct Source: Decodable {
+        let id: String?
+        let size: Int64?
+        let runtimeTicks: Int64?
+
+        enum CodingKeys: String, CodingKey {
+            case id = "Id", size = "Size", runtimeTicks = "RunTimeTicks"
+        }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            id = (try? fields.decode(String.self, forKey: .id)).flatMap { $0.isEmpty ? nil : $0 }
+            size = (try? fields.decode(Int64.self, forKey: .size)).flatMap { $0 > 0 ? $0 : nil }
+            runtimeTicks = try? fields.decode(Int64.self, forKey: .runtimeTicks)
+        }
+    }
+
     let id: String
     let title: String
     let season: Int?
@@ -24,9 +41,10 @@ struct SmartDownloadEpisode: Decodable, Identifiable {
     let productionYear: Int?
     let officialRating: String?
     let playback: Playback?
-    private let mediaSources: [PlaybackInformation.Source]?
+    private let mediaSources: [Source]?
 
-    var estimatedBytes: Int64? { mediaSources?.first?.size }
+    var preferredSource: Source? { mediaSources?.first }
+    var estimatedBytes: Int64? { preferredSource?.size }
 
     var presentationMetadata: DownloadPresentationMetadata? {
         DownloadPresentationMetadata(productionYear: productionYear, officialRating: officialRating)
@@ -125,7 +143,29 @@ struct SmartDownloadSubscription: Codable, Hashable, Identifiable {
 }
 
 struct SmartDownloadClient {
+    struct PreparedDownload {
+        let request: URLRequest
+        let mediaSourceID: String?
+        let quality: OfflineDownloadQuality
+        let estimatedBytes: Int64?
+
+        var useBackgroundTransfer: Bool { quality == .original }
+    }
+
     let server: MediaServer
+
+    func prepareDownload(_ episode: SmartDownloadEpisode, quality: OfflineDownloadQuality) throws -> PreparedDownload {
+        guard OfflineDownloadQuality.canTranscode(kind: server.session.kind, type: "Episode") else {
+            throw MediaServerError.invalidResponse
+        }
+        let source = episode.preferredSource
+        let mediaSourceID = quality == .original ? nil : source?.id
+        let request = try server.downloadRequest(for: episode.id, mediaSourceID: mediaSourceID, quality: quality)
+        let estimate = DownloadStoragePolicy.estimate(runtimeTicks: episode.runtimeTicks, sourceRuntimeTicks: source?.runtimeTicks,
+                                                      originalBytes: episode.estimatedBytes ?? 0, quality: quality)
+        return PreparedDownload(request: request, mediaSourceID: mediaSourceID, quality: quality,
+                                estimatedBytes: estimate > 0 ? estimate : nil)
+    }
 
     func episodes(for seriesID: String) async throws -> [SmartDownloadEpisode] {
         struct Page: Decodable {

@@ -154,6 +154,10 @@ Run `python3 native-apple/Integration/run-home-custom-rows-fixture.py` and set `
 
 Run `python3 native-apple/Integration/run-screensaver-artwork-fixture.py` and set `TEST_RUNNER_MOONFIN_SCREENSAVER_ARTWORK_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/ScreensaverArtworkUITests`. The fixture checks that a signed-in Preview requests a backdrop from the selected library.
 
+## Smart Downloads default quality fixture
+
+Run `python3 native-apple/Integration/run-smart-quality-fixture.py` and pass its loopback URL as `TEST_RUNNER_MOONFIN_SMART_QUALITY_FIXTURE_URL` to `MoonfinNativeUITests/SmartDownloadQualityUITests`. The live Jellyfin suite with `--smart-downloads` also verifies a Mobile MP4 and subsequent Original delivery.
+
 ## Download transfer queue fixture
 
 Run `python3 native-apple/Integration/run-download-queue-fixture.py` and pass its loopback URL as `TEST_RUNNER_MOONFIN_DOWNLOAD_QUEUE_FIXTURE_URL` to `MoonfinNativeUITests/DownloadQueueUITests`. The fixture holds one authenticated transfer while the signed app shows and cancels the second before making a media request.

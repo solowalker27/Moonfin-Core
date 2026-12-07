@@ -29,9 +29,14 @@ struct DownloadStoragePolicy {
     static func estimate(runtimeTicks: Int64?, sources: [MediaItem.Source], sourceID: String?,
                          quality: OfflineDownloadQuality) -> Int64 {
         let source = sources.first { $0.id == sourceID } ?? sources.first
-        let originalBytes = source?.mediaInformation?.size ?? 0
+        return estimate(runtimeTicks: runtimeTicks, sourceRuntimeTicks: source?.runtimeTicks,
+                        originalBytes: source?.mediaInformation?.size ?? 0, quality: quality)
+    }
+
+    static func estimate(runtimeTicks: Int64?, sourceRuntimeTicks: Int64?, originalBytes: Int64,
+                         quality: OfflineDownloadQuality) -> Int64 {
         guard let conversion = quality.conversion else { return originalBytes }
-        let ticks = [runtimeTicks, source?.runtimeTicks].compactMap { $0 }.first { $0 >= 10_000 }
+        let ticks = [runtimeTicks, sourceRuntimeTicks].compactMap { $0 }.first { $0 >= 10_000 }
         guard let ticks else { return originalBytes }
         let milliseconds = ticks / 10_000
         let bitRate = conversion.videoBitRate + conversion.audioBitRate

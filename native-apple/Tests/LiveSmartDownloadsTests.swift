@@ -153,6 +153,46 @@ final class LiveSmartDownloadsTests: XCTestCase {
     }
 
     @MainActor
+    func testRealJellyfinSmartDefaultMobileAppliesToANewTransferFromAnExistingSubscription() async throws {
+        let (server, series, episodes) = try await fixture(requireDisposableServer: true)
+        let session = server.session
+        let first = try XCTUnwrap(episodes.first { $0.season == 1 && $0.number == 1 })
+        let second = try XCTUnwrap(episodes.first { $0.season == 1 && $0.number == 2 })
+        _ = try await server.send(server.request(for: .played(first.id, enabled: false)))
+        _ = try await server.send(server.request(for: .played(second.id, enabled: false)))
+        let folder = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let previous = DownloadLibrary(folder: folder)
+        XCTAssertTrue(previous.configureSmartDownloads(seriesID: series.id, title: series.name, accountID: session.accountID,
+                                                       keepReady: 1, removeWatched: false, clearSkipped: false))
+        var preference = OfflineDownloadQuality.mobile360p
+        let background = RecordingTransport()
+        let library = DownloadLibrary(folder: folder, background: background, smartDownloadQuality: { preference })
+        XCTAssertEqual(library.smartSubscription(seriesID: series.id, accountID: session.accountID)?.keepReady, 1)
+        await library.refreshSmartDownloads(session: session)
+        XCTAssertTrue(background.requests.isEmpty, "A transcoded Smart Download must stay in the foreground transport")
+        let saved = try await waitForDownload(first.id, library: library, session: session, series: series, timeout: .seconds(45))
+        XCTAssertEqual(saved.quality, .mobile360p)
+        XCTAssertEqual(saved.automaticallyDownloaded, true)
+        XCTAssertEqual(saved.accountID, session.accountID)
+        let asset = AVURLAsset(url: library.file(for: saved))
+        let playable = try await asset.load(.isPlayable)
+        XCTAssertTrue(playable)
+        let video = try await asset.loadTracks(withMediaType: .video)
+        let track = try XCTUnwrap(video.first)
+        let description = try await track.load(.formatDescriptions).first
+        XCTAssertEqual(description.map(CMFormatDescriptionGetMediaSubType), kCMVideoCodecType_H264)
+        let size = try await track.load(.naturalSize)
+        XCTAssertLessThanOrEqual(size.width, 640)
+
+        preference = .original
+        await library.refreshSmartDownloads(session: session, recentlyFinishedItemID: first.id)
+        XCTAssertEqual(background.requests.map { $0.url?.path }, ["/Items/\(second.id)/Download"])
+        XCTAssertEqual(library.items(for: session.accountID).first?.quality, .mobile360p)
+        library.cancel("\(session.accountID)|\(second.id)", for: session.accountID)
+    }
+
+    @MainActor
     func testRewatchOnlyOffersACompletedSeriesAndStartsFromItsFirstEpisode() async throws {
         let (server, series, episodes) = try await fixture(requireDisposableServer: true)
         let first = try XCTUnwrap(episodes.first { $0.season == 1 && $0.number == 1 })
@@ -209,10 +249,11 @@ final class LiveSmartDownloadsTests: XCTestCase {
 
     @MainActor
     private func waitForDownload(
-        _ itemID: String, library: DownloadLibrary, session: ServerSession, series: MediaItem
+        _ itemID: String, library: DownloadLibrary, session: ServerSession, series: MediaItem,
+        timeout: Duration = .seconds(20)
     ) async throws -> DownloadedMedia {
         let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(20)
+        let deadline = clock.now + timeout
         while clock.now < deadline {
             if let file = library.items(for: session.accountID).first(where: { $0.itemID == itemID }) {
                 return file
@@ -223,6 +264,14 @@ final class LiveSmartDownloadsTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(100))
         }
         throw DownloadFailure(description: "Moonfin did not complete the fixture episode download.")
+    }
+
+    @MainActor
+    private final class RecordingTransport: BackgroundDownloadTransport {
+        private(set) var requests: [URLRequest] = []
+        func connect(receive: @escaping (BackgroundDownloadEvent) -> Void) {}
+        func start(_ request: URLRequest, id: UUID) { requests.append(request) }
+        func cancel(_ id: UUID) {}
     }
 
     private struct DownloadFailure: LocalizedError {

@@ -3,6 +3,12 @@ import Foundation
 enum OfflineDownloadQuality: String, CaseIterable, Codable, Identifiable, Sendable {
     case original, high1080p, medium720p, low480p, mobile360p
 
+    static let smartDefaultKey = "defaultDownloadQuality"
+
+    static func smartDefault(_ stored: String?) -> Self {
+        stored.flatMap(Self.init(rawValue:)) ?? .original
+    }
+
     var id: Self { self }
 
     var title: String {

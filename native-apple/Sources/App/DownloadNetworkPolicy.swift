@@ -36,6 +36,13 @@ struct DownloadSettingsView: View {
     @AppStorage(DownloadNetworkPolicy.wifiOnlyKey) private var wifiOnly = false
     @AppStorage(DownloadStoragePolicy.limitMBKey) private var storageLimitMB = 0
     @AppStorage(DownloadQueuePolicy.preferenceKey) private var maximumConcurrent = DownloadQueuePolicy.defaultLimit
+    @AppStorage(OfflineDownloadQuality.smartDefaultKey) private var smartDefaultQuality = OfflineDownloadQuality.original.rawValue
+
+    private var qualitySelection: Binding<OfflineDownloadQuality> {
+        Binding(get: { OfflineDownloadQuality.smartDefault(smartDefaultQuality) }, set: { quality in
+            smartDefaultQuality = quality.rawValue
+        })
+    }
 
     private var concurrencySelection: Binding<Int> {
         Binding(get: { DownloadQueuePolicy.effectiveLimit(maximumConcurrent) }, set: { limit in
@@ -46,6 +53,19 @@ struct DownloadSettingsView: View {
 
     var body: some View {
         Form {
+            Section {
+                Picker("Default Download Quality", selection: qualitySelection) {
+                    ForEach(OfflineDownloadQuality.allCases) { quality in
+                        Text(quality.title).tag(quality)
+                    }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("settings.downloads.defaultQuality")
+            } header: {
+                Text("Quality")
+            } footer: {
+                Text("Smart Downloads uses this quality for new episodes. Transcoded episodes download while Moonfin is open.")
+            }
             Section("Network") {
                 Toggle("Wi-Fi Only Downloads", isOn: $wifiOnly)
                     .accessibilityIdentifier("settings.downloads.wifiOnly")

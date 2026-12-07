@@ -119,6 +119,7 @@ final class DownloadLibrary {
     private let storageLimit: () -> Int
     private let maximumConcurrent: () -> Int
     private let progressTime: () -> TimeInterval
+    private let smartDownloadQuality: () -> OfflineDownloadQuality
     @ObservationIgnored private var transferSamplers: [String: DownloadTransferProgressSampler] = [:]
     @ObservationIgnored private var transferRateExpiry: Task<Void, Never>?
     @ObservationIgnored private var wifiObservation: Task<Void, Never>?
@@ -156,6 +157,9 @@ final class DownloadLibrary {
                   storageLimit: { UserDefaults.standard.integer(forKey: DownloadStoragePolicy.limitMBKey) },
                   maximumConcurrent: {
                       UserDefaults.standard.object(forKey: DownloadQueuePolicy.preferenceKey) as? Int ?? DownloadQueuePolicy.defaultLimit
+                  },
+                  smartDownloadQuality: {
+                      OfflineDownloadQuality.smartDefault(UserDefaults.standard.string(forKey: OfflineDownloadQuality.smartDefaultKey))
                   })
     }
 
@@ -163,13 +167,15 @@ final class DownloadLibrary {
          wifiOnly: @escaping () -> Bool = { false }, wifiUpdates: AsyncStream<Bool>? = nil,
          storageLimit: @escaping () -> Int = { 0 },
          maximumConcurrent: @escaping () -> Int = { DownloadQueuePolicy.defaultLimit },
-         progressTime: @escaping () -> TimeInterval = { Date.now.timeIntervalSinceReferenceDate }) {
+         progressTime: @escaping () -> TimeInterval = { Date.now.timeIntervalSinceReferenceDate },
+         smartDownloadQuality: @escaping () -> OfflineDownloadQuality = { .original }) {
         self.folder = folder
         self.background = background
         self.wifiOnly = wifiOnly
         self.storageLimit = storageLimit
         self.maximumConcurrent = maximumConcurrent
         self.progressTime = progressTime
+        self.smartDownloadQuality = smartDownloadQuality
         let fileManager = FileManager.default
         do {
             try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -956,7 +962,7 @@ final class DownloadLibrary {
                     try Task.checkCancellation()
                     updateSmartDownloads(
                         seriesID: subscription.seriesID, accountID: accountID, episodes: episodes,
-                        server: client.server, playingItemID: playingItemID
+                        client: client, playingItemID: playingItemID
                     )
                 } catch where Task.isCancelled {
                     return
@@ -969,7 +975,7 @@ final class DownloadLibrary {
 
     private func updateSmartDownloads(
         seriesID: String, accountID: String, episodes: [SmartDownloadEpisode],
-        server: MediaServer, playingItemID: String?
+        client: SmartDownloadClient, playingItemID: String?
     ) {
         guard let subscription = smartSubscription(seriesID: seriesID, accountID: accountID) else { return }
         let files = items(for: accountID)
@@ -998,14 +1004,16 @@ final class DownloadLibrary {
         for file in files where file.bookmarkPendingSync != true && file.itemID.map(removable.contains) == true {
             removeFile(file)
         }
+        let quality = smartDownloadQuality()
         for episode in plan.toQueue {
             do {
-                let request = try server.downloadRequest(for: episode.id)
+                let prepared = try client.prepareDownload(episode, quality: quality)
                 download(
-                    itemID: episode.id, title: episode.title, accountID: accountID, request: request,
+                    itemID: episode.id, title: episode.title, accountID: accountID, request: prepared.request,
                     runtimeTicks: episode.runtimeTicks, mediaType: "Episode", seriesID: seriesID, automatic: true,
                     episodeMetadata: DownloadEpisodeMetadata(seriesName: subscription.title, season: episode.season, episode: episode.number),
-                    presentationMetadata: episode.presentationMetadata, estimatedBytes: episode.estimatedBytes
+                    mediaSourceID: prepared.mediaSourceID, quality: prepared.quality, useBackgroundTransfer: prepared.useBackgroundTransfer,
+                    presentationMetadata: episode.presentationMetadata, estimatedBytes: prepared.estimatedBytes
                 )
             } catch {
                 smartErrors[accountID, default: [:]][seriesID] = error.localizedDescription
