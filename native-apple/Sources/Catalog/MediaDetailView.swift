@@ -206,98 +206,82 @@ struct MediaDetailView: View {
         download?(selected, quality)
     }
 
-    @ViewBuilder private var detailScroll: some View {
+    private var detailScroll: MediaDetailLayout {
+        MediaDetailLayout(style: detailStyle,
+                          classic: { AnyView(stackedDetail(classicStacks: $0)) },
+                          premiere: { AnyView(premiereDetail(height: $0, showsScrollControl: $1)) },
+                          content: otherDetailLayouts)
+    }
+
+    private func otherDetailLayouts() -> AnyView {
+        switch detailStyle {
+        case .modern: return AnyView(modernDetail)
+        case .spotlight: return AnyView(spotlightDetail)
+        case .quickLook:
+            guard let quickLookActions else { return AnyView(EmptyView()) }
+            return AnyView(quickLookDetail(quickLookActions))
+        case .frost: return AnyView(frostDetail)
+        case .classic, .nouveau, .minimalist, .stage, .premiere: return AnyView(stackedDetail())
+        }
+    }
+
+    private func stackedDetail(classicStacks: Bool = true) -> MediaDetailStackedScroll {
+        MediaDetailStackedScroll(header: header(classicStacks: classicStacks),
+                                 children: current.hasChildren ? AnyView(childSection) : nil,
+                                 sections: detailStyle == .minimalist ? AnyView(minimalistDetails) : AnyView(additionalSections))
+    }
+
+    private func header(classicStacks: Bool) -> AnyView {
+        let content: AnyView
         switch detailStyle {
         case .classic:
-            GeometryReader { geometry in
-                let stacks = geometry.size.width < 700 || dynamicTypeSize.isAccessibilitySize
-                detailScroll(classicStacks: stacks)
-            }
-        case .premiere:
-            GeometryReader { geometry in
-                #if os(tvOS)
-                let fillsViewport = true
-                #else
-                let fillsViewport = geometry.size.width > geometry.size.height
-                #endif
-                premiereDetail(height: NativeDetailStyle.premiereHeroHeight(for: geometry.size, fillsViewport: fillsViewport),
-                               showsScrollControl: fillsViewport)
-            }
-        case .modern:
-            modernDetail
-        case .spotlight:
-            spotlightDetail
-        case .quickLook:
-            if let quickLookActions { quickLookDetail(quickLookActions) }
-        case .frost:
-            frostDetail
-        case .nouveau, .minimalist, .stage:
-            detailScroll()
-        }
-    }
-
-    private func detailScroll(classicStacks: Bool = true) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                header(classicStacks: classicStacks).padding(.horizontal, CatalogLayout.inset)
-                if current.hasChildren { childSection }
-                if detailStyle == .minimalist { minimalistDetails }
-                else { additionalSections }
-            }
-            .padding(.vertical, CatalogLayout.inset)
-        }
-    }
-
-    private func header(classicStacks: Bool) -> some View {
-        Group {
-            switch detailStyle {
-            case .classic:
-                NativeTitleClassic(posterWidth: detailPosterWidth, summaryMinimum: 270, prefersStacked: classicStacks,
-                    poster: poster, summary: VStack(alignment: classicStacks ? .center : .leading, spacing: 15) {
-                        title
-                        titleMetadata
-                        playbackStatus
-                        overview
-                    }
-                    .frame(maxWidth: .infinity, alignment: classicStacks ? .center : .leading)
-                    .multilineTextAlignment(classicStacks ? .center : .leading),
-                    actions: VStack(spacing: 14) {
-                        actions
-                        additionalActions
-                    })
-            case .nouveau:
-                VStack(alignment: .leading, spacing: 15) {
-                    backdrop
+            content = AnyView(NativeTitleClassic(posterWidth: detailPosterWidth, summaryMinimum: 270, prefersStacked: classicStacks,
+                poster: poster, summary: VStack(alignment: classicStacks ? .center : .leading, spacing: 15) {
                     title
                     titleMetadata
                     playbackStatus
-                    actions
-                    additionalActions
                     overview
                 }
-            case .minimalist:
-                VStack(alignment: .leading, spacing: 15) {
-                    backdrop
+                .frame(maxWidth: .infinity, alignment: classicStacks ? .center : .leading)
+                .multilineTextAlignment(classicStacks ? .center : .leading),
+                actions: VStack(spacing: 14) {
+                    actions
+                    additionalActions
+                }))
+        case .nouveau:
+            content = AnyView(VStack(alignment: .leading, spacing: 15) {
+                backdrop
+                title
+                titleMetadata
+                playbackStatus
+                actions
+                additionalActions
+                overview
+            })
+        case .minimalist:
+            content = AnyView(VStack(alignment: .leading, spacing: 15) {
+                backdrop
+                title
+                playbackStatus
+                primaryPlaybackAction
+            })
+        case .stage:
+            content = AnyView(NativeTitleStage(posterWidth: detailPosterWidth, summaryMinimum: 270, poster: poster,
+                primary: primaryPlaybackAction, summary: VStack(alignment: .leading, spacing: 15) {
                     title
+                    titleMetadata
                     playbackStatus
-                    primaryPlaybackAction
-                }
-            case .stage:
-                NativeTitleStage(posterWidth: detailPosterWidth, summaryMinimum: 270, poster: poster,
-                    primary: primaryPlaybackAction, summary: VStack(alignment: .leading, spacing: 15) {
-                        title
-                        titleMetadata
-                        playbackStatus
-                        secondaryActions
-                        additionalActions
-                        overview
-                    })
-            case .modern, .spotlight, .premiere, .quickLook, .frost:
-                EmptyView()
-            }
+                    secondaryActions
+                    additionalActions
+                    overview
+                }))
+        case .modern, .spotlight, .premiere, .quickLook, .frost:
+            content = AnyView(EmptyView())
         }
         #if os(tvOS)
-        .focusSection()
+        return AnyView(content.focusSection())
+        #else
+        return content
         #endif
     }
 
@@ -305,7 +289,7 @@ struct MediaDetailView: View {
         ScrollViewReader { scroll in
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    premiereHero(height: height, showsScrollControl: showsScrollControl, scroll: scroll)
+                    AnyView(premiereHero(height: height, showsScrollControl: showsScrollControl, scroll: scroll))
                     VStack(alignment: .leading, spacing: 24) {
                         VStack(alignment: .leading, spacing: 15) {
                             additionalActions
@@ -391,7 +375,7 @@ struct MediaDetailView: View {
                 VStack(alignment: .leading, spacing: 12) { additionalActions }
                     .padding(.horizontal, CatalogLayout.inset)
                 titleTabs
-                selectedTitleContent
+                AnyView(selectedTitleContent)
             }
             .padding(.bottom, CatalogLayout.inset)
         }
@@ -583,7 +567,7 @@ struct MediaDetailView: View {
                 }
                 .padding(.horizontal, CatalogLayout.inset)
                 titleTabs
-                selectedTitleContent
+                AnyView(selectedTitleContent)
             }, actions: ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) { actionButtons }
                 ScrollView(.horizontal) {
@@ -853,11 +837,11 @@ struct MediaDetailView: View {
         #endif
     }
 
-    private var actions: some View {
-        ViewThatFits(in: .horizontal) {
+    private var actions: AnyView {
+        AnyView(ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) { actionButtons }
             VStack(alignment: .leading, spacing: 12) { actionButtons }
-        }
+        })
     }
 
     @ViewBuilder private var actionButtons: some View {
@@ -865,11 +849,11 @@ struct MediaDetailView: View {
         secondaryActionButtons
     }
 
-    private var secondaryActions: some View {
-        ViewThatFits(in: .horizontal) {
+    private var secondaryActions: AnyView {
+        AnyView(ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) { secondaryActionButtons }
             VStack(alignment: .leading, spacing: 12) { secondaryActionButtons }
-        }
+        })
     }
 
     @ViewBuilder private var primaryPlaybackAction: some View {
@@ -1205,6 +1189,52 @@ struct MediaDetailView: View {
             defer { updating = false }
             do { try await operation() }
             catch { message = error.localizedDescription }
+        }
+    }
+}
+
+// Each detail style has a separate type boundary so opening a title only instantiates its selected layout.
+private struct MediaDetailLayout: View {
+    let style: NativeDetailStyle
+    let classic: (Bool) -> AnyView
+    let premiere: (CGFloat, Bool) -> AnyView
+    let content: () -> AnyView
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        switch style {
+        case .classic:
+            GeometryReader { geometry in
+                classic(geometry.size.width < 700 || dynamicTypeSize.isAccessibilitySize)
+            }
+        case .premiere:
+            GeometryReader { geometry in
+                #if os(tvOS)
+                let fillsViewport = true
+                #else
+                let fillsViewport = geometry.size.width > geometry.size.height
+                #endif
+                premiere(NativeDetailStyle.premiereHeroHeight(for: geometry.size, fillsViewport: fillsViewport), fillsViewport)
+            }
+        default:
+            content()
+        }
+    }
+}
+
+private struct MediaDetailStackedScroll: View {
+    let header: AnyView
+    let children: AnyView?
+    let sections: AnyView
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                header.padding(.horizontal, CatalogLayout.inset)
+                if let children { children }
+                sections
+            }
+            .padding(.vertical, CatalogLayout.inset)
         }
     }
 }

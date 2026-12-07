@@ -779,6 +779,25 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts[movie].exists)
     }
 
+    #if os(iOS)
+    func testFeaturedTitleDetailsOpenAndPlayTheBundledVideo() {
+        continueAfterFailure = false
+        let app = launchDemo()
+        let featured = app.buttons["catalog.featured"]
+        XCTAssertTrue(featured.waitForExistence(timeout: timeout), app.debugDescription)
+        featured.tap()
+
+        let play = app.buttons["detail.play"]
+        XCTAssertTrue(play.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(app.staticTexts[movie].exists)
+        openAndCloseNativePlayback(in: app, play: play) {
+            XCTAssertTrue(app.buttons["playback.speed"].waitForExistence(timeout: timeout), app.debugDescription)
+        }
+        XCTAssertEqual(app.state, .runningForeground)
+        XCTAssertTrue(app.staticTexts[movie].exists)
+    }
+    #endif
+
     private func destination(_ name: String, in app: XCUIApplication) -> XCUIElement {
         let tab = app.tabBars.buttons[name].firstMatch
         return tab.exists ? tab : titledElement(name, in: app)
