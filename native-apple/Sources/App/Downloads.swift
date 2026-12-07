@@ -108,12 +108,21 @@ final class DownloadLibrary {
         var fileName: String?
     }
 
+    private struct WaitingDownload {
+        let id: String
+        let request: URLRequest
+        let useBackgroundTransfer: Bool
+    }
+
     private let background: (any BackgroundDownloadTransport)?
     private let wifiOnly: () -> Bool
     private let storageLimit: () -> Int
+    private let maximumConcurrent: () -> Int
     @ObservationIgnored private var wifiObservation: Task<Void, Never>?
     private var tasks: [String: Task<Void, Never>] = [:]
     private var transferDetails: [String: Transfer] = [:]
+    private var waitingDownloads: [WaitingDownload] = []
+    private var drainingDownloads = false
     private var pending: [UUID: PendingDownload] = [:]
     private var backgroundAttempts: [String: UUID] = [:]
     private var restoring: Set<UUID> = []
@@ -141,16 +150,21 @@ final class DownloadLibrary {
         self.init(folder: directory, background: demo ? nil : BackgroundDownloadSession.shared,
                   wifiOnly: { UserDefaults.standard.bool(forKey: DownloadNetworkPolicy.wifiOnlyKey) },
                   wifiUpdates: demo ? nil : OfflineDownloadConnection.changes(requiredInterface: .wifi),
-                  storageLimit: { UserDefaults.standard.integer(forKey: DownloadStoragePolicy.limitMBKey) })
+                  storageLimit: { UserDefaults.standard.integer(forKey: DownloadStoragePolicy.limitMBKey) },
+                  maximumConcurrent: {
+                      UserDefaults.standard.object(forKey: DownloadQueuePolicy.preferenceKey) as? Int ?? DownloadQueuePolicy.defaultLimit
+                  })
     }
 
     init(folder: URL, background: (any BackgroundDownloadTransport)? = nil,
          wifiOnly: @escaping () -> Bool = { false }, wifiUpdates: AsyncStream<Bool>? = nil,
-         storageLimit: @escaping () -> Int = { 0 }) {
+         storageLimit: @escaping () -> Int = { 0 },
+         maximumConcurrent: @escaping () -> Int = { DownloadQueuePolicy.defaultLimit }) {
         self.folder = folder
         self.background = background
         self.wifiOnly = wifiOnly
         self.storageLimit = storageLimit
+        self.maximumConcurrent = maximumConcurrent
         let fileManager = FileManager.default
         do {
             try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -217,14 +231,30 @@ final class DownloadLibrary {
             let used = total.addingReportingOverflow(item.localFileSize(in: folder) ?? 0)
             return used.overflow ? Int64.max : used.partialValue
         }
-        if policy.admits(completedBytes: completedBytes, reservations: transferDetails.values.compactMap(\.estimatedBytes),
+        let waiting = Set(waitingDownloads.map(\.id))
+        let reservations = transferDetails.values.compactMap { active in
+            active.id != transfer.id && !waiting.contains(active.id) ? active.estimatedBytes : nil
+        }
+        if policy.admits(completedBytes: completedBytes, reservations: reservations,
                          estimatedBytes: transfer.estimatedBytes ?? 0) { return true }
         recordFailure(String(localized: "Storage limit reached. Free up space or increase the limit."), for: transfer)
         return false
     }
 
     func transferIDs(for accountID: String) -> [String] {
-        transferDetails.values.filter { $0.accountID == accountID }.map(\.id).sorted()
+        let queued = waitingDownloads.map(\.id).filter { transferDetails[$0]?.accountID == accountID }
+        let queuedIDs = Set(queued)
+        let running = transferDetails.values.filter { $0.accountID == accountID && !queuedIDs.contains($0.id) }
+            .map(\.id).sorted()
+        return running + queued
+    }
+
+    func isQueued(_ id: String, accountID: String) -> Bool {
+        transferDetails[id]?.accountID == accountID && waitingDownloads.contains { $0.id == id }
+    }
+
+    func downloadConcurrencyChanged() {
+        startWaitingDownloads()
     }
 
     func items(for accountID: String) -> [DownloadedMedia] {
@@ -287,13 +317,11 @@ final class DownloadLibrary {
             return
         }
         let isLocal = request.url?.isFileURL == true
-        let policy = networkPolicy
-        guard isLocal || admitsRemoteDownload(using: policy, automatic: automatic) else { return }
+        guard isLocal || admitsRemoteDownload(using: networkPolicy, automatic: automatic) else { return }
         let localSize = request.url.flatMap { url in
             url.isFileURL ? (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize.map(Int64.init) : nil
         }
         let estimate = localSize ?? estimatedBytes
-        let request = isLocal ? request : policy.applyingRestriction(to: request)
 
         let savedChapters = PlaybackNavigationMetadata(chapters: chapters,
             runtime: runtimeTicks.flatMap { $0 > 0 ? Double($0) / 10_000_000 : nil }).chapters
@@ -305,8 +333,40 @@ final class DownloadLibrary {
                                 coverArtwork: AudiobookArtwork.validated(coverArtwork),
                                 presentationMetadata: presentationMetadata, estimatedBytes: estimate,
                                 downloadFileItemID: downloadFileItemID)
-        guard admitsStorage(for: transfer) else { return }
         begin(transfer)
+        waitingDownloads.append(WaitingDownload(id: id, request: request, useBackgroundTransfer: useBackgroundTransfer))
+        startWaitingDownloads()
+    }
+
+    private func startWaitingDownloads() {
+        guard !drainingDownloads else { return }
+        drainingDownloads = true
+        defer { drainingDownloads = false }
+        let limit = DownloadQueuePolicy.effectiveLimit(maximumConcurrent())
+        while !waitingDownloads.isEmpty && transferDetails.count - waitingDownloads.count < limit {
+            let next = waitingDownloads.removeFirst()
+            guard let transfer = transferDetails[next.id] else { continue }
+            start(transfer, request: next.request, useBackgroundTransfer: next.useBackgroundTransfer)
+        }
+    }
+
+    private func whileHoldingDownloads(_ operation: () -> Void) {
+        let wasDraining = drainingDownloads
+        drainingDownloads = true
+        operation()
+        drainingDownloads = wasDraining
+        startWaitingDownloads()
+    }
+
+    private func start(_ transfer: Transfer, request: URLRequest, useBackgroundTransfer: Bool) {
+        let id = transfer.id
+        let isLocal = request.url?.isFileURL == true
+        let policy = networkPolicy
+        guard (isLocal || admitsRemoteDownload(using: policy, automatic: transfer.automatic)), admitsStorage(for: transfer) else {
+            end(transfer)
+            return
+        }
+        let request = isLocal ? request : policy.applyingRestriction(to: request)
         if !isLocal, useBackgroundTransfer, let background, canUseBackgroundTransfer(for: request) {
             do {
                 let attempt = UUID()
@@ -369,23 +429,26 @@ final class DownloadLibrary {
         transferDetails[transfer.id] = nil
         transferProgress[transfer.id] = nil
         tasks[transfer.id] = nil
+        startWaitingDownloads()
     }
 
     private func receive(_ event: BackgroundDownloadEvent) {
         switch event {
         case .recovered(let nativeIDs):
-            for attempt in restoring.subtracting(nativeIDs) {
-                guard let record = pending[attempt] else { continue }
-                do {
-                    guard let name = record.fileName else { throw URLError(.networkConnectionLost) }
-                    try finishDownload(record.transfer, source: nil, fileName: name, copy: false)
-                } catch {
-                    recordFailure(error, for: record.transfer)
+            whileHoldingDownloads {
+                for attempt in restoring.subtracting(nativeIDs) {
+                    guard let record = pending[attempt] else { continue }
+                    do {
+                        guard let name = record.fileName else { throw URLError(.networkConnectionLost) }
+                        try finishDownload(record.transfer, source: nil, fileName: name, copy: false)
+                    } catch {
+                        recordFailure(error, for: record.transfer)
+                    }
+                    endBackground(record)
                 }
-                endBackground(record)
+                for id in nativeIDs where pending[id] == nil { background?.cancel(id) }
+                restoring.removeAll()
             }
-            for id in nativeIDs where pending[id] == nil { background?.cancel(id) }
-            restoring.removeAll()
         case .progress(let attempt, let received, let expected):
             guard let record = pending[attempt], backgroundAttempts[record.transfer.id] == attempt else { return }
             transferProgress[record.transfer.id] = expected > 0 ? Double(max(0, min(received, expected))) / Double(expected) : nil
@@ -415,10 +478,11 @@ final class DownloadLibrary {
         pending = updated
     }
 
-    private func endBackground(_ record: PendingDownload) {
+    private func endBackground(_ record: PendingDownload, cancelTask: Bool = false) {
         do { try setPending(record, active: false) }
         catch { self.error = error.localizedDescription }
         backgroundAttempts[record.transfer.id] = nil
+        if cancelTask { background?.cancel(record.attempt) }
         end(record.transfer)
     }
 
@@ -636,7 +700,14 @@ final class DownloadLibrary {
     }
 
     func cancelAllTransfers(for accountID: String) {
-        transferIDs(for: accountID).forEach { cancel($0) }
+        whileHoldingDownloads {
+            transferIDs(for: accountID).forEach { cancel($0) }
+        }
+    }
+
+    func cancel(_ id: String, for accountID: String) {
+        guard transferDetails[id]?.accountID == accountID else { return }
+        cancel(id)
     }
 
     func cancel(_ id: String) {
@@ -648,9 +719,11 @@ final class DownloadLibrary {
     }
 
     private func cancelTransfer(_ id: String) {
-        if let attempt = backgroundAttempts[id], let record = pending[attempt] {
-            endBackground(record)
-            background?.cancel(attempt)
+        if let index = waitingDownloads.firstIndex(where: { $0.id == id }), let transfer = transferDetails[id] {
+            waitingDownloads.remove(at: index)
+            end(transfer)
+        } else if let attempt = backgroundAttempts[id], let record = pending[attempt] {
+            endBackground(record, cancelTask: true)
         } else {
             tasks[id]?.cancel()
         }
@@ -794,7 +867,9 @@ final class DownloadLibrary {
         let automatic = transferDetails.values.filter {
             $0.accountID == accountID && $0.seriesID == seriesID && $0.automatic
         }
-        for transfer in automatic { cancelTransfer(transfer.id) }
+        whileHoldingDownloads {
+            for transfer in automatic { cancelTransfer(transfer.id) }
+        }
         return true
     }
 

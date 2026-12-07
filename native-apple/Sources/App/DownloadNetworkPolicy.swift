@@ -32,14 +32,32 @@ struct DownloadNetworkPolicy {
 }
 
 struct DownloadSettingsView: View {
+    @Environment(DownloadLibrary.self) private var downloads
     @AppStorage(DownloadNetworkPolicy.wifiOnlyKey) private var wifiOnly = false
     @AppStorage(DownloadStoragePolicy.limitMBKey) private var storageLimitMB = 0
+    @AppStorage(DownloadQueuePolicy.preferenceKey) private var maximumConcurrent = DownloadQueuePolicy.defaultLimit
+
+    private var concurrencySelection: Binding<Int> {
+        Binding(get: { DownloadQueuePolicy.effectiveLimit(maximumConcurrent) }, set: { limit in
+            maximumConcurrent = limit
+            downloads.downloadConcurrencyChanged()
+        })
+    }
 
     var body: some View {
         Form {
             Section("Network") {
                 Toggle("Wi-Fi Only Downloads", isOn: $wifiOnly)
                     .accessibilityIdentifier("settings.downloads.wifiOnly")
+            }
+            Section("Transfers") {
+                Picker("Concurrent Downloads", selection: concurrencySelection) {
+                    ForEach(DownloadQueuePolicy.options, id: \.self) { count in
+                        Text(count.formatted()).tag(count)
+                    }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("settings.downloads.maximumConcurrent")
             }
             Section("Storage") {
                 Picker("Storage Limit", selection: $storageLimitMB) {

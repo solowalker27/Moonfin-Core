@@ -60,7 +60,7 @@ final class DownloadStorageCapTests: XCTestCase {
         XCTAssertEqual(transport.started.count, 2)
 
         let reconnected = Transport()
-        let restored = DownloadLibrary(folder: folder, background: reconnected, storageLimit: { 1 })
+        let restored = DownloadLibrary(folder: folder, background: reconnected, storageLimit: { 1 }, maximumConcurrent: { 3 })
         reconnected.emit(.recovered(Set(transport.started.map(\.id))))
         XCTAssertEqual(restored.transferIDs(for: account), ["\(account)|legacy"])
         XCTAssertEqual(restored.transferIDs(for: foreignAccount), ["\(foreignAccount)|manual"])

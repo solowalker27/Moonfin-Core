@@ -29,7 +29,7 @@ final class DownloadWiFiPolicyTests: XCTestCase {
         let transport = Transport()
         let library = DownloadLibrary(folder: folder, background: transport,
                                       wifiOnly: { defaults.bool(forKey: DownloadNetworkPolicy.wifiOnlyKey) },
-                                      wifiUpdates: updates)
+                                      wifiUpdates: updates, maximumConcurrent: { 3 })
         let server = makeServer()
         let account = server.session.accountID
         let manual = try server.downloadRequest(for: "manual")

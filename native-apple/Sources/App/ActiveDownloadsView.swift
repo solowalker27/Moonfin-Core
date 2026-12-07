@@ -35,7 +35,13 @@ struct ActiveDownloadsView: View {
         List(transfers, id: \.self) { id in
             let title = library.transfers[id, default: "Downloading"]
             HStack {
-                if let fraction = library.transferProgress[id] {
+                if library.isQueued(id, accountID: accountID) {
+                    VStack(alignment: .leading) {
+                        Text(title)
+                        Text("Queued").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                } else if let fraction = library.transferProgress[id] {
                     ProgressView(value: fraction) { Text(title) }
                 } else {
                     ProgressView()
@@ -43,7 +49,7 @@ struct ActiveDownloadsView: View {
                     Spacer()
                 }
                 Button("Cancel", systemImage: "xmark.circle", role: .destructive) {
-                    library.cancel(id)
+                    library.cancel(id, for: accountID)
                 }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
