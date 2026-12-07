@@ -83,6 +83,14 @@ struct PlexMoonbaseCompanion: Sendable {
         return (data, response)
     }
 
+    static func stream(for request: URLRequest) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let response = response as? HTTPURLResponse, response.url == request.url else {
+            throw MediaServerError.invalidResponse
+        }
+        return (bytes, response)
+    }
+
     func send(_ path: [String], method: String, body: Data?, account: ServerSession) async throws -> (Data, HTTPURLResponse)? {
         guard account.kind == .plex, let cloudToken = account.plexHome?.cloudToken, !cloudToken.isEmpty,
               !account.token.isEmpty, account.token != cloudToken else { return nil }

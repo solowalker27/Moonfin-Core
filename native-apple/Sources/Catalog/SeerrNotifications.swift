@@ -53,22 +53,31 @@ struct SeerrNotificationAccess: Sendable {
     let client: SeerrNotificationClient
     let user: SeerrIssueUser
 
-    var seerr: SeerrClient { SeerrClient(server: client.server) }
+    var seerr: SeerrClient { SeerrClient(server: client.server, companion: client.companion) }
+
+    var preferenceStorageScope: String {
+        let profile = "\(client.server.session.accountID)#seerr:\(user.id)"
+        guard let companion = client.companion else { return profile }
+        return "\(profile)#moonbase:\(companion.baseURL.absoluteString)"
+    }
 }
 
 struct SeerrNotificationClient: Sendable {
     let server: MediaServer
+    var companion: PlexMoonbaseEndpoint? = nil
+
+    private var connection: MoonbaseFeatureConnection { MoonbaseFeatureConnection(server: server, companion: companion) }
 
     private var canRequest: Bool {
-        [.jellyfin, .emby].contains(server.session.kind) && !server.session.token.isEmpty
+        !server.session.token.isEmpty && (server.session.kind != .plex || companion != nil)
     }
 
     func access() async -> SeerrNotificationAccess? {
-        guard canRequest, let ping = try? server.request(path: ["Moonfin", "Ping"]),
-              let data = try? await server.send(ping), !Task.isCancelled,
+        guard canRequest, let ping = try? connection.request(path: ["Moonfin", "Ping"]),
+              let data = try? await connection.send(ping), !Task.isCancelled,
               let capability = try? JSONDecoder().decode(SeerrNotificationCapability.self, from: data),
               capability.isAvailable else { return nil }
-        let seerr = SeerrClient(server: server)
+        let seerr = SeerrClient(server: server, companion: companion)
         guard let status = try? await seerr.establishAccount(), !Task.isCancelled,
               status.enabled == true, status.authenticated == true,
               let user = try? await seerr.send(.issueUser, as: SeerrIssueUser.self), !Task.isCancelled,
@@ -79,19 +88,19 @@ struct SeerrNotificationClient: Sendable {
     func preferencesRequest(saving preferences: SeerrNotificationPreferences? = nil) throws -> URLRequest {
         guard canRequest else { throw MediaServerError.http(403) }
         let body = try preferences.map { try JSONEncoder().encode($0) }
-        return try server.request(path: ["Moonfin", "Notifications", "Prefs"],
+        return try connection.request(path: ["Moonfin", "Notifications", "Prefs"],
                                   method: body == nil ? "GET" : "POST", body: body)
     }
 
     func preferences() async throws -> SeerrNotificationPreferences {
-        let data = try await server.send(preferencesRequest())
+        let data = try await connection.send(preferencesRequest())
         try Task.checkCancellation()
         return try JSONDecoder().decode(SeerrNotificationPreferences.self, from: data)
     }
 
     func save(_ preferences: SeerrNotificationPreferences) async throws {
         try Task.checkCancellation()
-        _ = try await server.send(preferencesRequest(saving: preferences))
+        _ = try await connection.send(preferencesRequest(saving: preferences))
         try Task.checkCancellation()
     }
 }

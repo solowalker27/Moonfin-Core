@@ -6,11 +6,19 @@ import UserNotifications
 struct SeerrSystemNotificationScope: Hashable, Sendable {
     let accountID: String
     let seerrUserID: Int
+    let companionURL: URL?
+
+    init(accountID: String, seerrUserID: Int, companionURL: URL? = nil) {
+        self.accountID = accountID
+        self.seerrUserID = seerrUserID
+        self.companionURL = companionURL
+    }
 }
 
 extension SeerrNotificationAccess {
     var systemNotificationScope: SeerrSystemNotificationScope {
-        SeerrSystemNotificationScope(accountID: client.server.session.accountID, seerrUserID: user.id)
+        SeerrSystemNotificationScope(accountID: client.server.session.accountID, seerrUserID: user.id,
+                                     companionURL: client.companion?.baseURL)
     }
 }
 
@@ -41,8 +49,15 @@ struct SeerrSystemNotificationPayload: Identifiable, Sendable {
         } else {
             requestID = nil
         }
+        let companionURL: URL?
+        if let storedCompanion = fields["companionURL"] {
+            guard let address = storedCompanion as? String, let companion = try? PlexMoonbaseEndpoint(address) else { return nil }
+            companionURL = companion.baseURL
+        } else {
+            companionURL = nil
+        }
         id = identifier
-        scope = SeerrSystemNotificationScope(accountID: accountID, seerrUserID: userID)
+        scope = SeerrSystemNotificationScope(accountID: accountID, seerrUserID: userID, companionURL: companionURL)
     }
 
     func route(authorizedFor activeScope: SeerrSystemNotificationScope) -> SeerrNotificationRoute? {
@@ -65,6 +80,7 @@ struct SeerrSystemNotificationPayload: Identifiable, Sendable {
         content.body = event.body
         content.sound = .default
         content.userInfo = ["accountID": scope.accountID, "seerrUserID": scope.seerrUserID]
+        if let companionURL = scope.companionURL { content.userInfo["companionURL"] = companionURL.absoluteString }
         switch event.route {
         case .requests:
             content.userInfo["route"] = "/seerr/requests"
@@ -124,8 +140,9 @@ final class SeerrSystemNotifications: NSObject, UNUserNotificationCenterDelegate
         actionAccess = access
     }
 
-    func clearActionAccess(for session: ServerSession?) {
-        guard let session, actionAccess?.client.server.session == session else { return }
+    func clearActionAccess(for session: ServerSession?, companion: PlexMoonbaseEndpoint?) {
+        guard let session, actionAccess?.client.server.session == session,
+              actionAccess?.client.companion == companion else { return }
         actionGeneration = UUID()
         actionAccess = nil
     }
@@ -178,6 +195,10 @@ final class SeerrSystemNotifications: NSObject, UNUserNotificationCenterDelegate
         guard let accounts, let access = actionAccess, access.systemNotificationScope == scope,
               accounts.active == access.client.server.session, !accounts.kidsMode.isEnabled,
               access.user.canManageRequests else { return nil }
+        let session = access.client.server.session
+        if session.kind == .plex, accounts.plexFeatureMoonbaseEndpoint(for: session) != access.client.companion {
+            return nil
+        }
         return access
     }
 

@@ -132,6 +132,37 @@ final class SeerrNotificationTests: XCTestCase {
         XCTAssertThrowsError(try SeerrNotificationClient(server: server(.plex)).preferencesRequest())
     }
 
+    func testPlexNotificationRequestsForwardOnlyTheResourceTokenToTheCompanion() throws {
+        let endpoint = try PlexMoonbaseEndpoint("https://moonbase.example.test/gateway")
+        let account = ServerSession(baseURL: URL(string: "https://media.example.test")!, serverName: "Plex", kind: .plex,
+                                    userID: "viewer", userName: "Viewer", token: "fixture-resource",
+                                    deviceID: "fixture-phone",
+                                    plexHome: PlexHomeCredential(cloudToken: "fixture-cloud",
+                                                                 serverIdentifier: "fixture-server"))
+        let server = MediaServer(session: account)
+        let client = SeerrNotificationClient(server: server, companion: endpoint)
+        let read = try client.preferencesRequest()
+        let write = try client.preferencesRequest(saving: SeerrNotificationPreferences(notifyOnNewRequests: true,
+                                                                                         notifyOnLibraryAdded: false,
+                                                                                         notifyOnIssues: true,
+                                                                                         notifyOnNewMedia: false))
+        let stream = try MoonbaseMessageEvents.request(for: server, companion: endpoint)
+        for request in [read, write, stream] {
+            XCTAssertEqual(request.url?.host, "moonbase.example.test")
+            XCTAssertNil(request.url?.query)
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+            XCTAssertNil(request.value(forHTTPHeaderField: "X-Emby-Token"))
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Plex-Token"), "fixture-resource")
+        }
+        XCTAssertEqual(read.url?.path, "/gateway/Moonfin/Notifications/Prefs")
+        XCTAssertEqual(write.url?.path, read.url?.path)
+        XCTAssertEqual(write.httpMethod, "POST")
+        XCTAssertEqual(stream.url?.path, "/gateway/Moonfin/Settings/Stream")
+        XCTAssertEqual(stream.value(forHTTPHeaderField: "Accept"), "text/event-stream")
+        XCTAssertThrowsError(try SeerrNotificationClient(server: server).preferencesRequest())
+        XCTAssertThrowsError(try MoonbaseMessageEvents.request(for: server))
+    }
+
     func testCapabilityRequiresAnEnabledPluginAndSeerr() throws {
         func supports(_ text: String) throws -> Bool {
             try JSONDecoder().decode(SeerrNotificationCapability.self, from: Data(text.utf8)).isAvailable
@@ -204,6 +235,23 @@ final class SeerrSystemNotificationTests: XCTestCase {
             XCTAssertTrue(request.content.categoryIdentifier.isEmpty, String(describing: fields))
             XCTAssertNil(try XCTUnwrap(SeerrSystemNotificationPayload(request: request)).requestID)
         }
+    }
+
+    func testChangingCompanionsInvalidatesPlexRoutesAndActionsEvenWhenBothUserIDsMatch() throws {
+        let original = try PlexMoonbaseEndpoint("https://primary.example.test/gateway")
+        let replacement = try PlexMoonbaseEndpoint("https://replacement.example.test/gateway")
+        let originalScope = SeerrSystemNotificationScope(accountID: "plex|server|viewer", seerrUserID: 83,
+                                                        companionURL: original.baseURL)
+        let replacementScope = SeerrSystemNotificationScope(accountID: originalScope.accountID, seerrUserID: 83,
+                                                           companionURL: replacement.baseURL)
+        let event = try XCTUnwrap(SeerrNotificationEvent(["kind": "request", "requestId": "77",
+                                                         "route": "/seerr/requests", "title": "Fixture request"]))
+        let request = SeerrSystemNotificationPayload.request(for: event, scope: originalScope, allowRequestActions: true)
+        let payload = try XCTUnwrap(SeerrSystemNotificationPayload(request: request))
+        XCTAssertEqual(payload.route(authorizedFor: originalScope), .requests)
+        XCTAssertEqual(payload.decision("approve", authorizedFor: originalScope), .approve)
+        XCTAssertNil(payload.route(authorizedFor: replacementScope))
+        XCTAssertNil(payload.decision("approve", authorizedFor: replacementScope))
     }
 
     func testRouteLessSummaryStillDeliversAndExternalPayloadCannotOpen() throws {

@@ -8,9 +8,10 @@ enum MoonbaseMessageEvents {
         case seerr(SeerrNotificationEvent)
     }
 
-    static func request(for server: MediaServer) throws -> URLRequest {
-        guard server.session.kind == .jellyfin else { throw MediaServerError.invalidURL }
-        var request = try server.request(path: ["Moonfin", "Settings", "Stream"])
+    static func request(for server: MediaServer, companion: PlexMoonbaseEndpoint? = nil) throws -> URLRequest {
+        guard server.session.kind != .emby else { throw MediaServerError.invalidURL }
+        let connection = MoonbaseFeatureConnection(server: server, companion: companion)
+        var request = try connection.request(path: ["Moonfin", "Settings", "Stream"])
         request.timeoutInterval = 75
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         return request
@@ -44,11 +45,16 @@ enum MoonbaseMessageEvents {
         }
     }
 
-    static func listen(server: MediaServer, receive: @escaping (Event) async -> Void) async {
-        guard let request = try? request(for: server) else { return }
+    static func listen(server: MediaServer, companion: PlexMoonbaseEndpoint? = nil,
+                       receive: @escaping (Event) async -> Void) async {
+        guard let request = try? request(for: server, companion: companion) else { return }
         while !Task.isCancelled {
             do {
-                let (bytes, response) = try await MediaServer.stream(for: request)
+                let (bytes, response) = if server.session.kind == .plex {
+                    try await PlexMoonbaseCompanion.stream(for: request)
+                } else {
+                    try await MediaServer.stream(for: request)
+                }
                 switch response.statusCode {
                 case 401, 403, 404, 405, 501: return
                 case 200:

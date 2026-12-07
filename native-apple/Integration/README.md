@@ -194,6 +194,8 @@ Run `python3 native-apple/Integration/run-seerr-request-action-notifications-fix
 
 Run `python3 native-apple/Integration/run-emby-seerr-notifications-fixture.py` and set `TEST_RUNNER_MOONFIN_EMBY_SEERR_NOTIFICATIONS_FIXTURE_URL` for `SeerrNotificationsUITests/testEmbyRelaysSeerrEventsWithoutOptingIntoRemoteControl`. Use a fresh iPhone simulator with remote control off. The loopback fixture verifies the authenticated Emby session WebSocket through a proxy prefix, profile-scoped notification preferences and routes, and reconnects. The same socket accepts remote commands after enabling Receive Remote Control.
 
+Run `python3 native-apple/Integration/run-plex-seerr-notifications-fixture.py` and prefix its three printed environment variables with `TEST_RUNNER_` for `PlexCompanionNotificationIntegrationTests`. The signed iPhone host checks the distinct Plex media server and companion origins, resource-token authentication, actual SSE delivery, typed Seerr routing, notification and preference isolation across companion changes, and entitlement loss.
+
 ## Release calendar progress fixture
 
 Run `python3 native-apple/Integration/run-release-calendar-fixture.py` and set `TEST_RUNNER_MOONFIN_RELEASE_CALENDAR_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/ReleaseCalendarProgressUITests`. The signed-in fixture opens Calendar with Seerr Discover disabled, exercises My Shows and verifies that Spoiler Safe hides title and plot in both the agenda and episode details.

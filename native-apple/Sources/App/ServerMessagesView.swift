@@ -50,6 +50,14 @@ struct ServerMessagesHost: ViewModifier {
         let popups: [ServerMessage]?
     }
 
+    private struct NotificationDelivery {
+        let event: SeerrNotificationEvent
+        let source: Source
+        let seerrUserID: Int
+
+        var id: UUID { event.id }
+    }
+
     private struct NotificationPresentation: Identifiable {
         let id = UUID()
         let access: SeerrNotificationAccess
@@ -71,7 +79,7 @@ struct ServerMessagesHost: ViewModifier {
     @State private var notificationAccess: SeerrNotificationAccess?
     @State private var notificationAccessVerified = false
     @State private var notificationRevision: UUID?
-    @State private var notification: SeerrNotificationEvent?
+    @State private var notification: NotificationDelivery?
     @State private var notificationPresentation: NotificationPresentation?
 
     private var source: Source? {
@@ -83,14 +91,16 @@ struct ServerMessagesHost: ViewModifier {
 
     private var notificationSource: Source? {
         #if os(iOS)
-        if let source, [.jellyfin, .emby].contains(source.session.kind) { return source }
-        #endif
+        return source
+        #else
         return nil
+        #endif
     }
 
     private var notificationSettingsAccess: SeerrNotificationAccess? {
         guard let notificationAccess,
-              notificationAccess.client.server.session == notificationSource?.session else { return nil }
+              notificationAccess.client.server.session == notificationSource?.session,
+              notificationAccess.client.companion == notificationSource?.endpoint else { return nil }
         return notificationAccess
     }
 
@@ -104,7 +114,8 @@ struct ServerMessagesHost: ViewModifier {
     }
 
     private var relay: Relay {
-        let active = scenePhase == .active && (listensForInbox || currentNotificationAccess != nil || embyRemoteControl)
+        let inboxUsesRelay = source?.session.kind != .plex && listensForInbox
+        let active = scenePhase == .active && (inboxUsesRelay || currentNotificationAccess != nil || embyRemoteControl)
         return Relay(scope: Refresh(source: source, active: active), remoteControl: embyRemoteControl)
     }
 
@@ -143,7 +154,8 @@ struct ServerMessagesHost: ViewModifier {
                                         revision: notificationRevision)) {
                 notificationAccessVerified = false
                 guard scenePhase == .active, let notificationSource else { return }
-                let client = SeerrNotificationClient(server: MediaServer(session: notificationSource.session))
+                let client = SeerrNotificationClient(server: MediaServer(session: notificationSource.session),
+                                                     companion: notificationSource.endpoint)
                 let access = await client.access()
                 guard !Task.isCancelled, self.notificationSource == notificationSource else { return }
                 notificationAccess = access
@@ -154,17 +166,17 @@ struct ServerMessagesHost: ViewModifier {
                 #endif
             }
             .task(id: relay) { await listen(for: relay) }
-            .onChange(of: notificationSource) {
+            .onChange(of: notificationSource) { previous, _ in
                 notificationAccess = nil
                 notificationAccessVerified = false
                 clearNotifications()
                 #if os(iOS)
-                SeerrSystemNotifications.shared.clearActionAccess(for: session)
+                SeerrSystemNotifications.shared.clearActionAccess(for: previous?.session, companion: previous?.endpoint)
                 openPendingSystemNotification()
                 #endif
             }
             #if os(iOS)
-            .onDisappear { SeerrSystemNotifications.shared.clearActionAccess(for: session) }
+            .onDisappear { SeerrSystemNotifications.shared.clearActionAccess(for: session, companion: companion) }
             #endif
             .onChange(of: inbox?.pendingPopups.map(\.id) ?? [], initial: true) { showPending() }
             .onChange(of: canPresent) {
@@ -187,10 +199,17 @@ struct ServerMessagesHost: ViewModifier {
             }
             #endif
             .overlay(alignment: .top) {
-                if let notification, canPresent, currentNotificationAccess != nil {
-                    SeerrNotificationBanner(event: notification, dismiss: { self.notification = nil }, open: openNotification)
-                        .padding(.horizontal)
-                        .padding(.top, 8)
+                if let notification, canPresent, notification.source == notificationSource,
+                   notification.seerrUserID == currentNotificationAccess?.user.id {
+                    SeerrNotificationBanner(event: notification.event) {
+                        if self.notification?.id == notification.id { self.notification = nil }
+                    } open: { route in
+                        guard self.notification?.id == notification.id, notification.source == notificationSource,
+                              notification.seerrUserID == currentNotificationAccess?.user.id else { return }
+                        openNotification(route)
+                    }
+                    .padding(.horizontal)
+                    .padding(.top, 8)
                 }
             }
             .task(id: notification?.id) {
@@ -199,7 +218,9 @@ struct ServerMessagesHost: ViewModifier {
                 if !Task.isCancelled, notification?.id == id { notification = nil }
             }
             .sheet(item: $notificationPresentation) { selection in
-                if currentNotificationAccess?.client.server.session == selection.access.client.server.session {
+                if currentNotificationAccess?.client.server.session == selection.access.client.server.session,
+                   currentNotificationAccess?.client.companion == selection.access.client.companion,
+                   currentNotificationAccess?.user.id == selection.access.user.id {
                     SeerrNotificationDestination(route: selection.route, access: selection.access)
                 }
             }
@@ -219,8 +240,8 @@ struct ServerMessagesHost: ViewModifier {
         guard relay.scope.active, let source = relay.scope.source else { return }
         let server = MediaServer(session: source.session)
         switch source.session.kind {
-        case .jellyfin:
-            await MoonbaseMessageEvents.listen(server: server) { event in
+        case .jellyfin, .plex:
+            await MoonbaseMessageEvents.listen(server: server, companion: source.endpoint) { event in
                 await receive(event, from: source)
             }
         case .emby:
@@ -233,8 +254,6 @@ struct ServerMessagesHost: ViewModifier {
                     await onRemoteControl(event)
                 }
             }
-        default:
-            break
         }
     }
 
@@ -245,7 +264,7 @@ struct ServerMessagesHost: ViewModifier {
             if listensForInbox { await inbox?.refresh() }
         case .seerr(let event):
             guard let access = currentNotificationAccess else { return }
-            if canPresent { notification = event }
+            if canPresent { notification = NotificationDelivery(event: event, source: source, seerrUserID: access.user.id) }
             #if os(iOS)
             await SeerrSystemNotifications.shared.deliver(event, scope: access.systemNotificationScope,
                                                         allowRequestActions: access.user.canManageRequests)
@@ -268,7 +287,8 @@ struct ServerMessagesHost: ViewModifier {
     private func openPendingSystemNotification() {
         let system = SeerrSystemNotifications.shared
         guard scenePhase == .active, let pending = system.pending else { return }
-        guard let notificationSource, notificationSource.session.accountID == pending.scope.accountID else {
+        guard let notificationSource, notificationSource.session.accountID == pending.scope.accountID,
+              notificationSource.endpoint?.baseURL == pending.scope.companionURL else {
             _ = system.takePending()
             return
         }

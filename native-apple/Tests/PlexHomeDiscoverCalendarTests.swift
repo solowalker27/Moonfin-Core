@@ -59,3 +59,126 @@ final class PlexHomeDiscoverCalendarTests: XCTestCase {
         XCTAssertEqual(progress["501"]?.unplayed, 9)
     }
 }
+
+#if targetEnvironment(simulator)
+final class PlexCompanionNotificationIntegrationTests: XCTestCase {
+    func testStreamAndPreferenceAuthorityStayWithTheExactPlexCompanion() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        func address(_ key: String) throws -> URL {
+            guard let raw = environment[key], let url = URL(string: raw), url.host == "127.0.0.1" else {
+                throw XCTSkip("Run with the three Plex notification loopback origins.")
+            }
+            return url
+        }
+        let media = try address("MOONFIN_PLEX_SEERR_PMS")
+        let primary = try address("MOONFIN_PLEX_SEERR_COMPANION")
+        let replacement = try address("MOONFIN_PLEX_SEERR_REPLACEMENT")
+        let primaryEndpoint = try PlexMoonbaseEndpoint(primary.absoluteString)
+        let replacementEndpoint = try PlexMoonbaseEndpoint(replacement.absoluteString)
+        let account = plexNotificationProfile(at: media)
+        let server = MediaServer(session: account)
+        let firstClient = SeerrNotificationClient(server: server, companion: primaryEndpoint)
+        let nextClient = SeerrNotificationClient(server: server, companion: replacementEndpoint)
+        let firstAccess = await firstClient.access()
+        let nextAccess = await nextClient.access()
+        let original = try XCTUnwrap(firstAccess)
+        let next = try XCTUnwrap(nextAccess)
+        XCTAssertEqual(original.user.id, next.user.id)
+        XCTAssertEqual(original.client.server.session.accountID, next.client.server.session.accountID)
+        XCTAssertNotEqual(original.preferenceStorageScope, next.preferenceStorageScope)
+        XCTAssertEqual(original.seerr.companion, primaryEndpoint)
+        XCTAssertEqual(next.seerr.companion, replacementEndpoint)
+
+        let arrived = expectation(description: "Authenticated companion SSE event")
+        let listening = Task {
+            await MoonbaseMessageEvents.listen(server: server, companion: primaryEndpoint) { event in
+                guard case let .seerr(notification) = event else { return }
+                XCTAssertEqual(notification.title, "Primary fixture request")
+                XCTAssertEqual(notification.route, .media(kind: .movie, id: 101))
+                arrived.fulfill()
+            }
+        }
+        defer { listening.cancel() }
+        for _ in 0..<30 {
+            let status = try await receipt(at: primary)
+            if status.openStreams == 1 { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        try await post(["type": "seerrNotification", "kind": "request", "requestId": "77",
+                        "title": "Primary fixture request", "route": "/seerr/media/101?mediaType=movie"],
+                       to: primary, path: "/fixture/event")
+        await fulfillment(of: [arrived], timeout: 8)
+
+        let oldPreferences = try await firstClient.preferences()
+        var changedPreferences = oldPreferences
+        changedPreferences.notifyOnIssues = true
+        try await firstClient.save(changedPreferences)
+        let nextPreferences = try await nextClient.preferences()
+        let restoredPreferences = try await firstClient.preferences()
+        XCTAssertEqual(nextPreferences, oldPreferences)
+        XCTAssertEqual(restoredPreferences, changedPreferences)
+        let title = try await original.seerr.send(.detail(kind: .movie, id: 101), as: SeerrTitle.self)
+        XCTAssertEqual(title.overview, "Typed route opened on primary companion.")
+
+        let event = try XCTUnwrap(SeerrNotificationEvent(["kind": "request", "requestId": "77",
+                                                         "route": "/seerr/requests", "title": "Primary fixture request"]))
+        let delivered = SeerrSystemNotificationPayload.request(for: event, scope: original.systemNotificationScope,
+                                                               allowRequestActions: true)
+        let callback = try XCTUnwrap(SeerrSystemNotificationPayload(request: delivered))
+        XCTAssertNil(callback.route(authorizedFor: next.systemNotificationScope))
+        XCTAssertNil(callback.decision("approve", authorizedFor: next.systemNotificationScope))
+        XCTAssertEqual(callback.decision("approve", authorizedFor: original.systemNotificationScope), .approve)
+
+        try await post(["enabled": false], to: replacement, path: "/fixture/entitlement")
+        let disabled = await nextClient.access()
+        XCTAssertNil(disabled)
+        let primaryTraffic = try await receipt(at: primary)
+        let replacementTraffic = try await receipt(at: replacement)
+        XCTAssertEqual(primaryTraffic.invalidAuth, [])
+        XCTAssertEqual(replacementTraffic.invalidAuth, [])
+        XCTAssertEqual(primaryTraffic.writes.count, 1)
+        XCTAssertEqual(replacementTraffic.writes.count, 0)
+        XCTAssertEqual(replacementTraffic.openStreams, 0)
+        let (mediaTraffic, _) = try await URLSession.shared.data(from: controlURL(media, path: "/fixture/receipt"))
+        let mediaReceipt = try JSONDecoder().decode(MediaReceipt.self, from: mediaTraffic)
+        XCTAssertEqual(mediaReceipt.moonbaseRequests, [])
+    }
+
+    private struct Receipt: Decodable {
+        let openStreams: Int
+        let invalidAuth: [[String]]
+        let writes: [[String: Bool]]
+    }
+
+    private struct MediaReceipt: Decodable {
+        let moonbaseRequests: [String]
+    }
+
+    private func controlURL(_ address: URL, path: String) throws -> URL {
+        var components = try XCTUnwrap(URLComponents(url: address, resolvingAgainstBaseURL: false))
+        components.path = path
+        return try XCTUnwrap(components.url)
+    }
+
+    private func receipt(at address: URL) async throws -> Receipt {
+        let (data, _) = try await URLSession.shared.data(from: controlURL(address, path: "/fixture/receipt"))
+        return try JSONDecoder().decode(Receipt.self, from: data)
+    }
+
+    private func post<T: Encodable>(_ fields: T, to address: URL, path: String) async throws {
+        var request = URLRequest(url: try controlURL(address, path: path))
+        request.httpMethod = "POST"
+        request.httpBody = try JSONEncoder().encode(fields)
+        let (_, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+    }
+}
+
+private func plexNotificationProfile(at media: URL) -> ServerSession {
+    ServerSession(baseURL: media, serverName: "Plex Notification Fixture", kind: .plex,
+                  userID: "plex-notification-viewer", userName: "Plex Notification Viewer",
+                  token: "fixture-plex-notification-resource", deviceID: "plex-notification-phone",
+                  plexHome: PlexHomeCredential(cloudToken: "fixture-plex-notification-cloud",
+                                               serverIdentifier: "plex-notification-server"))
+}
+#endif

@@ -16,7 +16,7 @@ struct SeerrNotificationSettingsView: View {
     @State private var requestSystemPermission = false
     #endif
 
-    private var scope: String { "\(access.client.server.session.accountID)#seerr:\(access.user.id)" }
+    private var scope: String { access.preferenceStorageScope }
 
     private var pending: SeerrNotificationPreferences? {
         (try? JSONDecoder().decode([String: SeerrNotificationPreferences].self, from: pendingData))?[scope]
