@@ -3,6 +3,8 @@ import XCTest
 @testable import MoonfinNative
 
 final class SeerrDiscoverShelvesTests: XCTestCase {
+    private let appendedShelves: [SeerrDiscoverShelf] = [.popularMovies, .upcomingMovies, .popularSeries, .upcomingSeries]
+
     func testTailDefaultsRestoreMissingRowsWithoutChangingSavedOrderOrVisibility() throws {
         let owner = try scope()
         struct Stored: Encodable {
@@ -17,8 +19,8 @@ final class SeerrDiscoverShelvesTests: XCTestCase {
         ]])
         let prefs = SeerrDiscoverShelfPreferences(data: data)
         let rows = prefs.rows(for: owner)
-        XCTAssertEqual(rows.map(\.shelf), [.trending, .watchlist, .recentRequests, .recentlyAdded])
-        XCTAssertEqual(rows.map(\.enabled), [true, false, true, true])
+        XCTAssertEqual(rows.map(\.shelf), [.trending, .watchlist, .recentRequests, .recentlyAdded] + appendedShelves)
+        XCTAssertEqual(rows.map(\.enabled), [true, false, true, true] + Array(repeating: true, count: 4))
     }
 
     func testReorderHideAndResetPersistOnlyForTheExactScope() throws {
@@ -32,17 +34,17 @@ final class SeerrDiscoverShelvesTests: XCTestCase {
         prefs.setEnabled(false, shelf: .recentlyAdded, for: owner)
         prefs.setEnabled(false, shelf: .watchlist, for: olderCompanion)
         prefs = SeerrDiscoverShelfPreferences(data: prefs.data)
-        XCTAssertEqual(prefs.rows(for: owner).map(\.shelf), [.trending, .watchlist, .recentRequests, .recentlyAdded])
-        XCTAssertEqual(prefs.rows(for: owner).map(\.enabled), [true, true, true, false])
+        XCTAssertEqual(prefs.rows(for: owner).map(\.shelf), [.trending, .watchlist, .recentRequests] + appendedShelves + [.recentlyAdded])
+        XCTAssertEqual(prefs.rows(for: owner).map(\.enabled), Array(repeating: true, count: 7) + [false])
         XCTAssertEqual(prefs.rows(for: olderCompanion).last?.shelf, .watchlist)
         XCTAssertEqual(prefs.rows(for: olderCompanion).last?.enabled, false)
         for other in [anotherMediaProfile, anotherSeerrAccount, currentCompanion] {
-            XCTAssertEqual(prefs.rows(for: other).map(\.shelf), [.recentRequests, .watchlist, .recentlyAdded, .trending])
+            XCTAssertEqual(prefs.rows(for: other).map(\.shelf), [.recentRequests, .watchlist, .recentlyAdded, .trending] + appendedShelves)
             XCTAssertTrue(prefs.rows(for: other).allSatisfy(\.enabled))
         }
         prefs.reset(for: owner)
         XCTAssertTrue(prefs.rows(for: owner).allSatisfy(\.enabled))
-        XCTAssertEqual(prefs.rows(for: owner).map(\.shelf), [.recentRequests, .watchlist, .recentlyAdded, .trending])
+        XCTAssertEqual(prefs.rows(for: owner).map(\.shelf), [.recentRequests, .watchlist, .recentlyAdded, .trending] + appendedShelves)
         XCTAssertEqual(prefs.rows(for: olderCompanion).last?.enabled, false)
     }
 
@@ -50,9 +52,9 @@ final class SeerrDiscoverShelvesTests: XCTestCase {
         let reviewer = try user(32, permissions: 67_108_880)
         let viewer = try user(31, permissions: 32)
         let unauthenticated = try user(0, permissions: 1)
-        XCTAssertEqual(SeerrDiscoverShelf.allCases.filter { $0.endpoint(for: viewer) != nil }, [.recentRequests, .watchlist, .trending])
+        XCTAssertEqual(SeerrDiscoverShelf.allCases.filter { $0.endpoint(for: viewer) != nil }, [.recentRequests, .watchlist, .trending] + appendedShelves)
         XCTAssertEqual(SeerrDiscoverShelf.allCases.filter { $0.endpoint(for: reviewer) != nil },
-                       [.recentRequests, .watchlist, .recentlyAdded, .trending])
+                       [.recentRequests, .watchlist, .recentlyAdded, .trending] + appendedShelves)
         XCTAssertTrue(SeerrDiscoverShelf.allCases.allSatisfy { $0.endpoint(for: unauthenticated) == nil })
         let client = SeerrClient(server: MediaServer(session: session()))
         let watchlist = try request(.watchlist, client: client, user: viewer)
@@ -108,6 +110,54 @@ final class SeerrDiscoverShelvesTests: XCTestCase {
         XCTAssertNil(SeerrDiscoverShelfAccess(client: current.client, user: anonymous, revision: revision))
     }
 
+    func testUpgradeAppendsFourDefaultsAfterTheExistingLocalOrderAndToggles() throws {
+        let owner = try scope()
+        struct PreviousRow: Encodable {
+            let id: String
+            let enabled: Bool
+        }
+        let before = [PreviousRow(id: "watchlist", enabled: true), PreviousRow(id: "trending", enabled: false),
+                      PreviousRow(id: "recentRequests", enabled: true), PreviousRow(id: "recentlyAdded", enabled: false)]
+        let preferences = SeerrDiscoverShelfPreferences(data: try JSONEncoder().encode([owner: before]))
+        XCTAssertEqual(preferences.rows(for: owner).map(\.shelf), [.watchlist, .trending, .recentRequests, .recentlyAdded] + appendedShelves)
+        XCTAssertEqual(preferences.rows(for: owner).map(\.enabled), [true, false, true, false, true, true, true, true])
+    }
+
+    func testNewShelvesUseServerDefaultPopularityAndTypedUpcomingGETs() throws {
+        let viewer = try user(31, permissions: 32)
+        let client = SeerrClient(server: MediaServer(session: session()))
+        let expected: [(SeerrDiscoverShelf, String)] = [
+            (.popularMovies, "/discover/movies"), (.popularSeries, "/discover/tv"),
+            (.upcomingMovies, "/discover/movies/upcoming"), (.upcomingSeries, "/discover/tv/upcoming"),
+        ]
+        for (shelf, path) in expected {
+            let fetch = try request(shelf, client: client, user: viewer)
+            XCTAssertEqual(fetch.url?.path, "/media/Moonfin/Seerr/Api" + path)
+            XCTAssertEqual(try query(fetch), ["page": "1"])
+            XCTAssertEqual(fetch.httpMethod, "GET")
+            XCTAssertTrue(fetch.value(forHTTPHeaderField: "Authorization")?.contains("fixture-token") == true)
+        }
+    }
+
+    func testNewShelvesKeepOnlyTheExpectedKindAndHideAvailableAdultOrBlockedResults() throws {
+        let movie = try title(id: 934)
+        let series = try title(id: 934, kind: .tv)
+        let partial = try title(id: 2, status: 4)
+        let complete = try title(id: 3, kind: .tv, status: 5)
+        let adult = try title(id: 4, adult: true)
+        let blocked = try title(id: 5, kind: .tv, status: 6)
+        let all = [movie, movie, series, partial, complete, adult, blocked]
+        let policy = SeerrDiscoverContentPolicy(hidesAdultContent: true)
+        for shelf in [SeerrDiscoverShelf.popularMovies, .upcomingMovies] {
+            XCTAssertEqual(shelf.preview(all, policy: policy).map(\.id), ["movie:934"])
+        }
+        for shelf in [SeerrDiscoverShelf.popularSeries, .upcomingSeries] {
+            XCTAssertEqual(shelf.preview(all, policy: policy).map(\.id), ["tv:934"])
+        }
+        XCTAssertEqual(SeerrDiscoverShelf.popularMovies.preview(all, policy: .init(hidesAdultContent: false)).map(\.id),
+                       ["movie:934", "movie:4"])
+    }
+
     private func scope(host: String = "owner", userID: Int = 32, kind: ServerKind = .jellyfin,
                        companion: String? = nil) throws -> SeerrDiscoverShelfScope {
         let endpoint = try companion.map(PlexMoonbaseEndpoint.init)
@@ -124,10 +174,10 @@ final class SeerrDiscoverShelvesTests: XCTestCase {
         try JSONDecoder().decode(SeerrIssueUser.self, from: JSONSerialization.data(withJSONObject: ["id": id, "permissions": permissions]))
     }
 
-    private func title(id: Int, adult: Bool = false, status: Int = 1) throws -> SeerrTitle {
-        try JSONDecoder().decode(SeerrTitle.self, from: JSONSerialization.data(withJSONObject: [
-            "id": id, "title": "Title \(id)", "adult": adult, "mediaInfo": ["status": status],
-        ]))
+    private func title(id: Int, kind: SeerrKind = .movie, adult: Bool = false, status: Int = 1) throws -> SeerrTitle {
+        let nameKey = kind == .movie ? "title" : "name"
+        let payload: [String: Any] = ["id": id, nameKey: "Title \(id)", "adult": adult, "mediaInfo": ["status": status]]
+        return try JSONDecoder().decode(SeerrTitle.self, from: JSONSerialization.data(withJSONObject: payload))
     }
 
     private func request(_ shelf: SeerrDiscoverShelf, client: SeerrClient, user: SeerrIssueUser) throws -> URLRequest {

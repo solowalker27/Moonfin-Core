@@ -21,6 +21,21 @@ TITLES = {
     85: {"id": 85, "title": "Own Recent Request", "mediaInfo": {"status": 2}},
     87: {"id": 87, "title": "Another Viewer's Request", "mediaInfo": {"status": 2}},
 }
+EXPANDED_SHELVES = {
+    "/discover/movies": [
+        {"id": 934, "title": "Popular Exact Movie"},
+        {"id": 934, "title": "Duplicate Popular Movie"},
+        {"id": 935, "mediaType": "tv", "name": "Wrong Kind Popular Series"},
+        {"id": 936, "title": "Already Available Movie", "mediaInfo": {"status": 5}},
+        {"id": 937, "title": "Partially Available Movie", "mediaInfo": {"status": 4}},
+        {"id": 938, "title": "Adult Popular Movie", "adult": True},
+        {"id": 939, "title": "Blocked Popular Movie", "mediaInfo": {"status": 6}},
+    ],
+    "/discover/tv": [{"id": 934, "name": "Popular Exact Series"}],
+    "/discover/movies/upcoming": [{"id": 941, "title": "Upcoming Exact Movie"}],
+    "/discover/tv/upcoming": [{"id": 942, "name": "Upcoming Exact Series"}],
+}
+
 REQUESTS = [
     {"id": 54, "type": "movie", "status": 1, "requestedBy": {"id": 99},
      "media": {"id": 511, "tmdbId": 87, "status": 2}},
@@ -31,6 +46,7 @@ REQUESTS = [
 
 class Fixture(BaseHTTPRequestHandler):
     discover_shelves = False
+    expanded_shelves = False
     hold_watchlist = Event()
     watchlist_held = Event()
     watchlist_released = Event()
@@ -107,6 +123,15 @@ class Fixture(BaseHTTPRequestHandler):
             self.respond({"Items": [], "TotalRecordCount": 0})
         elif path == ROOT + "/auth/me":
             self.respond(USERS[username])
+        elif self.expanded_shelves and path.removeprefix(ROOT) in EXPANDED_SHELVES:
+            if parse_qs(url.query) != {"page": ["1"]}:
+                self.respond({}, 422)
+                return
+            self.respond({"page": 1, "totalPages": 1, "results": EXPANDED_SHELVES[path.removeprefix(ROOT)]})
+        elif self.expanded_shelves and path == ROOT + "/movie/934":
+            self.respond({"id": 934, "title": "Exact Popular Movie Details"})
+        elif self.expanded_shelves and path == ROOT + "/tv/934":
+            self.respond({"id": 934, "name": "Exact Popular Series Details"})
         elif path == ROOT + "/discover/trending":
             entries = [TITLES[key] for key in ((4, 64, 65) if self.discover_shelves else (4,))]
             self.respond({"page": 1, "totalPages": 1, "results": entries})
@@ -160,7 +185,10 @@ class Fixture(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--discover-shelves", action="store_true")
-    Fixture.discover_shelves = parser.parse_args().discover_shelves
+    parser.add_argument("--popular-upcoming-shelves", action="store_true")
+    args = parser.parse_args()
+    Fixture.discover_shelves = args.discover_shelves or args.popular_upcoming_shelves
+    Fixture.expanded_shelves = args.popular_upcoming_shelves
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         print(f"MOONFIN_SEERR_RECENT_DISCOVER_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

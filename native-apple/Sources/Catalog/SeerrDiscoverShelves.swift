@@ -1,8 +1,9 @@
 import Foundation
 
 enum SeerrDiscoverShelf: String, CaseIterable, Identifiable, Sendable {
-    // Relative order of these four rows on Flutter's Discover page.
+    // Relative order of the supported rows on Flutter's Discover page.
     case recentRequests, watchlist, recentlyAdded, trending
+    case popularMovies, upcomingMovies, popularSeries, upcomingSeries
 
     var id: Self { self }
 
@@ -12,6 +13,18 @@ enum SeerrDiscoverShelf: String, CaseIterable, Identifiable, Sendable {
         case .watchlist: LocalizedStringResource("Your Watchlist")
         case .recentlyAdded: LocalizedStringResource("Recently Added")
         case .trending: LocalizedStringResource("Trending")
+        case .popularMovies: LocalizedStringResource("Popular Movies")
+        case .upcomingMovies: LocalizedStringResource("Upcoming Movies")
+        case .popularSeries: LocalizedStringResource("Popular Series")
+        case .upcomingSeries: LocalizedStringResource("Upcoming Series")
+        }
+    }
+
+    private var expectedKind: SeerrKind? {
+        switch self {
+        case .popularMovies, .upcomingMovies: .movie
+        case .popularSeries, .upcomingSeries: .tv
+        default: nil
         }
     }
 
@@ -22,6 +35,10 @@ enum SeerrDiscoverShelf: String, CaseIterable, Identifiable, Sendable {
         case .watchlist: return .watchlist(page: 1)
         case .recentlyAdded: return user.canViewRecentlyAdded ? .recentDiscovery(.recentlyAdded, user: user) : nil
         case .trending: return .discover(page: 1)
+        case .popularMovies: return .popular(kind: .movie, page: 1)
+        case .upcomingMovies: return .upcoming(kind: .movie, page: 1)
+        case .popularSeries: return .popular(kind: .tv, page: 1)
+        case .upcomingSeries: return .upcoming(kind: .tv, page: 1)
         }
     }
 
@@ -38,7 +55,11 @@ enum SeerrDiscoverShelf: String, CaseIterable, Identifiable, Sendable {
     }
 
     func preview(_ items: [SeerrTitle], policy: SeerrDiscoverContentPolicy) -> [SeerrTitle] {
-        let visible = policy.visible(items).filter { self != .trending || ![4, 5].contains($0.mediaInfo?.status ?? 0) }
+        let kind = expectedKind
+        let excludesAvailable = self == .trending || kind != nil
+        let visible = policy.visible(items).filter { title in
+            (kind == nil || title.kind == kind) && (!excludesAvailable || ![4, 5].contains(title.mediaInfo?.status ?? 0))
+        }
         return Array(SeerrManagedShelf.displayTitles(visible).prefix(10))
     }
 }

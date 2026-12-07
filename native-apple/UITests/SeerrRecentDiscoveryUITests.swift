@@ -126,6 +126,57 @@ final class SeerrRecentDiscoveryUITests: XCTestCase {
         XCTAssertTrue(receipt.mutations.isEmpty)
     }
 
+    @MainActor
+    func testPopularAndUpcomingShelvesKeepExactKindsAndStopReadingAHiddenShelf() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_SEERR_POPULAR_UPCOMING_SHELVES_FIXTURE"] == "1" else {
+            throw XCTSkip("Run with the opt-in Popular and Upcoming Discover fixture.")
+        }
+        let fixture = try discoverShelvesFixture()
+        let app = try openDiscover(username: "viewer")
+        choose("Shelves", in: app)
+        let popular = app.staticTexts["seerr.discovery.shelf.popularMovies.heading"]
+        for _ in 0..<6 where !popular.exists { app.swipeUp() }
+        XCTAssertTrue(popular.waitForExistence(timeout: 8), "Discover Shelves needs its four additional Popular and Upcoming rows.")
+        let movie = app.buttons["seerr.discovery.shelf.popularMovies.movie:934"]
+        reveal(movie, in: app)
+        XCTAssertEqual(app.buttons.matching(identifier: "seerr.discovery.shelf.popularMovies.movie:934").count, 1)
+        XCTAssertFalse(app.buttons["seerr.discovery.shelf.popularMovies.tv:935"].exists)
+        for hidden in 936...939 {
+            XCTAssertFalse(app.buttons["seerr.discovery.shelf.popularMovies.movie:\(hidden)"].exists)
+        }
+        movie.tap()
+        XCTAssertTrue(app.navigationBars["Exact Popular Movie Details"].waitForExistence(timeout: 10), app.debugDescription)
+        tapVisible(app.navigationBars.firstMatch.buttons["BackButton"].firstMatch, in: app)
+        let upcomingMovie = app.buttons["seerr.discovery.shelf.upcomingMovies.movie:941"]
+        reveal(upcomingMovie, in: app)
+        let series = app.buttons["seerr.discovery.shelf.popularSeries.tv:934"]
+        tapVisible(series, in: app)
+        XCTAssertTrue(app.navigationBars["Exact Popular Series Details"].waitForExistence(timeout: 10), app.debugDescription)
+        tapVisible(app.navigationBars.firstMatch.buttons["BackButton"].firstMatch, in: app)
+        let upcomingSeries = app.buttons["seerr.discovery.shelf.upcomingSeries.tv:942"]
+        reveal(upcomingSeries, in: app)
+        let expected = ["/discover/movies", "/discover/tv", "/discover/movies/upcoming", "/discover/tv/upcoming"]
+        let first = try await shelfReceipt(fixture)
+        for path in expected { XCTAssertGreaterThan(first.calls(path, user: "viewer"), 0) }
+        XCTAssertEqual(first.calls("/movie/934", user: "viewer"), 1)
+        XCTAssertEqual(first.calls("/tv/934", user: "viewer"), 1)
+        XCTAssertTrue(first.mutations.isEmpty)
+
+        openShelfEditor(in: app)
+        reveal(app.switches["seerr.discovery.shelves.toggle.upcomingSeries"], in: app)
+        setShelf("upcomingSeries", enabled: false, in: app)
+        closeShelfEditor(in: app)
+        let picker = app.descendants(matching: .any)["seerr.discovery.feed"].firstMatch
+        for _ in 0..<6 where !picker.exists || !picker.isHittable { app.swipeDown() }
+        choose("Trending", in: app)
+        choose("Shelves", in: app)
+        reveal(app.buttons["seerr.discovery.shelf.popularSeries.tv:934"], in: app)
+        XCTAssertFalse(upcomingSeries.exists)
+        let hidden = try await shelfReceipt(fixture)
+        XCTAssertEqual(hidden.calls("/discover/tv/upcoming", user: "viewer"), first.calls("/discover/tv/upcoming", user: "viewer"))
+        XCTAssertTrue(hidden.mutations.isEmpty)
+    }
+
     private struct ShelfReceipt: Decodable {
         struct Read: Decodable {
             let user: String
@@ -196,12 +247,17 @@ final class SeerrRecentDiscoveryUITests: XCTestCase {
 
     @MainActor
     private func tapVisible(_ element: XCUIElement, in app: XCUIApplication) {
+        reveal(element, in: app)
+        element.tap()
+    }
+
+    @MainActor
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
         for _ in 0..<6 where !element.exists || !element.isHittable { app.swipeUp() }
         if !element.exists || !element.isHittable {
             for _ in 0..<6 where !element.exists || !element.isHittable { app.swipeDown() }
         }
         XCTAssertTrue(element.exists && element.isHittable, app.debugDescription)
-        element.tap()
     }
 
     @MainActor
