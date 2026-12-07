@@ -2,9 +2,16 @@
 import AVKit
 import SwiftUI
 
+enum PlaybackSurfaceInteraction {
+    case videoTap
+    case controls
+    case drag(Bool)
+}
+
 struct NativePictureInPictureSurface: UIViewControllerRepresentable {
     let player: AVPlayer
     var videoFit = PlaybackVideoFit.fit
+    var onInteraction: ((PlaybackSurfaceInteraction) -> Void)?
 
     static func isEligible(isAudio: Bool, synchronized: Bool) -> Bool {
         !isAudio && !synchronized
@@ -17,6 +24,8 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
         controller.speeds = []
         controller.canStartPictureInPictureAutomaticallyFromInline = false
         coordinator?.observeDisplayReadiness(of: controller, fit: videoFit)
+        coordinator?.onInteraction = onInteraction
+        if onInteraction != nil { coordinator?.observeInteraction(in: controller.view) }
         controller.delegate = coordinator
         return controller
     }
@@ -27,6 +36,7 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
 
     func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
         context.coordinator.fit = videoFit
+        context.coordinator.onInteraction = onInteraction
         updateController(controller)
     }
 
@@ -45,9 +55,53 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     @MainActor
-    final class Coordinator: NSObject, AVPlayerViewControllerDelegate {
+    final class Coordinator: NSObject, AVPlayerViewControllerDelegate, UIGestureRecognizerDelegate {
         var fit: PlaybackVideoFit = .fit
+        var onInteraction: ((PlaybackSurfaceInteraction) -> Void)?
         private var displayReadiness: NSKeyValueObservation?
+        private var tapStartedOnControl = false
+
+        func observeInteraction(in view: UIView) {
+            let tap = UITapGestureRecognizer(target: self, action: #selector(transportTap))
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(transportDrag))
+            for recognizer in [tap as UIGestureRecognizer, pan] {
+                recognizer.cancelsTouchesInView = false
+                recognizer.delaysTouchesBegan = false
+                recognizer.delaysTouchesEnded = false
+                recognizer.delegate = self
+                view.addGestureRecognizer(recognizer)
+            }
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            true
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard gestureRecognizer is UITapGestureRecognizer else { return true }
+            // A tap on AVKit's public UIKit controls renews the idle window.
+            // A tap on the picture can toggle the action rows with the transport.
+            tapStartedOnControl = false
+            var candidate = touch.view
+            while let view = candidate, view !== gestureRecognizer.view {
+                if view is UIControl || view.accessibilityTraits.contains(.button) || view.accessibilityTraits.contains(.adjustable) {
+                    tapStartedOnControl = true
+                    break
+                }
+                candidate = view.superview
+            }
+            return true
+        }
+
+        @objc private func transportTap() {
+            onInteraction?(tapStartedOnControl ? .controls : .videoTap)
+        }
+
+        @objc private func transportDrag(_ pan: UIPanGestureRecognizer) {
+            if pan.state == .began { onInteraction?(.drag(true)) }
+            if pan.state == .ended || pan.state == .cancelled { onInteraction?(.drag(false)) }
+        }
 
         func observeDisplayReadiness(of controller: AVPlayerViewController, fit: PlaybackVideoFit) {
             self.fit = fit
@@ -63,7 +117,13 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
 
         func playerViewController(_ controller: AVPlayerViewController,
                                   restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completion: @escaping (Bool) -> Void) {
-            completion(controller.viewIfLoaded?.window != nil)
+            let restored = controller.viewIfLoaded?.window != nil
+            if restored { onInteraction?(.controls) }
+            completion(restored)
+        }
+
+        func playerViewControllerDidStopPictureInPicture(_ controller: AVPlayerViewController) {
+            if controller.viewIfLoaded?.window != nil { onInteraction?(.controls) }
         }
     }
 }

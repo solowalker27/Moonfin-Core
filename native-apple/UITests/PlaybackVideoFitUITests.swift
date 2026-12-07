@@ -14,6 +14,7 @@ final class PlaybackVideoFitUITests: XCTestCase {
         let menu = app.buttons["playback.videoFit"]
         let close = app.buttons["playback-close"]
         XCTAssertTrue(menu.waitForExistence(timeout: 8))
+        app.typeKey(" ", modifierFlags: [])
         choose("Fit", from: menu, app: app)
         choose("Zoom to Fill", from: menu, app: app)
         choose("Stretch", from: menu, app: app)
@@ -25,6 +26,7 @@ final class PlaybackVideoFitUITests: XCTestCase {
         tap(app.buttons["detail.play"])
 
         XCTAssertTrue(menu.waitForExistence(timeout: 8))
+        app.typeKey(" ", modifierFlags: [])
         XCTAssertEqual(menu.value as? String, "Stretch")
         choose("Fit", from: menu, app: app)
         tap(close)

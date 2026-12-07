@@ -2,12 +2,17 @@ import SwiftUI
 
 struct NativeAudioTrackMenu: View {
     let session: NativePlayerSession
+    var onInteraction: () -> Void = {}
 
     var body: some View {
         Menu {
             Picker("Audio Track", selection: Binding(
                 get: { session.selectedAudioTrack },
-                set: { if let id = $0 { session.selectAudioTrack(id) } }
+                set: { id in
+                    guard let id else { return }
+                    onInteraction()
+                    session.selectAudioTrack(id)
+                }
             )) {
                 ForEach(session.audioTracks) { track in Text(track.title).tag(Optional(track.id)) }
             }
@@ -37,6 +42,7 @@ struct NativeSubtitleMenu: View {
     let session: NativePlayerSession
     var download: (() -> Void)? = nil
     var adjustPrimaryDelay: (() -> Void)? = nil
+    var onInteraction: () -> Void = {}
     @State private var showsSecondarySettings = false
 
     var body: some View {
@@ -68,12 +74,16 @@ struct NativeSubtitleMenu: View {
                 Menu("Secondary Subtitle", systemImage: "text.line.2.alt") {
                     Picker("Secondary Subtitle", selection: Binding(
                         get: { session.selectedSecondaryExternalSubtitle },
-                        set: session.selectSecondaryExternalSubtitle
+                        set: { id in
+                            onInteraction()
+                            session.selectSecondaryExternalSubtitle(id)
+                        }
                     )) {
                         Text("Off").tag(nil as Int?)
                         ForEach(session.secondarySubtitleTracks) { track in Text(track.title).tag(Optional(track.id)) }
                     }
                     Button("Secondary Subtitle Settings", systemImage: "slider.horizontal.3") {
+                        onInteraction()
                         showsSecondarySettings = true
                     }
                 }
@@ -95,7 +105,7 @@ struct NativeSubtitleMenu: View {
         .accessibilityValue(Text(primaryTitle))
         .accessibilityIdentifier("playback.externalSubtitles")
         .disabled(session.isSwitchingBurnedSubtitle)
-        .sheet(isPresented: $showsSecondarySettings) {
+        .sheet(isPresented: $showsSecondarySettings, onDismiss: onInteraction) {
             SecondarySubtitleSettingsView(session: session)
         }
     }
@@ -117,6 +127,7 @@ struct NativeSubtitleMenu: View {
     }
 
     private func selectPrimary(_ choice: Primary) {
+        onInteraction()
         switch choice {
         case .off:
             if session.selectedBurnedSubtitleID != nil { switchRenderedSubtitle(nil) }

@@ -26,6 +26,10 @@ struct NativePlayerView: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @FocusState private var playerKeyboardFocused: Bool
     @State private var keyboardFocusRequest = UUID()
+    @State private var actionChrome = PlaybackChromeVisibility()
+    @State private var transportStatus = AVPlayer.TimeControlStatus.paused
+    @State private var isTransportDragging = false
+    @State private var hasTappedVideoSurface = false
     #endif
     @State private var cinemaSkipHidden = false
     @State private var cinemaSkipReveal = UUID()
@@ -261,14 +265,14 @@ struct NativePlayerView: View {
                     }
                 }
                 if session.audioTracks.count > 1, !session.isFinished, session.prompt == nil {
-                    NativeAudioTrackMenu(session: session)
+                    NativeAudioTrackMenu(session: session, onInteraction: revealPlayerActions)
                 }
                 if !session.isFinished, session.prompt == nil,
                    canDownloadSubtitles || !session.externalSubtitleTracks.isEmpty || !session.embeddedSubtitleTracks.isEmpty
                     || !session.burnedSubtitleTracks.isEmpty {
                     NativeSubtitleMenu(
                         session: session, download: canDownloadSubtitles ? { subtitleDownload = subtitleSource } : nil,
-                        adjustPrimaryDelay: { showsPrimarySubtitleDelay = true }
+                        adjustPrimaryDelay: { showsPrimarySubtitleDelay = true }, onInteraction: revealPlayerActions
                     )
                 }
                 if session.offersStreamingQuality { streamingQualityMenu }
@@ -300,9 +304,15 @@ struct NativePlayerView: View {
             .padding()
             .padding(.trailing, session.request.isAudio ? 56 : 0)
             .padding(.top, usesPictureInPictureSurface ? 44 : 0)
+            #if os(iOS)
+            .playbackChromeVisibility(showsPlayerActions && !showsPrimarySubtitleDelay)
+            .simultaneousGesture(TapGesture().onEnded { actionChrome.reveal() },
+                                 including: usesPictureInPictureSurface ? .all : .none)
+            #else
             .opacity(showsPrimarySubtitleDelay ? 0 : 1)
             .allowsHitTesting(!showsPrimarySubtitleDelay)
             .accessibilityHidden(showsPrimarySubtitleDelay)
+            #endif
         }
         .overlay(alignment: .topTrailing) {
             HStack {
@@ -316,7 +326,10 @@ struct NativePlayerView: View {
                 #if os(iOS)
                 if !synchronized, !showsPrimarySubtitleDelay, session.offersVideoPlaybackSpeed {
                     PlaybackVideoSpeedMenu(options: session.videoPlaybackSpeedOptions, speed: session.videoPlaybackSpeed,
-                                           onSelect: session.setVideoPlaybackSpeed)
+                                           onSelect: { speed in
+                        revealPlayerActions()
+                        session.setVideoPlaybackSpeed(speed)
+                    })
                         .accessibilityIdentifier("playback.speed")
                 }
                 if offersVideoFit, !session.isLoading, !session.isFinished, session.prompt == nil {
@@ -331,6 +344,11 @@ struct NativePlayerView: View {
                 .accessibilityIdentifier("playback-close")
             }
             .padding()
+            #if os(iOS)
+            .playbackChromeVisibility(showsPlayerActions)
+            .simultaneousGesture(TapGesture().onEnded { actionChrome.reveal() },
+                                 including: usesPictureInPictureSurface ? .all : .none)
+            #endif
         }
         .overlay(alignment: .bottomTrailing) { playbackMarkerOverlay }
         .overlay(alignment: .bottom) {
@@ -378,6 +396,15 @@ struct NativePlayerView: View {
             .focusable(interactions: .edit)
             .focused($playerKeyboardFocused)
             .focusEffectDisabled()
+            .playbackChromeAutoHide($actionChrome, while: canHidePlayerActions)
+            .onReceive(session.player.publisher(for: \.timeControlStatus).removeDuplicates().receive(on: RunLoop.main)) { status in
+                guard usesPictureInPictureSurface else { return }
+                if transportStatus == .paused || status == .paused { actionChrome.reveal() }
+                transportStatus = status
+            }
+            .onChange(of: keepsPlayerActionsVisible) { _, keepsVisible in
+                if keepsVisible { actionChrome.reveal() }
+            }
             .task(id: keyboardAvailable ? keyboardFocusRequest : nil) {
                 guard keyboardAvailable else {
                     playerKeyboardFocused = false
@@ -539,11 +566,18 @@ struct NativePlayerView: View {
         audiobookDefaultSpeed = session.audiobookSpeed
     }
 
+    private func revealPlayerActions() {
+        #if os(iOS)
+        if usesPictureInPictureSurface { actionChrome.reveal() }
+        #endif
+    }
+
     private var streamingQualityMenu: some View {
         Menu {
             Picker("Bitrate", selection: Binding(
                 get: { session.streamingQuality },
                 set: { choice in
+                    revealPlayerActions()
                     Task {
                         do {
                             try await session.changeStreamingQuality(choice)
@@ -583,7 +617,7 @@ struct NativePlayerView: View {
     @ViewBuilder private var nativePlaybackSurface: some View {
         #if os(iOS)
         if usesPictureInPictureSurface {
-            NativePictureInPictureSurface(player: session.player, videoFit: videoFitMode)
+            NativePictureInPictureSurface(player: session.player, videoFit: videoFitMode, onInteraction: playerSurfaceInteracted)
         } else {
             VideoPlayer(player: session.player)
         }
@@ -609,6 +643,34 @@ struct NativePlayerView: View {
     }
 
     #if os(iOS)
+    private var keepsPlayerActionsVisible: Bool {
+        !usesPictureInPictureSurface || voiceOverEnabled || session.isLoading || session.isFinished
+            || session.prompt != nil || session.subtitleError != nil || session.liveRecoveryAttempt != nil
+            || showsNavigation || showsPlaybackInformation || showsPrimarySubtitleDelay || showsLiveChannels
+            || showsLiveGuide || subtitleDownload != nil || channelSwitch != nil || channelError != nil
+            || isPresentingNextUp || session.request.cinemaPreroll != nil
+    }
+
+    private var showsPlayerActions: Bool { keepsPlayerActionsVisible || actionChrome.isVisible }
+
+    private var canHidePlayerActions: Bool {
+        !keepsPlayerActionsVisible && !isTransportDragging && transportStatus == .playing
+    }
+
+    private func playerSurfaceInteracted(_ interaction: PlaybackSurfaceInteraction) {
+        switch interaction {
+        case .videoTap:
+            if keepsPlayerActionsVisible || !hasTappedVideoSurface { actionChrome.reveal() }
+            else { actionChrome.toggle() }
+            hasTappedVideoSurface = true
+        case .controls:
+            actionChrome.reveal()
+        case .drag(let active):
+            isTransportDragging = active
+            actionChrome.reveal()
+        }
+    }
+
     private var offersVideoFit: Bool {
         usesPictureInPictureSurface && PlaybackVideoFit.isAvailable(
             isAudio: session.request.isAudio, isLive: session.request.isLive, synchronized: synchronized
@@ -624,14 +686,18 @@ struct NativePlayerView: View {
 
     private var videoFitMenu: some View {
         Menu {
-            Picker("Video Fit", selection: Binding(get: { videoFitMode }, set: { mode in
-                var preferences = PlaybackVideoFitPreferences(data: videoFitData)
-                preferences.set(mode, for: videoFitAccountID)
-                videoFitData = preferences.data
-            })) {
-                ForEach(PlaybackVideoFit.allCases) { Text($0.title).tag($0) }
+            ForEach(PlaybackVideoFit.allCases) { mode in
+                Button {
+                    revealPlayerActions()
+                    var preferences = PlaybackVideoFitPreferences(data: videoFitData)
+                    preferences.set(mode, for: videoFitAccountID)
+                    videoFitData = preferences.data
+                } label: {
+                    if mode == videoFitMode { Label(mode.title, systemImage: "checkmark") }
+                    else { Text(mode.title) }
+                }
+                .accessibilityAddTraits(mode == videoFitMode ? .isSelected : [])
             }
-            .pickerStyle(.inline)
         } label: {
             Label("Video Fit", systemImage: "aspectratio")
         }
@@ -651,6 +717,7 @@ struct NativePlayerView: View {
         guard keyboardAvailable, let action = PlaybackKeyboardAction.action(for: key.key, modifiers: key.modifiers),
               !synchronized || action.allowedInGroup else { return .ignored }
         if key.phase == .repeat, !action.acceptsRepeat { return .handled }
+        if usesPictureInPictureSurface { actionChrome.reveal() }
 
         switch action {
         case .close:
