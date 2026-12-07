@@ -226,6 +226,8 @@ The signed iPad regression at `a388b6567` passed 1,225 unit tests and the offlin
 
 The signed iPhone regression at `b1a2acecb` passed 1,240 unit tests and six offline and queue UI tests. The test setup skipped 102 opt-in cases.
 
+The complete signed Apple TV UI suite at `a9966134d` passed all five Siri Remote tests, covering Featured Play/Pause and Menu, the first library title, Details playback, Speed and Runner. The app passed strict signing verification.
+
 ## Live Jellyfin verification
 
 The signed iPhone regression at `25ef4c50b` passed all 18 tests against stock Jellyfin 12.4 with the EDL plugin.
