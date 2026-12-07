@@ -6,6 +6,7 @@ struct NativeMediaTrack: Equatable, Identifiable {
     let id = UUID()
     let title: String
     let languageTag: String?
+    let episodeIdentity: PlaybackEpisodeTrackIdentity?
 }
 
 @MainActor
@@ -16,17 +17,30 @@ final class NativeMediaTracks {
         let options: [AVMediaSelectionOption]
         let tracks: [NativeMediaTrack]
 
-        init(_ selection: AVMediaSelectionGroup) {
+        init(_ selection: AVMediaSelectionGroup, kind: AVMediaCharacteristic) async {
             self.selection = selection
             let options = selection.options.filter(\.isPlayable)
             self.options = options
             let names = options.map(\.displayName)
             let counts = Dictionary(grouping: names, by: { $0 }).mapValues(\.count)
-            tracks = options.enumerated().map { index, option in
+            var tracks: [NativeMediaTrack] = []
+            for (index, option) in options.enumerated() {
                 let name = names[index]
                 let title = counts[name, default: 0] > 1 ? "\(name) (\(index + 1))" : name
-                return NativeMediaTrack(title: title, languageTag: option.extendedLanguageTag ?? option.locale?.identifier)
+                let language = option.extendedLanguageTag ?? option.locale?.identifier
+                let metadataTitle = try? await option.commonMetadata.first { $0.commonKey == .commonKeyTitle }?.load(.stringValue)
+                let matchingTitle = metadataTitle ?? name
+                let isForced = kind == .legible && (option.hasMediaCharacteristic(.containsOnlyForcedSubtitles)
+                    || PlaybackEpisodeTrackIdentity.namesForcedSubtitles(matchingTitle))
+                tracks.append(NativeMediaTrack(title: title, languageTag: language, episodeIdentity:
+                    PlaybackEpisodeTrackIdentity(language: language, title: matchingTitle, isForced: isForced)))
             }
+            self.tracks = tracks
+        }
+
+        static func load(from asset: AVAsset, kind: AVMediaCharacteristic) async -> Group? {
+            guard let selection = try? await asset.loadMediaSelectionGroup(for: kind) else { return nil }
+            return await Group(selection, kind: kind)
         }
 
         func option(for id: NativeMediaTrack.ID) -> AVMediaSelectionOption? {
@@ -51,18 +65,19 @@ final class NativeMediaTracks {
     var embeddedSubtitleTracks: [NativeMediaTrack] { embeddedSubtitles?.tracks ?? [] }
     var canTurnSubtitlesOff: Bool { embeddedSubtitles?.selection.allowsEmptySelection ?? true }
 
-    func load(for item: AVPlayerItem) {
+    func load(for item: AVPlayerItem, onLoaded: @escaping () -> Void) {
         reset()
         self.item = item
         loadTask = Task { [weak self] in
             let asset = item.asset
-            async let audio = try? asset.loadMediaSelectionGroup(for: .audible)
-            async let subtitles = try? asset.loadMediaSelectionGroup(for: .legible)
+            async let audio = Group.load(from: asset, kind: .audible)
+            async let subtitles = Group.load(from: asset, kind: .legible)
             let (audioGroup, subtitleGroup) = await (audio, subtitles)
             guard let self, self.item === item, !Task.isCancelled else { return }
-            self.audio = audioGroup.map(Group.init)
-            embeddedSubtitles = subtitleGroup.map(Group.init)
+            self.audio = audioGroup
+            embeddedSubtitles = subtitleGroup
             synchronizeSelection(for: item)
+            onLoaded()
         }
     }
 

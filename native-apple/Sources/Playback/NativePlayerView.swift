@@ -89,10 +89,12 @@ struct NativePlayerView: View {
         onShowQueue: (() -> Void)? = nil,
         onShowEpisodes: ((PlaybackEpisodeStop) -> Void)? = nil,
         onQueueStep: ((PlaybackKeyboardAction) -> Bool)? = nil,
+        episodeTrackSelection: PlaybackEpisodeTrackSelection? = nil,
         reserveCinemaSkip: (() -> Bool)? = nil
     ) {
         _session = State(initialValue: NativePlayerSession(
-            request: request, onPosition: onPosition, onActivity: onActivity, startsPaused: syncPlay != nil || watchParty != nil
+            request: request, onPosition: onPosition, onActivity: onActivity, startsPaused: syncPlay != nil || watchParty != nil,
+            episodeTrackSelection: episodeTrackSelection
         ))
         self.onFinish = onFinish
         self.onReplay = onReplay
@@ -589,7 +591,7 @@ struct NativePlayerView: View {
     private func openEpisodeBrowser() {
         guard canBrowseEpisodes else { return }
         let session = session
-        onShowEpisodes?(PlaybackEpisodeStop { await session.stopAndWaitForReporting() })
+        onShowEpisodes?(PlaybackEpisodeStop(trackSelection: session.episodeTrackSelection) { await session.stopAndWaitForReporting() })
     }
 
     #if os(iOS)

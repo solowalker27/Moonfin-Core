@@ -43,6 +43,50 @@ UNAIRED = episode("episode-unaired", "Unreleased Episode", 2, 6, PremiereDate="2
 FOREIGN = dict(episode("foreign-episode", "Foreign Episode", 2, 7), SeriesId="another-series")
 ROWS = {item["Id"]: item for item in [CURRENT, MID, DENIED, PICKED, NEXT, PLAN_DENIED, MISSING, UNAIRED, FOREIGN]}
 
+AUDIO_LANGUAGES = {
+    CURRENT["Id"]: [(1, "eng", "English"), (2, "jpn", "Japanese")],
+    PICKED["Id"]: [(7, "jpn", "Japanese"), (8, "eng", "English")],
+    NEXT["Id"]: [(4, "eng", "English"), (5, "jpn", "Japanese")],
+}
+CARRY_CAPTIONS = {
+    CURRENT["Id"]: [(12, "fre", "French Full Captions", False, "Full French cue from the first episode")],
+    PICKED["Id"]: [(21, "fra", "French Forced Lines", True, "Forced-only cue from the second episode"),
+                  (32, "fr-FR", "French Full Captions", False, "Full French cue from the second episode")],
+    NEXT["Id"]: [(44, "fra", "French Full Captions", False, "Full French cue from the third episode")],
+}
+
+
+def carried_streams(item, different_audio_default=False):
+    tracks = AUDIO_LANGUAGES.get(item, [])
+    if different_audio_default and item == CURRENT["Id"]:
+        tracks = [(1, "jpn", "Japanese"), (2, "deu", "German")]
+    audio = [{"Index": index, "Type": "Audio", "Codec": "aac", "Language": language, "Title": title}
+             for index, language, title in tracks]
+    captions = [{"Index": index, "Type": "Subtitle", "Codec": "srt", "IsExternal": True,
+                 "DeliveryMethod": "External", "IsTextSubtitleStream": True,
+                 "Title": title, "Language": language, "IsForced": forced}
+                for index, language, title, forced, _ in CARRY_CAPTIONS.get(item, [])]
+    return audio + captions
+
+
+def generate_movie(path, reverse=False, multitrack=False, languages=("eng", "jpn")):
+    arguments = ["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi",
+                 "-i", "color=c=teal:s=320x180:r=12"]
+    if multitrack:
+        arguments += ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100",
+                      "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=44100",
+                      "-map", "0:v:0", "-map", "2:a:0" if reverse else "1:a:0",
+                      "-map", "1:a:0" if reverse else "2:a:0",
+                      "-metadata:s:a:0", f"language={languages[1 if reverse else 0]}",
+                      "-metadata:s:a:1", f"language={languages[0 if reverse else 1]}",
+                      "-disposition:a:0", "0" if reverse else "default",
+                      "-disposition:a:1", "default" if reverse else "0"]
+    else:
+        arguments += ["-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo"]
+    subprocess.run([*arguments, "-t", "120", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-movflags", "+faststart", str(path)], check=True)
+    return path.read_bytes()
+
 
 class EpisodesFixture(CatalogFixture):
     media_bar_layout = True
@@ -103,6 +147,19 @@ class EpisodesFixture(CatalogFixture):
             else:
                 self.send_error(404)
             return
+        if self.server.track_carry:
+            caption = re.fullmatch(r"/scope/Videos/([^/]+)/source-([^/]+)/Subtitles/(\d+)/Stream\.js", path)
+            if caption:
+                if not self.authorized("scope"):
+                    return
+                item, source, index = caption[1], caption[2], int(caption[3])
+                self.record("caption", f"{item}/{index}")
+                if item != source:
+                    return self.send_error(403)
+                match = next((cue for candidate, _, _, _, cue in CARRY_CAPTIONS.get(item, []) if candidate == index), None)
+                if match is None:
+                    return self.send_error(404)
+                return self.reply({"TrackEvents": [{"StartPositionTicks": 0, "EndPositionTicks": RUNTIME, "Text": match}]})
         media = re.fullmatch(r"/scope/Videos/([^/]+)/stream", path)
         if media:
             return self.stream(media[1], parse_qs(route.query), headers_only=False)
@@ -133,7 +190,8 @@ class EpisodesFixture(CatalogFixture):
                     or parse_qs(route.query).get("userId") != [USER]):
                 return self.send_error(422)
             self.reply({"PlaySessionId": f"session-{item}", "MediaSources": [
-                {"Id": f"source-{item}", "Container": "mp4", "SupportsDirectPlay": True, "RunTimeTicks": RUNTIME}
+                {"Id": f"source-{item}", "Container": "mp4", "SupportsDirectPlay": True, "RunTimeTicks": RUNTIME,
+                 **({"MediaStreams": carried_streams(item, self.server.different_audio_default)} if self.server.track_carry else {})}
             ]})
             return
         item = body.get("ItemId")
@@ -151,7 +209,10 @@ class EpisodesFixture(CatalogFixture):
         if (item not in ROWS or query.get("api_key") != ["scope-fixture-token"] or query.get("Static") != ["true"]
                 or query.get("MediaSourceId") != [f"source-{item}"] or query.get("PlaySessionId") != [f"session-{item}"]):
             return self.send_error(403)
-        size = len(self.server.video)
+        media = self.server.reordered_video if self.server.track_carry and item == PICKED["Id"] else self.server.video
+        if self.server.different_audio_default and item == CURRENT["Id"]:
+            media = self.server.different_default_video
+        size = len(media)
         start, end = 0, size - 1
         interval = self.headers.get("Range")
         if interval:
@@ -172,7 +233,7 @@ class EpisodesFixture(CatalogFixture):
         self.end_headers()
         if not headers_only:
             try:
-                self.wfile.write(self.server.video[start:end + 1])
+                self.wfile.write(media[start:end + 1])
             except (BrokenPipeError, ConnectionResetError):
                 pass
 
@@ -181,19 +242,32 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--deny-seasons", action="store_true")
+    tracks = parser.add_mutually_exclusive_group()
+    tracks.add_argument("--track-carry", action="store_true")
+    tracks.add_argument("--track-defaults", action="store_true")
     args = parser.parse_args()
+    multitrack = args.track_carry or args.track_defaults
     with tempfile.TemporaryDirectory(prefix="moonfin-episode-browser-") as scratch:
-        movie = Path(scratch) / "episode.mp4"
-        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=teal:s=320x180:r=24",
-                        "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-t", "120",
-                        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
-                        "-movflags", "+faststart", str(movie)], check=True)
+        folder = Path(scratch)
+        movie = generate_movie(folder / "episode.mp4", multitrack=multitrack)
+        alternate = generate_movie(folder / "reordered.mp4", reverse=True, multitrack=True) if multitrack else None
+        different_default = (generate_movie(folder / "default-audio.mp4", multitrack=True, languages=("jpn", "deu"))
+                             if args.track_defaults else None)
         with ThreadingHTTPServer(("127.0.0.1", args.port), EpisodesFixture) as server:
-            server.video = movie.read_bytes()
+            server.video = movie
+            server.reordered_video = alternate
+            server.different_audio_default = args.track_defaults
+            server.different_default_video = different_default
+            server.track_carry = multitrack
             server.deny_seasons = args.deny_seasons
             server.events = []
             server.event_lock = Lock()
-            print(f"MOONFIN_EPISODE_BROWSER_FIXTURE_URL=http://127.0.0.1:{server.server_port}", flush=True)
+            setting = "MOONFIN_EPISODE_BROWSER_FIXTURE_URL"
+            if args.track_carry:
+                setting = "MOONFIN_EPISODE_TRACK_CARRY_FIXTURE_URL"
+            elif args.track_defaults:
+                setting = "MOONFIN_EPISODE_TRACK_DEFAULT_FIXTURE_URL"
+            print(f"{setting}=http://127.0.0.1:{server.server_port}", flush=True)
             server.serve_forever()
 
 

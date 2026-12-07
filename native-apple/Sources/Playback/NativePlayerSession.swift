@@ -228,6 +228,14 @@ final class NativePlayerSession {
     @ObservationIgnored private var secondarySubtitleCues: PlaybackSubtitleCues?
     @ObservationIgnored private var nativeSubtitleSelection: (AVMediaSelectionGroup, AVMediaSelectionOption?)?
     @ObservationIgnored private var previousKeyboardSubtitle: Int?
+    @ObservationIgnored private(set) var episodeTrackSelection = PlaybackEpisodeTrackSelection()
+    @ObservationIgnored private var pendingEpisodeTracks: PlaybackEpisodeTrackSelection?
+
+    private var permitsEpisodeTracks: Bool {
+        !startsPaused && request.isEpisode && !request.isAudio && !request.isLive && request.localURL == nil
+            && request.episodeContext != nil && request.serverURL != nil && request.accountID != nil
+            && !request.accessToken.isEmpty && (request.serverKind == .jellyfin || request.serverKind == .emby)
+    }
     @ObservationIgnored private var segments: [PlaybackServer.Segment] = []
     @ObservationIgnored private var forceTranscoding = false
     @ObservationIgnored private var qualityOverride: StreamingQuality?
@@ -241,7 +249,8 @@ final class NativePlayerSession {
         videoSpeedSelection: PlaybackVideoSpeedSelection? = nil,
         serverFactory: @escaping ServerFactory = { PlaybackServer(request: $0, baseURL: $1) },
         editLoader: @escaping EditLoader = NativePlayerSession.fetchEdits,
-        liveRecoveryTiming: LiveTVRecoveryTiming = LiveTVRecoveryTiming()
+        liveRecoveryTiming: LiveTVRecoveryTiming = LiveTVRecoveryTiming(),
+        episodeTrackSelection: PlaybackEpisodeTrackSelection? = nil
     ) {
         self.request = request
         self.streamingQuality = request.isLive ? .automatic
@@ -253,6 +262,10 @@ final class NativePlayerSession {
         self.serverFactory = serverFactory
         self.editLoader = editLoader
         self.liveRecoveryTiming = liveRecoveryTiming
+        if let episodeTrackSelection, permitsEpisodeTracks {
+            self.episodeTrackSelection = episodeTrackSelection
+            pendingEpisodeTracks = episodeTrackSelection
+        }
     }
 
     func start(transcode: Bool = false) async {
@@ -645,9 +658,11 @@ final class NativePlayerSession {
         if let current = selectedExternalSubtitle {
             previousKeyboardSubtitle = current
             selectExternalSubtitle(nil)
+            if let item = player.currentItem { mediaTracks.synchronizeSelection(for: item) }
+            rememberEpisodeSubtitle(selectedEmbeddedSubtitle == nil ? .off : nil)
         } else {
             let previous = externalSubtitleTracks.first { $0.id == previousKeyboardSubtitle }
-            selectExternalSubtitle((previous ?? externalSubtitleTracks.first)?.id)
+            if let track = previous ?? externalSubtitleTracks.first { selectExternalSubtitle(track.id, explicitly: true) }
         }
         onActivity?()
     }
@@ -794,18 +809,28 @@ final class NativePlayerSession {
     }
 
     func selectAudioTrack(_ id: NativeMediaTrack.ID) {
+        if permitsEpisodeTracks, let track = audioTracks.first(where: { $0.id == id }) {
+            pendingEpisodeTracks?.audio = nil
+            episodeTrackSelection.audio = track.episodeIdentity
+        }
         mediaTracks.selectAudioTrack(id)
         onActivity?()
     }
 
     func selectEmbeddedSubtitle(_ id: NativeMediaTrack.ID?) {
         guard mediaTracks.canSelectEmbeddedSubtitle(id) else { return }
+        if let id {
+            let identity = embeddedSubtitleTracks.first { $0.id == id }?.episodeIdentity
+            rememberEpisodeSubtitle(identity.map(PlaybackEpisodeTrackSelection.Subtitle.track))
+        } else {
+            rememberEpisodeSubtitle(.off)
+        }
         selectExternalSubtitle(nil)
         mediaTracks.selectEmbeddedSubtitle(id)
         onActivity?()
     }
 
-    func selectExternalSubtitle(_ trackID: Int?) {
+    func selectExternalSubtitle(_ trackID: Int?, explicitly: Bool = false) {
         if trackID != nil, selectedBurnedSubtitleID != nil { return }
         subtitleLoad?.cancel()
         subtitleLoad = nil
@@ -819,6 +844,9 @@ final class NativePlayerSession {
         guard let trackID, let track = externalSubtitleTracks.first(where: { $0.id == trackID }),
               let playerItem = player.currentItem else { return }
 
+        if explicitly {
+            rememberEpisodeSubtitle(track.episodeIdentity.map(PlaybackEpisodeTrackSelection.Subtitle.track))
+        }
         if selectedSecondaryExternalSubtitle == trackID { selectSecondaryExternalSubtitle(nil) }
         selectedExternalSubtitle = trackID
         let attempt = generation
@@ -910,7 +938,7 @@ final class NativePlayerSession {
         guard remoteSubtitleTarget == target, !Task.isCancelled else { return false }
         let previousSecondary = externalSubtitleTracks.first { $0.id == selectedSecondaryExternalSubtitle }
         externalSubtitleTracks = download.tracks
-        selectExternalSubtitle(download.track.id)
+        selectExternalSubtitle(download.track.id, explicitly: true)
         if let previousSecondary {
             let matching = secondarySubtitleTracks.filter { $0.matchesSourceMetadata(of: previousSecondary) }
             let refreshedID = matching.count == 1 ? matching.first?.id : nil
@@ -944,6 +972,48 @@ final class NativePlayerSession {
             baseURL: baseURL, authorization: request.authorization, itemID: request.itemID, mediaSourceID: sourceID
         )
         return try await client.load(trackID: track.id)
+    }
+
+    private func rememberEpisodeSubtitle(_ selection: PlaybackEpisodeTrackSelection.Subtitle?) {
+        guard permitsEpisodeTracks else { return }
+        pendingEpisodeTracks?.subtitle = nil
+        episodeTrackSelection.subtitle = selection
+    }
+
+    private func applyEpisodeTracks(to item: AVPlayerItem) {
+        guard player.currentItem === item, let selection = pendingEpisodeTracks else { return }
+        pendingEpisodeTracks = nil
+        if let audio = selection.audio,
+           let match = audio.match(in: audioTracks.compactMap({ track in track.episodeIdentity.map { (track.id, $0) } })) {
+            mediaTracks.selectAudioTrack(match)
+        }
+        switch selection.subtitle {
+        case .off:
+            if mediaTracks.canSelectEmbeddedSubtitle(nil) {
+                selectExternalSubtitle(nil)
+                mediaTracks.selectEmbeddedSubtitle(nil)
+            }
+        case .track(let identity):
+            enum SubtitleSource {
+                case embedded(NativeMediaTrack.ID), external(Int)
+            }
+            typealias Candidate = (id: SubtitleSource, track: PlaybackEpisodeTrackIdentity)
+            let embedded: [Candidate] = embeddedSubtitleTracks.compactMap { track in
+                track.episodeIdentity.map { (.embedded(track.id), $0) }
+            }
+            let external: [Candidate] = externalSubtitleTracks.compactMap { track in
+                track.episodeIdentity.map { (.external(track.id), $0) }
+            }
+            switch identity.match(in: embedded + external) {
+            case .embedded(let id):
+                selectExternalSubtitle(nil)
+                mediaTracks.selectEmbeddedSubtitle(id)
+            case .external(let id):
+                if selectedExternalSubtitle != id { selectExternalSubtitle(id) }
+            case nil: break
+            }
+        case nil: break
+        }
     }
 
     func setExternalSubtitle(_ cues: PlaybackSubtitleCues?) {
@@ -1449,7 +1519,9 @@ final class NativePlayerSession {
     }
 
     private func observe(item: AVPlayerItem) {
-        mediaTracks.load(for: item)
+        mediaTracks.load(for: item) { [weak self, weak item] in
+            if let item { self?.applyEpisodeTracks(to: item) }
+        }
         periodicObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 5), queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.timeChanged() }
         }

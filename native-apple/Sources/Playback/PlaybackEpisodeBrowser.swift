@@ -18,6 +18,7 @@ struct PlaybackEpisodeContext: Equatable, Sendable {
 }
 
 struct PlaybackEpisodeStop {
+    let trackSelection: PlaybackEpisodeTrackSelection
     let perform: @MainActor () async -> Void
 }
 
@@ -43,6 +44,12 @@ struct PlaybackEpisodeBrowserRequest {
         self.context = context
         currentID = playback.itemID
         profile = session
+    }
+
+    func permitsTrackCarry(to playback: PlaybackRequest) -> Bool {
+        guard playback.itemID != currentID, playback.trackSelection?.isExplicit != true,
+              let next = Self(playback: playback, session: profile) else { return false }
+        return next.context.seriesID == context.seriesID
     }
 
     func seasons(_ items: [MediaItem]) -> [MediaItem] {

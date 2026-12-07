@@ -76,6 +76,8 @@ Run `MoonfinNativeTests/LiveHLSRecoveryTests` with the same fixture to exercise 
 
 Run `python3 native-apple/Integration/run-episode-browser-fixture.py` and set `TEST_RUNNER_MOONFIN_EPISODE_BROWSER_FIXTURE_URL` to its printed loopback address. Start a second instance with `--deny-seasons` and set `TEST_RUNNER_MOONFIN_EPISODE_BROWSER_DENIED_INDEX_FIXTURE_URL` to the second address. Run `PlaybackEpisodeBrowserUITests` on an iPhone simulator to exercise authorization, season switching, real playback, exact resume, provider denial and Stop ordering.
 
+Start the fixture with `--track-carry` and a separate instance with `--track-defaults`. Set `TEST_RUNNER_MOONFIN_EPISODE_TRACK_CARRY_FIXTURE_URL` and `TEST_RUNNER_MOONFIN_EPISODE_TRACK_DEFAULT_FIXTURE_URL` to their printed addresses. The signed episode tests check genuine alternate audio, a different incoming default, authorized full and forced subtitle identities, explicit Off, and Stop-before-Start at the new episode’s saved position.
+
 Run the signed stock Jellyfin episode test with the local EDL installation and generated TV library.
 
 ```sh

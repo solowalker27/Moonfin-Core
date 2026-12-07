@@ -124,7 +124,7 @@ struct NativeSubtitleMenu: View {
         case .embedded(let id): session.selectEmbeddedSubtitle(id)
         case .external(let id):
             if session.selectedBurnedSubtitleID != nil { switchRenderedSubtitle(nil, then: id) }
-            else { session.selectExternalSubtitle(id) }
+            else { session.selectExternalSubtitle(id, explicitly: true) }
         case .rendered(let id): switchRenderedSubtitle(id)
         }
     }

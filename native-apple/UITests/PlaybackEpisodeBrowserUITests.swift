@@ -121,6 +121,83 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertTrue(app.buttons["detail.play-container"].waitForExistence(timeout: 8))
     }
 
+    func testCarriesExplicitAudioAndFullCaptionsToNewAuthorizedStreamIDs() async throws {
+        let address = try fixture("MOONFIN_EPISODE_TRACK_CARRY_FIXTURE_URL")
+        let app = openPlayer(at: address, provider: "Jellyfin")
+        let initial = try await receipt(at: address) { $0.transport.last == "start/episode-current" }
+        let audio = app.buttons["playback.audioTracks"]
+        let subtitle = app.buttons["playback.externalSubtitles"]
+
+        expectValue("English", on: audio)
+        tap(audio)
+        tap(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Japanese")).firstMatch)
+        expectValue("Japanese", on: audio)
+        tap(subtitle)
+        tap(app.buttons["French Full Captions"].firstMatch)
+        let oldCue = app.staticTexts.matching(NSPredicate(format: "label == %@", "Full French cue from the first episode")).firstMatch
+        XCTAssertTrue(oldCue.waitForExistence(timeout: 8), app.debugDescription)
+
+        pickSecondSeasonEpisode("episode-picked", in: app)
+        let changed = try await receipt(at: address) { $0.transport.last == "start/episode-picked" }
+        XCTAssertEqual(changed.transport, initial.transport + ["stop/episode-current", "negotiate/episode-picked", "start/episode-picked"])
+        let oldStart = try XCTUnwrap(changed.events.first(where: { $0.event == "start" && $0.item == "episode-current" })?.ticks)
+        let oldStop = try XCTUnwrap(changed.events.first(where: { $0.event == "stop" && $0.item == "episode-current" })?.ticks)
+        let newStart = try XCTUnwrap(changed.events.first(where: { $0.event == "start" && $0.item == "episode-picked" })?.ticks)
+        XCTAssertEqual(Double(oldStart), 20_000_000, accuracy: 1_000_000)
+        XCTAssertGreaterThan(oldStop, oldStart)
+        XCTAssertEqual(Double(newStart), 70_000_000, accuracy: 1_000_000)
+        expectValue("Japanese", on: audio)
+        expectValue("French Full Captions", on: subtitle)
+        let newCue = app.staticTexts.matching(NSPredicate(format: "label == %@", "Full French cue from the second episode")).firstMatch
+        XCTAssertTrue(newCue.waitForExistence(timeout: 8), app.debugDescription)
+        let delivered = try await receipt(at: address)
+        XCTAssertEqual(delivered.events.filter { $0.event == "caption" }.map(\.item),
+                       ["episode-current/12", "episode-picked/32"])
+        tap(app.buttons["playback-close"])
+    }
+
+    func testUnchangedTracksUseIncomingDefaultsAndExplicitOffContinues() async throws {
+        let address = try fixture("MOONFIN_EPISODE_TRACK_DEFAULT_FIXTURE_URL")
+        let app = openPlayer(at: address, provider: "Emby")
+        let audio = app.buttons["playback.audioTracks"]
+        let subtitle = app.buttons["playback.externalSubtitles"]
+        expectValue("Japanese", on: audio)
+        expectValue("Off", on: subtitle)
+
+        pickSecondSeasonEpisode("episode-picked", in: app)
+        _ = try await receipt(at: address) { $0.transport.last == "start/episode-picked" }
+        expectValue("English", on: audio)
+        expectValue("Off", on: subtitle)
+        tap(subtitle)
+        tap(app.buttons["French Full Captions"].firstMatch)
+        expectValue("French Full Captions", on: subtitle)
+        tap(subtitle)
+        tap(app.buttons["Off"].firstMatch)
+        expectValue("Off", on: subtitle)
+
+        pickSecondSeasonEpisode("episode-next", in: app)
+        let changed = try await receipt(at: address) { $0.transport.last == "start/episode-next" }
+        expectValue("English", on: audio)
+        expectValue("Off", on: subtitle)
+        XCTAssertEqual(changed.events.filter { $0.event == "caption" }.map(\.item), ["episode-picked/32"])
+        tap(app.buttons["playback-close"])
+    }
+
+    private func pickSecondSeasonEpisode(_ id: String, in app: XCUIApplication) {
+        tap(app.buttons["playback.episodes.open"])
+        let row = app.buttons["playback.episodes.item.\(id)"]
+        if !row.waitForExistence(timeout: 2) {
+            tap(app.buttons["playback.episodes.season.season-2"])
+        }
+        tap(row)
+    }
+
+    private func expectValue(_ value: String, on button: XCUIElement) {
+        XCTAssertTrue(button.waitForExistence(timeout: 12), button.debugDescription)
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS[c] %@", value), object: button)
+        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 12), .completed, button.debugDescription)
+    }
+
     private func fixture(_ name: String) throws -> URL {
         guard let value = ProcessInfo.processInfo.environment[name], let url = URL(string: value), url.host == "127.0.0.1" else {
             throw XCTSkip("Run the local authenticated Episodes fixture.")

@@ -22,6 +22,28 @@ final class PlaybackEpisodeBrowserTests: XCTestCase {
         XCTAssertNil(PlaybackEpisodeBrowserRequest(playback: request, session: session))
     }
 
+    func testTrackCarryRequiresADifferentEpisodeInTheAuthorizedSeriesAndProfile() throws {
+        let session = fixtureSession()
+        let currentContext = try XCTUnwrap(PlaybackEpisodeContext(item: item("old", season: "season-1", index: 2)))
+        let newContext = try XCTUnwrap(PlaybackEpisodeContext(item: item("new", season: "season-2", index: 1)))
+        let otherSeries = try XCTUnwrap(PlaybackEpisodeContext(item: item("other", series: "unrelated", season: "season-2", index: 1)))
+        let original = playback("old", session: session, context: currentContext)
+        let scope = try XCTUnwrap(PlaybackEpisodeBrowserRequest(playback: original, session: session))
+        var next = playback("new", session: session, context: newContext)
+        XCTAssertTrue(scope.permitsTrackCarry(to: next))
+        XCTAssertFalse(scope.permitsTrackCarry(to: original))
+        XCTAssertFalse(scope.permitsTrackCarry(to: playback("new", session: session, context: otherSeries)))
+        XCTAssertFalse(scope.permitsTrackCarry(to: playback("new", session: fixtureSession(token: "changed"), context: newContext)))
+        XCTAssertFalse(scope.permitsTrackCarry(to: playback("new", session: fixtureSession(user: "other"), context: newContext)))
+        XCTAssertFalse(scope.permitsTrackCarry(to: playback("new", session: fixtureSession(kind: .emby), context: newContext)))
+
+        var sourceSpecific = PlaybackTrackSelection()
+        sourceSpecific.changeSource(to: "version")
+        sourceSpecific.subtitles = .off
+        next.trackSelection = sourceSpecific
+        XCTAssertFalse(scope.permitsTrackCarry(to: next))
+    }
+
     func testSeasonRowsKeepScopeAndTheServerOrderOfInlineSpecials() throws {
         let session = fixtureSession()
         let current = item("current", season: "season-2", index: 2)

@@ -26,6 +26,7 @@ struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
     var supportsSecondary: Bool = true
     var plexSource: PlexSubtitleSource? = nil
     var serverPath: String? = nil
+    var episodeIdentity: PlaybackEpisodeTrackIdentity? = nil
 
     func matchesSourceMetadata(of other: PlaybackSubtitleTrack) -> Bool {
         if let plexSource, let otherSource = other.plexSource { return plexSource == otherSource }
@@ -49,7 +50,7 @@ struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
         enum CodingKeys: String, CodingKey {
             case type = "Type", index = "Index", codec = "Codec", isExternal = "IsExternal"
             case deliveryMethod = "DeliveryMethod", isText = "IsTextSubtitleStream"
-            case title = "Title", displayTitle = "DisplayTitle", language = "Language", path = "Path"
+            case title = "Title", displayTitle = "DisplayTitle", language = "Language", path = "Path", isForced = "IsForced"
         }
 
         private static let secondaryCodecs: Set<String> = ["subrip", "srt", "vtt", "webvtt"]
@@ -74,15 +75,21 @@ struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
                 return
             }
 
-            let name = [CodingKeys.displayTitle, .title, .language].lazy.compactMap { key -> String? in
-                guard let label = try? fields.decode(String.self, forKey: key)
-                    .trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty else { return nil }
-                if key == .language { return Locale.current.localizedString(forLanguageCode: label) ?? label }
-                return label
-            }.first
-            let path = (try? fields.decode(String.self, forKey: .path)).flatMap { $0.isEmpty ? nil : $0 }
-            track = PlaybackSubtitleTrack(id: index, title: name ?? "Subtitle \(index)",
-                                          supportsSecondary: codec.map(Self.secondaryCodecs.contains) == true, serverPath: path)
+            func text(_ key: CodingKeys) -> String? {
+                let value = (try? fields.decode(String.self, forKey: key))?.trimmingCharacters(in: .whitespacesAndNewlines)
+                return value.flatMap { $0.isEmpty ? nil : $0 }
+            }
+            let displayTitle = text(.displayTitle)
+            let title = text(.title)
+            let language = text(.language)
+            let languageName = language.map { Locale.current.localizedString(forLanguageCode: $0) ?? $0 }
+            let isForced = (try? fields.decode(Bool.self, forKey: .isForced)) == true
+                || PlaybackEpisodeTrackIdentity.namesForcedSubtitles(title)
+                || PlaybackEpisodeTrackIdentity.namesForcedSubtitles(displayTitle)
+            track = PlaybackSubtitleTrack(id: index, title: displayTitle ?? title ?? languageName ?? "Subtitle \(index)",
+                                          supportsSecondary: codec.map(Self.secondaryCodecs.contains) == true,
+                                          serverPath: text(.path), episodeIdentity:
+                                            PlaybackEpisodeTrackIdentity(language: language, title: title ?? displayTitle, isForced: isForced))
         }
     }
 }

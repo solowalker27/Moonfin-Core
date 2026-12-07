@@ -12,6 +12,7 @@ struct QueuePlayerView: View {
     @State private var showsEpisodes = false
     @State private var episodeBrowser: PlaybackEpisodeBrowser?
     @State private var episodeStop: PlaybackEpisodeStop?
+    @State private var pickedEpisodeTracks: (playbackID: UUID, selection: PlaybackEpisodeTrackSelection)?
     @State private var episodeTransition: Task<Void, Never>?
     @State private var hasReplacedEpisodeQueue = false
     @State private var secondsRemaining = 0
@@ -145,7 +146,8 @@ struct QueuePlayerView: View {
             let changed = action == .next ? queue.playUpcoming(at: 0) : queue.playPrevious()
             if changed { stillWatching.noteActivity() }
             return changed
-        }, reserveCinemaSkip: {
+        }, episodeTrackSelection: pickedEpisodeTracks?.playbackID == playbackID ? pickedEpisodeTracks?.selection : nil,
+           reserveCinemaSkip: {
             guard queue.playbackID == playbackID, queue.current.cinemaPreroll == .skippable else { return false }
             let now = ContinuousClock.now
             guard CinemaSkipWindow.canSkip(after: lastCinemaSkip, now: now) else { return false }
@@ -229,7 +231,7 @@ struct QueuePlayerView: View {
 
     private func switchEpisode(_ choice: PlaybackEpisodeSelection) {
         guard episodeBrowserAccess(), episodeTransition == nil, let stop = episodeStop,
-              let makeEpisodePlayback, choice.episodes.indices.contains(choice.index) else { return }
+              let browser = episodeBrowser?.request, let makeEpisodePlayback, choice.episodes.indices.contains(choice.index) else { return }
         let current = queue.playbackID
         var requests = choice.episodes.map(makeEpisodePlayback)
         requests[choice.index].resumeTicks = max(0, choice.episodes[choice.index].userData?.positionTicks ?? 0)
@@ -241,7 +243,11 @@ struct QueuePlayerView: View {
             await stop.perform()
             guard !Task.isCancelled, episodeBrowserAccess(), queue.playbackID == current else { return }
             hasReplacedEpisodeQueue = true
-            if queue.replaceSeason(with: requests, startingAt: choice.index) { stillWatching.noteActivity() }
+            if queue.replaceSeason(with: requests, startingAt: choice.index) {
+                pickedEpisodeTracks = browser.permitsTrackCarry(to: queue.current) && !stop.trackSelection.isEmpty
+                    ? (queue.playbackID, stop.trackSelection) : nil
+                stillWatching.noteActivity()
+            }
         }
     }
 
