@@ -139,7 +139,7 @@ final class DownloadLibrary {
     private var restoring: Set<UUID> = []
     private var subscriptions: [SmartDownloadSubscription] = []
     private var followedSubscriptions: [AutoDownloadSubscription] = []
-    private var findingFollowedEpisodes: Set<AutoDownloadSubscription> = []
+    private var findingFollowedEpisodes: Set<AutoDownloadSubscription.Identity> = []
     private var failedDownloads: [FailedDownload] = []
     private var refreshingAccounts: Set<String> = []
     private var syncingProgressAccounts: Set<String> = []
@@ -941,9 +941,10 @@ final class DownloadLibrary {
         for subscription in subscriptions {
             guard autoDownloadsEnabled, !Task.isCancelled, canContinue() else { return }
             let seriesID = subscription.seriesID
-            guard autoDownloadSubscription(seriesID: seriesID, accountID: accountID) == subscription,
-                  findingFollowedEpisodes.insert(subscription).inserted else { continue }
-            defer { findingFollowedEpisodes.remove(subscription) }
+            let identity = subscription.identity
+            guard autoDownloadSubscription(seriesID: seriesID, accountID: accountID)?.identity == identity,
+                  findingFollowedEpisodes.insert(identity).inserted else { continue }
+            defer { findingFollowedEpisodes.remove(identity) }
             if let restriction = networkPolicy.rejection {
                 setAutomaticError(restriction, kind: .followedSeries, seriesID: seriesID, accountID: accountID)
                 continue
@@ -952,22 +953,35 @@ final class DownloadLibrary {
                 let episodes = try await client.followedEpisodes(for: seriesID)
                 try Task.checkCancellation()
                 guard autoDownloadsEnabled, canContinue(),
-                      autoDownloadSubscription(seriesID: seriesID, accountID: accountID) == subscription else { continue }
+                      autoDownloadSubscription(seriesID: seriesID, accountID: accountID)?.identity == identity else { continue }
                 setAutomaticError(nil, kind: .followedSeries, seriesID: seriesID, accountID: accountID)
                 let saved = Set(items(for: accountID).compactMap(\.itemID))
                 let inFlight = Set(transferDetails.values.filter { $0.accountID == accountID }.map(\.itemID))
                 let plan = AutoDownloadPlanner.plan(episodes: episodes, followedAt: subscription.createdAt, now: .now,
                                                     downloadedIDs: saved, inFlightIDs: inFlight, keepUnwatched: followKeepUnwatched())
-                enqueueAutomaticEpisodes(plan.map(\.media), seriesID: seriesID, seriesTitle: subscription.title,
-                                         quality: subscription.quality, kind: .followedSeries, client: client)
+                let queued = enqueueAutomaticEpisodes(plan.map(\.media), seriesID: seriesID, seriesTitle: subscription.title,
+                                                      quality: subscription.quality, kind: .followedSeries, client: client)
+                let error = automaticErrors[.followedSeries]?[accountID]?[seriesID]
+                recordFollowedCheck(for: identity, queued: queued, error: error)
             } catch where Task.isCancelled {
                 return
             } catch {
-                guard canContinue(),
-                      autoDownloadSubscription(seriesID: seriesID, accountID: accountID) == subscription else { continue }
-                setAutomaticError(error.localizedDescription, kind: .followedSeries, seriesID: seriesID, accountID: accountID)
+                guard autoDownloadsEnabled, canContinue(),
+                      autoDownloadSubscription(seriesID: seriesID, accountID: accountID)?.identity == identity else { continue }
+                let message = (error as? MediaServerError)?.errorDescription
+                    ?? String(localized: "Couldn’t check for new episodes. Try again.")
+                setAutomaticError(nil, kind: .followedSeries, seriesID: seriesID, accountID: accountID)
+                setStorageHold(nil, kind: .followedSeries, seriesID: seriesID, accountID: accountID)
+                recordFollowedCheck(for: identity, queued: 0, error: message)
             }
         }
+    }
+
+    private func recordFollowedCheck(for identity: AutoDownloadSubscription.Identity, queued: Int, error: String?) {
+        guard let index = followedSubscriptions.firstIndex(where: { $0.identity == identity }) else { return }
+        var updated = followedSubscriptions
+        updated[index].lastCheck = AutoDownloadCheck(checkedAt: .now, queuedCount: queued, error: error)
+        _ = saveFollowedSubscriptions(updated)
     }
 
     private func saveFollowedSubscriptions(_ updated: [AutoDownloadSubscription]) -> Bool {
@@ -1193,15 +1207,18 @@ final class DownloadLibrary {
                                  quality: smartDownloadQuality(), kind: .smart, client: client)
     }
 
+    @discardableResult
     private func enqueueAutomaticEpisodes(_ episodes: [SmartDownloadEpisode], seriesID: String, seriesTitle: String,
-                                          quality: OfflineDownloadQuality, kind: AutomaticDownloadKind, client: SmartDownloadClient) {
+                                          quality: OfflineDownloadQuality, kind: AutomaticDownloadKind, client: SmartDownloadClient) -> Int {
         let accountID = client.server.session.accountID
         let candidates: [(episode: SmartDownloadEpisode, prepared: SmartDownloadClient.PreparedDownload)] =
             episodes.compactMap { episode in
                 do {
                     return (episode, try client.prepareDownload(episode, quality: quality))
                 } catch {
-                    setAutomaticError(error.localizedDescription, kind: kind, seriesID: seriesID, accountID: accountID)
+                    let message = kind == .followedSeries
+                        ? String(localized: "Couldn’t prepare an episode for download.") : error.localizedDescription
+                    setAutomaticError(message, kind: kind, seriesID: seriesID, accountID: accountID)
                     return nil
                 }
             }
@@ -1212,10 +1229,11 @@ final class DownloadLibrary {
             AutomaticDownloadStorageHold(count: candidates.count - ready, firstEpisodeTitle: $0.episode.title)
         }
         setStorageHold(hold, kind: kind, seriesID: seriesID, accountID: accountID)
-        guard ready > 0 else { return }
+        guard ready > 0 else { return 0 }
 
+        let scheduled = candidates.prefix(ready)
         whileHoldingDownloads {
-            for (episode, prepared) in candidates.prefix(ready) {
+            for (episode, prepared) in scheduled {
                 download(
                     itemID: episode.id, title: episode.title, accountID: accountID, request: prepared.request,
                     runtimeTicks: episode.runtimeTicks, mediaType: "Episode", seriesID: seriesID, automatic: true,
@@ -1226,6 +1244,10 @@ final class DownloadLibrary {
                 )
             }
         }
+        return scheduled.filter { entry in
+            let id = "\(accountID)|\(entry.episode.id)"
+            return transferDetails[id]?.automation == kind || items.contains { $0.id == id && $0.automaticKind == kind }
+        }.count
     }
 
     private func noteWatch(itemID: String, accountID: String, pendingSync: Bool = false) {

@@ -42,6 +42,8 @@ class FollowFixture(SHARED["Fixture"]):
             return self.data(SERIES)
         if route.path == "/Users/viewer/Items" and query.get("SearchTerm"):
             return self.data({"Items": [SERIES], "TotalRecordCount": 1})
+        if route.path == "/Shows/missing-series/Episodes":
+            return self.reply(503)
         if route.path == f"/Shows/{SERIES['Id']}/Episodes":
             with self.server.lock:
                 if query.get("EnableImages") == ["false"] and "DateCreated" in query.get("Fields", [""])[0].split(","):

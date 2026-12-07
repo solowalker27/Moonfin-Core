@@ -83,6 +83,138 @@ final class AutoDownloadSubscriptionsUITests: XCTestCase {
         XCTAssertEqual(afterStop.transfers, launched.transfers)
     }
 
+    @MainActor
+    func testPausedAutoDownloadKeepsStatusAndCheckNowQueuesNewEpisodesAfterResume() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_AUTO_DOWNLOAD_FIXTURE_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Auto-download series fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let defaults = ["-finishedWelcome", "YES", "-downloadWiFiOnly", "NO",
+                        "-downloadStorageLimitMB", "0", "-downloadConcurrentCount", "1"]
+        app.launchArguments = defaults + ["-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], "viewer")] {
+            revealLoginControl(field, in: app)
+            tap(field, in: app)
+            field.typeText(value)
+        }
+        let signIn = app.buttons["login.signIn"]
+        revealLoginControl(signIn, in: app)
+        tap(signIn, in: app)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
+        let previous = setAutoDownloadEnabled(true, in: app)
+
+        selectTab("Search", in: app)
+        let search = app.searchFields.firstMatch
+        tap(search, in: app)
+        search.typeText("Followed Episodes Fixture")
+        tap(app.buttons["catalog.item.follow-series"].firstMatch, in: app)
+        let follow = app.buttons["detail.autoDownloadNewEpisodes"].firstMatch
+        for _ in 0..<6 where !follow.isHittable { app.swipeUp() }
+        tap(follow, in: app)
+        tap(app.buttons["Original"].firstMatch, in: app)
+        let close = app.buttons["detail.quickLook.close"].firstMatch
+        tap(close.exists ? close : app.navigationBars.buttons["BackButton"].firstMatch, in: app)
+        closeSearch(in: app)
+        selectTab("Downloads", in: app)
+
+        let subscription = app.buttons["downloads.auto.follow-series"].firstMatch
+        XCTAssertTrue(subscription.waitForExistence(timeout: 10), app.debugDescription)
+        try await waitForRow(subscription, text: "nothing new", in: app)
+        let initial = try await state(at: url)
+        XCTAssertTrue(initial.transfers.isEmpty)
+
+        _ = setAutoDownloadEnabled(false, in: app)
+        try await publish(at: url)
+        app.terminate()
+        app.launchArguments = defaults + ["-startupAccountBehavior", "lastUsed"]
+        app.launch()
+        selectTab("Downloads", in: app)
+        XCTAssertTrue(subscription.waitForExistence(timeout: 10), app.debugDescription)
+        let pause = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Auto-download is paused")).firstMatch
+        XCTAssertTrue(pause.waitForExistence(timeout: 5), app.debugDescription)
+        let check = app.buttons["downloads.auto.checkNow"].firstMatch
+        XCTAssertTrue(!check.exists || !check.isEnabled, app.debugDescription)
+        try await waitForRow(subscription, text: "nothing new", in: app)
+        let paused = try await state(at: url)
+        XCTAssertEqual(paused.checks, initial.checks)
+        XCTAssertTrue(paused.transfers.isEmpty)
+
+        _ = setAutoDownloadEnabled(true, in: app)
+        selectTab("Downloads", in: app)
+        tap(check, in: app)
+        try await waitForRow(subscription, text: "2 episodes queued", in: app)
+        let savedSeries = app.buttons["downloads.series.follow-series"].firstMatch
+        XCTAssertTrue(savedSeries.waitForExistence(timeout: 20), app.debugDescription)
+        tap(savedSeries, in: app)
+        XCTAssertTrue(app.buttons["downloads.item.follow-premiere"].firstMatch.waitForExistence(timeout: 12), app.debugDescription)
+        tap(app.navigationBars.buttons["BackButton"].firstMatch, in: app)
+        let resumed = try await state(at: url)
+        XCTAssertEqual(resumed.checks, paused.checks + 1)
+        XCTAssertEqual(resumed.transfers, [Transfer(item: "follow-import", quality: "original"),
+                                            Transfer(item: "follow-premiere", quality: "original")])
+
+        _ = setAutoDownloadEnabled(false, in: app)
+        app.terminate()
+        app.launch()
+        selectTab("Downloads", in: app)
+        XCTAssertTrue(subscription.waitForExistence(timeout: 10), app.debugDescription)
+        try await waitForRow(subscription, text: "2 episodes queued", in: app)
+        let reopened = try await state(at: url)
+        XCTAssertEqual(reopened.checks, resumed.checks)
+        XCTAssertEqual(reopened.transfers, resumed.transfers)
+        if previous { _ = setAutoDownloadEnabled(true, in: app) }
+    }
+
+    @MainActor
+    private func waitForRow(_ row: XCUIElement, text: String, in app: XCUIApplication) async throws {
+        for _ in 0..<18 where !rowText(row).localizedCaseInsensitiveContains(text) {
+            try await Task.sleep(for: .milliseconds(350))
+        }
+        XCTAssertTrue(rowText(row).localizedCaseInsensitiveContains(text), app.debugDescription)
+    }
+
+    @MainActor
+    private func setAutoDownloadEnabled(_ enabled: Bool, in app: XCUIApplication) -> Bool {
+        selectTab("Settings", in: app)
+        let option = app.switches["settings.downloads.auto.enabled"].firstMatch
+        if !option.exists {
+            let link = app.buttons["settings.downloads"].firstMatch
+            for _ in 0..<9 where !link.isHittable { app.swipeUp() }
+            tap(link, in: app)
+        }
+        for _ in 0..<6 where !option.isHittable { app.swipeUp() }
+        XCTAssertTrue(option.waitForExistence(timeout: 8), app.debugDescription)
+        let previous = option.value as? String == "1"
+        if previous != enabled {
+            let control = option.switches.firstMatch
+            if control.exists {
+                tap(control, in: app)
+            } else {
+                XCTAssertTrue(option.isHittable, app.debugDescription)
+                option.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+            }
+        }
+        XCTAssertEqual(option.value as? String, enabled ? "1" : "0", app.debugDescription)
+        tap(app.navigationBars.buttons["BackButton"].firstMatch, in: app)
+        return previous
+    }
+
+    @MainActor
+    private func closeSearch(in app: XCUIApplication) {
+        let close = app.navigationBars["Search"].buttons["Close"].firstMatch
+        if close.isHittable {
+            tap(close, in: app)
+        } else {
+            let clear = app.searchFields.firstMatch.buttons["Clear text"].firstMatch
+            if clear.isHittable { tap(clear, in: app) }
+            let hide = app.keyboards.buttons["Hide keyboard"].firstMatch
+            if hide.isHittable { tap(hide, in: app) }
+        }
+    }
+
     private struct Transfer: Decodable, Equatable {
         let item: String
         let quality: String
