@@ -50,12 +50,16 @@ struct SiloConnectionView: View {
         return saved.map { accounts.requiresFreshAuthentication(for: $0) } ?? false
     }
 
+    private var activeAutomationScope: String? {
+        guard let client, let account, let activeProfile else { return nil }
+        return SiloHomeRows.scope(baseURL: client.baseURL, accountID: account.id, profileID: activeProfile.id)
+    }
+
     var body: some View {
         Group {
             if accounts.kidsMode.isEnabled {
                 ContentUnavailableView("Kids Mode Is On", systemImage: "lock")
-            } else if let client, let activeProfile, let account {
-                let scope = SiloHomeRows.scope(baseURL: client.baseURL, accountID: account.id, profileID: activeProfile.id)
+            } else if let client, let scope = activeAutomationScope {
                 SiloBrowserView(client: client, accountScope: scope, onSessionError: handleSessionError)
                     .id(scope)
             } else {
@@ -87,7 +91,16 @@ struct SiloConnectionView: View {
         .sheet(isPresented: $showsApproval) {
             if let client { SiloApproveDeviceView(client: client) }
         }
-        .sheet(isPresented: $showsPlaybackSettings) { SiloMarkerSettingsView() }
+        .sheet(isPresented: $showsPlaybackSettings) {
+            if let scope = activeAutomationScope {
+                SiloMarkerSettingsView(autoplay: Binding(get: {
+                    accounts.playbackAutomation(for: scope).autoplay
+                }, set: { enabled in
+                    guard activeAutomationScope == scope else { return }
+                    accounts.setSiloAutoplay(enabled, for: scope)
+                }))
+            }
+        }
         .toolbar {
             if let onExit {
                 ToolbarItem(placement: .cancellationAction) {
@@ -388,6 +401,12 @@ struct SiloConnectionView: View {
         if let savedCredentials {
             do { try accounts.recordSiloProfile(profile, on: savedCredentials) }
             catch { accounts.error = error.localizedDescription }
+        }
+        if let account {
+            let scope = SiloHomeRows.scope(baseURL: client.baseURL, accountID: account.id, profileID: profile.id)
+            try await client.bindPlaybackAutomationScope(scope, toProfileID: profile.id)
+            try confirmSiloAccess()
+            accounts.adoptPlaybackAutomation(for: scope)
         }
         lockedProfile = nil
         activeProfile = profile

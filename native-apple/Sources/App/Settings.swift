@@ -20,11 +20,7 @@ struct MoonfinSettingsView: View {
     private var playbackSkips = PlaybackSkipPreferences()
     @AppStorage(TrailerPlaybackPreferences.storageKey) private var trailerPreferencesData = Data()
     @AppStorage(PersonalRatingPreferences.storageKey) private var ratingPreferencesData = Data()
-    @AppStorage("autoplayNextEpisode") private var autoplayNextEpisode = true
-    @AppStorage("stillWatchingBehavior") private var stillWatchingBehavior = StillWatchingBehavior.disabled
     @AppStorage("applyEDL") private var applyEDL = true
-    @AppStorage(PlaybackNextUpDisplay.storageKey) private var nextUpDisplay = PlaybackNextUpDisplay.extended
-    @AppStorage(PlaybackNextUpTimeout.storageKey) private var nextUpTimeout = PlaybackNextUpTimeout.sevenSeconds
     @AppStorage("maximumBitrate") private var maximumBitrate = 0
     @AppStorage(ServerMessageInbox.showHomeButtonKey) private var showServerMessages = false
     @AppStorage(RemoteReceiverClient.enabledKey) private var receivesRemoteControl = false
@@ -38,6 +34,17 @@ struct MoonfinSettingsView: View {
     @State private var achievementConfiguration: AchievementConfiguration?
     @State private var calendarEntitlement: MoonbaseFeatureContext?
     @State private var gamesAvailability: (identity: MoonbaseGamesClient.Identity, libraries: [MoonbaseGameLibrary])?
+
+    private func automationPreference<Value>(_ field: KeyPath<PlaybackAutomationOptions, Value>,
+                                             edit: @escaping (Value) -> PlaybackAutomationEdit) -> Binding<Value> {
+        let selection = accounts.playbackAutomationSelection(for: accounts.active)
+        return Binding(get: {
+            guard let selection else { return PlaybackAutomationOptions()[keyPath: field] }
+            return accounts.playbackAutomation(for: selection.scope)[keyPath: field]
+        }, set: { value in
+            if let selection { accounts.setPlaybackAutomation(edit(value), selection: selection) }
+        })
+    }
 
     private var gamesClient: MoonbaseGamesClient? {
         guard let account = accounts.active else { return nil }
@@ -534,18 +541,20 @@ struct MoonfinSettingsView: View {
                 .accessibilityIdentifier("settings.playback.skipSegments")
                 Toggle("Open Trailers Externally", isOn: opensTrailersExternally)
                     .accessibilityIdentifier("settings.externalTrailers")
-                Toggle("Autoplay Next Episode", isOn: $autoplayNextEpisode)
+                Toggle("Autoplay Next Episode", isOn: automationPreference(\.autoplay, edit: PlaybackAutomationEdit.autoplay))
                     .accessibilityIdentifier("settings.autoplayNextEpisode")
-                Picker("Next Up Display", selection: $nextUpDisplay) {
+                let nextUpDisplay = automationPreference(\.display, edit: PlaybackAutomationEdit.display)
+                Picker("Next Up Display", selection: nextUpDisplay) {
                     ForEach(PlaybackNextUpDisplay.allCases) { Text($0.title).tag($0) }
                 }
-                .accessibilityValue(Text(nextUpDisplay.title))
+                .accessibilityValue(Text(nextUpDisplay.wrappedValue.title))
                 .accessibilityIdentifier("settings.playback.nextUpDisplay")
-                if nextUpDisplay != .disabled {
-                    Picker("Next Up Timeout", selection: $nextUpTimeout) {
+                if nextUpDisplay.wrappedValue != .disabled {
+                    let nextUpTimeout = automationPreference(\.timeout, edit: PlaybackAutomationEdit.timeout)
+                    Picker("Next Up Timeout", selection: nextUpTimeout) {
                         ForEach(PlaybackNextUpTimeout.allCases) { Text($0.title).tag($0) }
                     }
-                    .accessibilityValue(Text(nextUpTimeout.title))
+                    .accessibilityValue(Text(nextUpTimeout.wrappedValue.title))
                     .accessibilityIdentifier("settings.playback.nextUpTimeout")
                 }
                 if let account = accounts.active {
@@ -561,7 +570,8 @@ struct MoonfinSettingsView: View {
                 } label: {
                     Label("Subtitle Appearance", systemImage: "captions.bubble")
                 }
-                Picker("Still Watching Prompt", selection: $stillWatchingBehavior) {
+                let stillWatching = automationPreference(\.stillWatching, edit: PlaybackAutomationEdit.stillWatching)
+                Picker("Still Watching Prompt", selection: stillWatching) {
                     ForEach(StillWatchingBehavior.allCases) { behavior in
                         if behavior == .disabled {
                             Text("Off").tag(behavior)
@@ -570,6 +580,8 @@ struct MoonfinSettingsView: View {
                         }
                     }
                 }
+                .accessibilityValue(stillWatching.wrappedValue == .disabled
+                    ? Text("Off") : Text("After \(stillWatching.wrappedValue.rawValue) Episodes"))
                 .accessibilityIdentifier("settings.stillWatching")
                 if demo || accounts.active?.kind == .jellyfin {
                     Toggle("Apply Jellyfin Edit Decision Lists", isOn: $applyEDL)

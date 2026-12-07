@@ -27,6 +27,7 @@ struct MoonfinNativeApp: App {
         let theme = ThemeStoreLibrary(data: themeData).active
         WindowGroup {
             MoonfinRootView(accounts: accounts, demo: demo, fresh: fresh)
+                .environment(accounts)
                 .preferredColorScheme(theme.map { $0.usesDarkAppearance ? .dark : .light } ?? appearance.colorScheme)
                 .modifier(NativeThemeStyle(builtInTheme: builtInTheme, communityTheme: theme))
                 #if os(iOS)

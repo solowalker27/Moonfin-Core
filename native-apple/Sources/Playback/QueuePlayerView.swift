@@ -11,7 +11,6 @@ struct QueuePlayerView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.kidsModePolicy) private var kidsModePolicy
-    @AppStorage("stillWatchingBehavior") private var stillWatchingBehavior = StillWatchingBehavior.disabled
     @AppStorage(ScreensaverContext.audioPreferenceKey) private var showsScreensaverDuringAudio = false
     @State private var queue: PlaybackQueue
     @State private var stillWatching = StillWatchingState()
@@ -22,8 +21,6 @@ struct QueuePlayerView: View {
     @State private var pickedEpisodeTracks: (playbackID: UUID, selection: PlaybackEpisodeTrackSelection)?
     @State private var episodeTransition: Task<Void, Never>?
     @State private var hasReplacedEpisodeQueue = false
-    @AppStorage(PlaybackNextUpDisplay.storageKey) private var nextUpDisplay = PlaybackNextUpDisplay.extended
-    @AppStorage(PlaybackNextUpTimeout.storageKey) private var nextUpTimeout = PlaybackNextUpTimeout.sevenSeconds
     @State private var secondsRemaining = 0
     @State private var nextUpPreview: (playbackID: UUID, presentation: PlaybackNextUpPreview)?
     @State private var dismissedPreview = false
@@ -36,6 +33,8 @@ struct QueuePlayerView: View {
     @State private var lastCinemaSkip: ContinuousClock.Instant?
 
     let autoplay: Bool
+    let automation: PlaybackAutomationOptions
+    let authorizesAutomation: () -> Bool
     let allowRepeats: Bool
     let loadUpcoming: @MainActor () async -> [PlaybackRequest]
     let onFinish: (PlaybackRequest) -> Void
@@ -52,6 +51,8 @@ struct QueuePlayerView: View {
     init(
         request: PlaybackRequest,
         autoplay: Bool,
+        automation: PlaybackAutomationOptions,
+        authorizesAutomation: @escaping () -> Bool,
         allowRepeats: Bool = false,
         loadUpcoming: @escaping @MainActor () async -> [PlaybackRequest] = { [] },
         onFinish: @escaping (PlaybackRequest) -> Void,
@@ -68,6 +69,8 @@ struct QueuePlayerView: View {
         _queue = State(initialValue: PlaybackQueue(request: request))
         _preparingCinema = State(initialValue: loadCinemaPrerolls != nil)
         self.autoplay = autoplay
+        self.automation = automation
+        self.authorizesAutomation = authorizesAutomation
         self.allowRepeats = allowRepeats
         self.loadUpcoming = loadUpcoming
         self.onFinish = onFinish
@@ -114,7 +117,7 @@ struct QueuePlayerView: View {
         #endif
         .task {
             let prerolls = await loadCinemaPrerolls?() ?? []
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, authorizesAutomation() else { return }
             queue = PlaybackQueue(request: queue.current, prerolls: prerolls)
             preparingCinema = false
         }
@@ -126,6 +129,7 @@ struct QueuePlayerView: View {
         let countdown = countdownPrompt
         let browseRequest = episodeBrowserProfile.flatMap { PlaybackEpisodeBrowserRequest(playback: request, session: $0) }
         NativePlayerView(request: request, onFinish: { stopReport in
+            guard authorizesAutomation() else { return }
             if request.cinemaPreroll != nil {
                 queue.advanceCinemaPreroll(playbackID: playbackID)
             } else if queue.finish(playbackID: playbackID) {
@@ -140,12 +144,12 @@ struct QueuePlayerView: View {
                 }
             }
         }, onNextUpPreview: { preview in
-            guard queue.playbackID == playbackID else { return }
+            guard queue.playbackID == playbackID, authorizesAutomation() else { return }
             nextUpPreview = preview.window == .outside ? nil : (playbackID, preview)
         }, isPresentingNextUp: displayedNextUp != nil, onPosition: { ticks in
-            if request.cinemaPreroll == nil { onPosition(request, ticks) }
+            if request.cinemaPreroll == nil, authorizesAutomation() { onPosition(request, ticks) }
         }, onReplay: {
-            if queue.playbackID == playbackID {
+            if queue.playbackID == playbackID, authorizesAutomation() {
                 stillWatching.noteActivity()
                 queue.restartCurrent()
             }
@@ -164,7 +168,7 @@ struct QueuePlayerView: View {
                if let browseRequest, queue.playbackID == playbackID { openEpisodes(browseRequest, stop: transport) }
            },
            onQueueStep: { action in
-            guard queue.playbackID == playbackID, nextUpTransition == nil else { return false }
+            guard queue.playbackID == playbackID, nextUpTransition == nil, authorizesAutomation() else { return false }
             if action == .next, let offer = queue.nextUp {
                 stillWatching.noteActivity()
                 commitNextUp(offer)
@@ -204,9 +208,9 @@ struct QueuePlayerView: View {
         #endif
         .preferredColorScheme(.dark)
         .task {
-            guard !hasReplacedEpisodeQueue else { return }
+            guard !hasReplacedEpisodeQueue, authorizesAutomation() else { return }
             let upcoming = await loadUpcoming()
-            guard !Task.isCancelled, !hasReplacedEpisodeQueue else { return }
+            guard !Task.isCancelled, !hasReplacedEpisodeQueue, authorizesAutomation() else { return }
             queue.append(upcoming, allowRepeats: allowRepeats)
         }
         .task(id: countdown) {
@@ -218,7 +222,7 @@ struct QueuePlayerView: View {
             }
         }
         .onChange(of: remoteSignal) { _, signal in
-            guard let signal, episodeTransition == nil, nextUpTransition == nil else { return }
+            guard let signal, episodeTransition == nil, nextUpTransition == nil, authorizesAutomation() else { return }
             stillWatching.noteActivity()
             switch signal.command {
             case .next:
@@ -229,6 +233,13 @@ struct QueuePlayerView: View {
                 transportPlayerID = queue.playbackID
                 transportSignal = signal
             }
+        }
+        .onChange(of: authorizesAutomation()) { _, authorized in
+            guard !authorized else { return }
+            nextUpTransition?.task.cancel()
+            episodeTransition?.cancel()
+            selectedPreview = nil
+            close()
         }
         .onChange(of: queue.nextUp) { _, current in
             secondsRemaining = 0
@@ -292,31 +303,32 @@ struct QueuePlayerView: View {
     }
 
     private var bypassesVideoPrompt: Bool {
-        !queue.current.isAudio && (nextUpDisplay == .disabled || dismissedPreview)
+        !queue.current.isAudio && (automation.display == .disabled || dismissedPreview)
     }
 
     private var showsTimedNextUp: Bool {
-        !queue.current.isAudio && !bypassesVideoPrompt && nextUpTimeout != .off
+        !queue.current.isAudio && !bypassesVideoPrompt && automation.timeout != .off
     }
 
     private var displayedNextUp: PlaybackQueue.NextUp? {
-        guard stillWatching.pending == nil, !bypassesVideoPrompt, !showsQueue, !showsEpisodes else { return nil }
+        guard authorizesAutomation(), stillWatching.pending == nil, !bypassesVideoPrompt,
+              !showsQueue, !showsEpisodes else { return nil }
         if queue.current.isAudio { return autoplay ? nil : queue.nextUp }
         guard let offer = queue.nextUpPreview else { return nil }
         if queue.nextUp == offer { return offer }
         guard let preview = nextUpPreview, preview.playbackID == offer.playbackID,
-              nextUpDisplay.includes(preview.presentation.window) else { return nil }
+              automation.display.includes(preview.presentation.window) else { return nil }
         return offer
     }
 
     private var countdownPrompt: NextUpCountdown? {
-        guard !showsQueue, !showsEpisodes, episodeTransition == nil, nextUpTransition == nil,
+        guard authorizesAutomation(), !showsQueue, !showsEpisodes, episodeTransition == nil, nextUpTransition == nil,
               stillWatching.pending == nil, let offer = queue.nextUp else { return nil }
         if autoplay, queue.current.isAudio || bypassesVideoPrompt || queue.nextUpPreview == nil {
             return NextUpCountdown(offer: offer, timeout: .off, autoplay: true)
         }
         guard showsTimedNextUp, scenePhase == .active, queue.nextUpPreview == offer else { return nil }
-        return NextUpCountdown(offer: offer, timeout: nextUpTimeout, autoplay: autoplay)
+        return NextUpCountdown(offer: offer, timeout: automation.timeout, autoplay: autoplay)
     }
 
     private var queueSheet: some View {
@@ -372,7 +384,7 @@ struct QueuePlayerView: View {
     }
 
     private func nextUpCard(_ prompt: PlaybackQueue.NextUp, candidate: PlaybackRequest) -> some View {
-        let compact = nextUpDisplay == .minimal && !queue.current.isAudio
+        let compact = automation.display == .minimal && !queue.current.isAudio
         return VStack(alignment: .leading, spacing: compact ? 6 : 12) {
             HStack(alignment: .top, spacing: 12) {
                 if !compact, !typeSize.isAccessibilitySize, let artwork = candidate.nextUpArtworkURL {
@@ -410,7 +422,7 @@ struct QueuePlayerView: View {
                 .accessibilityIdentifier("playback.next-up.dismiss")
             }
             if queue.nextUp == prompt, showsTimedNextUp, nextUpTransition == nil {
-                let total = nextUpTimeout.seconds
+                let total = automation.timeout.seconds
                 let remaining = secondsRemaining > 0 ? min(secondsRemaining, total) : total
                 let interval = Duration.seconds(remaining).formatted(.units(allowed: [.seconds], width: .wide))
                 let label: LocalizedStringKey = autoplay ? "Playing in \(interval)" : "Closing in \(interval)"
@@ -437,7 +449,7 @@ struct QueuePlayerView: View {
             advanceEpisode(offer)
         } else if let preview = nextUpPreview, preview.playbackID == offer.playbackID {
             selectedPreview = offer
-            if !preview.presentation.finish(nextUpDisplay) { selectedPreview = nil }
+            if !preview.presentation.finish(automation.display) { selectedPreview = nil }
         }
     }
 
@@ -464,14 +476,15 @@ struct QueuePlayerView: View {
     }
 
     private func advanceEpisode(_ prompt: PlaybackQueue.NextUp) {
-        guard queue.nextUp == prompt, nextUpTransition == nil, let next = queue.upcoming.first else { return }
-        if !stillWatching.holdAdvance(prompt, behavior: stillWatchingBehavior, nextIsEpisode: next.isEpisode) {
+        guard authorizesAutomation(), queue.nextUp == prompt, nextUpTransition == nil,
+              let next = queue.upcoming.first else { return }
+        if !stillWatching.holdAdvance(prompt, behavior: automation.stillWatching, nextIsEpisode: next.isEpisode) {
             commitNextUp(prompt)
         }
     }
 
     private func commitNextUp(_ prompt: PlaybackQueue.NextUp) {
-        guard queue.nextUp == prompt, nextUpTransition == nil else { return }
+        guard authorizesAutomation(), queue.nextUp == prompt, nextUpTransition == nil else { return }
         guard let stopReport = finishedStopReport, stopReport.playbackID == prompt.playbackID else {
             queue.advance(prompt)
             return
@@ -480,8 +493,8 @@ struct QueuePlayerView: View {
             defer {
                 if nextUpTransition?.offer == prompt { nextUpTransition = nil }
             }
-            _ = await stopReport.task.value
-            guard !Task.isCancelled, queue.nextUp == prompt else { return }
+            guard await PlaybackAutomationSelection.permitsTransition(after: stopReport.task, ifCurrent: authorizesAutomation),
+                  queue.nextUp == prompt else { return }
             queue.advance(prompt)
         })
     }

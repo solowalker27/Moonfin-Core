@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct SiloMarkerSettingsView: View {
+    @Binding var autoplay: Bool
     @Environment(\.dismiss) private var dismiss
     @AppStorage(SiloCreditSkip.replaceWithNextUpKey) private var replaceCreditsWithNextUp = false
 
@@ -12,6 +13,8 @@ struct SiloMarkerSettingsView: View {
                                                     identifierPrefix: "silo.marker-settings")
                 }
                 Section {
+                    Toggle("Autoplay Next Episode", isOn: $autoplay)
+                        .accessibilityIdentifier("silo.playback.autoplayNextEpisode")
                     Toggle("Show Next Up During Credits", isOn: $replaceCreditsWithNextUp)
                         .accessibilityIdentifier("silo.marker-settings.next-up")
                 }

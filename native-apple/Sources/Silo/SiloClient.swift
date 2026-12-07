@@ -78,6 +78,7 @@ actor SiloClient {
     private var loginGeneration = UUID()
     private var profile: ProfileScope?
     private var profileSelection = UUID()
+    private var playbackAutomation: (profile: ProfileIdentity, scope: String)?
     private var refreshTask: Task<SiloCredentials, Error>?
     private var searchCapabilities: (SearchCapabilities, Date)?
     private var deviceChallenge: SiloDeviceChallenge?
@@ -330,6 +331,7 @@ actor SiloClient {
     func clearProfile() {
         profileSelection = UUID()
         profile = nil
+        playbackAutomation = nil
         searchCapabilities = nil
     }
 
@@ -462,6 +464,16 @@ actor SiloClient {
 
     var activeProfile: ProfileIdentity? {
         profile.map { ProfileIdentity(id: $0.id, selection: profileSelection) }
+    }
+
+    func bindPlaybackAutomationScope(_ scope: String, toProfileID id: String) throws {
+        guard let profile = activeProfile, profile.id == id else { throw CancellationError() }
+        playbackAutomation = (profile, scope)
+    }
+
+    func playbackAutomationScope(for profile: ProfileIdentity) -> String? {
+        guard activeProfile == profile, playbackAutomation?.profile == profile else { return nil }
+        return playbackAutomation?.scope
     }
 
     func streamURL(_ value: String, forProfile profile: ProfileIdentity) throws -> URL {

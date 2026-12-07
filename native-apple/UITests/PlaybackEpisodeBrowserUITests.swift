@@ -136,6 +136,118 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertTrue(app.buttons["detail.play-container"].waitForExistence(timeout: 8))
     }
 
+    func testStockJellyfinPlaybackAutomationBelongsToEachSignedInProfile() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let rawAddress = env["MOONFIN_LIVE_JELLYFIN_URL"],
+              let address = URL(string: rawAddress), address.host == "127.0.0.1",
+              let first = env["MOONFIN_LIVE_AUTOMATION_FIRST_USER"], let second = env["MOONFIN_LIVE_AUTOMATION_SECOND_USER"],
+              let library = env["MOONFIN_LIVE_EPISODE_BROWSER_LIBRARY"],
+              let series = env["MOONFIN_LIVE_EPISODE_BROWSER_SERIES"],
+              let successor = env["MOONFIN_LIVE_EPISODE_BROWSER_SECOND_TITLE"] else {
+            throw XCTSkip("Run the disposable two-user Jellyfin playback-automation suite.")
+        }
+        let app = signIn(at: address, provider: "Jellyfin", username: first, playbackArguments: [])
+        openAutomationSettings(in: app)
+        let autoplay = automationSetting("settings.autoplayNextEpisode", in: app)
+        if autoplay.value as? String == "1" {
+            let control = autoplay.switches.firstMatch
+            if control.exists { tap(control) }
+            else { autoplay.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap() }
+        }
+        XCTAssertEqual(autoplay.value as? String, "0")
+        pickAutomationChoice("Minimal", setting: "settings.playback.nextUpDisplay", in: app)
+        pickAutomationChoice("Off", setting: "settings.playback.nextUpTimeout", in: app)
+        pickAutomationChoice("After 3 Episodes", setting: "settings.stillWatching", in: app)
+        expectValue("Minimal", on: automationSetting("settings.playback.nextUpDisplay", in: app))
+
+        openAccountSwitch(in: app)
+        authenticate(in: app, at: address, provider: "Jellyfin", username: second)
+        openAutomationSettings(in: app)
+        expectValue("Extended", on: automationSetting("settings.playback.nextUpDisplay", in: app))
+        expectValue("7 seconds", on: automationSetting("settings.playback.nextUpTimeout", in: app))
+        XCTAssertEqual(automationSetting("settings.autoplayNextEpisode", in: app).value as? String, "1")
+        pickAutomationChoice("Disabled", setting: "settings.playback.nextUpDisplay", in: app)
+
+        app.terminate()
+        app.launch()
+        selectSavedFixtureProfile(first, in: app)
+        openAutomationSettings(in: app)
+        expectValue("Minimal", on: automationSetting("settings.playback.nextUpDisplay", in: app))
+        expectValue("Off", on: automationSetting("settings.playback.nextUpTimeout", in: app))
+        XCTAssertEqual(automationSetting("settings.autoplayNextEpisode", in: app).value as? String, "0")
+        let stillWatching = automationSetting("settings.stillWatching", in: app)
+        XCTAssertTrue((stillWatching.value as? String)?.contains("3 Episodes") == true)
+        playStockFixtureSeries(library: library, series: series, in: app)
+        let manualNext = app.buttons["playback.next-up.play"]
+        XCTAssertTrue(manualNext.waitForExistence(timeout: 16), app.debugDescription)
+        XCTAssertTrue(manualNext.label.contains(successor))
+        XCTAssertFalse(app.staticTexts["playback.next-up.episode-number"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["playback.next-up.countdown"].firstMatch.exists)
+        tap(app.buttons["playback-close"])
+
+        openAutomationSettings(in: app)
+        openAccountSwitch(in: app)
+        selectSavedFixtureProfile(second, in: app)
+        openAutomationSettings(in: app)
+        expectValue("Disabled", on: automationSetting("settings.playback.nextUpDisplay", in: app))
+        playStockFixtureSeries(library: library, series: series, in: app)
+        expectValue(successor, on: app.buttons["playback.queue"])
+        XCTAssertFalse(manualNext.exists)
+        XCTAssertTrue(app.buttons["playback.speed"].waitForExistence(timeout: 10), app.debugDescription)
+        tap(app.buttons["playback-close"])
+    }
+
+    private func selectSavedFixtureProfile(_ name: String, in app: XCUIApplication) {
+        let profile = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+        reveal(profile, in: app, attempts: 22)
+        tap(profile)
+    }
+
+    private func openAutomationSettings(in app: XCUIApplication) {
+        selectAutomationTab("Settings", in: app)
+    }
+
+    private func selectAutomationTab(_ name: String, in app: XCUIApplication) {
+        let tab = app.tabBars.buttons[name].firstMatch
+        for _ in 0..<4 where !tab.isHittable { app.swipeDown() }
+        XCTAssertTrue(tab.isHittable, app.debugDescription)
+        let destination = app.navigationBars[name]
+        tab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        if !destination.waitForExistence(timeout: 3) {
+            XCUIDevice.shared.press(.home)
+            app.activate()
+            tap(tab)
+        }
+        XCTAssertTrue(destination.waitForExistence(timeout: 8), app.debugDescription)
+    }
+
+    private func openAccountSwitch(in app: XCUIApplication) {
+        let button = app.buttons["Switch or Add Account"].firstMatch
+        for _ in 0..<8 where !button.isHittable { app.swipeDown() }
+        tap(button)
+    }
+
+    private func automationSetting(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
+        let setting = app.descendants(matching: .any)[identifier].firstMatch
+        for _ in 0..<6 where !setting.isHittable { app.swipeUp() }
+        for _ in 0..<7 where !setting.isHittable { app.swipeDown() }
+        XCTAssertTrue(setting.isHittable, app.debugDescription)
+        return setting
+    }
+
+    private func pickAutomationChoice(_ name: String, setting identifier: String, in app: XCUIApplication) {
+        tap(automationSetting(identifier, in: app))
+        tap(app.buttons[name].firstMatch)
+    }
+
+    private func playStockFixtureSeries(library: String, series: String, in app: XCUIApplication) {
+        selectAutomationTab("Libraries", in: app)
+        tap(app.buttons["catalog.library.\(library)"].firstMatch)
+        tap(app.buttons["catalog.item.\(series)"].firstMatch)
+        tap(app.buttons["detail.play-container"])
+        XCTAssertTrue(app.buttons["playback-close"].waitForExistence(timeout: 10), app.debugDescription)
+    }
+
     func testCarriesExplicitAudioAndFullCaptionsToNewAuthorizedStreamIDs() async throws {
         let address = try fixture("MOONFIN_EPISODE_TRACK_CARRY_FIXTURE_URL")
         let app = openPlayer(at: address, provider: "Jellyfin")
@@ -497,6 +609,12 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
                                "-resumePlayback", "YES"] + playbackArguments
         app.launch()
+        authenticate(in: app, at: address, provider: provider, username: username, password: password)
+        return app
+    }
+
+    private func authenticate(in app: XCUIApplication, at address: URL, provider: String, username: String,
+                              password: String? = nil) {
         let server = app.textFields["login.address"]
         reveal(server, in: app, attempts: 22)
         if provider == "Emby" {
@@ -524,7 +642,6 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             let decline = app.sheets["Save Password?"].buttons["Not Now"]
             if decline.waitForExistence(timeout: 6) { decline.tap() }
         }
-        return app
     }
 
     private func reveal(_ element: XCUIElement, in app: XCUIApplication, attempts: Int = 6) {

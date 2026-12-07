@@ -52,7 +52,6 @@ struct MoonfinLibraryShell: View {
     @State private var remoteActivity: UUID?
     @State private var screensaverShowing = false
     @AppStorage(RemoteReceiverClient.enabledKey) private var receivesRemoteControl = false
-    @AppStorage("autoplayNextEpisode") private var autoplayNextEpisode = true
     @AppStorage("resumePlayback") private var resume = true
     @AppStorage(PlaybackRewindPreferences.resumeStorageKey) private var resumeRewindData = Data()
     @AppStorage(PlaybackRewindPreferences.unpauseStorageKey) private var unpauseRewindData = Data()
@@ -465,9 +464,13 @@ struct MoonfinLibraryShell: View {
     }
 
     private func queuePlayer(for playback: PresentedPlayback, onClose: (() -> Void)?) -> some View {
-        QueuePlayerView(
+        let selection = playback.automationSelection
+        let automation = accounts.playbackAutomation(for: selection.scope)
+        return QueuePlayerView(
             request: playback.request,
-            autoplay: playback.continuousPlayback || autoplayNextEpisode,
+            autoplay: playback.continuousPlayback || automation.autoplay,
+            automation: automation,
+            authorizesAutomation: { accounts.isCurrentPlaybackAutomation(selection) && kidsModePolicy.allows(.play) },
             allowRepeats: playback.containerKind == .playlist,
             loadUpcoming: {
                 let episodes: [MediaItem] = if let episode = playback.episode {
@@ -775,13 +778,14 @@ struct MoonfinLibraryShell: View {
         plannedUpcoming: [MediaItem] = [], containerKind: ContainerPlaybackPlan.Kind? = nil,
         cinemaMode: CinemaModeOptions? = nil, syncPlay: SyncPlayPlayback? = nil, watchParty: MoonbaseWatchPartyPlayer? = nil
     ) {
-        guard !request.isLive || kidsModePolicy.allows(.liveTV) else { return }
+        guard (!request.isLive || kidsModePolicy.allows(.liveTV)),
+              let automationSelection = accounts.playbackAutomationSelection(for: session) else { return }
         #if os(iOS)
         downloads.setSmartDownloadPlayback(itemID: request.itemID, accountID: accountID)
         #endif
         playback = PresentedPlayback(
             request: request, episode: episode, plannedUpcoming: plannedUpcoming, containerKind: containerKind,
-            cinemaMode: cinemaMode, syncPlay: syncPlay, watchParty: watchParty
+            cinemaMode: cinemaMode, syncPlay: syncPlay, watchParty: watchParty, automationSelection: automationSelection
         )
     }
 
@@ -1094,6 +1098,7 @@ private struct PresentedPlayback: Identifiable {
     let cinemaMode: CinemaModeOptions?
     let syncPlay: SyncPlayPlayback?
     let watchParty: MoonbaseWatchPartyPlayer?
+    let automationSelection: PlaybackAutomationSelection
 
     var id: String { watchParty?.selection.id ?? syncPlay?.selection.id ?? request.id }
     var continuousPlayback: Bool { containerKind == .album || containerKind == .playlist }

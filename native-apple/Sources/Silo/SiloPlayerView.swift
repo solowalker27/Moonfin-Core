@@ -67,7 +67,8 @@ private struct SiloPlayerView: View {
     @FocusState private var playerKeyboardFocused: Bool
     #endif
     @AppStorage(CaptionAppearance.storageKey) private var captionAppearanceData = Data()
-    @AppStorage("autoplayNextEpisode") private var autoplayNextEpisode = true
+    @Environment(Accounts.self) private var accounts: Accounts?
+    @State private var automationScope: String?
     @AppStorage(PlaybackMarkerPreferences.storageKey) private var markerActions = PlaybackMarkerPreferences.defaultValue
     @AppStorage(SiloCreditSkip.replaceWithNextUpKey) private var replaceCreditsWithNextUp = false
     @State private var advanceOperation: Task<Void, Never>?
@@ -426,10 +427,12 @@ private struct SiloPlayerView: View {
         }
         do {
             let result = try await pending.value
+            let scope = await result.automationScope()
             if Task.isCancelled || didClose {
                 try? await result.stop(playerSeconds: nil)
                 return
             }
+            automationScope = scope
             playback = result
             await install(result.plan, autoPlay: true, subtitle: preferredSubtitle(for: result.plan))
             guard !didClose else { return }
@@ -868,6 +871,11 @@ private struct SiloPlayerView: View {
                 try await resolveFollowingEpisode(expectedID: nextEpisodeID)
             }
         }
+    }
+
+    private var autoplayNextEpisode: Bool {
+        guard let automationScope, let accounts else { return true }
+        return accounts.playbackAutomation(for: automationScope).autoplay
     }
 
     private func finishEpisode() {

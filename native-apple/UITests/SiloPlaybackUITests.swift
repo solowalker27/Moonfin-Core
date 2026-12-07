@@ -1844,7 +1844,18 @@ final class SiloPlaybackUITests: XCTestCase {
             throw XCTSkip("Run a separate local Silo season-queue fixture for disabled autoplay.")
         }
         continueAfterFailure = false
-        let app = signIntoCredentialFixture(at: address, additionalArguments: ["-autoplayNextEpisode", "NO"])
+        let app = signIntoCredentialFixture(at: address)
+        tap(app.buttons["silo.accountMenu"])
+        tap(app.buttons["silo.playback.settings"])
+        let autoplay = app.switches["silo.playback.autoplayNextEpisode"]
+        XCTAssertTrue(autoplay.waitForExistence(timeout: 8), app.debugDescription)
+        if autoplay.value as? String == "1" {
+            let control = autoplay.switches.firstMatch
+            if control.exists { tap(control) }
+            else { autoplay.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap() }
+        }
+        XCTAssertEqual(autoplay.value as? String, "0")
+        tap(app.buttons["Done"])
         tap(app.buttons["silo.library.1"])
         tap(app.descendants(matching: .any)["silo.title.series-imdb-tt901"].firstMatch)
         tap(app.buttons["silo.series.play"])

@@ -12,6 +12,8 @@ Use `xcrun simctl list devices available` to find the iPhone simulator identifie
 
 The suite verifies authenticated catalog search and detail loading, direct playback with a real version-specific plugin export, cut and mute behavior in AVPlayer, a stop position persisted by Jellyfin, forced HLS transcoding, external SRT delivery during direct playback, embedded and dual external captions through an EDL skip, a downloaded caption rendered from disk, and ordinary playback for a title without an EDL. The server's minimum resume duration is lowered for the synthetic clips so Jellyfin persists their positions.
 
+Run `--playback-automation` separately to verify local Playback settings for two users on the same disposable Jellyfin server. The runner creates two synthetic profiles and seeds an episode bookmark for each. The signed test changes Settings on the first profile, verifies independent defaults on the second, and checks the saved behavior during actual episode playback after relaunch.
+
 Run `--resume-rewind` separately to verify the signed iPhone catalog flow. The disposable server stores an 18-second bookmark on the edited movie. The test selects five seconds of rewind in Settings, taps Resume, and checks the opening position reported to Jellyfin at the end of the 12–14-second cut.
 
 Pass `--smart-downloads` to add a synthetic two-episode TV series. Its tests verify system-managed episode downloads, a playable H.264 MP4 from the Mobile preset, replacement, newer bookmark import, and outbound progress and completion from a reopened library.

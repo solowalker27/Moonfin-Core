@@ -32,7 +32,13 @@ final class Accounts {
     let kidsMode: KidsMode
     let siloStore: SiloCredentialStore
     private(set) var saved: [ServerSession] = []
-    private(set) var active: ServerSession?
+    private(set) var active: ServerSession? {
+        didSet {
+            if oldValue != active { playbackAutomationRevision = UUID() }
+        }
+    }
+    private var playbackAutomationRevision = UUID()
+    private var playbackAutomationPreferences: PlaybackAutomationPreferences
     private enum FederatedLocation {
         case item(FederatedSearch.Hit)
         case genre(FederatedHomeGenres.Card)
@@ -73,6 +79,7 @@ final class Accounts {
         self.keychain = keychain
         self.pins = pins
         self.defaults = defaults
+        playbackAutomationPreferences = PlaybackAutomationPreferences(data: defaults.data(forKey: PlaybackAutomationPreferences.storageKey))
         self.demo = demo
         self.pinTransport = pinTransport
         self.reauthenticate = reauthenticate
@@ -146,6 +153,59 @@ final class Accounts {
 
     func clearFederatedSearchDestination(for accountID: String) {
         if federatedDestination?.location.session.accountID == accountID { federatedDestination = nil }
+    }
+
+    func playbackAutomation(for scope: String) -> PlaybackAutomationOptions {
+        playbackAutomationPreferences.options(for: scope, arguments: defaults.volatileDomain(forName: UserDefaults.argumentDomain))
+    }
+
+    func playbackAutomationSelection(for session: ServerSession?) -> PlaybackAutomationSelection? {
+        if demo, session == nil {
+            return PlaybackAutomationSelection(scope: PlaybackAutomationPreferences.demoScope, revision: playbackAutomationRevision)
+        }
+        guard let session, session == active else { return nil }
+        return PlaybackAutomationSelection(scope: session.accountID, revision: playbackAutomationRevision)
+    }
+
+    func isCurrentPlaybackAutomation(_ selection: PlaybackAutomationSelection) -> Bool {
+        playbackAutomationSelection(for: active) == selection
+    }
+
+    func setPlaybackAutomation(_ edit: PlaybackAutomationEdit, selection: PlaybackAutomationSelection) {
+        guard isCurrentPlaybackAutomation(selection) else { return }
+        setPlaybackAutomation(edit, in: selection.scope)
+    }
+
+    func setSiloAutoplay(_ enabled: Bool, for scope: String) {
+        guard !demo, !kidsMode.isEnabled, scope.hasPrefix("silo:") else { return }
+        setPlaybackAutomation(.autoplay(enabled), in: scope)
+    }
+
+    func adoptPlaybackAutomation(for scope: String) {
+        let arguments = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        let applicationValues = defaults === UserDefaults.standard
+            ? Bundle.main.bundleIdentifier.flatMap { defaults.persistentDomain(forName: $0) } : nil
+        let stored = PlaybackAutomationPreferences.legacyKeys.reduce(into: [String: Any]()) { result, key in
+            // A launch override stays in the argument domain and does not become a saved choice.
+            if let applicationValues { result[key] = applicationValues[key] }
+            else if arguments[key] == nil { result[key] = defaults.object(forKey: key) }
+        }
+        var preferences = playbackAutomationPreferences
+        guard preferences.adoptLegacy(stored, for: scope), storePlaybackAutomation(preferences) else { return }
+        PlaybackAutomationPreferences.legacyKeys.forEach { defaults.removeObject(forKey: $0) }
+    }
+
+    private func setPlaybackAutomation(_ edit: PlaybackAutomationEdit, in scope: String) {
+        var preferences = playbackAutomationPreferences
+        preferences.set(edit, for: scope)
+        _ = storePlaybackAutomation(preferences)
+    }
+
+    private func storePlaybackAutomation(_ preferences: PlaybackAutomationPreferences) -> Bool {
+        guard let data = preferences.data else { return false }
+        defaults.set(data, forKey: PlaybackAutomationPreferences.storageKey)
+        playbackAutomationPreferences = preferences
+        return true
     }
 
     var allowsPersistentSiloAccounts: Bool { !demo && !kidsMode.isEnabled }
@@ -402,6 +462,7 @@ final class Accounts {
             authorizedSearchProfiles.insert(session, at: 0)
         }
         federatedDestination = destination
+        adoptPlaybackAutomation(for: session.accountID)
         active = session
         defaults.set(session.accountID, forKey: "activeAccount")
     }

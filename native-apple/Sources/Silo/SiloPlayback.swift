@@ -167,6 +167,10 @@ actor SiloPlaybackSession {
     private var terminalCreditPlan: UUID?
     private var didAttemptCreditWatched = false
 
+    func automationScope() async -> String? {
+        await client.playbackAutomationScope(for: profile)
+    }
+
     fileprivate init(client: SiloClient, plan: SiloPlaybackPlan, decision: SiloPlaybackDecision.Plan, start: Data,
                      sessionID: String, installationID: String, profile: SiloClient.ProfileIdentity,
                      titleID: String?, seriesID: String?, creditTitleID: String?,
