@@ -50,7 +50,7 @@ class SeasonQueueFixture(BASE["Fixture"]):
             with self.server.state_lock:
                 self.json({"events": self.server.events, "media": self.server.media_by_session,
                            "lookups": self.server.lookups, "seasons": self.server.seasons,
-                           "unexpected": self.server.unexpected})
+                           "unexpected": self.server.unexpected, "pending_stop": getattr(self.server, "pending_stop", None)})
         elif path == "/api/v2/user/libraries" and self.authorized():
             self.json({"items": [{"id": 1, "name": "Shows", "type": "series"}]})
         elif path == "/api/v2/catalog" and self.authorized():
@@ -102,6 +102,10 @@ class SeasonQueueFixture(BASE["Fixture"]):
 
     def do_POST(self):
         path = urlsplit(self.path).path
+        if path == "/fixture/release-stop" and getattr(self.server, "hold_first_stop", False):
+            self.server.stop_release.set()
+            self.response(204)
+            return
         if path.startswith("/api/v2/playback/") and path.endswith("/progress"):
             session = path.split("/")[-2]
             if not self.authorized() or session not in self.server.media_by_session:
@@ -140,14 +144,23 @@ class SeasonQueueFixture(BASE["Fixture"]):
                 or body.get("installation_id") != "fixture-install" or session not in self.server.media_by_session):
             self.reject()
             return
+        if getattr(self.server, "hold_first_stop", False) and session == "901-1":
+            with self.server.state_lock:
+                self.server.pending_stop = {"kind": "stop", "session": session, "position": body.get("position")}
+            if not self.server.stop_release.wait(timeout=30):
+                self.reject()
+                return
         with self.server.state_lock:
             self.server.events.append({"kind": "stop", "session": session, "position": body.get("position")})
+            if getattr(self.server, "pending_stop", None) is not None and self.server.pending_stop["session"] == session:
+                self.server.pending_stop = None
         self.response(204)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8122)
+    parser.add_argument("--hold-first-stop", action="store_true")
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", args.port), SeasonQueueFixture) as server:
         server.state_lock = threading.Lock()
@@ -157,6 +170,9 @@ def main():
         server.media = (Path(__file__).resolve().parents[1] / "Resources" / "Demo.mp4").read_bytes()
         server.media_requests = 0
         server.events = []
+        server.hold_first_stop = args.hold_first_stop
+        server.pending_stop = None
+        server.stop_release = threading.Event()
         server.media_by_session = {}
         server.lookups = []
         server.seasons = []

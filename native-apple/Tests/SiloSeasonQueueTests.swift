@@ -166,6 +166,29 @@ final class SiloSeasonQueueTests: XCTestCase {
         }
     }
 
+    func testAuthorizedSuccessorCannotRequestPlaybackAfterTheViewerReturnsToTheSameProfile() async throws {
+        let fixture = SeasonQueueTransport()
+        let (client, previous) = try await signedIn(fixture)
+        let next = try await client.nextPlaybackEpisode(after: episode(1), forProfile: previous)
+        let successor = try XCTUnwrap(next)
+        try await client.selectProfile(.init(id: "other", name: "Other", hasPIN: false,
+                                              isPrimary: false, isChild: false), pin: nil)
+        try await client.selectProfile(.init(id: "family", name: "Family", hasPIN: true,
+                                              isPrimary: true, isChild: false), pin: "1234")
+        let active = await client.activeProfile
+        XCTAssertEqual(active?.id, previous.id)
+        XCTAssertNotEqual(active, previous)
+        do {
+            _ = try await client.startPlayback(successor.title, startSeconds: 0, forProfile: previous)
+            XCTFail("A frozen offer must never start in a new profile selection.")
+        } catch is CancellationError {}
+        let paths = await fixture.paths
+        XCTAssertEqual(paths, [
+            "/api/v2/catalog/items/season-imdb-tt901-1/episodes",
+            "/api/v2/catalog/items/episode-imdb-tt901-1-2",
+        ])
+    }
+
     func testAutomaticHandoffRequiresAConfirmedStopWhenTheServerEndsASession() async throws {
         let fixture = SeasonQueueTransport()
         let (client, profile) = try await signedIn(fixture)

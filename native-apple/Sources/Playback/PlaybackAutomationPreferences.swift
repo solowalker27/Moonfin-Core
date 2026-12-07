@@ -5,6 +5,11 @@ struct PlaybackAutomationOptions: Equatable {
     var display = PlaybackNextUpDisplay.extended
     var timeout = PlaybackNextUpTimeout.sevenSeconds
     var stillWatching = StillWatchingBehavior.disabled
+    var siloWaitForPlayNext: Bool?
+
+    var waitsForSiloNextEpisode: Bool {
+        display != .disabled && (siloWaitForPlayNext ?? (timeout == .off))
+    }
 }
 
 enum PlaybackAutomationEdit {
@@ -12,6 +17,7 @@ enum PlaybackAutomationEdit {
     case display(PlaybackNextUpDisplay)
     case timeout(PlaybackNextUpTimeout)
     case stillWatching(StillWatchingBehavior)
+    case siloWaitForPlayNext(Bool)
 }
 
 struct PlaybackAutomationSelection: Equatable {
@@ -37,6 +43,7 @@ struct PlaybackAutomationPreferences: Codable {
         var display: String?
         var timeout: Int?
         var stillWatching: Int?
+        var siloWaitForPlayNext: Bool?
 
         init(legacy: [String: Any] = [:]) {
             autoplay = Self.boolean(legacy["autoplayNextEpisode"])
@@ -54,6 +61,7 @@ struct PlaybackAutomationPreferences: Codable {
             case .display(let value): display = value.rawValue
             case .timeout(let value): timeout = value.rawValue
             case .stillWatching(let value): stillWatching = value.rawValue
+            case .siloWaitForPlayNext(let value): siloWaitForPlayNext = value
             }
         }
 
@@ -62,6 +70,7 @@ struct PlaybackAutomationPreferences: Codable {
             display = display ?? other.display
             timeout = timeout ?? other.timeout
             stillWatching = stillWatching ?? other.stillWatching
+            siloWaitForPlayNext = siloWaitForPlayNext ?? other.siloWaitForPlayNext
         }
 
         var options: PlaybackAutomationOptions {
@@ -69,7 +78,8 @@ struct PlaybackAutomationPreferences: Codable {
                 autoplay: autoplay ?? true,
                 display: display.flatMap(PlaybackNextUpDisplay.init(rawValue:)) ?? .extended,
                 timeout: timeout.flatMap(PlaybackNextUpTimeout.init(rawValue:)) ?? .sevenSeconds,
-                stillWatching: stillWatching.flatMap(StillWatchingBehavior.init(rawValue:)) ?? .disabled
+                stillWatching: stillWatching.flatMap(StillWatchingBehavior.init(rawValue:)) ?? .disabled,
+                siloWaitForPlayNext: siloWaitForPlayNext
             )
         }
 
