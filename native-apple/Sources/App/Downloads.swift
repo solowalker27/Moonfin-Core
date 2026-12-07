@@ -133,6 +133,7 @@ final class DownloadLibrary {
     private let smartDownloadQuality: () -> OfflineDownloadQuality
     private let followDownloadsEnabled: () -> Bool
     private let followKeepUnwatched: () -> Int
+    private let followRemovalDelay: () -> AutoDownloadRemovalDelay
     @ObservationIgnored private var transferSamplers: [String: DownloadTransferProgressSampler] = [:]
     @ObservationIgnored private var transferRateExpiry: Task<Void, Never>?
     @ObservationIgnored private var wifiObservation: Task<Void, Never>?
@@ -185,6 +186,9 @@ final class DownloadLibrary {
                   followKeepUnwatched: {
                       UserDefaults.standard.object(forKey: AutoDownloadPreferences.keepUnwatchedKey) as? Int
                         ?? AutoDownloadPlanner.defaultKeepUnwatched
+                  },
+                  followRemovalDelay: {
+                      AutoDownloadRemovalDelay.setting(UserDefaults.standard.object(forKey: AutoDownloadRemovalDelay.preferenceKey) as? Int)
                   })
     }
 
@@ -196,7 +200,8 @@ final class DownloadLibrary {
          smartDownloadQuality: @escaping () -> OfflineDownloadQuality = { .original },
          availableVolumeBytes: @escaping (URL) -> Int64? = { _ in nil },
          followDownloadsEnabled: @escaping () -> Bool = { true },
-         followKeepUnwatched: @escaping () -> Int = { AutoDownloadPlanner.defaultKeepUnwatched }) {
+         followKeepUnwatched: @escaping () -> Int = { AutoDownloadPlanner.defaultKeepUnwatched },
+         followRemovalDelay: @escaping () -> AutoDownloadRemovalDelay = { .never }) {
         self.folder = folder
         self.background = background
         self.wifiOnly = wifiOnly
@@ -207,6 +212,7 @@ final class DownloadLibrary {
         self.smartDownloadQuality = smartDownloadQuality
         self.followDownloadsEnabled = followDownloadsEnabled
         self.followKeepUnwatched = followKeepUnwatched
+        self.followRemovalDelay = followRemovalDelay
         let fileManager = FileManager.default
         do {
             try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -972,12 +978,16 @@ final class DownloadLibrary {
         }
         for subscription in subscriptions {
             guard autoDownloadsEnabled, !Task.isCancelled, canContinue() else { return }
-            if mode == .background {
-                guard availableBackgroundFollowSlots > 0, networkPolicy.rejection == nil,
-                      canUseBackgroundTransfer(for: URLRequest(url: session.baseURL)) else { return }
-            }
             let seriesID = subscription.seriesID
             let identity = subscription.identity
+            if mode == .background {
+                guard networkPolicy.rejection == nil,
+                      canUseBackgroundTransfer(for: URLRequest(url: session.baseURL)) else { return }
+                if availableBackgroundFollowSlots == 0 {
+                    guard followRemovalDelay() != .never,
+                          items(for: accountID).contains(where: { ownsRemovableFollowedFile($0, for: identity) }) else { continue }
+                }
+            }
             guard autoDownloadSubscription(seriesID: seriesID, accountID: accountID)?.identity == identity,
                   findingFollowedEpisodes.insert(identity).inserted else { continue }
             defer { findingFollowedEpisodes.remove(identity) }
@@ -990,9 +1000,11 @@ final class DownloadLibrary {
                 try Task.checkCancellation()
                 guard autoDownloadsEnabled, canContinue(),
                       autoDownloadSubscription(seriesID: seriesID, accountID: accountID)?.identity == identity else { continue }
-                if mode == .background {
-                    guard availableBackgroundFollowSlots > 0, networkPolicy.rejection == nil else { return }
-                }
+                await removeWatchedFollowedEpisodes(episodes, for: identity, canContinue: canContinue)
+                try Task.checkCancellation()
+                guard autoDownloadsEnabled, canContinue(),
+                      autoDownloadSubscription(seriesID: seriesID, accountID: accountID)?.identity == identity else { continue }
+                if mode == .background, networkPolicy.rejection != nil { return }
                 setAutomaticError(nil, kind: .followedSeries, seriesID: seriesID, accountID: accountID)
                 let saved = Set(items(for: accountID).compactMap(\.itemID))
                 let inFlight = Set(transferDetails.values.filter { $0.accountID == accountID }.map(\.itemID))
@@ -1014,6 +1026,38 @@ final class DownloadLibrary {
                 setStorageHold(nil, kind: .followedSeries, seriesID: seriesID, accountID: accountID)
                 recordFollowedCheck(for: identity, queued: 0, error: message)
             }
+        }
+    }
+
+    private func ownsRemovableFollowedFile(_ file: DownloadedMedia, for identity: AutoDownloadSubscription.Identity) -> Bool {
+        file.accountID == identity.accountID && file.seriesID == identity.seriesID && file.mediaType == "Episode"
+            && file.automaticallyDownloaded == true && file.automaticKind == .followedSeries
+            && file.kept != true && file.bookmarkPendingSync != true && file.itemID != playingItems[identity.accountID]
+    }
+
+    private func removeWatchedFollowedEpisodes(_ episodes: [AutoDownloadEpisode], for identity: AutoDownloadSubscription.Identity,
+                                               canContinue: () -> Bool) async {
+        let delay = followRemovalDelay()
+        guard delay != .never else { return }
+        let now = Date.now
+        let episodeRecords = Dictionary(grouping: episodes, by: \.id)
+        for file in items(for: identity.accountID) where ownsRemovableFollowedFile(file, for: identity) {
+            guard let itemID = file.itemID, let rows = episodeRecords[itemID], rows.count == 1,
+                  let episode = rows.first?.media else { continue }
+            let lastPlayedAt = episode.lastPlayedAt
+            guard delay.allowsRemoval(played: episode.playback?.played == true, lastPlayedAt: lastPlayedAt, now: now)
+            else { continue }
+
+            await Task.yield()
+            guard !Task.isCancelled, autoDownloadsEnabled, canContinue(),
+                  autoDownloadSubscription(seriesID: identity.seriesID, accountID: identity.accountID)?.identity == identity else { return }
+            guard let index = currentDownload(matching: file) else { continue }
+            let current = items[index]
+            guard current.itemID == itemID, current.downloadedAt == file.downloadedAt,
+                  ownsRemovableFollowedFile(current, for: identity), current.localFileSize(in: folder) != nil,
+                  followRemovalDelay().allowsRemoval(played: true, lastPlayedAt: lastPlayedAt, now: now)
+            else { continue }
+            removeFile(current)
         }
     }
 

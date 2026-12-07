@@ -40,6 +40,7 @@ struct DownloadSettingsView: View {
     @AppStorage(AutoDownloadPreferences.enabledKey) private var autoDownloadsEnabled = true
     @AppStorage(AutoDownloadBackgroundRefresh.enabledKey) private var backgroundRefreshEnabled = false
     @AppStorage(AutoDownloadPreferences.keepUnwatchedKey) private var keepUnwatched = AutoDownloadPlanner.defaultKeepUnwatched
+    @AppStorage(AutoDownloadRemovalDelay.preferenceKey) private var removeWatched = AutoDownloadRemovalDelay.never
 
     private var qualitySelection: Binding<OfflineDownloadQuality> {
         Binding(get: { OfflineDownloadQuality.smartDefault(smartDefaultQuality) }, set: { quality in
@@ -104,6 +105,13 @@ struct DownloadSettingsView: View {
                 }
                 .pickerStyle(.menu)
                 .accessibilityIdentifier("settings.downloads.auto.keepUnwatched")
+                Picker("Delete Watched Episodes", selection: $removeWatched) {
+                    ForEach(AutoDownloadRemovalDelay.allCases, id: \.self) { delay in
+                        Text(delay.title).tag(delay)
+                    }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("settings.downloads.auto.removeWatched")
             } footer: {
                 Text("Pausing keeps your followed series and saved episodes. Background checks require an Original-quality series and a saved profile that opens without a PIN. iOS chooses when to check.")
             }

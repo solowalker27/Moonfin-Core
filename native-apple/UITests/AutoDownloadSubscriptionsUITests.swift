@@ -237,6 +237,103 @@ final class AutoDownloadSubscriptionsUITests: XCTestCase {
     }
 
     @MainActor
+    func testWatchedCleanupKeepsSavedEpisodesByDefaultAndRetainsUnwatchedFilesAfterOptIn() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_FOLLOWED_CLEANUP_FIXTURE_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable followed-episode cleanup fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-downloadWiFiOnly", "NO", "-downloadStorageLimitMB", "0"]
+        app.launch()
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], "viewer")] {
+            revealLoginControl(field, in: app)
+            tap(field, in: app)
+            field.typeText(value)
+        }
+        let signIn = app.buttons["login.signIn"]
+        revealLoginControl(signIn, in: app)
+        tap(signIn, in: app)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
+        let previousAuto = setAutoDownloadEnabled(true, in: app)
+
+        func pickDelay(_ name: String) {
+            selectTab("Settings", in: app)
+            let settings = app.buttons["settings.downloads"].firstMatch
+            for _ in 0..<9 where !settings.isHittable { app.swipeUp() }
+            tap(settings, in: app)
+            let picker = app.buttons["settings.downloads.auto.removeWatched"].firstMatch
+            for _ in 0..<7 where !picker.isHittable { app.swipeUp() }
+            tap(picker, in: app)
+            XCTAssertTrue(app.buttons["Never"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertTrue(app.buttons["1 day after watching"].firstMatch.exists, app.debugDescription)
+            XCTAssertTrue(app.buttons["1 week after watching"].firstMatch.exists, app.debugDescription)
+            tap(app.buttons[name].firstMatch, in: app)
+            tap(app.navigationBars.buttons["BackButton"].firstMatch, in: app)
+        }
+
+        pickDelay("Never")
+        selectTab("Search", in: app)
+        let search = app.searchFields.firstMatch
+        tap(search, in: app)
+        search.typeText("Followed Episodes Fixture")
+        tap(app.buttons["catalog.item.follow-series"].firstMatch, in: app)
+        let follow = app.buttons["detail.autoDownloadNewEpisodes"].firstMatch
+        for _ in 0..<6 where !follow.isHittable { app.swipeUp() }
+        tap(follow, in: app)
+        tap(app.buttons["Original"].firstMatch, in: app)
+        let close = app.buttons["detail.quickLook.close"].firstMatch
+        tap(close.exists ? close : app.navigationBars.buttons["BackButton"].firstMatch, in: app)
+        closeSearch(in: app)
+        selectTab("Downloads", in: app)
+
+        let subscription = app.buttons["downloads.auto.follow-series"].firstMatch
+        let check = app.buttons["downloads.auto.checkNow"].firstMatch
+        XCTAssertTrue(subscription.waitForExistence(timeout: 10), app.debugDescription)
+        try await waitForRow(subscription, text: "nothing new", in: app)
+        try await publish(at: url)
+        tap(check, in: app)
+        let series = app.buttons["downloads.series.follow-series"].firstMatch
+        let watched = app.buttons["downloads.item.follow-import"].firstMatch
+        let unwatched = app.buttons["downloads.item.follow-premiere"].firstMatch
+        XCTAssertTrue(series.waitForExistence(timeout: 20), app.debugDescription)
+        tap(series, in: app)
+        XCTAssertTrue(watched.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(unwatched.waitForExistence(timeout: 15), app.debugDescription)
+        tap(app.navigationBars.buttons["BackButton"].firstMatch, in: app)
+
+        var watch = URLRequest(url: url.appending(path: "fixture/watch-oldest"))
+        watch.httpMethod = "POST"
+        let (_, result) = try await URLSession.shared.data(for: watch)
+        XCTAssertEqual((result as? HTTPURLResponse)?.statusCode, 200)
+        tap(check, in: app)
+        try await waitForRow(subscription, text: "nothing new", in: app)
+        tap(series, in: app)
+        XCTAssertTrue(watched.exists, app.debugDescription)
+        XCTAssertTrue(unwatched.exists, app.debugDescription)
+        tap(app.navigationBars.buttons["BackButton"].firstMatch, in: app)
+
+        let previousCheck = try await state(at: url).checks
+        pickDelay("Right after watching")
+        selectTab("Downloads", in: app)
+        tap(check, in: app)
+        for _ in 0..<18 {
+            if try await state(at: url).checks > previousCheck { break }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        let completedCheck = try await state(at: url).checks
+        XCTAssertGreaterThan(completedCheck, previousCheck)
+        tap(series, in: app)
+        let removed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: watched)
+        await fulfillment(of: [removed], timeout: 5)
+        XCTAssertTrue(unwatched.exists, app.debugDescription)
+        tap(app.navigationBars.buttons["BackButton"].firstMatch, in: app)
+        pickDelay("Never")
+        if !previousAuto { _ = setAutoDownloadEnabled(false, in: app) }
+    }
+
+    @MainActor
     private func waitForRow(_ row: XCUIElement, text: String, in app: XCUIApplication) async throws {
         for _ in 0..<18 where !rowText(row).localizedCaseInsensitiveContains(text) {
             try await Task.sleep(for: .milliseconds(350))

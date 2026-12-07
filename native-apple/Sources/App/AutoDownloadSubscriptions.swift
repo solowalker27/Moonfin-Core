@@ -56,6 +56,34 @@ enum AutoDownloadPreferences {
     static let keepUnwatchedChoices = [1, 2, 3, 5, 10, 0]
 }
 
+enum AutoDownloadRemovalDelay: Int, CaseIterable {
+    case never = -1
+    case immediately = 0
+    case afterDay = 24
+    case afterWeek = 168
+
+    static let preferenceKey = "autoDownloadDeleteAfterHours"
+
+    static func setting(_ stored: Int?) -> Self {
+        stored.flatMap(Self.init(rawValue:)) ?? .never
+    }
+
+    var title: String {
+        switch self {
+        case .never: String(localized: "Never")
+        case .immediately: String(localized: "Right after watching")
+        case .afterDay: String(localized: "1 day after watching")
+        case .afterWeek: String(localized: "1 week after watching")
+        }
+    }
+
+    func allowsRemoval(played: Bool, lastPlayedAt: Date?, now: Date) -> Bool {
+        guard played, self != .never else { return false }
+        if self == .immediately { return true }
+        return lastPlayedAt.map { now.timeIntervalSince($0) >= TimeInterval(rawValue) * 3600 } ?? false
+    }
+}
+
 struct AutoDownloadEpisode: Decodable, Identifiable {
     let media: SmartDownloadEpisode
     private let added: Date?
