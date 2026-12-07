@@ -348,6 +348,194 @@ final class SeerrNotificationsUITests: XCTestCase {
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
     }
 
+    @MainActor
+    func testNotificationCenterDecidesOnlyCurrentAuthorizedPendingRequests() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SEERR_REQUEST_ACTION_NOTIFICATIONS_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the synthetic loopback request-actions fixture and fresh notification permission.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+        connect(.manager, address: input, in: app)
+        openDiscoverSettings(in: app)
+        tap(app.buttons["seerr.notifications.settings"], in: app)
+        let beforePermission = try await waitForActionReceipt(from: address) { $0.openStreams == 1 }
+        toggle("requests", in: app).tap()
+        let allow = springboard.alerts.buttons["Allow"].firstMatch
+        let askedForPermission = allow.waitForExistence(timeout: 5)
+        if askedForPermission {
+            allow.tap()
+            XCUIDevice.shared.press(.home)
+            _ = try await waitForActionReceipt(from: address) { $0.openStreams == 0 }
+            app.activate()
+        }
+        _ = try await waitForActionReceipt(from: address) {
+            $0.posts.last?["notifyOnNewRequests"] == true && $0.openStreams == 1
+                && (!askedForPermission || $0.openedStreams > beforePermission.openedStreams)
+        }
+
+        func fixtureTitle(_ title: String) -> String { "\(title) • \(address.port ?? 0)" }
+
+        let expected = [
+            RequestDecision(profile: "manager", requestID: 27, action: "approve"),
+            RequestDecision(profile: "manager", requestID: 28, action: "decline"),
+        ]
+        for decision in expected {
+            app.activate()
+            _ = try await waitForActionReceipt(from: address) { $0.openStreams == 1 }
+            let title = fixtureTitle("System request \(decision.requestID)")
+            try await publishActionRequest(decision.requestID, title: title, at: address, in: app)
+            openSystemActionMenu(title: title, in: app, springboard: springboard)
+            let label = decision.action == "approve" ? "Approve" : "Decline"
+            tap(springboard.buttons[label].firstMatch, in: springboard)
+            _ = try await waitForActionReceipt(from: address) { $0.decisions.contains(decision) }
+        }
+        let firstDecisions = try await actionReceipt(from: address)
+        XCTAssertEqual(firstDecisions.attempts, expected)
+        XCTAssertEqual(firstDecisions.requestReads, [27, 28])
+
+        for (id, description) in [(27, "Already decided request"), (33, "Wrong request record")] {
+            let title = fixtureTitle(description)
+            app.activate()
+            _ = try await waitForActionReceipt(from: address) { $0.openStreams == 1 }
+            let before = try await actionReceipt(from: address)
+            try await publishActionRequest(id, title: title, at: address, in: app)
+            openSystemActionMenu(title: title, in: app, springboard: springboard)
+            tap(springboard.buttons["Approve"].firstMatch, in: springboard)
+            let reread = try await waitForActionReceipt(from: address) { $0.requestReads.count > before.requestReads.count }
+            XCTAssertEqual(reread.requestReads.last, id)
+            XCTAssertEqual(reread.attempts, expected)
+        }
+
+        app.activate()
+        _ = try await waitForActionReceipt(from: address) { $0.openStreams == 1 }
+        let denied = RequestDecision(profile: "manager", requestID: 29, action: "approve")
+        let deniedTitle = fixtureTitle("Provider denied request")
+        try await publishActionRequest(denied.requestID, title: deniedTitle, at: address, in: app)
+        openSystemActionMenu(title: deniedTitle, in: app, springboard: springboard)
+        tap(springboard.buttons["Approve"].firstMatch, in: springboard)
+        let rejection = try await waitForActionReceipt(from: address) { $0.attempts.contains(denied) }
+        XCTAssertEqual(rejection.decisions, expected)
+        app.activate()
+        revealNotificationCenter(in: app)
+        XCTAssertTrue(springboard.staticTexts["Couldn’t approve request"].firstMatch.waitForExistence(timeout: 10),
+                      springboard.debugDescription)
+
+        let authorizationChanges = [
+            (30, "Request for previous Seerr user", "differentSeerrUser", true),
+            (31, "Request after losing manager access", "manager", false),
+        ]
+        for (id, description, setting, invalidValue) in authorizationChanges {
+            app.activate()
+            _ = try await waitForActionReceipt(from: address) { $0.openStreams == 1 }
+            let title = fixtureTitle(description)
+            try await publishActionRequest(id, title: title, at: address, in: app)
+            openSystemActionMenu(title: title, in: app, springboard: springboard)
+            try await setActionFixtureState([setting: invalidValue], at: address)
+            let beforeDecision = try await actionReceipt(from: address)
+            tap(springboard.buttons["Decline"].firstMatch, in: springboard)
+            let rechecked = try await waitForActionReceipt(from: address) {
+                $0.providerCalls.filter { $0 == "manager auth" }.count
+                    > beforeDecision.providerCalls.filter { $0 == "manager auth" }.count
+            }
+            XCTAssertEqual(rechecked.requestReads, beforeDecision.requestReads)
+            XCTAssertEqual(rechecked.attempts, expected + [denied])
+            try await setActionFixtureState([setting: !invalidValue], at: address)
+        }
+
+        app.activate()
+        _ = try await waitForActionReceipt(from: address) { $0.openStreams == 1 }
+        let oldTitle = fixtureTitle("Request from previous profile")
+        try await publishActionRequest(32, title: oldTitle, at: address, in: app)
+        openTab("Settings", symbol: "gearshape", in: app)
+        tap(app.buttons["Switch or Add Account"], in: app)
+        connect(.disabled, address: input, in: app)
+        _ = try await waitForActionReceipt(from: address) { $0.openStreams == 0 }
+        openSystemActionMenu(title: oldTitle, in: app, springboard: springboard)
+        let beforeSwitch = try await actionReceipt(from: address)
+        tap(springboard.buttons["Decline"].firstMatch, in: springboard)
+        try await Task.sleep(for: .seconds(2))
+        let afterSwitch = try await actionReceipt(from: address)
+        XCTAssertEqual(afterSwitch.providerCalls, beforeSwitch.providerCalls)
+        XCTAssertEqual(afterSwitch.attempts, expected + [denied])
+        XCTAssertEqual(afterSwitch.decisions, expected)
+    }
+
+    private struct RequestDecision: Decodable, Equatable {
+        let profile: String
+        let requestID: Int
+        let action: String
+    }
+
+    private struct ActionReceipt: Decodable {
+        let posts: [[String: Bool]]
+        let openStreams: Int
+        let openedStreams: Int
+        let requestReads: [Int]
+        let attempts: [RequestDecision]
+        let decisions: [RequestDecision]
+        let providerCalls: [String]
+    }
+
+    private func actionReceipt(from address: URL) async throws -> ActionReceipt {
+        let (data, _) = try await URLSession.shared.data(from: address.appending(path: "fixture/receipt"))
+        return try JSONDecoder().decode(ActionReceipt.self, from: data)
+    }
+
+    private func waitForActionReceipt(from address: URL, matching: (ActionReceipt) -> Bool) async throws -> ActionReceipt {
+        for _ in 0..<55 {
+            let receipt = try await actionReceipt(from: address)
+            if matching(receipt) { return receipt }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        throw ReceiptError.timeout
+    }
+
+    private func setActionFixtureState(_ fields: [String: Bool], at address: URL) async throws {
+        var request = URLRequest(url: address.appending(path: "fixture/request-state"))
+        request.httpMethod = "POST"
+        request.httpBody = try JSONEncoder().encode(fields)
+        let (_, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+    }
+
+    @MainActor
+    private func publishActionRequest(_ id: Int, title: String, at address: URL, in app: XCUIApplication) async throws {
+        try await publish(["title": title, "body": "A synthetic request is ready for review.", "kind": "request",
+                           "requestId": String(id), "route": "/seerr/requests"], at: address)
+        XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 8), app.debugDescription)
+    }
+
+    @MainActor
+    private func revealNotificationCenter(in app: XCUIApplication) {
+        let fromTop = app.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.002))
+        let halfwayDown = app.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.68))
+        fromTop.press(forDuration: 0.1, thenDragTo: halfwayDown)
+    }
+
+    @MainActor
+    private func openSystemActionMenu(title: String, in app: XCUIApplication, springboard: XCUIApplication) {
+        revealNotificationCenter(in: app)
+        let delivered = springboard.staticTexts[title].firstMatch
+        XCTAssertTrue(delivered.waitForExistence(timeout: 10), springboard.debugDescription)
+        let view = springboard.buttons["View"].firstMatch
+        for _ in 0..<2 {
+            // Anchor the swipe to the notification while the list settles.
+            let center = delivered.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            let right = center.withOffset(CGVector(dx: 120, dy: 0))
+            let left = center.withOffset(CGVector(dx: -60, dy: 0))
+            right.press(forDuration: 0.1, thenDragTo: left)
+            if view.waitForExistence(timeout: 2) { break }
+        }
+        tap(view, in: springboard)
+        XCTAssertTrue(springboard.buttons["Approve"].firstMatch.waitForExistence(timeout: 5), springboard.debugDescription)
+        XCTAssertTrue(springboard.buttons["Decline"].firstMatch.exists, springboard.debugDescription)
+    }
+
     private enum Profile: String { case manager, disabled }
 
     private struct Receipt: Decodable {

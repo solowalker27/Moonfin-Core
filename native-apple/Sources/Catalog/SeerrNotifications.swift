@@ -123,6 +123,7 @@ struct SeerrNotificationEvent: Equatable, Sendable, Identifiable {
     let title: String
     let body: String
     let route: SeerrNotificationRoute?
+    let requestID: Int?
 
     init?(_ payload: [String: Any]) {
         func text(_ key: String) -> String {
@@ -133,5 +134,12 @@ struct SeerrNotificationEvent: Equatable, Sendable, Identifiable {
         body = text("body")
         guard !title.isEmpty || !body.isEmpty else { return nil }
         route = SeerrNotificationRoute(text("route"))
+        let request = text("requestId")
+        if text("kind") == "request", route != nil, request.utf8.allSatisfy({ (48...57).contains($0) }),
+           let value = Int(request), value > 0 {
+            requestID = value
+        } else {
+            requestID = nil
+        }
     }
 }

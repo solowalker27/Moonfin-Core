@@ -3,7 +3,7 @@ import Foundation
 import Observation
 import UserNotifications
 
-struct SeerrSystemNotificationScope: Equatable, Sendable {
+struct SeerrSystemNotificationScope: Hashable, Sendable {
     let accountID: String
     let seerrUserID: Int
 }
@@ -16,10 +16,12 @@ extension SeerrNotificationAccess {
 
 struct SeerrSystemNotificationPayload: Identifiable, Sendable {
     static let identifierPrefix = "org.moonfin.native.seerr."
+    static let requestCategory = "seerr_request"
 
     let id: String
     let scope: SeerrSystemNotificationScope
     let route: SeerrNotificationRoute?
+    let requestID: Int?
 
     init?(request: UNNotificationRequest) {
         let identifier = request.identifier
@@ -33,6 +35,12 @@ struct SeerrSystemNotificationPayload: Identifiable, Sendable {
         } else {
             route = nil
         }
+        if request.content.categoryIdentifier == Self.requestCategory {
+            guard route != nil, let value = fields["requestID"] as? Int, value > 0 else { return nil }
+            requestID = value
+        } else {
+            requestID = nil
+        }
         id = identifier
         scope = SeerrSystemNotificationScope(accountID: accountID, seerrUserID: userID)
     }
@@ -41,7 +49,17 @@ struct SeerrSystemNotificationPayload: Identifiable, Sendable {
         scope == activeScope ? route : nil
     }
 
-    static func request(for event: SeerrNotificationEvent, scope: SeerrSystemNotificationScope) -> UNNotificationRequest {
+    func decision(_ identifier: String, authorizedFor activeScope: SeerrSystemNotificationScope) -> SeerrRequestAction? {
+        guard scope == activeScope, requestID != nil else { return nil }
+        switch identifier {
+        case SeerrRequestAction.approve.rawValue: return .approve
+        case SeerrRequestAction.decline.rawValue: return .decline
+        default: return nil
+        }
+    }
+
+    static func request(for event: SeerrNotificationEvent, scope: SeerrSystemNotificationScope,
+                        allowRequestActions: Bool = false) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
         content.title = event.title
         content.body = event.body
@@ -55,6 +73,10 @@ struct SeerrSystemNotificationPayload: Identifiable, Sendable {
         case nil:
             break
         }
+        if allowRequestActions, let requestID = event.requestID {
+            content.categoryIdentifier = requestCategory
+            content.userInfo["requestID"] = requestID
+        }
         return UNNotificationRequest(identifier: identifierPrefix + event.id.uuidString, content: content, trigger: nil)
     }
 }
@@ -67,9 +89,45 @@ final class SeerrSystemNotifications: NSObject, UNUserNotificationCenterDelegate
     private(set) var pending: SeerrSystemNotificationPayload?
     private let center = UNUserNotificationCenter.current()
     private var requestingAuthorization = false
+    @ObservationIgnored private weak var accounts: Accounts?
+    @ObservationIgnored private var actionAccess: SeerrNotificationAccess?
+    @ObservationIgnored private var actionGeneration = UUID()
+    @ObservationIgnored private var inFlightActions: Set<RequestKey> = []
+
+    private struct RequestKey: Hashable {
+        let scope: SeerrSystemNotificationScope
+        let id: Int
+    }
 
     func configure() {
         center.delegate = self
+        let approve = UNNotificationAction(identifier: SeerrRequestAction.approve.rawValue,
+                                           title: String(localized: "Approve"), options: [.authenticationRequired])
+        let decline = UNNotificationAction(identifier: SeerrRequestAction.decline.rawValue,
+                                           title: String(localized: "Decline"), options: [.authenticationRequired, .destructive])
+        center.setNotificationCategories([
+            UNNotificationCategory(identifier: SeerrSystemNotificationPayload.requestCategory,
+                                   actions: [approve, decline], intentIdentifiers: [], options: [.hiddenPreviewsShowTitle]),
+        ])
+    }
+
+    func bind(to accounts: Accounts) {
+        self.accounts = accounts
+    }
+
+    func updateActionAccess(_ access: SeerrNotificationAccess?, for session: ServerSession) {
+        guard accounts?.active == session else { return }
+        if actionAccess?.systemNotificationScope != access?.systemNotificationScope
+            || actionAccess?.client.server.session != access?.client.server.session {
+            actionGeneration = UUID()
+        }
+        actionAccess = access
+    }
+
+    func clearActionAccess(for session: ServerSession?) {
+        guard let session, actionAccess?.client.server.session == session else { return }
+        actionGeneration = UUID()
+        actionAccess = nil
     }
 
     func requestAuthorizationIfNeeded() async {
@@ -81,10 +139,12 @@ final class SeerrSystemNotifications: NSObject, UNUserNotificationCenterDelegate
         _ = try? await center.requestAuthorization(options: [.alert, .badge, .sound])
     }
 
-    func deliver(_ event: SeerrNotificationEvent, scope: SeerrSystemNotificationScope) async {
+    func deliver(_ event: SeerrNotificationEvent, scope: SeerrSystemNotificationScope,
+                 allowRequestActions: Bool = false) async {
         let status = await center.notificationSettings().authorizationStatus
         guard !Task.isCancelled, [.authorized, .provisional, .ephemeral].contains(status) else { return }
-        try? await center.add(SeerrSystemNotificationPayload.request(for: event, scope: scope))
+        let request = SeerrSystemNotificationPayload.request(for: event, scope: scope, allowRequestActions: allowRequestActions)
+        try? await center.add(request)
     }
 
     func takePending() -> SeerrSystemNotificationPayload? {
@@ -100,14 +160,64 @@ final class SeerrSystemNotifications: NSObject, UNUserNotificationCenterDelegate
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                             withCompletionHandler completionHandler: @escaping @Sendable () -> Void) {
-        let payload = response.actionIdentifier == UNNotificationDefaultActionIdentifier
-            ? SeerrSystemNotificationPayload(request: response.notification.request)
-            : nil
+        let identifier = response.actionIdentifier
+        let payload = SeerrSystemNotificationPayload(request: response.notification.request)
         Task { @MainActor in
-            if let payload, payload.route != nil { pending = payload }
             // UIKit updates its scene restoration state when the system action completes.
-            completionHandler()
+            defer { completionHandler() }
+            guard let payload else { return }
+            if identifier == UNNotificationDefaultActionIdentifier {
+                if payload.route != nil { pending = payload }
+            } else {
+                await performDecision(identifier, for: payload)
+            }
         }
+    }
+
+    private func currentActionAccess(for scope: SeerrSystemNotificationScope) -> SeerrNotificationAccess? {
+        guard let accounts, let access = actionAccess, access.systemNotificationScope == scope,
+              accounts.active == access.client.server.session, !accounts.kidsMode.isEnabled,
+              access.user.canManageRequests else { return nil }
+        return access
+    }
+
+    private func performDecision(_ identifier: String, for payload: SeerrSystemNotificationPayload) async {
+        guard let access = currentActionAccess(for: payload.scope),
+              let decision = payload.decision(identifier, authorizedFor: access.systemNotificationScope),
+              let requestID = payload.requestID else { return }
+        let key = RequestKey(scope: payload.scope, id: requestID)
+        guard inFlightActions.insert(key).inserted else { return }
+        defer { inFlightActions.remove(key) }
+
+        let generation = actionGeneration
+        func stillAuthorized() -> Bool {
+            actionGeneration == generation && currentActionAccess(for: payload.scope) != nil
+        }
+        let client = access.seerr
+        do {
+            let status = try await client.send(.status, as: SeerrAccountStatus.self)
+            guard status.enabled == true, status.authenticated == true,
+                  status.seerrUserId == nil || status.seerrUserId == payload.scope.seerrUserID,
+                  stillAuthorized() else { return }
+            let user = try await client.send(.issueUser, as: SeerrIssueUser.self)
+            guard user.id == payload.scope.seerrUserID, user.canManageRequests,
+                  stillAuthorized() else { return }
+            let request = try await client.send(.requestDetails(id: requestID), as: SeerrRequestEntry.self)
+            guard request.id == requestID, request.actions(for: user).contains(decision),
+                  stillAuthorized() else { return }
+            _ = try await client.send(.requestAction(id: requestID, action: decision))
+            center.removeDeliveredNotifications(withIdentifiers: [payload.id])
+        } catch {
+            guard stillAuthorized() else { return }
+            await reportFailure(decision, scope: payload.scope)
+        }
+    }
+
+    private func reportFailure(_ decision: SeerrRequestAction, scope: SeerrSystemNotificationScope) async {
+        let title = decision == .approve ? String(localized: "Couldn’t approve request") : String(localized: "Couldn’t decline request")
+        let fields = ["title": title, "body": String(localized: "Open Moonfin to check the request’s status."), "route": "/seerr/requests"]
+        guard let event = SeerrNotificationEvent(fields) else { return }
+        await deliver(event, scope: scope)
     }
 }
 #endif

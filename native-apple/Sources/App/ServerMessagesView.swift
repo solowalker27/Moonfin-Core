@@ -149,6 +149,7 @@ struct ServerMessagesHost: ViewModifier {
                 notificationAccess = access
                 notificationAccessVerified = true
                 #if os(iOS)
+                SeerrSystemNotifications.shared.updateActionAccess(access, for: notificationSource.session)
                 openPendingSystemNotification()
                 #endif
             }
@@ -158,9 +159,13 @@ struct ServerMessagesHost: ViewModifier {
                 notificationAccessVerified = false
                 clearNotifications()
                 #if os(iOS)
+                SeerrSystemNotifications.shared.clearActionAccess(for: session)
                 openPendingSystemNotification()
                 #endif
             }
+            #if os(iOS)
+            .onDisappear { SeerrSystemNotifications.shared.clearActionAccess(for: session) }
+            #endif
             .onChange(of: inbox?.pendingPopups.map(\.id) ?? [], initial: true) { showPending() }
             .onChange(of: canPresent) {
                 if canPresent {
@@ -242,7 +247,8 @@ struct ServerMessagesHost: ViewModifier {
             guard let access = currentNotificationAccess else { return }
             if canPresent { notification = event }
             #if os(iOS)
-            await SeerrSystemNotifications.shared.deliver(event, scope: access.systemNotificationScope)
+            await SeerrSystemNotifications.shared.deliver(event, scope: access.systemNotificationScope,
+                                                        allowRequestActions: access.user.canManageRequests)
             #endif
         }
     }

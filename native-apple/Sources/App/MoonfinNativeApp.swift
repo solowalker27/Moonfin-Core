@@ -73,7 +73,12 @@ private struct MoonfinRootView: View {
                 WelcomeView(skip: nil) { finishedWelcome = true }
             }
         }
-        .task { await accounts.restoreStartupAccount() }
+        .task {
+            #if os(iOS)
+            if !demo { SeerrSystemNotifications.shared.bind(to: accounts) }
+            #endif
+            await accounts.restoreStartupAccount()
+        }
         .onChange(of: accounts.active?.accountID, initial: true) { _, id in
             guard !demo, let id else { return }
             var preferences = NativeDetailStylePreferences(data: detailStyleData)

@@ -171,6 +171,41 @@ final class SeerrSystemNotificationTests: XCTestCase {
         XCTAssertNil(payload.route(authorizedFor: .init(accountID: scope.accountID, seerrUserID: 23)))
     }
 
+    func testRequestActionsRequireValidEventMetadataAndTheSameAuthorizedScope() throws {
+        let event = try XCTUnwrap(SeerrNotificationEvent(["Title": "Request received", "Route": "/seerr/requests",
+                                                          "Kind": "request", "RequestId": " 27 "]))
+        XCTAssertEqual(event.requestID, 27)
+
+        let request = SeerrSystemNotificationPayload.request(for: event, scope: scope, allowRequestActions: true)
+        XCTAssertEqual(request.content.categoryIdentifier, "seerr_request")
+        let payload = try XCTUnwrap(SeerrSystemNotificationPayload(request: request))
+        XCTAssertEqual(payload.requestID, 27)
+        XCTAssertEqual(payload.decision("approve", authorizedFor: scope), .approve)
+        XCTAssertEqual(payload.decision("decline", authorizedFor: scope), .decline)
+        XCTAssertNil(payload.decision("retry", authorizedFor: scope))
+        XCTAssertNil(payload.decision("approve", authorizedFor: .init(accountID: scope.accountID, seerrUserID: 99)))
+        XCTAssertNil(payload.decision("approve", authorizedFor: .init(accountID: "older/profile", seerrUserID: 17)))
+
+        let unauthorized = SeerrSystemNotificationPayload.request(for: event, scope: scope)
+        XCTAssertTrue(unauthorized.content.categoryIdentifier.isEmpty)
+        XCTAssertNil(try XCTUnwrap(SeerrSystemNotificationPayload(request: unauthorized)).requestID)
+    }
+
+    func testIssueAndMalformedRequestIDsCannotAddActionButtons() throws {
+        for fields in [
+            ["kind": "issue", "requestId": "27", "route": "/seerr/requests"],
+            ["kind": "request", "requestId": "-2", "route": "/seerr/requests"],
+            ["kind": "request", "requestId": "0", "route": "/seerr/requests"],
+            ["kind": "request", "requestId": "27/approve", "route": "/seerr/requests"],
+            ["kind": "request", "requestId": "27", "route": "https://wrong.test/seerr/requests"],
+        ] {
+            let event = try XCTUnwrap(SeerrNotificationEvent(fields.merging(["title": "Request"]) { first, _ in first }))
+            let request = SeerrSystemNotificationPayload.request(for: event, scope: scope, allowRequestActions: true)
+            XCTAssertTrue(request.content.categoryIdentifier.isEmpty, String(describing: fields))
+            XCTAssertNil(try XCTUnwrap(SeerrSystemNotificationPayload(request: request)).requestID)
+        }
+    }
+
     func testRouteLessSummaryStillDeliversAndExternalPayloadCannotOpen() throws {
         let event = try XCTUnwrap(SeerrNotificationEvent(["title": "Library update", "body": "Several titles were added"]))
         let request = SeerrSystemNotificationPayload.request(for: event, scope: scope)
