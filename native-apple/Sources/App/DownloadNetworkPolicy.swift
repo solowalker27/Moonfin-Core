@@ -74,6 +74,9 @@ struct DownloadSettingsView: View {
             } footer: {
                 Text("Smart Downloads uses this quality for new episodes. Transcoded episodes download while Moonfin is open.")
             }
+            if let session = accounts.active, GlobalSmartDownloadClient.supports(session.kind) {
+                GlobalSmartDownloadSettingsSection(accountID: session.accountID)
+            }
             Section("Network") {
                 Toggle("Wi-Fi Only Downloads", isOn: $wifiOnly)
                     .accessibilityIdentifier("settings.downloads.wifiOnly")

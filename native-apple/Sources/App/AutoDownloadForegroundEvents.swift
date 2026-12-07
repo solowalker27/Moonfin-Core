@@ -14,10 +14,12 @@ final class AutoDownloadEventDebouncer {
         let task: Task<Void, Never>
     }
 
-    private static let delay: Duration = .seconds(30)
+    private static let socketDelay: Duration = .seconds(30)
+    private static let playbackDelay: Duration = .seconds(3)
     private let wait: @MainActor (Duration) async throws -> Void
     private var scope: Scope?
     private var pending: Task<Void, Never>?
+    private var playbackCheckPending = false
     private var running: Check?
 
     init(wait: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
@@ -35,6 +37,7 @@ final class AutoDownloadEventDebouncer {
         scope = nil
         pending?.cancel()
         pending = nil
+        playbackCheckPending = false
         running?.task.cancel()
         running = nil
     }
@@ -42,9 +45,20 @@ final class AutoDownloadEventDebouncer {
     func receive(_ frame: Data, from session: ServerSession) {
         guard let scope, scope.session == session, scope.canCheck(session),
               Self.triggersCheck(frame, userID: session.userID) else { return }
+        schedule(session, delay: Self.socketDelay, playback: false)
+    }
+
+    func playbackStopped(for session: ServerSession) {
+        guard let scope, scope.session == session, scope.canCheck(session) else { return }
+        schedule(session, delay: Self.playbackDelay, playback: true)
+    }
+
+    private func schedule(_ session: ServerSession, delay: Duration, playback: Bool) {
+        guard !playbackCheckPending else { return }
         pending?.cancel()
+        playbackCheckPending = playback
         pending = Task { [weak self, wait] in
-            do { try await wait(Self.delay) } catch { return }
+            do { try await wait(delay) } catch { return }
             guard !Task.isCancelled else { return }
             await self?.checkAfterDelay(for: session)
         }
@@ -53,8 +67,10 @@ final class AutoDownloadEventDebouncer {
     private func checkAfterDelay(for session: ServerSession) async {
         // Let a check already underway finish. A burst can leave one follow-up pending.
         if let running { await running.task.value }
-        guard !Task.isCancelled, let scope, scope.session == session, scope.canCheck(session) else { return }
+        guard !Task.isCancelled else { return }
         pending = nil
+        playbackCheckPending = false
+        guard let scope, scope.session == session, scope.canCheck(session) else { return }
         let id = UUID()
         let task = Task {
             guard !Task.isCancelled, scope.canCheck(session) else { return }

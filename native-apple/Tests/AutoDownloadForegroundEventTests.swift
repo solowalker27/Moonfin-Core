@@ -39,6 +39,29 @@ final class AutoDownloadForegroundEventTests: XCTestCase {
         XCTAssertEqual(checked, [owner.accountID])
     }
 
+    func testPlaybackStopSupersedesTheSocketDelayAndKeepsTheShortCheckThroughAnEventBurst() async {
+        let wait = ControlledWait()
+        let events = AutoDownloadEventDebouncer(wait: wait.pause)
+        let owner = session("viewer")
+        var checked: [String] = []
+        events.configure(session: owner, canCheck: { $0 == owner }, perform: { checked.append($0.accountID) })
+        let own = frame(#"{"MessageType":"UserDataChanged","Data":{"UserId":"viewer","UserDataList":[{"ItemId":"episode"}]}}"#)
+        events.receive(own, from: owner)
+        await waitUntil { wait.sleeps.count == 1 }
+        events.playbackStopped(for: owner)
+        await waitUntil { wait.sleeps.count == 2 }
+        events.receive(own, from: owner)
+        events.playbackStopped(for: owner)
+        for _ in 0..<8 { await Task.yield() }
+        XCTAssertEqual(wait.sleeps, [.seconds(30), .seconds(3)])
+        wait.release(0)
+        for _ in 0..<8 { await Task.yield() }
+        XCTAssertTrue(checked.isEmpty)
+        wait.release(1)
+        await waitUntil { checked.count == 1 }
+        XCTAssertEqual(checked, [owner.accountID])
+    }
+
     func testPausedSignedOutAndNetworkDeniedTimersCannotUseTheOldProfile() async {
         let wait = ControlledWait()
         let events = AutoDownloadEventDebouncer(wait: wait.pause)

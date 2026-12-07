@@ -121,7 +121,7 @@ enum SmartDownloadPlanner {
         episodes: [SmartDownloadEpisode], records: [SmartDownloadRecord],
         inFlightIDs: Set<String>, skippedIDs: Set<String>, keepReady: Int,
         removeWatched: Bool, enabledAt: Date, playingItemID: String?,
-        finishedAt: [String: Date], now: Date
+        finishedAt: [String: Date], now: Date, readyRange: ClosedRange<Int> = Self.readyRange
     ) -> SmartDownloadPlan {
         var seen = Set<String>()
         let ordered = episodes
@@ -195,8 +195,8 @@ struct SmartDownloadClient {
         enum CodingKeys: String, CodingKey { case items = "Items" }
     }
 
-    func episodes(for seriesID: String) async throws -> [SmartDownloadEpisode] {
-        try await episodes(for: seriesID, fields: "MediaSources")
+    func episodes(for seriesID: String, wifiOnly: Bool = false) async throws -> [SmartDownloadEpisode] {
+        try await episodes(for: seriesID, fields: "MediaSources", wifiOnly: wifiOnly)
     }
 
     func followedEpisodes(for seriesID: String, wifiOnly: Bool = false) async throws -> [AutoDownloadEpisode] {

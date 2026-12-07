@@ -197,6 +197,10 @@ Run `python3 native-apple/Integration/run-download-activity-fixture.py` and set 
 
 Run `python3 native-apple/Integration/run-download-volume-fixture.py` and pass its loopback URL as `TEST_RUNNER_MOONFIN_DOWNLOAD_VOLUME_FIXTURE_URL` to `MoonfinNativeUITests/DownloadVolumeStorageUITests`. The fixture advertises an oversized file, verifies the visible refusal, and serves a separate small file for offline playback. The signed iOS product bundles the [Apple disk-space reason](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype) for this local check.
 
+## Global Smart Downloads fixture
+
+Run `python3 native-apple/Integration/run-global-smart-download-fixture.py --provider jellyfin` or use `emby`. Set `TEST_RUNNER_MOONFIN_GLOBAL_SMART_FIXTURE_URL` to the printed loopback address for `MoonfinNativeUITests/GlobalSmartDownloadUITests`. The fixture verifies that an own-user watch after enablement starts the expected next episode and preserves the history watermark on relaunch.
+
 ## Followed-episode event fixture
 
 Run `python3 native-apple/Integration/run-followed-events-fixture.py jellyfin` or use `emby`. Set `TEST_RUNNER_MOONFIN_FOLLOWED_EVENTS_FIXTURE_URL` to the printed loopback URL for `MoonfinNativeUITests/AutoDownloadSubscriptionsUITests`. The fixture counts authenticated session connections and checks that a burst triggers one authorized followed-episode download.

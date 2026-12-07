@@ -173,6 +173,7 @@ See the [cross-platform progress inventory](PARITY-INVENTORY.md) for the shipped
 | Show Downloads on the Server | Signed iPhone verified the Settings opt-out, manual and Smart reporting, and silent Originals. Stock Jellyfin and Emby showed a distinct Transcode session and preserved all concurrently edited user data. Held byte, redirect, cancellation and TLS checks passed. |
 | Download transfer queue | Signed iPhone and iPad tests reopened the one-slot setting, showed a second transfer waiting, and canceled it before any media request. The iPad fixture also verified that a recovered active transfer occupied its slot. |
 | Followed-download storage notices | Signed tests verified owner-scoped deduplication and rearming after a complete fitting check. iPhone and iPad kept the in-app hold visible when system notification permission was declined, with no media transfer. |
+| Global Smart Downloads | Signed Jellyfin iPhone and Emby iPad tests enabled the active profile, admitted only the own new watch’s eligible next episode, restored the watermark, and excluded a watch recorded while paused. |
 | Followed-episode foreground updates | Signed Jellyfin iPhone and Emby iPad fixtures reused one authorized session connection, coalesced a burst into one Original download, and checked only the active user’s watch changes. Pause and sign-out stopped further checks. |
 | Watched followed-episode cleanup | Signed iPhone and iPad tests preserved both followed files under Never, then removed only the watched file when explicitly enabled. Focused tests covered policy delays, exact file ownership, protected files and existing scheduler behavior. |
 | Auto-download background checks | Signed iPhone and iPad verified the opt-in setting. Simulator contract tests covered scheduling, expiration, protected-data and profile gates, and handing eligible Original transfers to the native background service. System-granted launches remain a device check. |
@@ -230,6 +231,8 @@ The signed iPad regression at `a388b6567` passed 1,225 unit tests and the offlin
 The signed iPhone regression at `b1a2acecb` passed 1,240 unit tests and six offline and queue UI tests. The test setup skipped 102 opt-in cases.
 
 The complete signed Apple TV UI suite at `a9966134d` passed all five Siri Remote tests, covering Featured Play/Pause and Menu, the first library title, Details playback, Speed and Runner. The app passed strict signing verification.
+
+The signed iPhone suite on `4c55edd09` passed 1,269 unit tests and the Search and offline playback UI tests, with 106 opt-in cases skipped.
 
 ## Live Jellyfin verification
 

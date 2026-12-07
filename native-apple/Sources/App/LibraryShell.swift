@@ -161,7 +161,11 @@ struct MoonfinLibraryShell: View {
         sessionSurface
             .environment(\.authorizesAutoDownload, authorizesAutoDownload)
             .onChange(of: followedEventSession, initial: true) { _, source in
-                followedEvents.configure(session: source, canCheck: canCheckFollowedEvents, perform: runFollowedEventCheck)
+                followedEvents.configure(session: source, canCheck: canCheckDownloadEvents, perform: runFollowedEventCheck)
+            }
+            .onChange(of: globalSmartActivation) { _, enabledAt in
+                guard enabledAt != nil, let session else { return }
+                Task { await downloads.refreshGlobalSmartDownloads(session: session) { authorizesAutoDownload(session) } }
             }
             .onDisappear { followedEvents.stop() }
             .task(id: scenePhase == .active && kidsModePolicy.allows(.downloads)) {
@@ -282,11 +286,20 @@ struct MoonfinLibraryShell: View {
         scenePhase == .active && accounts.active == candidate && kidsModePolicy.allows(.downloads)
     }
 
+    private var globalSmartActivation: Date? {
+        guard let session, GlobalSmartDownloadClient.supports(session.kind) else { return nil }
+        return downloads.globalSmartSettings(for: session.accountID).enabledAt
+    }
+
     private var followedEventSession: ServerSession? {
-        guard followsNewEpisodes, let session, session.kind == .jellyfin || session.kind == .emby,
-              !wifiOnlyDownloads || downloads.wifiAvailability == .available,
-              canCheckFollowedEvents(session) else { return nil }
+        guard let session, GlobalSmartDownloadClient.supports(session.kind), canCheckDownloadEvents(session) else { return nil }
         return session
+    }
+
+    private func canCheckDownloadEvents(_ session: ServerSession) -> Bool {
+        authorizesAutoDownload(session) && (!wifiOnlyDownloads || downloads.wifiAvailability == .available)
+            && ((followsNewEpisodes && canCheckFollowedEvents(session))
+                || downloads.globalSmartSettings(for: session.accountID).isEnabled)
     }
 
     private func canCheckFollowedEvents(_ session: ServerSession) -> Bool {
@@ -301,8 +314,9 @@ struct MoonfinLibraryShell: View {
 
     private func runFollowedEventCheck(_ session: ServerSession) async {
         var path = OfflineDownloadConnection.changes(requiredInterface: downloads.wifiOnlyEnabled ? .wifi : nil).makeAsyncIterator()
-        guard await path.next() == true, !Task.isCancelled, canCheckFollowedEvents(session) else { return }
+        guard await path.next() == true, !Task.isCancelled, canCheckDownloadEvents(session) else { return }
         await downloads.refreshFollowedEpisodes(session: session) { canCheckFollowedEvents(session) }
+        await downloads.refreshGlobalSmartDownloads(session: session) { canCheckDownloadEvents(session) }
     }
 
     private func refreshDownloadsOnConnection() async {
@@ -318,6 +332,7 @@ struct MoonfinLibraryShell: View {
                 await downloads.refreshOfflinePlaybackProgress(session: session, includeSynced: false)
                 await downloads.refreshSmartDownloads(session: session)
                 await downloads.refreshFollowedEpisodes(session: session) { authorizesAutoDownload(session) }
+                await downloads.refreshGlobalSmartDownloads(session: session) { authorizesAutoDownload(session) }
                 await downloads.restoreOfflineSubtitles(session: session)
             }
             wasConnected = connected
@@ -329,6 +344,7 @@ struct MoonfinLibraryShell: View {
               kidsModePolicy.allows(.downloads), let session, accounts.active?.accountID == session.accountID else { return }
         await downloads.refreshSmartDownloads(session: session)
         await downloads.refreshFollowedEpisodes(session: session) { authorizesAutoDownload(session) }
+        await downloads.refreshGlobalSmartDownloads(session: session) { authorizesAutoDownload(session) }
     }
     #endif
 
@@ -966,6 +982,9 @@ struct MoonfinLibraryShell: View {
             Task {
                 await downloads.refreshOfflinePlaybackProgress(session: session, includeSynced: false)
                 await downloads.refreshSmartDownloads(session: session)
+                if downloads.globalSmartSettings(for: session.accountID).isEnabled {
+                    followedEvents.playbackStopped(for: session)
+                }
                 await catalog.loadHome(force: true)
             }
             return

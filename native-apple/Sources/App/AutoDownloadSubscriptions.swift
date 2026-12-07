@@ -14,7 +14,7 @@ extension EnvironmentValues {
 }
 
 enum AutomaticDownloadKind: String, Codable, Hashable {
-    case smart, followedSeries
+    case smart, followedSeries, globalSmart
 }
 
 struct AutoDownloadCheck: Codable, Hashable {
