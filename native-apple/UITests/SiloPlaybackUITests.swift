@@ -2237,6 +2237,46 @@ final class SiloPlaybackUITests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testStandaloneSiloVideoUsesTheSharedPlaybackSpeedPicker() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_SPEED_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run the local Silo playback fixture.")
+        }
+        continueAfterFailure = false
+        let app = openCredentialFixtureTitle(at: address)
+        let play = app.buttons["silo.play"]
+        let close = app.buttons["silo.playback.close"]
+        let speed = app.buttons["silo.playback.speed"]
+        tap(play)
+        XCTAssertTrue(speed.waitForExistence(timeout: 12))
+        app.typeKey(".", modifierFlags: [])
+        XCTAssertEqual(speed.value as? String, "1.25×")
+        tap(speed)
+        tap(app.buttons["1.5×"])
+        XCTAssertEqual(speed.value as? String, "1.5×")
+        tap(close)
+
+        struct Receipt: Decodable { let mediaRequests: Int; let replanPosition: Double?; let position: Double? }
+        let receiptURL = address.appendingPathComponent("fixture/playback")
+        let deadline = ContinuousClock.now + .seconds(8)
+        var receipt: Receipt?
+        repeat {
+            let (data, _) = try await URLSession.shared.data(from: receiptURL)
+            receipt = try JSONDecoder().decode(Receipt.self, from: data)
+            if receipt?.position != nil { break }
+            try await Task.sleep(for: .milliseconds(100))
+        } while ContinuousClock.now < deadline
+        XCTAssertGreaterThan(receipt?.mediaRequests ?? 0, 0)
+        XCTAssertGreaterThan(receipt?.position ?? 0, 0)
+        XCTAssertNil(receipt?.replanPosition)
+
+        tap(play)
+        XCTAssertTrue(speed.waitForExistence(timeout: 12))
+        XCTAssertEqual(speed.value as? String, "1.5×")
+        tap(close)
+    }
+
     private struct SiloSeasonQueueReceipt: Decodable {
         struct Event: Decodable {
             let kind: String

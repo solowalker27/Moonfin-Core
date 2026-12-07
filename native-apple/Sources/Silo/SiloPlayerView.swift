@@ -62,6 +62,10 @@ private struct SiloPlayerView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #if os(iOS)
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    @FocusState private var playerKeyboardFocused: Bool
+    #endif
     @AppStorage(CaptionAppearance.storageKey) private var captionAppearanceData = Data()
     @AppStorage("autoplayNextEpisode") private var autoplayNextEpisode = true
     @AppStorage(SiloMarkerPreferences.storageKey) private var markerActions = SiloMarkerPreferences.defaultValue
@@ -69,6 +73,10 @@ private struct SiloPlayerView: View {
     @State private var advanceOperation: Task<Void, Never>?
     @State private var showEpisodes = false
     @State private var player = AVPlayer()
+    @State private var videoSpeed = PlaybackVideoSpeed.normal
+    @State private var videoSpeedOptions: [PlaybackVideoSpeed] = []
+    @State private var speedDurationObservation: NSKeyValueObservation?
+    @State private var defaultSpeedObservation: NSKeyValueObservation?
     @State private var playback: SiloPlaybackSession?
     @State private var activePlan: SiloPlaybackPlan?
     @State private var quality = SiloPlaybackQuality.automatic
@@ -120,10 +128,22 @@ private struct SiloPlayerView: View {
         return CreditNextUpRequest(marker: marker, planID: plan.subtitleRevision, episode: episode)
     }
 
+    private var offersVideoSpeed: Bool {
+        !didClose && !isPreparing && errorMessage == nil && qualityOperation == nil
+            && audioOperation == nil && subtitleChange == nil && videoSpeedOptions.count > 1
+    }
+
+    #if os(iOS)
+    private var acceptsSpeedKeys: Bool {
+        offersVideoSpeed && !voiceOverEnabled && !showEpisodes && remoteSubtitles == nil
+            && qualityError == nil && audioError == nil && subtitleError == nil
+    }
+    #endif
+
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            VideoPlayer(player: player)
+            videoSurface
                 .ignoresSafeArea()
                 .accessibilityIdentifier("silo.playback")
             if isPreparing || qualityOperation != nil || audioOperation != nil {
@@ -319,16 +339,46 @@ private struct SiloPlayerView: View {
             Text(audioError ?? "")
         }
         .overlay(alignment: .topTrailing) {
-            Button("Close Player", systemImage: "xmark") {
-                advanceOperation?.cancel()
-                close()
-                dismiss()
+            HStack {
+                #if os(iOS)
+                if offersVideoSpeed {
+                    PlaybackVideoSpeedMenu(options: videoSpeedOptions, speed: videoSpeed, onSelect: selectVideoSpeed)
+                        .accessibilityIdentifier("silo.playback.speed")
+                }
+                #endif
+                Button("Close Player", systemImage: "xmark") {
+                    advanceOperation?.cancel()
+                    close()
+                    dismiss()
+                }
+                .buttonStyle(.glass)
+                .labelStyle(.iconOnly)
+                .accessibilityIdentifier("silo.playback.close")
             }
-            .buttonStyle(.glass)
-            .labelStyle(.iconOnly)
             .padding()
-            .accessibilityIdentifier("silo.playback.close")
         }
+        #if os(iOS)
+        .focusable(interactions: .edit)
+        .focused($playerKeyboardFocused)
+        .focusEffectDisabled()
+        .task(id: acceptsSpeedKeys) {
+            guard acceptsSpeedKeys else {
+                playerKeyboardFocused = false
+                return
+            }
+            await Task.yield()
+            if !Task.isCancelled { playerKeyboardFocused = true }
+        }
+        .onKeyPress(phases: [.down, .repeat]) { key in
+            guard acceptsSpeedKeys,
+                  let action = PlaybackKeyboardAction.action(for: key.key, modifiers: key.modifiers),
+                  action == .slower || action == .faster,
+                  let speed = PlaybackVideoSpeed.step(from: videoSpeed.rawValue, by: action == .slower ? -1 : 1,
+                                                       options: videoSpeedOptions) else { return .ignored }
+            selectVideoSpeed(speed)
+            return .handled
+        }
+        #endif
         .task { await open() }
         .task(id: activePlan?.subtitleRevision) { await loadAudioChoices() }
         .task(id: markerPlanID) { await loadMarkers() }
@@ -346,6 +396,15 @@ private struct SiloPlayerView: View {
             guard let item = event.object as? AVPlayerItem, item === player.currentItem, !didClose, markerSeek == nil else { return }
             markerState.recordTimeJump()
         }
+    }
+
+    @ViewBuilder
+    private var videoSurface: some View {
+        #if os(tvOS)
+        TVVideoPlaybackSurface(player: player, speeds: offersVideoSpeed ? videoSpeedOptions : [])
+        #else
+        VideoPlayer(player: player)
+        #endif
     }
 
     private func open() async {
@@ -603,9 +662,13 @@ private struct SiloPlayerView: View {
         isPreparing = true
         errorMessage = nil
         itemObservation = nil
+        speedDurationObservation = nil
+        defaultSpeedObservation = nil
+        videoSpeedOptions = []
         let item = AVPlayerItem(url: plan.url)
         activePlan = plan
         player.replaceCurrentItem(with: item)
+        player.defaultRate = PlaybackVideoSpeedSelection.shared.speed.rawValue
         selectSubtitle(track, for: plan, remembering: intent)
         itemObservation = item.observe(\.status, options: [.initial, .new]) { observed, _ in
             let status = observed.status
@@ -613,7 +676,9 @@ private struct SiloPlayerView: View {
             Task { @MainActor in
                 guard !didClose, player.currentItem === item else { return }
                 switch status {
-                case .readyToPlay: isPreparing = false
+                case .readyToPlay:
+                    updateVideoSpeedOptions(for: item)
+                    isPreparing = false
                 case .failed:
                     isPreparing = false
                     errorMessage = message ?? "This stream couldn’t be played."
@@ -621,11 +686,42 @@ private struct SiloPlayerView: View {
                 }
             }
         }
+        speedDurationObservation = item.observe(\.duration, options: [.new]) { item, _ in
+            Task { @MainActor in
+                guard !didClose, player.currentItem === item else { return }
+                updateVideoSpeedOptions(for: item)
+            }
+        }
+        defaultSpeedObservation = player.observe(\.defaultRate, options: [.new]) { _, _ in
+            Task { @MainActor in
+                guard !didClose, player.currentItem === item,
+                      let speed = PlaybackVideoSpeed(rawValue: player.defaultRate),
+                      videoSpeedOptions.contains(speed), videoSpeed != speed else { return }
+                videoSpeed = speed
+                PlaybackVideoSpeedSelection.shared.speed = speed
+            }
+        }
         if plan.startSeconds > 0 {
             let start = CMTime(seconds: plan.startSeconds, preferredTimescale: 1_000)
             _ = await player.seek(to: start, toleranceBefore: .zero, toleranceAfter: .zero)
         }
         if autoPlay, !didClose { player.play() }
+    }
+
+    private func updateVideoSpeedOptions(for item: AVPlayerItem) {
+        let options = PlaybackVideoSpeed.options(for: item)
+        guard videoSpeedOptions != options else { return }
+        videoSpeedOptions = options
+        let preference = PlaybackVideoSpeedSelection.shared.speed
+        videoSpeed = options.contains(preference) ? preference : .normal
+        videoSpeed.apply(to: player)
+    }
+
+    private func selectVideoSpeed(_ speed: PlaybackVideoSpeed) {
+        guard offersVideoSpeed, videoSpeedOptions.contains(speed), speed != videoSpeed else { return }
+        speed.apply(to: player)
+        videoSpeed = speed
+        PlaybackVideoSpeedSelection.shared.speed = speed
     }
 
     private func preferredSubtitle(for plan: SiloPlaybackPlan) -> SiloSubtitleTrack? {
@@ -830,6 +926,8 @@ private struct SiloPlayerView: View {
         showEpisodes = false
         subtitleCues = nil
         itemObservation = nil
+        speedDurationObservation = nil
+        defaultSpeedObservation = nil
         pauseObservation = nil
         markerSeek?.cancel()
         if let markerObserver { player.removeTimeObserver(markerObserver) }

@@ -66,6 +66,7 @@ struct NativePlayerView: View {
     @Environment(RemotePlaybackVolumeControl.self) private var remoteVolume: RemotePlaybackVolumeControl?
     let allowsKeyboardInput: Bool
     let hasNextAudioItem: Bool
+    let onShowQueue: (() -> Void)?
     let onQueueStep: ((PlaybackKeyboardAction) -> Bool)?
     let reserveCinemaSkip: (() -> Bool)?
 
@@ -83,6 +84,7 @@ struct NativePlayerView: View {
         onLiveChannelSelected: ((PlaybackRequest) -> Void)? = nil,
         allowsKeyboardInput: Bool = true,
         hasNextAudioItem: Bool = false,
+        onShowQueue: (() -> Void)? = nil,
         onQueueStep: ((PlaybackKeyboardAction) -> Bool)? = nil,
         reserveCinemaSkip: (() -> Bool)? = nil
     ) {
@@ -99,6 +101,7 @@ struct NativePlayerView: View {
         self.onLiveChannelSelected = onLiveChannelSelected
         self.allowsKeyboardInput = allowsKeyboardInput
         self.hasNextAudioItem = hasNextAudioItem
+        self.onShowQueue = onShowQueue
         self.onQueueStep = onQueueStep
         self.reserveCinemaSkip = reserveCinemaSkip
     }
@@ -276,7 +279,19 @@ struct NativePlayerView: View {
         }
         .overlay(alignment: .topTrailing) {
             HStack {
+                if let onShowQueue {
+                    Button("Playback Queue", systemImage: "list.bullet.rectangle", action: onShowQueue)
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.glass)
+                        .accessibilityValue(session.request.title)
+                        .accessibilityIdentifier("playback.queue")
+                }
                 #if os(iOS)
+                if !synchronized, !showsPrimarySubtitleDelay, session.offersVideoPlaybackSpeed {
+                    PlaybackVideoSpeedMenu(options: session.videoPlaybackSpeedOptions, speed: session.videoPlaybackSpeed,
+                                           onSelect: session.setVideoPlaybackSpeed)
+                        .accessibilityIdentifier("playback.speed")
+                }
                 if offersVideoFit, !session.isLoading, !session.isFinished, session.prompt == nil {
                     videoFitMenu
                 }
@@ -535,7 +550,11 @@ struct NativePlayerView: View {
             VideoPlayer(player: session.player)
         }
         #else
-        VideoPlayer(player: session.player)
+        if !synchronized, !session.request.isLive, !session.request.isAudio {
+            TVVideoPlaybackSurface(player: session.player, speeds: session.videoPlaybackSpeedOptions)
+        } else {
+            VideoPlayer(player: session.player)
+        }
         #endif
     }
 
@@ -621,7 +640,7 @@ struct NativePlayerView: View {
             if canUseAudiobookControls {
                 changeAudiobookSpeed(AudiobookPlaybackSpeed.step(from: session.audiobookSpeed, by: step))
             } else {
-                session.stepPlaybackSpeed(by: step)
+                guard session.stepPlaybackSpeed(by: step) else { return .ignored }
             }
         default: return .ignored
         }

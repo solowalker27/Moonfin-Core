@@ -35,6 +35,38 @@ final class PlaybackQueueUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Landfall"].waitForExistence(timeout: 8))
     }
 
+    func testVideoSpeedFitCloseAndQueueHaveSeparateControlsDuringAnEpisode() {
+        continueAfterFailure = false
+        let app = launchEpisode(autoplay: false)
+        let queue = app.buttons["playback.queue"]
+        let speed = app.buttons["playback.speed"]
+        let fit = app.buttons["playback.videoFit"]
+        let close = app.buttons["playback-close"]
+        for control in [queue, speed, fit, close] {
+            XCTAssertTrue(control.waitForExistence(timeout: 8) && control.isHittable)
+        }
+        let controls = [queue, speed, fit, close]
+        for (index, control) in controls.enumerated() {
+            for adjacent in controls.dropFirst(index + 1) {
+                XCTAssertFalse(control.frame.intersects(adjacent.frame),
+                               "\(control.identifier) overlaps \(adjacent.identifier)")
+            }
+        }
+
+        speed.tap()
+        let faster = app.buttons["1.5×"]
+        XCTAssertTrue(faster.waitForExistence(timeout: 6))
+        faster.tap()
+        queue.tap()
+        let next = app.buttons["playback.queue.item.harbor-lights-night-watch"]
+        XCTAssertTrue(next.waitForExistence(timeout: 8))
+        next.tap()
+        let advanced = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Night Watch"), object: queue)
+        XCTAssertEqual(XCTWaiter.wait(for: [advanced], timeout: 8), .completed)
+        XCTAssertEqual(speed.value as? String, "1.5×")
+        close.tap()
+    }
+
     private func launchEpisode(autoplay: Bool) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--demo", "-autoplayNextEpisode", autoplay ? "YES" : "NO"]

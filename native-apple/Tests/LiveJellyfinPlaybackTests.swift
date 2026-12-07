@@ -52,6 +52,37 @@ final class LiveJellyfinPlaybackTests: XCTestCase {
     }
 
     @MainActor
+    func testLiveJellyfinRateKeepsTheEditedSourceAndReportSession() async throws {
+        let (server, media) = try await fixture(named: "Moonfin EDL Fixture")
+        var playbackRequest = request(for: media, on: server)
+        playbackRequest.resumeTicks = 110_000_000
+        let speedSelection = PlaybackVideoSpeedSelection()
+        let playback = NativePlayerSession(request: playbackRequest, videoSpeedSelection: speedSelection)
+        defer { playback.stop() }
+        await playback.start()
+        let session = try XCTUnwrap(playback.resolvedPlaySessionID)
+        try await waitForPlayback(playback) {
+            (10.95..<11.7).contains($0) && playback.offersVideoPlaybackSpeed && playback.player.rate > 0
+        }
+        playback.player.pause()
+        let held = playback.navigationPosition
+        playback.setVideoPlaybackSpeed(.oneAndAHalf)
+        try await Task.sleep(for: .milliseconds(180))
+        XCTAssertEqual(playback.player.rate, 0)
+        XCTAssertEqual(playback.navigationPosition, held, accuracy: 0.05)
+        playback.player.play()
+        try await waitForPlayback(playback) {
+            (14..<15.65).contains($0) && playback.player.rate == 1.5
+        }
+        XCTAssertEqual(playback.resolvedPlaySessionID, session)
+        let stoppedAt = playback.navigationPosition
+        playback.stop()
+        let expected = Int64(stoppedAt * 10_000_000)
+        let stored = try await waitForPosition(media, on: server, in: (expected - 1_000_000)...(expected + 2_000_000))
+        XCTAssertEqual(Double(stored) / 10_000_000, stoppedAt, accuracy: 0.2)
+    }
+
+    @MainActor
     func testUnpauseRewindKeepsTheLiveJellyfinSessionAndReportsTheEditedSourceTime() async throws {
         let (server, media) = try await fixture(named: "Moonfin EDL Fixture")
         var playbackRequest = request(for: media, on: server)

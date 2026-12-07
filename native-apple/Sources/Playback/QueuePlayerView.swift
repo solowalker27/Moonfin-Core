@@ -120,7 +120,9 @@ struct QueuePlayerView: View {
                queue = PlaybackQueue(request: next)
            },
            allowsKeyboardInput: !showsQueue && stillWatching.pending == nil,
-           hasNextAudioItem: !queue.upcoming.isEmpty, onQueueStep: { action in
+           hasNextAudioItem: !queue.upcoming.isEmpty,
+           onShowQueue: queue.previous != nil || !queue.upcoming.isEmpty ? { showsQueue = true } : nil,
+           onQueueStep: { action in
             guard queue.playbackID == playbackID else { return false }
             let changed = action == .next ? queue.playUpcoming(at: 0) : queue.playPrevious()
             if changed { stillWatching.noteActivity() }
@@ -133,7 +135,6 @@ struct QueuePlayerView: View {
             return true
         })
         .id(playbackID)
-        .overlay(alignment: .topTrailing) { queueButton }
         .overlay(alignment: .bottomTrailing) {
             if let nextUp = queue.nextUp, let candidate = queue.upcoming.first,
                !advancesWithoutCountdown, stillWatching.pending == nil {
@@ -182,27 +183,6 @@ struct QueuePlayerView: View {
         guard autoplay, !showsQueue, stillWatching.pending == nil,
               advancesWithoutCountdown || scenePhase == .active else { return nil }
         return queue.nextUp
-    }
-
-    @ViewBuilder
-    private var queueButton: some View {
-        if queue.previous != nil || !queue.upcoming.isEmpty {
-            Button {
-                showsQueue = true
-            } label: {
-                Label("Playback Queue", systemImage: "list.bullet.rectangle")
-            }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.glass)
-            .accessibilityValue(queue.current.title)
-            .accessibilityIdentifier("playback.queue")
-            .padding()
-            #if os(tvOS)
-            .padding(.trailing, 90)
-            #else
-            .padding(.trailing, 54)
-            #endif
-        }
     }
 
     private var queueSheet: some View {

@@ -45,7 +45,7 @@ final class AetherCompatibilityTests: XCTestCase {
         let request = PlaybackRequest(title: "Fixture Matroska", itemID: ordinaryID, serverURL: url, userID: server.userID,
                                       authorization: server.authorization, accessToken: server.token, usesJellyfinEDL: true,
                                       runtimeTicks: 180_000_000, deviceID: server.deviceID, serverKind: .jellyfin)
-        let player = NativePlayerSession(request: request)
+        let player = NativePlayerSession(request: request, videoSpeedSelection: PlaybackVideoSpeedSelection())
         defer { player.stop() }
         await player.start()
         try await wait("AVKit did not reject the authenticated Matroska video.") { player.canUseCompatibilityPlayback }
@@ -75,6 +75,22 @@ final class AetherCompatibilityTests: XCTestCase {
         try await wait("Aether did not seek to the source timestamp.") {
             player.compatibilityIsPaused && abs(player.navigationPosition - 5) < 0.75
         }
+        let held = player.navigationPosition
+        player.setVideoPlaybackSpeed(.oneAndAHalf)
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertTrue(player.compatibilityIsPaused)
+        XCTAssertEqual(player.navigationPosition, held, accuracy: 0.2)
+        player.setCompatibilityPlaying(true)
+        try await wait("Aether did not resume after changing its paused rate.") {
+            !player.compatibilityIsPaused && player.navigationPosition > held + 0.2
+        }
+        let observation = player.navigationPosition
+        try await Task.sleep(for: .seconds(1))
+        let movement = player.navigationPosition - observation
+        XCTAssertGreaterThan(movement, 1.1)
+        XCTAssertLessThan(movement, 1.95)
+        XCTAssertEqual(player.videoPlaybackSpeed, .oneAndAHalf)
+        let stoppedAt = player.navigationPosition
         player.stop()
 
         let reports = try await waitForReports(at: url, item: ordinaryID)
@@ -85,7 +101,7 @@ final class AetherCompatibilityTests: XCTestCase {
             $0.session == "fixture-play-session" && $0.source == selectedSourceID && $0.method == "DirectPlay"
         })
         XCTAssertTrue(reports.events.contains { $0.event == "progress" && $0.paused })
-        XCTAssertEqual(Double(reports.events.last?.ticks ?? 0), 50_000_000, accuracy: 7_500_000)
+        XCTAssertEqual(Double(reports.events.last?.ticks ?? 0), stoppedAt * 10_000_000, accuracy: 2_000_000)
     }
 
     @MainActor

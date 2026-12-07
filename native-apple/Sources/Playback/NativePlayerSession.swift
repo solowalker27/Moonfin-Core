@@ -79,6 +79,8 @@ final class NativePlayerSession {
     private(set) var currentAudioChapter: PlaybackChapter?
     private(set) var audiobookPlaybackState = AudiobookPlaybackState()
     private(set) var audiobookSpeed: Double = 1
+    private(set) var videoPlaybackSpeed = PlaybackVideoSpeed.normal
+    private var nativeVideoSpeedOptions: [PlaybackVideoSpeed] = []
     private(set) var audiobookSleepStatus: AudiobookSleepTimer.Status?
     private(set) var expiredAudiobookSleep: AudiobookSleepTimer.Setting?
     private(set) var playbackInformation: PlaybackInformation?
@@ -131,6 +133,24 @@ final class NativePlayerSession {
         return duration
     }
 
+    var videoPlaybackSpeedOptions: [PlaybackVideoSpeed] {
+        guard allowsVideoPlaybackSpeed, !isLoading, !isFinished, prompt == nil else { return [] }
+        #if MOONFIN_AETHER_COMPATIBILITY
+        if let playback = compatibilityPlayback {
+            let duration = playback.engine.duration
+            guard duration.isFinite, duration > 0 else { return [] }
+            return PlaybackVideoSpeed.allCases.filter { $0.rawValue <= playback.engine.maxSupportedRate }
+        }
+        #endif
+        return nativeVideoSpeedOptions
+    }
+
+    var offersVideoPlaybackSpeed: Bool { videoPlaybackSpeedOptions.count > 1 }
+
+    private var allowsVideoPlaybackSpeed: Bool {
+        !startsPaused && !request.isAudio && !request.isLive
+    }
+
     var offersLocalPreviews: Bool {
         request.localURL != nil && !request.isAudio && navigationDuration != nil
     }
@@ -158,6 +178,7 @@ final class NativePlayerSession {
 
     let request: PlaybackRequest
     private let startsPaused: Bool
+    private let videoSpeedSelection: PlaybackVideoSpeedSelection
     private let serverFactory: ServerFactory
     private let editLoader: EditLoader
     private let liveRecoveryTiming: LiveTVRecoveryTiming
@@ -172,6 +193,8 @@ final class NativePlayerSession {
     @ObservationIgnored private var boundaryObserver: Any?
     @ObservationIgnored private var notificationObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var statusObservation: NSKeyValueObservation?
+    @ObservationIgnored private var speedDurationObservation: NSKeyValueObservation?
+    @ObservationIgnored private var defaultSpeedObservation: NSKeyValueObservation?
     @ObservationIgnored private var liveTVSeekableObservation: NSKeyValueObservation?
     @ObservationIgnored private var liveRecovery = LiveTVRecoveryState()
     @ObservationIgnored private var liveRecoveryWatch: Task<Void, Never>?
@@ -215,6 +238,7 @@ final class NativePlayerSession {
         onPosition: ((Int64) -> Void)? = nil,
         onActivity: (() -> Void)? = nil,
         startsPaused: Bool = false,
+        videoSpeedSelection: PlaybackVideoSpeedSelection? = nil,
         serverFactory: @escaping ServerFactory = { PlaybackServer(request: $0, baseURL: $1) },
         editLoader: @escaping EditLoader = NativePlayerSession.fetchEdits,
         liveRecoveryTiming: LiveTVRecoveryTiming = LiveTVRecoveryTiming()
@@ -225,6 +249,7 @@ final class NativePlayerSession {
         self.onPosition = onPosition
         self.onActivity = onActivity
         self.startsPaused = startsPaused
+        self.videoSpeedSelection = videoSpeedSelection ?? .shared
         self.serverFactory = serverFactory
         self.editLoader = editLoader
         self.liveRecoveryTiming = liveRecoveryTiming
@@ -363,6 +388,8 @@ final class NativePlayerSession {
             if generation == attempt, compatibilityPlayback === playback { finishCompatibilityFailure(playback) }
             throw CancellationError()
         }
+        videoPlaybackSpeed = videoSpeedSelection.speed
+        playback.engine.setRate(videoPlaybackSpeed.rawValue)
         compatibilityClock = Task { [weak self] in
             let deadline = ContinuousClock.now + .seconds(15)
             while !Task.isCancelled, let self, self.generation == attempt, self.compatibilityPlayback === playback {
@@ -510,15 +537,38 @@ final class NativePlayerSession {
         setUserPlaybackMute(player.volume == 0)
     }
 
-    func stepPlaybackSpeed(by direction: Int) {
-        let speeds: [Float] = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
-        guard let nearest = speeds.indices.min(by: {
-            abs(speeds[$0] - player.defaultRate) < abs(speeds[$1] - player.defaultRate)
-        }) else { return }
-        let index = min(max(nearest + direction, 0), speeds.count - 1)
-        player.defaultRate = speeds[index]
-        if player.timeControlStatus != .paused { player.play() }
+    func setVideoPlaybackSpeed(_ speed: PlaybackVideoSpeed) {
+        guard !seeking, navigationResumeRate == nil, videoPlaybackSpeedOptions.contains(speed),
+              videoPlaybackSpeed != speed else { return }
+        #if MOONFIN_AETHER_COMPATIBILITY
+        if let playback = compatibilityPlayback {
+            guard !playback.engine.isSeeking else { return }
+            playback.engine.setRate(speed.rawValue)
+        } else {
+            speed.apply(to: player)
+        }
+        #else
+        speed.apply(to: player)
+        #endif
+        videoPlaybackSpeed = speed
+        videoSpeedSelection.speed = speed
         onActivity?()
+    }
+
+    @discardableResult
+    func stepPlaybackSpeed(by direction: Int) -> Bool {
+        guard !startsPaused, !request.isLive else { return false }
+        if request.isAudio {
+            guard let speed = PlaybackVideoSpeed.step(from: player.defaultRate, by: direction,
+                                                      options: PlaybackVideoSpeed.allCases) else { return false }
+            speed.apply(to: player)
+            onActivity?()
+            return true
+        }
+        guard let speed = PlaybackVideoSpeed.step(from: videoPlaybackSpeed.rawValue, by: direction,
+                                                  options: videoPlaybackSpeedOptions) else { return false }
+        setVideoPlaybackSpeed(speed)
+        return true
     }
 
     func setAudiobookSpeed(_ speed: Double) {
@@ -1112,6 +1162,9 @@ final class NativePlayerSession {
         let item = prepared.playerItem
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: request.isAudio ? .default : .moviePlayback)
         replaceNativeItem(with: prepared)
+        if allowsVideoPlaybackSpeed {
+            player.defaultRate = videoSpeedSelection.speed.rawValue
+        }
         externalSubtitleTracks = stream.externalSubtitles
         updateBurnedSubtitleControls(for: stream)
         if let preferred = stream.preferredExternalSubtitle { selectExternalSubtitle(preferred) }
@@ -1467,10 +1520,31 @@ final class NativePlayerSession {
             }
         }
         statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
-            guard item.status == .failed else { return }
             Task { @MainActor in
                 guard let self, self.generation == attempt, self.player.currentItem === item else { return }
-                if !self.handleLiveFailure(in: item) { self.playbackFailed() }
+                switch item.status {
+                case .readyToPlay: self.updateVideoSpeedOptions(for: item)
+                case .failed:
+                    if !self.handleLiveFailure(in: item) { self.playbackFailed() }
+                default: break
+                }
+            }
+        }
+        if allowsVideoPlaybackSpeed {
+            speedDurationObservation = item.observe(\.duration, options: [.new]) { [weak self] item, _ in
+                Task { @MainActor in
+                    guard let self, self.generation == attempt, self.player.currentItem === item else { return }
+                    self.updateVideoSpeedOptions(for: item)
+                }
+            }
+            defaultSpeedObservation = player.observe(\.defaultRate, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor in
+                    guard let self, self.generation == attempt, self.player.currentItem === item,
+                          let speed = PlaybackVideoSpeed(rawValue: self.player.defaultRate),
+                          self.videoPlaybackSpeedOptions.contains(speed), speed != self.videoPlaybackSpeed else { return }
+                    self.videoPlaybackSpeed = speed
+                    self.videoSpeedSelection.speed = speed
+                }
             }
         }
         transportObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
@@ -1482,6 +1556,16 @@ final class NativePlayerSession {
                 self.timeChanged()
             }
         }
+    }
+
+    private func updateVideoSpeedOptions(for item: AVPlayerItem) {
+        guard allowsVideoPlaybackSpeed else { return }
+        let options = PlaybackVideoSpeed.options(for: item, duration: navigationDuration)
+        guard nativeVideoSpeedOptions != options else { return }
+        nativeVideoSpeedOptions = options
+        let preference = videoSpeedSelection.speed
+        videoPlaybackSpeed = options.contains(preference) ? preference : .normal
+        videoPlaybackSpeed.apply(to: player)
     }
 
     private static let unpausePositionTolerance = 0.1
@@ -1695,6 +1779,9 @@ final class NativePlayerSession {
         }
         notificationObservers.removeAll()
         statusObservation = nil
+        speedDurationObservation = nil
+        defaultSpeedObservation = nil
+        nativeVideoSpeedOptions = []
         liveTVSeekableObservation = nil
         transportObservation = nil
         liveTVTimeShift = nil

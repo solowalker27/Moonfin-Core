@@ -14,6 +14,7 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
         let controller = AVPlayerViewController()
         updateController(controller)
         controller.allowsPictureInPicturePlayback = true
+        controller.speeds = []
         controller.canStartPictureInPictureAutomaticallyFromInline = false
         coordinator?.observeDisplayReadiness(of: controller, fit: videoFit)
         controller.delegate = coordinator
