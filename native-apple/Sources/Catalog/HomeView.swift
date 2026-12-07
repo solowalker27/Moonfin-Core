@@ -132,6 +132,7 @@ struct HomeView: View {
     @State private var featuredReleases: (FeaturedReleaseLoad, [String: NativeMediaBarReleaseBadge])?
     @State private var featuredRatings: (FeaturedRatingsLoad, [MediaBarMDBListClient.Title: MediaBarMDBListClient.Scores])?
     @State private var editingLayout = false
+    @State private var activityPaging: CombinedHomeActivityPaging?
     @State private var supplements: [HomeSupplement: [MediaItem]] = [:]
     @State private var recommendations: [HomeRecommendationShelf] = []
     @State private var rewatchItems: [MediaItem] = []
@@ -236,8 +237,46 @@ struct HomeView: View {
     }
 
     private func canHideFromContinueWatching(_ item: MediaItem) -> Bool {
-        !mergesActivity || localResumeItems.contains { $0.id == item.id }
+        !mergesActivity || currentActivityPaging?.resumeIDs.contains(item.id) == true
+            || localResumeItems.contains { $0.id == item.id }
             || federatedResumeHits.contains { $0.session == catalog.server?.session && $0.item.id == item.id }
+    }
+
+    private var activityPagingScope: CombinedHomeActivityPaging.Scope? {
+        guard mergesActivity, layout.isEnabled(row: HomeLayout.resume, accountID: accountID),
+              federatedActivitySources.isEmpty, catalog.homeRevision > 0,
+              let session = catalog.server?.session, session == accounts.active, !session.token.isEmpty,
+              CombinedHomeActivityPaging.supports(session.kind) else { return nil }
+        return .init(session: session, homeRevision: catalog.homeRevision)
+    }
+
+    private var currentActivityPaging: CombinedHomeActivityPaging? {
+        guard activityPaging?.scope == activityPagingScope else { return nil }
+        return activityPaging
+    }
+
+    private var activityPagingRequest: CombinedHomeActivityPaging.Request? {
+        guard !catalog.loadingHome, atCatalogRoot else { return nil }
+        return currentActivityPaging?.request
+    }
+
+    private func loadMoreActivity() {
+        guard !catalog.loadingHome, atCatalogRoot, currentActivityPaging != nil else { return }
+        _ = activityPaging?.start()
+    }
+
+    private func loadActivityPage(_ request: CombinedHomeActivityPaging.Request?) async {
+        guard !Task.isCancelled, let request, request == activityPagingRequest else { return }
+        let pages = await CombinedHomeActivityPaging.load(request)
+        guard !Task.isCancelled, request == activityPagingRequest else { return }
+        activityPaging?.finish(request, pages: pages, currentScope: activityPagingScope)
+    }
+
+    private var combinedLocalItems: [MediaItem] {
+        if let paging = currentActivityPaging {
+            return visibility.continueWatching(paging.items, accountID: accountID)
+        }
+        return CombinedHomeActivity.titles(resume: localResumeItems, nextUp: nextUpForCombinedShelf)
     }
 
     private var federatedActivitySources: [ServerSession] {
@@ -646,7 +685,7 @@ struct HomeView: View {
             }
         }
         if mergesActivity {
-            let combined = CombinedHomeActivity.titles(resume: localResumeItems, nextUp: nextUpForCombinedShelf)
+            let combined = combinedLocalItems
             shelves[HomeLayout.resume] = combined.isEmpty ? nil : CatalogModel.Shelf(
                 title: String(localized: CombinedHomeActivity.title), items: combined, wide: true, stableID: HomeLayout.resume
             )
@@ -765,10 +804,7 @@ struct HomeView: View {
                             } else if row == HomeLayout.seasonal, let seasonal {
                                 seasonalShelf(seasonal, suggestions: suggested, navigation: seasonalNavigation)
                             } else if let shelf = shelves[row] {
-                                MediaShelf(catalog: catalog, shelf: shelf, open: open,
-                                           hideFromContinueWatching: row == HomeLayout.resume && !kidsModePolicy.enabled ? hide : nil,
-                                           canHideFromContinueWatching: canHideFromContinueWatching,
-                                           seeAll: customRows.first { $0.id == row }.map(customRowAction), rowStyle: rowStyle, imageType: rowImageType(row))
+                                catalogShelf(shelf, row: row)
                             } else if let managed = seerrShelf(for: row), let navigation = seerrHome.navigation {
                                 SeerrManagedHomeShelf(shelf: managed, navigation: navigation)
                             } else if let chart = chart(for: row), let query = chartQuery {
@@ -863,6 +899,18 @@ struct HomeView: View {
         .onChange(of: kidsModePolicy.enabled) { _, enabled in
             if enabled { customGenre = nil }
         }
+        .onChange(of: activityPagingScope, initial: true) { _, scope in
+            activityPaging = scope.map {
+                CombinedHomeActivityPaging(scope: $0, resume: catalog.homeResumePage, nextUp: catalog.homeNextUpPage)
+            }
+        }
+        .onChange(of: catalog.loadingHome) { _, loading in
+            if loading { activityPaging?.cancel() }
+        }
+        .onChange(of: atCatalogRoot) { _, atRoot in
+            if !atRoot { activityPaging?.cancel() }
+        }
+        .task(id: activityPagingRequest) { await loadActivityPage(activityPagingRequest) }
         .task { await catalog.loadHome() }
         .task(id: featuredSourceLoad) { await loadFeaturedSource(featuredSourceLoad) }
         .task(id: featuredReleaseLoad) { await loadFeaturedReleases(featuredReleaseLoad) }
@@ -878,6 +926,7 @@ struct HomeView: View {
         .task(id: genreLoad) { await loadGenres(genreLoad) }
         .task(id: studioLoad) { await loadStudios(studioLoad) }
         .onDisappear {
+            activityPaging?.cancel()
             cancelLatestPages()
             genrePage?.cancel()
             genrePage = nil
@@ -1077,6 +1126,20 @@ struct HomeView: View {
         let snapshot = try? await loader.snapshot(sources: request.sources)
         guard !Task.isCancelled, request == federatedActivityLoad(for: row), let snapshot else { return }
         if isResume { federatedResume = (request.sources, snapshot) } else { federatedNextUp = (request.sources, snapshot) }
+    }
+
+    private func catalogShelf(_ shelf: CatalogModel.Shelf, row: String) -> some View {
+        let paging = row == HomeLayout.resume ? currentActivityPaging : nil
+        return MediaShelf(
+            catalog: catalog, shelf: shelf, open: open,
+            hideFromContinueWatching: row == HomeLayout.resume && !kidsModePolicy.enabled ? hide : nil,
+            canHideFromContinueWatching: canHideFromContinueWatching,
+            seeAll: customRows.first { $0.id == row }.map(customRowAction),
+            rowStyle: rowStyle, imageType: rowImageType(row),
+            loadMore: paging?.canLoadMore == true ? loadMoreActivity : nil,
+            loadingMore: paging?.request != nil || (paging != nil && catalog.loadingHome),
+            retryingMore: paging?.hasFailure == true
+        )
     }
 
     private func recentShelf(_ shelf: FederatedHomeLatest.Row, section: RecentHomeSection) -> some View {

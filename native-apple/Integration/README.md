@@ -224,6 +224,8 @@ Pass `--requests-first-search` to this fixture and set `TEST_RUNNER_MOONFIN_REQU
 
 Pass `--combined-home-activity` to the same fixture and set `TEST_RUNNER_MOONFIN_COMBINED_HOME_ACTIVITY_FIXTURE=1` for the Home activity tests. They cover merging and restoring the two shelves, a failed Resume read, deduplication, and the native PIN gate for a title whose ID appears on two servers.
 
+Pass `--home-activity-paging` to the same fixture with `TEST_RUNNER_MOONFIN_HOME_ACTIVITY_PAGING_FIXTURE=1` for native combined Home paging. The signed iPhone checks the two raw offsets, a retry after one response fails, stable shelf order, exact episode navigation, and restoring the separate shelves while a page is held.
+
 Run `python3 native-apple/Integration/run-plex-smart-search-fixture.py` with separate Plex and Moonbase loopback origins. Pass its printed addresses to the signed tests with the `TEST_RUNNER_` prefix. Run `PlexSmartSearchProfileFixtureTests` once on the test simulator with `TEST_RUNNER_MOONFIN_PLEX_SMART_SEED_DEVICE=1`, then run `PlexSmartSearchUITests` on the same simulator. The hosted `PlexSmartSearchTests` also verify the exact companion and server token, and reject a held answer after moving to a replacement companion.
 
 The same fixture covers delayed People results and Live TV searches. It releases the People response after Movies is selected and verifies that the app preserves the selected category after People appears.

@@ -1,0 +1,134 @@
+import Foundation
+import XCTest
+@testable import MoonfinNative
+
+final class HomeActivityPagingTests: XCTestCase {
+    func testIndependentCursorsAdvanceRawPagesAndRetryOnlyTheFailedSource() throws {
+        let first = try item("first", "2026-07-01T00:00:00Z")
+        let next = try item("next", "2026-06-01T00:00:00Z")
+        let resumed = try item("resumed", "2026-09-01T00:00:00Z")
+        let arriving = try item("arriving", "2026-10-01T00:00:00Z")
+        let owner = scope()
+        var pager = CombinedHomeActivityPaging(scope: owner, resume: page([first], total: 20, repeatCount: 18),
+                                               nextUp: page([next], total: 20, repeatCount: 18))
+        let firstRequest = try XCTUnwrap(pager.start())
+        XCTAssertEqual(firstRequest.offsets, [.resume: 18, .nextUp: 18])
+        XCTAssertNil(pager.start())
+        pager.finish(firstRequest, pages: [.resume: page([first, resumed], total: 20)], currentScope: owner)
+        XCTAssertEqual(pager.items.map(\.id), ["first", "next", "resumed"])
+        XCTAssertEqual(pager.resumeIDs, ["first", "resumed"])
+        XCTAssertTrue(pager.hasFailure)
+
+        let retry = try XCTUnwrap(pager.start())
+        XCTAssertEqual(retry.offsets, [.nextUp: 18])
+        pager.finish(retry, pages: [.nextUp: page([next, arriving], total: 20)], currentScope: owner)
+        XCTAssertEqual(pager.items.map(\.id), ["first", "next", "resumed", "arriving"])
+        XCTAssertFalse(pager.canLoadMore)
+        XCTAssertFalse(pager.hasFailure)
+    }
+
+    // Flutter home_merged_resume_paging_test.dart retains all existing positions while sorting each arriving batch.
+    func testLateBatchSortsOnlyUnseenArrivalsAndNeverReplacesTheDisplayedCopy() throws {
+        let displayed = try item("displayed", "2026-07-01T00:00:00Z")
+        let duplicate = try item("displayed", "2026-10-01T00:00:00Z")
+        let missingDate = try item("same")
+        let datedCopy = try item("same", "2026-09-01T00:00:00Z")
+        let undated = try item("undated")
+        let result = CombinedHomeActivity.titles(resume: [duplicate, missingDate], nextUp: [undated, datedCopy],
+                                                 appendingTo: [displayed])
+        XCTAssertEqual(result, [displayed, datedCopy, undated])
+    }
+
+    func testASuccessfulDuplicateOnlyRawPageDoesNotSkipALaterPage() throws {
+        let duplicate = try item("existing")
+        let owner = scope()
+        var pager = CombinedHomeActivityPaging(scope: owner, resume: page([duplicate], total: 37, repeatCount: 18),
+                                               nextUp: page([], total: 0))
+        let request = try XCTUnwrap(pager.start())
+        pager.finish(request, pages: [.resume: page([duplicate], total: 37, repeatCount: 18)], currentScope: owner)
+        XCTAssertEqual(pager.items, [duplicate])
+        XCTAssertEqual(pager.start()?.offsets, [.resume: 36])
+    }
+
+    func testUnknownTotalsUseRawPagesAndStopWhenTheProviderRepeatsAPage() throws {
+        let initial = try item("a")
+        let owner = scope()
+        var pager = CombinedHomeActivityPaging(scope: owner, resume: page([initial], repeatCount: 18), nextUp: nil)
+        let request = try XCTUnwrap(pager.start())
+        XCTAssertEqual(request.offsets, [.resume: 18, .nextUp: 0])
+        pager.finish(request, pages: [.resume: page([initial], repeatCount: 18), .nextUp: page([], total: 0)],
+                     currentScope: owner)
+        XCTAssertEqual(pager.items, [initial])
+        XCTAssertFalse(pager.canLoadMore)
+    }
+
+    func testLayoutProfileAndRevisionInvalidateLateResponses() throws {
+        let owner = scope()
+        let first = try item("first")
+        let late = try item("retired")
+        let changes: [CombinedHomeActivityPaging.Scope?] = [nil, scope(host: "other"), scope(revision: 2)]
+        for changed in changes {
+            var pager = CombinedHomeActivityPaging(scope: owner, resume: page([first], total: 2), nextUp: page([], total: 0))
+            let retired = try XCTUnwrap(pager.start())
+            pager.finish(retired, pages: [.resume: page([late], total: 2)], currentScope: changed)
+            XCTAssertEqual(pager.items, [first])
+            pager.cancel()
+            let replacement = try XCTUnwrap(pager.start())
+            pager.finish(retired, pages: [.resume: page([late], total: 2)], currentScope: owner)
+            XCTAssertEqual(pager.items, [first])
+            XCTAssertEqual(pager.request, replacement)
+        }
+    }
+
+    func testBothProvidersReuseTheAuthenticatedOffsetsWithTheirExistingRoutes() throws {
+        for kind in [ServerKind.jellyfin, .emby] {
+            let server = MediaServer(session: session(kind: kind))
+            let resume = try server.request(for: CombinedHomeActivityPaging.Source.resume.endpoint(offset: 18))
+            let next = try server.request(for: CombinedHomeActivityPaging.Source.nextUp.endpoint(offset: 18))
+            XCTAssertEqual(resume.httpMethod, "GET")
+            XCTAssertEqual(next.httpMethod, "GET")
+            XCTAssertEqual(try XCTUnwrap(resume.url).path,
+                           kind == .jellyfin ? "/media/UserItems/Resume" : "/media/Users/fixture/Items/Resume")
+            XCTAssertEqual(try XCTUnwrap(next.url).path, "/media/Shows/NextUp")
+            let resumeQuery = try query(resume)
+            let nextQuery = try query(next)
+            XCTAssertEqual(resumeQuery["StartIndex"], "18")
+            XCTAssertEqual(resumeQuery["Limit"], "18")
+            XCTAssertEqual(resumeQuery["MediaTypes"], "Video")
+            XCTAssertEqual(nextQuery["StartIndex"], "18")
+            XCTAssertEqual(nextQuery["Limit"], "18")
+            XCTAssertEqual(nextQuery["UserId"], "fixture")
+            XCTAssertEqual(nextQuery["LegacyNextUp"], kind == .emby ? "true" : nil)
+            XCTAssertNil(nextQuery["EnableResumable"])
+            XCTAssertNil(nextQuery["NextUpDateCutoff"])
+            XCTAssertTrue(resume.allHTTPHeaderFields?.values.contains(where: { $0.contains("fixture-token") }) == true)
+            XCTAssertTrue(next.allHTTPHeaderFields?.values.contains(where: { $0.contains("fixture-token") }) == true)
+        }
+        XCTAssertFalse(CombinedHomeActivityPaging.supports(.plex))
+    }
+
+    private func page(_ items: [MediaItem], total: Int? = nil, repeatCount: Int = 1) -> MediaPage {
+        MediaPage(items: Array(repeating: items, count: repeatCount).flatMap { $0 }, total: total)
+    }
+
+    private func item(_ id: String, _ played: String? = nil) throws -> MediaItem {
+        var payload: [String: Any] = ["Id": id, "Name": id, "Type": "Episode"]
+        if let played { payload["UserData"] = ["LastPlayedDate": played] }
+        return try JSONDecoder().decode(MediaItem.self, from: JSONSerialization.data(withJSONObject: payload))
+    }
+
+    private func scope(host: String = "owner", revision: Int = 1) -> CombinedHomeActivityPaging.Scope {
+        .init(session: session(host: host), homeRevision: revision)
+    }
+
+    private func session(host: String = "owner", kind: ServerKind = .jellyfin) -> ServerSession {
+        ServerSession(baseURL: URL(string: "https://\(host).example.test/media")!, serverName: host, kind: kind,
+                      userID: "fixture", userName: "Fixture Viewer", token: "fixture-token", deviceID: "fixture-device")
+    }
+
+    private func query(_ request: URLRequest) throws -> [String: String] {
+        let url = try XCTUnwrap(request.url)
+        return Dictionary(uniqueKeysWithValues: (URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? [])
+            .compactMap { item in item.value.map { (item.name, $0) } })
+    }
+}

@@ -1519,6 +1519,112 @@ final class FederatedSearchUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Beta Next Details"].exists)
     }
 
+    @MainActor
+    func testCombinedHomeActivityPagesIndependentlyAndRetainsDisplayedOrder() async throws {
+        let fixture = try homeActivityPagingFixture()
+        let app = launchChooser()
+        signIn(on: fixture.appendingPathComponent("scope"), with: app, password: nil)
+        setCombinedHomeActivity(true, in: app)
+        let first = app.buttons["catalog.item.paging-resume-start"]
+        let following = app.buttons["catalog.item.paging-next-start"]
+        XCTAssertTrue(first.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(following.exists, app.debugDescription)
+        XCTAssertLessThan(first.frame.minX, following.frame.minX)
+        let more = app.buttons["home.activity.loadMore"]
+        XCTAssertTrue(more.waitForExistence(timeout: 8), "The combined shelf needs a native paging control.")
+        let originalX = first.frame.minX
+        tap(more)
+        let firstPage = try await waitForHomeActivityPaging(at: fixture) {
+            $0.requests.filter { $0.server == "scope" }.count == 2
+        }
+        XCTAssertEqual(Set(firstPage.requests.filter { $0.server == "scope" }), [
+            .init(server: "scope", source: "resume", offset: 18, status: 200),
+            .init(server: "scope", source: "next", offset: 18, status: 503),
+        ])
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == YES"), object: more)
+        await fulfillment(of: [ready], timeout: 10)
+        XCTAssertEqual(first.frame.minX, originalX, accuracy: 1)
+        XCTAssertLessThan(first.frame.minX, following.frame.minX)
+
+        tap(more)
+        let retried = try await waitForHomeActivityPaging(at: fixture) {
+            $0.requests.filter { $0.server == "scope" }.count == 3
+        }
+        XCTAssertEqual(retried.requests.last(where: { $0.server == "scope" }),
+                       .init(server: "scope", source: "next", offset: 18, status: 200))
+        XCTAssertTrue(more.waitForNonExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(first.frame.minX, originalX, accuracy: 1)
+        XCTAssertEqual(app.buttons.matching(identifier: "catalog.item.paging-next-start").count, 1)
+        let shelf = try XCTUnwrap(app.scrollViews.containing(.button, identifier: "catalog.item.paging-resume-start")
+            .allElementsBoundByIndex.last)
+        let later = app.buttons["catalog.item.paging-next-later"]
+        let prior = app.buttons["catalog.item.paging-resume-later"]
+        let viewport = shelf.frame.intersection(app.frame)
+        XCTAssertFalse(viewport.isEmpty, app.debugDescription)
+        let appOrigin = app.coordinate(withNormalizedOffset: .zero)
+        let start = appOrigin.withOffset(CGVector(dx: viewport.maxX - app.frame.minX - 30, dy: viewport.midY - app.frame.minY))
+        let end = appOrigin.withOffset(CGVector(dx: viewport.minX - app.frame.minX + 30, dy: viewport.midY - app.frame.minY))
+        for _ in 0..<6 {
+            if later.exists {
+                let frame = later.frame
+                if viewport.contains(CGPoint(x: frame.midX, y: frame.midY)) { break }
+            }
+            start.press(forDuration: 0.06, thenDragTo: end)
+        }
+        XCTAssertLessThan(prior.frame.minX, later.frame.minX)
+        tap(later)
+        XCTAssertTrue(app.staticTexts["Exact Paged Episode Details"].waitForExistence(timeout: 10), app.debugDescription)
+    }
+
+    @MainActor
+    func testCombinedHomeActivityDropsTheHeldPageWhenRestoringSeparateRows() async throws {
+        let fixture = try homeActivityPagingFixture()
+        let app = launchChooser()
+        signIn(on: fixture.appendingPathComponent("seerr"), with: app, password: nil)
+        setCombinedHomeActivity(true, in: app)
+        let more = app.buttons["home.activity.loadMore"]
+        tap(more)
+        _ = try await waitForHomeActivityPaging(at: fixture) { $0.held }
+        setCombinedHomeActivity(false, in: app)
+        _ = try await URLSession.shared.data(from: fixture.appendingPathComponent("activity-paging/release"))
+        XCTAssertTrue(app.staticTexts["catalog.shelf.heading.builtin:next"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(app.buttons["catalog.item.paging-retired"].waitForExistence(timeout: 3))
+        XCTAssertFalse(more.exists)
+    }
+
+    private struct HomeActivityPagingReceipt: Decodable {
+        struct Request: Decodable, Hashable {
+            let server: String
+            let source: String
+            let offset: Int
+            let status: Int
+        }
+
+        let requests: [Request]
+        let held: Bool
+    }
+
+    private func homeActivityPagingFixture() throws -> URL {
+        guard ProcessInfo.processInfo.environment["MOONFIN_HOME_ACTIVITY_PAGING_FIXTURE"] == "1" else {
+            throw XCTSkip("Run with the native Home activity paging fixture.")
+        }
+        return try fixtureURL()
+    }
+
+    private func waitForHomeActivityPaging(at fixture: URL,
+                                             until condition: (HomeActivityPagingReceipt) -> Bool) async throws -> HomeActivityPagingReceipt {
+        let url = fixture.appendingPathComponent("activity-paging/state")
+        for _ in 0..<40 {
+            let (data, response) = try await URLSession.shared.data(from: url)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            let receipt = try JSONDecoder().decode(HomeActivityPagingReceipt.self, from: data)
+            if condition(receipt) { return receipt }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        throw NSError(domain: "Home activity paging fixture", code: 1,
+                      userInfo: [NSLocalizedDescriptionKey: "Expected paging request never arrived."])
+    }
+
     private func combinedHomeActivityFixture() throws -> URL {
         guard ProcessInfo.processInfo.environment["MOONFIN_COMBINED_HOME_ACTIVITY_FIXTURE"] == "1" else {
             throw XCTSkip("Run this opt-in test with the combined Home activity fixture.")

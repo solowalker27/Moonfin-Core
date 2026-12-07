@@ -54,6 +54,11 @@ class FixtureHandler(BaseHTTPRequestHandler):
     search_games = False
     requests_first_search = False
     combined_home_activity = False
+    home_activity_paging = False
+    activity_paging_lock = Lock()
+    activity_paging_requests = []
+    activity_paging_pending = Event()
+    activity_paging_release = Event()
     requests_first_lock = Lock()
     requests_first_pending = {key: Event() for key in ("request", "manual", "stale")}
     requests_first_release = {key: Event() for key in ("request", "manual", "stale")}
@@ -86,6 +91,17 @@ class FixtureHandler(BaseHTTPRequestHandler):
     rating = None
 
     def do_GET(self):
+        if self.home_activity_paging and self.path.startswith("/activity-paging/"):
+            tail = self.path.split("/")[-1]
+            if tail == "state":
+                with self.activity_paging_lock:
+                    self.reply({"requests": self.activity_paging_requests, "held": self.activity_paging_pending.is_set()})
+            elif tail == "release":
+                self.activity_paging_release.set()
+                self.reply({"released": True})
+            else:
+                self.send_error(404)
+            return
         if self.requests_first_search and self.path.startswith("/requests-first/"):
             self.requests_first_control()
             return
@@ -188,6 +204,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
         if not self.authorized(server):
             return
         if self.media_bar_sources and server == "scope" and self.serve_media_bar_source(path, query):
+            return
+        if self.home_activity_paging and self.serve_home_activity_paging(server, path, query):
             return
         if self.combined_home_activity and self.serve_combined_home_activity(server, path):
             return
@@ -1281,6 +1299,56 @@ class FixtureHandler(BaseHTTPRequestHandler):
         else:
             self.page([])
 
+    def serve_home_activity_paging(self, server, path, query):
+        if server not in ("scope", "seerr"):
+            return False
+        initial_resume = {"Id": "paging-resume-start", "Name": "First Resume Card", "Type": "Movie",
+                          "UserData": {"LastPlayedDate": "2026-11-12T10:00:00Z"}}
+        initial_next = {"Id": "paging-next-start", "Name": "First Next Up Card", "Type": "Episode",
+                        "UserData": {"LastPlayedDate": "2026-11-11T10:00:00Z"}}
+        if path == "/Users/fixture/Items/paging-next-later":
+            self.reply({"Id": "paging-next-later", "Type": "Episode", "Name": "Exact Paged Episode Details"})
+            return True
+        if path not in ("/UserItems/Resume", "/Shows/NextUp"):
+            return False
+        kind = "resume" if path == "/UserItems/Resume" else "next"
+        if query.get("Limit") != ["18"] or (kind == "resume" and query.get("MediaTypes") != ["Video"]) or (
+                kind == "next" and (query.get("UserId") != ["fixture"] or "EnableResumable" in query)):
+            self.send_error(422)
+            return True
+        if query.get("StartIndex") in (None, ["0"]):
+            if server == "seerr" and kind == "next":
+                self.page([initial_next])
+            else:
+                self.reply({"Items": [initial_resume if kind == "resume" else initial_next] * 18,
+                            "TotalRecordCount": 20})
+            return True
+        offset = int(query["StartIndex"][0])
+        with self.activity_paging_lock:
+            retry = any(request == {"server": server, "source": kind, "offset": 18, "status": 503}
+                        for request in self.activity_paging_requests)
+            status = 422 if offset != 18 else 503 if server == "scope" and kind == "next" and not retry else 200
+            self.activity_paging_requests.append({"server": server, "source": kind, "offset": offset, "status": status})
+        if status != 200:
+            self.send_error(status)
+        elif server == "seerr":
+            self.activity_paging_pending.set()
+            self.activity_paging_release.wait(timeout=35)
+            try:
+                self.reply({"Items": [initial_resume, {"Id": "paging-retired", "Type": "Movie", "Name": "Retired Paging Result"}],
+                            "TotalRecordCount": 20})
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+        elif kind == "resume":
+            self.reply({"Items": [initial_resume, {"Id": "paging-resume-later", "Name": "Paged Resume Card", "Type": "Movie",
+                                                    "UserData": {"LastPlayedDate": "2026-12-02T10:00:00Z"}}],
+                        "TotalRecordCount": 20})
+        else:
+            self.reply({"Items": [initial_next, {"Id": "paging-next-later", "Name": "Paged Next Up Card", "Type": "Episode",
+                                                  "UserData": {"LastPlayedDate": "2026-12-04T10:00:00Z"}}],
+                        "TotalRecordCount": 20})
+        return True
+
     def serve_combined_home_activity(self, server, path):
         def item(item_id, title, kind="Episode", played=None):
             result = {"Id": item_id, "Name": title, "Type": kind}
@@ -1365,6 +1433,7 @@ if __name__ == "__main__":
     parser.add_argument("--search-games", action="store_true")
     parser.add_argument("--requests-first-search", action="store_true")
     parser.add_argument("--combined-home-activity", action="store_true")
+    parser.add_argument("--home-activity-paging", action="store_true")
     parser.add_argument("--jellyfin-search-groups", action="store_true")
     parser.add_argument("--seasonal-home", action="store_true")
     parser.add_argument("--seasonal-suggestions", action="store_true")
@@ -1407,6 +1476,7 @@ if __name__ == "__main__":
     FixtureHandler.search_games = args.search_games
     FixtureHandler.requests_first_search = args.requests_first_search
     FixtureHandler.combined_home_activity = args.combined_home_activity
+    FixtureHandler.home_activity_paging = args.home_activity_paging
     FixtureHandler.jellyfin_search_groups = args.jellyfin_search_groups
     FixtureHandler.seasonal_home = args.seasonal_home or args.seasonal_suggestions
     FixtureHandler.seasonal_suggestions = args.seasonal_suggestions

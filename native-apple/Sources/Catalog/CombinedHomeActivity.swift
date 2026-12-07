@@ -3,8 +3,10 @@ import Foundation
 enum CombinedHomeActivity {
     static let title = LocalizedStringResource("Continue Watching & Next Up")
 
-    static func titles(resume: [MediaItem], nextUp: [MediaItem]) -> [MediaItem] {
-        merge(resume + nextUp, identity: \.id, lastPlayed: { $0.userData?.lastPlayed })
+    static func titles(resume: [MediaItem], nextUp: [MediaItem], appendingTo existing: [MediaItem] = []) -> [MediaItem] {
+        let displayed = Set(existing.map(\.id))
+        let arrivals = (resume + nextUp).filter { !displayed.contains($0.id) }
+        return existing + merge(arrivals, identity: \.id, lastPlayed: { $0.userData?.lastPlayed })
     }
 
     static func hits(resume: [FederatedSearch.Hit], nextUp: [FederatedSearch.Hit]) -> [FederatedSearch.Hit] {

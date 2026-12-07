@@ -120,6 +120,9 @@ struct MediaShelf: View {
     var seeAll: (() -> Void)? = nil
     var rowStyle = NativeHomeRowsStyle.classic
     var imageType: NativeHomeRowImageType? = nil
+    var loadMore: (() -> Void)? = nil
+    var loadingMore = false
+    var retryingMore = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -133,6 +136,19 @@ struct MediaShelf: View {
                     Spacer()
                     Button("See All", systemImage: "chevron.forward", action: seeAll)
                         .accessibilityLabel("See All in \(shelf.title)")
+                } else if let loadMore {
+                    Spacer()
+                    Button(action: loadMore) {
+                        if loadingMore {
+                            ProgressView("Loading More")
+                        } else if retryingMore {
+                            Label("Try Again", systemImage: "arrow.clockwise")
+                        } else {
+                            Label("Load More", systemImage: "chevron.forward")
+                        }
+                    }
+                    .disabled(loadingMore)
+                    .accessibilityIdentifier("home.activity.loadMore")
                 }
             }
             .padding(.horizontal, CatalogLayout.inset)

@@ -17,7 +17,9 @@ final class CatalogModel {
     private(set) var featuredTitles: [MediaItem] = []
     var featured: MediaItem? { featuredTitles.first }
     private(set) var shelves: [Shelf] = []
-    private(set) var homeNextUp: [MediaItem] = []
+    private(set) var homeResumePage: MediaPage?
+    private(set) var homeNextUpPage: MediaPage?
+    var homeNextUp: [MediaItem] { homeNextUpPage?.items ?? [] }
     private(set) var homeError: String?
     private(set) var libraryError: String?
     private(set) var loadingHome = false
@@ -101,14 +103,16 @@ final class CatalogModel {
                 }
             }
         }
-        async let resume = optionalPage(server, .resume(startIndex: nil))
-        async let nextUp = optionalPage(server, .nextUp(startIndex: nil))
+        async let resume = try? server.page(.resume(startIndex: nil))
+        async let nextUp = try? server.page(.nextUp(startIndex: nil))
         async let latest = optionalPage(server, .latest(parentID: nil))
         async let latestConfiguration = try? server.latestConfiguration()
         let configuration = await latestConfiguration
         await loadLibraries(force: force, configuration: configuration)
-        let (continuing, next, recentlyAdded) = await (resume, nextUp, latest)
+        let (resumePage, nextUpPage, recentlyAdded) = await (resume, nextUp, latest)
         guard !Task.isCancelled else { return }
+        let continuing = resumePage?.items
+        let next = nextUpPage?.items
         let resumeIDs = Set(continuing?.map(\.id) ?? [])
         let nextItems = next?.filter { !resumeIDs.contains($0.id) } ?? []
         let latestItems = recentlyAdded ?? []
@@ -142,7 +146,8 @@ final class CatalogModel {
         guard !Task.isCancelled else { return }
         updated.append(contentsOf: libraryShelves)
         featuredTitles = FeaturedMediaBarSelection.titles(in: latestItems + libraryShelves.flatMap(\.items))
-        homeNextUp = next ?? []
+        homeResumePage = resumePage
+        homeNextUpPage = nextUpPage
         shelves = updated
         homeError = updated.isEmpty && continuing == nil && next == nil && recentlyAdded == nil
             ? (libraryError ?? "Moonfin couldn’t load the server’s home rows.") : nil
