@@ -1184,7 +1184,8 @@ final class NativePlayerSession {
     }
 
     private var canTranscode: Bool {
-        !forceTranscoding && request.serverURL != nil && request.localURL == nil && stream?.method != "Transcode"
+        !forceTranscoding && request.serverURL != nil && request.localURL == nil
+            && (stream?.method != "Transcode" || stream?.allowsLegacyVideoFallback == true)
     }
 
     private nonisolated static func fetchEdits(

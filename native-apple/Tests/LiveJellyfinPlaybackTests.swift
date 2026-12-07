@@ -120,6 +120,142 @@ final class LiveJellyfinPlaybackTests: XCTestCase {
     }
 
     @MainActor
+    func testLiveJellyfinProfile7PlaysTheHEVCHDR10BaseOnTheSourceClock() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let fixtureTitle = environment["MOONFIN_LIVE_JELLYFIN_PROFILE_SEVEN_TITLE"]
+        guard fixtureTitle != nil || environment["MOONFIN_LIVE_JELLYFIN_PROFILE7"] == "1" else {
+            throw XCTSkip("Run with the synthetic Jellyfin Dolby Vision Profile 7 fixture.")
+        }
+        let (server, media) = try await fixture(named: fixtureTitle ?? "Moonfin Profile 7 Fixture")
+        let playback = NativePlayerSession(request: request(for: media, on: server))
+        defer { playback.stop() }
+        await playback.start()
+        try await waitForPlayback(playback) { $0 > 0.15 && $0 < 5 }
+        let asset = try XCTUnwrap(playback.player.currentItem?.asset as? AVURLAsset)
+        let query = try XCTUnwrap(URLComponents(url: asset.url, resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertEqual(asset.url.pathExtension, "m3u8")
+        XCTAssertEqual(query.first { $0.name.caseInsensitiveCompare("SegmentContainer") == .orderedSame }?.value, "mp4")
+        let (data, response) = try await PlaybackHTTP.data(for: URLRequest(url: asset.url))
+        XCTAssertEqual(response.statusCode, 200)
+        let manifest = try XCTUnwrap(String(data: data, encoding: .utf8))
+        XCTAssertTrue(manifest.contains("hvc1"))
+        XCTAssertTrue(manifest.contains("VIDEO-RANGE=PQ"))
+        XCTAssertFalse(manifest.contains("dvh1.07"))
+        let runtime = try await activeTranscoding(on: server, itemID: media.id)
+        #if targetEnvironment(simulator)
+        // Jellyfin advertises an SDR fallback for clients that cannot play HDR.
+        let usesSimulatorSDRFallback = !AVPlayer.eligibleForHDRPlayback && runtime.videoCodec == "h264"
+        #else
+        let usesSimulatorSDRFallback = false
+        #endif
+        if usesSimulatorSDRFallback {
+            XCTAssertTrue(manifest.contains("VIDEO-RANGE=SDR"))
+            XCTAssertFalse(runtime.isVideoDirect)
+        } else {
+            XCTAssertEqual(runtime.videoCodec, "hevc")
+            XCTAssertTrue(runtime.isVideoDirect)
+        }
+        XCTAssertTrue(runtime.isAudioDirect)
+        let playSession = try XCTUnwrap(playback.resolvedPlaySessionID)
+        let policy = try await JellyfinEdlService(serverURL: server.session.baseURL, authorization: server.session.authorization)
+            .load(itemID: media.id, mediaSourceID: query.first { $0.name.caseInsensitiveCompare("MediaSourceId") == .orderedSame }?.value)
+        await playback.seekFromNavigation(to: 6)
+        try await waitForPlayback(playback) { time in
+            (5.9..<9).contains(time) && playback.player.isMuted == (policy?.shouldMute(at: time) ?? false)
+        }
+        XCTAssertEqual(playback.resolvedPlaySessionID, playSession)
+    }
+
+    @MainActor
+    func testLiveJellyfinKeepsHEVCAndDolbyDigitalPlusForSurroundMKV() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_LIVE_JELLYFIN_NATIVE_REMUX"] == "1" else {
+            throw XCTSkip("Run with the synthetic Jellyfin surround MKV fixture.")
+        }
+        let (server, media) = try await fixture(named: "Moonfin HEVC Surround Fixture")
+        let playback = NativePlayerSession(request: request(for: media, on: server))
+        defer { playback.stop() }
+        await playback.start()
+        try await waitForPlayback(playback) { $0 > 0.15 && $0 < 5 }
+        let asset = try XCTUnwrap(playback.player.currentItem?.asset as? AVURLAsset)
+        let query = try XCTUnwrap(URLComponents(url: asset.url, resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertEqual(query.first { $0.name.caseInsensitiveCompare("SegmentContainer") == .orderedSame }?.value, "mp4")
+        let (data, response) = try await PlaybackHTTP.data(for: URLRequest(url: asset.url))
+        XCTAssertEqual(response.statusCode, 200)
+        let manifest = try XCTUnwrap(String(data: data, encoding: .utf8))
+        XCTAssertTrue(manifest.contains("hvc1"))
+        XCTAssertTrue(manifest.contains("ec-3"))
+        let runtime = try await activeTranscoding(on: server, itemID: media.id)
+        XCTAssertEqual(runtime.audioCodec, "eac3")
+        XCTAssertEqual(runtime.audioChannels, 6)
+        XCTAssertTrue(runtime.isVideoDirect)
+        XCTAssertTrue(runtime.isAudioDirect)
+    }
+
+    @MainActor
+    func testLiveJellyfinConvertsUnsupportedAudioWhileKeepingTheHEVCVideo() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_LIVE_JELLYFIN_NATIVE_REMUX"] == "1" else {
+            throw XCTSkip("Run with the synthetic Jellyfin unsupported-audio fixture.")
+        }
+        let (server, media) = try await fixture(named: "Moonfin HEVC Audio Fallback Fixture")
+        let playback = NativePlayerSession(request: request(for: media, on: server))
+        defer { playback.stop() }
+        await playback.start()
+        try await waitForPlayback(playback) { $0 > 0.15 && $0 < 5 }
+        let asset = try XCTUnwrap(playback.player.currentItem?.asset as? AVURLAsset)
+        let (data, response) = try await PlaybackHTTP.data(for: URLRequest(url: asset.url))
+        XCTAssertEqual(response.statusCode, 200)
+        let manifest = try XCTUnwrap(String(data: data, encoding: .utf8))
+        XCTAssertTrue(manifest.contains("hvc1"))
+        XCTAssertTrue(manifest.contains("mp4a"))
+        let runtime = try await activeTranscoding(on: server, itemID: media.id)
+        XCTAssertEqual(runtime.videoCodec, "hevc")
+        XCTAssertEqual(runtime.audioCodec, "aac")
+        XCTAssertTrue(runtime.isVideoDirect)
+        XCTAssertFalse(runtime.isAudioDirect)
+    }
+
+    private struct LiveTranscoding: Decodable {
+        let videoCodec: String?
+        let audioCodec: String?
+        let audioChannels: Int?
+        let isVideoDirect: Bool
+        let isAudioDirect: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case videoCodec = "VideoCodec", audioCodec = "AudioCodec", audioChannels = "AudioChannels"
+            case isVideoDirect = "IsVideoDirect", isAudioDirect = "IsAudioDirect"
+        }
+    }
+
+    private struct LiveSession: Decodable {
+        struct Item: Decodable {
+            let id: String
+            enum CodingKeys: String, CodingKey { case id = "Id" }
+        }
+
+        let deviceID: String?
+        let item: Item?
+        let transcoding: LiveTranscoding?
+        enum CodingKeys: String, CodingKey {
+            case deviceID = "DeviceId", item = "NowPlayingItem", transcoding = "TranscodingInfo"
+        }
+    }
+
+    private func activeTranscoding(on server: MediaServer, itemID: String) async throws -> LiveTranscoding {
+        // Each fixture signs in with a new device ID and plays a single title.
+        let deviceID = server.session.deviceID
+        let request = try server.request(path: ["Sessions"], query: [URLQueryItem(name: "deviceId", value: deviceID)])
+        for _ in 0..<25 {
+            let sessions = try JSONDecoder().decode([LiveSession].self, from: await server.send(request))
+            if let runtime = sessions.first(where: { $0.deviceID == deviceID && $0.item?.id == itemID })?.transcoding {
+                return runtime
+            }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        throw PlaybackFailure("The fixture did not report the encoder runtime for this playback device.")
+    }
+
+    @MainActor
     func testLiveJellyfinMissingEDLStartsPlaybackNormally() async throws {
         let (server, media) = try await fixture(named: "Moonfin Plain Fixture")
         let request = request(for: media, on: server)

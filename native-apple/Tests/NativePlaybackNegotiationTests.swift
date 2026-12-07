@@ -1,0 +1,162 @@
+import Foundation
+import XCTest
+@testable import MoonfinNative
+
+final class NativePlaybackNegotiationTests: XCTestCase {
+    // Flutter's Apple playback profile uses fMP4 with H.264 as the default
+    // encode and HEVC as a compatible stream copy, leaving legacy TS available.
+    func testAutomaticJellyfinVideoOffersFragmentedMP4AndTheHDR10BaseLayer() async throws {
+        let server = fixture(source: .init(directPlay: true)) { fields in
+            XCTAssertEqual(fields["EnableDirectPlay"] as? Bool, true)
+            XCTAssertEqual(fields["EnableDirectStream"] as? Bool, true)
+            let profile = try XCTUnwrap(fields["DeviceProfile"] as? [String: Any])
+            let hls = try XCTUnwrap((profile["TranscodingProfiles"] as? [[String: Any]])?.first)
+            XCTAssertEqual(hls["Container"] as? String, "mp4")
+            XCTAssertEqual(hls["Protocol"] as? String, "hls")
+            XCTAssertEqual(hls["VideoCodec"] as? String, "h264,hevc")
+            XCTAssertEqual(hls["AudioCodec"] as? String, "aac,ac3,eac3")
+            XCTAssertEqual(hls["MaxAudioChannels"] as? String, "6")
+            let codecs = try XCTUnwrap(profile["CodecProfiles"] as? [[String: Any]])
+            let hevc = try XCTUnwrap(codecs.first { ($0["Codec"] as? String) == "hevc" })
+            let conditions = try XCTUnwrap(hevc["Conditions"] as? [[String: Any]])
+            let range = try XCTUnwrap(conditions.first { ($0["Property"] as? String) == "VideoRangeType" })
+            let values = try XCTUnwrap(range["Value"] as? String).split(separator: "|")
+            XCTAssertTrue(values.contains("HDR10"))
+            XCTAssertTrue(values.contains("HLG"))
+            XCTAssertFalse(values.contains("DOVIWithEL"))
+            XCTAssertFalse(values.contains("DOVIWithELHDR10Plus"))
+            let originals = try XCTUnwrap(profile["DirectPlayProfiles"] as? [[String: Any]])
+            XCTAssertFalse(originals.contains { ($0["Container"] as? String)?.split(separator: ",").contains("mkv") == true })
+        }
+        let stream = try await server.resolve()
+        XCTAssertEqual(stream.method, "DirectPlay")
+        XCTAssertEqual(stream.url.path, "/jellyfin/Videos/library-film/stream")
+        XCTAssertEqual(query("Static", from: stream.url), "true")
+        XCTAssertEqual(query("MediaSourceId", from: stream.url), "the-version")
+    }
+
+    func testAnExplicitAuthorizedDirectStreamWinsOverAnAvailableEncode() async throws {
+        let server = fixture(source: .init(directStream: true,
+            remuxPath: "/Videos/library-film/stream.mp4?VideoCodec=copy&AudioCodec=copy",
+            encodePath: "/Videos/library-film/main.m3u8?VideoCodec=h264&AudioCodec=aac"))
+        let stream = try await server.resolve()
+        XCTAssertEqual(stream.method, "DirectStream")
+        XCTAssertEqual(stream.url.path, "/jellyfin/Videos/library-film/stream.mp4")
+        XCTAssertEqual(query("MediaSourceId", from: stream.url), "the-version")
+        XCTAssertEqual(query("PlaySessionId", from: stream.url), "signed-session")
+    }
+
+    func testAnUnsafeDirectStreamOfferCannotReceiveTheServerCredentials() async throws {
+        let server = fixture(source: .init(directStream: true,
+            remuxPath: "https://outside.example/Videos/library-film/stream.mp4",
+            encodePath: "/Videos/library-film/main.m3u8?VideoCodec=h264&AudioCodec=aac"))
+        let stream = try await server.resolve()
+        XCTAssertEqual(stream.method, "Transcode")
+        XCTAssertEqual(stream.url.host, "fixture.example")
+        XCTAssertEqual(query("api_key", from: stream.url), "fixture-token")
+    }
+
+    func testAnExplicitCopyPlanReportsDirectStreamAndStillReleasesItsEncoderJob() async throws {
+        let events = Events()
+        let server = fixture(source: .init(encodePath:
+            "/Videos/library-film/main.m3u8?VideoCodec=copy&AudioCodec=copy&SegmentContainer=mp4&TranscodeReasons=ContainerNotSupported"),
+            events: events)
+        let stream = try await server.resolve()
+        XCTAssertEqual(stream.method, "DirectStream")
+        _ = await server.report(.start, stream: stream, seconds: 0, paused: false, muted: false)
+        _ = await server.report(.stop, stream: stream, seconds: 7, paused: false, muted: false)
+        let reports = await events.reports
+        XCTAssertEqual(reports, ["DirectStream", "DirectStream"])
+        let released = await events.releases
+        XCTAssertEqual(released, ["signed-session"])
+    }
+
+    func testStockProviderCanConvertOnlyAudioWhileVideoRemainsOriginal() async throws {
+        let server = fixture(source: .init(encodePath:
+            "/Videos/library-film/main.m3u8?VideoCodec=copy&AudioCodec=aac&SegmentContainer=mp4&TranscodeReasons=ContainerNotSupported,AudioCodecNotSupported"))
+        let stream = try await server.resolve()
+        XCTAssertEqual(stream.method, "Transcode")
+        XCTAssertEqual(query("VideoCodec", from: stream.url), "copy")
+        XCTAssertEqual(query("AudioCodec", from: stream.url), "aac")
+        XCTAssertTrue(stream.allowsLegacyVideoFallback)
+    }
+
+    func testAnExplicitCopyRejectionCannotReportAnEncoderRouteAsRemux() async throws {
+        let server = fixture(source: .init(directStream: true, encodePath:
+            "/Videos/library-film/main.m3u8?VideoCodec=copy&AudioCodec=copy&AllowVideoStreamCopy=false"))
+        let stream = try await server.resolve()
+        XCTAssertEqual(stream.method, "Transcode")
+        XCTAssertTrue(stream.usesServerEncoder)
+    }
+
+    func testForcedCompatibilityPlaybackKeepsTheConservativeStereoFallback() async throws {
+        let server = fixture(source: .init(directPlay: true, directStream: true,
+            remuxPath: "/Videos/library-film/stream.mp4?VideoCodec=copy&AudioCodec=copy",
+            encodePath: "/Videos/library-film/main.m3u8?VideoCodec=h264&AudioCodec=aac")) { fields in
+                XCTAssertEqual(fields["EnableDirectPlay"] as? Bool, false)
+                XCTAssertEqual(fields["EnableDirectStream"] as? Bool, false)
+                let profile = try XCTUnwrap(fields["DeviceProfile"] as? [String: Any])
+                let hls = try XCTUnwrap((profile["TranscodingProfiles"] as? [[String: Any]])?.first)
+                XCTAssertEqual(hls["Container"] as? String, "ts")
+                XCTAssertEqual(hls["VideoCodec"] as? String, "h264")
+                XCTAssertEqual(hls["AudioCodec"] as? String, "aac")
+                XCTAssertEqual(hls["MaxAudioChannels"] as? String, "2")
+            }
+        let stream = try await server.resolve(forceTranscoding: true)
+        XCTAssertEqual(stream.method, "Transcode")
+        XCTAssertEqual(stream.url.pathExtension, "m3u8")
+    }
+
+    private struct FictionalSource: Sendable {
+        var directPlay = false
+        var directStream = false
+        var remuxPath: String?
+        var encodePath: String?
+    }
+
+    private actor Events {
+        var reports: [String] = []
+        var releases: [String] = []
+
+        func report(_ method: String) { reports.append(method) }
+        func release(_ session: String) { releases.append(session) }
+    }
+
+    private func fixture(source: FictionalSource, events: Events = Events(),
+                         verify: @escaping @Sendable ([String: Any]) throws -> Void = { _ in }) -> PlaybackServer {
+        let base = URL(string: "https://fixture.example/jellyfin")!
+        let request = PlaybackRequest(title: "Synthetic Movie", itemID: "library-film", serverURL: base, userID: "viewer",
+            authorization: "MediaBrowser Token=fixture-token", accessToken: "fixture-token", usesJellyfinEDL: true,
+            mediaSourceID: "the-version", deviceID: "simulator", serverKind: .jellyfin)
+        return PlaybackServer(request: request, baseURL: base, transport: { http in
+            let url = try XCTUnwrap(http.url)
+            XCTAssertEqual(http.value(forHTTPHeaderField: "Authorization"), "MediaBrowser Token=fixture-token")
+            var response = Data()
+            if url.path.hasSuffix("/PlaybackInfo") {
+                XCTAssertEqual(url.path, "/jellyfin/Items/library-film/PlaybackInfo")
+                let body = try XCTUnwrap(http.httpBody)
+                let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+                XCTAssertEqual(fields["MediaSourceId"] as? String, "the-version")
+                try verify(fields)
+                var row: [String: Any] = ["Id": "the-version", "SupportsDirectPlay": source.directPlay,
+                                          "SupportsDirectStream": source.directStream, "Container": source.directPlay ? "mp4" : "mkv"]
+                row["DirectStreamUrl"] = source.remuxPath
+                row["TranscodingUrl"] = source.encodePath
+                response = try JSONSerialization.data(withJSONObject: ["MediaSources": [row], "PlaySessionId": "signed-session"])
+            } else if url.path.hasSuffix("/ActiveEncodings") {
+                XCTAssertEqual(http.httpMethod, "DELETE")
+                let values = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+                if let id = values?.first(where: { $0.name == "playSessionId" })?.value { await events.release(id) }
+            } else if url.path.contains("Sessions/Playing") {
+                let body = try XCTUnwrap(http.httpBody)
+                let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+                if let method = payload["PlayMethod"] as? String { await events.report(method) }
+            }
+            return (response, try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
+        })
+    }
+
+    private func query(_ name: String, from url: URL) -> String? {
+        URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == name })?.value
+    }
+}

@@ -14,6 +14,8 @@ struct PlaybackServer {
         var plexMedia: PlexCatalog.Playable?
         var partIndex = 0
         var encoderSessionID: String?
+        var usesServerEncoder = false
+        var allowsLegacyVideoFallback = false
 
         var hasMultipleParts: Bool { (plexMedia?.parts.count ?? 0) > 1 }
 
@@ -87,6 +89,8 @@ struct PlaybackServer {
         }
         // A static file does not let AVFoundation resolve a provider stream index.
         let requiresTranscoding = forceTranscoding || selectedTracks != nil
+        let isJellyfinVideo = request.serverKind == .jellyfin && !request.isAudio && !request.isLive
+        let offersOptimizedHLS = isJellyfinVideo && !forceTranscoding && selectedTracks?.subtitles.needsEncoding != true
         let bitrate: Int? = if request.isLive, quality == .automatic {
             request.maxStreamingBitrate
         } else if let quality {
@@ -94,7 +98,7 @@ struct PlaybackServer {
         } else {
             request.maxStreamingBitrate
         }
-        var profile = Self.negotiationProfile(allowsMatroska: allowsMatroska)
+        var profile = Self.negotiationProfile(allowsMatroska: allowsMatroska, offersOptimizedHLS: offersOptimizedHLS)
         if quality != nil, let bitrate { profile["MaxStreamingBitrate"] = bitrate }
         if selectedTracks?.subtitles.needsEncoding == true,
            let subtitles = profile["SubtitleProfiles"] as? [[String: String]] {
@@ -114,6 +118,10 @@ struct PlaybackServer {
         ]
         payload["MediaSourceId"] = requestedSource
         payload["MaxStreamingBitrate"] = bitrate
+        if isJellyfinVideo, forceTranscoding, quality == nil {
+            payload["AllowVideoStreamCopy"] = false
+            payload["AllowAudioStreamCopy"] = false
+        }
         if let selectedTracks {
             if let audioIndex = selectedTracks.audioIndex, audioIndex >= 0 { payload["AudioStreamIndex"] = audioIndex }
             payload["SubtitleStreamIndex"] = selectedTracks.subtitles.serverIndex
@@ -151,16 +159,21 @@ struct PlaybackServer {
         guard let source = candidate else { throw PlaybackFailure("The server did not provide the selected media source.") }
 
         let urlAndMethod: (URL, String)
+        var usesServerEncoder = false
         let basename = request.isAudio ? "Audio" : "Videos"
         let directPath = baseURL.appending(component: basename).appending(component: request.itemID).appending(component: "stream")
 
         do {
             if source.supportsDirectPlay == true, !request.isLive, !requiresTranscoding {
                 urlAndMethod = (directPath.appending(queryItems: [URLQueryItem(name: "Static", value: "true")]), "DirectPlay")
+            } else if !requiresTranscoding, source.supportsDirectStream != false, let direct = source.directStreamURL,
+                      let url = try? resolveServerURL(direct), PlaybackHTTP.sameOrigin(baseURL, url) {
+                urlAndMethod = (url, "DirectStream")
             } else if let transcoding = source.transcodingURL {
-                urlAndMethod = (try resolveServerURL(transcoding), "Transcode")
-            } else if let direct = source.directStreamURL, !requiresTranscoding {
-                urlAndMethod = (try resolveServerURL(direct), "DirectStream")
+                let url = try resolveServerURL(transcoding)
+                let isRemux = !requiresTranscoding && !request.isLive && Self.isExplicitRemux(url)
+                usesServerEncoder = true
+                urlAndMethod = (url, isRemux ? "DirectStream" : "Transcode")
             } else {
                 if selectedTracks != nil { throw Self.selectedTrackFailure }
                 throw PlaybackFailure("The server did not provide a stream compatible with the native player.")
@@ -206,8 +219,23 @@ struct PlaybackServer {
             method: urlAndMethod.1,
             externalSubtitles: urlAndMethod.1 == "DirectPlay" && !request.isAudio
                 ? source.mediaStreams?.tracks ?? [] : [],
-            information: PlaybackInformation(method: urlAndMethod.1, streamURL: finalURL, source: source.information)
+            information: PlaybackInformation(method: urlAndMethod.1, streamURL: finalURL, source: source.information),
+            usesServerEncoder: usesServerEncoder,
+            allowsLegacyVideoFallback: offersOptimizedHLS && finalURL.pathExtension.lowercased() == "m3u8"
+                && query.contains(where: { $0.name.caseInsensitiveCompare("SegmentContainer") == .orderedSame
+                    && $0.value?.caseInsensitiveCompare("mp4") == .orderedSame })
         )
+    }
+
+    private static func isExplicitRemux(_ url: URL) -> Bool {
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        func values(_ key: String) -> [String] {
+            query.filter { $0.name.caseInsensitiveCompare(key) == .orderedSame }.map { $0.value?.lowercased() ?? "" }
+        }
+        let copyOptions = ["AllowVideoStreamCopy", "AllowAudioStreamCopy", "EnableAutoStreamCopy"]
+        guard copyOptions.allSatisfy({ values($0).allSatisfy { $0 == "true" || $0 == "1" } }) else { return false }
+        // The capability flag and codec list do not establish that this URL copies both streams.
+        return values("VideoCodec") == ["copy"] && values("AudioCodec") == ["copy"]
     }
 
     private static var selectedTrackFailure: PlaybackFailure {
@@ -251,7 +279,8 @@ struct PlaybackServer {
         let urlSession = query.first { $0.name.caseInsensitiveCompare("PlaySessionId") == .orderedSame }?.value
         guard urlSource?.caseInsensitiveCompare(source) == .orderedSame, urlSession == replacementID,
               replacement.liveStreamID == nil, replacement.method == "DirectPlay"
-                || (replacement.method == "Transcode" && replacement.url.pathExtension.lowercased() == "m3u8") else {
+                || (replacement.url.pathExtension.lowercased() == "m3u8"
+                    && (replacement.method == "Transcode" || (choice == .automatic && replacement.method == "DirectStream"))) else {
             await release(replacement)
             throw PlaybackFailure("The server did not provide a stream on the original media timeline.")
         }
@@ -363,7 +392,7 @@ struct PlaybackServer {
                 .appending(queryItems: [URLQueryItem(name: "LiveStreamId", value: liveStreamID)])
             released = (try? await send(url, method: "POST")) != nil
         }
-        if stream.method == "Transcode", let deviceID = request.deviceID, !deviceID.isEmpty,
+        if stream.usesServerEncoder || stream.method == "Transcode", let deviceID = request.deviceID, !deviceID.isEmpty,
            let sessionID = stream.sessionID, !sessionID.isEmpty {
             let url = baseURL.appending(path: "Videos/ActiveEncodings").appending(queryItems: [
                 URLQueryItem(name: "deviceId", value: deviceID),
@@ -424,6 +453,7 @@ struct PlaybackServer {
     private struct Source: Decodable {
         let id: String
         let supportsDirectPlay: Bool?
+        let supportsDirectStream: Bool?
         let directStreamURL: String?
         let transcodingURL: String?
         let liveStreamID: String?
@@ -434,6 +464,7 @@ struct PlaybackServer {
         enum CodingKeys: String, CodingKey {
             case id = "Id"
             case supportsDirectPlay = "SupportsDirectPlay"
+            case supportsDirectStream = "SupportsDirectStream"
             case directStreamURL = "DirectStreamUrl"
             case transcodingURL = "TranscodingUrl"
             case liveStreamID = "LiveStreamId"
@@ -445,6 +476,7 @@ struct PlaybackServer {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
             id = try fields.decode(String.self, forKey: .id)
             supportsDirectPlay = try fields.decodeIfPresent(Bool.self, forKey: .supportsDirectPlay)
+            supportsDirectStream = try fields.decodeIfPresent(Bool.self, forKey: .supportsDirectStream)
             directStreamURL = try fields.decodeIfPresent(String.self, forKey: .directStreamURL)
             transcodingURL = try fields.decodeIfPresent(String.self, forKey: .transcodingURL)
             liveStreamID = try fields.decodeIfPresent(String.self, forKey: .liveStreamID)
@@ -462,12 +494,30 @@ struct PlaybackServer {
         }
     }
 
-    private static func negotiationProfile(allowsMatroska: Bool) -> [String: Any] {
-        guard allowsMatroska else { return deviceProfile }
+    private static func negotiationProfile(allowsMatroska: Bool, offersOptimizedHLS: Bool) -> [String: Any] {
         var profile = deviceProfile
-        var directPlay = profile["DirectPlayProfiles"] as? [[String: String]] ?? []
-        directPlay.append(["Container": "mkv", "Type": "Video", "VideoCodec": "h264", "AudioCodec": "aac"])
-        profile["DirectPlayProfiles"] = directPlay
+        if allowsMatroska {
+            var directPlay = profile["DirectPlayProfiles"] as? [[String: String]] ?? []
+            directPlay.append(["Container": "mkv", "Type": "Video", "VideoCodec": "h264", "AudioCodec": "aac"])
+            profile["DirectPlayProfiles"] = directPlay
+        }
+        if offersOptimizedHLS {
+            var routes = profile["TranscodingProfiles"] as? [[String: Any]] ?? []
+            routes.insert([
+                "Container": "mp4", "Type": "Video", "Protocol": "hls", "Context": "Streaming",
+                "VideoCodec": "h264,hevc", "AudioCodec": "aac,ac3,eac3", "MaxAudioChannels": "6",
+                "MinSegments": 1, "SegmentLength": 3, "CopyTimestamps": false
+            ], at: 0)
+            profile["TranscodingProfiles"] = routes
+            // Jellyfin can strip the unsupported dual-layer Dolby Vision metadata
+            // while copying its compatible HEVC HDR10 base layer into HLS.
+            profile["CodecProfiles"] = [[
+                "Type": "Video", "Codec": "hevc", "Conditions": [[
+                    "Condition": "EqualsAny", "Property": "VideoRangeType",
+                    "Value": "SDR|HDR10|HLG|DOVI|DOVIWithHDR10|DOVIWithHLG", "IsRequired": false
+                ]]
+            ]]
+        }
         return profile
     }
 

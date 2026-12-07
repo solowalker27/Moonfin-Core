@@ -30,6 +30,10 @@ SMART_SERIES = "Moonfin Smart Fixture"
 EDL_TITLE = "Moonfin EDL Fixture"
 PLAIN_TITLE = "Moonfin Plain Fixture"
 MATROSKA_TITLE = "Moonfin Matroska Fixture"
+NATIVE_REMUX_FIXTURES = {
+    "Moonfin HEVC Surround Fixture": "eac3",
+    "Moonfin HEVC Audio Fallback Fixture": "flac",
+}
 EDL = "0 4 0\n4 8 1\n12 14 3\n"
 
 
@@ -37,7 +41,7 @@ def run(*parts, capture=False, environment=None):
     return subprocess.run(parts, check=True, text=True, stdout=subprocess.PIPE if capture else None, env=environment).stdout
 
 
-def fixture_media(folder, include_smart, include_aether):
+def fixture_media(folder, include_smart, include_aether, native_remux=False):
     movies = folder / "movies"
     for title in [EDL_TITLE, PLAIN_TITLE]:
         directory = movies / f"{title} (2025)"
@@ -81,6 +85,20 @@ def fixture_media(folder, include_smart, include_aether):
         run("ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(template), "-c", "copy", str(stem) + ".mkv")
         Path(str(stem) + ".nfo").write_text(f"<movie><title>{MATROSKA_TITLE}</title><year>2025</year></movie>\n")
 
+    if native_remux:
+        for title, codec in NATIVE_REMUX_FIXTURES.items():
+            directory = movies / f"{title} (2025)"
+            directory.mkdir()
+            stem = directory / directory.name
+            audio_bitrate = ["-b:a", "384k"] if codec == "eac3" else []
+            run("ffmpeg", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "testsrc2=duration=16:size=640x360:rate=24",
+                "-f", "lavfi", "-i", "anullsrc=channel_layout=5.1:sample_rate=48000",
+                "-t", "16", "-c:v", "libx265", "-preset", "fast",
+                "-x265-params", "pools=1:frame-threads=1:log-level=error", "-pix_fmt", "yuv420p",
+                "-c:a", codec, *audio_bitrate, str(stem) + ".mkv")
+            Path(str(stem) + ".nfo").write_text(f"<movie><title>{title}</title><year>2025</year></movie>\n")
+
     if include_smart:
         series = folder / "television" / f"{SMART_SERIES} (2025)"
         season = series / "Season 01"
@@ -121,7 +139,8 @@ class Jellyfin:
         except HTTPError as error:
             raise RuntimeError(f"{method} {route.split('?')[0]} returned HTTP {error.code}") from None
 
-    def setup(self, include_smart, include_aether, resume_rewind=False, episode_browser=False, playback_automation=False):
+    def setup(self, include_smart, include_aether, resume_rewind=False, episode_browser=False, playback_automation=False,
+              native_remux=False):
         for _ in range(40):
             try:
                 self.request("/health")
@@ -162,6 +181,8 @@ class Jellyfin:
         required_movies = {EDL_TITLE, PLAIN_TITLE}
         if include_aether:
             required_movies.add(MATROSKA_TITLE)
+        if native_remux:
+            required_movies.update(NATIVE_REMUX_FIXTURES)
         for _ in range(45):
             movies = {
                 item["Name"]: item for item in self.request(f"/Users/{user}/Items?{search}")["Items"]
@@ -185,6 +206,8 @@ class Jellyfin:
         }
         if include_aether:
             environment["MOONFIN_LIVE_AETHER_MATROSKA"] = "1"
+        if native_remux:
+            environment["MOONFIN_LIVE_JELLYFIN_NATIVE_REMUX"] = "1"
         if include_smart:
             series, episodes = self.wait_for_smart_series(user)
             environment["MOONFIN_LIVE_SMART_SERIES"] = SMART_SERIES
@@ -260,6 +283,14 @@ def test_run(device, work, result, environment, include_aether, resume_rewind=Fa
     suites = [f"-only-testing:{REMOTE_SUBTITLE_SUITE if remote_subtitles else EDL_SUITE}"]
     project = NATIVE / "MoonfinNative.xcodeproj"
     signing = [] if remote_subtitles else ["CODE_SIGNING_ALLOWED=NO"]
+    if environment.get("MOONFIN_LIVE_JELLYFIN_NATIVE_REMUX") == "1":
+        signing = []
+        suites = [f"-only-testing:{EDL_SUITE}/{test}" for test in (
+            "testDirectPlayAppliesLiveJellyfinEDLAndSavesProgress",
+            "testForcedLiveJellyfinTranscodeKeepsEDLOnTheSourceTimeline",
+            "testLiveJellyfinKeepsHEVCAndDolbyDigitalPlusForSurroundMKV",
+            "testLiveJellyfinConvertsUnsupportedAudioWhileKeepingTheHEVCVideo",
+        )]
     if resume_rewind:
         # The catalog test uses a seeded bookmark the regular playback cases intentionally reset.
         suites = [f"-only-testing:{RESUME_SUITE}"]
@@ -320,6 +351,7 @@ def main():
     arguments.add_argument("--library-lists", action="store_true", help="Also verify playlist editing against the synthetic movie library")
     arguments.add_argument("--sync-play", action="store_true", help="Also verify shared playback with two Jellyfin sessions")
     arguments.add_argument("--aether-compatibility", action="store_true", help="Also verify Aether playback against a real Jellyfin Matroska title")
+    arguments.add_argument("--native-remux", action="store_true", help="Verify AVKit Direct Play and HEVC HLS on synthetic Jellyfin media")
     arguments.add_argument("--remote-subtitles", action="store_true",
                            help="Install a synthetic subtitle provider and verify in-session download and activation")
     arguments.add_argument("--resume-rewind", action="store_true", help="Verify signed catalog Resume against a seeded bookmark and real EDL")
@@ -328,6 +360,10 @@ def main():
     arguments.add_argument("--playback-automation", action="store_true",
                            help="Verify signed Settings and playback for two users on one stock Jellyfin server")
     options = arguments.parse_args()
+    if options.native_remux and any((options.smart_downloads, options.library_lists, options.sync_play,
+                                   options.aether_compatibility, options.remote_subtitles, options.resume_rewind,
+                                   options.episode_browser, options.playback_automation)):
+        arguments.error("--native-remux runs its own signed playback suite.")
     if options.resume_rewind and any((options.smart_downloads, options.library_lists, options.sync_play,
                                       options.aether_compatibility, options.remote_subtitles)):
         arguments.error("--resume-rewind runs its own fixture; run the other opt-in suites separately.")
@@ -354,7 +390,7 @@ def main():
         cache = root / "cache"
         cache.mkdir()
         media = root / "media"
-        fixture_media(media, include_series, options.aether_compatibility)
+        fixture_media(media, include_series, options.aether_compatibility, native_remux=options.native_remux)
         run(
             "docker", "run", "--rm", "--mount", f"type=bind,source={source},target=/source,readonly",
             "--mount", f"type=bind,source={plugin},target=/out",
@@ -386,7 +422,7 @@ def main():
             address = run("docker", "port", container, "8096/tcp", capture=True).strip()
             credentials = Jellyfin(f"http://{address}").setup(
                 include_series, options.aether_compatibility, options.resume_rewind, options.episode_browser,
-                options.playback_automation
+                options.playback_automation, native_remux=options.native_remux
             )
             if options.library_lists:
                 credentials["MOONFIN_LIVE_LIBRARY_LISTS"] = "1"
