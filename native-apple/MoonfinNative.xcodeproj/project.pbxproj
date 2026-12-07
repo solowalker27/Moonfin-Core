@@ -707,6 +707,7 @@
 		89872F72290EB208AD330417 /* MoonbaseHomeSettingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D026AC31FC7AD8BECCB8A91 /* MoonbaseHomeSettingsTests.swift */; };
 		89D0D967BE4A5A66FB58CF48 /* AchievementBadgeModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 957F030DDA453B1D481A272B /* AchievementBadgeModels.swift */; };
 		8A0EE5DE056EAAF3B3976261 /* SiloPeople.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9224B6AF5E1F027580D18C2 /* SiloPeople.swift */; };
+		8A809D8BA4ACF50038CB946C /* PlexEpisodeBrowserTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BDDEA9AFF1F98E6CE3AF8E8 /* PlexEpisodeBrowserTests.swift */; };
 		8AA63A573230F2E9B36DB1B9 /* FederatedSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4418A66853C74A5FDF67DE1 /* FederatedSearch.swift */; };
 		8AA7B67F9B15266147B3658C /* SiloCollectionMutationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF36F559FBEB69F01FBD2A83 /* SiloCollectionMutationTests.swift */; };
 		8AC5527C87500C2F0CC01CC5 /* HomeRecommendations.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8A2C431D3881D1390F2FFEA /* HomeRecommendations.swift */; };
@@ -1670,6 +1671,7 @@
 		7AECB4BB3B6A714181A71A61 /* PlaybackResumeRewindUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackResumeRewindUITests.swift; sourceTree = "<group>"; };
 		7B0CE2D2745B10E3C34D2B16 /* ReleaseCalendarCountdownUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReleaseCalendarCountdownUITests.swift; sourceTree = "<group>"; };
 		7B3210EEDC1A8F40D75109F5 /* ProtectedHLSPlaylist.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProtectedHLSPlaylist.swift; sourceTree = "<group>"; };
+		7BDDEA9AFF1F98E6CE3AF8E8 /* PlexEpisodeBrowserTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlexEpisodeBrowserTests.swift; sourceTree = "<group>"; };
 		7BFCC721C424057AD01A29D7 /* ExternalChartLibraryIndex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExternalChartLibraryIndex.swift; sourceTree = "<group>"; };
 		7C1B6C02527253D98B38E5B2 /* LiveTVPlaybackRecordingUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveTVPlaybackRecordingUITests.swift; sourceTree = "<group>"; };
 		7C926A49F704A9CB877BC94E /* CatalogModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CatalogModel.swift; sourceTree = "<group>"; };
@@ -2436,6 +2438,7 @@
 				ABAEB7E32E56C30F36E5E726 /* PlexCinemaPrerollTests.swift */,
 				F57D7392D337CCEE4C764DB1 /* PlexDiscoverCalendarTests.swift */,
 				B5191F59C6C4FEC37EE29EFA /* PlexDownloadTests.swift */,
+				7BDDEA9AFF1F98E6CE3AF8E8 /* PlexEpisodeBrowserTests.swift */,
 				C35E105B7FF146CFF82DBEA5 /* PlexHomeDiscoverCalendarTests.swift */,
 				9E587E581E4F7522B58A7B80 /* PlexHomeTests.swift */,
 				027B525FF44088EDD572EC79 /* PlexMoonbaseDiscoveryTests.swift */,
@@ -4503,6 +4506,7 @@
 				2CE3A6A9D965AB82A69B4CD5 /* PlexCinemaPrerollTests.swift in Sources */,
 				855F7372D78317F2DDCF3F1B /* PlexDiscoverCalendarTests.swift in Sources */,
 				9716887E8B70BE741F351A64 /* PlexDownloadTests.swift in Sources */,
+				8A809D8BA4ACF50038CB946C /* PlexEpisodeBrowserTests.swift in Sources */,
 				303F633DB19F1EFF1DC1425C /* PlexHomeDiscoverCalendarTests.swift in Sources */,
 				22FC1ADFC09A035C082A6377 /* PlexHomeTests.swift in Sources */,
 				7854C54AFA0A394F2966783A /* PlexMoonbaseDiscoveryTests.swift in Sources */,

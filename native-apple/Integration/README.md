@@ -78,6 +78,10 @@ Run `python3 native-apple/Integration/run-episode-browser-fixture.py` and set `T
 
 Start the fixture with `--track-carry` and a separate instance with `--track-defaults`. Set `TEST_RUNNER_MOONFIN_EPISODE_TRACK_CARRY_FIXTURE_URL` and `TEST_RUNNER_MOONFIN_EPISODE_TRACK_DEFAULT_FIXTURE_URL` to their printed addresses. The signed episode tests check genuine alternate audio, a different incoming default, authorized full and forced subtitle identities, explicit Off, and Stop-before-Start at the new episode’s saved position.
 
+Run `python3 native-apple/Integration/run-plex-episode-browser-fixture.py` and set `MOONFIN_PLEX_EPISODE_BROWSER_FIXTURE_URL` in the signed `MoonfinNativeTests` test environment for `PlexEpisodeBrowserTests`. The strict fixture checks the authorized Plex profile, a denied episode, Stop before a fresh media plan, and the incoming part’s saved position and default tracks.
+
+Run `python3 native-apple/Integration/run-live-plex-episode-browser.py` with the locally available stock Plex Docker image and set `MOONFIN_STOCK_PLEX_EPISODE_BROWSER_URL` for the same suite. The runner creates a temporary two-season library, seeds a 65-second bookmark, and serves the disposable server through a loopback proxy that checks the synthetic profile credential. Pass `--image` to select a different locally available stock image.
+
 Run the signed stock Jellyfin episode test with the local EDL installation and generated TV library.
 
 ```sh

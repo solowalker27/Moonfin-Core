@@ -35,7 +35,6 @@ struct PlaybackEpisodeBrowserRequest {
     init?(playback: PlaybackRequest, session: ServerSession) {
         guard playback.isEpisode, !playback.isAudio, !playback.isLive, playback.localURL == nil,
               playback.cinemaPreroll == nil, let context = playback.episodeContext,
-              session.kind == .jellyfin || session.kind == .emby,
               playback.accountID == session.accountID, playback.serverURL == session.baseURL,
               playback.serverKind == session.kind, playback.userID == session.userID,
               playback.deviceID == session.deviceID, playback.accessToken == session.token,
@@ -47,7 +46,7 @@ struct PlaybackEpisodeBrowserRequest {
     }
 
     func permitsTrackCarry(to playback: PlaybackRequest) -> Bool {
-        guard playback.itemID != currentID, playback.trackSelection?.isExplicit != true,
+        guard profile.kind != .plex, playback.itemID != currentID, playback.trackSelection?.isExplicit != true,
               let next = Self(playback: playback, session: profile) else { return false }
         return next.context.seriesID == context.seriesID
     }
@@ -55,8 +54,8 @@ struct PlaybackEpisodeBrowserRequest {
     func seasons(_ items: [MediaItem]) -> [MediaItem] {
         var seen = Set<String>()
         return items.filter { item in
-            item.type == "Season" && !item.id.isEmpty
-                && (item.seriesID ?? item.parentID ?? context.seriesID) == context.seriesID
+            let series = item.seriesID ?? item.parentID ?? (profile.kind == .plex ? nil : context.seriesID)
+            return item.type == "Season" && !item.id.isEmpty && series == context.seriesID
                 && seen.insert(item.id).inserted
         }
     }
@@ -66,7 +65,7 @@ struct PlaybackEpisodeBrowserRequest {
         let visible = items.compactMap { item -> MediaItem? in
             guard !item.id.isEmpty, item.seriesID == context.seriesID, policy.allows(item),
                   !item.isTrailer, EpisodeQueuePlanner.isEligible(item),
-                  (item.seasonID ?? item.parentID) == seasonID || item.parentIndexNumber == 0,
+                  (item.seasonID ?? item.parentID) == seasonID || (profile.kind != .plex && item.parentIndexNumber == 0),
                   seen.insert(item.id).inserted else { return nil }
             var episode = item
             episode.seasonContextID = seasonID
