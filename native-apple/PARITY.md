@@ -183,6 +183,8 @@ The signed iPhone regression on `233e69a86` passed 1,129 unit tests and two play
 
 The Apple TV Featured fix passed five consecutive signed checks for immediate Siri Remote Menu and reopening from the same title. Three companion checks passed for native pause and resume, playback from title details, and dismissing Runner.
 
+The signed iPhone build with the download-progress changes passed 1,174 unit tests and three UI tests for offline playback, keyboard focus and speed. The test setup skipped 77 opt-in cases.
+
 ## Live Jellyfin verification
 
 The signed iPhone regression at `6cc005973` passed 17 tests against stock Jellyfin 12.4 and the EDL plugin after the native transfer queue shipped, including Smart Downloads, captions, original-source playback reporting and synchronized playback.

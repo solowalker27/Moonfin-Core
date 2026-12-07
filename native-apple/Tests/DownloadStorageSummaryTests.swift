@@ -44,7 +44,7 @@ final class DownloadStorageSummaryTests: XCTestCase {
         let folder = try makeFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let transport = SuspendedTransport()
-        let library = DownloadLibrary(folder: folder, background: transport)
+        let library = DownloadLibrary(folder: folder, background: transport, maximumConcurrent: { 3 })
         let request = URLRequest(url: URL(string: "https://example.test/Items/shared/Download")!)
         library.download(itemID: "shared", title: "Viewer's title", accountID: "viewer", request: request,
                          runtimeTicks: nil, mediaType: "Movie")
