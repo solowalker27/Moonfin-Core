@@ -1,5 +1,11 @@
 import SwiftUI
 
+private struct NotifiedLibraryItem: Equatable {
+    let item: MediaItem
+    let session: ServerSession
+    let companion: PlexMoonbaseEndpoint?
+}
+
 struct MoonfinLibraryShell: View {
     private struct WatchPartySource: Equatable {
         let session: ServerSession
@@ -17,6 +23,7 @@ struct MoonfinLibraryShell: View {
     @State private var selectedTab: DestinationTab
     @State private var initialFederatedItem: MediaItem?
     @State private var initialFederatedGenre: GenreCategory?
+    @State private var notifiedLibraryItem: NotifiedLibraryItem?
     @Environment(\.scenePhase) private var scenePhase
     #if os(iOS)
     @Environment(DownloadLibrary.self) private var downloads
@@ -114,7 +121,8 @@ struct MoonfinLibraryShell: View {
                 session: session, companion: moonbaseEndpoint,
                 allowed: !kidsModePolicy.enabled, playerPresented: playback != nil,
                 embyRemoteControl: session?.kind == .emby && remoteControlActive,
-                onRemoteControl: handleRemoteControl
+                onRemoteControl: handleRemoteControl,
+                onOpenLibraryItem: openNotificationLibraryItem
             ))
             .environment(\.kidsModePolicy, kidsModePolicy)
             .environment(\.releaseCalendarPlayback, releaseCalendarPlayback)
@@ -449,7 +457,8 @@ struct MoonfinLibraryShell: View {
                 Tab("Libraries", systemImage: "rectangle.stack", value: DestinationTab.libraries) {
                     CatalogNavigation(initialItem: selectedTab == .libraries ? initialFederatedItem : nil,
                                       initialDetailStyle: preferredDetailStyle,
-                                      detail: detail, remote: librariesRemote, remoteEnabled: remoteControlActive) { open in
+                                      detail: detail, remote: librariesRemote, remoteEnabled: remoteControlActive,
+                                      notifiedItem: $notifiedLibraryItem, canOpenNotifiedItem: canOpenNotificationLibraryItem) { open in
                         LibrariesView(catalog: catalog, accounts: accounts, open: open)
                             .toolbar {
                                 if kidsModePolicy.allows(.liveTV), let session, session.kind != .plex {
@@ -509,6 +518,20 @@ struct MoonfinLibraryShell: View {
         .tabViewStyle(.sidebarAdaptable)
         .tabBarMinimizeBehavior(.onScrollDown)
         #endif
+    }
+
+    private func canOpenNotificationLibraryItem(_ request: NotifiedLibraryItem) -> Bool {
+        accounts.active == request.session && session == request.session
+            && accounts.plexFeatureMoonbaseEndpoint(for: request.session) == request.companion
+            && !kidsModePolicy.enabled && kidsModePolicy.allows(.libraries) && kidsModePolicy.allows(request.item)
+    }
+
+    private func openNotificationLibraryItem(_ item: MediaItem, access: SeerrNotificationAccess) {
+        let request = NotifiedLibraryItem(item: item, session: access.client.server.session,
+                                          companion: access.client.companion)
+        guard canOpenNotificationLibraryItem(request) else { return }
+        notifiedLibraryItem = request
+        selectedTab = .libraries
     }
 
     @ViewBuilder
@@ -993,21 +1016,27 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
     @Environment(\.quickLookRouter) private var quickLookRouter
     @State private var path: NavigationPath
     @State private var initialQuickLook: MediaItem?
+    @Binding private var notifiedItem: NotifiedLibraryItem?
     let genreCatalog: CatalogModel?
     let detail: (MediaItem, @escaping (MediaItem) -> Void) -> Detail
     let remote: RemoteCatalogFocus?
     let remoteEnabled: Bool
+    let canOpenNotifiedItem: (NotifiedLibraryItem) -> Bool
     let content: (@escaping (MediaItem) -> Void) -> Content
 
     init(initialItem: MediaItem? = nil, initialGenre: GenreCategory? = nil, genreCatalog: CatalogModel? = nil,
          initialDetailStyle: NativeDetailStyle,
          detail: @escaping (MediaItem, @escaping (MediaItem) -> Void) -> Detail,
          remote: RemoteCatalogFocus? = nil, remoteEnabled: Bool = false,
+         notifiedItem: Binding<NotifiedLibraryItem?> = .constant(nil),
+         canOpenNotifiedItem: @escaping (NotifiedLibraryItem) -> Bool = { _ in false },
          content: @escaping (@escaping (MediaItem) -> Void) -> Content) {
         self.genreCatalog = genreCatalog
         self.detail = detail
         self.remote = remote
         self.remoteEnabled = remoteEnabled
+        _notifiedItem = notifiedItem
+        self.canOpenNotifiedItem = canOpenNotifiedItem
         self.content = content
         var path = NavigationPath()
         let preview = initialItem.flatMap { initialDetailStyle.opensQuickLook(for: $0.type) ? $0 : nil }
@@ -1042,6 +1071,11 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
                 initialQuickLook = nil
                 open(item)
             }
+        }
+        .onChange(of: notifiedItem, initial: true) { _, request in
+            guard let request else { return }
+            notifiedItem = nil
+            if canOpenNotifiedItem(request) { openPage(request.item) }
         }
         .onAppear {
             remote?.install(reset: { path = NavigationPath() }, pop: {

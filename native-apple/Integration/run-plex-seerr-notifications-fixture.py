@@ -28,13 +28,21 @@ class MediaServer(SHARED["PlexFixture"]):
         path = urlsplit(self.path).path
         if path == "/fixture/receipt":
             with self.server.lock:
-                self.write_json({"moonbaseRequests": list(self.server.moonbase_requests)})
+                self.write_json({"moonbaseRequests": list(self.server.moonbase_requests),
+                                 "itemReads": list(self.server.item_reads)})
         elif "Moonfin" in path:
             with self.server.lock:
                 self.server.moonbase_requests.append(path)
             self.write_json({}, 404)
-        elif self.token() == RESOURCE_TOKEN:
-            self.write_json({"MediaContainer": {"Directory": [], "Metadata": []}})
+        elif self.token() == RESOURCE_TOKEN and self.headers.get("Authorization") is None:
+            if path == "/library/metadata/777":
+                with self.server.lock:
+                    self.server.item_reads.append(path)
+                self.write_json({"MediaContainer": {"Metadata": [{
+                    "ratingKey": "777", "type": "movie", "title": "Provider Plex Notification Film",
+                }]}})
+            else:
+                self.write_json({"MediaContainer": {"Directory": [], "Metadata": []}})
         else:
             self.write_json({}, 401)
 
@@ -181,6 +189,7 @@ if __name__ == "__main__":
           ThreadingHTTPServer(("127.0.0.1", 0), Companion) as replacement):
         media.lock = Lock()
         media.moonbase_requests = []
+        media.item_reads = []
         Thread(target=media.serve_forever, daemon=True).start()
         prepare(primary, "primary")
         prepare(replacement, "replacement")

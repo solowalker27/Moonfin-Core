@@ -55,6 +55,16 @@ struct SeerrNotificationAccess: Sendable {
 
     var seerr: SeerrClient { SeerrClient(server: client.server, companion: client.companion) }
 
+    func libraryItem(for route: SeerrNotificationRoute) async throws -> MediaItem {
+        let server = client.server
+        guard let id = route.itemID(for: server.session.kind) else { throw MediaServerError.invalidURL }
+        try Task.checkCancellation()
+        let item = try await server.item(id)
+        try Task.checkCancellation()
+        guard route.acceptsItem(item, for: server.session.kind) else { throw MediaServerError.invalidResponse }
+        return item
+    }
+
     var preferenceStorageScope: String {
         let profile = "\(client.server.session.accountID)#seerr:\(user.id)"
         guard let companion = client.companion else { return profile }
@@ -108,6 +118,9 @@ struct SeerrNotificationClient: Sendable {
 enum SeerrNotificationRoute: Equatable, Sendable {
     case requests
     case media(kind: SeerrKind, id: Int)
+    case item(id: String)
+
+    private static let catalogTypes = Set(MediaServer.searchItemTypes + ["CollectionFolder", "Person", "Audiobook", "TvChannel"])
 
     init?(_ raw: String) {
         let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -119,11 +132,36 @@ enum SeerrNotificationRoute: Equatable, Sendable {
             return
         }
         let parts = url.percentEncodedPath.split(separator: "/", omittingEmptySubsequences: false)
+        if parts.count == 3, parts[1] == "item", url.query == nil, Self.isSafeItemID(parts[2]) {
+            self = .item(id: String(parts[2]))
+            return
+        }
         guard parts.count == 4, parts[1] == "seerr", parts[2] == "media",
               parts[3].utf8.allSatisfy({ (48...57).contains($0) }), let id = Int(parts[3]), id > 0 else { return nil }
         let kinds = (url.queryItems ?? []).filter { $0.name == "mediaType" }
         guard kinds.count <= 1, let kind = SeerrKind(rawValue: kinds.first?.value ?? "movie") else { return nil }
         self = .media(kind: kind, id: id)
+    }
+
+    func itemID(for provider: ServerKind) -> String? {
+        guard case let .item(id) = self, Self.isSafeItemID(id[...]) else { return nil }
+        if provider == .plex {
+            guard id.utf8.allSatisfy({ (48...57).contains($0) }), let key = Int64(id), key > 0 else { return nil }
+        }
+        return id
+    }
+
+    func acceptsItem(_ item: MediaItem, for provider: ServerKind) -> Bool {
+        itemID(for: provider) == item.id && Self.catalogTypes.contains(item.type)
+            && item.isMissing != true && item.isVirtualItem != true && item.isPlaceholder != true
+    }
+
+    private static func isSafeItemID(_ id: Substring) -> Bool {
+        guard !id.isEmpty, id.utf8.count <= 128 else { return false }
+        return id.utf8.allSatisfy { character in
+            (48...57).contains(character) || (65...90).contains(character) || (97...122).contains(character)
+                || character == 45 || character == 95
+        }
     }
 }
 

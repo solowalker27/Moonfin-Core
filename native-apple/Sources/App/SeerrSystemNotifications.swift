@@ -86,6 +86,8 @@ struct SeerrSystemNotificationPayload: Identifiable, Sendable {
             content.userInfo["route"] = "/seerr/requests"
         case .media(let kind, let id):
             content.userInfo["route"] = "/seerr/media/\(id)?mediaType=\(kind.rawValue)"
+        case .item(let id):
+            content.userInfo["route"] = "/item/\(id)"
         case nil:
             break
         }

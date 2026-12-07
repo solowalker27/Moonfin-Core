@@ -120,6 +120,11 @@ final class PlexCompanionNotificationIntegrationTests: XCTestCase {
         let title = try await original.seerr.send(.detail(kind: .movie, id: 101), as: SeerrTitle.self)
         XCTAssertEqual(title.overview, "Typed route opened on primary companion.")
 
+        let libraryRoute = try XCTUnwrap(SeerrNotificationRoute("/item/777"))
+        let libraryTitle = try await original.libraryItem(for: libraryRoute)
+        XCTAssertEqual(libraryTitle.id, "777")
+        XCTAssertEqual(libraryTitle.name, "Provider Plex Notification Film")
+
         let event = try XCTUnwrap(SeerrNotificationEvent(["kind": "request", "requestId": "77",
                                                          "route": "/seerr/requests", "title": "Primary fixture request"]))
         let delivered = SeerrSystemNotificationPayload.request(for: event, scope: original.systemNotificationScope,
@@ -142,6 +147,7 @@ final class PlexCompanionNotificationIntegrationTests: XCTestCase {
         let (mediaTraffic, _) = try await URLSession.shared.data(from: controlURL(media, path: "/fixture/receipt"))
         let mediaReceipt = try JSONDecoder().decode(MediaReceipt.self, from: mediaTraffic)
         XCTAssertEqual(mediaReceipt.moonbaseRequests, [])
+        XCTAssertEqual(mediaReceipt.itemReads, ["/library/metadata/777"])
     }
 
     private struct Receipt: Decodable {
@@ -152,6 +158,7 @@ final class PlexCompanionNotificationIntegrationTests: XCTestCase {
 
     private struct MediaReceipt: Decodable {
         let moonbaseRequests: [String]
+        let itemReads: [String]
     }
 
     private func controlURL(_ address: URL, path: String) throws -> URL {

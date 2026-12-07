@@ -155,6 +155,8 @@ struct SeerrNotificationDestination: View {
         NavigationStack {
             Group {
                 switch route {
+                case .item:
+                    ContentUnavailableView("Title Unavailable", systemImage: "film")
                 case .requests:
                     SeerrRequestsView(client: access.seerr, initialUser: access.user, watchlist: watchlist)
                 case .media(let kind, let id):

@@ -139,6 +139,7 @@ The fixture-based UI suite runs without a media server. The translated scenarios
 | Seerr request creation | A signed iPhone fixture hid unavailable movie requests, verified a one-season 4K quota, omitted an owned season and accepted the selected season in an authenticated request. |
 | Seerr request management | Signed iPhone owner and manager fixtures opened the paginated list, filtered by status, canceled the owner’s pending request after confirmation, and exercised approval, decline and retry as a manager. |
 | Seerr foreground notifications | A signed iPhone fixture saved the Jellyfin companion preferences, opened authorized Requests and title routes, and discarded events after changing profiles. On iPhone, an explicit opt-in also delivered a Notification Center alert and opened the authorized title from SpringBoard. Declining permission preserved in-app routing and provider preferences. The companion stream is active while Moonfin is open. Emby’s signed fixture covered its shared session connection, reconnect, optional remote controls and profile cancellation. |
+| Notification links to library media | A signed iPhone opened authorized Jellyfin titles through a foreground alert and Notification Center. The fixture covered denied or missing records, mismatched IDs, unsupported types and unsafe routes. A signed Plex fixture verified the lookup used the authenticated media server. |
 | Plex companion Seerr notifications | A signed hosted fixture verified the companion-only Plex token, real event stream, typed title and entitlement gates. It also verified separate profile authorization and pending preference scopes when two companion addresses returned the same account IDs. |
 | Seerr linked request actions | An unlocked signed iPhone approved and declined pending synthetic requests directly from Notification Center. The test verified fresh Seerr identity and manager permissions, exact request state, provider denial, and scope invalidation after profile changes. |
 | Seerr download progress | A signed iPhone kept HD and 4K progress separate, showed the same 4K download in the list and details, and refreshed its percentage through the server. The tvOS build passed. |
@@ -189,6 +190,8 @@ The signed iPhone regression on `233e69a86` passed 1,129 unit tests and two play
 The Apple TV Featured fix passed five consecutive signed checks for immediate Siri Remote Menu and reopening from the same title. Three companion checks passed for native pause and resume, playback from title details, and dismissing Runner.
 
 The signed iPhone build with the download-progress changes passed 1,174 unit tests and three UI tests for offline playback, keyboard focus and speed. The test setup skipped 77 opt-in cases.
+
+The signed iPad suite at `2efa7659f` passed 1,190 unit tests and two keyboard and offline-playback UI tests, with 81 opt-in cases skipped. The product contained the declared disk-space reason.
 
 ## Live Jellyfin verification
 

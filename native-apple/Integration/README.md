@@ -204,6 +204,8 @@ Run `python3 native-apple/Integration/run-emby-seerr-notifications-fixture.py` a
 
 Run `python3 native-apple/Integration/run-plex-seerr-notifications-fixture.py` and prefix its three printed environment variables with `TEST_RUNNER_` for `PlexCompanionNotificationIntegrationTests`. The signed iPhone host checks the distinct Plex media server and companion origins, resource-token authentication, actual SSE delivery, typed Seerr routing, notification and preference isolation across companion changes, and entitlement loss.
 
+Run `python3 native-apple/Integration/run-seerr-library-item-notifications-fixture.py` and set `TEST_RUNNER_MOONFIN_SEERR_LIBRARY_ITEM_FIXTURE_URL` for `SeerrNotificationsUITests/testLibraryItemNotificationsOpenOnlyVisibleTitlesInAppAndFromNotificationCenter`. Use a disposable signed iPhone simulator. The fixture covers a library title opened from the app or Notification Center, active Jellyfin profile credentials, and rejected metadata for missing, mismatched, or unsupported titles. The signed `PlexCompanionNotificationIntegrationTests` also verifies the native Plex title lookup uses the media server.
+
 ## Release calendar progress fixture
 
 Run `python3 native-apple/Integration/run-release-calendar-fixture.py` and set `TEST_RUNNER_MOONFIN_RELEASE_CALENDAR_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/ReleaseCalendarProgressUITests`. The signed-in fixture opens Calendar with Seerr Discover disabled, exercises My Shows and verifies that Spoiler Safe hides title and plot in both the agenda and episode details.

@@ -70,6 +70,7 @@ struct ServerMessagesHost: ViewModifier {
     let playerPresented: Bool
     let embyRemoteControl: Bool
     let onRemoteControl: (RemoteReceiverEvent) async -> Void
+    let onOpenLibraryItem: (MediaItem, SeerrNotificationAccess) -> Void
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var loadedSource: Source?
@@ -81,6 +82,8 @@ struct ServerMessagesHost: ViewModifier {
     @State private var notificationRevision: UUID?
     @State private var notification: NotificationDelivery?
     @State private var notificationPresentation: NotificationPresentation?
+    @State private var notificationItemLookup: NotificationPresentation?
+    @State private var notificationItemUnavailable = false
 
     private var source: Source? {
         guard allowed, let session, session.kind != .plex || companion != nil else { return nil }
@@ -217,6 +220,12 @@ struct ServerMessagesHost: ViewModifier {
                 do { try await Task.sleep(for: .seconds(10)) } catch { return }
                 if !Task.isCancelled, notification?.id == id { notification = nil }
             }
+            .task(id: notificationItemLookup?.id) { await resolveNotificationLibraryItem() }
+            .alert("Title Unavailable", isPresented: $notificationItemUnavailable) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("This title isn’t available to the active profile.")
+            }
             .sheet(item: $notificationPresentation) { selection in
                 if currentNotificationAccess?.client.server.session == selection.access.client.server.session,
                    currentNotificationAccess?.client.companion == selection.access.client.companion,
@@ -275,12 +284,40 @@ struct ServerMessagesHost: ViewModifier {
     private func clearNotifications() {
         notification = nil
         notificationPresentation = nil
+        notificationItemLookup = nil
+        notificationItemUnavailable = false
     }
 
     private func openNotification(_ route: SeerrNotificationRoute) {
         guard canPresent, let access = currentNotificationAccess else { return }
         notification = nil
-        notificationPresentation = NotificationPresentation(access: access, route: route)
+        let selection = NotificationPresentation(access: access, route: route)
+        if case .item = route {
+            notificationItemLookup = selection
+        } else {
+            notificationItemLookup = nil
+            notificationPresentation = selection
+        }
+    }
+
+    private func resolveNotificationLibraryItem() async {
+        guard let requested = notificationItemLookup else { return }
+        func isCurrent() -> Bool {
+            !Task.isCancelled && canPresent && notificationItemLookup?.id == requested.id
+                && currentNotificationAccess?.client.server.session == requested.access.client.server.session
+                && currentNotificationAccess?.client.companion == requested.access.client.companion
+                && currentNotificationAccess?.user.id == requested.access.user.id
+        }
+        guard isCurrent() else { return }
+        do {
+            let item = try await requested.access.libraryItem(for: requested.route)
+            guard isCurrent() else { return }
+            notificationItemLookup = nil
+            onOpenLibraryItem(item, requested.access)
+        } catch where isCurrent() {
+            notificationItemLookup = nil
+            notificationItemUnavailable = true
+        } catch {}
     }
 
     #if os(iOS)

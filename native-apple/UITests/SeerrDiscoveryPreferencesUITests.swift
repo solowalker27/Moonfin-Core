@@ -358,6 +358,126 @@ final class SeerrNotificationsUITests: XCTestCase {
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
     }
 
+    // Flutter hands /item/:itemId to the active server's library details route.
+    @MainActor
+    func testLibraryItemNotificationsOpenOnlyVisibleTitlesInAppAndFromNotificationCenter() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_SEERR_LIBRARY_ITEM_FIXTURE_URL"],
+              let address = URL(string: raw), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the signed loopback library-item notification fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+        connect(.manager, address: raw, in: app)
+        openDiscoverSettings(in: app)
+        tap(app.buttons["seerr.notifications.settings"], in: app)
+        let beforePermission = try await waitForItemNotificationReceipt(at: address) { $0.openStreams == 1 }
+        let issues = toggle("issues", in: app)
+        issues.tap()
+        let allow = springboard.alerts.buttons["Allow"].firstMatch
+        if allow.waitForExistence(timeout: 10) { allow.tap() }
+        _ = try await waitForItemNotificationReceipt(at: address) { $0.posts.last?["notifyOnIssues"] == true }
+        XCUIDevice.shared.press(.home)
+        _ = try await waitForItemNotificationReceipt(at: address) { $0.openStreams == 0 }
+        app.activate()
+        _ = try await waitForItemNotificationReceipt(at: address) {
+            $0.openStreams == 1 && $0.connections > beforePermission.connections
+        }
+        tap(app.navigationBars["Notification Settings"].buttons.firstMatch, in: app)
+        tap(app.navigationBars["Discover Settings"].buttons.firstMatch, in: app)
+
+        let itemPrefix = "a19882409de0491d8ad720831410"
+        let open = app.buttons["seerr.notification.open"]
+        let dismiss = app.buttons["seerr.notification.dismiss"]
+        let foregroundTitle = "Provider library issue • \(address.port ?? 0)"
+        try await publish(["title": foregroundTitle, "body": "A synthetic library title was reported.",
+                           "kind": "issue", "route": "/item/\(itemPrefix)0001"], at: address)
+        XCTAssertTrue(app.staticTexts[foregroundTitle].waitForExistence(timeout: 12), app.debugDescription)
+        tap(open, in: app)
+        XCTAssertTrue(app.staticTexts["Loaded from the active Jellyfin library."].waitForExistence(timeout: 12),
+                      app.debugDescription)
+        tap(app.navigationBars.buttons["BackButton"].firstMatch, in: app)
+
+        let beforeUnsafeRoute = try await itemNotificationReceipt(at: address)
+        try await publish(["title": "Unsafe library link", "body": "This event must stay a summary.", "kind": "issue",
+                           "route": "/item/\(itemPrefix)0001?serverId=disabled&autoPlay=true"], at: address)
+        XCTAssertTrue(app.staticTexts["Unsafe library link"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(open.exists)
+        tap(dismiss, in: app)
+        let afterUnsafeRoute = try await itemNotificationReceipt(at: address)
+        XCTAssertEqual(afterUnsafeRoute.itemReads, beforeUnsafeRoute.itemReads)
+
+        let unavailableItems = [("Missing", "0003"), ("Mismatched", "0004"), ("Unsupported", "0005"), ("Forbidden", "0006")]
+        for (title, key) in unavailableItems {
+            let notification = "\(title) library item"
+            try await publish(["title": notification, "body": "This lookup must never open a different title.",
+                               "route": "/item/\(itemPrefix)\(key)"], at: address)
+            XCTAssertTrue(app.staticTexts[notification].waitForExistence(timeout: 10), app.debugDescription)
+            tap(open, in: app)
+            let unavailable = app.alerts["Title Unavailable"]
+            XCTAssertTrue(unavailable.waitForExistence(timeout: 10), app.debugDescription)
+            XCTAssertFalse(app.staticTexts["Wrong Title Must Stay Hidden"].exists)
+            XCTAssertFalse(app.staticTexts["Unknown Title Must Stay Hidden"].exists)
+            tap(unavailable.buttons["OK"], in: app)
+        }
+
+        let systemTitle = "Provider library request • \(address.port ?? 0)"
+        try await publish(["title": systemTitle, "body": "Open the library item from Notification Center.",
+                           "kind": "request", "route": "/item/\(itemPrefix)0002"], at: address)
+        XCTAssertTrue(app.staticTexts[systemTitle].waitForExistence(timeout: 10), app.debugDescription)
+        revealNotificationCenter(in: app)
+        let delivered = springboard.staticTexts[systemTitle].firstMatch
+        XCTAssertTrue(delivered.waitForExistence(timeout: 17), springboard.debugDescription)
+        delivered.tap()
+        if delivered.exists {
+            let y = delivered.frame.midY / springboard.frame.height
+            let left = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: y))
+            let right = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: y))
+            left.press(forDuration: 0.1, thenDragTo: right)
+            let defaultOpen = springboard.buttons["Open"].firstMatch
+            if defaultOpen.waitForExistence(timeout: 2) { defaultOpen.tap() }
+        }
+        XCTAssertTrue(app.staticTexts["Opened from the warm system notification."].waitForExistence(timeout: 14),
+                      app.debugDescription)
+        let validated = try await itemNotificationReceipt(at: address)
+        XCTAssertEqual(Set(validated.itemReads.map(\.id)),
+                       Set((["0001", "0002"] + unavailableItems.map { $0.1 }).map { itemPrefix + $0 }))
+        XCTAssertTrue(validated.itemReads.allSatisfy { $0.profile == "manager" && $0.user == "manager" })
+    }
+
+    private struct ItemNotificationReceipt: Decodable {
+        struct Read: Decodable, Equatable {
+            let profile: String
+            let user: String
+            let id: String
+        }
+
+        let openStreams: Int
+        let posts: [[String: Bool]]
+        let calls: [String]
+        let itemReads: [Read]
+
+        var connections: Int { calls.filter { $0 == "manager GET /Moonfin/Settings/Stream" }.count }
+    }
+
+    private func itemNotificationReceipt(at address: URL) async throws -> ItemNotificationReceipt {
+        let (data, _) = try await URLSession.shared.data(from: address.appending(path: "fixture/receipt"))
+        return try JSONDecoder().decode(ItemNotificationReceipt.self, from: data)
+    }
+
+    private func waitForItemNotificationReceipt(at address: URL,
+                                                matching: (ItemNotificationReceipt) -> Bool) async throws -> ItemNotificationReceipt {
+        for _ in 0..<60 {
+            let status = try await itemNotificationReceipt(at: address)
+            if matching(status) { return status }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        throw ReceiptError.timeout
+    }
+
     @MainActor
     func testNotificationCenterDecidesOnlyCurrentAuthorizedPendingRequests() async throws {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_SEERR_REQUEST_ACTION_NOTIFICATIONS_FIXTURE_URL"],

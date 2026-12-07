@@ -98,7 +98,7 @@ final class SeerrNotificationTests: XCTestCase {
         XCTAssertEqual(SeerrNotificationRoute("/seerr/media/19?mediaType=tv"), .media(kind: .tv, id: 19))
         XCTAssertEqual(SeerrNotificationRoute("/seerr/media/19"), .media(kind: .movie, id: 19))
         for candidate in ["https://evil.example/seerr/requests", "//evil.example/seerr/requests",
-                          "/item/19", "/seerr/requests/approve", "/seerr/media/0", "/seerr/media/19/extra",
+                          "/seerr/requests/approve", "/seerr/media/0", "/seerr/media/19/extra",
                           "/seerr/media/19?mediaType=malformed", "/seerr/media/19?mediaType=movie&mediaType=tv"] {
             XCTAssertNil(SeerrNotificationRoute(candidate), candidate)
         }
@@ -161,6 +161,69 @@ final class SeerrNotificationTests: XCTestCase {
         XCTAssertEqual(stream.value(forHTTPHeaderField: "Accept"), "text/event-stream")
         XCTAssertThrowsError(try SeerrNotificationClient(server: server).preferencesRequest())
         XCTAssertThrowsError(try MoonbaseMessageEvents.request(for: server))
+    }
+
+    func testLibraryItemNotificationRoutesRequireSafeProviderIDsAndExactVisibleResponses() throws {
+        let jellyfinID = "a19882409de0491d8ad7208314100001"
+        let jellyfin = try XCTUnwrap(SeerrNotificationRoute("/item/\(jellyfinID)"))
+        let emby = try XCTUnwrap(SeerrNotificationRoute("/item/82364"))
+        let plex = try XCTUnwrap(SeerrNotificationRoute("/item/777"))
+        XCTAssertEqual(jellyfin.itemID(for: .jellyfin), jellyfinID)
+        XCTAssertEqual(emby.itemID(for: .emby), "82364")
+        XCTAssertEqual(plex.itemID(for: .plex), "777")
+        XCTAssertNil(jellyfin.itemID(for: .plex))
+        XCTAssertNil(SeerrNotificationRoute("/item/0")?.itemID(for: .plex))
+        XCTAssertEqual(SeerrNotificationRoute("/item/show-55_2")?.itemID(for: .emby), "show-55_2")
+
+        for path in ["/item/", "/item/777/", "/item/../777", "/item/777/list",
+                     "/item/%2F777", "/item/%2E%2E", "/item/%3777", "/item/\u{202e}777",
+                     "/item/777#open", "/item/777?serverId=other", "/item/777?autoPlay=true",
+                     "https://example.test/item/777", "//example.test/item/777",
+                     "/item/\(String(repeating: "7", count: 129))"] {
+            XCTAssertNil(SeerrNotificationRoute(path), path)
+        }
+
+        func item(_ id: String, _ type: String, missing: Bool = false) throws -> MediaItem {
+            let json: [String: Any] = ["Id": id, "Name": "Fixture Title", "Type": type, "IsMissing": missing]
+            return try JSONDecoder().decode(MediaItem.self, from: JSONSerialization.data(withJSONObject: json))
+        }
+        XCTAssertTrue(jellyfin.acceptsItem(try item(jellyfinID, "Movie"), for: .jellyfin))
+        XCTAssertTrue(emby.acceptsItem(try item("82364", "Episode"), for: .emby))
+        XCTAssertTrue(plex.acceptsItem(try item("777", "Series"), for: .plex))
+        XCTAssertFalse(jellyfin.acceptsItem(try item("different", "Movie"), for: .jellyfin))
+        XCTAssertFalse(emby.acceptsItem(try item("82364", "FutureType"), for: .emby))
+        XCTAssertFalse(plex.acceptsItem(try item("777", "Episode", missing: true), for: .plex))
+        XCTAssertFalse(SeerrNotificationRoute.requests.acceptsItem(try item(jellyfinID, "Movie"), for: .jellyfin))
+    }
+
+    func testLibraryLinkNeedsSeparateMetadataBeforeItCanBecomeARequestAction() throws {
+        let summary = try XCTUnwrap(SeerrNotificationEvent(["kind": "request", "title": "Library request", "route": "/item/777"]))
+        XCTAssertEqual(summary.route?.itemID(for: .plex), "777")
+        XCTAssertNil(summary.requestID)
+        let issue = try XCTUnwrap(SeerrNotificationEvent(["kind": "issue", "title": "Library issue",
+                                                         "route": "/item/777", "requestId": "27"]))
+        XCTAssertEqual(issue.route?.itemID(for: .plex), "777")
+        XCTAssertNil(issue.requestID)
+        let manager = try XCTUnwrap(SeerrNotificationEvent(["kind": "request", "title": "Library request",
+                                                           "route": "/item/777", "requestId": "27"]))
+        XCTAssertEqual(manager.requestID, 27)
+    }
+
+    func testLibraryItemLookupsUseTheActiveMediaProviderInsteadOfItsCompanion() throws {
+        let jellyfin = server(.jellyfin)
+        let emby = server(.emby)
+        let plex = server(.plex)
+        let movie = "a19882409de0491d8ad7208314100001"
+        let jellyfinRequest = try jellyfin.request(for: .detail(movie))
+        let embyRequest = try emby.request(for: .detail("82364"))
+        let plexRequest = try plex.request(for: .detail("777"))
+        XCTAssertEqual(jellyfinRequest.url?.path, "/proxy/Users/viewer/Items/" + movie)
+        XCTAssertEqual(embyRequest.url?.path, "/proxy/Users/viewer/Items/82364")
+        XCTAssertEqual(plexRequest.url?.path, "/proxy/library/metadata/777")
+        XCTAssertTrue(jellyfinRequest.value(forHTTPHeaderField: "Authorization")?.hasPrefix("MediaBrowser ") == true)
+        XCTAssertTrue(embyRequest.value(forHTTPHeaderField: "Authorization")?.hasPrefix("Emby ") == true)
+        XCTAssertEqual(plexRequest.value(forHTTPHeaderField: "X-Plex-Token"), "fixture-token")
+        XCTAssertNil(plexRequest.value(forHTTPHeaderField: "Authorization"))
     }
 
     func testCapabilityRequiresAnEnabledPluginAndSeerr() throws {
@@ -252,6 +315,24 @@ final class SeerrSystemNotificationTests: XCTestCase {
         XCTAssertEqual(payload.decision("approve", authorizedFor: originalScope), .approve)
         XCTAssertNil(payload.route(authorizedFor: replacementScope))
         XCTAssertNil(payload.decision("approve", authorizedFor: replacementScope))
+    }
+
+    func testLibraryItemNotificationDefaultRouteSurvivesOnlyWithinItsCurrentProfileAndCompanion() throws {
+        let endpoint = try PlexMoonbaseEndpoint("https://companion.example.test/gateway")
+        let source = SeerrSystemNotificationScope(accountID: "plex|pms|viewer", seerrUserID: 83,
+                                                  companionURL: endpoint.baseURL)
+        let replacement = SeerrSystemNotificationScope(accountID: source.accountID, seerrUserID: 83,
+                                                       companionURL: URL(string: "https://replacement.example.test"))
+        let otherProfile = SeerrSystemNotificationScope(accountID: "plex|pms|other-viewer", seerrUserID: 83,
+                                                        companionURL: endpoint.baseURL)
+        let event = try XCTUnwrap(SeerrNotificationEvent(["kind": "request", "title": "Library request",
+                                                         "route": "/item/777"]))
+        let request = SeerrSystemNotificationPayload.request(for: event, scope: source, allowRequestActions: true)
+        let payload = try XCTUnwrap(SeerrSystemNotificationPayload(request: request))
+        XCTAssertEqual(payload.route(authorizedFor: source)?.itemID(for: .plex), "777")
+        XCTAssertNil(payload.decision("approve", authorizedFor: source))
+        XCTAssertNil(payload.route(authorizedFor: otherProfile))
+        XCTAssertNil(payload.route(authorizedFor: replacement))
     }
 
     func testRouteLessSummaryStillDeliversAndExternalPayloadCannotOpen() throws {
