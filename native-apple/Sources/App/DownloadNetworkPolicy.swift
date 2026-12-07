@@ -37,6 +37,8 @@ struct DownloadSettingsView: View {
     @AppStorage(DownloadStoragePolicy.limitMBKey) private var storageLimitMB = 0
     @AppStorage(DownloadQueuePolicy.preferenceKey) private var maximumConcurrent = DownloadQueuePolicy.defaultLimit
     @AppStorage(OfflineDownloadQuality.smartDefaultKey) private var smartDefaultQuality = OfflineDownloadQuality.original.rawValue
+    @AppStorage(AutoDownloadPreferences.enabledKey) private var autoDownloadsEnabled = true
+    @AppStorage(AutoDownloadPreferences.keepUnwatchedKey) private var keepUnwatched = AutoDownloadPlanner.defaultKeepUnwatched
 
     private var qualitySelection: Binding<OfflineDownloadQuality> {
         Binding(get: { OfflineDownloadQuality.smartDefault(smartDefaultQuality) }, set: { quality in
@@ -87,6 +89,19 @@ struct DownloadSettingsView: View {
                 }
                 .pickerStyle(.menu)
                 .accessibilityIdentifier("settings.downloads.storageLimit")
+            }
+            Section {
+                Toggle("Auto-download New Episodes", isOn: $autoDownloadsEnabled)
+                    .accessibilityIdentifier("settings.downloads.auto.enabled")
+                Picker("Unwatched Episodes to Keep", selection: $keepUnwatched) {
+                    ForEach(AutoDownloadPreferences.keepUnwatchedChoices, id: \.self) { count in
+                        Text(count == 0 ? String(localized: "Keep All") : count.formatted()).tag(count)
+                    }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("settings.downloads.auto.keepUnwatched")
+            } footer: {
+                Text("Each followed series uses its chosen quality. Pausing Auto-download keeps your followed series and saved episodes.")
             }
         }
         .navigationTitle("Download Settings")

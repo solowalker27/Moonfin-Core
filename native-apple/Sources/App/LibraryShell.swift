@@ -204,27 +204,12 @@ struct MoonfinLibraryShell: View {
                 Text(syncPlay?.error ?? "")
             }
             #if os(iOS)
+            .environment(\.authorizesAutoDownload, authorizesAutoDownload)
             .task(id: scenePhase == .active && kidsModePolicy.allows(.downloads)) {
-                guard kidsModePolicy.allows(.downloads), scenePhase == .active, let session else { return }
-                var wasConnected = false
-                for await connected in OfflineDownloadConnection.changes() {
-                    if connected && !wasConnected {
-                        if session.kind == .plex, let policy = try? await PlexDownloadClient(
-                            server: MediaServer(session: session)
-                        ).isAllowed() {
-                            plexDownloadsAllowed = policy
-                        }
-                        await downloads.refreshOfflinePlaybackProgress(session: session, includeSynced: false)
-                        await downloads.refreshSmartDownloads(session: session)
-                        await downloads.restoreOfflineSubtitles(session: session)
-                    }
-                    wasConnected = connected
-                }
+                await refreshDownloadsOnConnection()
             }
             .task(id: scenePhase == .active && downloads.wifiAvailability == .available) {
-                guard scenePhase == .active, downloads.wifiAvailability == .available, downloads.wifiOnlyEnabled,
-                      kidsModePolicy.allows(.downloads), let session, accounts.active?.accountID == session.accountID else { return }
-                await downloads.refreshSmartDownloads(session: session)
+                await refreshDownloadsOnWiFi()
             }
             .task(id: captionRepairTargets) {
                 guard !captionRepairTargets.isEmpty, let session else { return }
@@ -240,6 +225,38 @@ struct MoonfinLibraryShell: View {
             }
             #endif
     }
+
+    #if os(iOS)
+    private func authorizesAutoDownload(_ candidate: ServerSession) -> Bool {
+        scenePhase == .active && accounts.active == candidate && kidsModePolicy.allows(.downloads)
+    }
+
+    private func refreshDownloadsOnConnection() async {
+        guard kidsModePolicy.allows(.downloads), scenePhase == .active, let session else { return }
+        var wasConnected = false
+        for await connected in OfflineDownloadConnection.changes() {
+            if connected && !wasConnected {
+                if session.kind == .plex, let policy = try? await PlexDownloadClient(
+                    server: MediaServer(session: session)
+                ).isAllowed() {
+                    plexDownloadsAllowed = policy
+                }
+                await downloads.refreshOfflinePlaybackProgress(session: session, includeSynced: false)
+                await downloads.refreshSmartDownloads(session: session)
+                await downloads.refreshFollowedEpisodes(session: session) { authorizesAutoDownload(session) }
+                await downloads.restoreOfflineSubtitles(session: session)
+            }
+            wasConnected = connected
+        }
+    }
+
+    private func refreshDownloadsOnWiFi() async {
+        guard scenePhase == .active, downloads.wifiAvailability == .available, downloads.wifiOnlyEnabled,
+              kidsModePolicy.allows(.downloads), let session, accounts.active?.accountID == session.accountID else { return }
+        await downloads.refreshSmartDownloads(session: session)
+        await downloads.refreshFollowedEpisodes(session: session) { authorizesAutoDownload(session) }
+    }
+    #endif
 
     @ViewBuilder private var playbackSurface: some View {
         #if os(tvOS)

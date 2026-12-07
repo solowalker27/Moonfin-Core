@@ -72,7 +72,7 @@ struct SmartDownloadEpisode: Decodable, Identifiable {
         return Self.serverDate(premiereDate).map { $0 <= date } ?? true
     }
 
-    private static func serverDate(_ value: String?) -> Date? {
+    static func serverDate(_ value: String?) -> Date? {
         guard let value else { return nil }
         let format = Date.ISO8601FormatStyle(includingFractionalSeconds: value.contains("."))
         return try? format.parse(value)
@@ -91,7 +91,7 @@ struct SmartDownloadPlan {
     let toRemove: [String]
 }
 
-struct SmartDownloadStorageHold: Equatable {
+struct AutomaticDownloadStorageHold: Equatable {
     let count: Int
     let firstEpisodeTitle: String
 
@@ -190,19 +190,28 @@ struct SmartDownloadClient {
                                 estimatedBytes: estimate > 0 ? estimate : nil)
     }
 
+    private struct EpisodePage<Episode: Decodable>: Decodable {
+        let items: [Episode]
+        enum CodingKeys: String, CodingKey { case items = "Items" }
+    }
+
     func episodes(for seriesID: String) async throws -> [SmartDownloadEpisode] {
-        struct Page: Decodable {
-            let items: [SmartDownloadEpisode]
-            enum CodingKeys: String, CodingKey { case items = "Items" }
-        }
+        try await episodes(for: seriesID, fields: "MediaSources")
+    }
+
+    func followedEpisodes(for seriesID: String) async throws -> [AutoDownloadEpisode] {
+        try await episodes(for: seriesID, fields: "MediaSources,DateCreated")
+    }
+
+    private func episodes<Episode: Decodable>(for seriesID: String, fields: String) async throws -> [Episode] {
         let request = try server.request(path: ["Shows", seriesID, "Episodes"], query: [
             URLQueryItem(name: "UserId", value: server.session.userID),
             URLQueryItem(name: "EnableUserData", value: "true"),
             URLQueryItem(name: "EnableImages", value: "false"),
-            URLQueryItem(name: "Fields", value: "MediaSources")
+            URLQueryItem(name: "Fields", value: fields)
         ])
         let data = try await server.send(request)
-        return try JSONDecoder().decode(Page.self, from: data).items
+        return try JSONDecoder().decode(EpisodePage<Episode>.self, from: data).items
     }
 }
 

@@ -44,7 +44,9 @@ struct DownloadedMedia: Codable, Identifiable {
     var quality: OfflineDownloadQuality? = nil
     var chapters: [PlaybackChapter]? = nil
     var presentationMetadata: DownloadPresentationMetadata? = nil
+    var automaticKind: AutomaticDownloadKind? = nil
 
+    var isSmartDownload: Bool { automaticallyDownloaded == true && automaticKind != .followedSeries }
     var isBook: Bool { mediaType == "Book" }
 
     func readerBookmarkKey(accountID: String) -> ReaderBookmarkKey {
@@ -98,7 +100,9 @@ final class DownloadLibrary {
         let presentationMetadata: DownloadPresentationMetadata?
         let estimatedBytes: Int64?
         let downloadFileItemID: String?
+        var automaticKind: AutomaticDownloadKind? = nil
 
+        var automation: AutomaticDownloadKind? { automatic ? automaticKind ?? .smart : nil }
         var id: String { "\(accountID)|\(itemID)" }
     }
 
@@ -121,6 +125,8 @@ final class DownloadLibrary {
     private let maximumConcurrent: () -> Int
     private let progressTime: () -> TimeInterval
     private let smartDownloadQuality: () -> OfflineDownloadQuality
+    private let followDownloadsEnabled: () -> Bool
+    private let followKeepUnwatched: () -> Int
     @ObservationIgnored private var transferSamplers: [String: DownloadTransferProgressSampler] = [:]
     @ObservationIgnored private var transferRateExpiry: Task<Void, Never>?
     @ObservationIgnored private var wifiObservation: Task<Void, Never>?
@@ -132,6 +138,8 @@ final class DownloadLibrary {
     private var backgroundAttempts: [String: UUID] = [:]
     private var restoring: Set<UUID> = []
     private var subscriptions: [SmartDownloadSubscription] = []
+    private var followedSubscriptions: [AutoDownloadSubscription] = []
+    private var findingFollowedEpisodes: Set<AutoDownloadSubscription> = []
     private var failedDownloads: [FailedDownload] = []
     private var refreshingAccounts: Set<String> = []
     private var syncingProgressAccounts: Set<String> = []
@@ -140,10 +148,11 @@ final class DownloadLibrary {
     private var repeatedRefreshAccounts: Set<String> = []
     private var playingItems: [String: String] = [:]
     private var recentWatches: [String: [String: Date]] = [:]
-    private var smartErrors: [String: [String: String]] = [:]
-    private var smartStorageHolds: [String: [String: SmartDownloadStorageHold]] = [:]
+    private var automaticErrors: [AutomaticDownloadKind: [String: [String: String]]] = [:]
+    private var automaticStorageHolds: [AutomaticDownloadKind: [String: [String: AutomaticDownloadStorageHold]]] = [:]
     private var index: URL { folder.appendingPathComponent("index.json") }
     private var subscriptionsIndex: URL { folder.appendingPathComponent("smart-downloads.json") }
+    private var autoSubscriptionsIndex: URL { folder.appendingPathComponent("followed-downloads.json") }
     private var failedIndex: URL { folder.appendingPathComponent("failed-downloads.json") }
     private var pendingIndex: URL { folder.appendingPathComponent("pending-downloads.json") }
 
@@ -163,7 +172,14 @@ final class DownloadLibrary {
                   smartDownloadQuality: {
                       OfflineDownloadQuality.smartDefault(UserDefaults.standard.string(forKey: OfflineDownloadQuality.smartDefaultKey))
                   },
-                  availableVolumeBytes: DownloadStoragePolicy.availableVolumeBytes)
+                  availableVolumeBytes: DownloadStoragePolicy.availableVolumeBytes,
+                  followDownloadsEnabled: {
+                      UserDefaults.standard.object(forKey: AutoDownloadPreferences.enabledKey) as? Bool ?? true
+                  },
+                  followKeepUnwatched: {
+                      UserDefaults.standard.object(forKey: AutoDownloadPreferences.keepUnwatchedKey) as? Int
+                        ?? AutoDownloadPlanner.defaultKeepUnwatched
+                  })
     }
 
     init(folder: URL, background: (any BackgroundDownloadTransport)? = nil,
@@ -172,7 +188,9 @@ final class DownloadLibrary {
          maximumConcurrent: @escaping () -> Int = { DownloadQueuePolicy.defaultLimit },
          progressTime: @escaping () -> TimeInterval = { Date.now.timeIntervalSinceReferenceDate },
          smartDownloadQuality: @escaping () -> OfflineDownloadQuality = { .original },
-         availableVolumeBytes: @escaping (URL) -> Int64? = { _ in nil }) {
+         availableVolumeBytes: @escaping (URL) -> Int64? = { _ in nil },
+         followDownloadsEnabled: @escaping () -> Bool = { true },
+         followKeepUnwatched: @escaping () -> Int = { AutoDownloadPlanner.defaultKeepUnwatched }) {
         self.folder = folder
         self.background = background
         self.wifiOnly = wifiOnly
@@ -181,6 +199,8 @@ final class DownloadLibrary {
         self.maximumConcurrent = maximumConcurrent
         self.progressTime = progressTime
         self.smartDownloadQuality = smartDownloadQuality
+        self.followDownloadsEnabled = followDownloadsEnabled
+        self.followKeepUnwatched = followKeepUnwatched
         let fileManager = FileManager.default
         do {
             try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -211,6 +231,14 @@ final class DownloadLibrary {
             }
         } catch {
             self.error = error.localizedDescription
+        }
+        if fileManager.fileExists(atPath: autoSubscriptionsIndex.path) {
+            do {
+                followedSubscriptions = try JSONDecoder().decode([AutoDownloadSubscription].self,
+                                                                  from: Data(contentsOf: autoSubscriptionsIndex))
+            } catch {
+                self.error = error.localizedDescription
+            }
         }
         background?.connect { [weak self] event in self?.receive(event) }
         if let wifiUpdates {
@@ -271,7 +299,7 @@ final class DownloadLibrary {
         }
     }
 
-    private func smartStorageHeadroom() -> Int64? {
+    private func automaticStorageHeadroom() -> Int64? {
         let policy = DownloadStoragePolicy(limitMB: storageLimit())
         return policy.headroom(completedBytes: policy.isLimited ? completedDownloadBytes() : 0,
                                reservations: transferDetails.values.compactMap(\.estimatedBytes),
@@ -335,7 +363,7 @@ final class DownloadLibrary {
     func download(
         itemID: String, title: String, accountID: String, request: URLRequest,
         runtimeTicks: Int64?, mediaType: String, seriesID: String? = nil, automatic: Bool = false,
-        episodeMetadata: DownloadEpisodeMetadata? = nil, mediaSourceID: String? = nil,
+        automaticKind: AutomaticDownloadKind? = nil, episodeMetadata: DownloadEpisodeMetadata? = nil, mediaSourceID: String? = nil,
         quality: OfflineDownloadQuality = .original, useBackgroundTransfer: Bool = true,
         chapters: [PlaybackChapter] = [], coverArtwork: Data? = nil,
         presentationMetadata: DownloadPresentationMetadata? = nil, estimatedBytes: Int64? = nil,
@@ -349,6 +377,7 @@ final class DownloadLibrary {
         if var transfer = transferDetails[id] {
             if !automatic && transfer.automatic {
                 transfer.automatic = false
+                transfer.automaticKind = nil
                 if let attempt = backgroundAttempts[id], var record = pending[attempt] {
                     record.transfer = transfer
                     do { try setPending(record) }
@@ -374,7 +403,7 @@ final class DownloadLibrary {
                                 chapters: savedChapters.isEmpty ? nil : savedChapters,
                                 coverArtwork: AudiobookArtwork.validated(coverArtwork),
                                 presentationMetadata: presentationMetadata, estimatedBytes: estimate,
-                                downloadFileItemID: downloadFileItemID)
+                                downloadFileItemID: downloadFileItemID, automaticKind: automatic ? automaticKind : nil)
         begin(transfer)
         waitingDownloads.append(WaitingDownload(id: id, request: request, useBackgroundTransfer: useBackgroundTransfer))
         startWaitingDownloads()
@@ -409,7 +438,7 @@ final class DownloadLibrary {
             return
         }
         guard admitsStorage(for: transfer) else {
-            holdFollowingSmartDownloads(after: transfer)
+            holdFollowingAutomaticDownloads(after: transfer)
             end(transfer)
             return
         }
@@ -459,22 +488,26 @@ final class DownloadLibrary {
         }
     }
 
-    private func holdFollowingSmartDownloads(after transfer: Transfer) {
+    private func holdFollowingAutomaticDownloads(after transfer: Transfer) {
         let accountID = transfer.accountID
-        guard transfer.automatic, let seriesID = transfer.seriesID,
-              smartSubscription(seriesID: seriesID, accountID: accountID) != nil else { return }
-        // Capacity can change while a batch waits for a slot. Put the
-        // remaining episodes back into the series plan instead of skipping
-        // ahead to a smaller episode after the first storage refusal.
+        guard let kind = transfer.automation, let seriesID = transfer.seriesID else { return }
+        switch kind {
+        case .smart:
+            guard smartSubscription(seriesID: seriesID, accountID: accountID) != nil else { return }
+        case .followedSeries:
+            guard autoDownloadSubscription(seriesID: seriesID, accountID: accountID) != nil else { return }
+        }
+        // Preserve the order of this mode if capacity changed while the
+        // batch waited. Transfers from another rule still own their slots.
         let later = waitingDownloads.compactMap { transferDetails[$0.id] }.filter {
-            $0.accountID == accountID && $0.seriesID == seriesID && $0.automatic
+            $0.accountID == accountID && $0.seriesID == seriesID && $0.automation == kind
         }
         let ids = Set(later.map(\.id))
         waitingDownloads.removeAll { ids.contains($0.id) }
         for episode in later { end(episode) }
-        let alreadyHeld = smartStorageHold(seriesID: seriesID, accountID: accountID)?.count ?? 0
-        let hold = SmartDownloadStorageHold(count: 1 + later.count + alreadyHeld, firstEpisodeTitle: transfer.title)
-        setSmartStorageHold(hold, seriesID: seriesID, accountID: accountID)
+        let alreadyHeld = storageHold(kind: kind, seriesID: seriesID, accountID: accountID)?.count ?? 0
+        let hold = AutomaticDownloadStorageHold(count: 1 + later.count + alreadyHeld, firstEpisodeTitle: transfer.title)
+        setStorageHold(hold, kind: kind, seriesID: seriesID, accountID: accountID)
     }
 
     private func canUseBackgroundTransfer(for request: URLRequest) -> Bool {
@@ -610,7 +643,7 @@ final class DownloadLibrary {
             itemID: transfer.itemID, runtimeTicks: transfer.runtimeTicks, mediaType: transfer.mediaType,
             seriesID: transfer.seriesID, automaticallyDownloaded: transfer.automatic, downloadedAt: .now,
             mediaSourceID: transfer.mediaSourceID, episodeMetadata: transfer.episodeMetadata, quality: transfer.quality,
-            chapters: transfer.chapters, presentationMetadata: transfer.presentationMetadata
+            chapters: transfer.chapters, presentationMetadata: transfer.presentationMetadata, automaticKind: transfer.automaticKind
         )
         let destination = file(for: item)
         let cover = artworkFile(for: item)
@@ -639,15 +672,15 @@ final class DownloadLibrary {
     }
 
     private func recordFailure(_ error: Error, for transfer: Transfer) {
-        let isSmartEpisode = transfer.automatic && transfer.seriesID != nil
-        let reason = !isSmartEpisode && (error as? URLError)?.code == .notConnectedToInternet
+        let isAutomaticEpisode = transfer.automatic && transfer.seriesID != nil
+        let reason = !isAutomaticEpisode && (error as? URLError)?.code == .notConnectedToInternet
             ? "The server is unreachable. Reconnect and try again." : "The download couldn’t be saved."
         recordFailure(reason, for: transfer)
     }
 
     private func recordFailure(_ reason: String, for transfer: Transfer) {
-        if transfer.automatic, let seriesID = transfer.seriesID {
-            smartErrors[transfer.accountID, default: [:]][seriesID] = reason
+        if let kind = transfer.automation, let seriesID = transfer.seriesID {
+            setAutomaticError(reason, kind: kind, seriesID: seriesID, accountID: transfer.accountID)
             return
         }
         error = reason
@@ -819,7 +852,7 @@ final class DownloadLibrary {
     }
 
     func cancel(_ id: String) {
-        if let transfer = transferDetails[id], let seriesID = transfer.seriesID {
+        if let transfer = transferDetails[id], transfer.automation != .followedSeries, let seriesID = transfer.seriesID {
             skipEpisode(transfer.itemID, seriesID: seriesID, accountID: transfer.accountID)
         }
         if let transfer = transferDetails[id] { discardFailure(id, accountID: transfer.accountID) }
@@ -845,7 +878,8 @@ final class DownloadLibrary {
     }
 
     func remove(_ item: DownloadedMedia) {
-        if let itemID = item.itemID, let seriesID = item.seriesID, let accountID = item.accountID {
+        if item.automaticKind != .followedSeries, let itemID = item.itemID,
+           let seriesID = item.seriesID, let accountID = item.accountID {
             skipEpisode(itemID, seriesID: seriesID, accountID: accountID)
         }
         removeFile(item)
@@ -862,6 +896,91 @@ final class DownloadLibrary {
         }
     }
 
+    var autoDownloadsEnabled: Bool { followDownloadsEnabled() }
+
+    func autoDownloadSubscriptions(for accountID: String) -> [AutoDownloadSubscription] {
+        followedSubscriptions.filter { $0.accountID == accountID }
+            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+
+    func autoDownloadSubscription(seriesID: String, accountID: String) -> AutoDownloadSubscription? {
+        followedSubscriptions.first { $0.seriesID == seriesID && $0.accountID == accountID }
+    }
+
+    func autoDownloadError(seriesID: String, accountID: String) -> String? {
+        storageHold(kind: .followedSeries, seriesID: seriesID, accountID: accountID)?.message
+            ?? automaticErrors[.followedSeries]?[accountID]?[seriesID]
+    }
+
+    func checkingFollowedEpisodes(for accountID: String) -> Bool {
+        findingFollowedEpisodes.contains { $0.accountID == accountID }
+    }
+
+    func followNewEpisodes(seriesID: String, title: String, accountID: String,
+                           quality: OfflineDownloadQuality, now: Date = .now) -> Bool {
+        guard !seriesID.isEmpty, !accountID.isEmpty else { return false }
+        if autoDownloadSubscription(seriesID: seriesID, accountID: accountID) != nil { return true }
+        let new = AutoDownloadSubscription(accountID: accountID, seriesID: seriesID, title: title,
+                                           quality: quality, createdAt: now)
+        return saveFollowedSubscriptions(followedSubscriptions + [new])
+    }
+
+    func stopFollowingNewEpisodes(seriesID: String, accountID: String) -> Bool {
+        let remaining = followedSubscriptions.filter { $0.seriesID != seriesID || $0.accountID != accountID }
+        guard saveFollowedSubscriptions(remaining) else { return false }
+        setAutomaticError(nil, kind: .followedSeries, seriesID: seriesID, accountID: accountID)
+        setStorageHold(nil, kind: .followedSeries, seriesID: seriesID, accountID: accountID)
+        return true
+    }
+
+    func refreshFollowedEpisodes(session: ServerSession, onlySeriesID: String? = nil, canContinue: () -> Bool) async {
+        guard session.kind == .jellyfin || session.kind == .emby, autoDownloadsEnabled, !Task.isCancelled, canContinue() else { return }
+        let accountID = session.accountID
+        let client = SmartDownloadClient(server: MediaServer(session: session))
+        let subscriptions = autoDownloadSubscriptions(for: accountID).filter { onlySeriesID == nil || $0.seriesID == onlySeriesID }
+        for subscription in subscriptions {
+            guard autoDownloadsEnabled, !Task.isCancelled, canContinue() else { return }
+            let seriesID = subscription.seriesID
+            guard autoDownloadSubscription(seriesID: seriesID, accountID: accountID) == subscription,
+                  findingFollowedEpisodes.insert(subscription).inserted else { continue }
+            defer { findingFollowedEpisodes.remove(subscription) }
+            if let restriction = networkPolicy.rejection {
+                setAutomaticError(restriction, kind: .followedSeries, seriesID: seriesID, accountID: accountID)
+                continue
+            }
+            do {
+                let episodes = try await client.followedEpisodes(for: seriesID)
+                try Task.checkCancellation()
+                guard autoDownloadsEnabled, canContinue(),
+                      autoDownloadSubscription(seriesID: seriesID, accountID: accountID) == subscription else { continue }
+                setAutomaticError(nil, kind: .followedSeries, seriesID: seriesID, accountID: accountID)
+                let saved = Set(items(for: accountID).compactMap(\.itemID))
+                let inFlight = Set(transferDetails.values.filter { $0.accountID == accountID }.map(\.itemID))
+                let plan = AutoDownloadPlanner.plan(episodes: episodes, followedAt: subscription.createdAt, now: .now,
+                                                    downloadedIDs: saved, inFlightIDs: inFlight, keepUnwatched: followKeepUnwatched())
+                enqueueAutomaticEpisodes(plan.map(\.media), seriesID: seriesID, seriesTitle: subscription.title,
+                                         quality: subscription.quality, kind: .followedSeries, client: client)
+            } catch where Task.isCancelled {
+                return
+            } catch {
+                guard canContinue(),
+                      autoDownloadSubscription(seriesID: seriesID, accountID: accountID) == subscription else { continue }
+                setAutomaticError(error.localizedDescription, kind: .followedSeries, seriesID: seriesID, accountID: accountID)
+            }
+        }
+    }
+
+    private func saveFollowedSubscriptions(_ updated: [AutoDownloadSubscription]) -> Bool {
+        do {
+            try JSONEncoder().encode(updated).write(to: autoSubscriptionsIndex, options: .atomic)
+            followedSubscriptions = updated
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
     func smartSubscriptions(for accountID: String) -> [SmartDownloadSubscription] {
         subscriptions.filter { $0.accountID == accountID }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
@@ -871,16 +990,26 @@ final class DownloadLibrary {
     }
 
     func smartError(seriesID: String, accountID: String) -> String? {
-        smartErrors[accountID]?[seriesID]
+        automaticErrors[.smart]?[accountID]?[seriesID]
     }
 
-    func smartStorageHold(seriesID: String, accountID: String) -> SmartDownloadStorageHold? {
-        smartStorageHolds[accountID]?[seriesID]
+    func smartStorageHold(seriesID: String, accountID: String) -> AutomaticDownloadStorageHold? {
+        storageHold(kind: .smart, seriesID: seriesID, accountID: accountID)
     }
 
-    private func setSmartStorageHold(_ hold: SmartDownloadStorageHold?, seriesID: String, accountID: String) {
-        guard smartStorageHold(seriesID: seriesID, accountID: accountID) != hold else { return }
-        smartStorageHolds[accountID, default: [:]][seriesID] = hold
+    private func storageHold(kind: AutomaticDownloadKind, seriesID: String, accountID: String) -> AutomaticDownloadStorageHold? {
+        automaticStorageHolds[kind]?[accountID]?[seriesID]
+    }
+
+    private func setStorageHold(_ hold: AutomaticDownloadStorageHold?, kind: AutomaticDownloadKind,
+                                seriesID: String, accountID: String) {
+        guard storageHold(kind: kind, seriesID: seriesID, accountID: accountID) != hold else { return }
+        automaticStorageHolds[kind, default: [:]][accountID, default: [:]][seriesID] = hold
+    }
+
+    private func setAutomaticError(_ error: String?, kind: AutomaticDownloadKind, seriesID: String, accountID: String) {
+        guard automaticErrors[kind]?[accountID]?[seriesID] != error else { return }
+        automaticErrors[kind, default: [:]][accountID, default: [:]][seriesID] = error
     }
 
     func setSmartDownloadPlayback(itemID: String?, accountID: String) {
@@ -980,10 +1109,10 @@ final class DownloadLibrary {
     func stopSmartDownloads(seriesID: String, accountID: String) -> Bool {
         let remaining = subscriptions.filter { $0.accountID != accountID || $0.seriesID != seriesID }
         guard saveSubscriptions(remaining) else { return false }
-        smartErrors[accountID]?[seriesID] = nil
-        setSmartStorageHold(nil, seriesID: seriesID, accountID: accountID)
+        setAutomaticError(nil, kind: .smart, seriesID: seriesID, accountID: accountID)
+        setStorageHold(nil, kind: .smart, seriesID: seriesID, accountID: accountID)
         let automatic = transferDetails.values.filter {
-            $0.accountID == accountID && $0.seriesID == seriesID && $0.automatic
+            $0.accountID == accountID && $0.seriesID == seriesID && $0.automation == .smart
         }
         whileHoldingDownloads {
             for transfer in automatic { cancelTransfer(transfer.id) }
@@ -1023,7 +1152,7 @@ final class DownloadLibrary {
                 } catch where Task.isCancelled {
                     return
                 } catch {
-                    smartErrors[accountID, default: [:]][subscription.seriesID] = error.localizedDescription
+                    setAutomaticError(error.localizedDescription, kind: .smart, seriesID: subscription.seriesID, accountID: accountID)
                 }
             }
         } while repeatedRefreshAccounts.contains(accountID)
@@ -1039,7 +1168,7 @@ final class DownloadLibrary {
             guard let id = item.itemID else { return nil }
             return SmartDownloadRecord(
                 id: id, downloadedAt: item.downloadedAt,
-                automatic: item.automaticallyDownloaded == true && item.seriesID == seriesID, kept: item.kept == true
+                automatic: item.isSmartDownload && item.seriesID == seriesID, kept: item.kept == true
             )
         }
         var watched = recentWatches[accountID, default: [:]]
@@ -1055,30 +1184,34 @@ final class DownloadLibrary {
             enabledAt: subscription.enabledAt, playingItemID: playingItems[accountID] ?? playingItemID,
             finishedAt: watched, now: .now
         )
-        if smartError(seriesID: seriesID, accountID: accountID) != nil {
-            smartErrors[accountID]?[seriesID] = nil
-        }
+        setAutomaticError(nil, kind: .smart, seriesID: seriesID, accountID: accountID)
         let removable = Set(plan.toRemove)
         for file in files where file.bookmarkPendingSync != true && file.itemID.map(removable.contains) == true {
             removeFile(file)
         }
-        let quality = smartDownloadQuality()
+        enqueueAutomaticEpisodes(plan.toQueue, seriesID: seriesID, seriesTitle: subscription.title,
+                                 quality: smartDownloadQuality(), kind: .smart, client: client)
+    }
+
+    private func enqueueAutomaticEpisodes(_ episodes: [SmartDownloadEpisode], seriesID: String, seriesTitle: String,
+                                          quality: OfflineDownloadQuality, kind: AutomaticDownloadKind, client: SmartDownloadClient) {
+        let accountID = client.server.session.accountID
         let candidates: [(episode: SmartDownloadEpisode, prepared: SmartDownloadClient.PreparedDownload)] =
-            plan.toQueue.compactMap { episode in
+            episodes.compactMap { episode in
                 do {
                     return (episode, try client.prepareDownload(episode, quality: quality))
                 } catch {
-                    smartErrors[accountID, default: [:]][seriesID] = error.localizedDescription
+                    setAutomaticError(error.localizedDescription, kind: kind, seriesID: seriesID, accountID: accountID)
                     return nil
                 }
             }
-        let headroom = candidates.isEmpty ? nil : smartStorageHeadroom()
+        let headroom = candidates.isEmpty ? nil : automaticStorageHeadroom()
         let estimates = candidates.map { $0.prepared.estimatedBytes }
         let ready = SmartDownloadPlanner.storagePrefixCount(estimates: estimates, headroom: headroom)
         let hold = candidates.dropFirst(ready).first.map {
-            SmartDownloadStorageHold(count: candidates.count - ready, firstEpisodeTitle: $0.episode.title)
+            AutomaticDownloadStorageHold(count: candidates.count - ready, firstEpisodeTitle: $0.episode.title)
         }
-        setSmartStorageHold(hold, seriesID: seriesID, accountID: accountID)
+        setStorageHold(hold, kind: kind, seriesID: seriesID, accountID: accountID)
         guard ready > 0 else { return }
 
         whileHoldingDownloads {
@@ -1086,7 +1219,8 @@ final class DownloadLibrary {
                 download(
                     itemID: episode.id, title: episode.title, accountID: accountID, request: prepared.request,
                     runtimeTicks: episode.runtimeTicks, mediaType: "Episode", seriesID: seriesID, automatic: true,
-                    episodeMetadata: DownloadEpisodeMetadata(seriesName: subscription.title, season: episode.season, episode: episode.number),
+                    automaticKind: kind, episodeMetadata: DownloadEpisodeMetadata(seriesName: seriesTitle,
+                                                                                  season: episode.season, episode: episode.number),
                     mediaSourceID: prepared.mediaSourceID, quality: prepared.quality, useBackgroundTransfer: prepared.useBackgroundTransfer,
                     presentationMetadata: episode.presentationMetadata, estimatedBytes: prepared.estimatedBytes
                 )
@@ -1167,9 +1301,14 @@ struct DownloadsView: View {
     @State private var selection = DownloadCatalog.Selection()
     @State private var filesForConfirmation: [DownloadedMedia] = []
     @State private var askingToDelete = false
+    @Environment(\.authorizesAutoDownload) private var authorizesAutoDownload
 
     private var smartSubscriptions: [SmartDownloadSubscription] {
         library.smartSubscriptions(for: accountID)
+    }
+
+    private var followedSubscriptions: [AutoDownloadSubscription] {
+        library.autoDownloadSubscriptions(for: accountID)
     }
 
     private var transfers: [String] {
@@ -1216,6 +1355,9 @@ struct DownloadsView: View {
                     }
                 }
             }
+            if let session, !followedSubscriptions.isEmpty {
+                AutoDownloadSubscriptionsSection(library: library, session: session, subscriptions: followedSubscriptions)
+            }
             if !failures.isEmpty {
                 Section("Failed Downloads") {
                     ForEach(failures) { item in
@@ -1247,7 +1389,7 @@ struct DownloadsView: View {
             if rows.isEmpty && !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !catalog.items.isEmpty {
                 ContentUnavailableView.search(text: search)
                     .listRowBackground(Color.clear)
-            } else if transfers.isEmpty && catalog.items.isEmpty && smartSubscriptions.isEmpty && failures.isEmpty {
+            } else if transfers.isEmpty && catalog.items.isEmpty && smartSubscriptions.isEmpty && followedSubscriptions.isEmpty && failures.isEmpty {
                 ContentUnavailableView(
                     "No Downloads", systemImage: "arrow.down.circle",
                     description: Text("Download a title to use without an internet connection.")
@@ -1325,6 +1467,7 @@ struct DownloadsView: View {
             if let session {
                 await library.refreshOfflinePlaybackProgress(session: session)
                 await library.refreshSmartDownloads(session: session)
+                await library.refreshFollowedEpisodes(session: session) { authorizesAutoDownload(session) }
             }
         }
     }

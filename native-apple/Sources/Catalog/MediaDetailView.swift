@@ -749,6 +749,7 @@ struct MediaDetailView: View {
                 DocumentPreviewButton(server: server, item: current)
             } else if kidsModePolicy.allows(.download), current.type == "Series" {
                 SmartDownloadControl(library: downloads, session: server.session, series: current)
+                AutoDownloadSeriesControl(library: downloads, session: server.session, series: current)
             }
         }
         #endif
