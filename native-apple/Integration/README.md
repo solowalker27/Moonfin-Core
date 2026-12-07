@@ -312,6 +312,10 @@ Run `python3 native-apple/Integration/run-calendar-countdown-fixture.py` and set
 
 Run `python3 native-apple/Integration/run-admin-media-summary-fixture.py` and set `TEST_RUNNER_MOONFIN_ADMIN_MEDIA_SUMMARY_FIXTURE_URL` to the printed URL. The signed iPhone cases check a real zero, one missing count, a partial fallback failure, and a held response after switching to a regular viewer. Start a fresh fixture for each case to keep the recorded reads independent.
 
+## Administrator Backups fixture
+
+Run `python3 native-apple/Integration/run-admin-backups-fixture.py` and set `TEST_RUNNER_MOONFIN_ADMIN_BACKUPS_FIXTURE_URL` to the printed URL for `MoonfinNativeUITests/AdministrationBackupsUITests`. Start with a clean iPhone simulator and a fresh fixture for each case. The fixture records authorized Jellyfin list and manifest reads, serves absent and deleted archives, and can hold a manifest while the app leaves the administrator profile.
+
 ## Moonbase server messages fixture
 
 Run `python3 native-apple/Integration/run-server-messages-fixture.py` and set `TEST_RUNNER_MOONFIN_SERVER_MESSAGES_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/ServerMessagesUITests`. The fixture authenticates a Jellyfin profile, serves a popup and an inbox-only message, and sends a new broadcast over the settings event stream after the app relaunches.

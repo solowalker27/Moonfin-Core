@@ -25,16 +25,31 @@ struct ServerAdministrationClient: Sendable {
 
     func administrationRequest(
         path: [String], query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil,
-        accept: String = "application/json", contentType: String? = nil, isCurrent: CurrentScope? = nil
+        accept: String = "application/json", contentType: String? = nil, isCurrent: CurrentScope? = nil,
+        notFoundError: (any Error)? = nil
     ) async throws -> Data {
         try await checkScope(isCurrent)
-        guard try await isAdministrator() else { throw MediaServerError.http(403) }
+        let authorized: Bool
+        do {
+            authorized = try await isAdministrator()
+        } catch {
+            try await checkScope(isCurrent)
+            throw error
+        }
         try await checkScope(isCurrent)
+        guard authorized else { throw MediaServerError.http(403) }
         var request = try server.request(path: path, query: query, method: method, body: body)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue(accept, forHTTPHeaderField: "Accept")
         if let contentType { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
-        let data = try await send(request)
+        let data: Data
+        do {
+            data = try await send(request)
+        } catch {
+            try await checkScope(isCurrent)
+            if case MediaServerError.http(404) = error, let notFoundError { throw notFoundError }
+            throw error
+        }
         try await checkScope(isCurrent)
         return data
     }
@@ -464,6 +479,16 @@ struct ServerAdministrationView: View {
                     AdministrationMediaOverview(session: session, revision: mediaOverviewRevision, isCurrent: isCurrent)
                 }
                 Section("Operations") {
+                    if session.kind == .jellyfin, isCurrent() {
+                        NavigationLink { [isCurrent] in
+                            AdministrationBackupsView(
+                                client: JellyfinBackupsClient(session: session),
+                                isCurrent: { @MainActor @Sendable in isCurrent() }
+                            )
+                        } label: {
+                            Label("Backups", systemImage: "archivebox")
+                        }
+                    }
                     let client = ServerAdministrationClient(session: session)
                     NavigationLink {
                         AdministrationActivityView(client: client, session: session)
