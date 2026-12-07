@@ -183,7 +183,12 @@ final class SeerrRecentDiscoveryUITests: XCTestCase {
         XCTAssertTrue(toggle.waitForExistence(timeout: 8), app.debugDescription)
         let value = enabled ? "1" : "0"
         if toggle.value as? String != value {
-            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+            let control = toggle.switches.firstMatch
+            if control.exists {
+                control.tap()
+            } else {
+                toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+            }
         }
         let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: toggle)
         XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 5), .completed, app.debugDescription)
