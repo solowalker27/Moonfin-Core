@@ -53,13 +53,13 @@ struct SeerrTitleNavigation {
     let user: SeerrIssueUser?
     let watchlist: SeerrWatchlistState
 
-    func titleLink(_ title: SeerrTitle) -> some View {
+    func titleLink(_ title: SeerrTitle, identifier: String? = nil) -> some View {
         NavigationLink {
             SeerrTitleView(client: client, initial: title, issueUser: user, sharedWatchlist: watchlist)
         } label: {
             SeerrTitleRow(item: title)
         }
-        .accessibilityIdentifier("seerr.related.item.\(title.id)")
+        .accessibilityIdentifier(identifier ?? "seerr.related.item.\(title.id)")
     }
 }
 

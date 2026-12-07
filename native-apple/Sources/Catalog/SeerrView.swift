@@ -161,6 +161,7 @@ private struct SeerrDiscoveryView: View {
 
     @AppStorage(SeerrDiscoveryPreferences.storageKey) private var preferenceData = Data()
     @State private var feed = Feed.trending
+    @State private var shelvesRefresh = 0
     @State private var movies = SeerrBrowseOptions()
     @State private var series = SeerrBrowseOptions()
     @State private var showsFilters = false
@@ -172,12 +173,13 @@ private struct SeerrDiscoveryView: View {
     @State private var requestID: UUID?
 
     private enum Feed: String, CaseIterable, Identifiable {
-        case trending, recentlyAdded, recentRequests, movies, series, upcomingMovies, upcomingSeries
+        case trending, shelves, recentlyAdded, recentRequests, movies, series, upcomingMovies, upcomingSeries
 
         var id: Self { self }
         var title: String {
             switch self {
             case .trending: "Trending"
+            case .shelves: "Shelves"
             case .recentlyAdded: "Recently Added"
             case .recentRequests: "Recent Requests"
             case .movies: "Movies"
@@ -206,7 +208,7 @@ private struct SeerrDiscoveryView: View {
         func endpoint(options: SeerrBrowseOptions, page: Int) -> SeerrClient.Endpoint? {
             switch self {
             case .trending: .discover(page: page)
-            case .recentlyAdded, .recentRequests: nil
+            case .shelves, .recentlyAdded, .recentRequests: nil
             case .movies: .browse(kind: .movie, options: options, page: page)
             case .series: .browse(kind: .tv, options: options, page: page)
             case .upcomingMovies: .upcoming(kind: .movie, page: page)
@@ -229,6 +231,7 @@ private struct SeerrDiscoveryView: View {
     private var availableFeeds: [Feed] {
         Feed.allCases.filter { source in
             switch source {
+            case .shelves: shelvesAccess != nil
             case .recentlyAdded: issueUser?.canViewRecentlyAdded == true
             case .recentRequests: (issueUser?.id ?? 0) > 0
             default: true
@@ -263,6 +266,12 @@ private struct SeerrDiscoveryView: View {
         account.isCurrent() && !SeerrAccountState.shared.isSignedOut(client.accountScope)
     }
 
+    private var shelvesAccess: SeerrDiscoverShelfAccess? {
+        let state = SeerrAccountState.shared
+        guard account.isCurrent(), !state.blocks(client.accountScope), let issueUser else { return nil }
+        return SeerrDiscoverShelfAccess(client: client, user: issueUser, revision: state.authorizationID(for: client.accountScope))
+    }
+
     var body: some View {
         List {
             if canSearchLibraries {
@@ -280,26 +289,14 @@ private struct SeerrDiscoveryView: View {
                 }
             }
             if query.term.isEmpty { discoverControls }
-            Section(query.term.isEmpty ? feed.title : "Search Results") {
-                ForEach(visibleTitles) { item in
-                    NavigationLink {
-                        SeerrTitleView(client: client, initial: item, issueUser: issueUser, sharedWatchlist: watchlist)
-                    } label: {
-                        SeerrTitleRow(item: item)
-                    }
-                    .accessibilityIdentifier("seerr.discovery.item.\(item.id)")
+            if query.term.isEmpty, feed == .shelves {
+                if let shelvesAccess {
+                    SeerrDiscoverShelvesView(access: shelvesAccess, watchlist: watchlist,
+                                             accountIsCurrent: account.isCurrent, refresh: shelvesRefresh)
+                        .id(shelvesAccess.scope)
                 }
-            }
-            if loading {
-                ProgressView("Loading Titles")
-            } else if let error {
-                Text(error).foregroundStyle(.secondary)
-                Button("Try Again") { reload(page: items.isEmpty ? 1 : nextPage ?? 1) }
-            } else if let nextPage {
-                Button("Load More") { reload(page: nextPage) }
-            } else if visibleTitles.isEmpty {
-                ContentUnavailableView(query.term.isEmpty ? "No Titles" : "No Search Results",
-                                       systemImage: query.term.isEmpty ? "film" : "magnifyingglass")
+            } else {
+                feedTitles
             }
         }
         .onChange(of: availableFeeds) { _, available in
@@ -312,6 +309,7 @@ private struct SeerrDiscoveryView: View {
             nextPage = nil
             error = nil
             loading = true
+            if current.term.isEmpty, current.feed == .shelves { return }
             if !current.term.isEmpty {
                 do { try await Task.sleep(for: .milliseconds(240)) } catch { return }
             }
@@ -320,7 +318,11 @@ private struct SeerrDiscoveryView: View {
         #if os(iOS)
         .refreshable {
             moreTask?.cancel()
-            await load(page: 1, current: query)
+            if query.term.isEmpty, feed == .shelves {
+                shelvesRefresh += 1
+            } else {
+                await load(page: 1, current: query)
+            }
         }
         #endif
         .onDisappear { moreTask?.cancel() }
@@ -330,6 +332,30 @@ private struct SeerrDiscoveryView: View {
                     if kind == .tv { series = options } else { movies = options }
                 }
             }
+        }
+    }
+
+    @ViewBuilder private var feedTitles: some View {
+        Section(query.term.isEmpty ? feed.title : "Search Results") {
+            ForEach(visibleTitles) { item in
+                NavigationLink {
+                    SeerrTitleView(client: client, initial: item, issueUser: issueUser, sharedWatchlist: watchlist)
+                } label: {
+                    SeerrTitleRow(item: item)
+                }
+                .accessibilityIdentifier("seerr.discovery.item.\(item.id)")
+            }
+        }
+        if loading {
+            ProgressView("Loading Titles")
+        } else if let error {
+            Text(error).foregroundStyle(.secondary)
+            Button("Try Again") { reload(page: items.isEmpty ? 1 : nextPage ?? 1) }
+        } else if let nextPage {
+            Button("Load More") { reload(page: nextPage) }
+        } else if visibleTitles.isEmpty {
+            ContentUnavailableView(query.term.isEmpty ? "No Titles" : "No Search Results",
+                                   systemImage: query.term.isEmpty ? "film" : "magnifyingglass")
         }
     }
 
@@ -366,7 +392,7 @@ private struct SeerrDiscoveryView: View {
                 .accessibilityIdentifier("seerr.discovery.filters")
             }
             NavigationLink {
-                SeerrDiscoverSettingsView(accountID: accountID, account: account)
+                SeerrDiscoverSettingsView(accountID: accountID, account: account, shelvesAccess: shelvesAccess)
             } label: {
                 Label("Discover Settings", systemImage: "gearshape")
             }

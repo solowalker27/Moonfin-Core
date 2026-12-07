@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Serve the two Seerr recent Discover feeds for distinct signed Jellyfin viewers."""
 
+import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Event, Lock
 from urllib.parse import parse_qs, urlsplit
 import json
 
@@ -12,6 +14,9 @@ USERS = {
 }
 TITLES = {
     4: {"id": 4, "title": "Trending Sample"},
+    64: {"id": 64, "title": "Adult Trending Result", "adult": True},
+    65: {"id": 65, "title": "Available Trending Result", "mediaInfo": {"status": 5}},
+    90: {"id": 90, "title": "Exact Watchlist Movie Details"},
     74: {"id": 74, "title": "New Library Film", "mediaInfo": {"status": 5}},
     85: {"id": 85, "title": "Own Recent Request", "mediaInfo": {"status": 2}},
     87: {"id": 87, "title": "Another Viewer's Request", "mediaInfo": {"status": 2}},
@@ -25,6 +30,24 @@ REQUESTS = [
 
 
 class Fixture(BaseHTTPRequestHandler):
+    discover_shelves = False
+    hold_watchlist = Event()
+    watchlist_held = Event()
+    watchlist_released = Event()
+    state_lock = Lock()
+    reads = []
+    mutations = []
+
+    def observe(self, username, path, query):
+        with self.state_lock:
+            self.reads.append({"user": username, "path": path, "requestedBy": query.get("requestedBy", [None])[0]})
+
+    def do_DELETE(self):
+        if self.discover_shelves:
+            with self.state_lock:
+                self.mutations.append(f"DELETE {urlsplit(self.path).path}")
+        self.respond({}, 404)
+
     def respond(self, value, status=200):
         body = json.dumps(value).encode()
         self.send_response(status)
@@ -35,6 +58,9 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if urlsplit(self.path).path != "/Users/AuthenticateByName":
+            if self.discover_shelves:
+                with self.state_lock:
+                    self.mutations.append(f"POST {urlsplit(self.path).path}")
             self.respond({}, 404)
             return
         payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
@@ -48,6 +74,20 @@ class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlsplit(self.path)
         path = url.path
+        if self.discover_shelves and path.startswith("/shelf-fixture/"):
+            choice = path.rsplit("/", 1)[-1]
+            if choice == "state":
+                with self.state_lock:
+                    self.respond({"reads": self.reads, "mutations": self.mutations, "held": self.watchlist_held.is_set()})
+            elif choice == "hold":
+                self.hold_watchlist.set()
+                self.respond({"holding": True})
+            elif choice == "release":
+                self.watchlist_released.set()
+                self.respond({"released": True})
+            else:
+                self.respond({}, 404)
+            return
         if path == "/System/Info/Public":
             self.respond({"ServerName": "Seerr Recent Discover Fixture"})
             return
@@ -56,6 +96,8 @@ class Fixture(BaseHTTPRequestHandler):
         if username is None:
             self.respond({}, 401)
             return
+        if self.discover_shelves and path.startswith(ROOT + "/"):
+            self.observe(username, path.removeprefix(ROOT), parse_qs(url.query))
         if path == "/Moonfin/Seerr/Status":
             self.respond({"enabled": True, "authenticated": True, "seerrUserId": USERS[username]["id"]})
         elif path == f"/Users/{username}/Items/Latest":
@@ -66,12 +108,34 @@ class Fixture(BaseHTTPRequestHandler):
         elif path == ROOT + "/auth/me":
             self.respond(USERS[username])
         elif path == ROOT + "/discover/trending":
-            self.respond({"page": 1, "totalPages": 1, "results": [TITLES[4]]})
+            entries = [TITLES[key] for key in ((4, 64, 65) if self.discover_shelves else (4,))]
+            self.respond({"page": 1, "totalPages": 1, "results": entries})
+        elif self.discover_shelves and path == ROOT + "/discover/watchlist":
+            if parse_qs(url.query) != {"page": ["1"]}:
+                self.respond({}, 422)
+                return
+            if username == "reviewer" and self.hold_watchlist.is_set():
+                self.watchlist_held.set()
+                self.watchlist_released.wait(timeout=90)
+            identifier, title = ((90, "Reviewer Watchlist Card") if username == "reviewer"
+                                 else (91, "Viewer Watchlist Card"))
+            try:
+                self.respond({"page": 1, "totalPages": 1, "results": [
+                    {"tmdbId": identifier, "title": title, "mediaType": "movie"},
+                ]})
+            except (BrokenPipeError, ConnectionResetError):
+                pass
         elif path == ROOT + "/media":
             if username != "reviewer" or parse_qs(url.query) != {
                     "filter": ["allavailable"], "sort": ["mediaAdded"], "take": ["15"]}:
                 self.respond({}, 403)
                 return
+            if self.discover_shelves:
+                with self.state_lock:
+                    count = sum(entry["path"] == "/media" for entry in self.reads)
+                if count == 1:
+                    self.respond({}, 503)
+                    return
             self.respond({"results": [
                 {"id": 501, "tmdbId": 74, "mediaType": "movie", "status": 5},
                 {"id": 502, "tmdbId": 81, "mediaType": "tv", "name": "Fallback Library Series", "status": 4},
@@ -94,6 +158,9 @@ class Fixture(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--discover-shelves", action="store_true")
+    Fixture.discover_shelves = parser.parse_args().discover_shelves
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         print(f"MOONFIN_SEERR_RECENT_DISCOVER_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

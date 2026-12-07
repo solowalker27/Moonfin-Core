@@ -1,0 +1,171 @@
+import SwiftUI
+
+struct SeerrDiscoverShelvesView: View {
+    let access: SeerrDiscoverShelfAccess
+    let watchlist: SeerrWatchlistState
+    let accountIsCurrent: @MainActor @Sendable () -> Bool
+    let refresh: Int
+
+    @AppStorage(SeerrDiscoverShelfPreferences.storageKey) private var preferences = Data()
+
+    var body: some View {
+        if access.isCurrent(accountIsCurrent) {
+            let rows = SeerrDiscoverShelfPreferences(data: preferences).eligibleRows(for: access).filter(\.enabled)
+            if rows.isEmpty {
+                ContentUnavailableView("No Shelves Selected", systemImage: "rectangle.stack")
+            } else {
+                ForEach(rows) { row in
+                    SeerrDiscoverShelfPreview(shelf: row.shelf, access: access, watchlist: watchlist,
+                                              accountIsCurrent: accountIsCurrent, refresh: refresh)
+                }
+            }
+        }
+    }
+}
+
+private struct SeerrDiscoverShelfPreview: View {
+    let shelf: SeerrDiscoverShelf
+    let access: SeerrDiscoverShelfAccess
+    let watchlist: SeerrWatchlistState
+    let accountIsCurrent: @MainActor @Sendable () -> Bool
+    let refresh: Int
+
+    private struct Load: Equatable {
+        let access: SeerrDiscoverShelfAccess
+        let refresh: Int
+        let retry: Int
+        let watchlistRevision: Int
+    }
+
+    @AppStorage(SeerrDiscoveryPreferences.storageKey) private var contentPreferences = Data()
+    @State private var result: (load: Load, titles: [SeerrTitle])?
+    @State private var failure: Load?
+    @State private var retry = 0
+
+    private var load: Load {
+        Load(access: access, refresh: refresh, retry: retry, watchlistRevision: shelf == .watchlist ? watchlist.revision : 0)
+    }
+
+    private var navigation: SeerrTitleNavigation {
+        SeerrTitleNavigation(client: access.client, user: access.user, watchlist: watchlist)
+    }
+
+    private var identifier: String { "seerr.discovery.shelf.\(shelf.rawValue)" }
+
+    var body: some View {
+        let request = load
+        let matching = result?.load == request ? result?.titles : nil
+        let source = (matching ?? []).filter { shelf != .watchlist || watchlist.contains($0, fallback: true) }
+        let policy = SeerrDiscoveryPreferences(data: contentPreferences).contentPolicy(accountID: access.scope.account.accountID)
+        let titles = shelf.preview(source, policy: policy)
+        Section {
+            if !titles.isEmpty {
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: CatalogLayout.spacing) {
+                        ForEach(titles) { title in
+                            navigation.titleLink(title, identifier: "\(identifier).\(title.id)")
+                                .frame(width: CatalogLayout.gridMinimum * 1.9, alignment: .leading)
+                        }
+                    }
+                    .scrollTargetLayout()
+                }
+                .scrollIndicators(.hidden)
+                .scrollTargetBehavior(.viewAligned)
+            } else if failure == request {
+                Button("Try Again", systemImage: "arrow.clockwise") { retry += 1 }
+                    .accessibilityIdentifier("\(identifier).retry")
+            } else if matching == nil {
+                ProgressView("Loading Titles")
+            }
+        } header: {
+            if matching == nil || !titles.isEmpty {
+                HStack {
+                    Text(shelf.title)
+                        .accessibilityIdentifier("\(identifier).heading")
+                    if shelf == .watchlist, !titles.isEmpty {
+                        Spacer()
+                        NavigationLink("See All") {
+                            SeerrWatchlistView(client: access.client, issueUser: access.user, watchlist: watchlist)
+                        }
+                        .accessibilityLabel("See All in Your Watchlist")
+                    }
+                }
+            }
+        }
+        .task(id: request) {
+            guard result?.load != request, failure != request, access.isCurrent(accountIsCurrent) else { return }
+            do {
+                let titles = try await shelf.load(using: request.access)
+                guard !Task.isCancelled, request.access.isCurrent(accountIsCurrent), request == load else { return }
+                result = (request, titles)
+            } catch where !Task.isCancelled && request.access.isCurrent(accountIsCurrent) && request == load {
+                failure = request
+            } catch {}
+        }
+    }
+}
+
+struct SeerrDiscoverShelvesEditor: View {
+    let access: SeerrDiscoverShelfAccess
+    let accountIsCurrent: @MainActor @Sendable () -> Bool
+
+    @AppStorage(SeerrDiscoverShelfPreferences.storageKey) private var preferenceData = Data()
+
+    private var preferences: SeerrDiscoverShelfPreferences { SeerrDiscoverShelfPreferences(data: preferenceData) }
+
+    var body: some View {
+        List {
+            if access.isCurrent(accountIsCurrent) {
+                let rows = preferences.eligibleRows(for: access)
+                Section {
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Toggle(isOn: Binding {
+                                preferences.rows(for: access.scope).first { $0.shelf == row.shelf }?.enabled ?? true
+                            } set: { enabled in
+                                update { $0.setEnabled(enabled, shelf: row.shelf, for: access.scope) }
+                            }) {
+                                Text(row.shelf.title)
+                            }
+                            .accessibilityIdentifier("seerr.discovery.shelves.toggle.\(row.shelf.rawValue)")
+                            HStack {
+                                Button("Move Up", systemImage: "arrow.up") {
+                                    guard index > 0 else { return }
+                                    update { $0.move(row.shelf, beside: rows[index - 1].shelf, for: access.scope) }
+                                }
+                                .disabled(index == 0)
+                                .accessibilityIdentifier("seerr.discovery.shelves.move-up.\(row.shelf.rawValue)")
+                                Button("Move Down", systemImage: "arrow.down") {
+                                    guard index + 1 < rows.count else { return }
+                                    update { $0.move(row.shelf, beside: rows[index + 1].shelf, for: access.scope) }
+                                }
+                                .disabled(index + 1 == rows.count)
+                                .accessibilityIdentifier("seerr.discovery.shelves.move-down.\(row.shelf.rawValue)")
+                            }
+                            #if os(iOS)
+                            .buttonStyle(.borderless)
+                            .labelStyle(.iconOnly)
+                            #endif
+                        }
+                    }
+                }
+                Section {
+                    Button("Reset rows to defaults", systemImage: "arrow.counterclockwise") {
+                        update { $0.reset(for: access.scope) }
+                    }
+                    .accessibilityIdentifier("seerr.discovery.shelves.reset")
+                }
+            } else {
+                ContentUnavailableView("Discovery Unavailable", systemImage: "lock")
+            }
+        }
+        .navigationTitle("Discover Shelves")
+    }
+
+    private func update(_ change: (inout SeerrDiscoverShelfPreferences) -> Void) {
+        guard access.isCurrent(accountIsCurrent) else { return }
+        var updated = preferences
+        change(&updated)
+        preferenceData = updated.data
+    }
+}

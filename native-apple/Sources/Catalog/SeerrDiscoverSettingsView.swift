@@ -9,6 +9,7 @@ struct SeerrDiscoverSettingsView: View {
 
     let accountID: String
     let account: Account
+    var shelvesAccess: SeerrDiscoverShelfAccess? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var confirmingSignOut = false
     @State private var signingOut = false
@@ -32,6 +33,14 @@ struct SeerrDiscoverSettingsView: View {
                     if signingOut { ProgressView() }
                     if signOutError { Text("Couldn’t sign out of Seerr.").foregroundStyle(.secondary) }
                 }
+            }
+            if let shelvesAccess, shelvesAccess.isCurrent(account.isCurrent) {
+                NavigationLink {
+                    SeerrDiscoverShelvesEditor(access: shelvesAccess, accountIsCurrent: account.isCurrent)
+                } label: {
+                    Label("Discover Shelves", systemImage: "rectangle.stack")
+                }
+                .accessibilityIdentifier("seerr.discovery.shelves.settings")
             }
             Toggle("Hide Adult Content", systemImage: "eye.slash", isOn: Binding(
                 get: { SeerrDiscoveryPreferences(data: preferenceData).hidesAdultContent(accountID: accountID) },

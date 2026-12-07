@@ -236,6 +236,8 @@ The same fixture covers delayed People results and Live TV searches. It releases
 
 Run `python3 native-apple/Integration/run-seerr-discovery-fixture.py` and set `TEST_RUNNER_MOONFIN_SEERR_DISCOVERY_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/SeerrDiscoveryUITests`. The tests enter Discover through the signed-in Libraries tab, page through the watchlist, add and remove a movie, and filter by genre.
 
+Run `python3 native-apple/Integration/run-seerr-recent-discover-fixture.py --discover-shelves` for the signed Discover Shelves walkthroughs. Set `TEST_RUNNER_MOONFIN_SEERR_RECENT_DISCOVER_FIXTURE_URL` to the printed URL and `TEST_RUNNER_MOONFIN_SEERR_DISCOVER_SHELVES_FIXTURE=1`. The fixture checks local shelf ordering and visibility, retry, scoped requests, exact title navigation, and retirement of a held account response.
+
 Run `python3 native-apple/Integration/run-seerr-details-fixture.py` and set `TEST_RUNNER_MOONFIN_SEERR_DETAILS_FIXTURE_URL` when running `MoonfinNativeUITests/SeerrDetailsUITests`. The signed-in fixture covers regional provider information, a cast member's filmography, and paged recommendations.
 
 Run `python3 native-apple/Integration/run-seerr-shelves-fixture.py` and set `TEST_RUNNER_MOONFIN_SEERR_SHELVES_FIXTURE_URL` when running `MoonfinNativeUITests/SeerrManagedShelvesUITests`. The test browses an administrator-defined shelf over two pages, verifies the blocklist, and pins the shelf to Home.
