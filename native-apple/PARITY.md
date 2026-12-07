@@ -30,6 +30,8 @@ The fixture-based UI suite runs without a media server. The translated scenarios
 
 ## Feature inventory
 
+See the [cross-platform progress inventory](PARITY-INVENTORY.md) for the shipped feature groups, remaining work, and release checkpoint.
+
 | Area | Native implementation | Remaining Flutter coverage |
 | --- | --- | --- |
 | Setup and accounts | Welcome and server connection, Jellyfin and Emby passwords, Jellyfin Quick Connect, Plex link codes and Home profiles, Emby Connect, Silo password and device-code sign-in, household PINs, local discovery, Keychain profiles, Moonbase profile PINs, a shared saved-profile startup policy including Silo, and optional fresh authentication for Jellyfin, Emby and Silo. Plex detects a local Moonbase companion for Games, Watch Parties and server messages, and accepts an explicit address for remote connections and profile PINs. | Broader fresh-authentication policies, client certificate import on Apple TV, encrypted HLS and low-latency HLS. Protected downloads use the scoped foreground transport. |
