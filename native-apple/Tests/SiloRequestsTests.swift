@@ -913,3 +913,119 @@ private actor SiloCancellationTransport {
         (try JSONSerialization.data(withJSONObject: payload), status)
     }
 }
+
+extension SiloRequestsTests {
+    func testDiscoverUsesIndependentTypedFeedsAndFollowsTheExactAdvertisedPage() async throws {
+        let transport = SiloDiscoverTransport()
+        let (client, profile) = try await discoverSession(transport)
+        var movies = SiloRequestDiscoverWindow(feed: .trendingMovies)
+        var series = SiloRequestDiscoverWindow(feed: .trendingSeries)
+        let movieFirst = try await client.discoverRequests(.trendingMovies, page: 1, forProfile: profile)
+        let seriesFirst = try await client.discoverRequests(.trendingSeries, page: 1, forProfile: profile)
+        movies.apply(movieFirst)
+        series.apply(seriesFirst)
+        XCTAssertEqual(movies.items.map(\.id.kind), [.movie])
+        XCTAssertEqual(series.items.map(\.id.kind), [.series])
+        XCTAssertEqual(movies.items.map(\.id.tmdbID), [949])
+        XCTAssertEqual(series.items.map(\.id.tmdbID), [949])
+        XCTAssertEqual(movies.nextPage, 3)
+        XCTAssertEqual(series.nextPage, 2)
+
+        let skipped = try await client.discoverRequests(.trendingMovies, page: try XCTUnwrap(movies.nextPage), forProfile: profile)
+        movies.apply(skipped)
+        XCTAssertEqual(movies.items.map(\.id.tmdbID), [949, 71])
+        XCTAssertNil(movies.nextPage, "A repeated or backward server marker must end this feed.")
+        XCTAssertEqual(series.nextPage, 2)
+        movies.apply(movieFirst)
+        XCTAssertEqual(movies.items.map(\.id.tmdbID), [949, 71])
+        XCTAssertNil(movies.nextPage, "An already consumed response cannot reopen a feed.")
+
+        var popular = SiloRequestDiscoverWindow(feed: .popularSeries)
+        let firstPopular = try await client.discoverRequests(.popularSeries, page: 1, forProfile: profile)
+        popular.apply(firstPopular)
+        XCTAssertEqual(popular.items.map(\.id.tmdbID), [100])
+        XCTAssertTrue(popular.items[0].isInLibrary)
+        XCTAssertNil(popular.nextPage, "An explicit null server marker ends a feed.")
+        let calls = await transport.calls
+        XCTAssertEqual(calls, ["status", "trending_movies:1", "status", "trending_series:1", "status",
+                               "trending_movies:3", "status", "popular_series:1"])
+    }
+
+    func testDiscoverStopsWhenAccessIsRevokedAndRejectsAnUnexpectedReturnedPage() async throws {
+        let transport = SiloDiscoverTransport()
+        let (client, profile) = try await discoverSession(transport)
+        do {
+            _ = try await client.discoverRequests(.popularMovies, page: 2, forProfile: profile)
+            XCTFail("The provider may only return the exact requested page.")
+        } catch SiloClientError.invalidResponse {}
+        await transport.revoke()
+        do {
+            _ = try await client.discoverRequests(.popularMovies, page: 1, forProfile: profile)
+            XCTFail("Revoked scope must stop before fetching a Discover page.")
+        } catch SiloClientError.http(403) {}
+        let calls = await transport.calls
+        XCTAssertEqual(calls, ["status", "popular_movies:2", "status"])
+    }
+
+    private func discoverSession(_ transport: SiloDiscoverTransport) async throws -> (SiloClient, SiloClient.ProfileIdentity) {
+        let client = SiloClient(baseURL: try XCTUnwrap(URL(string: "https://silo.example/root")), deviceID: "fixture") {
+            try await transport.answer($0)
+        }
+        _ = try await client.signIn(username: "fixture", password: "fixture")
+        try await client.selectProfile(.init(id: "family", name: "Family", hasPIN: true, isPrimary: true, isChild: false), pin: "1234")
+        let active = await client.activeProfile
+        return (client, try XCTUnwrap(active))
+    }
+}
+
+private actor SiloDiscoverTransport {
+    private var allowed = true
+    private(set) var calls: [String] = []
+
+    func revoke() { allowed = false }
+
+    func answer(_ request: URLRequest) throws -> (Data, Int) {
+        let url = try XCTUnwrap(request.url)
+        let path = url.path
+        switch path {
+        case "/root/api/v2/auth/login":
+            return (Data(#"{"access_token":"access","refresh_token":"refresh","expires_in":3600,"user":{"id":"7","username":"fixture"}}"#.utf8), 200)
+        case "/root/api/v2/profiles/family/verify-pin":
+            return (Data(#"{"valid":true,"profile_token":"fixture-proof"}"#.utf8), 200)
+        default:
+            break
+        }
+        XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer access")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Profile-Id"), "family")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Profile-Token"), "fixture-proof")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-cache")
+        if path == "/root/api/v2/requests/status" {
+            calls.append("status")
+            return (try JSONSerialization.data(withJSONObject: ["requests_enabled": true, "allowed": allowed]), 200)
+        }
+        let feed = try XCTUnwrap(url.pathComponents.last)
+        XCTAssertEqual(path, "/root/api/v2/requests/discover/" + feed)
+        let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        let page = try XCTUnwrap(query.first?.value)
+        XCTAssertEqual(query, [URLQueryItem(name: "page", value: page)])
+        calls.append(feed + ":" + page)
+        let body: String
+        switch (feed, page) {
+        case ("trending_movies", "1"):
+            body = #"{"page":1,"total_pages":4,"next_page":3,"results":[{"media_type":"movie","tmdb_id":949,"title":"Expedition"},{"media_type":"series","tmdb_id":949,"title":"Wrong feed"},{"media_type":"movie","tmdb_id":949,"title":"Duplicate"}]}"#
+        case ("trending_series", "1"):
+            body = #"{"page":1,"total_pages":2,"results":[{"media_type":"series","tmdb_id":949,"title":"Expedition"}]}"#
+        case ("trending_movies", "3"):
+            body = #"{"page":3,"total_pages":4,"next_page":1,"results":[{"media_type":"movie","tmdb_id":949,"title":"Duplicate spanning pages"},{"media_type":"movie","tmdb_id":71,"title":"Next exact movie"}]}"#
+        case ("popular_series", "1"):
+            body = #"{"page":1,"total_pages":5,"next_page":null,"results":[{"media_type":"series","tmdb_id":100,"title":"Owned Series","library_content_id":"silo-exact"}]}"#
+        case ("popular_movies", "2"):
+            body = #"{"page":1,"total_pages":4,"results":[]}"#
+        default:
+            XCTFail("Unexpected Discover endpoint \(path) page \(page)")
+            throw URLError(.unsupportedURL)
+        }
+        return (Data(body.utf8), 200)
+    }
+}

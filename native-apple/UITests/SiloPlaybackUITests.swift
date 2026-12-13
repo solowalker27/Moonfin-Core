@@ -2210,6 +2210,71 @@ final class SiloPlaybackUITests: XCTestCase {
         XCTAssertEqual(result.rejections, 0)
     }
 
+    @MainActor
+    func testSiloRequestsDiscoverPagesMoviesAndSeriesAndOpensTheExactTitle() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_REQUESTS_DISCOVER_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the local Silo Requests Discover fixture.")
+        }
+        continueAfterFailure = false
+        func receipt() async throws -> SiloRequestsReceipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/requests"))
+            return try JSONDecoder().decode(SiloRequestsReceipt.self, from: data)
+        }
+        let app = signIntoCredentialFixture(at: address)
+        tap(app.buttons["silo.requests.open"])
+        tap(app.buttons["silo.requests.discover.open"])
+        let movie = app.buttons["silo.requests.discover.trending_movies.movie.949"]
+        let series = app.buttons["silo.requests.discover.trending_series.series.949"]
+        XCTAssertTrue(movie.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(series.waitForExistence(timeout: 8), app.debugDescription)
+        let initial = try await receipt()
+        XCTAssertEqual(initial.discoverPages, ["trending_movies": [1], "trending_series": [1]])
+        XCTAssertEqual(initial.details, [])
+
+        let movieMore = app.buttons["silo.requests.discover.trending_movies.more"]
+        let seriesMore = app.buttons["silo.requests.discover.trending_series.more"]
+        tap(movieMore)
+        XCTAssertTrue(app.buttons["silo.requests.discover.trending_movies.movie.71"].waitForExistence(timeout: 8))
+        XCTAssertFalse(movieMore.exists)
+        XCTAssertEqual(app.buttons.matching(identifier: "silo.requests.discover.trending_movies.movie.949").count, 1)
+        let moviesPaged = try await receipt()
+        XCTAssertEqual(moviesPaged.discoverPages, ["trending_movies": [1, 3], "trending_series": [1]])
+        tap(seriesMore)
+        XCTAssertTrue(app.buttons["silo.requests.discover.trending_series.series.77"].waitForExistence(timeout: 8))
+        XCTAssertFalse(seriesMore.exists)
+
+        tap(series)
+        XCTAssertTrue(app.staticTexts["Details of the exact series."].waitForExistence(timeout: 8))
+        tap(app.navigationBars["Heat: The Series"].buttons["BackButton"])
+        let popular = app.segmentedControls["silo.requests.discover.group"].buttons["Popular"]
+        tap(popular)
+        XCTAssertTrue(app.buttons["silo.requests.discover.popular_movies.movie.81"].waitForExistence(timeout: 8))
+        let popularSeries = app.buttons["silo.requests.discover.popular_series.series.82"]
+        XCTAssertTrue(popularSeries.waitForExistence(timeout: 8))
+        let browsing = try await receipt()
+        XCTAssertEqual(browsing.discoverPages, ["trending_movies": [1, 3], "trending_series": [1, 2],
+                                                 "popular_movies": [1], "popular_series": [1]])
+        XCTAssertEqual(browsing.details, ["series:949"])
+        tap(app.segmentedControls["silo.requests.discover.group"].buttons["Trending"])
+        XCTAssertTrue(app.buttons["silo.requests.discover.trending_movies.movie.71"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["silo.requests.discover.trending_series.series.77"].exists)
+        tap(popular)
+        XCTAssertTrue(popularSeries.waitForExistence(timeout: 8))
+
+        var deny = URLRequest(url: address.appendingPathComponent("fixture/deny-requests"))
+        deny.httpMethod = "POST"
+        let (_, response) = try await URLSession.shared.data(for: deny)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        tap(popularSeries)
+        XCTAssertTrue(app.staticTexts["Requests Unavailable"].waitForExistence(timeout: 8), app.debugDescription)
+        let completed = try await receipt()
+        XCTAssertEqual(completed.discoverPages, browsing.discoverPages)
+        XCTAssertEqual(completed.details, ["series:949"])
+        XCTAssertEqual(completed.rejections, 0)
+        XCTAssertEqual(completed.writes, 0)
+    }
+
     private struct SiloRequestsReceipt: Decodable {
         let statusChecks: Int
         let searchPages: [Int]
@@ -2218,6 +2283,7 @@ final class SiloPlaybackUITests: XCTestCase {
         let writes: Int
         let requestedSeasons: [Int]?
         let historyCursors: [String?]?
+        let discoverPages: [String: [Int]]?
         let cancelledRequestID: String?
         let cancellationRecords: [String]?
         let cancellationViewerChecks: Int?

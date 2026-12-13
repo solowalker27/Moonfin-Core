@@ -86,19 +86,18 @@ private struct SiloRequestsSearch: View {
     private var results: some View {
         List {
             if requested == nil {
+                NavigationLink {
+                    SiloRequestsDiscover(client: client, profile: profile, onSessionError: onSessionError, onAccessLost: loseAccess)
+                } label: {
+                    Label("Discover", systemImage: "safari")
+                }
+                .accessibilityIdentifier("silo.requests.discover.open")
                 ContentUnavailableView("Search Requests", systemImage: "magnifyingglass")
             }
             ForEach(titles) { title in
-                NavigationLink {
-                    SiloRequestsDetail(client: client, selectedID: title.id, selectedTitle: title.title, profile: profile,
-                                       allowsSubmission: true, onSessionError: onSessionError, onAccessLost: loseAccess)
-                } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(title.title)
-                        Text(title.id.kind.label).foregroundStyle(.secondary)
-                    }
-                }
-                .accessibilityIdentifier("silo.requests.result." + title.id.accessibilityKey)
+                SiloRequestsTitleLink(client: client, title: title, profile: profile,
+                                      accessibilityID: "silo.requests.result." + title.id.accessibilityKey,
+                                      onSessionError: onSessionError, onAccessLost: loseAccess)
             }
             if isSearching {
                 ProgressView()
@@ -167,6 +166,159 @@ private struct SiloRequestsSearch: View {
             loseAccess()
         } catch {
             guard !Task.isCancelled, await client.activeProfile == profile, requested == search, !onSessionError(error) else { return }
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+private struct SiloRequestsTitleLink: View {
+    let client: SiloClient
+    let title: SiloRequestTitle
+    let profile: SiloClient.ProfileIdentity
+    let accessibilityID: String
+    let onSessionError: (any Error) -> Bool
+    let onAccessLost: () -> Void
+
+    var body: some View {
+        NavigationLink {
+            SiloRequestsDetail(client: client, selectedID: title.id, selectedTitle: title.title, profile: profile,
+                               allowsSubmission: true, onSessionError: onSessionError, onAccessLost: onAccessLost)
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title.title)
+                Text(title.id.kind.label).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityIdentifier(accessibilityID)
+    }
+}
+
+private struct SiloRequestsDiscover: View {
+    private enum Category: String, CaseIterable, Identifiable {
+        case trending, popular
+
+        var id: Self { self }
+        var title: LocalizedStringKey { self == .trending ? "Trending" : "Popular" }
+
+        var feeds: [SiloRequestDiscoverFeed] {
+            switch self {
+            case .trending: [.trendingMovies, .trendingSeries]
+            case .popular: [.popularMovies, .popularSeries]
+            }
+        }
+    }
+
+    let client: SiloClient
+    let profile: SiloClient.ProfileIdentity
+    let onSessionError: (any Error) -> Bool
+    let onAccessLost: () -> Void
+
+    @State private var group = Category.trending
+    @State private var windows: [SiloRequestDiscoverFeed: SiloRequestDiscoverWindow] = [:]
+    @State private var unavailable = false
+
+    var body: some View {
+        content
+            .navigationTitle("Discover")
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if unavailable {
+            ContentUnavailableView("Requests Unavailable", systemImage: "tray")
+        } else {
+            List {
+                Picker("Discover", selection: $group) {
+                    ForEach(Category.allCases) { group in
+                        Text(group.title).tag(group)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("silo.requests.discover.group")
+                ForEach(group.feeds) { feed in
+                    SiloRequestsDiscoverFeedView(client: client, window: window(for: feed), profile: profile,
+                                                 onSessionError: onSessionError, onAccessLost: loseAccess)
+                }
+            }
+        }
+    }
+
+    private func window(for feed: SiloRequestDiscoverFeed) -> Binding<SiloRequestDiscoverWindow> {
+        Binding {
+            windows[feed] ?? SiloRequestDiscoverWindow(feed: feed)
+        } set: { windows[feed] = $0 }
+    }
+
+    private func loseAccess() {
+        unavailable = true
+        windows.removeAll()
+        onAccessLost()
+    }
+}
+
+private struct SiloRequestsDiscoverFeedView: View {
+    private struct PageRequest: Equatable {
+        let page: Int
+        private let attempt = UUID()
+    }
+
+    let client: SiloClient
+    @Binding var window: SiloRequestDiscoverWindow
+    let profile: SiloClient.ProfileIdentity
+    let onSessionError: (any Error) -> Bool
+    let onAccessLost: () -> Void
+
+    @State private var requested: PageRequest?
+    @State private var completed: PageRequest?
+    @State private var errorMessage: String?
+
+    private var title: LocalizedStringKey { window.feed.kind == .movie ? "Movies" : "Series" }
+    private var accessibilityPrefix: String { "silo.requests.discover." + window.feed.rawValue + "." }
+
+    var body: some View {
+        Section(title) {
+            ForEach(window.items) { title in
+                SiloRequestsTitleLink(client: client, title: title, profile: profile,
+                                      accessibilityID: accessibilityPrefix + title.id.accessibilityKey,
+                                      onSessionError: onSessionError, onAccessLost: onAccessLost)
+            }
+            if requested != completed || (window.nextPage == 1 && errorMessage == nil) {
+                ProgressView()
+            } else if let errorMessage, let requested {
+                Text(errorMessage).foregroundStyle(.secondary)
+                Button("Try Again") { self.requested = PageRequest(page: requested.page) }
+            } else if let nextPage = window.nextPage, nextPage > 1 {
+                Button("Load More") { requested = PageRequest(page: nextPage) }
+                    .accessibilityIdentifier(accessibilityPrefix + "more")
+            } else if window.nextPage == nil, window.items.isEmpty {
+                Text("No Titles Available").foregroundStyle(.secondary)
+            }
+        }
+        .task(id: requested) {
+            if let requested {
+                await load(requested)
+            } else if window.nextPage == 1 {
+                requested = PageRequest(page: 1)
+            }
+        }
+    }
+
+    private func load(_ request: PageRequest) async {
+        guard requested == request, completed != request else { return }
+        let feed = window.feed
+        errorMessage = nil
+        defer { if requested == request, !Task.isCancelled { completed = request } }
+        do {
+            let page = try await client.discoverRequests(feed, page: request.page, forProfile: profile)
+            guard !Task.isCancelled, requested == request, await client.activeProfile == profile else { return }
+            window.apply(page)
+        } catch is CancellationError {
+            return
+        } catch SiloClientError.http(403) {
+            guard !Task.isCancelled, requested == request, await client.activeProfile == profile else { return }
+            onAccessLost()
+        } catch {
+            guard !Task.isCancelled, requested == request, await client.activeProfile == profile, !onSessionError(error) else { return }
             errorMessage = error.localizedDescription
         }
     }

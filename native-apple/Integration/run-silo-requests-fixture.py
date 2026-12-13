@@ -65,6 +65,8 @@ class RequestsFixture(BASE["Fixture"]):
             return self.json(record)
         if route.path == "/api/v2/requests/mine" and self.server.history:
             return self.history_page(query)
+        if self.server.discover and route.path.startswith("/api/v2/requests/discover/"):
+            return self.discover_page(route.path.rsplit("/", 1)[-1], query)
         if route.path == "/api/v2/requests/search":
             if query == {"q": ["Heat & Smoke"], "media_type": ["all"], "page": ["1"]}:
                 state["searchPages"].append(1)
@@ -87,6 +89,27 @@ class RequestsFixture(BASE["Fixture"]):
             return self.json({**MOVIE_PAYLOAD, "request": request})
         state["rejections"] += 1
         return self.json({"code": "unexpected_requests_call"}, 422)
+
+    def discover_page(self, feed, query):
+        state = self.server.requests_state
+        movies = {"media_type": "movie", "tmdb_id": 949, "title": "Expedition"}
+        series = {"media_type": "series", "tmdb_id": 949, "title": "Expedition"}
+        pages = {
+            ("trending_movies", "1"): (4, 3, [movies]),
+            ("trending_movies", "3"): (4, 1, [movies, {"media_type": "movie", "tmdb_id": 71, "title": "Skipped to Movie 71"}]),
+            ("trending_series", "1"): (2, 2, [series]),
+            ("trending_series", "2"): (2, None, [{"media_type": "series", "tmdb_id": 77, "title": "Series 77"}]),
+            ("popular_movies", "1"): (1, None, [{"media_type": "movie", "tmdb_id": 81, "title": "Popular Movie 81"}]),
+            ("popular_series", "1"): (1, None, [{"media_type": "series", "tmdb_id": 82, "title": "Popular Series 82"}]),
+        }
+        page = query.get("page", [None])
+        if len(page) != 1 or set(query) != {"page"} or (feed, page[0]) not in pages:
+            state["rejections"] += 1
+            return self.json({"code": "unexpected_discover_page"}, 422)
+        total, following, items = pages[(feed, page[0])]
+        requested = int(page[0])
+        state["discoverPages"].setdefault(feed, []).append(requested)
+        return self.json(dict(page=requested, total_pages=total, next_page=following, results=items))
 
     def history_page(self, query):
         state = self.server.requests_state
@@ -223,6 +246,7 @@ def main():
     parser.add_argument("--movie-submission", action="store_true")
     parser.add_argument("--series-submission", action="store_true")
     parser.add_argument("--history", action="store_true")
+    parser.add_argument("--discover", action="store_true")
     parser.add_argument("--cancel-request", action="store_true")
     parser.add_argument("--lose-response", action="store_true")
     args = parser.parse_args()
@@ -234,6 +258,7 @@ def main():
         server.series_submission = args.series_submission
         server.requested_seasons = []
         server.history = args.history or args.cancel_request
+        server.discover = args.discover
         server.cancel_request = args.cancel_request
         server.request_cancelled = False
         server.history_completed = False
@@ -241,6 +266,8 @@ def main():
         server.requests_state = dict(statusChecks=0, searchPages=[], details=[], rejections=0, writes=0)
         if server.history:
             server.requests_state["historyCursors"] = []
+        if server.discover:
+            server.requests_state["discoverPages"] = {}
         if args.cancel_request:
             server.requests_state.update(cancellationRecords=[], cancellationViewerChecks=0)
         server.enable_subtitles = False

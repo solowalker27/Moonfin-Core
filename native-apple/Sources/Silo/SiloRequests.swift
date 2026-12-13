@@ -276,6 +276,22 @@ private func validatedSeasonNumbers(_ values: [Int]) -> Set<Int>? {
     return Set(values)
 }
 
+enum SiloRequestDiscoverFeed: String, Identifiable, Sendable {
+    case trendingMovies = "trending_movies"
+    case trendingSeries = "trending_series"
+    case popularMovies = "popular_movies"
+    case popularSeries = "popular_series"
+
+    var id: Self { self }
+
+    var kind: SiloRequestTitle.Kind {
+        switch self {
+        case .trendingMovies, .popularMovies: .movie
+        case .trendingSeries, .popularSeries: .series
+        }
+    }
+}
+
 struct SiloRequestsPage: Decodable, Sendable {
     private struct Entry: Decodable {
         let title: SiloRequestTitle?
@@ -286,15 +302,55 @@ struct SiloRequestsPage: Decodable, Sendable {
     private let results: [Entry]
     fileprivate let page: Int
     private let totalPages: Int
+    private let includesNextPage: Bool
+    private let advertisedNextPage: Int?
 
-    enum CodingKeys: String, CodingKey { case results, page, totalPages = "total_pages" }
+    private enum CodingKeys: String, CodingKey {
+        case results, page
+        case totalPages = "total_pages"
+        case advertisedNextPage = "next_page"
+    }
+
+    init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        results = try fields.decode([Entry].self, forKey: .results)
+        page = try fields.decode(Int.self, forKey: .page)
+        totalPages = try fields.decode(Int.self, forKey: .totalPages)
+        includesNextPage = fields.contains(.advertisedNextPage)
+        advertisedNextPage = try? fields.decode(Int.self, forKey: .advertisedNextPage)
+    }
 
     var items: [SiloRequestTitle] {
         var seen = Set<SiloRequestTitle.ID>()
-        return results.compactMap(\.title).filter { !$0.isInLibrary && seen.insert($0.id).inserted }
+        return allTitles.filter { !$0.isInLibrary && seen.insert($0.id).inserted }
     }
 
     var nextPage: Int? { page < totalPages ? page + 1 : nil }
+
+    fileprivate var allTitles: [SiloRequestTitle] { results.compactMap(\.title) }
+
+    fileprivate var nextDiscoverPage: Int? {
+        guard includesNextPage else { return nextPage }
+        guard let advertisedNextPage, advertisedNextPage > page, advertisedNextPage <= totalPages else { return nil }
+        return advertisedNextPage
+    }
+}
+
+struct SiloRequestDiscoverWindow {
+    let feed: SiloRequestDiscoverFeed
+    private(set) var items: [SiloRequestTitle] = []
+    private(set) var nextPage: Int? = 1
+
+    init(feed: SiloRequestDiscoverFeed) {
+        self.feed = feed
+    }
+
+    mutating func apply(_ page: SiloRequestsPage) {
+        guard page.page == nextPage else { return }
+        var seen = Set(items.map(\.id))
+        items += page.allTitles.filter { $0.id.kind == feed.kind && seen.insert($0.id).inserted }
+        nextPage = page.nextDiscoverPage
+    }
 }
 
 struct SiloRequestHistoryEntry: Decodable, Identifiable, Sendable {
@@ -419,6 +475,16 @@ extension SiloClient {
             URLQueryItem(name: "q", value: term), URLQueryItem(name: "media_type", value: "all"),
             URLQueryItem(name: "page", value: String(page)),
         ], fresh: true, forProfile: profile)
+        guard result.page == page else { throw SiloClientError.invalidResponse }
+        return result
+    }
+
+    func discoverRequests(_ feed: SiloRequestDiscoverFeed, page: Int, forProfile profile: ProfileIdentity) async throws -> SiloRequestsPage {
+        guard page > 0 else { throw SiloClientError.invalidItem }
+        try await requireRequests(forProfile: profile)
+        let result: SiloRequestsPage = try await decoded(["requests", "discover", feed.rawValue],
+                                                       query: [URLQueryItem(name: "page", value: String(page))],
+                                                       fresh: true, forProfile: profile)
         guard result.page == page else { throw SiloClientError.invalidResponse }
         return result
     }
