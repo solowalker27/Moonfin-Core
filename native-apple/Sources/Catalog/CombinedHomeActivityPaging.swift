@@ -73,7 +73,7 @@ struct CombinedHomeActivityPaging {
 
     var canLoadMore: Bool { cursors.values.contains { $0.nextOffset != nil } }
 
-    static func supports(_ kind: ServerKind) -> Bool { kind == .jellyfin || kind == .emby }
+    static func supports(_ kind: ServerKind) -> Bool { kind == .jellyfin || kind == .emby || kind == .plex }
 
     mutating func start() -> Request? {
         guard request == nil, canLoadMore else { return nil }

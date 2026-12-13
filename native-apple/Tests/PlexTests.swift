@@ -116,6 +116,12 @@ final class PlexTests: XCTestCase {
         var layout = HomeLayout(data: defaults.data(forKey: HomeLayout.storageKey) ?? Data())
         layout.reset(accountID: session.accountID)
         defaults.set(layout.data, forKey: HomeLayout.storageKey)
+        if environment["MOONFIN_PLEX_HOME_ACTIVITY_PAGING"] == "1" {
+            var visibility = HomeVisibility(data: defaults.data(forKey: "hiddenHomeTitles") ?? Data())
+            visibility.hide(MediaItem(id: "101", name: "Hidden Plex Episode", type: "Episode", seriesID: "900"),
+                            accountID: session.accountID)
+            defaults.set(visibility.data, forKey: "hiddenHomeTitles")
+        }
         let accounts = Accounts(demo: false, defaults: defaults)
         try accounts.add(session)
         XCTAssertEqual(accounts.active, session)

@@ -97,6 +97,8 @@ python3 native-apple/Integration/run-live-jellyfin.py <iphone-udid> --episode-br
 
 Run `python3 native-apple/Integration/run-plex-home-activity-fixture.py` and pass its URL as `TEST_RUNNER_MOONFIN_PLEX_HOME_ACTIVITY_URL`. Set `TEST_RUNNER_MOONFIN_PLEX_HOME_ACTIVITY_SEED=1` and run `PlexTests/testSeedTheSyntheticPlexHomeActivityProfile` on a signed simulator, then run `NativeMediaBarUITests/testPlexHomeActivityOpensDetailsOrPlaysExactAuthorizedParts` on that simulator. The test exercises the Details default, Play immediately, the Open Details action, and playback through the signed-in Plex profile. The fixture checks exact media parts, the saved movie position, the first episode position, the authorized episode queue, and denial before opening media.
 
+Start the fixture with `--paging` and add `TEST_RUNNER_MOONFIN_PLEX_HOME_ACTIVITY_PAGING=1` to the seed and `NativeMediaBarUITests/testCombinedPlexHomePagesBothShelvesForItsAuthorizedProfile` runs. The signed test starts with separate rows, enables the combined shelf, and opens a newly loaded episode through the same Plex profile. Hidden titles and a duplicate across the two activity rows exercise pagination against the raw row counts.
+
 ## Explicit Next Up
 
 Use `python3 native-apple/Integration/run-next-up-fixture.py --hold-stop` and a second instance without the flag. Pass the printed loopback addresses to the signed iPhone UI tests as `TEST_RUNNER_MOONFIN_NEXT_UP_HELD_FIXTURE_URL` and `TEST_RUNNER_MOONFIN_NEXT_UP_DISMISS_FIXTURE_URL`. The fixtures use actual video, a source-matched Jellyfin EDL cut, and separate playback sessions. The tests exercise the off timeout, explicit selection after the edited end, the old Stop receipt, and dismissal with autoplay off.

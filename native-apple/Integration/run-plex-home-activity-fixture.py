@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Serve the Plex activity hub, title authorization, playable parts, and timeline."""
 
+import argparse
 import json
 import re
 import runpy
@@ -27,6 +28,17 @@ SUCCESSOR = {**NEXT, "ratingKey": "82", "title": "Later Plex Episode", "index": 
 SEASON = {"ratingKey": "71", "type": "season", "title": "Season 1", "index": 1, "parentRatingKey": "70"}
 ACTIVITY = [NEXT, RESUME, DENIED, ZERO]
 PLAYABLE = {"41": (RESUME, "410"), "81": (NEXT, "810")}
+PAGED_RESUME = {"ratingKey": "44", "title": "Paged Plex Film", "type": "movie", "viewOffset": 2000}
+PAGED_NEXT = {**NEXT, "ratingKey": "83", "title": "Paged Plex Episode", "index": 3}
+
+
+def paged_activity():
+    fillers = [{**NEXT, "ratingKey": str(key), "grandparentRatingKey": "900", "grandparentTitle": "Hidden Plex Series"}
+               for key in range(101, 134)]
+    resume = [RESUME, *[{**entry, "viewOffset": 1000} for entry in fillers[:17]], PAGED_RESUME]
+    duplicate = {key: value for key, value in RESUME.items() if key != "viewOffset"}
+    upcoming = [NEXT, duplicate, *fillers[17:], PAGED_NEXT]
+    return upcoming + resume
 
 
 class PlexHomeActivity(FIXTURE):
@@ -57,8 +69,8 @@ class PlexHomeActivity(FIXTURE):
 
         if path == BASE + "/hubs/continueWatching/items":
             start = int(query.get("X-Plex-Container-Start", ["0"])[0])
-            size = int(query.get("X-Plex-Container-Size", [str(len(ACTIVITY))])[0])
-            return self.container(ACTIVITY[start:start + size], totalSize=len(ACTIVITY))
+            size = int(query.get("X-Plex-Container-Size", [str(len(self.server.activity))])[0])
+            return self.container(self.server.activity[start:start + size], totalSize=len(self.server.activity))
         if path == BASE + "/library/sections":
             return self.container(Directory=[{"key": "5", "type": "show", "title": "Plex Activity Library"}])
         if path == BASE + "/library/metadata/70/children":
@@ -79,6 +91,8 @@ class PlexHomeActivity(FIXTURE):
                 return self.container([{**title, "Media": [{"id": int(part_id) + 1, "container": "mp4",
                                         "duration": DURATION, "Part": [{"id": int(part_id), "duration": DURATION,
                                         "key": f"/library/parts/{part_id}/fixture.mp4"}]}]}])
+            if item == PAGED_NEXT["ratingKey"]:
+                return self.container([PAGED_NEXT])
         if path in (BASE + "/identity", BASE + "/"):
             return self.container(machineIdentifier="plex-home-activity-server")
         return self.container()
@@ -109,6 +123,9 @@ class PlexHomeActivity(FIXTURE):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--paging", action="store_true", help="Serve two activity pages for the combined shelf.")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="moonfin-plex-home-activity-") as scratch:
         movie = Path(scratch) / "fixture.mp4"
         subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi",
@@ -118,6 +135,7 @@ if __name__ == "__main__":
         with ThreadingHTTPServer(("127.0.0.1", 0), PlexHomeActivity) as server:
             server.lock = Lock()
             server.movie = movie.read_bytes()
+            server.activity = paged_activity() if args.paging else ACTIVITY
             server.playing = {}
             server.parts = []
             server.paths = []

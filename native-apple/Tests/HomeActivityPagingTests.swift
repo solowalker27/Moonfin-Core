@@ -104,7 +104,51 @@ final class HomeActivityPagingTests: XCTestCase {
             XCTAssertTrue(resume.allHTTPHeaderFields?.values.contains(where: { $0.contains("fixture-token") }) == true)
             XCTAssertTrue(next.allHTTPHeaderFields?.values.contains(where: { $0.contains("fixture-token") }) == true)
         }
-        XCTAssertFalse(CombinedHomeActivityPaging.supports(.plex))
+    }
+
+    func testPlexReadsItsOwnSharedHubAndMaintainsIndependentResumeAndNextUpCursors() throws {
+        XCTAssertTrue(CombinedHomeActivityPaging.supports(.plex))
+        let profile = session(kind: .plex)
+        let owner = CombinedHomeActivityPaging.Scope(session: profile, homeRevision: 1)
+        let server = MediaServer(session: profile)
+        let resumed: [[String: Any]] = (1...20).map { [
+            "ratingKey": "\($0)", "title": "Resumed \($0)", "type": "movie", "viewOffset": $0 == 1 ? 0 : 3_000
+        ] }
+        let upcoming: [[String: Any]] = (18...37).map { [
+            "ratingKey": "\($0)", "title": "Upcoming \($0)", "type": "episode"
+        ] }
+        let hub = try JSONSerialization.data(withJSONObject: ["MediaContainer": ["Metadata": upcoming + resumed, "totalSize": 999]])
+        let firstResume = try PlexCatalog.decodePage(hub, endpoint: .resume(startIndex: nil))
+        XCTAssertEqual(firstResume.items.first?.userData?.positionTicks, 0)
+        XCTAssertEqual(firstResume.total, 20)
+        var pager = CombinedHomeActivityPaging(scope: owner, resume: firstResume, nextUp: nil)
+        let first = try XCTUnwrap(pager.start())
+        XCTAssertEqual(first.offsets, [.resume: 18, .nextUp: 0])
+        let firstPages = try Dictionary(uniqueKeysWithValues: first.offsets.map { source, offset in
+            let endpoint = source.endpoint(offset: offset)
+            let request = try server.request(for: endpoint)
+            XCTAssertEqual(request.url?.path, "/media/hubs/continueWatching/items")
+            XCTAssertNil(request.url?.query)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Plex-Token"), profile.token)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Plex-Client-Identifier"), profile.deviceID)
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+            return (source, try PlexCatalog.decodePage(hub, endpoint: endpoint))
+        })
+        pager.finish(first, pages: firstPages, currentScope: owner)
+        XCTAssertEqual(pager.items.count, 35)
+        XCTAssertEqual(pager.items.first { $0.id == "18" }?.name, "Resumed 18")
+        XCTAssertEqual(pager.resumeIDs, Set((1...20).map(String.init)))
+
+        let last = try XCTUnwrap(pager.start())
+        XCTAssertEqual(last.offsets, [.nextUp: 18])
+        let lastPage = try PlexCatalog.decodePage(hub, endpoint: .nextUp(startIndex: 18))
+        let changedToken = session(kind: .plex, token: "replacement-token")
+        let replacement = CombinedHomeActivityPaging.Scope(session: changedToken, homeRevision: 1)
+        pager.finish(last, pages: [.nextUp: lastPage], currentScope: replacement)
+        XCTAssertEqual(pager.items.count, 35)
+        pager.finish(last, pages: [.nextUp: lastPage], currentScope: owner)
+        XCTAssertEqual(pager.items.map(\.id).suffix(2), ["36", "37"])
+        XCTAssertFalse(pager.canLoadMore)
     }
 
     private func page(_ items: [MediaItem], total: Int? = nil, repeatCount: Int = 1) -> MediaPage {
@@ -121,9 +165,9 @@ final class HomeActivityPagingTests: XCTestCase {
         .init(session: session(host: host), homeRevision: revision)
     }
 
-    private func session(host: String = "owner", kind: ServerKind = .jellyfin) -> ServerSession {
+    private func session(host: String = "owner", kind: ServerKind = .jellyfin, token: String = "fixture-token") -> ServerSession {
         ServerSession(baseURL: URL(string: "https://\(host).example.test/media")!, serverName: host, kind: kind,
-                      userID: "fixture", userName: "Fixture Viewer", token: "fixture-token", deviceID: "fixture-device")
+                      userID: "fixture", userName: "Fixture Viewer", token: token, deviceID: "fixture-device")
     }
 
     private func query(_ request: URLRequest) throws -> [String: String] {

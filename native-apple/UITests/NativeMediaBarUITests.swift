@@ -1041,6 +1041,82 @@ final class NativeMediaBarUITests: XCTestCase {
         XCTAssertTrue(final.unauthorized.isEmpty)
     }
 
+    @MainActor
+    func testCombinedPlexHomePagesBothShelvesForItsAuthorizedProfile() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_PLEX_HOME_ACTIVITY_PAGING"] == "1",
+              let address = environment["MOONFIN_PLEX_HOME_ACTIVITY_URL"],
+              let fixture = URL(string: address), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the Plex paging fixture and its seeded profile.")
+        }
+        continueAfterFailure = false
+        let app = launch(arguments: ["-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
+                                     "-alwaysAuthenticateSavedProfiles", "NO", "-mergeOpenServerLibraries", "NO"])
+        let resumeHeading = app.staticTexts["catalog.shelf.heading.builtin:resume"]
+        let nextHeading = app.staticTexts["catalog.shelf.heading.builtin:next"]
+        let more = app.buttons["home.activity.loadMore"]
+        XCTAssertTrue(resumeHeading.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertEqual(resumeHeading.label, "Continue Watching")
+        XCTAssertTrue(nextHeading.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(more.exists)
+
+        tap(app.buttons["home.options"], in: app)
+        tap(app.buttons["Edit Home"], in: app)
+        let merge = app.switches["home.activity.merge"]
+        XCTAssertTrue(merge.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(merge.value as? String, "0")
+        merge.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "1"), object: merge)
+        await fulfillment(of: [enabled], timeout: 5)
+        tap(app.buttons["Done"], in: app)
+
+        XCTAssertTrue(resumeHeading.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(resumeHeading.label, "Continue Watching & Next Up")
+        XCTAssertFalse(nextHeading.exists)
+        let first = app.buttons["catalog.item.41"]
+        let next = app.buttons["catalog.item.81"]
+        let film = app.buttons["catalog.item.44"]
+        let episode = app.buttons["catalog.item.83"]
+        XCTAssertTrue(first.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(next.exists, app.debugDescription)
+        XCTAssertFalse(film.exists)
+        XCTAssertFalse(episode.exists)
+        XCTAssertEqual(app.buttons.matching(identifier: "catalog.item.41").count, 1)
+        let initialX = first.frame.minX
+        let before = try await plexActivityReceipt(fixture)
+        XCTAssertTrue(more.waitForExistence(timeout: 8), "The combined Plex shelf needs a paging control.")
+        tap(more, in: app)
+        XCTAssertTrue(more.waitForNonExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(first.frame.minX, initialX, accuracy: 1)
+
+        let shelf = try XCTUnwrap(app.scrollViews.containing(.button, identifier: "catalog.item.41")
+            .allElementsBoundByIndex.last)
+        let viewport = shelf.frame.intersection(app.frame)
+        XCTAssertFalse(viewport.isEmpty, app.debugDescription)
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let start = origin.withOffset(CGVector(dx: viewport.maxX - app.frame.minX - 32, dy: viewport.midY - app.frame.minY))
+        let end = origin.withOffset(CGVector(dx: viewport.minX - app.frame.minX + 32, dy: viewport.midY - app.frame.minY))
+        for _ in 0..<5 {
+            if episode.exists {
+                let frame = episode.frame
+                if viewport.contains(CGPoint(x: frame.midX, y: frame.midY)) { break }
+            }
+            start.press(forDuration: 0.06, thenDragTo: end)
+        }
+        XCTAssertTrue(film.exists, app.debugDescription)
+        XCTAssertTrue(episode.isHittable, app.debugDescription)
+        XCTAssertLessThan(film.frame.minX, episode.frame.minX)
+        tap(episode, in: app)
+        XCTAssertTrue(app.staticTexts["Paged Plex Episode"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.buttons["playback-close"].exists)
+        let after = try await plexActivityReceipt(fixture)
+        let route = "/plex/hubs/continueWatching/items"
+        XCTAssertGreaterThan(after.paths.filter { $0 == route }.count, before.paths.filter { $0 == route }.count)
+        XCTAssertTrue(after.paths.contains("/plex/library/metadata/83"))
+        XCTAssertTrue(after.playing.isEmpty)
+        XCTAssertTrue(after.unauthorized.isEmpty)
+    }
+
     private struct PlexActivityReceipt: Decodable {
         let playing: [String: Int]
         let parts: [String]
