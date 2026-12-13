@@ -81,6 +81,12 @@ actor SiloClient {
         case uncertain(any Error)
     }
 
+    private enum CancellationAttempt {
+        case checking
+        case settled
+        case uncertain(any Error)
+    }
+
     private var pendingSeriesSubtitleWrites: [SeriesSubtitlePreferenceScope: (id: UUID, work: Task<Void, Never>)] = [:]
     private let deviceID: String
     private let transport: Transport
@@ -93,6 +99,7 @@ actor SiloClient {
     private var refreshTask: Task<SiloCredentials, Error>?
     private var searchCapabilities: (SearchCapabilities, Date)?
     private var requests: [RequestKey: RequestAttempt] = [:]
+    private var requestCancellations: [String: CancellationAttempt] = [:]
     private var deviceChallenge: SiloDeviceChallenge?
     private var pollingChallengeID: UUID?
 
@@ -825,6 +832,7 @@ actor SiloClient {
     private func resetSession() {
         loginGeneration = UUID()
         requests.removeAll()
+        requestCancellations.removeAll()
         tokens = nil
         persistence = nil
         deviceChallenge = nil
@@ -1059,6 +1067,96 @@ extension SiloClient {
             throw SiloClientError.pinRequired
         } catch SiloClientError.signedOut {
             throw SiloClientError.signedOut
+        } catch {
+            return nil
+        }
+    }
+}
+
+
+extension SiloClient {
+    func pendingCancellationIDs(forProfile profile: ProfileIdentity) -> Set<String> {
+        guard activeProfile == profile else { return [] }
+        return Set(requestCancellations.compactMap { id, attempt in
+            if case .uncertain = attempt { return id }
+            return nil
+        })
+    }
+
+    func checkRequestCancellation(_ entry: SiloRequestHistoryEntry, forProfile profile: ProfileIdentity) async throws -> SiloRequestHistoryEntry? {
+        guard activeProfile == profile else { throw CancellationError() }
+        guard case .uncertain = requestCancellations[entry.id] else { return nil }
+        let record = try await verifiedCancellationRecord(entry, forProfile: profile)
+        guard record.status == .cancelled else { return nil }
+        if case .uncertain = requestCancellations[entry.id] { requestCancellations[entry.id] = .settled }
+        return record
+    }
+
+    func cancelOwnedRequest(_ entry: SiloRequestHistoryEntry, forProfile profile: ProfileIdentity) async throws -> SiloRequestHistoryEntry {
+        guard entry.canCancel else { throw SiloClientError.invalidItem }
+        guard activeProfile == profile else { throw CancellationError() }
+        try Task.checkCancellation()
+
+        let generation = loginGeneration
+        let previous = requestCancellations[entry.id]
+        if case .checking = previous { throw SiloRequestCancellationError.inProgress }
+        requestCancellations[entry.id] = .checking
+        var outcome = previous
+        defer { if generation == loginGeneration { requestCancellations[entry.id] = outcome } }
+
+        let record = try await verifiedCancellationRecord(entry, forProfile: profile)
+        if record.status == .cancelled {
+            outcome = .settled
+            return record
+        }
+        guard record.status == .pending else { throw SiloRequestCancellationError.noLongerPending }
+        guard record.seasons == entry.seasons else { throw SiloClientError.invalidResponse }
+        switch previous {
+        case .settled: throw SiloRequestCancellationError.unconfirmed("")
+        case .uncertain(let error): throw error
+        case .checking, nil: break
+        }
+
+        // Once the POST may have been delivered, future attempts can only read this request.
+        var readbackError: any Error = SiloRequestCancellationError.unconfirmed("")
+        outcome = .uncertain(readbackError)
+        do {
+            try await send(["requests", entry.id, "cancel"], method: "POST", body: Data("{}".utf8),
+                           retryUnauthorized: false, forProfile: profile)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch SiloClientError.pinRequired {
+            outcome = nil
+            throw SiloClientError.pinRequired
+        } catch SiloClientError.http(let status) where (400..<500).contains(status) && status != 408 && status != 409 {
+            outcome = nil
+            throw SiloClientError.http(status)
+        } catch SiloClientError.http(409) {
+            readbackError = SiloClientError.http(409)
+        } catch {
+            readbackError = SiloRequestCancellationError.unconfirmed(error.localizedDescription)
+        }
+
+        outcome = .uncertain(readbackError)
+        if let confirmed = try await reconciledCancellation(entry, forProfile: profile) {
+            outcome = .settled
+            return confirmed
+        }
+        throw readbackError
+    }
+
+    private func reconciledCancellation(_ entry: SiloRequestHistoryEntry, forProfile profile: ProfileIdentity) async throws -> SiloRequestHistoryEntry? {
+        do {
+            let record = try await verifiedCancellationRecord(entry, forProfile: profile)
+            return record.status == .cancelled ? record : nil
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch SiloClientError.pinRequired {
+            throw SiloClientError.pinRequired
+        } catch SiloClientError.signedOut {
+            throw SiloClientError.signedOut
+        } catch SiloClientError.http(403) {
+            throw SiloClientError.http(403)
         } catch {
             return nil
         }

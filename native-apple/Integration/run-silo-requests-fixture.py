@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serve the authenticated, read-only Silo Requests search and detail contract."""
+"""Serve the authenticated Silo Requests search, history and explicit writes contract."""
 
 import argparse
 import json
@@ -35,6 +35,13 @@ class RequestsFixture(BASE["Fixture"]):
         if route.path == "/fixture/requests":
             with self.server.requests_lock:
                 return self.json(self.server.requests_state)
+        if self.server.cancel_request and route.path == "/api/v2/account/me" and not route.query:
+            with self.server.requests_lock:
+                if not self.has_profile() or self.headers.get("X-Profile-Id") != "fixture-family":
+                    self.server.requests_state["rejections"] += 1
+                    return self.json({"code": "permission_denied"}, 403)
+                self.server.requests_state["cancellationViewerChecks"] += 1
+                return self.json({"id": "7"})
         if not route.path.startswith("/api/v2/requests/"):
             return super().do_GET()
         with self.server.requests_lock:
@@ -52,6 +59,10 @@ class RequestsFixture(BASE["Fixture"]):
         if not self.server.requests_allowed:
             state["rejections"] += 1
             return self.json({"code": "permission_denied"}, 403)
+        if self.server.cancel_request and route.path == f"/api/v2/requests/{MOVIE_REQUEST_ID}" and not query:
+            record = self.cancellation_record()
+            state["cancellationRecords"].append(record["state"])
+            return self.json(record)
         if route.path == "/api/v2/requests/mine" and self.server.history:
             return self.history_page(query)
         if route.path == "/api/v2/requests/search":
@@ -84,6 +95,9 @@ class RequestsFixture(BASE["Fixture"]):
                  "updated_at": "2026-01-03T03:04:05Z"}
         series = {"id": "request-series", "media_type": "series", "tmdb_id": 949,
                   "title": "History Series", "state": "approved", "seasons": [2, 5]}
+        if self.server.cancel_request and query == {"limit": ["50"]}:
+            state["historyCursors"].append(None)
+            return self.json({"items": [self.cancellation_record(), series], "page": {}})
         if query == {"limit": ["50"]}:
             state["historyCursors"].append(None)
             return self.json({"items": [movie, series], "page": {"next_cursor": HISTORY_CURSOR}})
@@ -94,6 +108,11 @@ class RequestsFixture(BASE["Fixture"]):
             return self.json({"items": [movie, earlier], "page": {"next_cursor": HISTORY_CURSOR}})
         state["rejections"] += 1
         return self.json({"code": "unexpected_history_cursor"}, 422)
+
+    def cancellation_record(self):
+        return {"id": MOVIE_REQUEST_ID, "media_type": "movie", "tmdb_id": 949,
+                "title": "Owned Pending Movie", "requested_by_user_id": "7",
+                "state": "cancelled" if self.server.request_cancelled else "pending"}
 
     def series_detail(self):
         selected = self.server.requested_seasons
@@ -114,6 +133,8 @@ class RequestsFixture(BASE["Fixture"]):
             with self.server.requests_lock:
                 self.server.history_completed = True
                 return self.response(204, b"", "text/plain")
+        if self.server.cancel_request and path == f"/api/v2/requests/{MOVIE_REQUEST_ID}/cancel" and not urlsplit(self.path).query:
+            return self.cancel_owned_request()
         if path == "/api/v2/requests" and self.server.movie_submission:
             return self.submit_movie()
         if path == "/api/v2/requests" and self.server.series_submission:
@@ -121,6 +142,7 @@ class RequestsFixture(BASE["Fixture"]):
         if path == "/api/v2/requests" or path.startswith("/api/v2/requests/"):
             with self.server.requests_lock:
                 self.server.requests_state["writes"] += 1
+                self.server.requests_state["rejections"] += 1
             return self.json({"code": "unexpected_requests_write"}, 422)
         return super().do_POST()
 
@@ -163,9 +185,29 @@ class RequestsFixture(BASE["Fixture"]):
             return self.interrupt_response()
         return self.json({**SERIES, "id": SERIES_REQUEST_ID, "state": "pending", "seasons": body["seasons"]}, 201)
 
-    def interrupt_response(self):
+    def cancel_owned_request(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+        state = self.server.requests_state
+        with self.server.requests_lock:
+            state["writes"] += 1
+            if not self.has_profile() or self.headers.get("X-Profile-Id") != "fixture-family" or not self.server.requests_allowed:
+                state["rejections"] += 1
+                return self.json({"code": "permission_denied"}, 403)
+            if body != {} or state["cancellationRecords"] != ["pending"] or state["cancellationViewerChecks"] != 1:
+                state["rejections"] += 1
+                return self.json({"code": "unverified_cancellation"}, 422)
+            if self.server.request_cancelled:
+                state["rejections"] += 1
+                return self.json({"code": "conflict"}, 409)
+            self.server.request_cancelled = True
+            state["cancelledRequestID"] = MOVIE_REQUEST_ID
+        if self.server.lose_response:
+            return self.interrupt_response(200)
+        return self.json(self.cancellation_record())
+
+    def interrupt_response(self, status=201):
         # Store the request, then interrupt a response whose headers already arrived.
-        self.send_response(201)
+        self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", "160")
         self.end_headers()
@@ -181,6 +223,7 @@ def main():
     parser.add_argument("--movie-submission", action="store_true")
     parser.add_argument("--series-submission", action="store_true")
     parser.add_argument("--history", action="store_true")
+    parser.add_argument("--cancel-request", action="store_true")
     parser.add_argument("--lose-response", action="store_true")
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", args.port), RequestsFixture) as server:
@@ -190,12 +233,16 @@ def main():
         server.movie_requested = False
         server.series_submission = args.series_submission
         server.requested_seasons = []
-        server.history = args.history
+        server.history = args.history or args.cancel_request
+        server.cancel_request = args.cancel_request
+        server.request_cancelled = False
         server.history_completed = False
         server.lose_response = args.lose_response
         server.requests_state = dict(statusChecks=0, searchPages=[], details=[], rejections=0, writes=0)
-        if args.history:
+        if server.history:
             server.requests_state["historyCursors"] = []
+        if args.cancel_request:
+            server.requests_state.update(cancellationRecords=[], cancellationViewerChecks=0)
         server.enable_subtitles = False
         server.enable_remote_subtitles = False
         server.library_navigation = False

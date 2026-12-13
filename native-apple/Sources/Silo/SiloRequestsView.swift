@@ -172,6 +172,12 @@ private struct SiloMyRequests: View {
     @State private var errorMessage: String?
     @State private var failedCursor: String?
     @State private var pageTask: Task<Void, Never>?
+    @State private var cancellationTask: Task<Void, Never>?
+    @State private var pendingCancellations: Set<String> = []
+    @State private var candidate: SiloRequestHistoryEntry?
+    @State private var confirmsCancellation = false
+    @State private var cancellationError: String?
+    @State private var showsCancellationError = false
 
     var body: some View {
         Group {
@@ -180,7 +186,7 @@ private struct SiloMyRequests: View {
             } else {
                 List {
                     ForEach(history.entries, content: row)
-                    if loading {
+                    if loading || cancellationTask != nil {
                         ProgressView()
                     } else if let errorMessage {
                         Text(errorMessage).foregroundStyle(.secondary)
@@ -196,11 +202,56 @@ private struct SiloMyRequests: View {
             }
         }
         .navigationTitle("My Requests")
-        .task { if !loaded { await load(cursor: nil) } }
-        .onDisappear { pageTask?.cancel() }
+        .task {
+            if !loaded {
+                await load(cursor: nil)
+            } else {
+                pendingCancellations = await client.pendingCancellationIDs(forProfile: profile)
+            }
+        }
+        .onDisappear {
+            pageTask?.cancel()
+            cancellationTask?.cancel()
+        }
+        .alert("Cancel Request?", isPresented: $confirmsCancellation, presenting: candidate) { entry in
+            Button("Keep Request", role: .cancel) {}
+            Button("Cancel Request", role: .destructive) { runCancellation(entry, checkingOnly: false) }
+        } message: { entry in
+            Text(entry.title)
+        }
+        .alert("Request Cancellation", isPresented: $showsCancellationError) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            if let cancellationError { Text(cancellationError) }
+        }
     }
 
     private func row(_ entry: SiloRequestHistoryEntry) -> some View {
+        historyLink(entry)
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) { cancellationAction(entry) }
+            .accessibilityActions { cancellationAction(entry) }
+    }
+
+    @ViewBuilder
+    private func cancellationAction(_ entry: SiloRequestHistoryEntry) -> some View {
+        if entry.canCancel {
+            if pendingCancellations.contains(entry.id) {
+                Button("Check Cancellation") { runCancellation(entry, checkingOnly: true) }
+                    .accessibilityIdentifier("silo.requests.history.check-cancellation." + entry.id)
+                    .disabled(loading || cancellationTask != nil)
+            } else {
+                Button("Cancel Request") {
+                    candidate = entry
+                    confirmsCancellation = true
+                }
+                .tint(.red)
+                .accessibilityIdentifier("silo.requests.history.cancel." + entry.id)
+                .disabled(loading || cancellationTask != nil)
+            }
+        }
+    }
+
+    private func historyLink(_ entry: SiloRequestHistoryEntry) -> some View {
         NavigationLink {
             SiloRequestsDetail(client: client, selectedID: entry.titleID, selectedTitle: entry.title, profile: profile,
                                allowsSubmission: false, onSessionError: onSessionError, onAccessLost: loseAccess)
@@ -230,14 +281,16 @@ private struct SiloMyRequests: View {
     }
 
     private func load(cursor: String?) async {
-        guard !loading, !unavailable else { return }
+        guard !loading, !unavailable, cancellationTask == nil else { return }
         loading = true
         errorMessage = nil
         defer { loading = false }
         do {
             let page = try await client.myRequests(cursor: cursor, forProfile: profile)
+            let pending = await client.pendingCancellationIDs(forProfile: profile)
             guard !Task.isCancelled, !unavailable, await client.activeProfile == profile else { return }
             history.apply(page, requestedCursor: cursor)
+            pendingCancellations = pending
             loaded = true
         } catch is CancellationError {
             return
@@ -251,9 +304,52 @@ private struct SiloMyRequests: View {
         }
     }
 
+    private func runCancellation(_ entry: SiloRequestHistoryEntry, checkingOnly: Bool) {
+        candidate = nil
+        guard !unavailable, !loading, cancellationTask == nil else { return }
+        cancellationTask = Task {
+            defer { cancellationTask = nil }
+            do {
+                let record: SiloRequestHistoryEntry
+                if checkingOnly {
+                    guard let confirmed = try await client.checkRequestCancellation(entry, forProfile: profile) else {
+                        throw SiloRequestCancellationError.unconfirmed("")
+                    }
+                    record = confirmed
+                } else {
+                    record = try await client.cancelOwnedRequest(entry, forProfile: profile)
+                }
+                guard !Task.isCancelled, await client.activeProfile == profile else { return }
+                pendingCancellations.remove(entry.id)
+                history.update(record)
+            } catch is CancellationError {
+                return
+            } catch SiloClientError.http(403) {
+                guard !Task.isCancelled, await client.activeProfile == profile else { return }
+                loseAccess()
+            } catch {
+                let pending = await client.pendingCancellationIDs(forProfile: profile)
+                let active = await client.activeProfile
+                guard !Task.isCancelled else { return }
+                if active == nil {
+                    _ = onSessionError(error)
+                    return
+                }
+                guard active == profile, !onSessionError(error) else { return }
+                pendingCancellations = pending
+                cancellationError = error.localizedDescription
+                showsCancellationError = true
+            }
+        }
+    }
+
     private func loseAccess() {
         pageTask?.cancel()
+        cancellationTask?.cancel()
         history = SiloRequestHistory()
+        pendingCancellations = []
+        candidate = nil
+        confirmsCancellation = false
         unavailable = true
         onAccessLost()
     }

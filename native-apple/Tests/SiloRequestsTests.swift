@@ -697,3 +697,219 @@ private actor SiloRequestHistoryTransport {
         (try JSONSerialization.data(withJSONObject: data), 200)
     }
 }
+
+extension SiloRequestsTests {
+    func testOwnedPendingCancellationReconcilesItsLostResponseWithoutPostingAgain() async throws {
+        let transport = SiloCancellationTransport(mode: .lostAfterCancel)
+        let (client, profile) = try await cancellationSession(transport)
+        let pending = try cancellationCandidate()
+        XCTAssertTrue(pending.canCancel)
+        let cancelled = try await client.cancelOwnedRequest(pending, forProfile: profile)
+        XCTAssertEqual(cancelled.id, pending.id)
+        XCTAssertEqual(cancelled.titleID, pending.titleID)
+        XCTAssertEqual(cancelled.status, .cancelled)
+        XCTAssertFalse(cancelled.canCancel)
+        let repeated = try await client.cancelOwnedRequest(pending, forProfile: profile)
+        XCTAssertEqual(repeated.status, .cancelled)
+        let calls = await transport.calls
+        XCTAssertEqual(calls, ["status", "viewer", "record", "cancel", "status", "viewer", "record", "status", "viewer", "record"])
+    }
+
+    func testCancellationRejectsStaleScopeForeignIdentityAndNonpendingStatus() async throws {
+        for mode in [SiloCancellationTransport.Mode.denied, .foreignOwner, .wrongTitle, .wrongRequest, .approved] {
+            let transport = SiloCancellationTransport(mode: mode)
+            let (client, profile) = try await cancellationSession(transport)
+            let pending = try cancellationCandidate()
+            do {
+                _ = try await client.cancelOwnedRequest(pending, forProfile: profile)
+                XCTFail("Only the exact owned, pending record may be canceled.")
+            } catch {}
+            let calls = await transport.calls
+            XCTAssertFalse(calls.contains("cancel"))
+        }
+        let transport = SiloCancellationTransport(mode: .lostAfterCancel)
+        let (client, profile) = try await cancellationSession(transport)
+        let opaque = try cancellationCandidate(id: "history-only")
+        XCTAssertFalse(opaque.canCancel)
+        do {
+            _ = try await client.cancelOwnedRequest(opaque, forProfile: profile)
+            XCTFail("An opaque history ID must not become a cancellation path.")
+        } catch SiloClientError.invalidItem {}
+        let calls = await transport.calls
+        XCTAssertEqual(calls, [])
+    }
+
+    func testUnknownCancellationCanOnlyBeRecheckedWithReads() async throws {
+        let transport = SiloCancellationTransport(mode: .lostWithoutCancel)
+        let (client, profile) = try await cancellationSession(transport)
+        let pending = try cancellationCandidate()
+        for _ in 0..<2 {
+            do {
+                _ = try await client.cancelOwnedRequest(pending, forProfile: profile)
+                XCTFail("Pending after interrupted cancellation is not a successful cancellation.")
+            } catch SiloRequestCancellationError.unconfirmed(_) {}
+        }
+        let needsReadback = await client.pendingCancellationIDs(forProfile: profile)
+        XCTAssertEqual(needsReadback, [pending.id])
+        let checked = try await client.checkRequestCancellation(pending, forProfile: profile)
+        XCTAssertNil(checked)
+        let calls = await transport.calls
+        XCTAssertEqual(calls.filter { $0 == "cancel" }.count, 1)
+        XCTAssertEqual(Array(calls.suffix(3)), ["status", "viewer", "record"])
+    }
+
+    func testCancellationConflictPreservesServerErrorAndDoesNotRepeatPost() async throws {
+        let transport = SiloCancellationTransport(mode: .conflict)
+        let (client, profile) = try await cancellationSession(transport)
+        let pending = try cancellationCandidate()
+        for _ in 0..<2 {
+            do {
+                _ = try await client.cancelOwnedRequest(pending, forProfile: profile)
+                XCTFail("A conflicting provider response has not confirmed cancellation.")
+            } catch SiloClientError.http(409) {}
+        }
+        let calls = await transport.calls
+        XCTAssertEqual(calls.filter { $0 == "cancel" }.count, 1)
+    }
+
+    func testAcceptedCancellationStillRequiresVerifiedReadback() async throws {
+        let transport = SiloCancellationTransport(mode: .acceptedButPending)
+        let (client, profile) = try await cancellationSession(transport)
+        let pending = try cancellationCandidate()
+        do {
+            _ = try await client.cancelOwnedRequest(pending, forProfile: profile)
+            XCTFail("An accepted HTTP response does not verify that the request is canceled.")
+        } catch SiloRequestCancellationError.unconfirmed(_) {}
+        let calls = await transport.calls
+        XCTAssertEqual(calls, ["status", "viewer", "record", "cancel", "status", "viewer", "record"])
+    }
+
+    func testCancellationWaitsForItsOwnProfileAndRejectsConcurrentConfirmation() async throws {
+        let transport = SiloCancellationTransport(mode: .delayedRecord)
+        let (client, profile) = try await cancellationSession(transport)
+        let pending = try cancellationCandidate()
+        let first = Task { try await client.cancelOwnedRequest(pending, forProfile: profile) }
+        await transport.waitForRecordRead()
+        let second: (any Error)?
+        do {
+            _ = try await client.cancelOwnedRequest(pending, forProfile: profile)
+            second = nil
+        } catch {
+            second = error
+        }
+        try await client.selectProfile(.init(id: "other", name: "Other", hasPIN: false, isPrimary: false, isChild: false), pin: nil)
+        await transport.releaseRecordRead()
+
+        guard case .inProgress? = second as? SiloRequestCancellationError else {
+            return XCTFail("Concurrent confirmation must fail before an additional read or write.")
+        }
+        do {
+            _ = try await first.value
+            XCTFail("A record returned to the former profile may never authorize a write.")
+        } catch is CancellationError {}
+        let calls = await transport.calls
+        XCTAssertEqual(calls, ["status", "viewer", "record"])
+    }
+
+    private func cancellationCandidate(id: String = "7390012345678901234") throws -> SiloRequestHistoryEntry {
+        let data = try JSONSerialization.data(withJSONObject: [
+            "id": id, "media_type": "movie", "tmdb_id": 949, "title": "Owned Pending Movie", "state": "pending",
+        ])
+        return try JSONDecoder().decode(SiloRequestHistoryEntry.self, from: data)
+    }
+
+    private func cancellationSession(_ transport: SiloCancellationTransport) async throws -> (SiloClient, SiloClient.ProfileIdentity) {
+        let client = SiloClient(baseURL: try XCTUnwrap(URL(string: "https://silo.example/root")), deviceID: "fixture") {
+            try await transport.answer($0)
+        }
+        _ = try await client.signIn(username: "fixture", password: "fixture")
+        try await client.selectProfile(.init(id: "family", name: "Family", hasPIN: true, isPrimary: true, isChild: false), pin: "1234")
+        let active = await client.activeProfile
+        return (client, try XCTUnwrap(active))
+    }
+}
+
+private actor SiloCancellationTransport {
+    enum Mode: Equatable {
+        case lostAfterCancel, lostWithoutCancel, conflict, denied, foreignOwner, wrongTitle, wrongRequest, approved
+        case acceptedButPending, delayedRecord
+    }
+
+    private let mode: Mode
+    private var cancelled = false
+    private var recordStarted: CheckedContinuation<Void, Never>?
+    private var recordRelease: CheckedContinuation<Void, Never>?
+    private(set) var calls: [String] = []
+
+    init(mode: Mode) { self.mode = mode }
+
+    func waitForRecordRead() async {
+        guard recordRelease == nil else { return }
+        await withCheckedContinuation { recordStarted = $0 }
+    }
+
+    func releaseRecordRead() {
+        recordRelease?.resume()
+        recordRelease = nil
+    }
+
+    func answer(_ request: URLRequest) async throws -> (Data, Int) {
+        let url = try XCTUnwrap(request.url)
+        switch url.path {
+        case "/root/api/v2/auth/login":
+            return try json(["access_token": "access", "refresh_token": "refresh", "expires_in": 3600,
+                             "user": ["id": "7", "username": "fixture"]])
+        case "/root/api/v2/profiles/family/verify-pin":
+            return try json(["valid": true, "profile_token": "fixture-proof"])
+        default:
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer access")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Profile-Id"), "family")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Profile-Token"), "fixture-proof")
+            XCTAssertNil(url.query())
+        }
+        switch url.path {
+        case "/root/api/v2/requests/status":
+            calls.append("status")
+            XCTAssertEqual(request.httpMethod, "GET")
+            return try json(["requests_enabled": true, "allowed": mode != .denied])
+        case "/root/api/v2/account/me":
+            calls.append("viewer")
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-cache")
+            return try json(["id": 7, "username": "fixture"])
+        case "/root/api/v2/requests/7390012345678901234":
+            calls.append("record")
+            if mode == .delayedRecord {
+                await withCheckedContinuation { release in
+                    recordRelease = release
+                    recordStarted?.resume()
+                    recordStarted = nil
+                }
+            }
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-cache")
+            let state = if cancelled { "cancelled" } else if mode == .approved { "approved" } else { "pending" }
+            return try json(["id": mode == .wrongRequest ? "7390012345678901235" : "7390012345678901234",
+                             "media_type": mode == .wrongTitle ? "series" : "movie", "tmdb_id": 949,
+                             "title": "Owned Pending Movie", "requested_by_user_id": mode == .foreignOwner ? "8" : "7",
+                             "state": state, "updated_at": "2026-01-04T03:04:05Z"])
+        case "/root/api/v2/requests/7390012345678901234/cancel":
+            calls.append("cancel")
+            XCTAssertEqual(request.httpMethod, "POST")
+            let body = try XCTUnwrap(request.httpBody)
+            let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            XCTAssertTrue(payload.isEmpty)
+            if mode == .conflict { return try json(["code": "conflict"], status: 409) }
+            if mode == .acceptedButPending { return (Data(), 204) }
+            if mode == .lostAfterCancel { cancelled = true }
+            throw URLError(.networkConnectionLost)
+        default:
+            XCTFail("Unexpected Silo cancellation endpoint \(url.path)")
+            throw URLError(.unsupportedURL)
+        }
+    }
+
+    private func json(_ payload: [String: Any], status: Int = 200) throws -> (Data, Int) {
+        (try JSONSerialization.data(withJSONObject: payload), status)
+    }
+}

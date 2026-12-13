@@ -2119,6 +2119,60 @@ final class SiloPlaybackUITests: XCTestCase {
         XCTAssertEqual(receipt.writes, 0)
     }
 
+    @MainActor
+    func testSiloCancelsOnlyTheConfirmedOwnedRequestAndReconcilesLostResponse() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_CANCEL_REQUEST_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the local Silo Requests cancellation fixture.")
+        }
+        continueAfterFailure = false
+        func receipt() async throws -> SiloRequestsReceipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/requests"))
+            return try JSONDecoder().decode(SiloRequestsReceipt.self, from: data)
+        }
+        let app = signIntoCredentialFixture(at: address)
+        tap(app.buttons["silo.requests.open"])
+        let history = app.buttons["silo.requests.history.open"]
+        tap(history)
+        let id = "7390012345678901234"
+        let movie = app.buttons["silo.requests.history.row." + id]
+        let approvedSeries = app.buttons["silo.requests.history.row.request-series"]
+        XCTAssertTrue(movie.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(movie.label.contains("Pending"), movie.debugDescription)
+        XCTAssertTrue(approvedSeries.label.contains("Approved"), approvedSeries.debugDescription)
+
+        let cancel = app.buttons["silo.requests.history.cancel." + id]
+        movie.swipeLeft()
+        tap(cancel)
+        let confirmation = app.alerts["Cancel Request?"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5), app.debugDescription)
+        let beforeConfirmation = try await receipt()
+        XCTAssertEqual(beforeConfirmation.writes, 0)
+        tap(confirmation.buttons["Keep Request"])
+        let retained = try await receipt()
+        XCTAssertEqual(retained.writes, 0)
+
+        movie.swipeLeft()
+        tap(cancel)
+        tap(confirmation.buttons["Cancel Request"])
+        let cancelled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "Cancelled"),
+                                                  object: movie)
+        await fulfillment(of: [cancelled], timeout: 12)
+        XCTAssertTrue(approvedSeries.label.contains("Approved"))
+        XCTAssertFalse(cancel.exists)
+        tap(app.navigationBars["My Requests"].buttons["BackButton"])
+        tap(history)
+        XCTAssertTrue(movie.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(movie.label.contains("Cancelled"), movie.debugDescription)
+
+        let result = try await receipt()
+        XCTAssertEqual(result.writes, 1)
+        XCTAssertEqual(result.cancelledRequestID, id)
+        XCTAssertEqual(result.cancellationRecords, ["pending", "cancelled"])
+        XCTAssertEqual(result.cancellationViewerChecks, 2)
+        XCTAssertEqual(result.rejections, 0)
+    }
+
     private struct SiloRequestsReceipt: Decodable {
         let statusChecks: Int
         let searchPages: [Int]
@@ -2127,6 +2181,9 @@ final class SiloPlaybackUITests: XCTestCase {
         let writes: Int
         let requestedSeasons: [Int]?
         let historyCursors: [String?]?
+        let cancelledRequestID: String?
+        let cancellationRecords: [String]?
+        let cancellationViewerChecks: Int?
     }
 
     private struct SiloPeopleReceipt: Decodable {

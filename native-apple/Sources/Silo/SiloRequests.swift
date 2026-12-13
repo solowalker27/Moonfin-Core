@@ -253,6 +253,19 @@ enum SiloRequestSubmissionError: LocalizedError {
     }
 }
 
+enum SiloRequestCancellationError: LocalizedError {
+    case inProgress, noLongerPending, notOwned, unconfirmed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .inProgress: "This request is already being checked."
+        case .noLongerPending: "Only pending requests can be canceled."
+        case .notOwned: "Only the account that made this request can cancel it."
+        case .unconfirmed(let reason): "Moonfin couldn’t confirm whether Silo canceled the request. \(reason)"
+        }
+    }
+}
+
 private func validatedSiloRequestID(_ value: String) -> String? {
     guard value.utf8.allSatisfy({ (48...57).contains($0) }), (UInt64(value) ?? 0) > 0 else { return nil }
     return value
@@ -291,8 +304,15 @@ struct SiloRequestHistoryEntry: Decodable, Identifiable, Sendable {
     let status: SiloRequestTitle.Status?
     let seasons: [Int]
     let updatedAt: Date?
+    let requesterID: String?
 
-    private enum CodingKeys: String, CodingKey { case id, title, state, seasons, updatedAt = "updated_at" }
+    var canCancel: Bool { status == .pending && validatedSiloRequestID(id) != nil }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, state, seasons
+        case updatedAt = "updated_at"
+        case requesterID = "requested_by_user_id"
+    }
 
     init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -303,6 +323,7 @@ struct SiloRequestHistoryEntry: Decodable, Identifiable, Sendable {
             throw SiloClientError.invalidResponse
         }
         status = try? fields.decode(SiloRequestTitle.Status.self, forKey: .state)
+        requesterID = (try? fields.identifier(forKey: .requesterID)).flatMap(validatedSiloRequestID)
         let numbers = (try? fields.decode([Int].self, forKey: .seasons)) ?? []
         seasons = titleID.kind == .series ? Set(numbers.filter { $0 >= 0 }).sorted() : []
         updatedAt = (try? fields.decode(String.self, forKey: .updatedAt)).flatMap { raw in
@@ -338,6 +359,11 @@ struct SiloRequestHistory {
     private(set) var entries: [SiloRequestHistoryEntry] = []
     private(set) var nextCursor: String?
     private var consumedCursors = Set<String>()
+
+    mutating func update(_ entry: SiloRequestHistoryEntry) {
+        guard let index = entries.firstIndex(where: { $0.id == entry.id && $0.titleID == entry.titleID }) else { return }
+        entries[index] = entry
+    }
 
     mutating func apply(_ page: SiloRequestHistoryPage, requestedCursor: String?) {
         if let requestedCursor {
@@ -404,6 +430,30 @@ extension SiloClient {
                                                        fresh: true, forProfile: profile)
         guard result.id == id else { throw SiloClientError.invalidResponse }
         return result
+    }
+
+    func verifiedCancellationRecord(_ entry: SiloRequestHistoryEntry, forProfile profile: ProfileIdentity) async throws -> SiloRequestHistoryEntry {
+        struct Viewer: Decodable {
+            let id: String
+
+            private enum CodingKeys: String, CodingKey { case id }
+
+            init(from decoder: any Decoder) throws {
+                let fields = try decoder.container(keyedBy: CodingKeys.self)
+                guard let id = validatedSiloRequestID(try fields.identifier(forKey: .id)) else {
+                    throw SiloClientError.invalidResponse
+                }
+                self.id = id
+            }
+        }
+
+        guard entry.canCancel else { throw SiloClientError.invalidItem }
+        try await requireRequests(forProfile: profile)
+        let viewer: Viewer = try await decoded(["account", "me"], fresh: true, forProfile: profile)
+        let record: SiloRequestHistoryEntry = try await decoded(["requests", entry.id], fresh: true, forProfile: profile)
+        guard record.id == entry.id, record.titleID == entry.titleID else { throw SiloClientError.invalidResponse }
+        guard record.requesterID == viewer.id else { throw SiloRequestCancellationError.notOwned }
+        return record
     }
 
     private func requireRequests(forProfile profile: ProfileIdentity) async throws {
