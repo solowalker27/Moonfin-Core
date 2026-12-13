@@ -20,6 +20,7 @@ final class AetherCompatibilityPlayback {
     private(set) var position: Double = 0
     private(set) var hasFirstFrame = false
     private(set) var paused = false
+    private(set) var isPlaying = false
 
     init() throws { engine = try AetherEngine() }
 
@@ -29,9 +30,21 @@ final class AetherCompatibilityPlayback {
     }
 
     func sample() {
-        position = engine.sourceTime
+        let sourceTime = engine.sourceTime
+        if sourceTime.isFinite { position = max(0, sourceTime) }
         hasFirstFrame = engine.hasFirstFrameReadyForDisplay
         paused = engine.state == .paused
+        isPlaying = engine.state == .playing && !engine.isSeeking
+    }
+
+    var duration: Double? {
+        let duration = engine.duration
+        return duration.isFinite && duration > 0 ? duration : nil
+    }
+
+    func timelineSample(rate: Double) -> VideoPlaybackTimelineSample? {
+        guard hasFirstFrame, engine.sourceTimeFollowsPicture, let duration else { return nil }
+        return VideoPlaybackTimelineSample(position: min(position, duration), duration: duration, seekRange: 0...duration, rate: rate)
     }
 }
 

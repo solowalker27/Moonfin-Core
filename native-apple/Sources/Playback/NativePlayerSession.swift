@@ -41,6 +41,7 @@ final class NativePlayerSession {
 
     var compatibilityHasFirstFrame: Bool { compatibilityPlayback?.hasFirstFrame == true }
     var compatibilityIsPaused: Bool { compatibilityPlayback?.paused == true }
+    var compatibilityIsPlaying: Bool { compatibilityPlayback?.isPlaying == true }
 
     var canUseCompatibilityPlayback: Bool {
         guard let stream, let base = request.serverURL, request.localURL == nil,
@@ -145,6 +146,9 @@ final class NativePlayerSession {
     #endif
 
     var navigationDuration: Double? {
+        #if MOONFIN_AETHER_COMPATIBILITY
+        if let playback = compatibilityPlayback { return playback.duration }
+        #endif
         let duration = timeline.duration ?? player.currentItem?.duration.seconds
         guard let duration, duration.isFinite, duration > 0 else { return nil }
         return duration
@@ -1317,6 +1321,9 @@ final class NativePlayerSession {
     }
 
     private var currentMediaTime: Double {
+        #if MOONFIN_AETHER_COMPATIBILITY
+        if let playback = compatibilityPlayback { return playback.position }
+        #endif
         let position = currentTime + timeline.offset
         return min(position, timeline.duration ?? position)
     }

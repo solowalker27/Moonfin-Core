@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Negotiate synthetic Jellyfin sources and record authenticated playback handoffs."""
 
+import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -166,18 +167,25 @@ class Fixture(BaseHTTPRequestHandler):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--video-timeline", action="store_true",
+                        help="Use a longer compatibility stream while retaining the provider’s original duration metadata")
+    args = parser.parse_args()
     demo = Path(__file__).resolve().parents[1] / "Resources" / "Demo.mp4"
     with TemporaryDirectory(prefix="moonfin-aether-matroska.") as folder:
         matroska = Path(folder) / "clip.mkv"
-        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(demo),
-                        "-c", "copy", str(matroska)], check=True)
+        inputs = ["-stream_loop", "10"] if args.video_timeline else []
+        limit = ["-t", "180"] if args.video_timeline else []
+        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", *inputs, "-i", str(demo),
+                        *limit, "-c", "copy", str(matroska)], check=True)
         with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
             server.matroska = matroska.read_bytes()
             server.mp4 = demo.read_bytes()
             server.lock = Lock()
             server.items = {item: {"events": [], "mediaFetches": 0, "matroskaProfiles": [],
                                    "requestedSources": [], "editChecks": []} for item in (ORDINARY, EDITED)}
-            print(f"MOONFIN_AETHER_COMPATIBILITY_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
+            key = "MOONFIN_AETHER_TIMELINE_FIXTURE_URL" if args.video_timeline else "MOONFIN_AETHER_COMPATIBILITY_FIXTURE_URL"
+            print(f"{key}=http://127.0.0.1:{server.server_address[1]}", flush=True)
             server.serve_forever()
 
 

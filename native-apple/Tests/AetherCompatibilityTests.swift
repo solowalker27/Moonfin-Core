@@ -68,9 +68,11 @@ final class AetherCompatibilityTests: XCTestCase {
             player.compatibilityHasFirstFrame && player.navigationPosition > 0.25
         }
         XCTAssertEqual(player.resolvedPlaySessionID, "fixture-play-session")
+        XCTAssertGreaterThan(player.navigationDuration ?? 0, 0)
+        XCTAssertTrue(player.compatibilityIsPlaying)
 
         player.setCompatibilityPlaying(false)
-        try await wait("Aether did not pause.") { player.compatibilityIsPaused }
+        try await wait("Aether did not pause.") { player.compatibilityIsPaused && !player.compatibilityIsPlaying }
         await player.seekFromNavigation(to: 5)
         try await wait("Aether did not seek to the source timestamp.") {
             player.compatibilityIsPaused && abs(player.navigationPosition - 5) < 0.75

@@ -327,7 +327,8 @@ struct NativePlayerView: View {
             .padding(.trailing, session.request.isAudio ? 56 : 0)
             .padding(.top, usesPictureInPictureSurface ? 44 : 0)
             #if os(iOS)
-            .playbackChromeVisibility(showsPlayerActions && !showsPrimarySubtitleDelay)
+            .modifier(NativePlayerActionVisibility(visible: showsPlayerActions && !showsPrimarySubtitleDelay,
+                                                   usesCompatibilityPlayback: hasCompatibilityPlayback))
             .simultaneousGesture(TapGesture().onEnded { actionChrome.reveal() },
                                  including: usesPictureInPictureSurface ? .all : .none)
             #else
@@ -368,7 +369,8 @@ struct NativePlayerView: View {
             }
             .padding()
             #if os(iOS)
-            .playbackChromeVisibility(showsPlayerActions)
+            .modifier(NativePlayerActionVisibility(visible: showsPlayerActions,
+                                                   usesCompatibilityPlayback: hasCompatibilityPlayback))
             .simultaneousGesture(TapGesture().onEnded { actionChrome.reveal() },
                                  including: usesPictureInPictureSurface ? .all : .none)
             #endif
@@ -389,23 +391,9 @@ struct NativePlayerView: View {
                 MoonbaseWatchPartyControls(playback: watchParty)
             }
             #if MOONFIN_AETHER_COMPATIBILITY
-            if session.compatibilityPlayback != nil, !session.isLoading, session.prompt == nil {
-                HStack {
-                    Button(playbackSkips.backward.title(for: .backward), systemImage: playbackSkips.backward.symbol(for: .backward)) {
-                        Task { await session.seekRelative(by: playbackSkips.offset(for: .backward)) }
-                    }
-                    Button(session.compatibilityIsPaused ? "Play" : "Pause",
-                           systemImage: session.compatibilityIsPaused ? "play.fill" : "pause.fill") {
-                        session.togglePlayback()
-                    }
-                    .accessibilityIdentifier("playback.compatibility.toggle")
-                    Button(playbackSkips.forward.title(for: .forward), systemImage: playbackSkips.forward.symbol(for: .forward)) {
-                        Task { await session.seekRelative(by: playbackSkips.offset(for: .forward)) }
-                    }
-                }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.glass)
-                .padding()
+            if hasCompatibilityPlayback, showsPlayerActions,
+               !session.isLoading, !session.isFinished, session.prompt == nil {
+                compatibilityTransport
             }
             #endif
         }
@@ -431,6 +419,11 @@ struct NativePlayerView: View {
             .onChange(of: keepsPlayerActionsVisible) { _, keepsVisible in
                 if keepsVisible { actionChrome.reveal() }
             }
+            #if MOONFIN_AETHER_COMPATIBILITY
+            .onChange(of: session.compatibilityIsPlaying) { _, playing in
+                if hasCompatibilityPlayback && !playing { actionChrome.reveal() }
+            }
+            #endif
             .task(id: keyboardAvailable ? keyboardFocusRequest : nil) {
                 guard keyboardAvailable else {
                     playerKeyboardFocused = false
@@ -678,7 +671,7 @@ struct NativePlayerView: View {
 
     private func revealPlayerActions() {
         #if os(iOS)
-        if usesPictureInPictureSurface { actionChrome.reveal() }
+        if usesPictureInPictureSurface || hasCompatibilityPlayback { actionChrome.reveal() }
         #endif
     }
 
@@ -712,10 +705,36 @@ struct NativePlayerView: View {
         .accessibilityIdentifier("playback.streamingQuality")
     }
 
+    #if MOONFIN_AETHER_COMPATIBILITY
+    private var compatibilityTransport: some View {
+        HStack {
+            Button(playbackSkips.backward.title(for: .backward), systemImage: playbackSkips.backward.symbol(for: .backward)) {
+                revealPlayerActions()
+                Task { await session.seekRelative(by: playbackSkips.offset(for: .backward)) }
+            }
+            Button(session.compatibilityIsPaused ? "Play" : "Pause",
+                   systemImage: session.compatibilityIsPaused ? "play.fill" : "pause.fill") {
+                revealPlayerActions()
+                session.togglePlayback()
+            }
+            .accessibilityIdentifier("playback.compatibility.toggle")
+            Button(playbackSkips.forward.title(for: .forward), systemImage: playbackSkips.forward.symbol(for: .forward)) {
+                revealPlayerActions()
+                Task { await session.seekRelative(by: playbackSkips.offset(for: .forward)) }
+            }
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.glass)
+        .padding()
+    }
+    #endif
+
     @ViewBuilder private var playbackSurface: some View {
         #if MOONFIN_AETHER_COMPATIBILITY
         if session.compatibilityPlayback != nil {
             AetherCompatibilityVideoSurface(session: session)
+                .contentShape(Rectangle())
+                .onTapGesture { playerSurfaceInteracted(.videoTap) }
         } else {
             nativePlaybackSurface
         }
@@ -754,7 +773,7 @@ struct NativePlayerView: View {
 
     #if os(iOS)
     private var keepsPlayerActionsVisible: Bool {
-        !usesPictureInPictureSurface || voiceOverEnabled || session.isLoading || session.isFinished
+        (!usesPictureInPictureSurface && !hasCompatibilityPlayback) || voiceOverEnabled || session.isLoading || session.isFinished
             || session.prompt != nil || session.subtitleError != nil || session.liveRecoveryAttempt != nil
             || showsNavigation || showsPlaybackInformation || showsPrimarySubtitleDelay || showsLiveChannels
             || showsLiveGuide || subtitleDownload != nil || channelSwitch != nil || channelError != nil
@@ -764,19 +783,28 @@ struct NativePlayerView: View {
     private var showsPlayerActions: Bool { keepsPlayerActionsVisible || actionChrome.isVisible }
 
     private var showsVideoTimeline: Bool {
-        usesPictureInPictureSurface && !session.request.isLive && !session.isLoading && !session.isFinished
+        (usesPictureInPictureSurface || hasCompatibilityPlayback) && !session.request.isLive && !session.isLoading && !session.isFinished
             && session.prompt == nil && session.request.cinemaPreroll == nil
             && showsPlayerActions && !showsPrimarySubtitleDelay
     }
 
     private func videoTimelineSample() -> VideoPlaybackTimelineSample? {
+        #if MOONFIN_AETHER_COMPATIBILITY
+        if let playback = session.compatibilityPlayback {
+            return playback.timelineSample(rate: Double(session.videoPlaybackSpeed.rawValue))
+        }
+        #endif
         guard let duration = session.navigationDuration else { return nil }
         return VideoPlaybackTimelineSample(position: session.navigationPosition, duration: duration,
                                            seekRange: 0...duration, rate: Double(session.videoPlaybackSpeed.rawValue))
     }
 
     private var canHidePlayerActions: Bool {
-        !keepsPlayerActionsVisible && !isTransportDragging && transportStatus == .playing
+        guard !keepsPlayerActionsVisible, !isTransportDragging else { return false }
+        #if MOONFIN_AETHER_COMPATIBILITY
+        if hasCompatibilityPlayback { return session.compatibilityIsPlaying }
+        #endif
+        return transportStatus == .playing
     }
 
     private func playerSurfaceInteracted(_ interaction: PlaybackSurfaceInteraction) {
@@ -964,3 +992,22 @@ struct NativePlayerView: View {
         if let onClose { onClose() } else { dismiss() }
     }
 }
+
+#if os(iOS)
+private struct NativePlayerActionVisibility: ViewModifier {
+    let visible: Bool
+    let usesCompatibilityPlayback: Bool
+
+    func body(content: Content) -> some View {
+        #if MOONFIN_AETHER_COMPATIBILITY
+        if usesCompatibilityPlayback {
+            if visible { content }
+        } else {
+            content.playbackChromeVisibility(visible)
+        }
+        #else
+        content.playbackChromeVisibility(visible)
+        #endif
+    }
+}
+#endif
