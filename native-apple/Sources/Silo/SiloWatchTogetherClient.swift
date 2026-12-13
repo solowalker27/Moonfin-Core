@@ -671,6 +671,8 @@ struct SiloWatchTogetherSocket: Sendable {
         task.resume()
     }
 
+    var closeCode: Int { task.closeCode.rawValue }
+
     func receive() async throws -> Message? {
         guard case .string(let text) = try await task.receive() else { return nil }
         return try? JSONDecoder().decode(Message.self, from: Data(text.utf8))

@@ -626,7 +626,8 @@ class PairFixture(LOBBY["Fixture"]):
         return self.response(200, path.read_bytes(), "video/mp2t")
 
 
-if __name__ == "__main__":
+def run(fixture=PairFixture):
+    global MEDIA
     with tempfile.TemporaryDirectory(prefix="silo-room-pair-hls-") as folder:
         MEDIA = Path(folder)
         source = MEDIA / "source.mp4"
@@ -646,5 +647,9 @@ if __name__ == "__main__":
                             "-hls_segment_filename", str(output / "segment%03d.ts"),
                             str(output / "main.m3u8")], check=True)
         main = BASE["main"]
-        main.__globals__["Fixture"] = PairFixture
+        main.__globals__["Fixture"] = fixture
         main()
+
+
+if __name__ == "__main__":
+    run()

@@ -19,7 +19,7 @@ final class SiloWatchTogetherPlayback: Identifiable {
         }
     }
 
-    nonisolated let id = UUID()
+    nonisolated let id: UUID
     let epoch: Epoch
     private(set) var player = AVPlayer()
     private(set) var title = String(localized: "Watch Together")
@@ -41,6 +41,8 @@ final class SiloWatchTogetherPlayback: Identifiable {
     @ObservationIgnored private var reanchoring: (id: UUID, task: Task<SiloPlaybackPlan, Error>)?
     @ObservationIgnored private var sessionID: String?
     @ObservationIgnored private var requestedCommand: String?
+    @ObservationIgnored private var reattachment: Task<Void, Never>?
+    private var recovery: Recovery?
     private var applied: SiloRoomTransportCommand?
     private var pendingTransport: PendingTransport?
     private var initialResume: InitialResume?
@@ -51,6 +53,11 @@ final class SiloWatchTogetherPlayback: Identifiable {
     @ObservationIgnored private nonisolated(unsafe) var endObserver: NSObjectProtocol?
     private var preservesEndNotification = false
     private(set) var reachedEpisodeEnd = false
+
+    private enum Recovery {
+        case suspended
+        case awaitingTransport
+    }
 
     private enum InitialResume: Equatable {
         case awaitingSource(Double)
@@ -64,8 +71,9 @@ final class SiloWatchTogetherPlayback: Identifiable {
         let resumesRoom: Bool
     }
 
-    init(epoch: Epoch, room: SiloWatchTogetherRoom, client: SiloWatchTogetherClient,
+    init(id: UUID, epoch: Epoch, room: SiloWatchTogetherRoom, client: SiloWatchTogetherClient,
          initialResume: Double? = nil, send: @escaping @MainActor (SiloRoomPlaybackFrame) async throws -> Void) {
+        self.id = id
         self.epoch = epoch
         self.room = room
         self.client = client
@@ -78,6 +86,7 @@ final class SiloWatchTogetherPlayback: Identifiable {
         commanding?.cancel()
         reporting?.cancel()
         requesting?.cancel()
+        reattachment?.cancel()
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         if let session {
             Task { try? await session.stop(playerSeconds: nil) }
@@ -123,6 +132,48 @@ final class SiloWatchTogetherPlayback: Identifiable {
         room = snapshot
     }
 
+    var isRecoveringConnection: Bool { recovery != nil }
+
+    func suspendForReconnect() -> String? {
+        guard !stopped, failure == nil, room.role == .host, player.currentItem != nil, session != nil,
+              let sessionID, reanchoring == nil, recovery != nil || applied?.playbackState == .playing || applied?.playbackState == .paused,
+              room.attachedSessionID == sessionID || (recovery != nil && room.attachedSessionID == nil) else { return nil }
+        recovery = .suspended
+        status = String(localized: "Reconnecting…")
+        reattachment?.cancel()
+        reattachment = nil
+        commanding?.cancel()
+        reporting?.cancel()
+        reporting = nil
+        clearTransportRequest()
+        discardCandidatePlayer()
+        player.cancelPendingPrerolls()
+        player.pause()
+        reachedEpisodeEnd = false
+        applied = nil
+        requestedCommand = nil
+        return sessionID
+    }
+
+    func reattachAfterReconnect(_ snapshot: SiloWatchTogetherRoom, sessionID expected: String) -> Bool {
+        guard recovery == .suspended, !stopped, Epoch(snapshot) == epoch,
+              let session, sessionID == expected, snapshot.attachedSessionID == nil || snapshot.attachedSessionID == expected else { return false }
+        room = snapshot
+        recovery = .awaitingTransport
+        reattachment = Task { [weak self, client] in
+            do {
+                let authorized = try await session.roomAttachmentID(forProfile: client.profile)
+                guard let self, authorized == expected, await client.isCurrent(), !Task.isCancelled,
+                      self.recovery == .awaitingTransport else { return }
+                try await self.send(.attach(authorized))
+            } catch {
+                guard !Task.isCancelled, let self, self.recovery == .awaitingTransport else { return }
+                self.recovery = .suspended
+            }
+        }
+        return true
+    }
+
     var isPlaying: Bool { applied?.playbackState == .playing }
     var isRequestingTransport: Bool { pendingTransport != nil }
     var showsTransport: Bool { room.canControlTransport == true }
@@ -156,7 +207,7 @@ final class SiloWatchTogetherPlayback: Identifiable {
     }
 
     func allowsTransport(_ action: SiloRoomTransportCommand.Action) -> Bool {
-        pendingTransport == nil && (initialResume == nil || initialResume == .failed) && authorizesTransport(action)
+        recovery == nil && pendingTransport == nil && (initialResume == nil || initialResume == .failed) && authorizesTransport(action)
     }
 
     func maySendTransport(_ action: SiloRoomTransportCommand.Action, at position: Double) -> Bool {
@@ -281,7 +332,8 @@ final class SiloWatchTogetherPlayback: Identifiable {
     }
 
     func receive(_ command: SiloRoomTransportCommand, clockOffset: TimeInterval) {
-        guard !stopped, let sessionID, room.attachedSessionID == sessionID, command.selectionRevision == epoch.revision,
+        guard !stopped, recovery != .suspended, let sessionID, room.attachedSessionID == sessionID,
+              command.selectionRevision == epoch.revision,
               command.sessionID == nil || command.sessionID == sessionID, command.id != requestedCommand,
               !command.id.isEmpty, command.position.isFinite, command.position >= 0, let executeAt = command.date else { return }
         if let pendingTransport, pendingTransport.action == command.action {
@@ -333,6 +385,7 @@ final class SiloWatchTogetherPlayback: Identifiable {
         opening?.cancel()
         commanding?.cancel()
         reporting?.cancel()
+        reattachment?.cancel()
         discardCandidatePlayer()
         player.cancelPendingPrerolls()
         player.pause()
@@ -404,6 +457,13 @@ final class SiloWatchTogetherPlayback: Identifiable {
         try checkCurrent(command)
         if initialResume != .failed { transportFailure = nil }
         applied = command
+        if recovery == .awaitingTransport {
+            recovery = nil
+            reattachment = nil
+            lastReport = .distantPast
+            lastSessionReport = .distantPast
+            beginReports()
+        }
         if command.playbackState == .playing {
             status = String(localized: "Room Playback")
             player.play()
@@ -551,7 +611,7 @@ final class SiloWatchTogetherPlayback: Identifiable {
     }
 
     private func report() async throws {
-        guard !stopped, let session, let displayedPlan, let sessionID, let applied, applied.id == requestedCommand,
+        guard !stopped, recovery == nil, let session, let displayedPlan, let sessionID, let applied, applied.id == requestedCommand,
               room.attachedSessionID == sessionID, await client.isCurrent(),
               allowsInitialReport(applied) else { return }
         let media = player.currentTime().seconds

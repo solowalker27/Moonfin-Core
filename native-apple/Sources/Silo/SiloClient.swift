@@ -708,7 +708,10 @@ actor SiloClient {
                               forProfile: expected) { access, profile in
             var request = try request(path, query: query, method: method, body: body, access: access, profile: profile)
             request.setValue(proof, forHTTPHeaderField: "X-Room-Token")
-            if case .memberState = operation { request.timeoutInterval = 5 }
+            switch operation {
+            case .room, .socketTicket, .memberState: request.timeoutInterval = 5
+            default: break
+            }
             request.cachePolicy = .reloadIgnoringLocalCacheData
             request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
             return request

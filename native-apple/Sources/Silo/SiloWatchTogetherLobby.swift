@@ -59,6 +59,20 @@ final class SiloWatchTogetherLobby {
         }
     }
 
+    private struct PlaybackRecovery {
+        let id = UUID()
+        let playbackID: UUID
+        let epoch: SiloWatchTogetherPlayback.Epoch
+        let sessionID: String
+
+        func accepts(_ room: SiloWatchTogetherRoom) -> Bool {
+            room.id == epoch.roomID && room.role == .host && room.phase == .playing
+                && room.selectionRevision == epoch.revision
+                && room.selection?.matches(contentID: epoch.contentID, fileID: epoch.fileID) == true
+                && (room.attachedSessionID == nil || room.attachedSessionID == sessionID)
+        }
+    }
+
     private struct CreationDraft {
         let id = UUID()
         let mode: SiloWatchTogetherRoom.SelectionMode
@@ -93,6 +107,8 @@ final class SiloWatchTogetherLobby {
     @ObservationIgnored private var operation: Task<Void, Never>?
     @ObservationIgnored private var socket: SiloWatchTogetherSocket?
     @ObservationIgnored private var reading: Task<Void, Never>?
+    @ObservationIgnored private var playbackRecovery: PlaybackRecovery?
+    @ObservationIgnored private var reconnectingPlayback: Task<Void, Never>?
     @ObservationIgnored private var socketID: UUID?
     @ObservationIgnored private var readinessID: UUID?
     @ObservationIgnored private var readinessTimeout: Task<Void, Never>?
@@ -188,6 +204,7 @@ final class SiloWatchTogetherLobby {
         suggestionRead?.cancel()
         socket?.close()
         reading?.cancel()
+        reconnectingPlayback?.cancel()
         operation?.cancel()
     }
 
@@ -219,7 +236,7 @@ final class SiloWatchTogetherLobby {
     }
 
     func reconnect() {
-        guard !busy, connection == .disconnected, let access else { return }
+        guard !busy, connection == .disconnected, playbackRecovery == nil, let access else { return }
         run { [weak self, client] in
             let current = try await client.renew(access)
             try Task.checkCancellation()
@@ -508,7 +525,11 @@ final class SiloWatchTogetherLobby {
     func dismissPlayback(_ id: UUID) {
         guard let playback, playback.id == id else { return }
         dismissedPlayback = playback.epoch
-        stopPlayback()
+        if playbackRecovery != nil {
+            stopSocket()
+        } else {
+            stopPlayback()
+        }
     }
 
     func toggleReadiness() {
@@ -584,8 +605,8 @@ final class SiloWatchTogetherLobby {
         }
     }
 
-    private func connect(_ access: SiloWatchTogetherClient.Access) async throws {
-        stopSocket()
+    private func connect(_ access: SiloWatchTogetherClient.Access, keepingPlayback: Bool = false) async throws {
+        stopSocket(keepingPlayback: keepingPlayback)
         self.access = access
         room = access.room
         connection = .connecting
@@ -620,7 +641,7 @@ final class SiloWatchTogetherLobby {
                     }
                 } catch {
                     guard !Task.isCancelled else { return }
-                    self?.socketFailed(id)
+                    self?.socketFailed(id, closeCode: connected.closeCode)
                     return
                 }
             }
@@ -634,6 +655,10 @@ final class SiloWatchTogetherLobby {
             guard let snapshot = event.room, snapshot.id == room.id, snapshot.role == room.role,
                   snapshot.generation >= room.generation else { return true }
             if snapshot.phase == .ended { return departed("Silo ended this room.") }
+            if let recovery = playbackRecovery, !recovery.accepts(snapshot) {
+                roomChangedDuringRecovery(snapshot)
+                return false
+            }
             let canCorrelateEnd = canCorrelateEpisodeEnd(from: room, to: snapshot)
             if room.phase == .playing && snapshot.phase != .playing {
                 hostStart = nil
@@ -642,6 +667,11 @@ final class SiloWatchTogetherLobby {
             self.room = snapshot
             let own = ownMember(in: snapshot)
             connection = own == nil ? .connecting : .connected
+            if own != nil, let recovery = playbackRecovery, let playback, playback.id == recovery.playbackID,
+               playback.reattachAfterReconnect(snapshot, sessionID: recovery.sessionID), let socket {
+                let timestamp = clock.request()
+                Task { try? await socket.sendPlayback(.ping(timestamp)) }
+            }
             if let waiting = requestedReadiness,
                snapshot.generation != room.generation || snapshot.phase != .lobby || own?.isLobbyReady == waiting {
                 clearReadiness()
@@ -726,7 +756,9 @@ final class SiloWatchTogetherLobby {
     }
 
     private func followRoomPlayback(_ room: SiloWatchTogetherRoom, correlatingEpisodeEnd: Bool) {
-        guard connection == .connected, let epoch = SiloWatchTogetherPlayback.Epoch(room), let socketID else {
+        if let recovery = playbackRecovery, connection != .connected,
+           recovery.accepts(room), playback?.id == recovery.playbackID { return }
+        guard connection == .connected, let epoch = SiloWatchTogetherPlayback.Epoch(room), socketID != nil else {
             if room.phase != .playing { dismissedPlayback = nil }
             stopPlayback(episodeEndContext: correlatingEpisodeEnd ? stagingContext : nil)
             return
@@ -748,11 +780,14 @@ final class SiloWatchTogetherLobby {
         guard !releasingPlayback, !playbackReleaseFailed, dismissedPlayback != epoch else { return }
 
         let initialResume = room.role == .host ? hostStart?.resumeSeconds : nil
-        let player = SiloWatchTogetherPlayback(epoch: epoch, room: room, client: client, initialResume: initialResume) { [weak self] frame in
-            guard let self, self.socketID == socketID, let socket = self.socket,
+        let playbackID = UUID()
+        let player = SiloWatchTogetherPlayback(id: playbackID, epoch: epoch, room: room, client: client,
+                                               initialResume: initialResume) { [weak self] frame in
+            guard let self, self.playback?.id == playbackID, let socketID = self.socketID, let socket = self.socket,
                   self.room.flatMap(SiloWatchTogetherPlayback.Epoch.init) == epoch,
                   self.connection == .connected, await self.client.isCurrent(),
-                  self.socketID == socketID, self.room.flatMap(SiloWatchTogetherPlayback.Epoch.init) == epoch,
+                  self.socketID == socketID, self.playback?.id == playbackID,
+                  self.room.flatMap(SiloWatchTogetherPlayback.Epoch.init) == epoch,
                   !Task.isCancelled else { throw CancellationError() }
             if case .transport(let action, let position, _) = frame,
                self.playback?.maySendTransport(action, at: position) != true {
@@ -840,9 +875,80 @@ final class SiloWatchTogetherLobby {
         return false
     }
 
-    private func socketFailed(_ id: UUID) {
+    private func socketFailed(_ id: UUID, closeCode: Int) {
         guard socketID == id else { return }
+        if [4001, 4002, 1002, 1003, 1007, 1008, 1009].contains(closeCode) {
+            _ = departed(String(localized: "Silo could no longer verify this room membership."))
+            return
+        }
+        guard let playback, let access, let sessionID = playback.suspendForReconnect() else {
+            stopSocket()
+            return
+        }
+        stopSocket(keepingPlayback: true)
+        connection = .connecting
+        guard playbackRecovery == nil else { return }
+        let recovery = PlaybackRecovery(playbackID: playback.id, epoch: playback.epoch, sessionID: sessionID)
+        playbackRecovery = recovery
+        reconnectingPlayback = Task { [weak self, client] in
+            for delay in [500, 1_000, 2_000, 5_000] {
+                do {
+                    try await Task.sleep(for: .milliseconds(delay))
+                    guard let self, self.playbackRecovery?.id == recovery.id, self.playback?.id == recovery.playbackID else { return }
+                    guard await client.isCurrent(), !Task.isCancelled else {
+                        if !Task.isCancelled { self.retire() }
+                        return
+                    }
+                    let renewed = try await client.renew(access)
+                    guard await client.isCurrent(), !Task.isCancelled else {
+                        if !Task.isCancelled { self.retire() }
+                        return
+                    }
+                    guard self.playbackRecovery?.id == recovery.id, self.playback?.id == recovery.playbackID else { return }
+                    guard recovery.accepts(renewed.room), renewed.room.generation >= (self.room?.generation ?? 0) else {
+                        self.access = renewed
+                        self.roomChangedDuringRecovery(renewed.room)
+                        return
+                    }
+                    try await self.connect(renewed, keepingPlayback: true)
+                    for _ in 0..<50 {
+                        try await Task.sleep(for: .milliseconds(100))
+                        guard self.playbackRecovery?.id == recovery.id else { return }
+                        if self.connection == .connected, self.playback?.isRecoveringConnection == false {
+                            self.playbackRecovery = nil
+                            self.reconnectingPlayback = nil
+                            return
+                        }
+                        if self.socketID == nil { break }
+                    }
+                    guard self.playbackRecovery?.id == recovery.id else { return }
+                    guard self.playback?.suspendForReconnect() == recovery.sessionID else { break }
+                    self.stopSocket(keepingPlayback: true)
+                    self.connection = .connecting
+                } catch is CancellationError {
+                    return
+                } catch SiloClientError.http(let status) where (400..<500).contains(status) {
+                    guard !Task.isCancelled, self?.playbackRecovery?.id == recovery.id else { return }
+                    _ = self?.departed(String(localized: "Silo could no longer verify this room membership."))
+                    return
+                } catch {
+                    guard !Task.isCancelled, self?.playbackRecovery?.id == recovery.id else { return }
+                    self?.connection = .connecting
+                }
+            }
+            guard !Task.isCancelled, let self, self.playbackRecovery?.id == recovery.id else { return }
+            self.stopSocket()
+            self.notice = Notice(title: String(localized: "Room Disconnected"),
+                                 message: String(localized: "Silo couldn’t reconnect this playback session."))
+        }
+    }
+
+    private func roomChangedDuringRecovery(_ snapshot: SiloWatchTogetherRoom) {
+        if snapshot.id == room?.id, snapshot.generation >= (room?.generation ?? 0) { room = snapshot }
+        hostStart = nil
         stopSocket()
+        notice = Notice(title: String(localized: "Room Disconnected"),
+                        message: String(localized: "The room’s playback changed while reconnecting. Open the lobby to review it."))
     }
 
     private func clearRoom() {
@@ -855,10 +961,15 @@ final class SiloWatchTogetherLobby {
         room = nil
     }
 
-    private func stopSocket() {
+    private func stopSocket(keepingPlayback: Bool = false) {
         clearReadiness()
         clearSuggestions()
-        stopPlayback()
+        if !keepingPlayback {
+            playbackRecovery = nil
+            reconnectingPlayback?.cancel()
+            reconnectingPlayback = nil
+            stopPlayback()
+        }
         clock = SiloRoomClock()
         socketID = nil
         socket?.close()
