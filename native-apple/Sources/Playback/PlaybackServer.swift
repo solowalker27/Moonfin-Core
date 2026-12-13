@@ -328,11 +328,8 @@ struct PlaybackServer {
     }
 
     func resolvePart(_ index: Int, of stream: Stream) async throws -> Stream {
-        guard let plex, let media = stream.plexMedia, let sessionID = stream.sessionID else {
-            throw PlaybackFailure("The server did not provide the selected media part.")
-        }
-        return try await plex.resolvePart(index, of: media, playback: request, logicalSessionID: sessionID,
-                                          transcode: stream.method == "Transcode")
+        guard let plex else { throw PlaybackFailure("The server did not provide the selected media part.") }
+        return try await plex.resolvePart(index, of: stream, playback: request)
     }
 
     func replacingBurnedSubtitle(_ id: Int?, in stream: Stream) async throws -> Stream {

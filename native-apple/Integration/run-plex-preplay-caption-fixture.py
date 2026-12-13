@@ -17,7 +17,7 @@ MOVIE = BASE["RESUME"]
 PREFIX = BASE["BASE"]
 
 
-def captions(include_audio=False, include_embedded=False, server_subrip=False):
+def captions(include_audio=False, include_embedded=False, server_subrip=False, split_audio=False):
     def stream(identifier, index, title):
         return {"streamType": 3, "id": identifier, "index": index, "key": f"/library/streams/{identifier}",
                 "codec": "srt", "displayTitle": title}
@@ -48,8 +48,16 @@ def captions(include_audio=False, include_embedded=False, server_subrip=False):
         alternate_text = [embedded(72, 4, "Embedded French", "fra", "srt"),
                           embedded(75, 5, "PGS French", "fra", "pgs"),
                           embedded(76, 8, "VobSub French", "fra", "vobsub")]
-    return [version(411, 410, "720", standard_audio + [stream(90, 6 if include_embedded else 4, "Standard English")] + standard_text),
-            version(421, 420, "1080", alternate_audio + [stream(94, 7, "Alternate French"), saved] + alternate_text)]
+    standard = version(411, 410, "720", standard_audio + [stream(90, 6 if include_embedded else 4, "Standard English")] + standard_text)
+    alternate = version(421, 420, "1080", alternate_audio + [stream(94, 7, "Alternate French"), saved] + alternate_text)
+    if split_audio:
+        alternate["Part"][0]["duration"] = 15_000
+        alternate["Part"].append({"id": 425, "key": "/library/parts/425/fixture.mp4",
+                                  "duration": BASE["DURATION"],
+                                  "Stream": [audio(65, 1, "Japanese on file two", "jpn"),
+                                             audio(66, 2, "English on file two", "eng")]})
+        alternate["duration"] += 15_000
+    return [standard, alternate]
 
 
 def original_movie(directory, include_embedded):
@@ -79,7 +87,7 @@ class PreplayCaptions(BASE["PlexHomeActivity"]):
             if not self.authorized_plex():
                 return self.reply(401)
             return self.container([{**MOVIE, "Media": captions(self.server.include_audio, self.server.include_embedded,
-                                                               self.server.server_subrip)}])
+                                                               self.server.server_subrip, self.server.split_audio)}])
         if route.path.endswith("/transcode/universal/decision"):
             with self.server.lock:
                 self.server.decisions.append(route.path)
@@ -99,8 +107,9 @@ class PreplayCaptions(BASE["PlexHomeActivity"]):
         return super().do_GET()
 
     def serve_part(self, part_id, query, path):
+        allowed_parts = {"410", "420", "425"} if self.server.split_audio else {"410", "420"}
         if (query.get("X-Plex-Token") != [BASE["TOKEN"]] or query.get("X-Plex-Client-Identifier") != [BASE["DEVICE"]]
-                or part_id not in {"410", "420"}):
+                or part_id not in allowed_parts):
             with self.server.lock:
                 self.server.unauthorized.append(path)
             return self.reply(403)
@@ -123,11 +132,13 @@ def main():
     parser.add_argument("--audio", action="store_true", help="Advertise exact pre-play audio rows for the generated original.")
     parser.add_argument("--embedded", action="store_true", help="Advertise embedded text and unsupported caption rows.")
     parser.add_argument("--server-subrip", action="store_true", help="Advertise MKV SubRip and PGS choices for preflight only.")
+    parser.add_argument("--split-audio", action="store_true", help="Advertise a reordered two-file alternate edition.")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="plex-preplay-captions-") as directory:
         with ThreadingHTTPServer(("127.0.0.1", 0), PreplayCaptions) as server:
             server.movie = original_movie(Path(directory), args.embedded)
-            server.include_audio = args.audio
+            server.include_audio = args.audio or args.split_audio
+            server.split_audio = args.split_audio
             server.include_embedded = args.embedded
             server.server_subrip = args.server_subrip
             server.lock = Lock()

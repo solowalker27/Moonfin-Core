@@ -37,6 +37,9 @@ struct PlexStreamClient {
 
     func resolve(_ playback: PlaybackRequest, forceTranscoding: Bool, initialTime: Double? = nil) async throws -> PlaybackServer.Stream {
         let transcode = forceTranscoding || playback.maxStreamingBitrate != nil
+        if transcode, playback.trackSelection?.plexMultipartAudioFiles.isEmpty == false {
+            throw PlaybackFailure("The selected split-file audio requires Direct Play. Select Automatic audio and try again.")
+        }
         guard transcode, let selection = playback.trackSelection,
               selection.audioIndex != nil || selection.plexEmbeddedSubtitle != nil,
               let partID = selection.plexPartID, partID > 0 else {
@@ -68,6 +71,12 @@ struct PlexStreamClient {
                   playback.deviceID == deviceID, playback.accessToken == token else {
                 throw PlaybackFailure("Plex could not confirm the requested tracks for this version.")
             }
+            if !selection.plexMultipartAudioFiles.isEmpty {
+                let media = try await playbackMetadata(data, sourceID: source, preplayItemID: playback.itemID,
+                                                       multipartAudioFiles: selection.plexMultipartAudioFiles)
+                return try await resolveMultipartAudioPart(media.partIndex(at: requestedPosition), of: media, selection: selection,
+                                                           playback: playback, logicalSessionID: session)
+            }
             let media = try PlexCatalog.decodePlayback(data, preferredID: source, preplayItemID: playback.itemID)
             guard let part = media.parts.first, part.id == partID, let address = URLComponents(string: part.key),
                   address.query == nil, address.path.hasPrefix("/library/parts/\(partID)/") else {
@@ -90,7 +99,7 @@ struct PlexStreamClient {
             let preferredAudio: PlexPreplayAudio.Choice?
             if let audioID = selection.audioIndex {
                 guard let requested = selection.plexAudioChoice, requested.id == audioID,
-                      part.preplayAudio?.choices.contains(requested) == true else {
+                      part.preplayAudio?.hasMultipleTracks == true, part.preplayAudio?.choices.contains(requested) == true else {
                     throw PlaybackFailure("The selected Plex audio is unavailable for this version. Select Automatic audio and try again.")
                 }
                 preferredAudio = requested
@@ -187,9 +196,11 @@ struct PlexStreamClient {
         return decision
     }
 
-    private func playbackMetadata(_ data: Data, sourceID: String?) async throws -> PlexCatalog.Playable {
+    private func playbackMetadata(_ data: Data, sourceID: String?, preplayItemID: String? = nil,
+                                  multipartAudioFiles: [PlexPreplayAudio.File] = []) async throws -> PlexCatalog.Playable {
         do {
-            return try PlexCatalog.decodePlayback(data, preferredID: sourceID)
+            return try PlexCatalog.decodePlayback(data, preferredID: sourceID, preplayItemID: preplayItemID,
+                                                  multipartAudioFiles: multipartAudioFiles)
         } catch PlexCatalog.PlaybackMetadataError.missingPartDurations(let keys) {
             let parts = try keys.map { key in
                 let url = try PlexCatalog.url(base: baseURL, path: key, query: identity, token: token)
@@ -205,8 +216,49 @@ struct PlexStreamClient {
                 }
                 durations[key] = milliseconds
             }
-            return try PlexCatalog.decodePlayback(data, preferredID: sourceID, partDurations: durations)
+            return try PlexCatalog.decodePlayback(data, preferredID: sourceID, partDurations: durations,
+                                                  preplayItemID: preplayItemID, multipartAudioFiles: multipartAudioFiles)
         }
+    }
+
+    func resolvePart(_ index: Int, of stream: PlaybackServer.Stream, playback: PlaybackRequest) async throws -> PlaybackServer.Stream {
+        guard let previous = stream.plexMedia, let sessionID = stream.sessionID else {
+            throw PlaybackFailure("The server did not provide the selected media part.")
+        }
+        guard let selection = playback.trackSelection, !selection.plexMultipartAudioFiles.isEmpty else {
+            return try await resolvePart(index, of: previous, playback: playback, logicalSessionID: sessionID,
+                                         transcode: stream.method == "Transcode")
+        }
+        guard stream.method == "DirectPlay", let sourceID = selection.sourceID, sourceID == previous.sourceID else {
+            throw Self.unverifiedMultipartAudio
+        }
+        let data = try await send(PlexCatalog.route(for: .detail(playback.itemID)))
+        let media = try await playbackMetadata(data, sourceID: sourceID, preplayItemID: playback.itemID,
+                                               multipartAudioFiles: selection.plexMultipartAudioFiles)
+        guard media.runtime == previous.runtime, media.parts.map(\.offset) == previous.parts.map(\.offset) else {
+            throw Self.unverifiedMultipartAudio
+        }
+        return try await resolveMultipartAudioPart(index, of: media, selection: selection,
+                                                   playback: playback, logicalSessionID: sessionID)
+    }
+
+    private static var unverifiedMultipartAudio: PlaybackFailure {
+        PlaybackFailure("Plex could not verify the selected audio across these files. Select Automatic audio and try again.")
+    }
+
+    private func resolveMultipartAudioPart(_ index: Int, of media: PlexCatalog.Playable, selection: PlaybackTrackSelection,
+                                           playback: PlaybackRequest, logicalSessionID: String) async throws -> PlaybackServer.Stream {
+        guard selection.subtitles == .automatic, selection.plexEmbeddedSubtitle == nil,
+              let requested = selection.plexAudioChoice, requested.id == selection.audioIndex, media.parts.indices.contains(index),
+              let available = PlexPreplayAudio.splitVersion(media.parts.map {
+                  (PlexPreplayAudio.File(partID: $0.id, key: $0.key), $0.preplayAudio)
+              }), available.files == selection.plexMultipartAudioFiles,
+              available.partID == selection.plexPartID, available.choices.contains(requested),
+              let choice = media.parts[index].preplayAudio?.choices.first(where: { $0.language == requested.language }) else {
+            throw Self.unverifiedMultipartAudio
+        }
+        return try await resolvePart(index, of: media, playback: playback, logicalSessionID: logicalSessionID,
+                                     transcode: false, preferredAudio: choice)
     }
 
     func resolvePart(_ index: Int, of media: PlexCatalog.Playable, playback: PlaybackRequest,
@@ -347,7 +399,9 @@ struct PlexStreamClient {
               let updated = confirmed.parts.first, updated.id == partID, updated.key == part.key,
               updated.selectedAudioID == expectedAudio,
               updated.subtitles.filter(\.selected).map(\.serverID) == expectedCaptions else { throw failure }
-        if let audio, updated.preplayAudio?.choices.contains(audio) != true { throw failure }
+        if let audio, updated.preplayAudio?.hasMultipleTracks != true || updated.preplayAudio?.choices.contains(audio) != true {
+            throw failure
+        }
         if let caption {
             guard PlexSubtitleStream.preplayEmbeddedChoice(id: caption.id, partKey: updated.key,
                                                            streams: updated.subtitles) == caption else { throw failure }

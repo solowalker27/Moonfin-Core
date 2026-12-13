@@ -370,6 +370,66 @@ final class NativeMediaTrackUITests: XCTestCase {
     }
 
     @MainActor
+    func testPlexPremiereChoosesLocalAudioOnTheResumedSplitFile() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_PLEX_PREPLAY_SPLIT_AUDIO"] == "1",
+              let fixture = environment["MOONFIN_PLEX_HOME_ACTIVITY_URL"].flatMap(URL.init(string:)),
+              fixture.scheme == "http", fixture.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Plex split-audio fixture and seeded simulator profile.")
+        }
+        struct Receipt: Decodable {
+            let parts: [String]
+            let captions: [Int]
+            let writes: [String]
+            let decisions: [String]
+            let unauthorized: [String]
+            let playing: [String: Int]
+        }
+        func receipt() async throws -> Receipt {
+            let data = try await URLSession.shared.data(from: fixture.appending(path: "fixture/preplay-captions")).0
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let profile = "plex|\(fixture.absoluteString)|plex-activity-viewer"
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
+                               "-preferredStartupAccount", profile, "-alwaysAuthenticateSavedProfiles", "NO",
+                               "-mergeOpenServerLibraries", "NO", "-maximumBitrate", "0", "-resumePlayback", "YES"]
+        app.launch()
+        tap(destination("Settings", in: app), in: app)
+        tap(app.descendants(matching: .any)["settings.detailStyle"].firstMatch, in: app)
+        tap(app.buttons["settings.detailStyle.style.premiere"], in: app)
+        tap(destination("Home", in: app), in: app)
+        tap(app.buttons["catalog.item.41"].firstMatch, in: app)
+        let version = app.descendants(matching: .any)["detail.premiere.version"].firstMatch
+        let audio = app.descendants(matching: .any)["detail.premiere.audio"].firstMatch
+        choose("1080", from: version, in: app)
+        XCTAssertFalse(app.descendants(matching: .any)["detail.premiere.subtitles"].firstMatch.exists)
+        choose("Alternate Japanese", from: audio, in: app)
+        let draft = try await receipt()
+        XCTAssertTrue(draft.writes.isEmpty)
+        XCTAssertTrue(draft.parts.isEmpty)
+
+        let play = app.buttons["detail.play"]
+        for _ in 0..<8 where !play.isHittable { app.swipeDown() }
+        tap(play, in: app)
+        let playerAudio = app.buttons["playback.audioTracks"]
+        XCTAssertTrue(playerAudio.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(awaitSelection(on: playerAudio, containing: "Japanese"))
+        let result = try await receipt()
+        XCTAssertEqual(Set(result.parts), ["425"])
+        XCTAssertEqual(Double(try XCTUnwrap(result.playing["41"])), 17_000, accuracy: 2_000)
+        XCTAssertTrue(result.writes.isEmpty)
+        XCTAssertTrue(result.decisions.isEmpty)
+        XCTAssertTrue(result.captions.isEmpty)
+        XCTAssertTrue(result.unauthorized.isEmpty)
+        let close = app.buttons["playback-close"]
+        if !close.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.53, dy: 0.42)).tap() }
+        tap(close, in: app)
+    }
+
+    @MainActor
     func testPlexPremiereAppliesTheSelectedEditionsActualAudioAndKeepsTheLocalCaption() async throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_PLEX_PREPLAY_AUDIO"] == "1",
               let input = ProcessInfo.processInfo.environment["MOONFIN_PLEX_HOME_ACTIVITY_URL"],

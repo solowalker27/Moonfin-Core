@@ -358,7 +358,8 @@ enum PlexCatalog {
     }
 
     static func decodePlayback(_ data: Data, preferredID: String?, partDurations: [String: Int64] = [:],
-                               castItemID: String? = nil, preplayItemID: String? = nil) throws -> Playable {
+                               castItemID: String? = nil, preplayItemID: String? = nil,
+                               multipartAudioFiles: [PlexPreplayAudio.File] = []) throws -> Playable {
         let entries = try JSONDecoder().decode(Response.self, from: data).container?.metadata
         guard let item = entries?.first,
               let versions = item.media, !versions.isEmpty else { throw MediaServerError.invalidResponse }
@@ -384,8 +385,14 @@ enum PlexCatalog {
         if castItemID != nil, parts.count != 1 {
             throw PlaybackFailure("Chromecast supports Plex titles stored in one media file.")
         }
-        if preplayItemID != nil, parts.count != 1 {
+        if preplayItemID != nil, parts.count != 1, multipartAudioFiles.isEmpty {
             throw PlaybackFailure("Plex pre-play track choices require one media file.")
+        }
+        if !multipartAudioFiles.isEmpty {
+            guard preplayItemID != nil, parts.count > 1, parts.count == multipartAudioFiles.count,
+                  parts.compactMap({ PlexPreplayAudio.File(partID: $0.id, key: $0.key) }) == multipartAudioFiles else {
+                throw PlaybackFailure("The Plex files changed. Select Automatic audio and try again.")
+            }
         }
         if parts.count == 1 {
             let runtime = (source.duration ?? item.duration ?? first.duration).map { Double($0) / 1_000 }
@@ -407,7 +414,8 @@ enum PlexCatalog {
             let total = offset.addingReportingOverflow(duration)
             guard !total.overflow else { throw MediaServerError.invalidResponse }
             playableParts.append(Playable.Part(key: part.key, offset: Double(offset) / 1_000,
-                                               subtitles: part.subtitles, id: part.id, size: part.size))
+                                               subtitles: part.subtitles, preplayAudio: part.preplayAudio,
+                                               selectedAudioID: part.selectedAudioID, id: part.id, size: part.size))
             offset = total.partialValue
         }
         return Playable(sourceID: source.id.map(String.init), parts: playableParts,
@@ -621,10 +629,16 @@ enum PlexCatalog {
                     var mapped = MediaItem.Source(id: String(id), name: source.videoResolution, container: source.container,
                                                   runtimeTicks: ticks(source.duration))
                     if ["Movie", "Episode"].contains(itemType), media?.filter({ $0.id == id }).count == 1,
-                       let parts = source.parts, parts.count == 1, let part = parts.first, let partID = part.id, partID > 0 {
-                        mapped.plexPreplayCaptions = PlexSubtitleStream.preplayCaptions(partID: partID, partKey: part.key,
-                                                                                     streams: part.subtitles)
-                        mapped.plexPreplayAudio = part.preplayAudio
+                       let parts = source.parts {
+                        if parts.count == 1, let part = parts.first, let partID = part.id, partID > 0 {
+                            mapped.plexPreplayCaptions = PlexSubtitleStream.preplayCaptions(partID: partID, partKey: part.key,
+                                                                                         streams: part.subtitles)
+                            if part.preplayAudio?.hasMultipleTracks == true { mapped.plexPreplayAudio = part.preplayAudio }
+                        } else {
+                            mapped.plexPreplayAudio = PlexPreplayAudio.splitVersion(parts.map {
+                                (PlexPreplayAudio.File(partID: $0.id, key: $0.key), $0.preplayAudio)
+                            })
+                        }
                     }
                     return mapped
                 }, playlistEntryID: playlistItemID?.value, parentID: parentRatingKey,
@@ -739,8 +753,38 @@ struct PlexPreplayAudio: Hashable, Sendable {
         let language: String
     }
 
+    struct File: Hashable, Sendable {
+        let partID: Int
+        let key: String
+
+        init?(partID: Int?, key: String) {
+            guard let partID, partID > 0, key.hasPrefix("/library/parts/\(partID)/"),
+                  let address = URLComponents(string: key), address.query == nil, address.fragment == nil else { return nil }
+            self.partID = partID
+            self.key = key
+        }
+    }
+
     let partID: Int
     let choices: [Choice]
+    var hasMultipleTracks: Bool = true
+    var files: [File] = []
+
+    static func splitVersion(_ parts: [(File?, Self?)]) -> Self? {
+        let resolved = parts.compactMap { (file, audio) -> (File, Self)? in
+            guard let file, let audio, file.partID == audio.partID else { return nil }
+            return (file, audio)
+        }
+        guard resolved.count > 1, resolved.count == parts.count,
+              Set(resolved.map { $0.0.partID }).count == resolved.count,
+              resolved.contains(where: { $0.1.hasMultipleTracks }), let first = resolved.first else { return nil }
+        let choices = first.1.choices.filter { choice in
+            resolved.dropFirst().allSatisfy { part in
+                part.1.choices.contains { $0.language == choice.language }
+            }
+        }
+        return choices.isEmpty ? nil : Self(partID: first.0.partID, choices: choices, files: resolved.map { $0.0 })
+    }
 }
 
 private struct PlexAudioStream: Decodable {
@@ -781,7 +825,6 @@ private struct PlexAudioStream: Decodable {
 
     static func preplayAudio(partID: Int, streams: [Self]) -> PlexPreplayAudio? {
         let audio = streams.filter(\.isAudio)
-        guard audio.count > 1 else { return nil }
         let languages = Dictionary(grouping: audio.compactMap(\.language), by: { $0 }).mapValues(\.count)
         let ids = Dictionary(grouping: audio.compactMap(\.id), by: { $0 }).mapValues(\.count)
         let choices = audio.compactMap { stream -> PlexPreplayAudio.Choice? in
@@ -789,6 +832,6 @@ private struct PlexAudioStream: Decodable {
             let title = stream.title ?? Locale.current.localizedString(forLanguageCode: language) ?? language
             return .init(id: id, title: title, language: language)
         }
-        return choices.isEmpty ? nil : PlexPreplayAudio(partID: partID, choices: choices)
+        return choices.isEmpty ? nil : PlexPreplayAudio(partID: partID, choices: choices, hasMultipleTracks: audio.count > 1)
     }
 }

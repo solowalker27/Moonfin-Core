@@ -1231,8 +1231,12 @@ final class NativePlayerSession {
         request.serverKind == .plex && request.trackSelection?.plexEmbeddedSubtitle != nil
     }
 
+    private var hasExplicitMultipartPlexAudio: Bool {
+        request.serverKind == .plex && request.trackSelection?.plexMultipartAudioFiles.isEmpty == false
+    }
+
     private var canTranscode: Bool {
-        !forceTranscoding && !(hasExplicitPlexTracks && request.maxStreamingBitrate != nil)
+        !forceTranscoding && !hasExplicitMultipartPlexAudio && !(hasExplicitPlexTracks && request.maxStreamingBitrate != nil)
             && request.serverURL != nil && request.localURL == nil
             && (stream?.method != "Transcode" || stream?.allowsLegacyVideoFallback == true)
     }
@@ -1321,8 +1325,7 @@ final class NativePlayerSession {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: request.isAudio ? .default : .moviePlayback)
         replaceNativeItem(with: prepared)
         if let preplayEmbeddedSubtitle, let preplaySubtitleGroup {
-            automaticMediaSelectionBeforePlexPreplay = player.appliesMediaSelectionCriteriaAutomatically
-            player.appliesMediaSelectionCriteriaAutomatically = false
+            useExplicitPlexMediaSelection()
             item.select(preplayEmbeddedSubtitle, in: preplaySubtitleGroup)
         }
         if allowsVideoPlaybackSpeed {
@@ -1347,10 +1350,7 @@ final class NativePlayerSession {
         guard prompt == nil else { return }
         if hasPreplayTracks {
             // Prevent automatic selection from undoing an explicit track choice when playback starts.
-            if automaticMediaSelectionBeforePlexPreplay == nil, preplaySubtitleGroup != nil || preplayAudio != nil {
-                automaticMediaSelectionBeforePlexPreplay = player.appliesMediaSelectionCriteriaAutomatically
-                player.appliesMediaSelectionCriteriaAutomatically = false
-            }
+            if preplaySubtitleGroup != nil || preplayAudio != nil { useExplicitPlexMediaSelection() }
             if preplayEmbeddedSubtitle == nil, let preplaySubtitleGroup { item.select(nil, in: preplaySubtitleGroup) }
             if let preplayAudio {
                 item.select(preplayAudio.option, in: preplayAudio.group)
@@ -1379,10 +1379,18 @@ final class NativePlayerSession {
         loadNavigation(for: item.asset, stream: stream, attempt: attempt)
     }
 
+    private func useExplicitPlexMediaSelection() {
+        guard automaticMediaSelectionBeforePlexPreplay == nil else { return }
+        automaticMediaSelectionBeforePlexPreplay = player.appliesMediaSelectionCriteriaAutomatically
+        player.appliesMediaSelectionCriteriaAutomatically = false
+    }
+
+    private typealias PlexAudioSelection = (group: AVMediaSelectionGroup, option: AVMediaSelectionOption)
+
     private static let unavailablePlexAudio = "The native player couldn’t match the selected Plex audio. Select Automatic audio and try again."
 
     private func preferredPlexAudio(_ choice: PlexPreplayAudio.Choice?, in asset: AVAsset) async throws
-        -> (group: AVMediaSelectionGroup, option: AVMediaSelectionOption)? {
+        -> PlexAudioSelection? {
         guard let choice else { return nil }
         guard let group = try? await asset.loadMediaSelectionGroup(for: .audible) else {
             throw PlaybackFailure(Self.unavailablePlexAudio)
@@ -1463,8 +1471,11 @@ final class NativePlayerSession {
             }
 
             let item: PreparedItem
-            do { item = try await prepareItem(for: replacement) }
-            catch {
+            let audio: PlexAudioSelection?
+            do {
+                item = try await prepareItem(for: replacement)
+                audio = try await preferredPlexAudio(replacement.preferredPlexAudio, in: item.playerItem.asset)
+            } catch {
                 release(stream: replacement, from: server)
                 throw error
             }
@@ -1474,17 +1485,24 @@ final class NativePlayerSession {
             }
             await installPlexReplacement(replacement, replacing: previous, from: server,
                                         prepared: item, position: position,
-                                        autoplay: autoplay, rate: rate, attempt: attempt)
+                                        autoplay: autoplay, rate: rate, attempt: attempt, preplayAudio: audio)
         } catch {
             guard generation == attempt, !Task.isCancelled else { return }
             seeking = false
-            playbackFailed(at: position)
+            if hasExplicitMultipartPlexAudio {
+                fallbackPosition = position
+                isLoading = false
+                prompt = .playback(error.localizedDescription, canTranscode: false)
+            } else {
+                playbackFailed(at: position)
+            }
         }
     }
 
     private func installPlexReplacement(_ replacement: PlaybackServer.Stream, replacing previous: PlaybackServer.Stream,
                                         from server: PlaybackServer, prepared: PreparedItem, position: Double,
-                                        autoplay: Bool, rate: Float, attempt: Int) async {
+                                        autoplay: Bool, rate: Float, attempt: Int,
+                                        preplayAudio: PlexAudioSelection? = nil) async {
         let item = prepared.playerItem
         let previousPrimary = externalSubtitleTracks.first { $0.id == selectedExternalSubtitle }
         let previousSecondary = externalSubtitleTracks.first { $0.id == selectedSecondaryExternalSubtitle }
@@ -1510,8 +1528,8 @@ final class NativePlayerSession {
         observe(item: item)
 
         let target = timeline.resolve(mediaTime: position)
-        if target.playerTime > 0 {
-            await seek(to: target, autoplay: autoplay)
+        if target.playerTime > 0 || preplayAudio != nil {
+            await seek(to: target, autoplay: autoplay && preplayAudio == nil)
             guard generation == attempt, !Task.isCancelled else { return }
         } else {
             setEditMute(target.isMuted)
@@ -1520,6 +1538,18 @@ final class NativePlayerSession {
             if autoplay { player.playImmediately(atRate: rate) }
             if canReportPosition { reportPosition(currentMediaTime) }
             if startedReporting { reportProgress() }
+        }
+        if let preplayAudio, prompt == nil {
+            useExplicitPlexMediaSelection()
+            item.select(preplayAudio.option, in: preplayAudio.group)
+            guard item.currentMediaSelection.selectedMediaOption(in: preplayAudio.group) == preplayAudio.option else {
+                fallbackPosition = position
+                isLoading = false
+                prompt = .playback(Self.unavailablePlexAudio, canTranscode: false)
+                return
+            }
+            mediaTracks.synchronizeSelection(for: item)
+            if autoplay { player.playImmediately(atRate: rate) }
         }
         isLoading = false
     }
