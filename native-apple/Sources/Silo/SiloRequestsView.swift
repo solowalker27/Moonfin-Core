@@ -185,11 +185,13 @@ private struct SiloRequestsTitleLink: View {
     let onSessionError: (any Error) -> Bool
     let onAccessLost: () -> Void
     var showsMetadata = false
+    var onWatchlistChange: (() -> Void)? = nil
 
     var body: some View {
         NavigationLink {
             SiloRequestsDetail(client: client, selectedID: title.id, selectedTitle: title.title, profile: profile,
-                               allowsSubmission: true, onSessionError: onSessionError, onAccessLost: onAccessLost)
+                               allowsSubmission: true, onSessionError: onSessionError, onAccessLost: onAccessLost,
+                               onWatchlistChange: onWatchlistChange)
         } label: {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title.title)
@@ -220,12 +222,22 @@ private struct SiloRequestsWatchlistView: View {
     @State private var phase = Phase.waiting
     @State private var loading = false
     @State private var reload = UUID()
+    @State private var completedReload: UUID?
+    @State private var needsRefresh = false
 
     var body: some View {
         content
             .navigationTitle("Watchlist")
-            .task(id: reload) {
-                if case .waiting = phase { await load() }
+            .onAppear {
+                if needsRefresh {
+                    needsRefresh = false
+                    reload = UUID()
+                }
+            }
+            .task(id: reload) { [scheduled = reload] in
+                guard completedReload != scheduled else { return }
+                await load()
+                if !Task.isCancelled { completedReload = scheduled }
             }
     }
 
@@ -238,7 +250,8 @@ private struct SiloRequestsWatchlistView: View {
             List(titles) { title in
                 SiloRequestsTitleLink(client: client, title: title, profile: profile,
                                       accessibilityID: "silo.requests.watchlist." + title.id.accessibilityKey,
-                                      onSessionError: onSessionError, onAccessLost: loseAccess, showsMetadata: true)
+                                      onSessionError: onSessionError, onAccessLost: loseAccess, showsMetadata: true,
+                                      onWatchlistChange: { needsRefresh = true })
             }
             .overlay {
                 if titles.isEmpty { ContentUnavailableView("Watchlist Is Empty", systemImage: "bookmark") }
@@ -615,6 +628,89 @@ private struct SiloMyRequests: View {
     }
 }
 
+private struct SiloRequestWatchlistAction: View {
+    let client: SiloClient
+    let title: SiloRequestTitle.ID
+    let profile: SiloClient.ProfileIdentity
+    let initiallyIncluded: Bool
+    let onSessionError: (any Error) -> Bool
+    let onAccessLost: () -> Void
+    let onChange: (() -> Void)?
+
+    @State private var included: Bool?
+    @State private var needsReadback = false
+    @State private var confirmsRemoval = false
+    @State private var work: Task<Void, Never>?
+    @State private var errorMessage: String?
+
+    var body: some View {
+        Group {
+            if needsReadback {
+                Button("Check Watchlist", systemImage: "arrow.clockwise") { update(included: nil) }
+                    .accessibilityIdentifier("silo.requests.watchlist.change.check")
+            } else if included ?? initiallyIncluded {
+                Button("Remove from Watchlist", systemImage: "bookmark.slash") { confirmsRemoval = true }
+                    .accessibilityIdentifier("silo.requests.watchlist.change.remove")
+            } else {
+                Button("Add to Watchlist", systemImage: "bookmark") { update(included: true) }
+                    .accessibilityIdentifier("silo.requests.watchlist.change.add")
+            }
+        }
+        .disabled(work != nil)
+        .task {
+            let pending = await client.pendingWatchlistChange(title, forProfile: profile)
+            if !Task.isCancelled { needsReadback = pending != nil }
+        }
+        .onDisappear { work?.cancel() }
+        .alert("Remove from Watchlist?", isPresented: $confirmsRemoval) {
+            Button("Cancel", role: .cancel) {}
+            Button("Remove from Watchlist", role: .destructive) { update(included: false) }
+        }
+        .alert("Watchlist", isPresented: Binding(
+            get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) { errorMessage = nil }
+        } message: {
+            Text(errorMessage ?? "")
+        }
+    }
+
+    private func update(included desired: Bool?) {
+        guard work == nil else { return }
+        work = Task {
+            defer { work = nil }
+            do {
+                let confirmed: Bool
+                if let desired {
+                    confirmed = try await client.setRequestWatchlist(title, included: desired, forProfile: profile)
+                } else {
+                    guard let result = try await client.checkWatchlistChange(title, forProfile: profile) else {
+                        throw SiloWatchlistChangeError.unconfirmed("")
+                    }
+                    confirmed = result
+                }
+                let active = await client.activeProfile
+                guard !Task.isCancelled, active == profile else { return }
+                included = confirmed
+                needsReadback = false
+                onChange?()
+            } catch is CancellationError {
+                return
+            } catch SiloClientError.http(403) {
+                let active = await client.activeProfile
+                guard !Task.isCancelled, active == profile else { return }
+                onAccessLost()
+            } catch {
+                let pending = await client.pendingWatchlistChange(title, forProfile: profile)
+                let active = await client.activeProfile
+                guard !Task.isCancelled, active == nil || active == profile, !onSessionError(error) else { return }
+                needsReadback = pending != nil
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+}
+
 private struct SiloRequestsDetail: View {
     private enum Action {
         case submit(SiloRequestSelection)
@@ -628,6 +724,7 @@ private struct SiloRequestsDetail: View {
     let allowsSubmission: Bool
     let onSessionError: (any Error) -> Bool
     let onAccessLost: () -> Void
+    var onWatchlistChange: (() -> Void)? = nil
 
     @State private var title: SiloRequestTitle?
     @State private var unavailable = false
@@ -659,7 +756,14 @@ private struct SiloRequestsDetail: View {
                             .accessibilityIdentifier("silo.requests.detail.status")
                     }
                     if let overview = title.overview, !overview.isEmpty { Text(overview) }
-                    if allowsSubmission { requestAction(for: title) }
+                    if allowsSubmission {
+                        requestAction(for: title)
+                        if let included = title.isOnWatchlist {
+                            SiloRequestWatchlistAction(client: client, title: title.id, profile: profile, initiallyIncluded: included,
+                                                       onSessionError: onSessionError, onAccessLost: loseAccess,
+                                                       onChange: onWatchlistChange)
+                        }
+                    }
                     if submission != nil { ProgressView() }
                     if !title.seasons.isEmpty { seasonStatuses(title.seasons) }
                 }
@@ -750,12 +854,17 @@ private struct SiloRequestsDetail: View {
             return
         } catch SiloClientError.http(403) {
             guard !Task.isCancelled, await client.activeProfile == profile else { return }
-            unavailable = true
-            onAccessLost()
+            loseAccess()
         } catch {
             guard !Task.isCancelled, await client.activeProfile == profile, !onSessionError(error) else { return }
             errorMessage = error.localizedDescription
         }
+    }
+
+    private func loseAccess() {
+        title = nil
+        unavailable = true
+        onAccessLost()
     }
 
     private func record(_ receipt: SiloRequestReceipt) {

@@ -111,6 +111,7 @@ struct SiloRequestTitle: Decodable, Identifiable, Sendable {
     let year: Int?
     let displayYear: Int?
     let contentRating: String?
+    let isOnWatchlist: Bool?
     let requestStatus: Status?
     let isInLibrary: Bool
     let seasons: [SiloRequestSeason]
@@ -124,7 +125,7 @@ struct SiloRequestTitle: Decodable, Identifiable, Sendable {
     enum CodingKeys: String, CodingKey {
         case libraryContentID = "library_content_id"
         case title, overview, year, request, availability, seasons
-        case releaseDate = "release_date", contentRating = "content_rating"
+        case releaseDate = "release_date", contentRating = "content_rating", isOnWatchlist = "in_watchlist"
         case imdbID = "imdb_id", tvdbID = "tvdb_id", posterPath = "poster_path", backdropPath = "backdrop_path"
     }
 
@@ -205,6 +206,7 @@ struct SiloRequestTitle: Decodable, Identifiable, Sendable {
         tvdbID = (try? fields.identifier(forKey: .tvdbID)).flatMap { Int($0) }.flatMap { $0 > 0 ? $0 : nil }
         posterPath = try? fields.decode(String.self, forKey: .posterPath)
         backdropPath = try? fields.decode(String.self, forKey: .backdropPath)
+        isOnWatchlist = try? fields.decode(Bool.self, forKey: .isOnWatchlist)
         request = try? fields.decode(Request.self, forKey: .request)
         isInLibrary = fields.contains(.libraryContentID) && (try? fields.decodeNil(forKey: .libraryContentID)) == false
         isFullyAvailable = (try? fields.decode(Status.self, forKey: .availability)) == .available
@@ -273,6 +275,18 @@ enum SiloRequestCancellationError: LocalizedError {
         case .noLongerPending: "Only pending requests can be canceled."
         case .notOwned: "Only the account that made this request can cancel it."
         case .unconfirmed(let reason): "Moonfin couldn’t confirm whether Silo canceled the request. \(reason)"
+        }
+    }
+}
+
+enum SiloWatchlistChangeError: LocalizedError {
+    case unavailable, inProgress, unconfirmed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .unavailable: "Silo didn’t provide this title’s Watchlist status."
+        case .inProgress: "A Watchlist change is already in progress."
+        case .unconfirmed(let reason): "Moonfin couldn’t confirm the Watchlist change. \(reason)"
         }
     }
 }

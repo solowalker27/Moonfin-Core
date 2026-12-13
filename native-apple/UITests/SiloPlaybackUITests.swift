@@ -2466,6 +2466,60 @@ final class SiloPlaybackUITests: XCTestCase {
         XCTAssertEqual(completed.writes, 0)
     }
 
+    @MainActor
+    func testSiloWatchlistAddsAndConfirmsRemovalOfTheExactSeries() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_WATCHLIST_EDIT_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the local Silo Watchlist change fixture.")
+        }
+        continueAfterFailure = false
+        func receipt() async throws -> SiloRequestsReceipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/requests"))
+            return try JSONDecoder().decode(SiloRequestsReceipt.self, from: data)
+        }
+        let app = signIntoCredentialFixture(at: address)
+        tap(app.buttons["silo.requests.open"])
+        tap(app.buttons["silo.requests.discover.open"])
+        tap(app.buttons["silo.requests.discover.trending_series.series.949"])
+        XCTAssertTrue(app.staticTexts["Details of the exact series."].waitForExistence(timeout: 8))
+        let add = app.buttons["silo.requests.watchlist.change.add"]
+        let remove = app.buttons["silo.requests.watchlist.change.remove"]
+        let before = try await receipt()
+        XCTAssertEqual(before.writes, 0)
+        tap(add)
+        XCTAssertTrue(remove.waitForExistence(timeout: 10), app.debugDescription)
+        let added = try await receipt()
+        XCTAssertEqual(added.watchlistOperations, ["PUT:series:949"])
+        XCTAssertEqual(added.watchlistMembershipReads.map { Array($0.suffix(2)) }, [false, true])
+
+        tap(app.navigationBars["Heat: The Series"].buttons["BackButton"])
+        tap(app.navigationBars["Discover"].buttons["BackButton"])
+        tap(app.buttons["silo.requests.watchlist.open"])
+        let matchingMovie = app.buttons["silo.requests.watchlist.movie.949"]
+        let matchingSeries = app.buttons["silo.requests.watchlist.series.949"]
+        XCTAssertTrue(matchingMovie.waitForExistence(timeout: 8))
+        tap(matchingSeries)
+        tap(remove)
+        let confirmation = app.alerts["Remove from Watchlist?"]
+        tap(confirmation.buttons["Cancel"])
+        let kept = try await receipt()
+        XCTAssertEqual(kept.writes, 1)
+        tap(remove)
+        tap(confirmation.buttons["Remove from Watchlist"])
+        XCTAssertTrue(add.waitForExistence(timeout: 10), app.debugDescription)
+        tap(app.navigationBars["Heat: The Series"].buttons["BackButton"])
+        XCTAssertTrue(matchingMovie.waitForExistence(timeout: 8))
+        let disappeared = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: matchingSeries)
+        await fulfillment(of: [disappeared], timeout: 8)
+
+        let completed = try await receipt()
+        XCTAssertEqual(completed.watchlistOperations, ["PUT:series:949", "DELETE:series:949"])
+        XCTAssertEqual(completed.watchlistMembershipReads.map { Array($0.suffix(2)) }, [true, false])
+        XCTAssertEqual(completed.details, Array(repeating: "series:949", count: 6))
+        XCTAssertEqual(completed.rejections, 0)
+        XCTAssertEqual(completed.writes, 2)
+    }
+
     private struct SiloRequestsReceipt: Decodable {
         let statusChecks: Int
         let searchPages: [Int]
@@ -2476,6 +2530,8 @@ final class SiloPlaybackUITests: XCTestCase {
         let historyCursors: [String?]?
         let discoverPages: [String: [Int]]?
         let watchlistReads: [Int]?
+        let watchlistOperations: [String]?
+        let watchlistMembershipReads: [Bool]?
         let cancelledRequestID: String?
         let cancellationRecords: [String]?
         let cancellationViewerChecks: Int?

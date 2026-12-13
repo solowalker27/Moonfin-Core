@@ -87,6 +87,16 @@ actor SiloClient {
         case uncertain(any Error)
     }
 
+    private struct WatchlistChangeKey: Hashable {
+        let profileID: String
+        let titleID: SiloRequestTitle.ID
+    }
+
+    private enum WatchlistChangeAttempt {
+        case inProgress
+        case uncertain(included: Bool, error: any Error)
+    }
+
     private var pendingSeriesSubtitleWrites: [SeriesSubtitlePreferenceScope: (id: UUID, work: Task<Void, Never>)] = [:]
     private let deviceID: String
     private let transport: Transport
@@ -100,6 +110,7 @@ actor SiloClient {
     private var searchCapabilities: (SearchCapabilities, Date)?
     private var requests: [RequestKey: RequestAttempt] = [:]
     private var requestCancellations: [String: CancellationAttempt] = [:]
+    private var watchlistChanges: [WatchlistChangeKey: WatchlistChangeAttempt] = [:]
     private var deviceChallenge: SiloDeviceChallenge?
     private var pollingChallengeID: UUID?
 
@@ -867,6 +878,7 @@ actor SiloClient {
         loginGeneration = UUID()
         requests.removeAll()
         requestCancellations.removeAll()
+        watchlistChanges.removeAll()
         tokens = nil
         persistence = nil
         deviceChallenge = nil
@@ -1193,6 +1205,98 @@ extension SiloClient {
             throw SiloClientError.http(403)
         } catch {
             return nil
+        }
+    }
+}
+
+
+extension SiloClient {
+    func pendingWatchlistChange(_ id: SiloRequestTitle.ID, forProfile profile: ProfileIdentity) -> Bool? {
+        guard activeProfile == profile else { return nil }
+        let key = WatchlistChangeKey(profileID: profile.id, titleID: id)
+        guard case .uncertain(let included, _) = watchlistChanges[key] else { return nil }
+        return included
+    }
+
+    func checkWatchlistChange(_ id: SiloRequestTitle.ID, forProfile profile: ProfileIdentity) async throws -> Bool? {
+        guard activeProfile == profile else { throw CancellationError() }
+        let key = WatchlistChangeKey(profileID: profile.id, titleID: id)
+        let previous = watchlistChanges[key]
+        if case .inProgress = previous { throw SiloWatchlistChangeError.inProgress }
+        guard case .uncertain(let included, _) = previous else { return nil }
+
+        let generation = loginGeneration
+        watchlistChanges[key] = .inProgress
+        var outcome = previous
+        defer { if generation == loginGeneration { watchlistChanges[key] = outcome } }
+        guard try await requestTitle(id, forProfile: profile).isOnWatchlist == included else { return nil }
+        outcome = nil
+        return included
+    }
+
+    func setRequestWatchlist(_ id: SiloRequestTitle.ID, included: Bool, forProfile profile: ProfileIdentity) async throws -> Bool {
+        guard id.tmdbID > 0 else { throw SiloClientError.invalidItem }
+        guard activeProfile == profile else { throw CancellationError() }
+        try Task.checkCancellation()
+
+        let generation = loginGeneration
+        let key = WatchlistChangeKey(profileID: profile.id, titleID: id)
+        let previous = watchlistChanges[key]
+        if case .inProgress = previous { throw SiloWatchlistChangeError.inProgress }
+        watchlistChanges[key] = .inProgress
+        var outcome = previous
+        defer { if generation == loginGeneration { watchlistChanges[key] = outcome } }
+
+        guard let current = try await requestTitle(id, forProfile: profile).isOnWatchlist else {
+            throw SiloWatchlistChangeError.unavailable
+        }
+        if case .uncertain(let expected, let failure) = previous {
+            guard current == expected else { throw failure }
+            outcome = nil
+        }
+        guard current != included else { return included }
+
+        // Keep either edit blocked while the provider's response is uncertain.
+        var failure: any Error = SiloWatchlistChangeError.unconfirmed("")
+        outcome = .uncertain(included: included, error: failure)
+        do {
+            try await send(["watchlist", "titles", id.kind.rawValue, String(id.tmdbID)],
+                           method: included ? "PUT" : "DELETE", retryUnauthorized: false, forProfile: profile)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch SiloClientError.pinRequired {
+            outcome = nil
+            throw SiloClientError.pinRequired
+        } catch SiloClientError.http(let status) where (400..<500).contains(status) && status != 408 && status != 409 {
+            outcome = nil
+            throw SiloClientError.http(status)
+        } catch SiloClientError.http(409) {
+            failure = SiloClientError.http(409)
+        } catch {
+            failure = SiloWatchlistChangeError.unconfirmed(error.localizedDescription)
+        }
+        outcome = .uncertain(included: included, error: failure)
+
+        if try await readBackWatchlist(id, matching: included, forProfile: profile) {
+            outcome = nil
+            return included
+        }
+        throw failure
+    }
+
+    private func readBackWatchlist(_ id: SiloRequestTitle.ID, matching included: Bool, forProfile profile: ProfileIdentity) async throws -> Bool {
+        do {
+            return try await requestTitle(id, forProfile: profile).isOnWatchlist == included
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch SiloClientError.pinRequired {
+            throw SiloClientError.pinRequired
+        } catch SiloClientError.signedOut {
+            throw SiloClientError.signedOut
+        } catch SiloClientError.http(403) {
+            throw SiloClientError.http(403)
+        } catch {
+            return false
         }
     }
 }

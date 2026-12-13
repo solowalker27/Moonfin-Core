@@ -80,6 +80,9 @@ class RequestsFixture(BASE["Fixture"]):
                 ]})
         if route.path == "/api/v2/requests/detail/series/949" and not query:
             state["details"].append("series:949")
+            if self.server.watchlist_edit:
+                state["watchlistMembershipReads"].append(self.server.watchlist_included)
+                return self.json({**SERIES, "in_watchlist": self.server.watchlist_included})
             if self.server.series_submission or self.server.history:
                 return self.series_detail()
             return self.json(SERIES)
@@ -104,6 +107,10 @@ class RequestsFixture(BASE["Fixture"]):
             state["watchlistReads"].append(self.server.watchlist_revision)
             series = {"media_type": "series", "tmdb_id": 949, "title": "Expedition",
                       "release_date": "2022-02-18", "content_rating": "TV-MA"}
+            if self.server.watchlist_edit:
+                movie = {"media_type": "movie", "tmdb_id": 949, "title": "Expedition"}
+                titles = [movie, series] if self.server.watchlist_included else [movie]
+                return self.json({"items": titles})
             if self.server.watchlist_revision == 1:
                 owned = {"media_type": "movie", "tmdb_id": 71, "title": "Saved Later Movie", "library_content_id": "silo-owned"}
                 return self.json({"items": [series, owned]})
@@ -194,7 +201,25 @@ class RequestsFixture(BASE["Fixture"]):
         return self.watchlist_write_or(super().do_POST)
 
     def watchlist_write_or(self, fallback):
-        if self.server.watchlist and urlsplit(self.path).path.startswith("/api/v2/watchlist/"):
+        route = urlsplit(self.path)
+        if (self.server.watchlist_edit and route.path == "/api/v2/watchlist/titles/series/949"
+                and not route.query and self.command in ("PUT", "DELETE")):
+            with self.server.requests_lock:
+                state = self.server.requests_state
+                state["writes"] += 1
+                included = self.command == "PUT"
+                if (not self.has_profile() or self.headers.get("X-Profile-Id") != "fixture-family"
+                        or not self.server.requests_allowed or self.headers.get("Content-Length") not in (None, "0")
+                        or self.server.watchlist_included == included
+                        or state["watchlistMembershipReads"][-1:] != [not included]):
+                    state["rejections"] += 1
+                    return self.json({"code": "unverified_watchlist_write"}, 422)
+                self.server.watchlist_included = included
+                state["watchlistOperations"].append(self.command + ":series:949")
+            if self.server.lose_response:
+                return self.interrupt_response(200)
+            return self.response(204)
+        if self.server.watchlist and route.path.startswith("/api/v2/watchlist/"):
             with self.server.requests_lock:
                 self.server.requests_state["writes"] += 1
                 return self.json({"code": "unexpected_watchlist_mutation"}, 422)
@@ -285,6 +310,7 @@ def main():
     parser.add_argument("--history", action="store_true")
     parser.add_argument("--discover", action="store_true")
     parser.add_argument("--watchlist", action="store_true")
+    parser.add_argument("--watchlist-edit", action="store_true")
     parser.add_argument("--cancel-request", action="store_true")
     parser.add_argument("--lose-response", action="store_true")
     args = parser.parse_args()
@@ -297,8 +323,10 @@ def main():
         server.requested_seasons = []
         server.history = args.history or args.cancel_request
         server.discover = args.discover
-        server.watchlist = args.watchlist
+        server.watchlist = args.watchlist or args.watchlist_edit
+        server.watchlist_edit = args.watchlist_edit
         server.watchlist_revision = 0
+        server.watchlist_included = False
         server.cancel_request = args.cancel_request
         server.request_cancelled = False
         server.history_completed = False
@@ -310,6 +338,8 @@ def main():
             server.requests_state["discoverPages"] = {}
         if server.watchlist:
             server.requests_state["watchlistReads"] = []
+        if server.watchlist_edit:
+            server.requests_state.update(watchlistOperations=[], watchlistMembershipReads=[])
         if args.cancel_request:
             server.requests_state.update(cancellationRecords=[], cancellationViewerChecks=0)
         server.enable_subtitles = False

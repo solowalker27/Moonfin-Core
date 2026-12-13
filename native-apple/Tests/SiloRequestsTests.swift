@@ -1148,3 +1148,141 @@ private actor SiloWatchlistTransport {
         }
     }
 }
+
+extension SiloRequestsTests {
+    func testTypedWatchlistChangesReconcileBothLostResponsesWithoutRepeatingWrites() async throws {
+        let transport = SiloWatchlistEditTransport(mode: .appliedThenLost)
+        let (client, profile) = try await watchlistEditSession(transport)
+        let series = SiloRequestTitle.ID(kind: .series, tmdbID: 949)
+        let added = try await client.setRequestWatchlist(series, included: true, forProfile: profile)
+        XCTAssertTrue(added)
+        let repeatedAdd = try await client.setRequestWatchlist(series, included: true, forProfile: profile)
+        XCTAssertTrue(repeatedAdd)
+        let removed = try await client.setRequestWatchlist(series, included: false, forProfile: profile)
+        XCTAssertFalse(removed)
+        let repeatedRemove = try await client.setRequestWatchlist(series, included: false, forProfile: profile)
+        XCTAssertFalse(repeatedRemove)
+        let calls = await transport.calls
+        XCTAssertEqual(calls.filter { $0.hasPrefix("write:") }, ["write:PUT:series:949", "write:DELETE:series:949"])
+        XCTAssertEqual(Array(calls.prefix(5)), ["status", "detail", "write:PUT:series:949", "status", "detail"])
+    }
+
+    func testUnknownWatchlistOutcomeFencesBothDirectionsUntilVerified() async throws {
+        let transport = SiloWatchlistEditTransport(mode: .notAppliedThenLost)
+        let (client, profile) = try await watchlistEditSession(transport)
+        let series = SiloRequestTitle.ID(kind: .series, tmdbID: 949)
+        for target in [true, true, false] {
+            do {
+                _ = try await client.setRequestWatchlist(series, included: target, forProfile: profile)
+                XCTFail("Neither direction may write while the previous change remains uncertain.")
+            } catch SiloWatchlistChangeError.unconfirmed(_) {}
+        }
+        let pending = await client.pendingWatchlistChange(series, forProfile: profile)
+        XCTAssertEqual(pending, true)
+        let unresolved = try await client.checkWatchlistChange(series, forProfile: profile)
+        XCTAssertNil(unresolved)
+        await transport.finishOldWrite()
+        let resolved = try await client.checkWatchlistChange(series, forProfile: profile)
+        XCTAssertEqual(resolved, true)
+        let calls = await transport.calls
+        XCTAssertEqual(calls.filter { $0.hasPrefix("write:") }, ["write:PUT:series:949"])
+    }
+
+    func testWatchlistEditsNeverWriteForRevokedUnknownOrMismatchedTitleScope() async throws {
+        for mode in [SiloWatchlistEditTransport.Mode.revoked, .missingMembership, .wrongKind] {
+            let transport = SiloWatchlistEditTransport(mode: mode)
+            let (client, profile) = try await watchlistEditSession(transport)
+            let series = SiloRequestTitle.ID(kind: .series, tmdbID: 949)
+            do {
+                _ = try await client.setRequestWatchlist(series, included: true, forProfile: profile)
+                XCTFail("Only a verified typed title and explicit membership can authorize a write.")
+            } catch {}
+            let calls = await transport.calls
+            XCTAssertFalse(calls.contains { $0.hasPrefix("write:") })
+        }
+    }
+
+    func testWatchlistUnknownStateStaysWithTheOriginalProfileAcrossSelection() async throws {
+        let transport = SiloWatchlistEditTransport(mode: .notAppliedThenLost)
+        let (client, profile) = try await watchlistEditSession(transport)
+        let series = SiloRequestTitle.ID(kind: .series, tmdbID: 949)
+        do {
+            _ = try await client.setRequestWatchlist(series, included: true, forProfile: profile)
+            XCTFail("An interrupted write must be held for reconciliation.")
+        } catch SiloWatchlistChangeError.unconfirmed(_) {}
+        try await client.selectProfile(.init(id: "other", name: "Other", hasPIN: false, isPrimary: false, isChild: false), pin: nil)
+        let activeOther = await client.activeProfile
+        let other = try XCTUnwrap(activeOther)
+        let otherPending = await client.pendingWatchlistChange(series, forProfile: other)
+        XCTAssertNil(otherPending)
+        let oldPending = await client.pendingWatchlistChange(series, forProfile: profile)
+        XCTAssertNil(oldPending)
+        try await client.selectProfile(.init(id: "family", name: "Family", hasPIN: true, isPrimary: true, isChild: false), pin: "1234")
+        let activeAgain = await client.activeProfile
+        let familyAgain = try XCTUnwrap(activeAgain)
+        let familyPending = await client.pendingWatchlistChange(series, forProfile: familyAgain)
+        XCTAssertEqual(familyPending, true)
+    }
+
+    private func watchlistEditSession(_ transport: SiloWatchlistEditTransport) async throws -> (SiloClient, SiloClient.ProfileIdentity) {
+        let client = SiloClient(baseURL: try XCTUnwrap(URL(string: "https://silo.example/root")), deviceID: "fixture") {
+            try await transport.answer($0)
+        }
+        _ = try await client.signIn(username: "fixture", password: "fixture")
+        try await client.selectProfile(.init(id: "family", name: "Family", hasPIN: true, isPrimary: true, isChild: false), pin: "1234")
+        let active = await client.activeProfile
+        return (client, try XCTUnwrap(active))
+    }
+}
+
+private actor SiloWatchlistEditTransport {
+    enum Mode: Equatable { case appliedThenLost, notAppliedThenLost, revoked, missingMembership, wrongKind }
+
+    private let mode: Mode
+    private var included = false
+    private(set) var calls: [String] = []
+
+    init(mode: Mode) { self.mode = mode }
+
+    func finishOldWrite() { included = true }
+
+    func answer(_ request: URLRequest) throws -> (Data, Int) {
+        let url = try XCTUnwrap(request.url)
+        switch url.path {
+        case "/root/api/v2/auth/login":
+            return (Data(#"{"access_token":"access","refresh_token":"refresh","expires_in":3600,"user":{"id":"7","username":"fixture"}}"#.utf8), 200)
+        case "/root/api/v2/profiles/family/verify-pin":
+            return (Data(#"{"valid":true,"profile_token":"fixture-proof"}"#.utf8), 200)
+        default:
+            break
+        }
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer access")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Profile-Id"), "family")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Profile-Token"), "fixture-proof")
+        XCTAssertNil(url.query())
+        switch url.path {
+        case "/root/api/v2/requests/status":
+            XCTAssertEqual(request.httpMethod, "GET")
+            calls.append("status")
+            return (try JSONSerialization.data(withJSONObject: ["requests_enabled": true, "allowed": mode != .revoked]), 200)
+        case "/root/api/v2/requests/detail/series/949":
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-cache")
+            calls.append("detail")
+            var payload: [String: Any] = ["media_type": mode == .wrongKind ? "movie" : "series", "tmdb_id": 949,
+                                          "title": "The Exact Series", "request": ["state": "pending"]]
+            if mode != .missingMembership { payload["in_watchlist"] = included }
+            return (try JSONSerialization.data(withJSONObject: payload), 200)
+        case "/root/api/v2/watchlist/titles/series/949":
+            let method = try XCTUnwrap(request.httpMethod)
+            XCTAssertTrue(["PUT", "DELETE"].contains(method))
+            XCTAssertNil(request.httpBody)
+            calls.append("write:" + method + ":series:949")
+            if mode == .appliedThenLost { included = method == "PUT" }
+            throw URLError(.networkConnectionLost)
+        default:
+            XCTFail("Unexpected Watchlist edit endpoint \(url.path)")
+            throw URLError(.unsupportedURL)
+        }
+    }
+}
