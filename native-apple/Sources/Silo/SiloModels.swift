@@ -224,6 +224,23 @@ struct SiloFileVersion: Decodable, Sendable {
     private let hdr: Bool
     private let audioTracks: [SiloAudioTrack.Metadata]?
     private let subtitleTracks: [SiloPreplaySubtitle.Metadata]?
+    let playbackChapters: [PlaybackChapter]?
+
+    private struct ChapterRow: Decodable {
+        let title: String?
+        let start: Double?
+
+        enum CodingKeys: String, CodingKey {
+            case title
+            case start = "start_seconds"
+        }
+
+        init(from decoder: Decoder) throws {
+            let values = try? decoder.container(keyedBy: CodingKeys.self)
+            title = (try? values?.decode(String.self, forKey: .title))?.trimmingCharacters(in: .whitespacesAndNewlines)
+            start = (try? values?.decode(Double.self, forKey: .start)).flatMap { $0.isFinite ? max(0, $0) : nil }
+        }
+    }
 
     var displayName: String? {
         if let name = fileName.map({ ($0 as NSString).lastPathComponent }), !name.isEmpty {
@@ -251,6 +268,7 @@ struct SiloFileVersion: Decodable, Sendable {
         case id = "file_id"
         case audioTracks = "audio_tracks"
         case subtitleTracks = "subtitle_tracks"
+        case chapters
         case fileName = "file_name"
         case edition = "edition_raw"
         case editionKey = "edition_key"
@@ -268,6 +286,24 @@ struct SiloFileVersion: Decodable, Sendable {
         hdr = (try? values.decode(Bool.self, forKey: .hdr)) ?? false
         audioTracks = try? values.decode([SiloAudioTrack.Metadata].self, forKey: .audioTracks)
         subtitleTracks = try? values.decode([SiloPreplaySubtitle.Metadata].self, forKey: .subtitleTracks)
+        playbackChapters = (try? values.decode([ChapterRow].self, forKey: .chapters)).map(Self.chapters)
+    }
+
+    private static func chapters(_ rows: [ChapterRow]) -> [PlaybackChapter] {
+        var entries: [(index: Int, start: Double, title: String?)] = []
+        for (index, row) in rows.enumerated() {
+            guard let start = row.start else { continue }
+            entries.append((index, start, row.title))
+        }
+        entries.sort { left, right in
+            if left.start == right.start { return left.index < right.index }
+            return left.start < right.start
+        }
+        return entries.enumerated().map { index, entry in
+            let fallback = String(localized: "Chapter \(index + 1)")
+            let title = entry.title.flatMap { $0.isEmpty ? nil : $0 } ?? fallback
+            return PlaybackChapter(title: title, start: entry.start)
+        }
     }
 }
 

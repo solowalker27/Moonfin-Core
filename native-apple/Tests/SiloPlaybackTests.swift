@@ -1502,6 +1502,86 @@ final class SiloPlaybackTests: XCTestCase {
         XCTAssertEqual(counts.stop, 1)
     }
 
+    func testSiloChaptersKeepPerFileStartsAndStableProviderOrder() throws {
+        let title = try JSONDecoder().decode(SiloTitle.self, from: Data("""
+        {"content_id":"chapter-movie","title":"Movie","type":"movie","versions":[
+          {"file_id":"default","chapters":[]},
+          {"file_id":"alternate","chapters":[
+            {"title":"Third","start_seconds":20}, "junk", {"title":"No clock"},
+            {"title":"First","start_seconds":-1}, {"title":"Second A","start_seconds":9},
+            {"title":"Second B","start_seconds":9}, {"title":" ", "start_seconds":26.125}
+          ]}
+        ]}
+        """.utf8))
+        let versions = try XCTUnwrap(title.versions)
+        XCTAssertEqual(versions[0].playbackChapters, [])
+        let chapters = try XCTUnwrap(versions[1].playbackChapters)
+        XCTAssertEqual(chapters.map(\.start), [0, 9, 9, 20, 26.125])
+        XCTAssertEqual(chapters.map(\.title), ["First", "Second A", "Second B", "Third", "Chapter 5"])
+    }
+
+    func testSiloPlaybackChaptersFollowEffectiveFileAndRejectRetiredScope() async throws {
+        let title = try JSONDecoder().decode(SiloTitle.self, from: Data("""
+        {"content_id":"chapter-movie","title":"Movie","type":"movie",
+         "versions":[{"file_id":"default","chapters":[{"title":"Original","start_seconds":610}]}]}
+        """.utf8))
+        @Sendable func plan(fileID: String, revision: Int, status: Int) -> (Data, Int) {
+            Self.json("""
+            {"outcome":"playable","session_id":"session-1","playback_plan":{
+              "delivery":"server_remux_hls","plan_id":"chapter-\(revision)","plan_attempt_key":"chapter-key-\(revision)",
+              "effective_media_file_id":"\(fileID)",
+              "stream":{"url":"/api/v2/stream/session-1/chapter-\(revision).m3u8","container":"hls"},
+              "timeline":{"timeline_offset_seconds":590,"player_start_seconds":6.5}
+            }}
+            """, status: status)
+        }
+        let client = makeClient { request in
+            switch request.url?.path {
+            case "/moon/api/v2/auth/login":
+                return Self.authentication
+            case "/moon/api/v2/playback/capabilities":
+                return Self.capabilities
+            case "/moon/api/v2/playback/start":
+                XCTAssertEqual(try Self.body(request)["file_id"] as? String, "default")
+                return plan(fileID: "default", revision: 0, status: 201)
+            case "/moon/api/v2/playback/session-1/replan":
+                let body = try Self.body(request)
+                XCTAssertEqual(body["operation"] as? String, "quality_change")
+                XCTAssertEqual(body["position_seconds"] as? Double, 596.5)
+                return plan(fileID: "alternate", revision: 1, status: 200)
+            case "/moon/api/v2/catalog/items/chapter-movie":
+                XCTAssertEqual(request.value(forHTTPHeaderField: "X-Profile-Id"), "family")
+                let query = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems
+                XCTAssertEqual(query?.first { $0.name == "file_id" }?.value, "alternate")
+                return Self.json("""
+                {"content_id":"chapter-movie","title":"Movie","type":"movie","versions":[
+                  {"file_id":"default","chapters":[{"title":"Wrong","start_seconds":610}]},
+                  {"file_id":"alternate","chapters":[{"title":"Exact Edition","start_seconds":620}]}]}
+                """)
+            default:
+                return try Self.unexpected(request)
+            }
+        }
+        try await open(client)
+        let session = try await client.startPlayback(title, startSeconds: 596.5)
+        let initial = try await session.chapters(for: session.plan)
+        XCTAssertEqual(initial, [PlaybackChapter(title: "Original", start: 610)])
+
+        let replacement = try await session.changeQuality(.mbps4, playerSeconds: 6.5)
+        XCTAssertEqual(replacement.fileID, "alternate")
+        let chapters = try await session.chapters(for: replacement)
+        XCTAssertEqual(chapters, [PlaybackChapter(title: "Exact Edition", start: 620)])
+        do {
+            _ = try await session.chapters(for: session.plan)
+            XCTFail("The previous plan must not supply chapters after replacement.")
+        } catch is CancellationError {}
+        await client.clearProfile()
+        do {
+            _ = try await session.chapters(for: replacement)
+            XCTFail("Retired profiles must not reuse cached playback chapters.")
+        } catch is CancellationError {}
+    }
+
     private func makeClient(transport: @escaping SiloClient.Transport) -> SiloClient {
         SiloClient(baseURL: URL(string: "https://silo.example/moon")!, deviceID: "fixture-1", transport: transport)
     }

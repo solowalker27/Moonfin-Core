@@ -342,6 +342,7 @@ actor SiloPlaybackSession {
     private let releaseRoomLease: (@Sendable (String, Data) async throws -> Void)?
     private let start: Data
     private var audioByFileID: [String: [SiloAudioTrack]]
+    private var chaptersByFileID: [String: [PlaybackChapter]]
     private var markersByFileID: [String: SiloMarkerResponse] = [:]
     private var currentPlan: SiloPlaybackPlan
     private var decision: SiloPlaybackDecision.Plan
@@ -396,6 +397,10 @@ actor SiloPlaybackSession {
         audioByFileID = versions.reduce(into: [:]) { choices, version in
             choices[version.id] = choices[version.id] ?? version.indexedAudioTracks
         }
+        chaptersByFileID = Dictionary(grouping: versions, by: \.id).compactMapValues { versions in
+            guard versions.count == 1 else { return nil }
+            return versions.first?.playbackChapters
+        }
     }
 
     func audioTracks(for plan: SiloPlaybackPlan) async throws -> [SiloAudioTrack] {
@@ -413,6 +418,32 @@ actor SiloPlaybackSession {
         let tracks = matches.count == 1 ? matches.first?.indexedAudioTracks ?? [] : []
         audioByFileID[plan.fileID] = tracks
         return tracks
+    }
+
+    func chapters(for plan: SiloPlaybackPlan) async throws -> [PlaybackChapter] {
+        try checkPlan(plan)
+        guard let titleID, await client.activeProfile == profile else { throw CancellationError() }
+        try checkPlan(plan)
+        if let cached = chaptersByFileID[plan.fileID] { return cached }
+
+        let query = [URLQueryItem(name: "image_size", value: "large"), URLQueryItem(name: "file_id", value: plan.fileID)]
+        let path = ["catalog", "items", titleID]
+        let detail: SiloTitle = try await client.decoded(path, query: query, forProfile: profile)
+        try checkPlan(plan)
+        guard detail.id == titleID, detail.kind == .movie || detail.kind == .episode else { return [] }
+        let versions: [SiloFileVersion]
+        if let listed = detail.versions {
+            versions = listed
+        } else {
+            let response: SiloItems<SiloFileVersion> = try await client.decoded(path + ["versions"], query: query, forProfile: profile)
+            versions = response.items
+        }
+        guard await client.activeProfile == profile else { throw CancellationError() }
+        try checkPlan(plan)
+        let matching = versions.filter { $0.id == plan.fileID }
+        let chapters = matching.count == 1 ? matching.first?.playbackChapters ?? [] : []
+        chaptersByFileID[plan.fileID] = chapters
+        return chapters
     }
 
     func changeAudio(_ track: SiloAudioTrack, for plan: SiloPlaybackPlan,

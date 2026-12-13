@@ -5203,6 +5203,64 @@ final class SiloPlaybackUITests: XCTestCase {
     }
 
     @MainActor
+    func testSiloChapterJumpsFollowTheEffectiveFileAndSourceClock() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_CHAPTERS_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run the local Silo chapter fixture.")
+        }
+        continueAfterFailure = false
+        struct Receipt: Decodable {
+            struct Progress: Decodable { let revision: Int; let position: Double }
+            let starts: [String]
+            let catalogReads: [String]
+            let mediaRevisions: [Int]
+            let progress: [Progress]
+        }
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/chapters"))
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func awaitJump(_ expected: Double, revision: Int) async throws {
+            for _ in 0..<20 {
+                if try await receipt().progress.contains(where: {
+                    $0.revision == revision && abs($0.position - expected) < 0.1
+                }) { return }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            XCTFail("Silo should report the chapter’s exact source position.")
+        }
+
+        let before = try await receipt()
+        let app = openCredentialFixtureTitle(at: address)
+        tap(app.buttons["silo.play"])
+        let chapters = app.buttons["silo.playback.chapters"]
+        tap(chapters)
+        let beforeWindow = app.buttons["silo.playback.chapter.0"]
+        XCTAssertTrue(beforeWindow.waitForExistence(timeout: 5))
+        XCTAssertTrue(beforeWindow.label.contains("Before the stream window"))
+        XCTAssertFalse(beforeWindow.isEnabled)
+        let original = app.buttons["silo.playback.chapter.1"]
+        XCTAssertTrue(original.label.contains("Original chapter"))
+        tap(original)
+        try await awaitJump(105, revision: 0)
+
+        tap(app.buttons["silo.playback.quality"])
+        tap(app.buttons["4 Mbps"])
+        XCTAssertTrue(chapters.wait(for: \.isEnabled, toEqual: true, timeout: 15))
+        tap(chapters)
+        let replacement = app.buttons["silo.playback.chapter.0"]
+        XCTAssertTrue(replacement.waitForExistence(timeout: 8))
+        XCTAssertTrue(replacement.label.contains("Alternate chapter"), app.debugDescription)
+        XCTAssertFalse(app.buttons["silo.playback.chapter.1"].exists)
+        tap(replacement)
+        try await awaitJump(126.5, revision: 1)
+        let result = try await receipt()
+        XCTAssertEqual(Array(result.starts.dropFirst(before.starts.count)), ["fixture-file"])
+        XCTAssertEqual(result.catalogReads, ["chapter-alternate"])
+        XCTAssertEqual(result.mediaRevisions, [0, 1])
+    }
+
+    @MainActor
     func testSiloVideoTimelineUsesTheProfileAndSignedSourceClock() async throws {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_VIDEO_TIMELINE_FIXTURE_URL"],
               let address = URL(string: input), address.host == "127.0.0.1" else {

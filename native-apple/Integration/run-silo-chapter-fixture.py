@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Serve edition-specific Silo chapters and offset HLS playback on loopback."""
+
+import argparse
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from runpy import run_path
+import subprocess
+from tempfile import TemporaryDirectory
+from threading import Lock
+from urllib.parse import parse_qs, urlsplit
+
+HERE = Path(__file__).resolve().parent
+EMBEDDED = run_path(str(HERE / "run-silo-embedded-subtitle-fixture.py"))
+ROOT, SESSION, OFFSET = (EMBEDDED[key] for key in ("ROOT", "SESSION", "OFFSET"))
+ALTERNATE = "chapter-alternate"
+CHAPTERS = {
+    "fixture-file": [
+        {"title": "Original chapter", "start_seconds": 105},
+        {"title": "Before the stream window", "start_seconds": 70},
+    ],
+    ALTERNATE: [{"title": "Alternate chapter", "start_seconds": 126.5}],
+}
+
+
+class ChapterFixture(EMBEDDED["EmbeddedFixture"]):
+    def profile_title(self):
+        title = super().profile_title()
+        return {**title, "versions": [{**version, "chapters": CHAPTERS["fixture-file"]}
+                                     for version in title["versions"]]}
+
+    def do_GET(self):
+        route = urlsplit(self.path)
+        if route.path == "/fixture/chapters":
+            with self.server.state_lock:
+                return self.json({"starts": self.server.opened_files,
+                                  "catalogReads": self.server.chapter_reads,
+                                  "mediaRevisions": sorted(self.server.media_revisions),
+                                  "progress": self.server.chapter_progress})
+        if route.path == "/api/v2/catalog/items/movie-fixture" and "file_id" in parse_qs(route.query):
+            if not self.has_profile() or self.headers.get("X-Profile-Id") != "fixture-family":
+                return self.json({"code": "profile_required"}, 403)
+            if parse_qs(route.query) != {"image_size": ["large"], "file_id": [ALTERNATE]}:
+                return self.json({"code": "wrong_file"}, 422)
+            with self.server.state_lock:
+                self.server.chapter_reads.append(ALTERNATE)
+            title = self.profile_title()
+            return self.json({**title, "versions": [
+                {"file_id": ALTERNATE, "resolution": "720p", "chapters": CHAPTERS[ALTERNATE]},
+                *title["versions"],
+            ]})
+        return super().do_GET()
+
+    def do_POST(self):
+        path = urlsplit(self.path).path
+        paths = ("/api/v2/playback/start", f"/api/v2/playback/{SESSION}/replan", f"/api/v2/playback/{SESSION}/progress")
+        if path not in paths:
+            return super().do_POST()
+        if not self.has_profile() or self.headers.get("X-Profile-Id") != "fixture-family":
+            return self.json({"code": "profile_required"}, 403)
+        body = self.body()
+        with self.server.state_lock:
+            revision = self.server.chapter_revision
+            if path.endswith("/progress"):
+                self.server.chapter_progress.append({"revision": revision, "position": body.get("position")})
+                return self.response(204)
+            if path.endswith("/start"):
+                if body.get("file_id") != "fixture-file" or body.get("protocol_version") != 3:
+                    return self.json({"code": "wrong_file"}, 422)
+                self.server.opened_files.append(body["file_id"])
+                self.server.media_revisions.clear()
+                self.server.chapter_reads.clear()
+                self.server.chapter_progress.clear()
+                self.server.chapter_revision = 0
+                return self.send_chapter_plan(0, OFFSET, 201)
+            position = body.get("position_seconds", 0)
+            if (revision != 0 or body.get("operation") != "quality_change" or not 105 <= position < 135
+                    or body.get("failed_plan_id") != "chapter-plan-0" or body.get("plan_attempt_key") != "chapter-key-0"):
+                return self.json({"code": "invalid_replan"}, 422)
+            self.server.chapter_revision = 1
+            return self.send_chapter_plan(1, position, 200)
+
+    def send_chapter_plan(self, revision, position, status):
+        file_id = "fixture-file" if revision == 0 else ALTERNATE
+        offset = OFFSET + 4 * revision
+        self.json({"outcome": "playable", "session_id": SESSION, "playback_plan": {
+            "delivery": "server_remux_hls", "plan_id": f"chapter-plan-{revision}",
+            "plan_attempt_key": f"chapter-key-{revision}", "requested_media_file_id": "fixture-file",
+            "effective_media_file_id": file_id,
+            "stream": {"url": f"{ROOT}/{revision}/main.m3u8?st=fixture-{revision}",
+                       "container": "mpegts", "protocol": "hls"},
+            "timeline": {"player_start_seconds": position - offset, "timeline_offset_seconds": offset},
+        }}, status)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--media", type=Path, default=HERE.parent / "Resources" / "Demo.mp4")
+    arguments = parser.parse_args()
+    with TemporaryDirectory(prefix="silo-chapters-") as directory:
+        hls = Path(directory)
+        subprocess.run([
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-stream_loop", "-1", "-i", str(arguments.media.resolve()),
+            "-f", "lavfi", "-i", "sine=frequency=600:sample_rate=48000", "-t", "60", "-map", "0:v:0", "-map", "1:a:0",
+            "-c:v", "libx264", "-preset", "ultrafast", "-vf", "scale=320:-2", "-force_key_frames", "expr:gte(t,n_forced*4)",
+            "-c:a", "aac", "-f", "hls", "-hls_time", "4", "-hls_playlist_type", "vod",
+            "-hls_segment_filename", str(hls / "segment%03d.ts"), str(hls / "main.m3u8"),
+        ], check=True)
+        with ThreadingHTTPServer(("127.0.0.1", arguments.port), ChapterFixture) as fixture:
+            fixture.hls = hls
+            fixture.state_lock = Lock()
+            fixture.enable_subtitles = False
+            fixture.enable_remote_subtitles = False
+            fixture.library_navigation = False
+            fixture.opened_files = []
+            fixture.media_revisions = set()
+            fixture.chapter_reads = []
+            fixture.chapter_progress = []
+            fixture.chapter_revision = 0
+            print(f"MOONFIN_SILO_CHAPTERS_FIXTURE_URL=http://127.0.0.1:{fixture.server_port}", flush=True)
+            fixture.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

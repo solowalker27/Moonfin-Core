@@ -49,8 +49,48 @@ struct SiloPlaybackCover: View {
     }
 }
 
+#if os(iOS)
+private struct SiloPlaybackChapterList: View {
+    @Environment(\.dismiss) private var dismiss
+    let chapters: [PlaybackChapter]
+    let seekRange: ClosedRange<Double>?
+    let select: (PlaybackChapter) -> Void
+
+    var body: some View {
+        NavigationStack {
+            List(Array(chapters.enumerated()), id: \.offset) { index, chapter in
+                Button {
+                    select(chapter)
+                } label: {
+                    LabeledContent {
+                        Text(Duration.seconds(chapter.start), format: .time(pattern: .hourMinuteSecond))
+                            .monospacedDigit()
+                    } label: {
+                        Text(chapter.title)
+                    }
+                }
+                .disabled(seekRange?.contains(chapter.start) != true)
+                .accessibilityIdentifier("silo.playback.chapter.\(index)")
+            }
+            .navigationTitle("Chapters")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+}
+#endif
+
 private struct SiloPlayerView: View {
     #if os(iOS)
+    private struct ChapterSelection: Identifiable {
+        let id: UUID
+        let chapters: [PlaybackChapter]
+        let seekRange: ClosedRange<Double>?
+    }
+
     private struct CastSelection: Identifiable {
         let owner: GoogleCastCoordinator.Selection
         let profile: SiloClient.ProfileIdentity
@@ -122,6 +162,8 @@ private struct SiloPlayerView: View {
     @State private var actionChrome = PlaybackChromeVisibility()
     @State private var transportStatus: AVPlayer.TimeControlStatus = .paused
     @State private var isTimelineDragging = false
+    @State private var chapterChoices: (planID: UUID, chapters: [PlaybackChapter])?
+    @State private var chapterSelection: ChapterSelection?
     @State private var castChooser: CastSelection?
     @State private var casting: CastSelection?
     #endif
@@ -222,14 +264,15 @@ private struct SiloPlayerView: View {
 
     private var keepsPlayerActionsVisible: Bool {
         voiceOverEnabled || isPreparing || isHoldingFrame || isChangingPlaybackPlan || errorMessage != nil
-            || showEpisodes || remoteSubtitles != nil || showsPrimarySubtitleDelay
+            || showEpisodes || chapterSelection != nil || remoteSubtitles != nil || showsPrimarySubtitleDelay
             || qualityError != nil || audioError != nil || subtitleError != nil
     }
 
     private var showsPlayerActions: Bool { keepsPlayerActionsVisible || actionChrome.isVisible }
 
     private var acceptsSpeedKeys: Bool {
-        offersVideoSpeed && !voiceOverEnabled && !showEpisodes && remoteSubtitles == nil && !showsPrimarySubtitleDelay
+        offersVideoSpeed && !voiceOverEnabled && !showEpisodes && chapterSelection == nil
+            && remoteSubtitles == nil && !showsPrimarySubtitleDelay
             && qualityError == nil && audioError == nil && subtitleError == nil
     }
 
@@ -382,6 +425,9 @@ private struct SiloPlayerView: View {
                     Button("Episodes", systemImage: "list.bullet.rectangle") { showEpisodes = true }
                         .accessibilityIdentifier("silo.playback.episodes")
                 }
+                #if os(iOS)
+                chapterControl
+                #endif
                 if activePlan?.canChangeQuality == true {
                     Menu("Video Quality", systemImage: "slider.horizontal.3") {
                         ForEach(SiloPlaybackQuality.allCases) { choice in
@@ -548,6 +594,14 @@ private struct SiloPlayerView: View {
         #if os(iOS)
         .overlay { videoTimelineOverlay }
         .overlay(alignment: .top) { primarySubtitleDelayPanel }
+        .sheet(item: $chapterSelection) { selection in
+            SiloPlaybackChapterList(chapters: selection.chapters, seekRange: selection.seekRange) { chapter in
+                chapterSelection = nil
+                Task { await seekInVideoTimeline(chapter.start, for: selection.id) }
+            }
+        }
+        .task(id: activePlan?.subtitleRevision) { await loadChapterChoices() }
+        .onChange(of: activePlan?.subtitleRevision) { _, _ in chapterSelection = nil }
         .onChange(of: canAdjustPrimarySubtitleDelay) { _, available in
             if !available { showsPrimarySubtitleDelay = false }
         }
@@ -736,6 +790,25 @@ private struct SiloPlayerView: View {
         }
     }
 
+    @ViewBuilder
+    private var chapterControl: some View {
+        if let chapterChoices, chapterChoices.planID == activePlan?.subtitleRevision,
+           !chapterChoices.chapters.isEmpty, automationScope != nil {
+            Button("Chapters", systemImage: "list.bullet") {
+                chapterSelection = ChapterSelection(id: chapterChoices.planID, chapters: chapterChoices.chapters,
+                                                   seekRange: videoTimelineSample()?.seekRange)
+            }
+            .accessibilityIdentifier("silo.playback.chapters")
+        }
+    }
+
+    private func loadChapterChoices() async {
+        guard case .catalog = presentation, let plan = activePlan, let playback else { return }
+        let chapters = (try? await playback.chapters(for: plan)) ?? []
+        guard !Task.isCancelled, !didClose, activePlan?.subtitleRevision == plan.subtitleRevision else { return }
+        chapterChoices = (plan.subtitleRevision, chapters)
+    }
+
     private var canUseVideoTimeline: Bool {
         !didClose && !isHoldingFrame && !isPreparing && !isChangingPlaybackPlan && markerSeek == nil && errorMessage == nil
     }
@@ -763,7 +836,12 @@ private struct SiloPlayerView: View {
     }
 
     private func seekFromVideoTimeline(_ sourceSeconds: Double) async {
-        guard let playback, let scope = automationScope, let plan = activePlan, let item = player.currentItem,
+        await seekInVideoTimeline(sourceSeconds, for: activePlan?.subtitleRevision)
+    }
+
+    private func seekInVideoTimeline(_ sourceSeconds: Double, for planID: UUID?) async {
+        guard let playback, let scope = automationScope, let plan = activePlan,
+              plan.subtitleRevision == planID, let item = player.currentItem,
               await playback.automationScope() == scope,
               !Task.isCancelled, canUseVideoTimeline, activePlan?.subtitleRevision == plan.subtitleRevision,
               player.currentItem === item, let clock = videoTimelineSample(),
@@ -1540,6 +1618,9 @@ private struct SiloPlayerView: View {
         subtitleChange?.cancel()
         remoteSubtitleRefresh?.cancel()
         credentialRenewal?.cancel()
+        #if os(iOS)
+        chapterSelection = nil
+        #endif
         remoteSubtitles = nil
         showEpisodes = false
         subtitleCues = nil
