@@ -138,15 +138,15 @@ struct NativePremiereMediaSections<Version: View>: View {
             let subtitles = captions?.choices ?? []
             NativePlaybackTrackPickers(audio: details.plexPreplayAudio?.choices.map { .init(id: $0.id, title: $0.title) } ?? [],
                                        subtitles: subtitles.map { choice in
-                                           let title: String
-                                           if choice.requiresTranscoding {
-                                               title = String(localized: "\(choice.title) (Plex Transcoding)", locale: locale)
-                                           } else if captions?.files.isEmpty == false, choice.splitEncoding == .subRipSidecar,
-                                                     subtitles.contains(where: { $0.embeddedIdentity != nil && $0.title == choice.title }) {
+                                           var title = choice.title
+                                           let sharesDirectTitle = captions?.files.isEmpty == false && choice.splitEncoding == .subRipSidecar
+                                               && subtitles.contains { $0.embeddedIdentity != nil && $0.title == choice.title }
+                                           if choice.splitEncoding == .cappedSubRipSidecar || sharesDirectTitle {
                                                let external = String(localized: LocalizedStringResource("External", locale: locale))
-                                               title = "\(choice.title) (\(external) SRT)"
-                                           } else {
-                                               title = choice.title
+                                               title = "\(title) (\(external) SRT)"
+                                           }
+                                           if choice.requiresTranscoding {
+                                               title = String(localized: "\(title) (Plex Transcoding)", locale: locale)
                                            }
                                            return .init(id: choice.id, title: title)
                                        },

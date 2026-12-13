@@ -24,6 +24,7 @@ struct PlexPreplayCaptions: Hashable, Sendable {
 
         enum Rendering: Hashable, Sendable {
             case sidecar
+            case cappedSidecar
             case nativeEmbedded(PlaybackEpisodeTrackIdentity)
             case serverRendered(ServerFormat)
         }
@@ -33,10 +34,18 @@ struct PlexPreplayCaptions: Hashable, Sendable {
         var rendering: Rendering = .sidecar
         var verifiedSplitIdentity: PlaybackEpisodeTrackIdentity? = nil
 
-        var isEmbedded: Bool { rendering != .sidecar }
+        var isEmbedded: Bool {
+            switch rendering {
+            case .sidecar, .cappedSidecar: false
+            case .nativeEmbedded, .serverRendered: true
+            }
+        }
+
         var requiresTranscoding: Bool {
-            if case .serverRendered = rendering { return true }
-            return false
+            switch rendering {
+            case .sidecar, .nativeEmbedded: false
+            case .cappedSidecar, .serverRendered: true
+            }
         }
 
         var embeddedIdentity: PlaybackEpisodeTrackIdentity? {
@@ -47,6 +56,7 @@ struct PlexPreplayCaptions: Hashable, Sendable {
         enum SplitEncoding: Equatable {
             case nativeEmbedded
             case subRipSidecar
+            case cappedSubRipSidecar
             case serverRendered(ServerFormat)
         }
 
@@ -54,6 +64,7 @@ struct PlexPreplayCaptions: Hashable, Sendable {
             switch rendering {
             case .nativeEmbedded: .nativeEmbedded
             case .sidecar: .subRipSidecar
+            case .cappedSidecar: .cappedSubRipSidecar
             case .serverRendered(let format): .serverRendered(format)
             }
         }
@@ -61,7 +72,7 @@ struct PlexPreplayCaptions: Hashable, Sendable {
         var splitIdentity: PlaybackEpisodeTrackIdentity? {
             switch rendering {
             case .nativeEmbedded(let identity): identity
-            case .sidecar, .serverRendered: verifiedSplitIdentity
+            case .sidecar, .cappedSidecar, .serverRendered: verifiedSplitIdentity
             }
         }
     }
@@ -178,8 +189,11 @@ struct PlexSubtitleStream: Decodable {
         let choices = streams.compactMap { stream -> PlexPreplayCaptions.Choice? in
             guard let id = stream.serverID else { return nil }
             if let track = preplayTrack(id: id, streams: streams) {
-                let matchesSplitSidecar = forSplit && track.plexSource?.format == .subrip && PlexCatalog.supportsNativeTracks(in: partKey)
-                return .init(id: id, title: track.title, verifiedSplitIdentity: matchesSplitSidecar ? stream.trackIdentity : nil)
+                let splitSRT = forSplit && track.plexSource?.format == .subrip
+                let requiresCap = splitSRT && PlexCatalog.isMatroskaPart(partKey)
+                let matchesSplitSidecar = splitSRT && (requiresCap || PlexCatalog.supportsNativeTracks(in: partKey))
+                return .init(id: id, title: track.title, rendering: requiresCap ? .cappedSidecar : .sidecar,
+                             verifiedSplitIdentity: matchesSplitSidecar ? stream.trackIdentity : nil)
             }
             return preplayEmbeddedChoice(id: id, partKey: partKey, streams: streams, forSplit: forSplit)
         }

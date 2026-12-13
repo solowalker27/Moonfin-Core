@@ -846,6 +846,67 @@ final class PlexMultipartTests: XCTestCase {
         XCTAssertEqual(calls, ["/proxy/library/metadata/23070", "/proxy/library/metadata/23070"])
     }
 
+    func testPremiereSplitMatroskaSidecarsOfferOnlyVerifiedCappedSRT() throws {
+        func captions(_ metadata: Data) throws -> PlexPreplayCaptions? {
+            let movie = try XCTUnwrap(PlexCatalog.decodePage(metadata, endpoint: .detail("23070")).items.first)
+            return movie.mediaSources?.first { $0.id == "31042" }?.plexPreplayCaptions
+        }
+        let offered = try XCTUnwrap(captions(Self.cappedSidecarPremierePayload(matroska: true)))
+        XCTAssertEqual(offered.choices.map(\.id), [31, 32, 33])
+        XCTAssertEqual(offered.choices.compactMap { $0.splitIdentity?.language }, ["en", "fr", "fr"])
+        XCTAssertEqual(offered.choices.compactMap { $0.splitIdentity?.isForced }, [false, false, true])
+        XCTAssertTrue(offered.choices.allSatisfy { !$0.isEmbedded && $0.requiresTranscoding })
+        XCTAssertFalse(offered.offersOff(withStreamingBitrate: 0))
+        XCTAssertTrue(offered.offersOff(withStreamingBitrate: 8_000_000))
+        let unsafe = Self.cappedSidecarPremierePayload(secondSidecar: "/library/streams/999", matroska: true)
+        XCTAssertEqual(try captions(unsafe)?.choices.map(\.id), [31, 33])
+        let mixed = String(decoding: Self.cappedSidecarPremierePayload(matroska: true), as: UTF8.self)
+            .replacingOccurrences(of: "/library/parts/402/second.mkv", with: "/library/parts/402/second.mp4")
+        XCTAssertNil(try captions(Data(mixed.utf8)))
+    }
+
+    func testPremiereCappedSplitMatroskaSidecarKeepsSavedTracksAndRevalidatesEachFile() async throws {
+        let base = try XCTUnwrap(URL(string: "https://plex.example.net/proxy"))
+        let fixture = CappedSplitSidecarFixture(.applied, matroska: true)
+        var request = try Self.sidecarPremiereRequest(base, metadata: Self.cappedSidecarPremierePayload(matroska: true), chooseAudio: false)
+        let uncapped = PlaybackServer(request: request, baseURL: base, plexTransport: { try await fixture.send($0) })
+        for forced in [false, true] {
+            do {
+                _ = try await uncapped.resolve(forceTranscoding: forced)
+                XCTFail("Split Matroska sidecars require a configured Plex bitrate cap.")
+            } catch let failure as PlaybackFailure {
+                XCTAssertTrue(failure.localizedDescription.contains("Plex streaming quality limit"))
+            }
+        }
+        let preflight = await fixture.calls
+        XCTAssertTrue(preflight.isEmpty)
+
+        request.maxStreamingBitrate = 8_000_000
+        let server = PlaybackServer(request: request, baseURL: base, plexTransport: { try await fixture.send($0) })
+        let resumed = try await server.resolve()
+        let first = try await server.resolvePart(0, of: resumed)
+        let following = try await server.resolvePart(1, of: first)
+        for (stream, expected) in [(resumed, (402, 20.0, 22, 52, "/library/streams/41")),
+                                   (first, (401, 0.0, 11, 51, "/library/streams/32")),
+                                   (following, (402, 20.0, 22, 52, "/library/streams/41"))] {
+            XCTAssertEqual(stream.method, "Transcode")
+            XCTAssertEqual(stream.plexPart?.id, expected.0)
+            XCTAssertEqual(stream.partOffset, expected.1)
+            XCTAssertEqual(stream.plexPart?.selectedAudioID, expected.2)
+            XCTAssertEqual(stream.plexPart?.subtitles.first(where: \.selected)?.serverID, expected.3)
+            XCTAssertEqual(Self.parameters(stream.url)["subtitles"], "none")
+            XCTAssertEqual(stream.sessionID, resumed.sessionID)
+            XCTAssertTrue(stream.usesPlexPreplaySubtitle)
+            XCTAssertNil(stream.selectedBurnedSubtitleID)
+            let track = try XCTUnwrap(stream.externalSubtitles.first { $0.id == stream.preferredExternalSubtitle })
+            XCTAssertEqual(track.plexSource?.path, expected.4)
+        }
+        let calls = await fixture.calls
+        XCTAssertTrue(calls.allSatisfy { $0.method == "GET" })
+        XCTAssertEqual(calls.filter { $0.path.hasSuffix("/decision") }.map { $0.query["partIndex"] }, ["1", "0", "1"])
+        XCTAssertEqual(Set([first.encoderSessionID, resumed.encoderSessionID, following.encoderSessionID]).count, 3)
+    }
+
     func testPremiereCappedSplitSidecarKeepsSavedTracksAndUsesTheReachedFilesCue() async throws {
         let base = try XCTUnwrap(URL(string: "https://plex.example.net/proxy"))
         let fixture = CappedSplitSidecarFixture(.applied)
@@ -942,11 +1003,15 @@ final class PlexMultipartTests: XCTestCase {
             let query: [String: String]
         }
         let mode: Mode
+        let matroska: Bool
         private var audio = [401: 11, 402: 22]
         private var secondSidecar = "/library/streams/41"
         private(set) var calls: [Call] = []
 
-        init(_ mode: Mode) { self.mode = mode }
+        init(_ mode: Mode, matroska: Bool = false) {
+            self.mode = mode
+            self.matroska = matroska
+        }
 
         func send(_ request: URLRequest) throws -> Data {
             let url = try XCTUnwrap(request.url)
@@ -957,7 +1022,7 @@ final class PlexMultipartTests: XCTestCase {
             switch url.path {
             case "/proxy/library/metadata/23070":
                 return PlexMultipartTests.cappedSidecarPremierePayload(secondSidecar: secondSidecar,
-                                                                      savedAudio: (audio[401]!, audio[402]!))
+                                                                      savedAudio: (audio[401]!, audio[402]!), matroska: matroska)
             case "/proxy/library/parts/402" where method == "PUT":
                 XCTAssertEqual(query, ["allParts": "0", "audioStreamID": "21"])
                 audio[402] = 21
@@ -1246,7 +1311,7 @@ final class PlexMultipartTests: XCTestCase {
     }
 
     private static func cappedSidecarPremierePayload(secondSidecar: String = "/library/streams/41",
-                                                     savedAudio: (Int, Int) = (11, 22)) -> Data {
+                                                     savedAudio: (Int, Int) = (11, 22), matroska: Bool = false) -> Data {
         let original = String(decoding: sidecarPremierePayload(secondFrenchPath: secondSidecar, savedAudio: savedAudio), as: UTF8.self)
         let mixed = original.replacingOccurrences(of: #""key":"/library/streams/33""#, with: """
           "key":"/library/streams/33"},
@@ -1255,7 +1320,10 @@ final class PlexMultipartTests: XCTestCase {
           "key":"/library/streams/43"},
           {"id":52,"streamType":3,"index":12,"codec":"mov_text","displayTitle":"Second saved embedded","selected":true
         """)
-        return Data(mixed.utf8)
+        let files = matroska ? mixed.replacingOccurrences(of: "/library/parts/401/first.mp4", with: "/library/parts/401/first.mkv")
+            .replacingOccurrences(of: "/library/parts/402/second.mp4", with: "/library/parts/402/second.mkv")
+            .replacingOccurrences(of: #""codec":"mov_text""#, with: #""codec":"srt""#) : mixed
+        return Data(files.utf8)
     }
 
     private static func premierePayload(secondPath: String = "/library/parts/402/second.mp4",

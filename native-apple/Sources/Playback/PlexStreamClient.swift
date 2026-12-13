@@ -43,7 +43,7 @@ struct PlexStreamClient {
                 !PlexCatalog.supportsNativeTracks(in: $0.key)
             })
             if requiresServerOff || selection.plexEmbeddedSubtitle?.requiresTranscoding == true
-                || (transcode && selection.plexSidecarSubtitle != nil) {
+                || selection.plexSidecarSubtitle.map({ transcode || $0.requiresTranscoding }) == true {
                 throw Self.multipartSubtitleRequiresCap
             }
             if transcode {
