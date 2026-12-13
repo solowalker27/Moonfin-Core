@@ -65,7 +65,8 @@ final class AchievementBadgeTests: XCTestCase {
     @MainActor
     func testFriendsAcceptanceRejectsDuplicatesAndAbandonedProfilesThenRequiresFreshList() async throws {
         let configuration = try decode(AchievementConfiguration.self, "{}")
-        let server = FriendsTransport()
+        let acceptanceStarted = XCTestExpectation(description: "Acceptance POST reached the fixture")
+        let server = FriendsTransport(acceptanceStarted: acceptanceStarted)
         var jellyfin = client(.jellyfin)
         jellyfin.transport = { try await server.reply(to: $0) }
         let state = AchievementFriendsState()
@@ -79,7 +80,8 @@ final class AchievementBadgeTests: XCTestCase {
         await first.value
         let other = Task { await state.accept(incoming, client: jellyfin, configuration: configuration,
                                                whileCurrent: { !Task.isCancelled }) }
-        for _ in 0..<200 where !state.isAccepting { await Task.yield() }
+        let observed = await XCTWaiter.fulfillment(of: [acceptanceStarted], timeout: 5)
+        XCTAssertEqual(observed, .completed)
         XCTAssertTrue(state.isAccepting)
         await state.accept(incoming, client: jellyfin, configuration: configuration, whileCurrent: { true })
         other.cancel()
@@ -2370,6 +2372,11 @@ private actor FriendsTransport {
     private var accepting = false
     private var accepted = false
     private var result: CheckedContinuation<Data, Never>?
+    private let acceptanceStarted: XCTestExpectation?
+
+    init(acceptanceStarted: XCTestExpectation? = nil) {
+        self.acceptanceStarted = acceptanceStarted
+    }
 
     func reply(to request: URLRequest) async throws -> Data {
         let method = try XCTUnwrap(request.httpMethod)
@@ -2377,7 +2384,10 @@ private actor FriendsTransport {
         if method == "POST" {
             accepting = true
             if accepted { return Data(#"{"Success":true}"#.utf8) }
-            return await withCheckedContinuation { result = $0 }
+            return await withCheckedContinuation {
+                result = $0
+                acceptanceStarted?.fulfill()
+            }
         }
         if accepting && accepted {
             return Data(#"{"Friends":[{"UserId":"user4","UserName":"Margaret","Online":false}],"Incoming":[],"Outgoing":[]}"#.utf8)
