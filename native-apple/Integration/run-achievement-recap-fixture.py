@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Exercise authenticated Moonfin Jellyfin recaps on a disposable loopback server."""
+"""Exercise authenticated Moonfin Jellyfin achievement reads on a disposable server."""
 
+import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from threading import Event, Lock
@@ -21,13 +22,27 @@ RECAPS = {
     },
     "year": {"MoviesWatched": 26, "TopGenres": [{"Name": "Yearly Comedy", "Count": 9}]},
 }
+QUESTS = {
+    "Daily": [{
+        "Id": "daily-watch", "Title": "Watch two stories", "Description": "Finish four items today.",
+        "Icon": "play_circle", "Reward": 25, "Target": 4, "Current": 2, "Completed": False,
+    }],
+    "Weekly": [{
+        "Id": "weekly-series", "Title": "Try a weekly series", "Description": "Finish three episodes this week.",
+        "Icon": "tv", "Reward": 100, "Target": 3, "Current": 3, "Completed": True,
+    }],
+}
+STALE_QUESTS = {"Daily": [{**QUESTS["Daily"][0], "Title": "Stale daily quest"}], "Weekly": []}
 
 
 class Fixture(BaseHTTPRequestHandler):
     lock = Lock()
     week_release = Event()
     week_finished = Event()
+    quest_release = Event()
+    quest_finished = Event()
     reads = []
+    quest_reads = []
     writes = []
 
     def reply(self, payload, status=200):
@@ -70,22 +85,29 @@ class Fixture(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path == "/fixture/state":
             with self.lock:
-                self.reply({"reads": self.reads, "writes": self.writes, "weekFinished": self.week_finished.is_set()})
+                self.reply({"reads": self.reads, "writes": self.writes, "weekFinished": self.week_finished.is_set(),
+                            "questReads": self.quest_reads, "questFinished": self.quest_finished.is_set()})
         elif url.path == "/fixture/release-week":
             self.week_release.set()
+            self.reply({})
+        elif url.path == "/fixture/release-quest":
+            self.quest_release.set()
             self.reply({})
         elif url.path == "/System/Info/Public":
             self.reply({"ServerName": "Achievement Recap Fixture", "Version": "12.4.0"})
         elif not self.authorized():
             self.reply({}, 401)
         elif url.path == "/Plugins/AchievementBadges/public-config":
-            self.reply({"LeaderboardEnabled": False, "ForcePrivacyMode": True})
+            self.reply({"LeaderboardEnabled": False, "ForcePrivacyMode": True,
+                        "QuestsEnabled": self.server.quests_mode != "disabled"})
         elif url.path == USER_PATH + "/summary":
             self.reply({"Score": 12, "Unlocked": 1, "Total": 5})
         elif url.path == USER_PATH:
             self.reply([])
         elif url.path == USER_PATH + "/recap":
             self.recap(parse_qs(url.query))
+        elif url.path == USER_PATH + "/quests":
+            self.quests(url.query)
         elif url.path == "/Users/Me":
             self.reply({"Id": "viewer", "Name": "Fixture Viewer", "Policy": {"IsAdministrator": False}})
         elif url.path.startswith(("/Users/viewer/Items", "/Users/viewer/Views", "/UserItems/Resume", "/Items", "/Shows")):
@@ -109,8 +131,29 @@ class Fixture(BaseHTTPRequestHandler):
             if period == "week":
                 self.week_finished.set()
 
+    def quests(self, query):
+        if query:
+            self.reply({}, 422)
+            return
+        with self.lock:
+            self.quest_reads.append({"profile": "viewer", "method": self.command})
+            held = self.server.quests_mode == "held" and len(self.quest_reads) == 1
+        if held:
+            self.quest_release.wait(timeout=20)
+            self.reply(STALE_QUESTS)
+            self.quest_finished.set()
+        elif self.server.quests_mode in ("ready", "held"):
+            self.reply(QUESTS)
+        else:
+            self.reply({}, 404)
+
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--quests", choices=("ready", "held", "disabled"))
+    args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
-        print(f"MOONFIN_ACHIEVEMENT_RECAP_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
+        server.quests_mode = args.quests
+        suffix = f"QUESTS_{args.quests.upper()}" if args.quests else "RECAP"
+        print(f"MOONFIN_ACHIEVEMENT_{suffix}_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

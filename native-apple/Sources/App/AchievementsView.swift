@@ -1,15 +1,29 @@
 import SwiftUI
 
+struct AchievementProfileScope {
+    let session: ServerSession
+    let revision: UUID
+
+    @MainActor
+    func allows(in accounts: Accounts) -> Bool {
+        accounts.active == session && accounts.activeProfileRevision == revision && !accounts.kidsMode.isEnabled
+    }
+}
+
 struct AchievementsView: View {
     let client: AchievementsClient
     let configuration: AchievementConfiguration
+    let profileScope: AchievementProfileScope
+    @Environment(Accounts.self) private var accounts
     @State private var overview: AchievementsOverview?
     @State private var loading = false
     @State private var attempted = false
 
     var body: some View {
         Group {
-            if let overview {
+            if !profileScope.allows(in: accounts) {
+                ContentUnavailableView("Achievements Unavailable", systemImage: "trophy")
+            } else if let overview {
                 overviewList(overview)
             } else if loading || !attempted {
                 ProgressView("Loading Achievements")
@@ -66,6 +80,24 @@ struct AchievementsView: View {
                     Label("Badges", systemImage: "rosette")
                 }
                 .accessibilityIdentifier("achievements.badges")
+
+                if let quests = overview.quests, !quests.isEmpty {
+                    NavigationLink {
+                        AchievementQuestList(quests: quests, profileScope: profileScope)
+                    } label: {
+                        Label {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Quests")
+                                Text("\(quests.completedCount) completed")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            Image(systemName: "target")
+                        }
+                    }
+                    .accessibilityIdentifier("achievements.quests")
+                }
 
                 NavigationLink {
                     AchievementRecapView(client: client)
@@ -134,13 +166,70 @@ struct AchievementsView: View {
     }
 
     private func load() async {
-        guard !loading else { return }
+        guard !loading, profileScope.allows(in: accounts) else { return }
         loading = true
         defer { loading = false }
         let updated = await client.overview(configuration: configuration)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, profileScope.allows(in: accounts) else { return }
         if let updated { overview = updated }
         attempted = true
+    }
+}
+
+private struct AchievementQuestList: View {
+    let quests: AchievementQuests
+    let profileScope: AchievementProfileScope
+    @Environment(Accounts.self) private var accounts
+
+    var body: some View {
+        Group {
+            if profileScope.allows(in: accounts) {
+                List {
+                    if !quests.daily.isEmpty {
+                        Section("Daily") { ForEach(quests.daily, content: row) }
+                    }
+                    if !quests.weekly.isEmpty {
+                        Section("Weekly") { ForEach(quests.weekly, content: row) }
+                    }
+                }
+            } else {
+                ContentUnavailableView("Achievements Unavailable", systemImage: "trophy")
+            }
+        }
+        .navigationTitle("Quests")
+    }
+
+    private func row(_ quest: AchievementQuest) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Label(quest.title, systemImage: quest.symbol)
+                    .font(.headline)
+                Spacer(minLength: 8)
+                Text("+\(quest.reward)")
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                    .accessibilityLabel(Text("\(quest.reward) points"))
+                    .accessibilityIdentifier("achievements.quest.reward.\(quest.id)")
+            }
+            if !quest.description.isEmpty {
+                Text(quest.description)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            ProgressView(value: quest.progress) {
+                Text("\(quest.current) of \(quest.target)")
+                    .font(.caption)
+                    .monospacedDigit()
+            }
+            .accessibilityIdentifier("achievements.quest.progress.\(quest.id)")
+            if quest.completed {
+                Text("Completed")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 4)
     }
 }
 

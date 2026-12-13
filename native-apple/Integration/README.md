@@ -415,6 +415,8 @@ The live Jellyfin runner also tests moving to HLS while paused in an EDL mute an
 
 Run `python3 native-apple/Integration/run-achievement-recap-fixture.py` and pass its printed URL as `TEST_RUNNER_MOONFIN_ACHIEVEMENT_RECAP_FIXTURE_URL` to `MoonfinNativeUITests/AchievementRecapUITests`. The signed iPhone test checks the authorized month, week and year reads, their statistics and top lists, and ignores a late Week response after the Year result.
 
+For `MoonfinNativeUITests/AchievementQuestUITests`, start three independent fixtures with `--quests ready`, `--quests held`, and `--quests disabled`. Pass their printed variables to Xcode with the `TEST_RUNNER_` prefix. The tests check the daily and weekly rows, delayed responses after reopening Achievements, and the absence of quest requests when the server disables them.
+
 ## Native localization catalog
 
 Run `python3 native-apple/Integration/update-native-localizations.py` after changing SwiftUI labels or updating Flutter translations. The script imports exact English literal matches into the native string catalog. Pass `--check` to verify the checked-in catalog.

@@ -86,6 +86,82 @@ final class AchievementBadgeTests: XCTestCase {
         XCTAssertEqual(libraries.rows.map(\.percent), [63, 100, 12])
     }
 
+    // The Flutter service loads the profile's quests only when public config
+    // allows them, then groups them by the server's Daily and Weekly arrays.
+    func testQuestsUseOnlyTheAuthenticatedJellyfinUserRoute() throws {
+        let request = try client(.jellyfin).request(.quests)
+        XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertEqual(request.url?.path, "/media/Plugins/AchievementBadges/users/user1/quests")
+        XCTAssertNil(request.url?.query)
+        XCTAssertNil(request.httpBody)
+        XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+        XCTAssertThrowsError(try client(.emby).request(.quests))
+        XCTAssertThrowsError(try client(.plex).request(.quests))
+        XCTAssertThrowsError(try client(.jellyfin, userID: "").request(.quests))
+        XCTAssertThrowsError(try client(.jellyfin, token: "").request(.quests))
+        let oldPlugin = try decode(AchievementConfiguration.self, "{}")
+        let disabled = try decode(AchievementConfiguration.self, #"{"QuestsEnabled":false}"#)
+        let privacy = try decode(AchievementConfiguration.self, #"{"QuestsEnabled":true,"ForcePrivacyMode":true}"#)
+        XCTAssertTrue(oldPlugin.showsQuests)
+        XCTAssertFalse(disabled.showsQuests)
+        XCTAssertTrue(privacy.showsQuests)
+    }
+
+    func testQuestsDecodeServerProgressRewardsAndCompletionInPeriodOrder() throws {
+        let quests = try decode(AchievementQuests.self, """
+            {"Daily":[
+              {"Id":"today-partial","Title":"First today","Description":"Watch.","Icon":"play_circle","Reward":"25",
+               "Current":"2","Target":5,"Completed":false},null,
+              {"Id":"today-done","Title":"Second today","Reward":30,"Current":1,"Target":5,"Completed":true},
+              {"Id":"today-partial","Title":"Duplicate quest"}
+             ],
+             "Weekly":[
+              {"Id":"week-no-target","Title":"No weekly target","Current":6},
+              {"Id":"week-over-target","Title":"Above target","Current":9,"Target":4,"Completed":false}
+             ]}
+            """)
+        XCTAssertEqual(quests.daily.map(\.title), ["First today", "Second today"])
+        XCTAssertEqual(quests.daily.first?.description, "Watch.")
+        XCTAssertEqual(quests.daily.first?.reward, 25)
+        XCTAssertEqual(quests.daily.first?.progress ?? -1, 0.4, accuracy: 0.001)
+        XCTAssertEqual(quests.daily.last?.progress, 1)
+        XCTAssertEqual(quests.weekly.map(\.progress), [0, 1])
+        XCTAssertEqual(quests.completedCount, 1)
+        XCTAssertFalse(quests.isEmpty)
+        XCTAssertTrue(try decode(AchievementQuests.self, #"{"Daily":null}"#).isEmpty)
+    }
+
+    @MainActor
+    func testTheSameProfileMustCreateAFreshAchievementScopeWhenReopened() throws {
+        let domain = "org.moonfin.native.test.achievement-scope.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        let keychain = AccountKeychain(service: domain)
+        let pins = AccountPINKeychain(service: domain + ".pin")
+        #if targetEnvironment(simulator)
+        do { _ = try keychain.load() }
+        catch ConnectionError.keychain(errSecMissingEntitlement) {
+            throw XCTSkip("Run the simulator tests with ad hoc signing to enable Keychain access.")
+        }
+        #endif
+        defer {
+            try? keychain.save([])
+            defaults.removePersistentDomain(forName: domain)
+        }
+        let accounts = Accounts(demo: false, keychain: keychain, pins: pins, defaults: defaults,
+                                pinTransport: { _ in throw URLError(.notConnectedToInternet) })
+        let first = client(.jellyfin).server.session
+        let second = client(.jellyfin, userID: "user2").server.session
+        try accounts.add(first)
+        let old = AchievementProfileScope(session: first, revision: accounts.activeProfileRevision)
+        XCTAssertTrue(old.allows(in: accounts))
+        try accounts.add(second)
+        XCTAssertFalse(old.allows(in: accounts))
+        try accounts.add(first)
+        XCTAssertFalse(old.allows(in: accounts), "A delayed read from the old activation must stay stale.")
+        let reopened = AchievementProfileScope(session: first, revision: accounts.activeProfileRevision)
+        XCTAssertTrue(reopened.allows(in: accounts))
+    }
+
     // The plugin fake and data/services/achievements_service_test.dart
     // describe one read for the signed-in user's selected recap period.
     func testRequestsAReadOnlyRecapForEachPeriodOfTheSignedInJellyfinProfile() throws {
@@ -184,11 +260,11 @@ final class AchievementBadgeTests: XCTestCase {
         try JSONDecoder().decode(type, from: Data(json.utf8))
     }
 
-    private func client(_ kind: ServerKind) -> AchievementsClient {
+    private func client(_ kind: ServerKind, userID: String = "user1", token: String = "server-token") -> AchievementsClient {
         AchievementsClient(server: MediaServer(session: ServerSession(
             baseURL: URL(string: "https://example.test/media")!,
-            serverName: "Fixture", kind: kind, userID: "user1", userName: "Ada",
-            token: "server-token", deviceID: "iphone"
+            serverName: "Fixture", kind: kind, userID: userID, userName: "Ada",
+            token: token, deviceID: "iphone"
         )))
     }
 }

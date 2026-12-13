@@ -34,10 +34,10 @@ final class Accounts {
     private(set) var saved: [ServerSession] = []
     private(set) var active: ServerSession? {
         didSet {
-            if oldValue != active { playbackAutomationRevision = UUID() }
+            if oldValue != active { activeProfileRevision = UUID() }
         }
     }
-    private var playbackAutomationRevision = UUID()
+    private(set) var activeProfileRevision = UUID()
     private var playbackAutomationPreferences: PlaybackAutomationPreferences
     private enum FederatedLocation {
         case item(FederatedSearch.Hit)
@@ -161,10 +161,10 @@ final class Accounts {
 
     func playbackAutomationSelection(for session: ServerSession?) -> PlaybackAutomationSelection? {
         if demo, session == nil {
-            return PlaybackAutomationSelection(scope: PlaybackAutomationPreferences.demoScope, revision: playbackAutomationRevision)
+            return PlaybackAutomationSelection(scope: PlaybackAutomationPreferences.demoScope, revision: activeProfileRevision)
         }
         guard let session, session == active else { return nil }
-        return PlaybackAutomationSelection(scope: session.accountID, revision: playbackAutomationRevision)
+        return PlaybackAutomationSelection(scope: session.accountID, revision: activeProfileRevision)
     }
 
     func isCurrentPlaybackAutomation(_ selection: PlaybackAutomationSelection) -> Bool {

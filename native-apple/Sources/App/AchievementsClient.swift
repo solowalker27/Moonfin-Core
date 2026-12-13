@@ -4,13 +4,14 @@ struct AchievementsOverview: Sendable {
     let summary: AchievementSummary?
     let rank: AchievementRank?
     let badges: [AchievementBadge]
+    let quests: AchievementQuests?
     let completion: [AchievementLibraryCompletion.Row]
     let leaderboard: [AchievementStanding]
 }
 
 struct AchievementsClient: Sendable {
     enum Endpoint {
-        case publicConfig, loginPing, summary, rank, badges, completion, leaderboard
+        case publicConfig, loginPing, summary, rank, badges, quests, completion, leaderboard
         case chase(String), recap(AchievementRecapPeriod)
     }
 
@@ -34,6 +35,7 @@ struct AchievementsClient: Sendable {
         case .summary: path = user + ["summary"]
         case .rank: path = user + ["rank"]
         case .badges: path = user
+        case .quests: path = user + ["quests"]
         case .completion: path = user + ["library-completion"]
         case .leaderboard:
             path = root + ["leaderboard"]
@@ -63,15 +65,17 @@ struct AchievementsClient: Sendable {
         async let summary = read(.summary, as: AchievementSummary.self)
         async let rank = read(.rank, as: AchievementRank.self)
         async let badges = read(.badges, as: [AchievementBadge].self)
+        async let quests = configuration.showsQuests ? read(.quests, as: AchievementQuests.self) : nil
         async let completion = read(.completion, as: AchievementLibraryCompletion.self)
         async let leaderboard = configuration.showsLeaderboard ? read(.leaderboard, as: [AchievementStanding].self) : nil
-        let result = await (summary, rank, badges, completion, leaderboard)
-        guard result.0 != nil || result.1 != nil || result.2 != nil else { return nil }
+        let result = await (summary: summary, rank: rank, badges: badges, quests: quests,
+                            completion: completion, leaderboard: leaderboard)
+        guard result.summary != nil || result.rank != nil || result.badges != nil else { return nil }
         var seen: Set<String> = []
-        return AchievementsOverview(summary: result.0, rank: result.1,
-                                    badges: (result.2 ?? []).filter { !$0.id.isEmpty && seen.insert($0.id).inserted },
-                                    completion: result.3?.rows ?? [],
-                                    leaderboard: (result.4 ?? []).filter { !$0.id.isEmpty && !$0.name.isEmpty })
+        return AchievementsOverview(summary: result.summary, rank: result.rank,
+                                    badges: (result.badges ?? []).filter { !$0.id.isEmpty && seen.insert($0.id).inserted },
+                                    quests: result.quests, completion: result.completion?.rows ?? [],
+                                    leaderboard: (result.leaderboard ?? []).filter { !$0.id.isEmpty && !$0.name.isEmpty })
     }
 
     func chase(for badge: AchievementBadge) async -> AchievementChase? {

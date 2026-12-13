@@ -3,6 +3,135 @@ import Foundation
 import XCTest
 
 @MainActor
+private func openAchievements(at address: String) -> XCUIApplication {
+    let app = XCUIApplication()
+    app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime", "-receiveMediaServerRemoteControl", "NO"]
+    app.launch()
+    for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], "viewer")] {
+        for _ in 0..<8 where !field.isHittable { app.swipeUp() }
+        XCTAssertTrue(field.waitForExistence(timeout: 10), app.debugDescription)
+        field.tap()
+        field.typeText(value)
+    }
+    let signIn = app.buttons["login.signIn"].firstMatch
+    for _ in 0..<8 where !signIn.isHittable { app.swipeUp() }
+    signIn.tap()
+    XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 20), app.debugDescription)
+
+    let settings = app.tabBars.buttons["Settings"].firstMatch
+    let fallback = app.buttons["gearshape"].firstMatch
+    if settings.exists { settings.tap() } else { fallback.tap() }
+    let achievements = app.buttons["settings.achievements"].firstMatch
+    for _ in 0..<8 where !achievements.isHittable { app.swipeUp() }
+    XCTAssertTrue(achievements.waitForExistence(timeout: 8), app.debugDescription)
+    achievements.tap()
+    return app
+}
+
+@MainActor
+final class AchievementQuestUITests: XCTestCase {
+    // Open the row and validate the daily/weekly list described by the Flutter
+    // achievements panel test and the Achievement Badges contract fake.
+    func testQuestsShowDailyAndWeeklyProgressWithoutWriting() async throws {
+        let root = try fixture("READY")
+        continueAfterFailure = false
+        let app = openAchievements(at: root.absoluteString)
+        let row = app.buttons["achievements.quests"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 8), "Quests should be offered for this enabled, nonempty profile.")
+        XCTAssertTrue(row.label.contains("1 completed"), row.debugDescription)
+        row.tap()
+        let daily = app.staticTexts["Watch two stories"]
+        XCTAssertTrue(daily.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Daily"].exists)
+        XCTAssertTrue(app.staticTexts["Finish four items today."].exists)
+        assertQuestValue("progress", quest: "daily-watch", contains: "2 of 4", in: app)
+        assertQuestValue("reward", quest: "daily-watch", contains: "25", in: app)
+        for _ in 0..<5 where !app.staticTexts["Try a weekly series"].exists { app.swipeUp() }
+        XCTAssertTrue(app.staticTexts["Weekly"].exists)
+        XCTAssertTrue(app.staticTexts["Try a weekly series"].exists)
+        XCTAssertTrue(app.staticTexts["Completed"].exists)
+        assertQuestValue("reward", quest: "weekly-series", contains: "100", in: app)
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] 'Reroll' OR label BEGINSWITH[c] 'Claim'")).firstMatch.exists)
+        let receipt = try await waitForReads(1, at: root)
+        XCTAssertEqual(receipt.questReads.map(\.profile), ["viewer"])
+        XCTAssertEqual(receipt.questReads.map(\.method), ["GET"])
+        XCTAssertTrue(receipt.writes.isEmpty)
+    }
+
+    func testReopeningAchievementsCannotDisplayAHeldQuestResponse() async throws {
+        let root = try fixture("HELD")
+        continueAfterFailure = false
+        let app = openAchievements(at: root.absoluteString)
+        _ = try await waitForReads(1, at: root)
+        let back = app.navigationBars["Achievements"].buttons.firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 5), app.debugDescription)
+        back.tap()
+        let achievements = app.buttons["settings.achievements"].firstMatch
+        XCTAssertTrue(achievements.waitForExistence(timeout: 8), app.debugDescription)
+        achievements.tap()
+        let row = app.buttons["achievements.quests"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 8), app.debugDescription)
+        row.tap()
+        let fresh = app.staticTexts["Watch two stories"]
+        XCTAssertTrue(fresh.waitForExistence(timeout: 8), app.debugDescription)
+        let (_, response) = try await URLSession.shared.data(from: root.appending(path: "fixture/release-quest"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let receipt = try await waitForReads(2, at: root, released: true)
+        XCTAssertEqual(receipt.questReads.map(\.profile), ["viewer", "viewer"])
+        XCTAssertTrue(receipt.writes.isEmpty)
+        XCTAssertTrue(fresh.exists)
+        XCTAssertFalse(app.staticTexts["Stale daily quest"].exists)
+    }
+
+    func testDisabledQuestsAreHiddenAndTheirRouteIsNeverRequested() async throws {
+        let root = try fixture("DISABLED")
+        continueAfterFailure = false
+        let app = openAchievements(at: root.absoluteString)
+        XCTAssertTrue(app.buttons["achievements.recap"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.buttons["achievements.quests"].exists)
+        let receipt = try await waitForReads(0, at: root)
+        XCTAssertTrue(receipt.questReads.isEmpty)
+        XCTAssertTrue(receipt.writes.isEmpty)
+    }
+
+    private struct Receipt: Decodable {
+        struct Read: Decodable {
+            let profile: String
+            let method: String
+        }
+
+        let questReads: [Read]
+        let writes: [String]
+        let questFinished: Bool
+    }
+
+    private func fixture(_ mode: String) throws -> URL {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_ACHIEVEMENT_QUESTS_\(mode)_FIXTURE_URL"],
+              let root = URL(string: address), root.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Achievement Quests fixture.")
+        }
+        return root
+    }
+
+    private func waitForReads(_ count: Int, at root: URL, released: Bool = false) async throws -> Receipt {
+        let deadline = ContinuousClock.now + .seconds(8)
+        repeat {
+            let (data, _) = try await URLSession.shared.data(from: root.appending(path: "fixture/state"))
+            let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+            if receipt.questReads.count == count && (!released || receipt.questFinished) { return receipt }
+            try await Task.sleep(for: .milliseconds(100))
+        } while ContinuousClock.now < deadline
+        throw URLError(.timedOut)
+    }
+
+    private func assertQuestValue(_ field: String, quest: String, contains value: String, in app: XCUIApplication) {
+        let row = app.descendants(matching: .any)["achievements.quest.\(field).\(quest)"].firstMatch
+        XCTAssertTrue(row.exists, app.debugDescription)
+        XCTAssertTrue([row.label, row.value as? String ?? ""].contains { $0.contains(value) }, row.debugDescription)
+    }
+}
+
+@MainActor
 final class AchievementRecapUITests: XCTestCase {
     // test/data/services/achievements_service_test.dart checks that a new
     // recap is fetched for the chosen period. Exercise the native entry point
@@ -14,27 +143,7 @@ final class AchievementRecapUITests: XCTestCase {
         }
         continueAfterFailure = false
 
-        let app = XCUIApplication()
-        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime", "-receiveMediaServerRemoteControl", "NO"]
-        app.launch()
-        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], "viewer")] {
-            for _ in 0..<8 where !field.isHittable { app.swipeUp() }
-            XCTAssertTrue(field.waitForExistence(timeout: 10), app.debugDescription)
-            field.tap()
-            field.typeText(value)
-        }
-        let signIn = app.buttons["login.signIn"].firstMatch
-        for _ in 0..<8 where !signIn.isHittable { app.swipeUp() }
-        signIn.tap()
-        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 20), app.debugDescription)
-
-        let settings = app.tabBars.buttons["Settings"].firstMatch
-        let fallback = app.buttons["gearshape"].firstMatch
-        if settings.exists { settings.tap() } else { fallback.tap() }
-        let achievement = app.buttons["settings.achievements"].firstMatch
-        for _ in 0..<8 where !achievement.isHittable { app.swipeUp() }
-        XCTAssertTrue(achievement.waitForExistence(timeout: 8), app.debugDescription)
-        achievement.tap()
+        let app = openAchievements(at: address)
         let recap = app.buttons["achievements.recap"].firstMatch
         for _ in 0..<5 where !recap.isHittable { app.swipeUp() }
         XCTAssertTrue(recap.waitForExistence(timeout: 8), app.debugDescription)

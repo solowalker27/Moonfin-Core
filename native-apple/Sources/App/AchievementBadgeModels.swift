@@ -3,12 +3,84 @@ import Foundation
 struct AchievementConfiguration: Decodable, Sendable {
     private let leaderboardEnabled: Bool?
     private let forcePrivacyMode: Bool?
+    private let questsEnabled: Bool?
 
     enum CodingKeys: String, CodingKey {
         case leaderboardEnabled = "LeaderboardEnabled", forcePrivacyMode = "ForcePrivacyMode"
+        case questsEnabled = "QuestsEnabled"
     }
 
     var showsLeaderboard: Bool { leaderboardEnabled != false && forcePrivacyMode != true }
+    var showsQuests: Bool { questsEnabled != false }
+}
+
+struct AchievementQuest: Decodable, Identifiable, Sendable {
+    let id: String
+    let title: String
+    let description: String
+    let icon: String
+    let reward: Int
+    let target: Int
+    let current: Int
+    let completed: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id = "Id", title = "Title", description = "Description", icon = "Icon"
+        case reward = "Reward", target = "Target", current = "Current", completed = "Completed"
+    }
+
+    init(from decoder: Decoder) throws {
+        let data = try decoder.container(keyedBy: CodingKeys.self)
+        id = data.text(.id)
+        title = data.text(.title)
+        description = data.text(.description)
+        icon = data.text(.icon)
+        reward = data.count(.reward)
+        target = data.count(.target)
+        current = data.count(.current)
+        completed = (try? data.decode(Bool.self, forKey: .completed)) ?? false
+    }
+
+    var progress: Double { completed ? 1 : achievementProgress(current, target: target) }
+
+    var symbol: String {
+        if completed { return "checkmark.circle.fill" }
+        switch icon {
+        case "play_circle", "play_circle_filled": return "play.circle"
+        case "schedule", "timer": return "clock"
+        default: return achievementSymbol(icon, fallback: "target")
+        }
+    }
+}
+
+struct AchievementQuests: Decodable, Sendable {
+    let daily: [AchievementQuest]
+    let weekly: [AchievementQuest]
+
+    enum CodingKeys: String, CodingKey { case daily = "Daily", weekly = "Weekly" }
+
+    init(from decoder: Decoder) throws {
+        let data = try decoder.container(keyedBy: CodingKeys.self)
+        daily = Self.quests(for: .daily, in: data)
+        weekly = Self.quests(for: .weekly, in: data)
+    }
+
+    var isEmpty: Bool { daily.isEmpty && weekly.isEmpty }
+    var completedCount: Int { daily.filter(\.completed).count + weekly.filter(\.completed).count }
+
+    private struct Entry: Decodable {
+        let quest: AchievementQuest?
+
+        init(from decoder: Decoder) {
+            quest = try? AchievementQuest(from: decoder)
+        }
+    }
+
+    private static func quests(for key: CodingKeys, in data: KeyedDecodingContainer<CodingKeys>) -> [AchievementQuest] {
+        let entries = (try? data.decode([Entry].self, forKey: key)) ?? []
+        var seen = Set<String>()
+        return entries.compactMap(\.quest).filter { !$0.id.isEmpty && !$0.title.isEmpty && seen.insert($0.id).inserted }
+    }
 }
 
 struct AchievementSummary: Decodable, Sendable {
@@ -127,16 +199,7 @@ struct AchievementBadge: Decodable, Identifiable, Sendable {
 
     var symbol: String {
         if isSecret { return "questionmark.circle" }
-        switch icon {
-        case "bolt": return "bolt.fill"
-        case "movie", "local_movies", "theaters": return "film"
-        case "tv", "live_tv": return "tv"
-        case "rocket", "rocket_launch": return "paperplane.fill"
-        case "stars", "star", "grade": return "star.fill"
-        case "local_fire_department", "whatshot": return "flame.fill"
-        case "military_tech": return "medal.fill"
-        default: return "rosette"
-        }
+        return achievementSymbol(icon, fallback: "rosette")
     }
 }
 
@@ -308,6 +371,19 @@ struct AchievementRecap: Decodable, Equatable, Sendable {
 
 func achievementProgress(_ current: Int, target: Int) -> Double {
     target > 0 ? achievementFraction(Double(current) / Double(target)) : 0
+}
+
+private func achievementSymbol(_ icon: String, fallback: String) -> String {
+    switch icon {
+    case "bolt": return "bolt.fill"
+    case "movie", "local_movies", "theaters": return "film"
+    case "tv", "live_tv": return "tv"
+    case "rocket", "rocket_launch": return "paperplane.fill"
+    case "stars", "star", "grade": return "star.fill"
+    case "local_fire_department", "whatshot": return "flame.fill"
+    case "military_tech": return "medal.fill"
+    default: return fallback
+    }
 }
 
 private func achievementFraction(_ value: Double) -> Double { min(1, max(0, value)) }

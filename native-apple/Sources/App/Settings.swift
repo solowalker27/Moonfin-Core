@@ -30,7 +30,7 @@ struct MoonfinSettingsView: View {
     @State private var message: String?
     @State private var administrationAccount: ServerSession?
     @State private var showKidsModeSetup = false
-    @State private var achievementAccount: ServerSession?
+    @State private var achievementScope: AchievementProfileScope?
     @State private var achievementConfiguration: AchievementConfiguration?
     @State private var calendarEntitlement: (context: MoonbaseFeatureContext, supportsReminders: Bool)?
     @State private var gamesAvailability: (identity: MoonbaseGamesClient.Identity, libraries: [MoonbaseGameLibrary])?
@@ -271,10 +271,11 @@ struct MoonfinSettingsView: View {
                     if let gamesClient, let gamesAvailability, gamesAvailability.identity == gamesClient.identity {
                         MoonbaseGamesLink(client: gamesClient, libraries: gamesAvailability.libraries)
                     }
-                    if achievementAccount == account, let achievementConfiguration {
+                    if let achievementScope, achievementScope.allows(in: accounts), let achievementConfiguration {
                         NavigationLink {
                             AchievementsView(client: AchievementsClient(server: MediaServer(session: account)),
-                                             configuration: achievementConfiguration)
+                                             configuration: achievementConfiguration, profileScope: achievementScope)
+                                .id(achievementScope.revision)
                         } label: {
                             Label("Achievements", systemImage: "trophy")
                         }
@@ -629,14 +630,16 @@ struct MoonfinSettingsView: View {
                 administrationAccount = account
             }
         }
-        .task(id: accounts.active) {
-            achievementAccount = nil
+        .task(id: accounts.activeProfileRevision) {
+            achievementScope = nil
             achievementConfiguration = nil
             guard let account = accounts.active, account.kind == .jellyfin else { return }
+            let scope = AchievementProfileScope(session: account, revision: accounts.activeProfileRevision)
+            guard scope.allows(in: accounts) else { return }
             let client = AchievementsClient(server: MediaServer(session: account))
-            guard let configuration = await client.configuration(), !Task.isCancelled, accounts.active == account else { return }
+            guard let configuration = await client.configuration(), !Task.isCancelled, scope.allows(in: accounts) else { return }
             achievementConfiguration = configuration
-            achievementAccount = account
+            achievementScope = scope
             await client.recordLogin()
         }
         .sheet(isPresented: $showAccounts) {
