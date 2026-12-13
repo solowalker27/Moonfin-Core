@@ -152,6 +152,154 @@ final class AchievementBadgeTests: XCTestCase {
         XCTAssertFalse(state.canAccept(incoming, configuration: configuration))
     }
 
+    func testDirectoryUsesPrivacyFilteredRouteAndExcludesKnownPeopleBeforeSearch() async throws {
+        let reads = StatsReads()
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { request in
+            await reads.record(request)
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertNil(request.url?.query)
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+            return Data(Self.directoryJSON.utf8)
+        }
+        let fetched = await jellyfin.friendDirectory()
+        let directory = try XCTUnwrap(fetched)
+        let friends = try decode(AchievementFriendsList.self, Self.directoryFriendsJSON)
+        let viewer = "A0000000-0000-0000-0000-000000000000"
+        XCTAssertEqual(directory.candidates(matching: "", relationships: friends, viewer: viewer).map(\.name), ["Barbara"])
+        XCTAssertEqual(directory.candidates(matching: "  bAr ", relationships: friends, viewer: viewer).map(\.name), ["Barbara"])
+        XCTAssertEqual(directory.candidates(matching: "zz", relationships: friends, viewer: viewer), [])
+        XCTAssertEqual(directory.candidates(matching: "", relationships: nil, viewer: viewer), [])
+        let paths = await reads.drain()
+        XCTAssertEqual(paths, ["/media/Plugins/AchievementBadges/users/user1/directory"])
+
+        jellyfin.transport = { request in
+            XCTAssertTrue(request.url?.path.hasSuffix("/directory") == true)
+            throw MediaServerError.http(404)
+        }
+        let missing = await jellyfin.friendDirectory()
+        XCTAssertNil(missing)
+        let target = String(repeating: "b", count: 32)
+        for invalid in ["", "../other", "%2f", "non-genuine-target"] {
+            XCTAssertThrowsError(try jellyfin.request(.sendFriend(invalid)))
+        }
+        let sameProfile = client(.jellyfin, userID: target)
+        XCTAssertThrowsError(try sameProfile.request(.sendFriend("BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB")))
+        XCTAssertThrowsError(try client(.plex).request(.friendDirectory))
+        XCTAssertThrowsError(try client(.emby).request(.sendFriend(target)))
+    }
+
+    @MainActor
+    func testSendFriendRequiresFreshDirectoryAndRelationshipsAndConfirmsOnlyTheServerState() async throws {
+        let config = try decode(AchievementConfiguration.self, "{}")
+        let candidate = try XCTUnwrap(try decode(AchievementFriendDirectory.self, Self.directoryJSON).people.last)
+        for mode in DirectoryTransport.Mode.allCases {
+            let state = AchievementFriendsState()
+            let transport = DirectoryTransport(mode: mode)
+            var jellyfin = client(.jellyfin)
+            jellyfin.transport = { try await transport.reply(to: $0) }
+            await state.load(client: jellyfin, configuration: config, whileCurrent: { true })
+            let outcome = await state.send(candidate, client: jellyfin, configuration: config, whileCurrent: { true })
+            let routes = await transport.routes
+            XCTAssertEqual(routes.contains("POST"), mode.canWrite)
+            switch mode {
+            case .pending:
+                XCTAssertEqual(outcome, .sent)
+                XCTAssertTrue(state.list?.outgoing.contains { $0.id == candidate.id } ?? false)
+            case .accepted:
+                XCTAssertEqual(outcome, .friends)
+                XCTAssertTrue(state.list?.friends.contains { $0.id == candidate.id } ?? false)
+            case .refused, .unknown, .hidden, .incoming, .simple:
+                XCTAssertEqual(outcome, .failed)
+                XCTAssertFalse(state.list?.outgoing.contains { $0.id == candidate.id } ?? true)
+                XCTAssertEqual(state.needsRefresh, mode.canWrite)
+            }
+        }
+    }
+
+    @MainActor
+    func testSendFriendBlocksCompetingAcceptAndRetiredProfileDuringFreshReads() async throws {
+        let config = try decode(AchievementConfiguration.self, "{}")
+        let candidate = try XCTUnwrap(try decode(AchievementFriendDirectory.self, Self.directoryJSON).people.last)
+        let state = AchievementFriendsState()
+        let started = AsyncStream<Void>.makeStream()
+        let late = AsyncStream<Data>.makeStream()
+        let reads = StatsReads()
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { request in
+            await reads.record(request)
+            XCTAssertEqual(request.httpMethod, "GET")
+            if request.url?.lastPathComponent == "directory" {
+                started.continuation.yield(())
+                return await late.stream.first { _ in true } ?? Data()
+            }
+            return Data(Self.directoryFriendsJSON.utf8)
+        }
+        let current = jellyfin
+        await state.load(client: current, configuration: config, whileCurrent: { true })
+        let incoming = try XCTUnwrap(state.list?.incoming.first)
+        var wasCurrent = true
+        let pending = Task { await state.send(candidate, client: current, configuration: config, whileCurrent: { wasCurrent }) }
+        for await _ in started.stream { break }
+        let duplicate = await state.send(candidate, client: current, configuration: config, whileCurrent: { true })
+        XCTAssertEqual(duplicate, .failed)
+        await state.accept(incoming, client: current, configuration: config, whileCurrent: { true })
+        wasCurrent = false
+        late.continuation.yield(Data(Self.directoryJSON.utf8))
+        late.continuation.finish()
+        started.continuation.finish()
+        let abandoned = await pending.value
+        XCTAssertEqual(abandoned, .failed)
+        XCTAssertFalse(state.needsRefresh)
+        let observed = await reads.drain()
+        XCTAssertEqual(observed.filter { $0.hasSuffix("/directory") }.count, 1)
+        XCTAssertEqual(observed.filter { $0.hasSuffix("/friends") }.count, 2)
+    }
+
+    @MainActor
+    func testDirectoryDiscardsRetiredAndEarlierReads() async throws {
+        let state = AchievementDirectoryState()
+        let hold = AsyncStream<AchievementFriendDirectory>.makeStream()
+        let started = AsyncStream<Void>.makeStream()
+        let reliable = try decode(AchievementFriendDirectory.self, Self.directoryJSON)
+        let stale = try decode(AchievementFriendDirectory.self, "[]")
+        let old = Task {
+            await state.load(whileCurrent: { true }) {
+                started.continuation.yield(())
+                return await hold.stream.first { _ in true }
+            }
+        }
+        for await _ in started.stream { break }
+        await state.load(whileCurrent: { true }) { reliable }
+        hold.continuation.yield(stale)
+        hold.continuation.finish()
+        started.continuation.finish()
+        await old.value
+        XCTAssertEqual(state.directory?.people, reliable.people)
+        var current = true
+        await state.load(whileCurrent: { current }) {
+            current = false
+            return stale
+        }
+        XCTAssertEqual(state.directory?.people, reliable.people)
+    }
+
+    fileprivate static let directoryFriendsJSON = """
+        {"Friends":[{"UserId":"a1111111-1111-1111-1111-111111111111","UserName":"Grace","Online":true}],
+         "Incoming":[{"UserId":"a2222222222222222222222222222222","UserName":"Margaret"}],
+         "Outgoing":[{"UserId":"a3333333333333333333333333333333","UserName":"Katherine"}]}
+        """
+
+    fileprivate static let directoryJSON = """
+        [{"Id":"a0000000000000000000000000000000","Name":"Self"},
+         {"Id":"a1111111111111111111111111111111","Name":"Grace"},
+         {"Id":"a2222222222222222222222222222222","Name":"Margaret"},
+         {"Id":"a3333333333333333333333333333333","Name":"Katherine"},
+         {"Id":"../admin","Name":"Invalid"},{"Id":"c0000000000000000000000000000000","Name":""},
+         {"Id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","Name":"Barbara"},
+         {"Id":"BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB","Name":"Duplicate"}]
+        """
+
     fileprivate static let friendsJSON = """
         {"Friends":[
           {"UserId":"GRACE","UserName":"Grace","Online":true,
@@ -972,5 +1120,46 @@ private actor FriendsTransport {
         accepted = true
         result?.resume(returning: Data(#"{"Success":true}"#.utf8))
         result = nil
+    }
+}
+
+private actor DirectoryTransport {
+    enum Mode: CaseIterable {
+        case pending, accepted, refused, unknown, hidden, incoming, simple
+        var canWrite: Bool { self == .pending || self == .accepted || self == .refused || self == .unknown }
+    }
+
+    let mode: Mode
+    private(set) var routes: [String] = []
+    private var listReads = 0
+    private let target = String(repeating: "b", count: 32)
+
+    init(mode: Mode) { self.mode = mode }
+
+    func reply(to request: URLRequest) throws -> Data {
+        XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+        XCTAssertNil(request.url?.query)
+        XCTAssertNil(request.httpBody)
+        if request.httpMethod == "POST" {
+            routes.append("POST")
+            XCTAssertEqual(request.url?.path, "/media/Plugins/AchievementBadges/users/user1/friends/\(target)")
+            return Data((mode == .refused ? #"{"Success":false}"# : #"{"Success":true}"#).utf8)
+        }
+        if request.url?.lastPathComponent == "directory" {
+            routes.append("directory")
+            return Data((mode == .hidden ? "[]" : AchievementBadgeTests.directoryJSON).utf8)
+        }
+        XCTAssertEqual(request.url?.lastPathComponent, "friends")
+        routes.append("friends")
+        listReads += 1
+        if listReads == 1 { return Data(AchievementBadgeTests.directoryFriendsJSON.utf8) }
+        if mode == .simple { return Data(#"{"Friends":[],"SimpleMode":true}"#.utf8) }
+        let sent = routes.contains("POST")
+        let person = ["UserId": target, "UserName": "Barbara"]
+        return try JSONSerialization.data(withJSONObject: [
+            "Friends": mode == .accepted && sent ? [person] : [],
+            "Incoming": mode == .incoming ? [person] : [],
+            "Outgoing": mode == .pending && sent ? [person] : [],
+        ])
     }
 }

@@ -21,6 +21,7 @@ INTERPOLATED_TRANSLATION_KEYS = {
     "Last watched %@": ("friendsLastWatched", "{title}"),
     "Last seen %@": ("friendsLastSeen", "{time}"),
     "%@ wants to be friends": ("friendsRequestFrom", "{name}"),
+    "Request sent to %@": ("friendsRequestSent", "{name}"),
 }
 
 

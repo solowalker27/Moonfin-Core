@@ -29,7 +29,7 @@ struct AchievementsClient: Sendable {
     enum Endpoint {
         case publicConfig, loginPing, summary, rank, badges, quests, completion, leaderboard, records, watchClock, serverStats
         case chase(String), recap(AchievementRecapPeriod), rerollQuests(AchievementQuestPeriod)
-        case friends, acceptFriend(String)
+        case friends, acceptFriend(String), friendDirectory, sendFriend(String)
         case shopCatalog, powerUpInventory, purchasePowerUp(String), activatePowerUp(AchievementPowerUp)
     }
 
@@ -71,6 +71,14 @@ struct AchievementsClient: Sendable {
         case .watchClock: path = user + ["watch-clock"]
         case .serverStats: path = root + ["server", "stats"]
         case .friends: path = user + ["friends"]
+        case .friendDirectory: path = user + ["directory"]
+        case .sendFriend(let id):
+            guard AchievementDirectoryPerson.isValid(id),
+                  AchievementFriendRequest.key(for: id) != AchievementFriendRequest.key(for: session.userID) else {
+                throw MediaServerError.invalidURL
+            }
+            path = user + ["friends", id]
+            method = "POST"
         case .acceptFriend(let id):
             guard AchievementFriendRequest.isValid(id),
                   AchievementFriendRequest.key(for: id) != AchievementFriendRequest.key(for: session.userID) else {
@@ -115,12 +123,19 @@ struct AchievementsClient: Sendable {
         return result
     }
 
-    func acceptFriend(_ id: String) async -> Bool {
+    func friendDirectory() async -> AchievementFriendDirectory? {
+        await read(.friendDirectory, as: AchievementFriendDirectory.self)
+    }
+
+    func acceptFriend(_ id: String) async -> Bool { await friendWrite(.acceptFriend(id)) }
+    func sendFriend(_ id: String) async -> Bool { await friendWrite(.sendFriend(id)) }
+
+    private func friendWrite(_ endpoint: Endpoint) async -> Bool {
         struct Reply: Decodable {
             let success: Bool
             enum CodingKeys: String, CodingKey { case success = "Success" }
         }
-        return await read(.acceptFriend(id), as: Reply.self)?.success == true
+        return await read(endpoint, as: Reply.self)?.success == true
     }
 
     func configuration() async -> AchievementConfiguration? {

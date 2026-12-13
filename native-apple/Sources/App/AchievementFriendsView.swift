@@ -5,11 +5,13 @@ import SwiftUI
 final class AchievementFriendsState {
     private(set) var list: AchievementFriendsList?
     private(set) var isAccepting = false
+    private(set) var isSending = false
+    var isUpdating: Bool { isAccepting || isSending }
     private(set) var needsRefresh = false
     private var loadID: UUID?
 
     func load(client: AchievementsClient, configuration: AchievementConfiguration, whileCurrent: () -> Bool) async {
-        guard configuration.showsFriends, whileCurrent(), !Task.isCancelled, !isAccepting else { return }
+        guard configuration.showsFriends, whileCurrent(), !Task.isCancelled, !isUpdating else { return }
         let id = UUID()
         loadID = id
         guard let updated = await client.friends(simpleMode: configuration.friendsAreSimple),
@@ -19,7 +21,7 @@ final class AchievementFriendsState {
     }
 
     func canAccept(_ person: AchievementFriendRequest, configuration: AchievementConfiguration) -> Bool {
-        configuration.showsFriends && !configuration.friendsAreSimple && !isAccepting && !needsRefresh
+        configuration.showsFriends && !configuration.friendsAreSimple && !isUpdating && !needsRefresh
             && list?.simpleMode == false && list?.incoming.contains(person) == true
     }
 
@@ -38,6 +40,44 @@ final class AchievementFriendsState {
               !updated.incoming.contains(where: { $0.id == person.id }) else { return }
         list = updated
         needsRefresh = false
+    }
+
+    enum SendResult: Equatable { case sent, friends, failed }
+
+    func send(_ person: AchievementDirectoryPerson, client: AchievementsClient, configuration: AchievementConfiguration,
+              whileCurrent: () -> Bool) async -> SendResult {
+        let viewer = AchievementFriendRequest.key(for: client.server.session.userID)
+        guard whileCurrent(), !Task.isCancelled, configuration.showsFriends, !configuration.friendsAreSimple,
+              !isUpdating, !needsRefresh, let list, !list.simpleMode, person.id != viewer,
+              !list.relatedUserIDs.contains(person.id) else { return .failed }
+        isSending = true
+        loadID = nil
+        defer { isSending = false }
+
+        // Sending to an incoming request would accept it. Recheck both the
+        // relationship and the plugin's visibility filter before writing.
+        async let refreshed = client.friends()
+        async let checkedDirectory = client.friendDirectory()
+        let (relationships, directory) = await (refreshed, checkedDirectory)
+        guard whileCurrent(), !Task.isCancelled, let relationships else { return .failed }
+        self.list = relationships
+        guard !relationships.simpleMode, !relationships.relatedUserIDs.contains(person.id),
+              directory?.people.contains(person) == true else { return .failed }
+
+        needsRefresh = true
+        guard await client.sendFriend(person.userID), whileCurrent(), !Task.isCancelled,
+              let updated = await client.friends(), whileCurrent(), !Task.isCancelled else { return .failed }
+        if updated.outgoing.contains(where: { $0.id == person.id }) {
+            self.list = updated
+            needsRefresh = false
+            return .sent
+        }
+        if !updated.simpleMode, updated.friends.contains(where: { $0.id == person.id }) {
+            self.list = updated
+            needsRefresh = false
+            return .friends
+        }
+        return .failed
     }
 }
 
@@ -107,6 +147,13 @@ struct AchievementFriendsView: View {
                 if !offline.isEmpty { Section("Offline") { ForEach(offline, content: friendRow) } }
             }
             if !list.simpleMode {
+                NavigationLink {
+                    AchievementFindPeopleView(client: client, configuration: configuration,
+                                              profileScope: profileScope, friends: state)
+                } label: {
+                    Label("Add friends", systemImage: "person.badge.plus")
+                }
+                .accessibilityIdentifier("achievements.friends.add")
                 if list.incoming.isEmpty && list.outgoing.isEmpty {
                     Section("Friend requests") { Text("No friend requests.").foregroundStyle(.secondary) }
                 }

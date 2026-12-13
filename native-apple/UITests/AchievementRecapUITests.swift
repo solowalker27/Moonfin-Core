@@ -33,6 +33,9 @@ final class AchievementFriendsUITests: XCTestCase {
     private struct Receipt: Decodable {
         var friendReads: [String]
         var friendAccepts: [String]
+        var directoryReads: [String]
+        var friendSends: [String]
+        var genericUserReads: [String]
         var writes: [String]
     }
 
@@ -78,6 +81,66 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertTrue(updated.writes.isEmpty)
     }
 
+    // test/ui/screens/settings/friends_panel_test.dart searches the plugin's
+    // people directory, filters existing relationships, and sends to Barbara.
+    func testDirectoryFiltersPeopleAndConfirmsOneExactFriendRequest() async throws {
+        let root = try fixture("DIRECTORY")
+        let app = openAchievements(at: root.absoluteString)
+        try openFriends(in: app)
+        try openDirectory(in: app)
+        let candidate = app.buttons["achievements.friends.candidate." + String(repeating: "b", count: 32)].firstMatch
+        XCTAssertTrue(candidate.waitForExistence(timeout: 8), app.debugDescription)
+        for name in ["Fixture Viewer", "Grace", "Ada", "Margaret", "Katherine", "Hidden Profile"] {
+            XCTAssertFalse(app.staticTexts[name].exists)
+        }
+        let query = app.searchFields.firstMatch
+        XCTAssertTrue(query.waitForExistence(timeout: 8), app.debugDescription)
+        query.tap()
+        query.typeText("zz")
+        XCTAssertTrue(app.staticTexts["No one matches that name."].waitForExistence(timeout: 8))
+        query.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 2) + "bar")
+        XCTAssertTrue(candidate.waitForExistence(timeout: 8), app.debugDescription)
+        candidate.tap()
+        let confirmation = app.alerts["Send friend request?"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        confirmation.buttons["Cancel"].tap()
+        let cancelled = try await receipt(at: root)
+        XCTAssertEqual(cancelled.directoryReads, ["GET /Plugins/AchievementBadges/users/viewer/directory"])
+        XCTAssertTrue(cancelled.friendSends.isEmpty)
+        candidate.tap()
+        confirmation.buttons["Send Request"].tap()
+        XCTAssertTrue(app.staticTexts["Request sent to Barbara"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(candidate.exists)
+        let updated = try await receipt(at: root)
+        XCTAssertEqual(updated.friendSends,
+                       ["POST /Plugins/AchievementBadges/users/viewer/friends/" + String(repeating: "b", count: 32)])
+        XCTAssertEqual(updated.directoryReads, Array(repeating: "GET /Plugins/AchievementBadges/users/viewer/directory", count: 2))
+        XCTAssertTrue(updated.genericUserReads.isEmpty)
+        XCTAssertTrue(updated.friendAccepts.isEmpty)
+        XCTAssertTrue(updated.writes.isEmpty)
+        let bar = app.navigationBars["Add friends"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 8), app.debugDescription)
+        let namedBack = bar.buttons["Friends"].firstMatch
+        if namedBack.isHittable { namedBack.tap() } else { bar.buttons["BackButton"].firstMatch.tap() }
+        let pending = app.staticTexts["Barbara"].firstMatch
+        reveal(pending, in: app)
+        XCTAssertTrue(pending.exists)
+    }
+
+    func testMissingDirectoryNeverFallsBackToJellyfinUsers() async throws {
+        let root = try fixture("DIRECTORY404")
+        let app = openAchievements(at: root.absoluteString)
+        try openFriends(in: app)
+        try openDirectory(in: app)
+        XCTAssertTrue(app.staticTexts["People Search Unavailable"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["Hidden Profile"].exists)
+        let result = try await receipt(at: root)
+        XCTAssertEqual(result.directoryReads, ["GET /Plugins/AchievementBadges/users/viewer/directory"])
+        XCTAssertTrue(result.genericUserReads.isEmpty)
+        XCTAssertTrue(result.friendSends.isEmpty)
+        XCTAssertTrue(result.writes.isEmpty)
+    }
+
     // test/ui/widgets/bottom_nav/friends_hub_test.dart keeps the shortcut off
     // by default. The native opt-in exposes the shortcut in the Settings tab.
     func testSimpleModeHidesRequestsAndSettingsShortcutIsOptIn() async throws {
@@ -88,6 +151,7 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Waiting for you"].exists)
         XCTAssertFalse(app.staticTexts["Sent by you"].exists)
         XCTAssertFalse(app.buttons["achievements.friends.accept.margaret"].exists)
+        XCTAssertFalse(app.buttons["achievements.friends.add"].exists)
         back("Achievements", in: app)
         back("Settings", in: app)
         let shortcut = app.buttons["settings.friends"].firstMatch
@@ -115,6 +179,8 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Friends"].waitForExistence(timeout: 8))
         let requests = try await receipt(at: root)
         XCTAssertTrue(requests.friendAccepts.isEmpty)
+        XCTAssertTrue(requests.directoryReads.isEmpty)
+        XCTAssertTrue(requests.friendSends.isEmpty)
         XCTAssertTrue(requests.writes.isEmpty)
     }
 
@@ -152,6 +218,13 @@ final class AchievementFriendsUITests: XCTestCase {
         reveal(link, in: app)
         try XCTUnwrap(link.isHittable ? link : nil, "Missing Friends link", file: file, line: line).tap()
         XCTAssertTrue(app.navigationBars["Friends"].waitForExistence(timeout: 8), file: file, line: line)
+    }
+
+    private func openDirectory(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) throws {
+        let link = app.buttons["achievements.friends.add"].firstMatch
+        reveal(link, in: app)
+        try XCTUnwrap(link.isHittable ? link : nil, "Missing Add friends link", file: file, line: line).tap()
+        XCTAssertTrue(app.navigationBars["Add friends"].waitForExistence(timeout: 8), file: file, line: line)
     }
 
     private func back(_ title: String, in app: XCUIApplication) {

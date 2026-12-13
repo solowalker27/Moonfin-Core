@@ -12,6 +12,13 @@ from urllib.parse import parse_qs, urlsplit
 USER_PATH = "/Plugins/AchievementBadges/users/viewer"
 FRIENDS_PATH = USER_PATH + "/friends"
 ACCEPT_PATH = FRIENDS_PATH + "/margaret/accept"
+DIRECTORY_PATH = USER_PATH + "/directory"
+BARBARA = "b" * 32
+SEND_PATH = FRIENDS_PATH + "/" + BARBARA
+DIRECTORY_IDS = {"ada": "a" * 32, "grace": "d" * 32, "margaret": "e" * 32, "katherine": "f" * 32}
+DIRECTORY = [{"Id": "viewer", "Name": "Fixture Viewer"}, *[
+    {"Id": user_id, "Name": name.title()} for name, user_id in DIRECTORY_IDS.items()
+], {"Id": BARBARA, "Name": "Barbara"}]
 FRIENDS = {
     "Friends": [
         {"UserId": "grace", "UserName": "Grace", "Online": True,
@@ -107,6 +114,9 @@ class Fixture(BaseHTTPRequestHandler):
     power_up_uses = []
     friend_reads = []
     friend_accepts = []
+    directory_reads = []
+    friend_sends = []
+    generic_user_reads = []
     writes = []
 
     def reply(self, payload, status=200):
@@ -142,6 +152,8 @@ class Fixture(BaseHTTPRequestHandler):
             self.activate(path, route.query)
         elif path == ACCEPT_PATH and self.server.friends_mode == "ready":
             self.accept_friend(route.query)
+        elif path == SEND_PATH and self.server.friends_mode == "directory":
+            self.send_friend(route.query)
         else:
             self.record_write()
 
@@ -163,7 +175,8 @@ class Fixture(BaseHTTPRequestHandler):
                             "statsReads": self.stats_reads, "statsFinished": self.stats_finished.is_set(),
                             "shopReads": self.shop_reads, "shopPurchases": self.shop_purchases,
                             "powerUpUses": self.power_up_uses, "friendReads": self.friend_reads,
-                            "friendAccepts": self.friend_accepts})
+                            "friendAccepts": self.friend_accepts, "directoryReads": self.directory_reads,
+                            "friendSends": self.friend_sends, "genericUserReads": self.generic_user_reads})
         elif url.path == "/fixture/release-week":
             self.week_release.set()
             self.reply({})
@@ -203,6 +216,12 @@ class Fixture(BaseHTTPRequestHandler):
             self.stats(STAT_PATHS[url.path], url.query)
         elif url.path == FRIENDS_PATH:
             self.friends(url.query)
+        elif url.path == DIRECTORY_PATH:
+            self.directory(url.query)
+        elif url.path == "/Users":
+            with self.lock:
+                self.generic_user_reads.append(url.path)
+            self.reply([{"Id": "c" * 32, "Name": "Hidden Profile"}])
         elif url.path in SHOP_PATHS:
             self.shop(SHOP_PATHS[url.path], url.query)
         elif url.path == "/Users/Me":
@@ -215,14 +234,34 @@ class Fixture(BaseHTTPRequestHandler):
     def friends(self, query):
         with self.lock:
             self.friend_reads.append(f"GET {FRIENDS_PATH}")
-            if query or self.server.friends_mode not in ("ready", "simple"):
+            if query or self.server.friends_mode not in ("ready", "simple", "directory", "directory404"):
                 return self.reply({}, 404)
             payload = {**FRIENDS, "SimpleMode": self.server.friends_mode == "simple"}
             if self.friend_accepts:
                 payload["Incoming"] = []
                 payload["Friends"] = [*FRIENDS["Friends"],
                                       {"UserId": "margaret", "UserName": "Margaret", "Online": False}]
+            if self.server.friends_mode in ("directory", "directory404"):
+                for group in ("Friends", "Incoming", "Outgoing"):
+                    payload[group] = [{**row, "UserId": DIRECTORY_IDS.get(row["UserId"], row["UserId"])}
+                                      for row in payload[group]]
+            if self.friend_sends:
+                payload["Outgoing"].append({"UserId": BARBARA, "UserName": "Barbara"})
             self.reply(payload)
+
+    def directory(self, query):
+        with self.lock:
+            self.directory_reads.append(f"GET {DIRECTORY_PATH}")
+            if query or self.server.friends_mode != "directory":
+                return self.reply({}, 404)
+            self.reply(DIRECTORY)
+
+    def send_friend(self, query):
+        if query or not self.authorized() or int(self.headers.get("Content-Length", "0")) != 0:
+            return self.record_write()
+        with self.lock:
+            self.friend_sends.append(f"POST {SEND_PATH}")
+            self.reply({"Success": len(self.friend_sends) == 1, "Message": "Request sent."})
 
     def accept_friend(self, query):
         if query or not self.authorized() or int(self.headers.get("Content-Length", "0")) != 0:
@@ -393,7 +432,7 @@ if __name__ == "__main__":
     scenario.add_argument("--quests", choices=("ready", "held", "disabled", "reroll", "reroll404"))
     scenario.add_argument("--stats", choices=("ready", "held", "privacy", "empty"))
     scenario.add_argument("--shop", choices=("ready", "missing", "activation"))
-    scenario.add_argument("--friends", choices=("ready", "simple", "restricted", "off"))
+    scenario.add_argument("--friends", choices=("ready", "simple", "restricted", "off", "directory", "directory404"))
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         server.quests_mode = args.quests

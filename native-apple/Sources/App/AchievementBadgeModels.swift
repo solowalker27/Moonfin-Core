@@ -115,6 +115,9 @@ struct AchievementFriendsList: Decodable, Sendable {
     var incoming: [AchievementFriendRequest]
     var outgoing: [AchievementFriendRequest]
     var simpleMode: Bool
+    var relatedUserIDs: Set<String> {
+        Set(friends.map(\.id)).union(incoming.map(\.id)).union(outgoing.map(\.id))
+    }
 
     enum CodingKeys: String, CodingKey {
         case friends = "Friends", incoming = "Incoming", outgoing = "Outgoing", simpleMode = "SimpleMode"
@@ -139,6 +142,49 @@ struct AchievementFriendsList: Decodable, Sendable {
         var outgoingIDs = acceptedIDs
         incoming = self.simpleMode ? [] : incoming.filter { incomingIDs.insert($0.id).inserted }
         outgoing = self.simpleMode ? [] : outgoing.filter { outgoingIDs.insert($0.id).inserted }
+    }
+}
+
+struct AchievementDirectoryPerson: Decodable, Equatable, Identifiable, Sendable {
+    let userID: String
+    let name: String
+    var id: String { AchievementFriendRequest.key(for: userID) }
+
+    enum CodingKeys: String, CodingKey { case userID = "Id", name = "Name" }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        userID = try values.decode(String.self, forKey: .userID)
+        name = try values.decode(String.self, forKey: .name).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Self.isValid(userID), !name.isEmpty else {
+            throw DecodingError.dataCorruptedError(forKey: .userID, in: values, debugDescription: "Invalid directory identity.")
+        }
+    }
+
+    static func isValid(_ userID: String) -> Bool {
+        if UUID(uuidString: userID) != nil { return true }
+        let hex = CharacterSet(charactersIn: "0123456789abcdefABCDEF")
+        return userID.utf8.count == 32 && userID.unicodeScalars.allSatisfy(hex.contains)
+    }
+}
+
+struct AchievementFriendDirectory: Decodable, Sendable {
+    let people: [AchievementDirectoryPerson]
+
+    init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        let entries = try value.decode([AchievementDecodedRow<AchievementDirectoryPerson>].self)
+        var seen = Set<String>()
+        people = entries.compactMap(\.value).filter { seen.insert($0.id).inserted }
+    }
+
+    func candidates(matching text: String, relationships: AchievementFriendsList?, viewer: String) -> [AchievementDirectoryPerson] {
+        guard let relationships, !relationships.simpleMode else { return [] }
+        let excluded = relationships.relatedUserIDs.union([AchievementFriendRequest.key(for: viewer)])
+        let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Array(people.lazy.filter {
+            !excluded.contains($0.id) && (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query))
+        }.prefix(50))
     }
 }
 
