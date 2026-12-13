@@ -47,6 +47,7 @@ final class AchievementConversationHistoryState {
     static let maximumLimit = 500
 
     var editing: AchievementConversationMessage?
+    var pendingDeletion: AchievementConversationMessage?
     private(set) var rows: [AchievementHistoryRow] = []
     private(set) var isLoading = false
     private(set) var hasLoaded = false
@@ -102,11 +103,7 @@ final class AchievementConversationHistoryState {
             loadFailed = true
             return
         }
-        let viewer = AchievementFriendRequest.key(for: userID)
-        rows = page.messages.filter { $0.threadID == thread.id }.map {
-            AchievementHistoryRow(message: $0, viewer: viewer, thread: thread, visibility: currentVisibility)
-        }
-        serverCount = page.serverCount
+        replacePage(page, in: thread, viewer: userID, currentInbox: currentVisibility)
         loadedLimit = limit
         hasLoaded = true
     }
@@ -121,9 +118,19 @@ final class AchievementConversationHistoryState {
     func replaceEdited(_ updated: AchievementConversationMessage, original: AchievementConversationMessage,
                        in thread: AchievementMessageThread, viewer: String, currentInbox: AchievementMessagesInbox) {
         guard updated.text != original.text, updated.confirmsEdit(of: original, text: updated.text),
-              let index = rows.firstIndex(where: { $0.message.matchesEditSnapshot(original) }) else { return }
+              let index = rows.firstIndex(where: { $0.message.matchesHistorySnapshot(original) }) else { return }
         rows[index] = AchievementHistoryRow(message: updated, viewer: AchievementFriendRequest.key(for: viewer),
                                             thread: thread, visibility: currentInbox)
+    }
+
+    func replacePage(_ page: AchievementConversationMessages, in thread: AchievementMessageThread,
+                     viewer: String, currentInbox: AchievementMessagesInbox) {
+        let viewer = AchievementFriendRequest.key(for: viewer)
+        visibility = currentInbox
+        rows = page.messages.filter { $0.threadID == thread.id }.map {
+            AchievementHistoryRow(message: $0, viewer: viewer, thread: thread, visibility: currentInbox)
+        }
+        serverCount = page.serverCount
     }
 
     func photo(_ photo: AchievementChatPhoto, in thread: AchievementMessageThread, inboxID: UUID,
@@ -170,6 +177,7 @@ struct AchievementConversationHistoryView: View {
     @State private var state = AchievementConversationHistoryState()
     @State private var open = true
     @State private var selectedPhoto: AchievementChatPhoto?
+    @State private var confirmsDeletion = false
     @State private var didBegin = false
     @State private var attemptedLimit = AchievementConversationHistoryState.initialLimit
     @State private var scrollTarget: String?
@@ -246,8 +254,23 @@ struct AchievementConversationHistoryView: View {
                 Task { await saveEdit(message, text: text) }
             }
         }
+        .alert("Delete Message?", isPresented: $confirmsDeletion, presenting: state.pendingDeletion) { message in
+            Button("Delete for Everyone", role: .destructive) {
+                Task { await deleteMessage(message) }
+            }
+            Button("Cancel", role: .cancel) { state.pendingDeletion = nil }
+        } message: { message in
+            if message.hasAttachment {
+                Text("Delete this message and its attached photo for everyone?")
+            } else {
+                Text("Delete this message for everyone?")
+            }
+        }
         .onChange(of: allowsHistory) { _, allowed in
-            if !allowed { state.editing = nil }
+            if !allowed {
+                state.editing = nil
+                state.pendingDeletion = nil
+            }
         }
         .onAppear { open = true }
         .onDisappear { open = false }
@@ -306,11 +329,12 @@ struct AchievementConversationHistoryView: View {
     }
 
     private func showsOriginal(_ message: AchievementConversationMessage) -> Bool {
-        allowsHistory && !state.isLoading && state.rows.contains { $0.message.matchesEditSnapshot(message) }
+        allowsHistory && !state.isLoading && state.rows.contains { $0.message.matchesHistorySnapshot(message) }
     }
 
     private func canEdit(_ message: AchievementConversationMessage) -> Bool {
         showsOriginal(message) && message.canEdit(viewer: profileScope.session.userID, now: .now)
+            && delivery.deleteIssue(for: message) != .unconfirmed
     }
 
     private func saveEdit(_ original: AchievementConversationMessage, text: String) async {
@@ -323,6 +347,23 @@ struct AchievementConversationHistoryView: View {
         guard let updated, isCurrent(), !Task.isCancelled, let inbox = messages.inbox else { return }
         state.replaceEdited(updated, original: original, in: thread, viewer: profileScope.session.userID, currentInbox: inbox)
         state.editing = nil
+    }
+
+    private func canDelete(_ message: AchievementConversationMessage) -> Bool {
+        showsOriginal(message) && message.canDelete(viewer: profileScope.session.userID)
+            && delivery.deleteIssue(for: message) != .unconfirmed && delivery.editIssue(for: message) != .unconfirmed
+    }
+
+    private func deleteMessage(_ original: AchievementConversationMessage) async {
+        func isCurrent() -> Bool {
+            state.pendingDeletion?.id == original.id && showsOriginal(original) && scenePhase != .background
+        }
+        guard isCurrent(), canDelete(original), !delivery.isSending else { return }
+        defer { if state.pendingDeletion?.id == original.id { state.pendingDeletion = nil } }
+        let page = await delivery.deleteMessage(original, in: thread, inboxID: inboxID, limit: state.loadedLimit,
+                                                client: client, messages: messages, whileCurrent: isCurrent)
+        guard let page, isCurrent(), !Task.isCancelled, let inbox = messages.inbox else { return }
+        state.replacePage(page, in: thread, viewer: profileScope.session.userID, currentInbox: inbox)
     }
 
     private func messageRow(_ row: AchievementHistoryRow) -> some View {
@@ -357,6 +398,27 @@ struct AchievementConversationHistoryView: View {
                 Button("View Photo", systemImage: "photo") { selectedPhoto = photo }
                     .buttonStyle(.borderless)
                     .accessibilityIdentifier("achievements.messages.photo.\(row.id)")
+            }
+            if row.author == .you, let issue = delivery.deleteIssue(for: row.message) {
+                Group {
+                    switch issue {
+                    case .changed: Text("The message or conversation has changed.")
+                    case .refused: Text("Message Couldn’t Be Deleted")
+                    case .unconfirmed: Text("Message Deletion Unconfirmed")
+                    }
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            }
+        }
+        .contentShape(Rectangle())
+        .contextMenu {
+            if row.author == .you, canDelete(row.message) {
+                Button("Delete Message", systemImage: "trash", role: .destructive) {
+                    state.pendingDeletion = row.message
+                    confirmsDeletion = true
+                }
+                .disabled(delivery.isSending || scenePhase != .active)
             }
         }
     }

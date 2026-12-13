@@ -366,6 +366,23 @@ struct AchievementConversationMessages: Decodable, Sendable {
         var seen = Set<String>()
         messages = entries.compactMap(\.value).filter { seen.insert($0.id).inserted }
     }
+
+    func confirmsRemoval(of original: AchievementConversationMessage, previous: Self, limit: Int) -> Bool {
+        guard serverCount == messages.count, serverCount <= limit,
+              messages.allSatisfy({ $0.threadID == original.threadID }),
+              !messages.contains(where: { $0.id == original.id }) else { return false }
+        if serverCount < limit { return true }
+
+        // A full page is the appended history's latest suffix. An earlier surviving
+        // row proves the original could not simply have fallen off that page.
+        guard previous.serverCount == previous.messages.count,
+              previous.messages.allSatisfy({ $0.threadID == original.threadID }),
+              let originalIndex = previous.messages.firstIndex(where: { $0.matchesHistorySnapshot(original) }) else {
+            return false
+        }
+        let remainingIDs = Set(messages.map(\.id))
+        return previous.messages[..<originalIndex].contains { remainingIDs.contains($0.id) }
+    }
 }
 
 struct AchievementConversationMessage: Decodable, Identifiable, Sendable {
@@ -380,6 +397,7 @@ struct AchievementConversationMessage: Decodable, Identifiable, Sendable {
     private let recommendedItemID: String?
 
     var hasRecommendation: Bool { recommendedItemID?.isEmpty == false }
+    var hasAttachment: Bool { receivedAttachmentID?.isEmpty == false }
 
     private enum CodingKeys: String, CodingKey {
         case id, threadID = "conversationId", senderID = "fromUserId", text, sentAt, editedAt, attachmentId, itemId
@@ -402,22 +420,26 @@ struct AchievementConversationMessage: Decodable, Identifiable, Sendable {
         recommendedItemID = try? values.decode(String.self, forKey: .itemId)
     }
 
+    func canDelete(viewer: String) -> Bool {
+        !senderID.isEmpty && senderID == AchievementFriendRequest.key(for: viewer)
+    }
+
     func canEdit(viewer: String, now: Date) -> Bool {
-        guard senderID == AchievementFriendRequest.key(for: viewer), !senderID.isEmpty, !text.isEmpty,
+        guard canDelete(viewer: viewer), !text.isEmpty,
               let sentAt, sentAt <= now else { return false }
         return now.timeIntervalSince(sentAt) < 86_400
     }
 
-    func matchesEditSnapshot(_ original: Self) -> Bool {
-        matchesEditIdentity(original) && text == original.text && editedAt == original.editedAt
+    func matchesHistorySnapshot(_ original: Self) -> Bool {
+        matchesHistoryIdentity(original) && text == original.text && editedAt == original.editedAt
     }
 
     func confirmsEdit(of original: Self, text expected: String) -> Bool {
-        guard matchesEditIdentity(original), text == expected, let editedAt, let sentAt, editedAt >= sentAt else { return false }
+        guard matchesHistoryIdentity(original), text == expected, let editedAt, let sentAt, editedAt >= sentAt else { return false }
         return original.editedAt.map { editedAt > $0 } ?? true
     }
 
-    private func matchesEditIdentity(_ original: Self) -> Bool {
+    private func matchesHistoryIdentity(_ original: Self) -> Bool {
         id == original.id && threadID == original.threadID && senderID == original.senderID && sentAt == original.sentAt
             && receivedAttachmentID == original.receivedAttachmentID && recommendedItemID == original.recommendedItemID
     }

@@ -88,11 +88,17 @@ final class AchievementMessagesState {
         hasLoaded = true
     }
 
-    func updateSummaries(from latest: AchievementMessageThreadList?, for inboxID: UUID, visibility: AchievementMessagesInbox) {
+    func updateSummaries(from latest: AchievementMessageThreadList?, for inboxID: UUID, visibility: AchievementMessagesInbox,
+                         retainingEmptyDirect: AchievementMessageThread? = nil) {
         guard let inbox, inbox.id == inboxID else { return }
         var threads = latest?.threads ?? inbox.threads
-        // Jellyfin omits empty DMs from the inbox. Keep this separately
-        // verified Card destination alive until its first message is listed.
+        if let thread = retainingEmptyDirect, let partner = thread.directPartnerID, inbox.stillContains(thread),
+           latest?.canLocateDirects == true, visibility.canOpen(thread),
+           !threads.contains(where: { $0.id == thread.id || $0.directPartnerID == partner }) {
+            unlistedDirect = AchievementMessageThread(emptyDirectID: thread.id, partner: partner)
+        }
+        // Jellyfin omits empty DMs from the inbox. An independently verified
+        // direct destination stays open until it has a message or the inbox reloads.
         if let latest, let unlistedDirect {
             if latest.canLocateDirects && !threads.contains(where: {
                 $0.id == unlistedDirect.id || $0.directPartnerID == unlistedDirect.directPartnerID

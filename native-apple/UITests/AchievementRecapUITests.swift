@@ -67,6 +67,8 @@ final class AchievementFriendsUITests: XCTestCase {
         var photoSends: [[String: String]]
         var photoWriteOrder: [String]
         var messageEdits: [[String: String]]
+        var messageDeletes: [String]
+        var deletedMessagePhotos: [String]
 
         struct PhotoUpload: Decodable, Equatable {
             let field: String
@@ -117,6 +119,51 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertEqual(updated.friendAccepts, ["POST /Plugins/AchievementBadges/users/viewer/friends/margaret/accept"])
         XCTAssertEqual(updated.friendReads, Array(repeating: "GET /Plugins/AchievementBadges/users/viewer/friends", count: 2))
         XCTAssertTrue(updated.writes.isEmpty)
+    }
+
+    func testDeletesOnlyTheChosenOwnMessageAndItsPhotoAfterAConfirmedLostReceipt() async throws {
+        let root = try fixture("MESSAGEDELETE")
+        let app = openAchievements(at: root.absoluteString)
+        try openFriends(in: app)
+        try openInbox(in: app)
+        let thread = app.buttons["achievements.messages.thread." + String(repeating: "2", count: 32)].firstMatch
+        try XCTUnwrap(thread.waitForExistence(timeout: 8) ? thread : nil, "Missing deletion fixture conversation").tap()
+        try openHistory(in: app)
+
+        let original = app.staticTexts["Original fixture caption"].firstMatch
+        let other = app.staticTexts["Someone else's message"].firstMatch
+        let delete = app.buttons["Delete Message"].firstMatch
+        try XCTUnwrap(original.waitForExistence(timeout: 8) ? original : nil, "Missing the own attachment fixture row")
+        XCTAssertTrue(messagePhoto("7", in: app).exists)
+        XCTAssertFalse(app.buttons["achievements.messages.edit." + String(repeating: "7", count: 32)].exists)
+        other.press(forDuration: 0.8)
+        XCTAssertFalse(delete.exists)
+        original.press(forDuration: 0.8)
+        try XCTUnwrap(delete.waitForExistence(timeout: 8) ? delete : nil, "Missing own-message Delete action").tap()
+
+        let confirmation = app.alerts["Delete Message?"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 8), app.debugDescription)
+        let consequence = confirmation.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "attached photo")).firstMatch
+        XCTAssertTrue(consequence.exists)
+        confirmation.buttons["Cancel"].tap()
+        let cancelled = try await receipt(at: root)
+        XCTAssertTrue(cancelled.messageDeletes.isEmpty)
+        XCTAssertTrue(messagePhoto("7", in: app).exists)
+
+        original.press(forDuration: 0.8)
+        delete.tap()
+        confirmation.buttons["Delete for Everyone"].tap()
+        XCTAssertTrue(original.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.navigationBars["History"].exists)
+        XCTAssertFalse(messagePhoto("7", in: app).exists)
+        XCTAssertTrue(other.exists)
+        XCTAssertTrue(app.staticTexts["Expired own message"].exists)
+        let committed = try await receipt(at: root)
+        XCTAssertEqual(committed.messageDeletes, ["DELETE /Plugins/AchievementBadges/users/viewer/messages/by-id/" + String(repeating: "7", count: 32)])
+        XCTAssertEqual(committed.deletedMessagePhotos, [String(repeating: "e", count: 32)])
+        XCTAssertEqual(committed.historyLimits, [200, 200, 200])
+        XCTAssertTrue(committed.writes.isEmpty)
+        XCTAssertTrue(committed.photoWriteOrder.isEmpty)
     }
 
     func testEditsOnlyTheCurrentSendersRecentMessageAndKeepsItsAttachment() async throws {

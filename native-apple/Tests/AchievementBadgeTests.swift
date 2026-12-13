@@ -1706,6 +1706,76 @@ final class AchievementBadgeTests: XCTestCase {
         }
     }
 
+    func testMessageDeletionUsesTheExactViewerScopedDeleteRouteWithoutABody() throws {
+        let message = try MessageDeletionTransport.target()
+        let request = try client(.jellyfin).request(.messageDelete(message.id))
+        XCTAssertEqual(request.httpMethod, "DELETE")
+        XCTAssertEqual(request.url?.path, "/media/Plugins/AchievementBadges/users/user1/messages/by-id/" + message.id)
+        XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+        XCTAssertNil(request.url?.query)
+        XCTAssertNil(request.httpBody)
+        XCTAssertThrowsError(try client(.jellyfin).request(.messageDelete("../another")))
+        XCTAssertThrowsError(try client(.plex).request(.messageDelete(message.id)))
+        XCTAssertFalse(message.canEdit(viewer: "user1", now: MessageEditTransport.now))
+        XCTAssertTrue(message.canDelete(viewer: "user1"))
+        XCTAssertFalse(message.canDelete(viewer: "other"))
+    }
+
+    @MainActor
+    func testMessageDeletionReconcilesKnownAndLostReceiptsWithFullOrAnchoredHistory() async throws {
+        for mode in [MessageDeletionTransport.Mode.confirmed, .lost, .lostWithAnchor, .emptyDirect] {
+            let fixture = MessageDeletionTransport(mode: mode)
+            var jellyfin = client(.jellyfin)
+            jellyfin.transport = { try await fixture.read($0) }
+            jellyfin.chatMutationTransport = { try await fixture.write($0) }
+            let (messages, inbox, thread) = try await groupInfoFixture(jellyfin)
+            let original = try MessageDeletionTransport.target()
+            let state = AchievementMessageDeliveryState()
+            state.setDraft("Keep the separate draft", for: thread.id)
+            let page = await state.deleteMessage(original, in: thread, inboxID: inbox.id, limit: 3,
+                                                    client: jellyfin, messages: messages, whileCurrent: { true })
+            XCTAssertNotNil(page)
+            XCTAssertFalse(page?.messages.contains(where: { $0.id == original.id }) ?? true)
+            if mode == .lostWithAnchor { XCTAssertEqual(page?.serverCount, 3) }
+            XCTAssertEqual(state.draft(for: thread.id), "Keep the separate draft")
+            XCTAssertNil(state.deleteIssue(for: original))
+            if mode == .emptyDirect {
+                XCTAssertTrue(messages.inbox?.stillContains(thread) == true)
+                XCTAssertEqual(messages.inbox?.threads.first?.lastMessage, "")
+            }
+            let writes = await fixture.writes
+            XCTAssertEqual(writes, [original.id])
+            let scopedReads = await fixture.historyReads
+            XCTAssertEqual(scopedReads, 2)
+        }
+    }
+
+    @MainActor
+    func testMessageDeletionKeepsAnUnprovenOrForeignRowAndNeverRepeatsAnUncertainWrite() async throws {
+        for mode in [MessageDeletionTransport.Mode.lostWithoutAnchor, .lostStillPresent, .removedMembership, .staleAttachment, .foreignSender] {
+            let fixture = MessageDeletionTransport(mode: mode)
+            var jellyfin = client(.jellyfin)
+            jellyfin.transport = { try await fixture.read($0) }
+            jellyfin.chatMutationTransport = { try await fixture.write($0) }
+            let (messages, inbox, thread) = try await groupInfoFixture(jellyfin)
+            let original = try MessageDeletionTransport.target()
+            let state = AchievementMessageDeliveryState()
+            for _ in 0..<2 {
+                let page = await state.deleteMessage(original, in: thread, inboxID: inbox.id, limit: 3,
+                                                        client: jellyfin, messages: messages, whileCurrent: { true })
+                XCTAssertNil(page)
+            }
+            let writes = await fixture.writes
+            if [.staleAttachment, .foreignSender].contains(mode) {
+                XCTAssertTrue(writes.isEmpty)
+                XCTAssertEqual(state.deleteIssue(for: original), .changed)
+            } else {
+                XCTAssertEqual(writes, [original.id])
+                XCTAssertEqual(state.deleteIssue(for: original), .unconfirmed)
+            }
+        }
+    }
+
     fileprivate static let messageThreadsJSON = """
         {"Threads":[{"conversationId":"11111111111111111111111111111111","type":"dm",
          "otherUserId":"dddddddddddddddddddddddddddddddd","otherUserName":"Untrusted Name",
@@ -3346,5 +3416,86 @@ private actor MessageEditTransport {
         if mode == .lostUpdated || mode == .lostUnchanged { throw MediaServerError.http(503) }
         return try JSONSerialization.data(withJSONObject: ["Success": true,
             "Updated": Self.row(edited: true, attachment: mode == .changedAttachment ? graceID : Self.photoID)])
+    }
+}
+
+
+private actor MessageDeletionTransport {
+    enum Mode {
+        case confirmed, lost, lostWithAnchor, lostWithoutAnchor, lostStillPresent
+        case removedMembership, staleAttachment, foreignSender, emptyDirect
+    }
+
+    private let mode: Mode
+    private let scope: MessageEditTransport
+    private let prefix = "/media/Plugins/AchievementBadges/users/user1"
+    private let groupID = MessageEditTransport.groupID
+    private let graceID = String(repeating: "d", count: 32)
+    private(set) var writes: [String] = []
+    private(set) var historyReads = 0
+
+    init(mode: Mode) {
+        self.mode = mode
+        scope = MessageEditTransport(mode: mode == .emptyDirect ? .oldDirect : .updated)
+    }
+
+    static func target() throws -> AchievementConversationMessage {
+        try JSONDecoder().decode(AchievementConversationMessage.self, from: JSONSerialization.data(withJSONObject: targetRow()))
+    }
+
+    private static func targetRow() -> [String: String] {
+        var row = MessageEditTransport.row()
+        row["sentAt"] = MessageEditTransport.now.addingTimeInterval(-93_600).ISO8601Format()
+        return row
+    }
+
+    private func row(_ digit: String) -> [String: String] {
+        ["id": String(repeating: digit, count: 32), "conversationId": groupID, "fromUserId": graceID,
+         "sentAt": MessageEditTransport.now.ISO8601Format(), "text": "Other message " + digit]
+    }
+
+    func read(_ request: URLRequest) async throws -> Data {
+        let url = try XCTUnwrap(request.url)
+        if url.path == prefix + "/messages/threads", mode == .emptyDirect, !writes.isEmpty {
+            return Data(#"{"Threads":[]}"#.utf8)
+        }
+        if url.path == prefix + "/conversations/" + groupID, mode == .removedMembership, !writes.isEmpty {
+            return try JSONSerialization.data(withJSONObject: ["Success": true, "Conversation": [
+                "id": groupID, "type": "group", "participantIds": [graceID]]])
+        }
+        guard url.path == prefix + "/conversations/" + groupID + "/messages" else {
+            return try await scope.read(request)
+        }
+        XCTAssertEqual(url.query, "limit=3")
+        historyReads += 1
+        var target = Self.targetRow()
+        if mode == .staleAttachment { target["attachmentId"] = graceID }
+        if mode == .foreignSender { target["fromUserId"] = graceID }
+
+        let rows: [[String: String]]
+        if mode == .emptyDirect {
+            rows = writes.isEmpty ? [target] : []
+        } else if writes.isEmpty {
+            rows = mode == .lostWithoutAnchor ? [target, row("2"), row("3")] : [row("1"), target, row("2")]
+        } else {
+            switch mode {
+            case .lostWithAnchor: rows = [row("1"), row("2"), row("3")]
+            case .lostWithoutAnchor: rows = [row("2"), row("3"), row("4")]
+            case .lostStillPresent: rows = [target, row("2")]
+            default: rows = [row("1"), row("2")]
+            }
+        }
+        return try JSONSerialization.data(withJSONObject: ["Messages": rows])
+    }
+
+    func write(_ request: URLRequest) throws -> Data {
+        XCTAssertEqual(request.httpMethod, "DELETE")
+        XCTAssertEqual(request.url?.path, prefix + "/messages/by-id/" + MessageEditTransport.messageID)
+        XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+        XCTAssertNil(request.url?.query)
+        XCTAssertNil(request.httpBody)
+        writes.append(MessageEditTransport.messageID)
+        if ![.confirmed, .emptyDirect].contains(mode) { throw MediaServerError.http(503) }
+        return Data(#"{"Success":true}"#.utf8)
     }
 }

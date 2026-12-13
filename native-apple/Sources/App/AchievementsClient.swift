@@ -34,7 +34,7 @@ struct AchievementsClient: Sendable {
         case blockedUsers, blockUser(String), unblockUser(String)
         case messageThreads, messageConversation(String), messageHistory(String, limit: Int), messageAttachment(String)
         case messageSend(String, text: String), messageSendPhoto(String, text: String, attachmentID: String)
-        case messageEdit(String, text: String), uploadMessageAttachment(AchievementOutgoingPhoto)
+        case messageEdit(String, text: String), messageDelete(String), uploadMessageAttachment(AchievementOutgoingPhoto)
         case startDirectConversation(String), createMessageGroup(AchievementGroupDraft)
         case renameMessageGroup(String, title: String), addMessageGroupMember(String, person: String)
         case removeMessageGroupMember(String, person: String), leaveMessageGroup(String)
@@ -144,6 +144,10 @@ struct AchievementsClient: Sendable {
             path = user + ["conversations", id, "messages"]
             method = "POST"
             body = try JSONEncoder().encode(["Text": text, "AttachmentId": attachmentID])
+        case .messageDelete(let id):
+            guard AchievementDirectoryPerson.isValid(id) else { throw MediaServerError.invalidURL }
+            path = user + ["messages", "by-id", id]
+            method = "DELETE"
         case .messageEdit(let id, let draft):
             guard AchievementDirectoryPerson.isValid(id), let text = AchievementPlainText.normalized(draft) else {
                 throw MediaServerError.invalidURL
@@ -227,7 +231,7 @@ struct AchievementsClient: Sendable {
         request.timeoutInterval = endpoint.isProbe ? 8 : 15
         if let multipartType { request.setValue(multipartType, forHTTPHeaderField: "Content-Type") }
         switch endpoint {
-        case .uploadMessageAttachment, .messageSendPhoto, .messageEdit:
+        case .uploadMessageAttachment, .messageSendPhoto, .messageEdit, .messageDelete:
             request.httpShouldHandleCookies = false
             request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
         default: break
@@ -422,7 +426,7 @@ struct AchievementsClient: Sendable {
         }
     }
 
-    func editConversationMessage(_ original: AchievementConversationMessage, text: String) async -> AchievementMessageEditResult {
+    func editConversationMessage(_ original: AchievementConversationMessage, text: String) async -> AchievementMessageMutationResult {
         struct Reply: Decodable {
             let success: Bool
             let updated: AchievementConversationMessage?
@@ -435,7 +439,24 @@ struct AchievementsClient: Sendable {
             let data = try await chatMutationTransport(request)
             let reply = try JSONDecoder().decode(Reply.self, from: data)
             guard reply.success else { return .refused }
-            return reply.updated?.confirmsEdit(of: original, text: text) == true ? .updated : .uncertain
+            return reply.updated?.confirmsEdit(of: original, text: text) == true ? .accepted : .uncertain
+        } catch MediaServerError.http(let status) where [400, 401, 403, 404, 422, 429].contains(status) {
+            return .refused
+        } catch {
+            return .uncertain
+        }
+    }
+
+    func deleteConversationMessage(_ original: AchievementConversationMessage) async -> AchievementMessageMutationResult {
+        struct Reply: Decodable {
+            let success: Bool
+            enum CodingKeys: String, CodingKey { case success = "Success" }
+        }
+        guard !Task.isCancelled, original.canDelete(viewer: server.session.userID),
+              let request = try? request(.messageDelete(original.id)) else { return .refused }
+        do {
+            let data = try await chatMutationTransport(request)
+            return try JSONDecoder().decode(Reply.self, from: data).success ? .accepted : .refused
         } catch MediaServerError.http(let status) where [400, 401, 403, 404, 422, 429].contains(status) {
             return .refused
         } catch {

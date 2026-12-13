@@ -22,8 +22,8 @@ enum AchievementTextDeliveryResult: Sendable {
     case sent(AchievementConversationMessage), refused, uncertain
 }
 
-enum AchievementMessageEditResult: Sendable {
-    case updated, refused, uncertain
+enum AchievementMessageMutationResult: Sendable {
+    case accepted, refused, uncertain
 }
 
 @MainActor
@@ -32,6 +32,7 @@ final class AchievementMessageDeliveryState {
     enum Issue { case unavailable, refused }
     enum PhotoIssue { case uploadRefused, uploadUnconfirmed, deliveryStopped, deliveryRefused, deliveryUnconfirmed }
     enum EditIssue { case changed, refused, unconfirmed }
+    enum DeleteIssue { case changed, refused, unconfirmed }
 
     private struct EditVersion: Hashable {
         let id: String
@@ -58,6 +59,7 @@ final class AchievementMessageDeliveryState {
     private var uncertainTexts: [String: Set<String>] = [:]
     private var issues: [String: Issue] = [:]
     private var editIssues: [String: EditIssue] = [:]
+    private var deleteIssues: [String: DeleteIssue] = [:]
     private var unconfirmedEdits: Set<EditVersion> = []
     private var sendingThreadID: String?
 
@@ -176,7 +178,8 @@ final class AchievementMessageDeliveryState {
                      now: () -> Date = { .now }, whileCurrent: () -> Bool) async -> AchievementConversationMessage? {
         let viewer = client.server.session.userID
         let version = EditVersion(original)
-        guard !isSending, !unconfirmedEdits.contains(version), whileCurrent(), !Task.isCancelled,
+        guard !isSending, !unconfirmedEdits.contains(version), deleteIssue(for: original) != .unconfirmed,
+              whileCurrent(), !Task.isCancelled,
               original.threadID == thread.id, original.canEdit(viewer: viewer, now: now()),
               let text = AchievementPlainText.normalized(replacement),
               text != AchievementPlainText.normalized(original.text) else { return nil }
@@ -184,12 +187,9 @@ final class AchievementMessageDeliveryState {
         editIssues[original.id] = nil
         defer { sendingThreadID = nil }
 
-        guard await verifiedVisibility(thread, inboxID: inboxID, client: client, messages: messages,
-                                       requiresFriendship: false, whileCurrent: whileCurrent) != nil,
-              let before = await client.messageHistory(thread.id, limit: limit), whileCurrent(), !Task.isCancelled,
-              before.messages.contains(where: { $0.matchesEditSnapshot(original) }),
-              let membership = await client.messageConversation(thread.id), whileCurrent(), !Task.isCancelled,
-              membership.matches(thread, viewer: viewer), original.canEdit(viewer: viewer, now: now()) else {
+        guard await verifiedOriginalHistory(original, in: thread, inboxID: inboxID, limit: limit, client: client,
+                                            messages: messages, whileCurrent: whileCurrent) != nil,
+              original.canEdit(viewer: viewer, now: now()) else {
             editIssues[original.id] = .changed
             return nil
         }
@@ -212,6 +212,60 @@ final class AchievementMessageDeliveryState {
         guard whileCurrent() else { return nil }
         unconfirmedEdits.remove(version)
         return updated
+    }
+
+    func deleteIssue(for message: AchievementConversationMessage) -> DeleteIssue? { deleteIssues[message.id] }
+
+    func deleteMessage(_ original: AchievementConversationMessage, in thread: AchievementMessageThread, inboxID: UUID,
+                       limit: Int, client: AchievementsClient, messages: AchievementMessagesState,
+                       whileCurrent: () -> Bool) async -> AchievementConversationMessages? {
+        let viewer = client.server.session.userID
+        guard !isSending, deleteIssue(for: original) != .unconfirmed, editIssue(for: original) != .unconfirmed,
+              original.threadID == thread.id, original.canDelete(viewer: viewer), whileCurrent(), !Task.isCancelled else {
+            return nil
+        }
+        sendingThreadID = thread.id
+        deleteIssues[original.id] = nil
+        defer { sendingThreadID = nil }
+
+        guard let before = await verifiedOriginalHistory(original, in: thread, inboxID: inboxID, limit: limit,
+                                                         client: client, messages: messages, whileCurrent: whileCurrent) else {
+            deleteIssues[original.id] = .changed
+            return nil
+        }
+        if await client.deleteConversationMessage(original) == .refused {
+            deleteIssues[original.id] = .refused
+            return nil
+        }
+
+        deleteIssues[original.id] = .unconfirmed
+        guard let visibility = await verifiedVisibility(thread, inboxID: inboxID, client: client, messages: messages,
+                                                        requiresFriendship: false, whileCurrent: whileCurrent),
+              let after = await client.messageHistory(thread.id, limit: limit), whileCurrent(), !Task.isCancelled,
+              after.confirmsRemoval(of: original, previous: before, limit: limit),
+              let membership = await client.messageConversation(thread.id), whileCurrent(), !Task.isCancelled,
+              membership.matches(thread, viewer: viewer) else { return nil }
+
+        let latest = await client.messageThreads()
+        guard whileCurrent(), !Task.isCancelled else { return nil }
+        messages.updateSummaries(from: latest, for: inboxID, visibility: visibility,
+                                  retainingEmptyDirect: after.messages.isEmpty ? thread : nil)
+        guard whileCurrent() else { return nil }
+        deleteIssues[original.id] = nil
+        return after
+    }
+
+    private func verifiedOriginalHistory(_ original: AchievementConversationMessage, in thread: AchievementMessageThread,
+                                         inboxID: UUID, limit: Int, client: AchievementsClient,
+                                         messages: AchievementMessagesState,
+                                         whileCurrent: () -> Bool) async -> AchievementConversationMessages? {
+        guard await verifiedVisibility(thread, inboxID: inboxID, client: client, messages: messages,
+                                       requiresFriendship: false, whileCurrent: whileCurrent) != nil,
+              let before = await client.messageHistory(thread.id, limit: limit), whileCurrent(), !Task.isCancelled,
+              before.messages.contains(where: { $0.matchesHistorySnapshot(original) }),
+              let membership = await client.messageConversation(thread.id), whileCurrent(), !Task.isCancelled,
+              membership.matches(thread, viewer: client.server.session.userID) else { return nil }
+        return before
     }
 
     private func verifiedVisibility(_ thread: AchievementMessageThread, inboxID: UUID, client: AchievementsClient,
