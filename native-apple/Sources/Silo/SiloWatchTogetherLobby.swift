@@ -64,9 +64,10 @@ final class SiloWatchTogetherLobby {
         let playbackID: UUID
         let epoch: SiloWatchTogetherPlayback.Epoch
         let sessionID: String
+        let role: SiloWatchTogetherRoom.Role
 
         func accepts(_ room: SiloWatchTogetherRoom) -> Bool {
-            room.id == epoch.roomID && room.role == .host && room.phase == .playing
+            room.id == epoch.roomID && room.role == role && room.phase == .playing
                 && room.selectionRevision == epoch.revision
                 && room.selection?.matches(contentID: epoch.contentID, fileID: epoch.fileID) == true
                 && (room.attachedSessionID == nil || room.attachedSessionID == sessionID)
@@ -881,14 +882,15 @@ final class SiloWatchTogetherLobby {
             _ = departed(String(localized: "Silo could no longer verify this room membership."))
             return
         }
-        guard let playback, let access, let sessionID = playback.suspendForReconnect() else {
+        guard let playback, let room, let access, access.room.id == room.id, access.room.role == room.role,
+              let sessionID = playback.suspendForReconnect() else {
             stopSocket()
             return
         }
         stopSocket(keepingPlayback: true)
         connection = .connecting
         guard playbackRecovery == nil else { return }
-        let recovery = PlaybackRecovery(playbackID: playback.id, epoch: playback.epoch, sessionID: sessionID)
+        let recovery = PlaybackRecovery(playbackID: playback.id, epoch: playback.epoch, sessionID: sessionID, role: room.role)
         playbackRecovery = recovery
         reconnectingPlayback = Task { [weak self, client] in
             for delay in [500, 1_000, 2_000, 5_000] {
@@ -927,12 +929,18 @@ final class SiloWatchTogetherLobby {
                     self.connection = .connecting
                 } catch is CancellationError {
                     return
-                } catch SiloClientError.http(let status) where (400..<500).contains(status) {
-                    guard !Task.isCancelled, self?.playbackRecovery?.id == recovery.id else { return }
-                    _ = self?.departed(String(localized: "Silo could no longer verify this room membership."))
-                    return
                 } catch {
                     guard !Task.isCancelled, self?.playbackRecovery?.id == recovery.id else { return }
+                    let refused = switch error {
+                    case SiloClientError.http(let status): (400..<500).contains(status)
+                    case SiloClientError.invalidResponse, SiloClientError.signedOut, SiloClientError.profileRequired,
+                         SiloClientError.pinRequired: true
+                    default: false
+                    }
+                    if refused {
+                        _ = self?.departed(String(localized: "Silo could no longer verify this room membership."))
+                        return
+                    }
                     self?.connection = .connecting
                 }
             }

@@ -135,7 +135,7 @@ final class SiloWatchTogetherPlayback: Identifiable {
     var isRecoveringConnection: Bool { recovery != nil }
 
     func suspendForReconnect() -> String? {
-        guard !stopped, failure == nil, room.role == .host, player.currentItem != nil, session != nil,
+        guard !stopped, failure == nil, player.currentItem != nil, session != nil,
               let sessionID, reanchoring == nil, recovery != nil || applied?.playbackState == .playing || applied?.playbackState == .paused,
               room.attachedSessionID == sessionID || (recovery != nil && room.attachedSessionID == nil) else { return nil }
         recovery = .suspended

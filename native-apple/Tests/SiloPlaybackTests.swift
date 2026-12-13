@@ -781,7 +781,37 @@ final class SiloPlaybackTests: XCTestCase {
     }
 
     @MainActor
-    private func verifySiloRoomReconnect(mode: String) async throws {
+    func testStockSiloGuestRecoversItsRetainedPlaybackLease() async throws {
+        try await verifySiloRoomReconnect(mode: "recover", role: "guest")
+    }
+
+    @MainActor
+    func testStockSiloGuestRebindsItsExactLeaseAfterTheRoomAttachmentIsCleared() async throws {
+        try await verifySiloRoomReconnect(mode: "recover", role: "guest", clearsAttachment: true)
+    }
+
+    @MainActor
+    func testStockSiloGuestDoesNotRetargetAfterTheEpisodeOrEditionChanges() async throws {
+        try await verifySiloRoomReconnect(mode: "changed", role: "guest")
+    }
+
+    @MainActor
+    func testStockSiloGuestDoesNotAcceptAChangedRoomRole() async throws {
+        try await verifySiloRoomReconnect(mode: "changed-role", role: "guest")
+    }
+
+    @MainActor
+    func testStockSiloGuestDoesNotReplaceAnotherAuthorizedSession() async throws {
+        try await verifySiloRoomReconnect(mode: "other-session", role: "guest")
+    }
+
+    @MainActor
+    func testStockSiloGuestDoesNotReconnectAfterItLeaves() async throws {
+        try await verifySiloRoomReconnect(mode: "leave", role: "guest")
+    }
+
+    @MainActor
+    private func verifySiloRoomReconnect(mode: String, role: String = "host", clearsAttachment: Bool = false) async throws {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_ROOM_RECONNECT_FIXTURE_URL"],
               let address = URL(string: input), address.host() == "127.0.0.1" else {
             throw XCTSkip("Run with the isolated stock Silo same-lease reconnect fixture.")
@@ -804,7 +834,13 @@ final class SiloPlaybackTests: XCTestCase {
         let guestPlayback = try XCTUnwrap(guest.playback)
         hostPlayback.player.isMuted = true
         guestPlayback.player.isMuted = true
-        let original = hostPlayback.epoch
+        let recovering = role == "host" ? host : guest
+        let unaffected = role == "host" ? guest : host
+        let recoverablePlayer = role == "host" ? hostPlayback : guestPlayback
+        let unaffectedPlayer = role == "host" ? guestPlayback : hostPlayback
+        let expectedSession = role + "-playback"
+        let expectedProfile = role == "host" ? "fixture-family" : "fixture-viewer"
+        let original = recoverablePlayer.epoch
 
         struct Receipt: Decodable {
             struct Attachment: Decodable, Equatable { let room: UUID; let session: String; let revision: Int }
@@ -818,7 +854,9 @@ final class SiloPlaybackTests: XCTestCase {
             let released: [String: String]
             let starts: [String]
             let resynced: [Double]
-            let hostReportsBeforeCommand: [String]
+            let reportsBeforeCommand: [String]
+            let clearedAttachment: Bool
+            let historyRequests: [String]
             let rejected: [String]
         }
         func receipt() async throws -> Receipt {
@@ -835,49 +873,58 @@ final class SiloPlaybackTests: XCTestCase {
             return current
         }
 
-        var drop = try XCTUnwrap(URLComponents(url: address.appendingPathComponent("fixture/watch-together-drop-host"),
+        var drop = try XCTUnwrap(URLComponents(url: address.appendingPathComponent("fixture/watch-together-drop-member"),
                                               resolvingAgainstBaseURL: false))
-        drop.queryItems = [.init(name: "mode", value: mode)]
+        drop.queryItems = [.init(name: "mode", value: mode), .init(name: "role", value: role)]
+        if clearsAttachment { drop.queryItems?.append(.init(name: "attachment", value: "clear")) }
         let (_, closed) = try await URLSession.shared.data(from: try XCTUnwrap(drop.url))
         XCTAssertEqual((closed as? HTTPURLResponse)?.statusCode, 204)
 
-        try await waitForSiloRoom("The host must observe expiry of the original socket.") { host.connection != .connected }
+        try await waitForSiloRoom("The recovering member must observe expiry of its original socket.") {
+            recovering.connection != .connected
+        }
         if mode == "recover" {
-            XCTAssertTrue(host.playback === hostPlayback, "A socket-only interruption must preserve the authorized media lease.")
-            XCTAssertEqual(hostPlayback.player.rate, 0)
+            XCTAssertTrue(recovering.playback === recoverablePlayer, "A socket-only interruption must preserve the authorized media lease.")
+            XCTAssertEqual(recoverablePlayer.player.rate, 0)
             let attached = try await waitForReceipt { $0.attachments.count == 1 }
             XCTAssertEqual(attached.checks, [503, 200])
             XCTAssertEqual(attached.tickets, [original.roomID])
-            XCTAssertEqual(attached.attachments, [.init(room: original.roomID, session: "host-playback", revision: original.revision)])
-            XCTAssertTrue(attached.hostReportsBeforeCommand.isEmpty)
-            XCTAssertEqual(hostPlayback.player.rate, 0)
-            XCTAssertEqual(guestPlayback.player.timeControlStatus, .playing)
+            XCTAssertEqual(attached.attachments, [.init(room: original.roomID, session: expectedSession, revision: original.revision)])
+            XCTAssertEqual(attached.clearedAttachment, clearsAttachment)
+            XCTAssertTrue(attached.reportsBeforeCommand.isEmpty)
+            XCTAssertEqual(recoverablePlayer.player.rate, 0)
+            XCTAssertTrue(unaffected.playback === unaffectedPlayer)
+            XCTAssertEqual(unaffectedPlayer.player.timeControlStatus, .playing)
             let authorize = address.appendingPathComponent("fixture/watch-together-authorize-recovered-playback")
             let (_, accepted) = try await URLSession.shared.data(from: authorize)
             XCTAssertEqual((accepted as? HTTPURLResponse)?.statusCode, 204)
-            try await waitForSiloRoom("The recovered host must apply fresh authoritative transport.") {
-                host.connection == .connected && host.playback === hostPlayback
-                    && hostPlayback.player.timeControlStatus == .playing && guestPlayback.player.timeControlStatus == .playing
+            try await waitForSiloRoom("The recovered member must apply fresh authoritative transport.") {
+                recovering.connection == .connected && recovering.playback === recoverablePlayer
+                    && recoverablePlayer.player.timeControlStatus == .playing && unaffectedPlayer.player.timeControlStatus == .playing
             }
             let after = try await waitForReceipt { !$0.resynced.isEmpty }
-            XCTAssertEqual(try XCTUnwrap(hostPlayback.sourcePosition), try XCTUnwrap(guestPlayback.sourcePosition), accuracy: 0.8)
+            XCTAssertEqual(try XCTUnwrap(recoverablePlayer.sourcePosition), try XCTUnwrap(unaffectedPlayer.sourcePosition), accuracy: 0.8)
             XCTAssertTrue(after.released.isEmpty)
-            XCTAssertTrue(after.hostReportsBeforeCommand.isEmpty)
-            XCTAssertEqual(after.opened["host"]?.session, "host-playback")
-            XCTAssertEqual(after.opened["host"]?.fileID, "301")
-            XCTAssertEqual(after.opened["host"]?.profileID, "fixture-family")
+            XCTAssertTrue(after.reportsBeforeCommand.isEmpty)
+            XCTAssertEqual(after.opened[role]?.session, expectedSession)
+            XCTAssertEqual(after.opened[role]?.fileID, "301")
+            XCTAssertEqual(after.opened[role]?.profileID, expectedProfile)
             XCTAssertEqual(after.starts, ["host"])
+            XCTAssertTrue(after.historyRequests.isEmpty)
             XCTAssertTrue(after.rejected.isEmpty)
         } else {
-            let retired = try await waitForReceipt { $0.released["host-playback"] == "host" && !$0.checks.isEmpty }
-            XCTAssertEqual(retired.checks, [mode == "revoked" ? 403 : 200])
+            if mode == "leave" { recovering.leave() }
+            let retired = try await waitForReceipt { $0.released[expectedSession] == role }
+            let checks = mode == "leave" ? [] : [mode == "revoked" ? 403 : 200]
+            XCTAssertEqual(retired.checks, checks)
             XCTAssertTrue(retired.tickets.isEmpty)
             XCTAssertTrue(retired.attachments.isEmpty)
-            XCTAssertTrue(retired.hostReportsBeforeCommand.isEmpty)
+            XCTAssertTrue(retired.reportsBeforeCommand.isEmpty)
             XCTAssertEqual(retired.starts, ["host"])
+            XCTAssertTrue(retired.historyRequests.isEmpty)
             XCTAssertTrue(retired.rejected.isEmpty)
-            XCTAssertNil(host.playback)
-            XCTAssertTrue(guest.playback === guestPlayback)
+            XCTAssertNil(recovering.playback)
+            XCTAssertTrue(unaffected.playback === unaffectedPlayer)
         }
     }
 
