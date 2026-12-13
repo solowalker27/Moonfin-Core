@@ -453,6 +453,52 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertTrue(sent.writes.isEmpty)
     }
 
+    func testChoosesAToneVariantAndDeletesItInThePhotoCaptionWithoutSending() async throws {
+        let root = try fixture("EMOJI")
+        let app = openAchievements(at: root.absoluteString)
+        try openFriends(in: app)
+        try openInbox(in: app)
+        let thread = app.buttons["achievements.messages.thread." + String(repeating: "2", count: 32)].firstMatch
+        try XCTUnwrap(thread.waitForExistence(timeout: 8) ? thread : nil, "Missing emoji fixture conversation").tap()
+        try openHistory(in: app)
+        try chooseSyntheticPhoto(in: app)
+
+        let preview = app.images["achievements.messages.photoDraftPreview"].firstMatch
+        let composer = app.descendants(matching: .any).matching(identifier: "achievements.messages.composer").firstMatch
+        composer.tap()
+        composer.typeText("Replace")
+        composer.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.5)).doubleTap()
+        let openEmoji = app.buttons["achievements.messages.openEmoji"].firstMatch
+        try XCTUnwrap(openEmoji.waitForExistence(timeout: 5) ? openEmoji : nil, "Missing native Emoji action").tap()
+        let search = app.searchFields.firstMatch
+        try XCTUnwrap(search.waitForExistence(timeout: 8) ? search : nil, "Missing Emoji search field").tap()
+        search.typeText("thumbs up")
+        let base = app.buttons["thumbs up"].firstMatch
+        try XCTUnwrap(base.waitForExistence(timeout: 8) ? base : nil, "Missing qualified Emoji search result")
+            .press(forDuration: 0.8)
+        let variant = app.buttons["thumbs up: medium skin tone"].firstMatch
+        try XCTUnwrap(variant.waitForExistence(timeout: 8) ? variant : nil, "Missing supported skin tone variant").tap()
+        let done = app.buttons["achievements.messages.closeEmoji"].firstMatch
+        done.tap()
+        XCTAssertEqual(composer.value as? String, "👍🏽")
+        XCTAssertTrue(preview.exists)
+
+        openEmoji.tap()
+        let recent = app.buttons["thumbs up: medium skin tone"].firstMatch
+        XCTAssertTrue(recent.waitForExistence(timeout: 8), "Selected tone was absent from Recent Emoji")
+        app.buttons["achievements.messages.emojiBackspace"].tap()
+        done.tap()
+        XCTAssertEqual(composer.value as? String, "")
+        XCTAssertTrue(preview.exists)
+        let finished = try await receipt(at: root)
+        XCTAssertTrue(finished.photoReads.isEmpty)
+        XCTAssertTrue(finished.genericUserReads.isEmpty)
+        XCTAssertTrue(finished.messagePosts.isEmpty)
+        XCTAssertTrue(finished.photoUploads.isEmpty)
+        XCTAssertTrue(finished.photoWriteOrder.isEmpty)
+        XCTAssertTrue(finished.writes.isEmpty)
+    }
+
     private func chooseSyntheticPhoto(in app: XCUIApplication) throws {
         let choose = app.buttons["achievements.messages.choosePhoto"].firstMatch
         try XCTUnwrap(choose.waitForExistence(timeout: 8) ? choose : nil, "Missing native Choose Photo action").tap()

@@ -357,6 +357,7 @@ final class AchievementMessageDeliveryState {
 struct AchievementMessageComposer: View {
     let delivery: AchievementMessageDeliveryState
     let threadID: String
+    let profileID: String
     let canSend: Bool
     let send: (String, Bool) -> Void
     let sendPhoto: (AchievementOutgoingPhoto, String) -> Void
@@ -381,6 +382,8 @@ struct AchievementMessageComposer: View {
     @State private var pickerSelection: PhotosPickerItem?
     @State private var photoSelection: PhotoSelection?
     @State private var choosesPhotoFile = false
+    @State private var textSelection: TextSelection?
+    @FocusState private var composerFocused: Bool
     #endif
     @State private var confirmsRetry = false
 
@@ -420,6 +423,10 @@ struct AchievementMessageComposer: View {
                     .labelStyle(.iconOnly)
                     .disabled(!canSend || delivery.isSending || preparingPhoto)
                     .accessibilityIdentifier("achievements.messages.choosePhotoFile")
+                AchievementEmojiButton(text: draft, selection: $textSelection, profileID: profileID,
+                                       enabled: canSend && !delivery.isSending && !preparingPhoto) {
+                    composerFocused = false
+                }
                 #endif
                 field
                     .disabled(delivery.isSending)
@@ -559,7 +566,10 @@ struct AchievementMessageComposer: View {
     @ViewBuilder
     private var field: some View {
         #if os(iOS)
-        TextField("Message", text: draft, axis: .vertical).lineLimit(1...4).textFieldStyle(.roundedBorder)
+        TextField("Message", text: draft, selection: $textSelection, axis: .vertical)
+            .lineLimit(1...4)
+            .textFieldStyle(.roundedBorder)
+            .focused($composerFocused)
         #else
         TextField("Message", text: draft)
         #endif

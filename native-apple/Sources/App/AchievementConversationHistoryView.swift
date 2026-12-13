@@ -319,7 +319,7 @@ struct AchievementConversationHistoryView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if allowsHistory, state.hasLoaded, !state.loadFailed {
-                AchievementMessageComposer(delivery: delivery, threadID: thread.id,
+                AchievementMessageComposer(delivery: delivery, threadID: thread.id, profileID: profileScope.session.accountID,
                                            canSend: !state.isLoading && scenePhase == .active) { text, confirmsRetry in
                     Task { await send(text, confirmsRetry: confirmsRetry) }
                 } sendPhoto: { photo, caption in
@@ -337,7 +337,7 @@ struct AchievementConversationHistoryView: View {
             }
         }
         .sheet(item: $state.editing) { message in
-            AchievementMessageEditSheet(message: message, delivery: delivery) {
+            AchievementMessageEditSheet(message: message, delivery: delivery, profileID: profileScope.session.accountID) {
                 state.editing?.id == message.id && canEdit(message)
             } save: { text in
                 Task { await saveEdit(message, text: text) }
@@ -596,6 +596,7 @@ private extension AchievementHistoryRow.Author {
 private struct AchievementMessageEditSheet: View {
     let message: AchievementConversationMessage
     let delivery: AchievementMessageDeliveryState
+    let profileID: String
     let canEdit: () -> Bool
     let save: (String) -> Void
 
@@ -603,11 +604,16 @@ private struct AchievementMessageEditSheet: View {
     @State private var draft: String
     @State private var selectedText: String?
     @State private var confirmsEdit = false
+    #if os(iOS)
+    @State private var textSelection: TextSelection?
+    @FocusState private var editorFocused: Bool
+    #endif
 
-    init(message: AchievementConversationMessage, delivery: AchievementMessageDeliveryState,
+    init(message: AchievementConversationMessage, delivery: AchievementMessageDeliveryState, profileID: String,
          canEdit: @escaping () -> Bool, save: @escaping (String) -> Void) {
         self.message = message
         self.delivery = delivery
+        self.profileID = profileID
         self.canEdit = canEdit
         self.save = save
         _draft = State(initialValue: message.text)
@@ -629,8 +635,14 @@ private struct AchievementMessageEditSheet: View {
             Form {
                 Section {
                     #if os(iOS)
-                    TextField("Message", text: $draft, axis: .vertical).lineLimit(3...6)
+                    TextField("Message", text: $draft, selection: $textSelection, axis: .vertical)
+                        .lineLimit(3...6)
+                        .focused($editorFocused)
                         .accessibilityIdentifier("achievements.messages.editField")
+                    AchievementEmojiButton(text: $draft, selection: $textSelection, profileID: profileID,
+                                           enabled: canEdit() && !delivery.isSending) {
+                        editorFocused = false
+                    }
                     #else
                     TextField("Message", text: $draft)
                         .accessibilityIdentifier("achievements.messages.editField")

@@ -1449,6 +1449,10 @@
 		69F0883A753D7542B0FCE7C9 /* SiloRequests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59F1B9454DB1403716C1941C /* SiloRequests.swift */; };
 		8519D5E6D559F3FF46A79053 /* SiloRequestsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2C15ED86792F7565A0523AF /* SiloRequestsView.swift */; };
 		F1853A6AA1B2C2CD8ED95425 /* SiloRequestsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2C15ED86792F7565A0523AF /* SiloRequestsView.swift */; };
+		005433FFD99D64BDF975AC69 /* ChatEmoji16.txt in Resources */ = {isa = PBXBuildFile; fileRef = 668D21CCD899AF247DED9CCD /* ChatEmoji16.txt */; };
+		2AA150B1E06CE2D380DA8B1F /* AchievementEmojiPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C4CCC7E3A5C79F5C9683D27 /* AchievementEmojiPicker.swift */; };
+		88A0837804B6B784C0C8A985 /* ChatEmoji16.txt in Resources */ = {isa = PBXBuildFile; fileRef = 668D21CCD899AF247DED9CCD /* ChatEmoji16.txt */; };
+		996514BE18C6B5A646AA652C /* AchievementEmojiPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C4CCC7E3A5C79F5C9683D27 /* AchievementEmojiPicker.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -2372,6 +2376,8 @@
 		1E4AA23FD09A918C208D1B5C /* SiloRequestsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiloRequestsTests.swift; sourceTree = "<group>"; };
 		59F1B9454DB1403716C1941C /* SiloRequests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiloRequests.swift; sourceTree = "<group>"; };
 		E2C15ED86792F7565A0523AF /* SiloRequestsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiloRequestsView.swift; sourceTree = "<group>"; };
+		668D21CCD899AF247DED9CCD /* ChatEmoji16.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = ChatEmoji16.txt; sourceTree = "<group>"; };
+		7C4CCC7E3A5C79F5C9683D27 /* AchievementEmojiPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AchievementEmojiPicker.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -2489,6 +2495,7 @@
 			isa = PBXGroup;
 			children = (
 				891F6CB019E5C8FD5BE98ED3 /* Demo.mp4 */,
+				668D21CCD899AF247DED9CCD /* ChatEmoji16.txt */,
 				5532C714C92B0BADD6D51747 /* Localizable.xcstrings */,
 				9A24E9584E99A3C32287DF11 /* Screensaver.xcassets */,
 			);
@@ -3118,6 +3125,7 @@
 				8B7B349D75DA7E050B9DBC6D /* AchievementFriendCardView.swift */,
 				0077302F29D346CF0D80A526 /* AchievementFriendPrivacyView.swift */,
 				181F2105C5815B613C378084 /* AchievementConversationHistoryView.swift */,
+				7C4CCC7E3A5C79F5C9683D27 /* AchievementEmojiPicker.swift */,
 				7A34B558E9D20BBFDCED4181 /* AchievementChatPhotoView.swift */,
 				0F528E3B5A4344A4E42B6CDC /* AchievementMessageComposer.swift */,
 				F4F61C8A94D96511CC0C3AED /* AchievementMessagesView.swift */,
@@ -3727,6 +3735,7 @@
 				7375F5466911C9C84E5F2E25 /* Literata-LICENSE.txt in Resources */,
 				0BD678D7504B52E13441B05F /* Literata-Regular.ttf in Resources */,
 				9821EA09CE418C01BA45A74E /* Literata-SemiBold.ttf in Resources */,
+				005433FFD99D64BDF975AC69 /* ChatEmoji16.txt in Resources */,
 				19C12A8B280928069FF88111 /* Localizable.xcstrings in Resources */,
 				19155743A8F5FDC92502C797 /* Moonfin-Theme-OFL.txt in Resources */,
 				81A49BB3FCF1BACE9FCBB0F4 /* NotoSans-Regular.ttf in Resources */,
@@ -3755,6 +3764,7 @@
 				D04033440BD9AF687D18465E /* Literata-LICENSE.txt in Resources */,
 				00B15DA16F0202A0DA811E11 /* Literata-Regular.ttf in Resources */,
 				30AE39CAA056899F1620F630 /* Literata-SemiBold.ttf in Resources */,
+				88A0837804B6B784C0C8A985 /* ChatEmoji16.txt in Resources */,
 				6F38F28AABB35185F8825ACA /* Localizable.xcstrings in Resources */,
 				9F04363BDA8B368BFF7E6C29 /* Moonfin-Theme-OFL.txt in Resources */,
 				BC2E74655D18D171C20E0D03 /* NotoSans-Regular.ttf in Resources */,
@@ -3927,6 +3937,7 @@
 				EA49C7ADB7D57E2237371A58 /* AchievementFriendCardView.swift in Sources */,
 				60D18031597FF93FBADE994C /* AchievementFriendPrivacyView.swift in Sources */,
 				D98E07084C9A5554046AC89A /* AchievementConversationHistoryView.swift in Sources */,
+				2AA150B1E06CE2D380DA8B1F /* AchievementEmojiPicker.swift in Sources */,
 				07956422838D1A54784D0B18 /* AchievementChatPhotoView.swift in Sources */,
 				E88CB0D8140B44F629C9B196 /* AchievementMessageComposer.swift in Sources */,
 				6EF621D5E867B5D027E9B3FE /* AchievementMessagesView.swift in Sources */,
@@ -4378,6 +4389,7 @@
 				AA035D9E3102E5DF22D01C11 /* AchievementFriendCardView.swift in Sources */,
 				B51BE04618DDD338D01C5077 /* AchievementFriendPrivacyView.swift in Sources */,
 				2C2B4797AB1C9D5FA8BE3CBB /* AchievementConversationHistoryView.swift in Sources */,
+				996514BE18C6B5A646AA652C /* AchievementEmojiPicker.swift in Sources */,
 				548253854D3C9AB2E8AC4EC9 /* AchievementChatPhotoView.swift in Sources */,
 				8838E2829C3E82699C0D2A72 /* AchievementMessageComposer.swift in Sources */,
 				AE85BAC1DC9FCAC9A017E440 /* AchievementMessagesView.swift in Sources */,

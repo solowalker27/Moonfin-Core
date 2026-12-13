@@ -6,6 +6,57 @@ import XCTest
 @testable import MoonfinNative
 
 final class AchievementBadgeTests: XCTestCase {
+    func testChatEmojiReplacesTheSelectionAndKeepsTheCaretBeforeTheSuffix() throws {
+        let original = "Before replace after"
+        let selection = try XCTUnwrap(original.range(of: "replace"))
+        let changed = try XCTUnwrap(AchievementEmojiEditing.apply(.insert("👍🏽"), to: original, selection: selection))
+        XCTAssertEqual(changed.text, "Before 👍🏽 after")
+        XCTAssertEqual(String(changed.text[changed.caret...]), " after")
+        XCTAssertEqual(AchievementPlainText.caption(changed.text), changed.text)
+
+        let inserted = try XCTUnwrap(AchievementEmojiEditing.apply(.insert("👩‍🚀"), to: changed.text,
+                                                                  selection: changed.caret..<changed.caret))
+        XCTAssertEqual(inserted.text, "Before 👍🏽👩‍🚀 after")
+        XCTAssertEqual(String(inserted.text[inserted.caret...]), " after")
+    }
+
+    func testChatEmojiBackspaceDeletesOneExtendedGraphemeAndAllowsShorteningAnOversizedDraft() throws {
+        let text = "A👨‍👩‍👧‍👦B"
+        let caret = text.index(before: text.endIndex)
+        let removed = try XCTUnwrap(AchievementEmojiEditing.apply(.delete, to: text, selection: caret..<caret))
+        XCTAssertEqual(removed.text, "AB")
+        XCTAssertEqual(String(removed.text[removed.caret...]), "B")
+        XCTAssertNil(AchievementEmojiEditing.apply(.delete, to: "", selection: nil))
+
+        let long = String(repeating: "a", count: AchievementPlainText.maximumLength)
+        XCTAssertNil(AchievementEmojiEditing.apply(.insert("👍🏽"), to: long, selection: nil))
+        let clipped = try XCTUnwrap(AchievementEmojiEditing.apply(.delete, to: long + "👍🏽", selection: nil))
+        XCTAssertEqual(clipped.text, long)
+    }
+
+    func testChatEmojiCatalogIsBundledAndUsesQualifiedVariantsAndPrivateRecents() throws {
+        let catalog = AchievementEmojiCatalog.bundled
+        XCTAssertEqual(catalog.entries.count, 3_781)
+        let results = catalog.matching("THUMBS UP", category: nil)
+        let base = try XCTUnwrap(results.first(where: { $0.symbol == "👍" }))
+        let variants = catalog.variants(for: base)
+        XCTAssertTrue(variants.contains(where: { $0.symbol == "👍🏽" && $0.name == "thumbs up: medium skin tone" }))
+        XCTAssertFalse(catalog.matching("thumbs up", category: .flags).contains(base))
+        XCTAssertTrue(catalog.matching("flag: Canada", category: .flags).contains(where: { $0.symbol == "🇨🇦" }))
+        XCTAssertFalse(catalog.entries.contains(where: { $0.symbol == "🏽" }))
+
+        let tone = try XCTUnwrap(variants.first(where: { $0.symbol == "👍🏽" }))
+        var recents = AchievementEmojiRecents(data: Data())
+        recents.record(base, for: "viewer-one")
+        recents.record(tone, for: "viewer-two")
+        recents.record(tone, for: "viewer-one")
+        recents.record(base, for: "viewer-one")
+        recents = AchievementEmojiRecents(data: recents.data)
+        XCTAssertEqual(recents.symbols(for: "viewer-one"), [base.symbol, tone.symbol])
+        XCTAssertEqual(recents.symbols(for: "viewer-two"), [tone.symbol])
+        XCTAssertTrue(recents.symbols(for: "viewer-three").isEmpty)
+    }
+
     func testFriendsConfigurationAndShortcutAreScopedToTheAuthenticatedProfile() throws {
         let defaults = try decode(AchievementConfiguration.self, "{}")
         XCTAssertTrue(defaults.showsFriends)
