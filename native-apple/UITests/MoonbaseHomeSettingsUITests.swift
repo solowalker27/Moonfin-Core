@@ -421,6 +421,141 @@ final class MoonbaseHomeSettingsUITests: XCTestCase {
         XCTAssertFalse(confirmation.buttons["Queue Moonbase Removal"].exists)
     }
 
+    @MainActor
+    func testLinkedRowEditConfirmsExactReadbackAndUnlinkedEditsStayLocal() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_HOME_ROW_EDIT_URL"],
+              let base = URL(string: address), base.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the signed Moonbase linked row edit fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+
+        func tap(_ element: XCUIElement, scrolling: Bool = false) {
+            if scrolling {
+                let viewport = app.frame.insetBy(dx: 18, dy: 140)
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.60, dy: 0.78))
+                let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.60, dy: 0.41))
+                for _ in 0..<12 {
+                    if element.exists, viewport.contains(CGPoint(x: element.frame.midX, y: element.frame.midY)) { break }
+                    start.press(forDuration: 0.08, thenDragTo: end)
+                }
+            }
+            XCTAssertTrue(element.waitForExistence(timeout: 10), app.debugDescription)
+            element.tap()
+        }
+
+        func enterTitle(_ title: String, replacing old: String = "") {
+            let name = app.textFields["home.external-rows.title"]
+            tap(name)
+            if !old.isEmpty {
+                name.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+                name.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count))
+            }
+            name.typeText(title)
+            XCTAssertEqual(name.value as? String, title)
+        }
+
+        func savedRow(_ title: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
+        }
+
+        func arm(_ action: String) async throws {
+            let (_, response) = try await URLSession.shared.data(from: base.appending(path: "fixture/" + action))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        }
+
+        func state() async throws -> LinkedEditState {
+            let (data, response) = try await URLSession.shared.data(from: base.appending(path: "fixture/state"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(LinkedEditState.self, from: data)
+        }
+
+        signIn(to: address, in: app)
+        tap(app.buttons["home.options"])
+        tap(app.buttons["Edit Home"])
+        tap(app.buttons["home.external-rows.manage"], scrolling: true)
+        tap(app.buttons["home.external-rows.sync"])
+        XCTAssertTrue(app.staticTexts["Imported 1 row."].waitForExistence(timeout: 10), app.debugDescription)
+        let save = app.buttons["home.external-rows.save"]
+        let confirm = app.alerts["Save Row to Moonbase?"]
+        let failure = app.alerts["Couldn’t Save Moonbase Row"]
+        tap(savedRow("Server Picks"))
+        enterTitle("Phone Updated Picks", replacing: "Server Picks")
+        tap(save)
+
+        // Flutter's validated edit keeps the stable plugin section, position and enabled state.
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8), app.debugDescription)
+        let pending = try await state()
+        XCTAssertEqual(pending.writes, 0)
+        XCTAssertEqual(pending.title, "Server Picks")
+        try await arm("race")
+        tap(confirm.buttons["Save to Moonbase"])
+        XCTAssertTrue(failure.waitForExistence(timeout: 8), app.debugDescription)
+        let raced = try await state()
+        XCTAssertEqual(raced.writes, 0)
+        XCTAssertEqual(raced.title, "Changed Elsewhere")
+        tap(failure.buttons["OK"])
+        XCTAssertTrue(app.navigationBars["Edit External Row"].exists)
+
+        try await arm("restore-and-revoke")
+        tap(save)
+        tap(confirm.buttons["Save to Moonbase"])
+        XCTAssertTrue(failure.waitForExistence(timeout: 8), app.debugDescription)
+        let revoked = try await state()
+        XCTAssertTrue(revoked.revoked)
+        XCTAssertEqual(revoked.writes, 0)
+        tap(failure.buttons["OK"])
+        tap(app.navigationBars["Edit External Row"].buttons.firstMatch)
+        XCTAssertTrue(savedRow("Server Picks").waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(savedRow("Phone Updated Picks").exists)
+
+        tap(savedRow("Server Picks"))
+        enterTitle("Phone Updated Picks", replacing: "Server Picks")
+        try await arm("lose-receipt")
+        tap(save)
+        tap(confirm.buttons["Save to Moonbase"])
+        XCTAssertTrue(failure.waitForExistence(timeout: 8), app.debugDescription)
+        let lost = try await state()
+        XCTAssertTrue(lost.lostReceipt)
+        XCTAssertEqual(lost.writes, 1)
+        XCTAssertTrue(lost.preserved)
+        tap(failure.buttons["OK"])
+        XCTAssertTrue(app.navigationBars["Edit External Row"].exists)
+        tap(save)
+        tap(confirm.buttons["Save to Moonbase"])
+        XCTAssertTrue(savedRow("Phone Updated Picks").waitForExistence(timeout: 8), app.debugDescription)
+        let confirmed = try await state()
+        XCTAssertEqual(confirmed.writes, 1)
+        XCTAssertEqual(confirmed.title, "Phone Updated Picks")
+        XCTAssertTrue(confirmed.preserved)
+
+        tap(app.buttons["home.external-rows.add"])
+        enterTitle("Local Picks")
+        let reference = app.textFields["home.external-rows.reference"]
+        tap(reference)
+        reference.typeText("55")
+        tap(save)
+        tap(savedRow("Local Picks"))
+        enterTitle("Local Changed Picks", replacing: "Local Picks")
+        tap(save)
+        XCTAssertTrue(savedRow("Local Changed Picks").waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(confirm.exists)
+        let local = try await state()
+        XCTAssertEqual(local.writes, 1)
+        XCTAssertTrue(local.preserved)
+    }
+
+    private struct LinkedEditState: Decodable {
+        let writes: Int
+        let title: String
+        let revoked: Bool
+        let lostReceipt: Bool
+        let preserved: Bool
+    }
+
     private struct RemovalState: Decodable {
         let writes: Int
         let raced: Bool

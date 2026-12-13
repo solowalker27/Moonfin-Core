@@ -69,7 +69,7 @@ struct VideoPlaybackTimeSyncView: View {
         .task(id: isCurrent ? probe : nil) {
             guard isCurrent else { return }
             available = nil
-            let supported = (try? await client.supportsPlaybackTimeSync()) == true
+            let supported = (try? await client.supportsSettingsSync()) == true
             guard isCurrent, !Task.isCancelled else { return }
             available = supported
         }

@@ -148,7 +148,9 @@ private struct ExternalHomeRowForm: View {
     @State private var draft: ExternalHomeRow.Draft
     @State private var validation: Task<Void, Never>?
     @State private var showsRemove = false
+    @State private var confirmsLinkedSave = false
     @State private var error: String?
+    @State private var linkedSaveError: String?
 
     init(accountID: String, feature: ExternalHomeRowsFeature?, initialKind: ExternalHomeRow.Kind,
          existing: ExternalHomeRow? = nil) {
@@ -164,9 +166,12 @@ private struct ExternalHomeRowForm: View {
         return [existing.kind] + available
     }
 
-    private var canQueueRemoval: Bool {
-        guard let existing, let feature, feature.supportsSettingsSync, feature.isCurrent(in: accounts, accountID: accountID) else { return false }
-        return HomeLayout(data: layoutData).canRemovePublishedExternalRow(existing.id, accountID: accountID)
+    private var ownedReceipt: Data? {
+        guard let existing, let feature, feature.supportsSettingsSync,
+              feature.isCurrent(in: accounts, accountID: accountID) else { return nil }
+        let layout = HomeLayout(data: layoutData)
+        guard layout.externalRows(accountID: accountID).contains(existing) else { return nil }
+        return layout.ownedExternalRowReceipt(existing.id, accountID: accountID)
     }
 
     var body: some View {
@@ -210,7 +215,9 @@ private struct ExternalHomeRowForm: View {
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Save") {
-                    validation = Task { await save() }
+                    if let existing, ExternalHomeRow.Draft(existing) == draft { dismiss() }
+                    else if ownedReceipt != nil { confirmsLinkedSave = true }
+                    else { validation = Task { await save() } }
                 }
                 .accessibilityIdentifier("home.external-rows.save")
                 .disabled(validation != nil || feature?.kinds.contains(draft.kind) != true || !kidsModePolicy.allows(.requests))
@@ -226,15 +233,27 @@ private struct ExternalHomeRowForm: View {
         } message: {
             Text(error ?? "")
         }
+        .alert("Save Row to Moonbase?", isPresented: $confirmsLinkedSave) {
+            Button("Save to Moonbase") { validation = Task { await save(publishing: true) } }
+            Button("Save on This Device") { validation = Task { await save() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This updates the linked row on your Moonbase devices.")
+        }
+        .alert("Couldn’t Save Moonbase Row", isPresented: Binding(get: { linkedSaveError != nil }, set: { if !$0 { linkedSaveError = nil } })) {
+            Button("OK", role: .cancel) { linkedSaveError = nil }
+        } message: {
+            Text(linkedSaveError ?? "")
+        }
         .alert("Remove External Row", isPresented: $showsRemove) {
             Button("Remove", role: .destructive) { remove(includingMoonbase: false) }
-            if canQueueRemoval {
+            if ownedReceipt != nil {
                 Button("Queue Moonbase Removal", role: .destructive) { remove(includingMoonbase: true) }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
             if let existing {
-                if canQueueRemoval {
+                if ownedReceipt != nil {
                     Text("Remove \(existing.title) from Home? Sync With Moonbase publishes queued removals.")
                 } else {
                     Text("Remove \(existing.title) from Home?")
@@ -243,7 +262,7 @@ private struct ExternalHomeRowForm: View {
         }
     }
 
-    private func save() async {
+    private func save(publishing: Bool = false) async {
         defer { validation = nil }
         guard let feature, feature.kinds.contains(draft.kind), kidsModePolicy.allows(.requests),
               feature.isCurrent(in: accounts, accountID: accountID) else { return }
@@ -253,20 +272,35 @@ private struct ExternalHomeRowForm: View {
             let titles = try await feature.client.load(chart: row.chart, region: location.region, language: location.language)
             guard !Task.isCancelled, kidsModePolicy.allows(.requests), feature.isCurrent(in: accounts, accountID: accountID) else { return }
             guard !titles.isEmpty else { throw ExternalHomeRow.ValidationError.empty }
-            var layout = HomeLayout(data: layoutData)
-            guard layout.saveExternalRow(row, replacing: existing, accountID: accountID) else {
-                throw ExternalHomeRow.ValidationError.modified
+            if publishing {
+                guard let existing, let receipt = ownedReceipt else { throw ExternalHomeRow.ValidationError.modified }
+                let client = MoonbaseHomeSettingsClient(server: feature.client.server, companion: feature.client.companion)
+                let confirmed = try await client.saveLinkedRow(row, replacing: existing, receipt: receipt) {
+                    kidsModePolicy.allows(.requests) && ownedReceipt == receipt
+                }
+                guard !Task.isCancelled, kidsModePolicy.allows(.requests), ownedReceipt == receipt else { return }
+                var layout = HomeLayout(data: layoutData)
+                guard layout.confirmLinkedExternalRow(row, replacing: existing, receipt: confirmed, accountID: accountID) else {
+                    throw ExternalHomeRow.ValidationError.modified
+                }
+                layoutData = layout.data
+            } else {
+                var layout = HomeLayout(data: layoutData)
+                guard layout.saveExternalRow(row, replacing: existing, accountID: accountID) else {
+                    throw ExternalHomeRow.ValidationError.modified
+                }
+                layoutData = layout.data
             }
-            layoutData = layout.data
             dismiss()
-        } catch where !Task.isCancelled {
-            self.error = error.localizedDescription
+        } catch where !Task.isCancelled && !(error is CancellationError) && feature.isCurrent(in: accounts, accountID: accountID) {
+            if publishing { linkedSaveError = error.localizedDescription }
+            else { self.error = error.localizedDescription }
         } catch {}
     }
 
     private func remove(includingMoonbase: Bool) {
         guard kidsModePolicy.allows(.requests), accounts.active?.accountID == accountID, let existing,
-              !includingMoonbase || canQueueRemoval else { return }
+              !includingMoonbase || ownedReceipt != nil else { return }
         var layout = HomeLayout(data: layoutData)
         guard layout.externalRows(accountID: accountID).contains(existing),
               layout.removeExternalRow(existing.id, accountID: accountID, includingMoonbase: includingMoonbase) else { return }

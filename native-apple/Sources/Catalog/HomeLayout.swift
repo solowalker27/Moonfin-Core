@@ -288,10 +288,26 @@ struct HomeLayout {
         return true
     }
 
-    func canRemovePublishedExternalRow(_ id: UUID, accountID: String) -> Bool {
+    func ownedExternalRowReceipt(_ id: UUID, accountID: String) -> Data? {
         guard let row = externalRows(accountID: accountID).first(where: { $0.id == id }),
-              let receipt = accounts[accountID]?.moonbaseExternalRowReceipts?[row.moonbaseSectionID.lowercased()] else { return false }
-        return MoonbaseHomeSections.receipt(receipt, matches: row)
+              let receipt = accounts[accountID]?.moonbaseExternalRowReceipts?[row.moonbaseSectionID.lowercased()],
+              MoonbaseHomeSections.receipt(receipt, matches: row) else { return nil }
+        return receipt
+    }
+
+    func canRemovePublishedExternalRow(_ id: UUID, accountID: String) -> Bool {
+        ownedExternalRowReceipt(id, accountID: accountID) != nil
+    }
+
+    mutating func confirmLinkedExternalRow(_ row: ExternalHomeRow, replacing original: ExternalHomeRow,
+                                           receipt: Data, accountID: String) -> Bool {
+        var linked = row
+        linked.linkedMoonbaseSectionID = original.linkedMoonbaseSectionID
+        guard ownedExternalRowReceipt(original.id, accountID: accountID) != nil,
+              MoonbaseHomeSections.receipt(receipt, matches: linked),
+              saveExternalRow(linked, replacing: original, accountID: accountID) else { return false }
+        accounts[accountID]?.moonbaseExternalRowReceipts?[linked.moonbaseSectionID.lowercased()] = receipt
+        return true
     }
 
     @discardableResult
@@ -299,8 +315,7 @@ struct HomeLayout {
         guard let row = externalRows(accountID: accountID).first(where: { $0.id == id }) else { return false }
         let remote = row.moonbaseSectionID.lowercased()
         if includingMoonbase {
-            guard canRemovePublishedExternalRow(id, accountID: accountID),
-                  let receipt = accounts[accountID]?.moonbaseExternalRowReceipts?[remote] else { return false }
+            guard let receipt = ownedExternalRowReceipt(id, accountID: accountID) else { return false }
             var removals = pendingMoonbaseExternalRemovals(accountID: accountID)
             removals[remote] = receipt
             accounts[accountID]?.pendingMoonbaseExternalRemovals = removals

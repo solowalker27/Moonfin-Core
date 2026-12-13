@@ -22,7 +22,7 @@ struct MoonbaseHomeLayoutSnapshot: Equatable {
     init(envelope: Data, profile: MoonbaseHomeDeviceProfile) throws {
         self.profile = profile
         let settings = try MoonbaseHomeJSON.object(envelope)
-        revision = MoonbaseHomeJSON.value("lastUpdated", in: settings) as? Int64
+        revision = MoonbaseHomeJSON.positiveRevision(in: settings)
         let device = MoonbaseHomeJSON.value(profile.rawValue, in: settings) as? [String: Any]
         sections = try device.flatMap { try MoonbaseHomeSections.fromProfile($0) }
         seasonal = try MoonbaseSeasonalPreferences.fromProfile(device ?? [:])
@@ -99,6 +99,62 @@ struct MoonbaseHomeSections: Equatable, Sendable {
             removedIndexes.insert(candidate.index)
         }
         return try Self(items().enumerated().compactMap { removedIndexes.contains($0.offset) ? nil : $0.element })
+    }
+
+    fileprivate func editing(_ row: ExternalHomeRow, replacing original: ExternalHomeRow, receipt: Data) throws
+        -> (layout: Self, receipt: Data) {
+        guard row.id == original.id, Self.receipt(receipt, matches: original) else {
+            throw MoonbaseHomeSyncError.linkedRowChanged
+        }
+        let id = original.moonbaseSectionID.lowercased()
+        let candidates = try namedItems().filter { $0.id == id }
+        guard candidates.count == 1, let candidate = candidates.first else { throw MoonbaseHomeSyncError.linkedRowChanged }
+
+        var amended = try MoonbaseHomeJSON.object(receipt)
+        if row.title != original.title {
+            try MoonbaseHomeJSON.set("pluginDisplayText", to: row.title, in: &amended)
+        }
+        if row.kind != original.kind || row.parameters != original.parameters || row.sort != original.sort ||
+            row.order != original.order || row.showsUserRatings != original.showsUserRatings {
+            guard let stored = MoonbaseHomeJSON.text("pluginAdditionalData", in: amended) else {
+                throw MoonbaseHomeSyncError.linkedRowChanged
+            }
+            var definition = try MoonbaseHomeJSON.object(Data(stored.utf8))
+            if row.kind != original.kind {
+                try MoonbaseHomeJSON.set("source", to: row.kind.source.rawValue, in: &definition)
+                try MoonbaseHomeJSON.set("type", to: row.kind.requestType, in: &definition)
+            }
+            if row.kind != original.kind || row.parameters != original.parameters {
+                var parameters = row.parameters
+                if row.kind == original.kind, let stored = MoonbaseHomeJSON.value("params", in: definition) as? [String: String] {
+                    let opaque = stored.filter { original.parameters[$0.key] == nil }
+                    parameters.merge(opaque) { edited, _ in edited }
+                }
+                try MoonbaseHomeJSON.set("params", to: parameters, in: &definition)
+            }
+            if row.sort != original.sort {
+                try MoonbaseHomeJSON.set("sort_by", to: row.sort == .original ? "none" : row.sort.rawValue, in: &definition)
+            }
+            if row.order != original.order {
+                try MoonbaseHomeJSON.set("sort_order", to: row.order == .ascending ? "asc" : "desc", in: &definition)
+            }
+            if row.showsUserRatings != original.showsUserRatings {
+                try MoonbaseHomeJSON.set("show_user_ratings", to: row.showsUserRatings, in: &definition)
+            }
+            let bytes = try JSONSerialization.data(withJSONObject: definition, options: [.sortedKeys])
+            try MoonbaseHomeJSON.set("pluginAdditionalData", to: String(decoding: bytes, as: UTF8.self), in: &amended)
+        }
+
+        var linked = row
+        linked.linkedMoonbaseSectionID = original.linkedMoonbaseSectionID
+        let confirmed = try Self.receipt(for: amended)
+        guard Self.receipt(confirmed, matches: linked) else { throw MoonbaseHomeSyncError.linkedRowChanged }
+        let actual = try Self.receipt(for: candidate.section)
+        if actual == confirmed { return (self, confirmed) }
+        guard actual == receipt else { throw MoonbaseHomeSyncError.linkedRowChanged }
+        var sections = try items()
+        sections[candidate.index] = amended
+        return (try Self(sections), confirmed)
     }
 
     static func receipt(_ data: Data, matches row: ExternalHomeRow) -> Bool {
@@ -299,7 +355,7 @@ struct MoonbaseHomeSettingsClient {
         return try connection.request(path: ["Moonfin", "Settings", "Profile", profile.rawValue], method: "POST", body: body)
     }
 
-    func supportsPlaybackTimeSync() async throws -> Bool {
+    func supportsSettingsSync() async throws -> Bool {
         let status = try await settingsJSON(.ping)
         let installed = MoonbaseHomeJSON.boolean("installed", in: status)
         let enabled = MoonbaseHomeJSON.boolean("settingsSyncEnabled", in: status) == true
@@ -354,11 +410,13 @@ struct MoonbaseHomeSettingsClient {
     }
 
     func settingsJSON(_ endpoint: Endpoint) async throws -> [String: Any] {
+        try MoonbaseHomeJSON.object(await settingsData(endpoint))
+    }
+
+    private func settingsData(_ endpoint: Endpoint) async throws -> Data {
         let request = try request(endpoint)
-        let data: Data
-        if let transport { data = try await transport(request) }
-        else { data = try await connection.send(request) }
-        return try MoonbaseHomeJSON.object(data)
+        if let transport { return try await transport(request) }
+        return try await connection.send(request)
     }
 
     @MainActor
@@ -493,9 +551,43 @@ struct MoonbaseHomeSettingsClient {
         return try Receipt(incoming: written.importedRows(owning: written), published: added.count, confirmedRemovals: removals)
     }
 
+    @MainActor
+    func saveLinkedRow(_ row: ExternalHomeRow, replacing original: ExternalHomeRow, receipt: Data,
+                       profile: MoonbaseHomeDeviceProfile = .current, canPublish: () -> Bool) async throws -> Data {
+        func checkScope() throws {
+            try Task.checkCancellation()
+            guard canPublish() else { throw CancellationError() }
+        }
+
+        try checkScope()
+        guard try await supportsSettingsSync() else { throw MediaServerError.http(403) }
+        try checkScope()
+        let initial = try await snapshot(profile)
+        try checkScope()
+        guard let initial, initial.revision != nil, let remote = initial.sections else {
+            throw MoonbaseHomeSyncError.linkedRowChanged
+        }
+        let edit = try remote.editing(row, replacing: original, receipt: receipt)
+
+        // Moonbase replaces this array. The latest revision and entire
+        // profile layout must still match just before writing.
+        let current = try await snapshot(profile)
+        try checkScope()
+        guard let current, initial.matchesRevision(of: current) else { throw MoonbaseHomeSyncError.changed }
+        if edit.layout == remote { return edit.receipt }
+
+        let response = try await settingsJSON(.publish(profile, edit.layout))
+        try checkScope()
+        guard MoonbaseHomeJSON.boolean("success", in: response) == true else { throw MediaServerError.invalidResponse }
+        let written = try await snapshot(profile)
+        try checkScope()
+        guard written?.revision != nil, written?.sections == edit.layout else { throw MoonbaseHomeSyncError.unconfirmed }
+        return edit.receipt
+    }
+
     private func snapshot(_ profile: MoonbaseHomeDeviceProfile) async throws -> MoonbaseHomeLayoutSnapshot? {
         do {
-            return try MoonbaseHomeLayoutSnapshot(envelope: await connection.send(request(.settings)), profile: profile)
+            return try MoonbaseHomeLayoutSnapshot(envelope: await settingsData(.settings), profile: profile)
         } catch MediaServerError.http(404) {
             return nil
         }
@@ -525,12 +617,13 @@ private enum MoonbaseMusicTimeSyncError: LocalizedError {
 }
 
 private enum MoonbaseHomeSyncError: LocalizedError {
-    case changed, rowChanged, unconfirmed, unconfirmedSeasonal
+    case changed, rowChanged, linkedRowChanged, unconfirmed, unconfirmedSeasonal
 
     var errorDescription: String? {
         switch self {
         case .changed: "The server’s Home layout changed during sync. Try again to use its latest layout."
         case .rowChanged: "The row changed on Moonbase. Cancel its pending removal to keep the server version."
+        case .linkedRowChanged: "This row changed on Moonbase. Sync External Rows to review the current version."
         case .unconfirmed: "Moonbase couldn’t confirm the changes. Sync again to check its current layout."
         case .unconfirmedSeasonal: "Moonbase couldn’t confirm the seasonal settings."
         }
@@ -553,6 +646,12 @@ enum MoonbaseHomeJSON {
         guard let token = value(key, in: object) as? String else { return nil }
         let stripped = token.trimmingCharacters(in: .whitespacesAndNewlines)
         return stripped.isEmpty ? nil : stripped
+    }
+
+    fileprivate static func set(_ key: String, to value: Any, in object: inout [String: Any]) throws {
+        let keys = object.keys.filter { $0.caseInsensitiveCompare(key) == .orderedSame }
+        guard keys.count < 2 else { throw MediaServerError.invalidResponse }
+        object[keys.first ?? key] = value
     }
 
     static func positiveRevision(in object: [String: Any]) -> Int64? {

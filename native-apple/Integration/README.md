@@ -596,6 +596,8 @@ The Moonbase profile write accepts that field without a revision precondition, s
 
 Run `python3 native-apple/Integration/run-video-time-sync-fixture.py` and set `TEST_RUNNER_MOONFIN_VIDEO_TIME_SYNC_URL` to the printed loopback address for `MoonbaseHomeSettingsUITests/testVideoTimelineSyncImportsLabelsAndPublishesOnlyConfirmedDifferences`. The fixture verifies import, a revision conflict, a confirmation showing the changed label, and an exact partial update. The same revision window applies to Video Timeline labels.
 
+Run `python3 native-apple/Integration/run-home-row-edit-fixture.py` and set `TEST_RUNNER_MOONFIN_HOME_ROW_EDIT_URL` to its printed loopback address for `MoonbaseHomeSettingsUITests/testLinkedRowEditConfirmsExactReadbackAndUnlinkedEditsStayLocal`. The signed iPhone verifies explicit approval, a changed linked row, revoked authorization, and one successful update followed by a lost readback. An authorized retry preserves the exact position and unrelated rows, while an unlinked edit remains local.
+
 ## Jellyfin Playback Info fixture
 
 Run `python3 native-apple/Integration/run-native-track-fixture.py --playback-information` and set `TEST_RUNNER_MOONFIN_NATIVE_TRACK_FIXTURE_URL` to its printed URL and `TEST_RUNNER_MOONFIN_PLAYBACK_INFO_FIXTURE=1`. Run `MoonfinNativeUITests/NativeMediaTrackUITests/testPlaybackInfoDistinguishesTheJellyfinServerStreamFromOfferedCodecs` on a fresh iPhone simulator. The fixture delivers a copied HLS stream through a Jellyfin prepared-stream route with multiple offered codecs. The test checks the honest method and codec labels and observes zero session inventory requests.

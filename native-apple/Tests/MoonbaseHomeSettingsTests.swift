@@ -486,14 +486,124 @@ final class MoonbaseHomeSettingsTests: XCTestCase {
         XCTAssertEqual(try raw.importedRows().count, 1)
     }
 
+    @MainActor
+    func testLinkedEditUsesExistingMobileRowIdentityAndReconcilesAnIdenticalResult() async throws {
+        let baseline = try envelope(revision: 27)
+        let snapshot = try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: baseline, profile: .mobile).sections)
+        let owner = session(.jellyfin).accountID
+        var layout = HomeLayout()
+        XCTAssertEqual(layout.importMoonbaseRows(try snapshot.importedRows(owning: snapshot), accountID: owner), 1)
+        let original = try XCTUnwrap(layout.externalRows(accountID: owner).first)
+        let receipt = try XCTUnwrap(layout.ownedExternalRowReceipt(original.id, accountID: owner))
+        var draft = ExternalHomeRow.Draft(original)
+        draft.title = "Edited MDBList"
+        draft.reference = "https://mdblist.com/lists/official/movies/anticipated"
+        draft.showsUserRatings = true
+        let row = try draft.row(id: original.id)
+        var stored = baseline
+        var requests: [URLRequest] = []
+        let settings = MoonbaseHomeSettingsClient(server: MediaServer(session: session(.jellyfin)), transport: { request in
+            requests.append(request)
+            switch (request.httpMethod, request.url?.path) {
+            case ("POST", "/root/Moonfin/Settings/Profile/mobile"):
+                let body = try MoonbaseHomeJSON.object(XCTUnwrap(request.httpBody))
+                let profile = try XCTUnwrap(body["profile"] as? [String: Any])
+                let rows = try XCTUnwrap(profile["homeSections"] as? [[String: Any]])
+                XCTAssertEqual(Set(profile.keys), ["homeSections"])
+                XCTAssertEqual(body["clientId"] as? String, "moonfin-native-apple")
+                XCTAssertEqual(rows.count, 2)
+                XCTAssertEqual(rows.first as NSDictionary?, ["type": "future_builtin", "order": 8, "futureField": ["retain"]] as NSDictionary)
+                let target = try XCTUnwrap(rows.last)
+                XCTAssertEqual(target["pluginSection"] as? String, "custom_row_170")
+                XCTAssertEqual(target["enabled"] as? Bool, false)
+                XCTAssertEqual(target["order"] as? Int, 9)
+                XCTAssertEqual(target["pluginDisplayText"] as? String, "Edited MDBList")
+                let definition = try MoonbaseHomeJSON.object(Data(XCTUnwrap(target["pluginAdditionalData"] as? String).utf8))
+                XCTAssertEqual(definition["source"] as? String, "mdblist")
+                XCTAssertEqual(definition["type"] as? String, "list_url")
+                XCTAssertEqual((definition["params"] as? [String: String])?["mediatype"], "movie")
+                XCTAssertEqual(definition["show_user_ratings"] as? Bool, true)
+                stored = try JSONSerialization.data(withJSONObject: ["lastUpdated": 28, "mobile": profile])
+                return Data(#"{"success":true}"#.utf8)
+            case ("GET", "/root/Moonfin/Settings"):
+                return stored
+            case ("GET", "/root/Moonfin/Ping"):
+                return Data(#"{"installed":true,"settingsSyncEnabled":true}"#.utf8)
+            default:
+                throw MediaServerError.invalidResponse
+            }
+        })
+        let confirmed = try await settings.saveLinkedRow(row, replacing: original, receipt: receipt) { true }
+        let repeated = try await settings.saveLinkedRow(row, replacing: original, receipt: receipt) { true }
+        XCTAssertEqual(repeated, confirmed)
+        XCTAssertEqual(requests.filter { $0.httpMethod == "POST" }.count, 1)
+        XCTAssertFalse(layout.confirmLinkedExternalRow(row, replacing: original, receipt: confirmed, accountID: "other"))
+        XCTAssertTrue(layout.confirmLinkedExternalRow(row, replacing: original, receipt: confirmed, accountID: owner))
+        let restored = HomeLayout(data: layout.data)
+        XCTAssertEqual(restored.externalRows(accountID: owner).first?.id, original.id)
+        XCTAssertEqual(restored.externalRows(accountID: owner).first?.title, row.title)
+        XCTAssertEqual(restored.ownedExternalRowReceipt(original.id, accountID: owner), confirmed)
+        XCTAssertFalse(restored.isEnabled(row: original.chart.homeRowID, accountID: owner))
+    }
+
+    @MainActor
+    func testLinkedEditFencesTheSecondReadAndRejectsAmbiguousAndChangedRows() async throws {
+        let baseline = try envelope(revision: 27)
+        let sections = try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: baseline, profile: .mobile).sections)
+        let entry = try XCTUnwrap(sections.importedRows(owning: sections).first)
+        let receipt = try XCTUnwrap(entry.receipt)
+        var draft = ExternalHomeRow.Draft(entry.row)
+        draft.title = "Edited MDBList"
+        let edited = try draft.row(id: entry.row.id)
+        let changed = try envelope(revision: 28, title: "Changed Elsewhere")
+        let duplicate = try duplicateEnvelope(baseline)
+        let missing = Data(#"{"lastUpdated":28,"mobile":{"homeSections":[]}}"#.utf8)
+        let inherited = Data(#"{"lastUpdated":28,"mobile":{}}"#.utf8)
+        for invalid in [changed, duplicate, missing, inherited, try envelope(revision: 0)] {
+            let settings = MoonbaseHomeSettingsClient(server: MediaServer(session: session(.jellyfin)), transport: { request in
+                XCTAssertEqual(request.httpMethod, "GET")
+                return request.url?.lastPathComponent == "Ping"
+                    ? Data(#"{"installed":true,"settingsSyncEnabled":true}"#.utf8) : invalid
+            })
+            do {
+                _ = try await settings.saveLinkedRow(edited, replacing: entry.row, receipt: receipt) { true }
+                XCTFail("An invalid or changed server row accepted a write.")
+            } catch { }
+        }
+        for retirement in [false, true] {
+            var current = true
+            var reads = 0
+            let settings = MoonbaseHomeSettingsClient(server: MediaServer(session: session(.jellyfin)), transport: { request in
+                XCTAssertEqual(request.httpMethod, "GET")
+                if request.url?.lastPathComponent == "Ping" {
+                    return Data(#"{"installed":true,"settingsSyncEnabled":true}"#.utf8)
+                }
+                reads += 1
+                if reads == 2, retirement { current = false }
+                return reads == 2 && !retirement ? changed : baseline
+            })
+            do {
+                _ = try await settings.saveLinkedRow(edited, replacing: entry.row, receipt: receipt) { current }
+                XCTFail("A raced or retired edit reached publication.")
+            } catch {
+                XCTAssertEqual(error is CancellationError, retirement)
+            }
+            XCTAssertEqual(reads, 2)
+        }
+    }
+
     private func sectionsAfterAppendingDuplicate(to data: Data) throws -> MoonbaseHomeSections {
+        try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: duplicateEnvelope(data), profile: .mobile).sections)
+    }
+
+    private func duplicateEnvelope(_ data: Data) throws -> Data {
         var raw = try MoonbaseHomeJSON.object(data)
         var mobile = try XCTUnwrap(raw["mobile"] as? [String: Any])
         var values = try XCTUnwrap(mobile["homeSections"] as? [[String: Any]])
         values.append(try XCTUnwrap(values.last))
         mobile["homeSections"] = values
         raw["mobile"] = mobile
-        return try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: JSONSerialization.data(withJSONObject: raw), profile: .mobile).sections)
+        return try JSONSerialization.data(withJSONObject: raw)
     }
 
     private func envelope(revision: Int64, title: String = "Remote MDBList") throws -> Data {
