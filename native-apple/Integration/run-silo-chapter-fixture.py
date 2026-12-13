@@ -142,6 +142,116 @@ class ChapterFixture(EMBEDDED["EmbeddedFixture"]):
         }}, status)
 
 
+class LocalReanchorFixture(ChapterFixture):
+    file_id = "fixture-file"
+    subtitle = {"id": "file:fixture-file:subtitle:3", "index": 3}
+    audio = {"id": "file:fixture-file:audio:1", "index": 1}
+    captions = f"/api/v2/stream/{SESSION}/subtitles/3.vtt"
+
+    def profile_title(self):
+        title = super().profile_title()
+        versions = [{**version, "chapters": [*version["chapters"], {"title": "Unavailable later window",
+                                                                   "start_seconds": 155}]}
+                    for version in title["versions"]]
+        return {**title, "versions": versions}
+
+    def do_GET(self):
+        route = urlsplit(self.path)
+        if route.path == "/fixture/local-reanchor":
+            with self.server.state_lock:
+                return self.json({"starts": self.server.opened_files, "mediaRevisions": sorted(self.server.media_revisions),
+                                  "reanchors": self.server.local_reanchors, "progress": self.server.chapter_progress,
+                                  "subtitleRevisions": self.server.local_subtitle_reads,
+                                  "brokenReads": self.server.local_broken_reads, "stops": self.server.local_stops})
+        if route.path == "/api/v2/playback/capabilities" and self.has_profile():
+            return self.json({"state": "available", "allowed": True, "protocol_versions": [3],
+                              "installation_id": "fixture-install", "features": ["seek_reanchor_v1"]})
+        if route.path == self.captions and self.has_profile():
+            if parse_qs(route.query) != {"file_id": [self.file_id], "embedded_stream_index": ["10"]}:
+                return self.json({"code": "wrong_subtitle"}, 422)
+            with self.server.state_lock:
+                self.server.local_subtitle_reads.append(self.server.chapter_revision)
+            return self.response(200, b"WEBVTT\n\n00:00:00.000 --> 00:02:59.000\nSelected source caption\n", "text/vtt")
+        if route.path.startswith(ROOT + "/2/"):
+            with self.server.state_lock:
+                self.server.local_broken_reads += 1
+            return self.json({"code": "missing_replacement_media"}, 404)
+        if route.path.startswith(ROOT + "/"):
+            query = parse_qs(route.query)
+            revision = route.path.removeprefix(ROOT + "/").split("/")[0]
+            if route.path.endswith("main.m3u8") and query.pop("silo_transport", None) != [f"local-{revision}"]:
+                return self.json({"code": "unscoped_hls"}, 422)
+            return self.video(route.path, query)
+        return super().do_GET()
+
+    def do_POST(self):
+        path = urlsplit(self.path).path
+        allowed = ("/api/v2/playback/start", f"/api/v2/playback/{SESSION}/replan", f"/api/v2/playback/{SESSION}/progress")
+        if path not in allowed:
+            return super().do_POST()
+        if not self.has_profile() or self.headers.get("X-Profile-Id") != "fixture-family":
+            return self.json({"code": "profile_required"}, 403)
+        body = self.body()
+        with self.server.state_lock:
+            current = self.server.chapter_revision
+            if path.endswith("/progress"):
+                self.server.chapter_progress.append({"revision": current, "position": body.get("position"),
+                                                     "paused": body.get("is_paused")})
+                return self.response(204)
+            if path.endswith("/start"):
+                features = body.get("client_playback_context", {}).get("deliveries", {}).get("hls", {}).get("features")
+                if body.get("file_id") != self.file_id or features != ["hls_transport_marker_v1"]:
+                    return self.json({"code": "wrong_file_or_marker"}, 422)
+                self.server.opened_files.append(body["file_id"])
+                self.server.media_revisions.clear()
+                self.server.chapter_progress.clear()
+                self.server.local_reanchors.clear()
+                self.server.local_subtitle_reads.clear()
+                self.server.local_stops.clear()
+                self.server.local_broken_reads = 0
+                self.server.chapter_revision = 0
+                return self.local_plan(0, OFFSET, 0, 201)
+            positions = [70, 155]
+            sequence = len(self.server.local_reanchors)
+            position = body.get("position_seconds")
+            if (sequence >= len(positions) or position != positions[sequence]
+                    or body.get("operation") != "seek_reanchor"
+                    or body.get("failed_plan_id") != f"local-plan-{current}"
+                    or body.get("plan_attempt_key") != f"local-key-{current}"
+                    or body.get("selected_tracks") != {"audio": self.audio, "subtitle": self.subtitle}):
+                return self.json({"code": "wrong_plan_or_tracks"}, 422)
+            self.server.local_reanchors.append(position)
+            revision = sequence + 1
+            if revision == 1:
+                self.server.chapter_revision = 1
+            return self.local_plan(revision, position - 2, 2, 200)
+
+    def do_DELETE(self):
+        if urlsplit(self.path).path != f"/api/v2/playback/{SESSION}" or not self.has_profile():
+            return super().do_DELETE()
+        body = self.body()
+        if not body.get("stop_id") or not isinstance(body.get("position"), (int, float)):
+            return self.json({"code": "wrong_stop"}, 422)
+        with self.server.state_lock:
+            self.server.local_stops.append(body["position"])
+        return self.response(204)
+
+    def local_plan(self, revision, offset, start, status):
+        subtitle = {"track_id": self.subtitle["id"], "combined_index": self.subtitle["index"],
+                    "source": "embedded", "codec": "subrip", "label": "Fixture English", "language": "en",
+                    "delivery": "sidecar", "url": f"{self.captions}?file_id={self.file_id}&embedded_stream_index=10"}
+        return self.json({"outcome": "playable", "session_id": SESSION, "playback_plan": {
+            "delivery": "server_remux_hls", "plan_id": f"local-plan-{revision}", "plan_attempt_key": f"local-key-{revision}",
+            "effective_media_file_id": self.file_id,
+            "selected_tracks": {"audio": self.audio, "subtitle": self.subtitle},
+            "subtitle": {"mode": "render", "track_id": self.subtitle["id"], "inventory": [subtitle]},
+            "source": {"duration_seconds": 180},
+            "stream": {"url": f"{ROOT}/{revision}/main.m3u8?st=fixture-{revision}&silo_transport=local-{revision}",
+                       "container": "mpegts", "protocol": "hls"},
+            "timeline": {"player_start_seconds": start, "timeline_offset_seconds": offset, "can_seek_anywhere": False},
+        }}, status)
+
+
 def sheet(first, second):
     row = bytes(first) * 120 + bytes(second) * 120
     return subprocess.run([
@@ -153,7 +263,9 @@ def sheet(first, second):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=0)
-    parser.add_argument("--storyboards", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--storyboards", action="store_true")
+    mode.add_argument("--local-reanchor", action="store_true")
     parser.add_argument("--media", type=Path, default=HERE.parent / "Resources" / "Demo.mp4")
     arguments = parser.parse_args()
     with TemporaryDirectory(prefix="silo-chapters-") as directory:
@@ -165,7 +277,8 @@ def main():
             "-c:a", "aac", "-f", "hls", "-hls_time", "4", "-hls_playlist_type", "vod",
             "-hls_segment_filename", str(hls / "segment%03d.ts"), str(hls / "main.m3u8"),
         ], check=True)
-        with ThreadingHTTPServer(("127.0.0.1", arguments.port), ChapterFixture) as fixture:
+        handler = LocalReanchorFixture if arguments.local_reanchor else ChapterFixture
+        with ThreadingHTTPServer(("127.0.0.1", arguments.port), handler) as fixture:
             fixture.hls = hls
             fixture.state_lock = Lock()
             fixture.enable_subtitles = False
@@ -176,6 +289,10 @@ def main():
             fixture.chapter_reads = []
             fixture.chapter_progress = []
             fixture.chapter_revision = 0
+            fixture.local_reanchors = []
+            fixture.local_subtitle_reads = []
+            fixture.local_stops = []
+            fixture.local_broken_reads = 0
             fixture.storyboards = arguments.storyboards
             fixture.storyboard_reads = []
             fixture.sprite_reads = []
@@ -185,7 +302,11 @@ def main():
                 "fixture-file": sheet((245, 10, 10), (10, 235, 10)),
                 ALTERNATE: sheet((10, 10, 240), (10, 10, 240)),
             } if arguments.storyboards else {})
-            variable = "MOONFIN_SILO_STORYBOARD_FIXTURE_URL" if arguments.storyboards else "MOONFIN_SILO_CHAPTERS_FIXTURE_URL"
+            variable = "MOONFIN_SILO_CHAPTERS_FIXTURE_URL"
+            if arguments.storyboards:
+                variable = "MOONFIN_SILO_STORYBOARD_FIXTURE_URL"
+            if arguments.local_reanchor:
+                variable = "MOONFIN_SILO_LOCAL_REANCHOR_FIXTURE_URL"
             print(f"{variable}=http://127.0.0.1:{fixture.server_port}", flush=True)
             fixture.serve_forever()
 

@@ -5358,6 +5358,119 @@ final class SiloPlaybackUITests: XCTestCase {
     }
 
     @MainActor
+    func testSiloChapterReanchorsTheSameSessionAndRetainsTheOldVideoOnFailedMedia() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_LOCAL_REANCHOR_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run the chapter fixture with --local-reanchor.")
+        }
+        continueAfterFailure = false
+        struct Receipt: Decodable {
+            struct Progress: Decodable { let revision: Int; let position: Double; let paused: Bool? }
+            let starts: [String]
+            let mediaRevisions: [Int]
+            let subtitleRevisions: [Int]
+            let reanchors: [Double]
+            let brokenReads: Int
+            let progress: [Progress]
+            let stops: [Double]
+        }
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/local-reanchor"))
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func cleanLanding(_ position: Double, revision: Int) async throws {
+            for _ in 0..<46 {
+                let state = try await receipt()
+                if state.progress.contains(where: {
+                    $0.revision == revision && abs($0.position - position) < 0.4 && $0.paused == true
+                }) { return }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            XCTFail("The same Silo session should report its exact paused source landing.")
+        }
+
+        let before = try await receipt()
+        let app = openCredentialFixtureTitle(at: address)
+        tap(app.buttons["silo.play"])
+        let caption = app.staticTexts["Selected source caption"]
+        XCTAssertTrue(caption.waitForExistence(timeout: 12))
+        let pause = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", "Play/Pause", "Pause")).firstMatch
+        if !pause.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.6)).tap() }
+        XCTAssertTrue(pause.waitForExistence(timeout: 5) && pause.isHittable)
+        pause.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let chapters = app.buttons["silo.playback.chapters"]
+        let chapterSheet = app.navigationBars["Chapters"]
+        func openChapters() {
+            for _ in 0..<3 where !chapterSheet.exists {
+                XCTAssertTrue(chapters.wait(for: \.isEnabled, toEqual: true, timeout: 8))
+                chapters.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                if chapterSheet.waitForExistence(timeout: 2) { break }
+            }
+            XCTAssertTrue(chapterSheet.exists, app.debugDescription)
+        }
+
+        let subtitleMenu = app.descendants(matching: .any)["silo.playback.subtitles"].firstMatch
+        let delay = app.buttons["silo.playback.subtitleDelay.open"]
+        let delayValue = app.staticTexts["playback.primarySubtitleDelay.value"]
+        let done = app.buttons["playback.primarySubtitleDelay.done"]
+        tap(subtitleMenu)
+        tap(delay)
+        tap(app.buttons["playback.primarySubtitleDelay.later"])
+        XCTAssertEqual(delayValue.label, "+100 ms")
+        tap(done)
+
+        openChapters()
+        let previous = app.buttons["silo.playback.chapter.0"]
+        XCTAssertTrue(previous.waitForExistence(timeout: 5) && previous.isEnabled)
+        XCTAssertTrue(previous.label.contains("Before the stream window"))
+        tap(previous)
+        try await cleanLanding(70, revision: 1)
+        XCTAssertTrue(caption.waitForExistence(timeout: 10))
+        tap(subtitleMenu)
+        tap(delay)
+        XCTAssertEqual(delayValue.label, "+100 ms")
+        tap(done)
+
+        openChapters()
+        let unavailable = app.buttons["silo.playback.chapter.2"]
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 5) && unavailable.isEnabled)
+        tap(unavailable)
+        let error = app.alerts["Couldn’t Seek"]
+        XCTAssertTrue(error.waitForExistence(timeout: 25))
+        tap(error.buttons["OK"])
+        XCTAssertTrue(caption.waitForExistence(timeout: 5), "The old displayed video and selected caption must remain.")
+
+        openChapters()
+        tap(app.buttons["silo.playback.chapter.1"])
+        try await cleanLanding(105, revision: 1)
+        let play = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", "Play/Pause", "Play")).firstMatch
+        if !play.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.6)).tap() }
+        XCTAssertTrue(play.waitForExistence(timeout: 5) && play.isHittable)
+        play.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        var result = try await receipt()
+        for _ in 0..<60 where !result.progress.contains(where: { $0.revision == 1 && $0.position > 105.5 && $0.paused == false }) {
+            try await Task.sleep(for: .milliseconds(250))
+            result = try await receipt()
+        }
+        XCTAssertTrue(result.progress.contains { $0.revision == 1 && $0.position > 105.5 && $0.paused == false },
+                      "The active player's periodic progress observer must survive the failed replacement.")
+        let close = app.buttons["silo.playback.close"]
+        if !close.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.6)).tap() }
+        tap(close)
+        for _ in 0..<20 where result.stops.isEmpty {
+            try await Task.sleep(for: .milliseconds(250))
+            result = try await receipt()
+        }
+        XCTAssertEqual(result.stops.count, 1, "Only closing the player may end the original server session.")
+        XCTAssertGreaterThan(result.stops.first ?? 0, 105)
+        XCTAssertEqual(Array(result.starts.dropFirst(before.starts.count)), ["fixture-file"])
+        XCTAssertEqual(result.reanchors, [70, 155])
+        XCTAssertEqual(result.mediaRevisions, [0, 1])
+        XCTAssertEqual(result.subtitleRevisions, [0, 1])
+        XCTAssertGreaterThan(result.brokenReads, 0)
+    }
+
+    @MainActor
     func testSiloStoryboardScrubsAndRenewsOnlyTheActiveFileBeforeAnExplicitJump() async throws {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_STORYBOARD_FIXTURE_URL"],
               let address = URL(string: input), address.host == "127.0.0.1" else {

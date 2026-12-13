@@ -50,6 +50,62 @@ struct SiloPlaybackCover: View {
 }
 
 #if os(iOS)
+@MainActor
+private final class SiloLocalSeekPreparation {
+    private(set) var player: AVPlayer?
+    private var seekSucceeded: Bool?
+
+    func prepare(_ plan: SiloPlaybackPlan, keeping subtitle: SiloSubtitleTrack?) async throws {
+        if let subtitle {
+            let candidates = plan.embeddedSubtitles.selected != nil
+                ? [plan.embeddedSubtitles.sidecar].compactMap { $0 } : plan.subtitles
+            guard candidates.filter({ $0.matches(subtitle) }).count == 1 else {
+                throw SiloClientError.incompatibleStream
+            }
+        }
+        let item = AVPlayerItem(url: plan.url)
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+        ])
+        item.add(output)
+        let probe = AVPlayer(playerItem: item)
+        probe.isMuted = true
+        defer {
+            probe.pause()
+            item.remove(output)
+        }
+        for _ in 0..<40 where item.status == .unknown {
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        guard item.status == .readyToPlay else { throw SiloClientError.playbackUnavailable }
+        let start = CMTime(seconds: plan.startSeconds, preferredTimescale: 1_000)
+        probe.seek(to: start, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] succeeded in
+            Task { @MainActor in self?.seekSucceeded = succeeded }
+        }
+        for _ in 0..<30 where seekSucceeded == nil {
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        guard seekSucceeded == true, probe.currentTime().seconds.isFinite,
+              abs(probe.currentTime().seconds - plan.startSeconds) < 0.4 else {
+            throw SiloClientError.playbackUnavailable
+        }
+        // Verify decoded video while the original AVPlayer remains attached to the screen.
+        probe.playImmediately(atRate: 1)
+        for _ in 0..<40 {
+            try Task.checkCancellation()
+            guard item.status == .readyToPlay else { throw SiloClientError.playbackUnavailable }
+            let time = probe.currentTime()
+            if time.isNumeric, output.hasNewPixelBuffer(forItemTime: time),
+               output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) != nil {
+                player = probe
+                return
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        throw SiloClientError.playbackUnavailable
+    }
+}
+
 private struct SiloPlaybackChapterList: View {
     @Environment(\.dismiss) private var dismiss
     let chapters: [PlaybackChapter]
@@ -236,6 +292,7 @@ private struct SiloPlayerView: View {
     @State private var isTimelineDragging = false
     @State private var chapterChoices: (planID: UUID, chapters: [PlaybackChapter])?
     @State private var chapterSelection: ChapterSelection?
+    @State private var localSeekError: String?
     @State private var castChooser: CastSelection?
     @State private var casting: CastSelection?
     #endif
@@ -262,6 +319,7 @@ private struct SiloPlayerView: View {
     @State private var activePlan: SiloPlaybackPlan?
     @State private var quality = SiloPlaybackQuality.automatic
     @State private var qualityOperation: Task<Void, Never>?
+    @State private var localReanchorOperation: Task<Void, Never>?
     @State private var qualityError: String?
     @State private var audioChoices: (fileID: String, tracks: [SiloAudioTrack])?
     @State private var audioOperation: Task<Void, Never>?
@@ -337,7 +395,7 @@ private struct SiloPlayerView: View {
     private var keepsPlayerActionsVisible: Bool {
         voiceOverEnabled || isPreparing || isHoldingFrame || isChangingPlaybackPlan || errorMessage != nil
             || showEpisodes || chapterSelection != nil || remoteSubtitles != nil || showsPrimarySubtitleDelay
-            || qualityError != nil || audioError != nil || subtitleError != nil
+            || qualityError != nil || audioError != nil || subtitleError != nil || localSeekError != nil
     }
 
     private var showsPlayerActions: Bool { keepsPlayerActionsVisible || actionChrome.isVisible }
@@ -345,7 +403,7 @@ private struct SiloPlayerView: View {
     private var acceptsSpeedKeys: Bool {
         offersVideoSpeed && !voiceOverEnabled && !showEpisodes && chapterSelection == nil
             && remoteSubtitles == nil && !showsPrimarySubtitleDelay
-            && qualityError == nil && audioError == nil && subtitleError == nil
+            && qualityError == nil && audioError == nil && subtitleError == nil && localSeekError == nil
     }
 
     private var offersChromecast: Bool {
@@ -674,6 +732,14 @@ private struct SiloPlayerView: View {
                 Task { await seekInVideoTimeline(position, for: selection.id) }
             }
         }
+        .alert("Couldn’t Seek", isPresented: Binding(
+            get: { localSeekError != nil },
+            set: { if !$0 { localSeekError = nil } }
+        )) {
+            Button("OK", role: .cancel) { localSeekError = nil }
+        } message: {
+            Text(localSeekError ?? "")
+        }
         .task(id: activePlan?.subtitleRevision) { await loadChapterChoices() }
         .onChange(of: activePlan?.subtitleRevision) { _, _ in chapterSelection = nil }
         .onChange(of: canAdjustPrimarySubtitleDelay) { _, available in
@@ -906,14 +972,20 @@ private struct SiloPlayerView: View {
     private var videoTimelineOverlay: some View {
         VideoPlaybackTimelineOverlay(accountID: automationScope,
                                      isVisible: showsPlayerActions && canUseVideoTimeline && !showsPrimarySubtitleDelay,
-                                     sample: videoTimelineSample, seek: seekFromVideoTimeline) { interaction in
+                                     sample: { videoTimelineSample() }, seek: seekFromVideoTimeline) { interaction in
             if case .drag(let active) = interaction { isTimelineDragging = active }
             actionChrome.reveal()
         }
     }
 
-    private func videoTimelineSample() -> VideoPlaybackTimelineSample? {
+    private func videoTimelineSample(includingReanchor: Bool = true) -> VideoPlaybackTimelineSample? {
         guard let plan = activePlan, let item = player.currentItem, item.status == .readyToPlay else { return nil }
+        let playerSeconds = player.currentTime().seconds
+        if includingReanchor, let duration = plan.ordinaryReanchorDuration, duration > 0.001, playerSeconds.isFinite {
+            return VideoPlaybackTimelineSample(position: min(duration, plan.sourcePosition(playerSeconds)),
+                                               duration: duration, seekRange: 0...(duration - 0.001),
+                                               rate: Double(videoSpeed.rawValue))
+        }
         let ranges: [ClosedRange<Double>] = item.seekableTimeRanges.compactMap { value in
             let range = value.timeRangeValue
             let start = range.start.seconds
@@ -921,7 +993,7 @@ private struct SiloPlayerView: View {
             guard start.isFinite, end.isFinite, start < end else { return nil }
             return start...end
         }
-        return plan.videoTimeline(playerSeconds: player.currentTime().seconds, playerDuration: item.duration.seconds,
+        return plan.videoTimeline(playerSeconds: playerSeconds, playerDuration: item.duration.seconds,
                                   seekableRanges: ranges, rate: Double(videoSpeed.rawValue))
     }
 
@@ -934,8 +1006,14 @@ private struct SiloPlayerView: View {
               plan.subtitleRevision == planID, let item = player.currentItem,
               await playback.automationScope() == scope,
               !Task.isCancelled, canUseVideoTimeline, activePlan?.subtitleRevision == plan.subtitleRevision,
-              player.currentItem === item, let clock = videoTimelineSample(),
-              let position = plan.videoTimelineSeek(sourceSeconds, in: clock) else { return }
+              player.currentItem === item else { return }
+        guard let clock = videoTimelineSample(includingReanchor: false),
+              let position = plan.videoTimelineSeek(sourceSeconds, in: clock) else {
+            guard let duration = plan.ordinaryReanchorDuration, sourceSeconds.isFinite,
+                  sourceSeconds >= 0, sourceSeconds < duration else { return }
+            await reanchorVideo(to: sourceSeconds, for: plan, item: item, playback: playback)
+            return
+        }
         let sought = await player.seek(to: CMTime(seconds: position, preferredTimescale: 1_000),
                                        toleranceBefore: .zero, toleranceAfter: .zero)
         guard sought, !Task.isCancelled, canUseVideoTimeline, activePlan?.subtitleRevision == plan.subtitleRevision,
@@ -944,6 +1022,38 @@ private struct SiloPlayerView: View {
         if landed.isFinite {
             await reportProgress(playback, playerSeconds: landed, paused: player.timeControlStatus == .paused)
         }
+    }
+
+    private func reanchorVideo(to position: Double, for original: SiloPlaybackPlan, item: AVPlayerItem,
+                               playback: SiloPlaybackSession) async {
+        let preparation = SiloLocalSeekPreparation()
+        let selectedSubtitle = subtitle
+        let operation = Task {
+            defer { localReanchorOperation = nil }
+            do {
+                let plan = try await playback.reanchorLocalPlayback(to: position, for: original) { candidate in
+                    try await preparation.prepare(candidate, keeping: selectedSubtitle)
+                }
+                guard !Task.isCancelled, !didClose, activePlan?.subtitleRevision == original.subtitleRevision,
+                      player.currentItem === item, let replacement = preparation.player else { return }
+                let autoPlay = player.timeControlStatus != .paused
+                await install(plan, autoPlay: autoPlay, subtitle: preferredSubtitle(for: plan), preparedPlayer: replacement)
+                guard !Task.isCancelled, !didClose, activePlan?.subtitleRevision == plan.subtitleRevision,
+                      player === replacement else { return }
+                let landed = player.currentTime().seconds
+                if landed.isFinite, abs(plan.sourcePosition(landed) - position) < 0.4 {
+                    await reportProgress(playback, playerSeconds: landed, paused: player.timeControlStatus == .paused)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, !didClose, activePlan?.subtitleRevision == original.subtitleRevision,
+                      player.currentItem === item else { return }
+                localSeekError = error.localizedDescription
+            }
+        }
+        localReanchorOperation = operation
+        await operation.value
     }
     #endif
 
@@ -975,48 +1085,7 @@ private struct SiloPlayerView: View {
             playback = result
             await install(result.plan, autoPlay: true, subtitle: preferredSubtitle(for: result.plan))
             guard !didClose else { return }
-            timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 10, preferredTimescale: 1_000),
-                                                          queue: .main) { time in
-                Task { @MainActor in
-                    guard !didClose, !isChangingPlaybackPlan, markerSeek == nil, player.timeControlStatus == .playing,
-                          time.seconds.isFinite else { return }
-                    hasPlayed = true
-                    await reportProgress(result, playerSeconds: time.seconds, paused: false)
-                }
-            }
-            if episodeBrowserRequest != nil {
-                previewObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10),
-                                                                  queue: .main) { time in
-                    MainActor.assumeIsolated {
-                        if time.seconds.isFinite { lastObservedPlayerSeconds = time.seconds }
-                        updateEpisodePreview()
-                    }
-                }
-            }
-            pauseObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { observed, _ in
-                let status = observed.timeControlStatus
-                Task { @MainActor in
-                    guard !didClose else { return }
-                    #if os(iOS)
-                    transportStatus = status
-                    if status == .paused { actionChrome.reveal() }
-                    #endif
-                    guard finishedEpisode == nil, pendingEpisodeAdvance == nil,
-                          !isChangingPlaybackPlan, markerSeek == nil else { return }
-                    if status == .playing {
-                        hasPlayed = true
-                        if let occurrence = watchingOccurrence { stillWatching.enter(occurrence, viewerSelected: viewerSelected) }
-                    }
-                    if status == .paused, hasPlayed {
-                        let position = player.currentTime().seconds
-                        if !isPreparing, let occurrence = watchingOccurrence,
-                           let duration = player.currentItem?.duration.seconds, duration.isFinite, position < duration - 0.1 {
-                            stillWatching.noteActivity(in: occurrence)
-                        }
-                        await reportProgress(result, playerSeconds: position, paused: true)
-                    }
-                }
-            }
+            observePlayback(result)
         } catch is CancellationError {
             return
         } catch {
@@ -1030,9 +1099,66 @@ private struct SiloPlayerView: View {
         }
     }
 
+    private func observePlayback(_ result: SiloPlaybackSession) {
+        let observedPlayer = player
+        timeObserver = observedPlayer.addPeriodicTimeObserver(forInterval: CMTime(seconds: 10, preferredTimescale: 1_000),
+                                                      queue: .main) { [weak observedPlayer] time in
+            Task { @MainActor in
+                guard player === observedPlayer, !didClose, !isChangingPlaybackPlan, markerSeek == nil,
+                      player.timeControlStatus == .playing, time.seconds.isFinite else { return }
+                hasPlayed = true
+                await reportProgress(result, playerSeconds: time.seconds, paused: false)
+            }
+        }
+        if episodeBrowserRequest != nil {
+            previewObserver = observedPlayer.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10),
+                                                              queue: .main) { [weak observedPlayer] time in
+                MainActor.assumeIsolated {
+                    guard player === observedPlayer, !didClose else { return }
+                    if time.seconds.isFinite { lastObservedPlayerSeconds = time.seconds }
+                    updateEpisodePreview()
+                }
+            }
+        }
+        pauseObservation = observedPlayer.observe(\.timeControlStatus, options: [.initial, .new]) { observed, _ in
+            let status = observed.timeControlStatus
+            Task { @MainActor in
+                guard player === observed, !didClose else { return }
+                #if os(iOS)
+                transportStatus = status
+                if status == .paused { actionChrome.reveal() }
+                #endif
+                guard finishedEpisode == nil, pendingEpisodeAdvance == nil,
+                      !isChangingPlaybackPlan, markerSeek == nil else { return }
+                if status == .playing {
+                    hasPlayed = true
+                    if let occurrence = watchingOccurrence { stillWatching.enter(occurrence, viewerSelected: viewerSelected) }
+                }
+                if status == .paused, hasPlayed {
+                    let position = player.currentTime().seconds
+                    if !isPreparing, let occurrence = watchingOccurrence,
+                       let duration = player.currentItem?.duration.seconds, duration.isFinite, position < duration - 0.1 {
+                        stillWatching.noteActivity(in: occurrence)
+                    }
+                    await reportProgress(result, playerSeconds: position, paused: true)
+                }
+            }
+        }
+    }
+
+    private func removePlaybackObservers() {
+        pauseObservation = nil
+        if let markerObserver { player.removeTimeObserver(markerObserver) }
+        markerObserver = nil
+        if let previewObserver { player.removeTimeObserver(previewObserver) }
+        previewObserver = nil
+        if let timeObserver { player.removeTimeObserver(timeObserver) }
+        timeObserver = nil
+    }
+
     private var isChangingPlaybackPlan: Bool {
         qualityOperation != nil || audioOperation != nil || subtitleChange != nil ||
-            remoteSubtitleRefresh != nil || credentialRenewal != nil
+            remoteSubtitleRefresh != nil || credentialRenewal != nil || localReanchorOperation != nil
     }
 
     private func reportProgress(_ playback: SiloPlaybackSession, playerSeconds: Double, paused: Bool) async {
@@ -1226,18 +1352,29 @@ private struct SiloPlayerView: View {
     }
 
     private func install(_ plan: SiloPlaybackPlan, autoPlay: Bool, subtitle track: SiloSubtitleTrack?,
-                         remembering intent: SiloSeriesSubtitleIntent? = nil) async {
+                         remembering intent: SiloSeriesSubtitleIntent? = nil, preparedPlayer: AVPlayer? = nil) async {
         isPreparing = true
         errorMessage = nil
         itemObservation = nil
         speedDurationObservation = nil
         defaultSpeedObservation = nil
         videoSpeedOptions = []
-        let item = AVPlayerItem(url: plan.url)
+        let item = preparedPlayer?.currentItem ?? AVPlayerItem(url: plan.url)
         clearEpisodePreview()
         lastObservedPlayerSeconds = nil
         activePlan = plan
-        player.replaceCurrentItem(with: item)
+        if let preparedPlayer, preparedPlayer.currentItem === item {
+            let previousPlayer = player
+            removePlaybackObservers()
+            preparedPlayer.volume = previousPlayer.volume
+            preparedPlayer.isMuted = previousPlayer.isMuted
+            preparedPlayer.allowsExternalPlayback = previousPlayer.allowsExternalPlayback
+            previousPlayer.pause()
+            player = preparedPlayer
+            previousPlayer.replaceCurrentItem(with: nil)
+        } else {
+            player.replaceCurrentItem(with: item)
+        }
         player.defaultRate = PlaybackVideoSpeedSelection.shared.speed.rawValue
         selectSubtitle(track, for: plan, remembering: intent)
         itemObservation = item.observe(\.status, options: [.initial, .new]) { observed, _ in
@@ -1275,6 +1412,7 @@ private struct SiloPlayerView: View {
             let start = CMTime(seconds: plan.startSeconds, preferredTimescale: 1_000)
             _ = await player.seek(to: start, toleranceBefore: .zero, toleranceAfter: .zero)
         }
+        if preparedPlayer != nil, !didClose, let playback { observePlayback(playback) }
         if autoPlay, !didClose { player.play() }
     }
 
@@ -1703,6 +1841,7 @@ private struct SiloPlayerView: View {
         if let occurrence = watchingOccurrence { stillWatching.cancel(occurrence) }
         pendingEpisodeAdvance = nil
         qualityOperation?.cancel()
+        localReanchorOperation?.cancel()
         audioOperation?.cancel()
         subtitleOperation?.cancel()
         subtitleChange?.cancel()
@@ -1717,17 +1856,11 @@ private struct SiloPlayerView: View {
         itemObservation = nil
         speedDurationObservation = nil
         defaultSpeedObservation = nil
-        pauseObservation = nil
         markerSeek?.cancel()
-        if let markerObserver { player.removeTimeObserver(markerObserver) }
-        markerObserver = nil
+        removePlaybackObservers()
         markerPrompt = nil
         creditNextUp = nil
-        if let previewObserver { player.removeTimeObserver(previewObserver) }
-        previewObserver = nil
         if !requireConfirmedStop { clearEpisodePreview() }
-        if let timeObserver { player.removeTimeObserver(timeObserver) }
-        timeObserver = nil
         let position = finishedPlayerSeconds ?? finishedEpisode?.playerSeconds
             ?? (hasPlayed ? player.currentTime().seconds : nil)
         player.pause()

@@ -1751,6 +1751,107 @@ final class SiloPlaybackTests: XCTestCase {
         ])
     }
 
+    #if os(iOS)
+    func testOrdinarySiloReanchorAdoptsOnlyAValidatedSameFileAndTrackReplacement() async throws {
+        actor Requests {
+            private(set) var targets: [Double] = []
+            func push(_ position: Double) -> Int {
+                targets.append(position)
+                return targets.count
+            }
+        }
+        let requests = Requests()
+        let title = try JSONDecoder().decode(SiloTitle.self, from: Data("""
+        {"content_id":"chapter-movie","title":"Movie","type":"movie","versions":[
+          {"file_id":"4598","chapters":[{"title":"Earlier","start_seconds":70}]}
+        ]}
+        """.utf8))
+        @Sendable func playbackPlan(file: String, revision: Int, start: Double, offset: Double, status: Int) -> (Data, Int) {
+            Self.json("""
+            {"outcome":"playable","session_id":"session-1","playback_plan":{
+              "delivery":"server_remux_hls","plan_id":"seek-\(revision)","plan_attempt_key":"key-\(revision)",
+              "effective_media_file_id":"\(file)",
+              "selected_tracks":{"audio":{"id":"file:4598:audio:1","index":1},"subtitle":{"id":"file:4598:subtitle:3","index":3}},
+              "stream":{"url":"/api/v2/stream/session-1/chapter.m3u8?silo_transport=seek-\(revision)","container":"hls"},
+              "source":{"duration_seconds":180},
+              "timeline":{"timeline_offset_seconds":\(offset),"player_start_seconds":\(start),"can_seek_anywhere":false}
+            }}
+            """, status: status)
+        }
+        let client = makeClient { request in
+            switch request.url?.path {
+            case "/moon/api/v2/auth/login":
+                return Self.authentication
+            case "/moon/api/v2/playback/capabilities":
+                return Self.json("""
+                {"allowed":true,"protocol_versions":[3],"installation_id":"install-1","features":["seek_reanchor_v1"]}
+                """)
+            case "/moon/api/v2/playback/start":
+                let body = try Self.body(request)
+                let context = try XCTUnwrap(body["client_playback_context"] as? [String: Any])
+                let deliveries = try XCTUnwrap(context["deliveries"] as? [String: [String: Any]])
+                XCTAssertEqual(deliveries["hls"]?["features"] as? [String], ["hls_transport_marker_v1"])
+                return playbackPlan(file: "4598", revision: 0, start: 4, offset: 81, status: 201)
+            case "/moon/api/v2/playback/session-1/replan":
+                XCTAssertEqual(request.value(forHTTPHeaderField: "X-Profile-Id"), "family")
+                let body = try Self.body(request)
+                XCTAssertEqual(body["operation"] as? String, "seek_reanchor")
+                XCTAssertEqual(body["failed_plan_id"] as? String, "seek-0")
+                XCTAssertEqual(body["plan_attempt_key"] as? String, "key-0")
+                let tracks = try XCTUnwrap(body["selected_tracks"] as? [String: [String: Any]])
+                XCTAssertEqual(tracks["audio"]?["id"] as? String, "file:4598:audio:1")
+                XCTAssertEqual(tracks["subtitle"]?["index"] as? Int, 3)
+                let position = try XCTUnwrap(body["position_seconds"] as? Double)
+                let attempt = await requests.push(position)
+                return playbackPlan(file: attempt == 2 ? "wrong-file" : "4598", revision: attempt,
+                                    start: 2, offset: position - 2, status: 200)
+            default:
+                return try Self.unexpected(request)
+            }
+        }
+        try await open(client)
+        let session = try await client.startPlayback(title, startSeconds: 85)
+        let original = session.plan
+        XCTAssertEqual(original.ordinaryReanchorDuration, 180)
+        XCTAssertNil(original.roomReanchorDuration)
+
+        do {
+            _ = try await session.reanchorLocalPlayback(to: 70, for: original) { candidate in
+                XCTAssertEqual(candidate.sourcePosition(candidate.startSeconds), 70)
+                throw SiloClientError.playbackUnavailable
+            }
+            XCTFail("A replacement with no playable first frame must preserve the original plan.")
+        } catch SiloClientError.playbackUnavailable {}
+        let originalChapters = try await session.chapters(for: original)
+        XCTAssertEqual(originalChapters.map(\.start), [70])
+
+        do {
+            _ = try await session.reanchorLocalPlayback(to: 70, for: original) { _ in
+                XCTFail("An unexpected file must never reach the player preparation stage.")
+            }
+            XCTFail("A reanchor may only keep the exact playing edition.")
+        } catch SiloClientError.invalidResponse {}
+        let replacement = try await session.reanchorLocalPlayback(to: 70, for: original) { candidate in
+            XCTAssertEqual(candidate.fileID, original.fileID)
+            XCTAssertEqual(candidate.selectedAudioID, original.selectedAudioID)
+            XCTAssertEqual(candidate.sourcePosition(candidate.startSeconds), 70)
+        }
+        XCTAssertEqual(replacement.timelineOffset, 68)
+        XCTAssertEqual(replacement.ordinaryReanchorDuration, 180)
+        XCTAssertNil(replacement.roomReanchorDuration)
+        let targets = await requests.targets
+        XCTAssertEqual(targets, [70, 70, 70])
+
+        await client.clearProfile()
+        do {
+            _ = try await session.reanchorLocalPlayback(to: 40, for: replacement) { _ in
+                XCTFail("A retired profile cannot prepare replacement media.")
+            }
+            XCTFail("The old authorized session must be fenced.")
+        } catch is CancellationError {}
+    }
+    #endif
+
     private func makeClient(transport: @escaping SiloClient.Transport) -> SiloClient {
         SiloClient(baseURL: URL(string: "https://silo.example/moon")!, deviceID: "fixture-1", transport: transport)
     }
