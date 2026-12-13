@@ -59,6 +59,8 @@ struct HomeLayout {
         var genreOptions: FederatedHomeGenres.Options?
         var studioOptions: HomeStudioShelf.Options?
         var seasonalHomePreferences: SeasonalHomePreferences?
+        var syncsSeasonalPreferences: Bool?
+        var pendingSeasonalPreferences: MoonbaseSeasonalPreferences?
         var imageTypes: [String: String]?
         var syncsRowImages: Bool?
         var moonbaseRowImageTypes: String?
@@ -164,7 +166,41 @@ struct HomeLayout {
     }
 
     mutating func setSeasonalHomePreferences(_ preferences: SeasonalHomePreferences, accountID: String) {
+        let previous = seasonalHomePreferences(accountID: accountID)
         accounts[accountID, default: AccountLayout()].seasonalHomePreferences = preferences
+        queueSeasonalPreferences(.init(country: previous.country == preferences.country ? nil : preferences.country,
+                                       allYear: previous.allYear == preferences.allYear ? nil : preferences.allYear,
+                                       hiddenHolidays: previous.hiddenHolidays == preferences.hiddenHolidays ? nil : preferences.hiddenHolidays),
+                                 accountID: accountID)
+    }
+
+    func syncsSeasonalPreferences(accountID: String) -> Bool { accounts[accountID]?.syncsSeasonalPreferences == true }
+
+    mutating func setSyncsSeasonalPreferences(_ enabled: Bool, accountID: String) {
+        accounts[accountID, default: AccountLayout()].syncsSeasonalPreferences = enabled ? true : nil
+        if !enabled { accounts[accountID]?.pendingSeasonalPreferences = nil }
+    }
+
+    func pendingSeasonalPreferences(accountID: String) -> MoonbaseSeasonalPreferences {
+        accounts[accountID]?.pendingSeasonalPreferences ?? .init()
+    }
+
+    mutating func applySyncedSeasonalPreferences(_ remote: MoonbaseSeasonalPreferences,
+                                                  confirming changes: MoonbaseSeasonalPreferences, accountID: String) {
+        guard syncsSeasonalPreferences(accountID: accountID), pendingSeasonalPreferences(accountID: accountID) == changes else { return }
+        var preferences = seasonalHomePreferences(accountID: accountID)
+        preferences.country = remote.country ?? preferences.country
+        preferences.allYear = remote.allYear ?? preferences.allYear
+        preferences.hiddenHolidays = remote.hiddenHolidays ?? preferences.hiddenHolidays
+        accounts[accountID, default: AccountLayout()].seasonalHomePreferences = preferences
+        if let value = remote.enabled { setEnabled(value, row: Self.seasonal, accountID: accountID) }
+        accounts[accountID]?.pendingSeasonalPreferences = nil
+    }
+
+    private mutating func queueSeasonalPreferences(_ changes: MoonbaseSeasonalPreferences, accountID: String) {
+        guard !changes.isEmpty, syncsSeasonalPreferences(accountID: accountID) else { return }
+        let pending = pendingSeasonalPreferences(accountID: accountID).updating(changes)
+        accounts[accountID]?.pendingSeasonalPreferences = pending
     }
 
     func rows(defaults: [String], accountID: String) -> [String] {
@@ -311,6 +347,9 @@ struct HomeLayout {
     }
 
     mutating func setEnabled(_ enabled: Bool, row: String, accountID: String) {
+        if row == Self.seasonal && isEnabled(row: row, accountID: accountID) != enabled {
+            queueSeasonalPreferences(.init(enabled: enabled), accountID: accountID)
+        }
         if requiresOptIn(row) {
             var current = accounts[accountID, default: AccountLayout()].explicitlyEnabled ?? []
             if enabled { current.insert(row) } else { current.remove(row) }

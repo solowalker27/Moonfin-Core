@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 
 enum MoonbaseHomeDeviceProfile: String {
@@ -12,10 +13,11 @@ enum MoonbaseHomeDeviceProfile: String {
     }
 }
 
-struct MoonbaseHomeLayoutSnapshot {
+struct MoonbaseHomeLayoutSnapshot: Equatable {
     let profile: MoonbaseHomeDeviceProfile
     let revision: Int64?
     let sections: MoonbaseHomeSections?
+    let seasonal: MoonbaseSeasonalPreferences
 
     init(envelope: Data, profile: MoonbaseHomeDeviceProfile) throws {
         self.profile = profile
@@ -23,6 +25,7 @@ struct MoonbaseHomeLayoutSnapshot {
         revision = MoonbaseHomeJSON.value("lastUpdated", in: settings) as? Int64
         let device = MoonbaseHomeJSON.value(profile.rawValue, in: settings) as? [String: Any]
         sections = try device.flatMap { try MoonbaseHomeSections.fromProfile($0) }
+        seasonal = try MoonbaseSeasonalPreferences.fromProfile(device ?? [:])
     }
 
     func matchesRevision(of current: Self) -> Bool {
@@ -91,6 +94,24 @@ struct MoonbaseHomeSections: Equatable, Sendable {
         return ids.allSatisfy { present.contains($0.lowercased()) }
     }
 
+    func seasonalVisibility() throws -> Bool? {
+        try items().first(where: Self.isSeasonal).flatMap { MoonbaseHomeJSON.boolean("enabled", in: $0) }
+    }
+
+    func updatingSeasonalVisibility(_ enabled: Bool) throws -> Self? {
+        var all = try items()
+        guard let index = all.firstIndex(where: Self.isSeasonal),
+              MoonbaseHomeJSON.boolean("enabled", in: all[index]) != enabled else { return nil }
+        let key = all[index].keys.first { $0.caseInsensitiveCompare("enabled") == .orderedSame } ?? "enabled"
+        all[index][key] = enabled
+        return try Self(all)
+    }
+
+    private static func isSeasonal(_ row: [String: Any]) -> Bool {
+        let kind = MoonbaseHomeJSON.text("kind", in: row)?.lowercased() ?? "builtin"
+        return kind == "builtin" && MoonbaseHomeJSON.text("type", in: row)?.lowercased() == "seasonal"
+    }
+
     private static func sectionID(_ section: [String: Any]) -> String? {
         guard MoonbaseHomeJSON.text("kind", in: section)?.lowercased() == "plugindynamic",
               MoonbaseHomeJSON.text("pluginSource", in: section)?.lowercased() == "custom" else { return nil }
@@ -135,11 +156,48 @@ struct MoonbaseHomeSections: Equatable, Sendable {
     }
 }
 
+struct MoonbaseSeasonalPreferences: Codable, Equatable, Sendable {
+    var enabled: Bool? = nil
+    var country: String? = nil
+    var allYear: Bool? = nil
+    var hiddenHolidays: Set<String>? = nil
+
+    var isEmpty: Bool { self == Self() }
+
+    fileprivate var fields: [String: Any] {
+        var fields: [String: Any] = [:]
+        fields["seasonalRowEnabled"] = enabled
+        fields["seasonalRowCountry"] = country
+        fields["seasonalRowAllYear"] = allYear
+        fields["seasonalRowHiddenHolidays"] = hiddenHolidays?.sorted()
+        return fields
+    }
+
+    static func fromProfile(_ profile: [String: Any]) throws -> Self {
+        let sections = try MoonbaseHomeSections.fromProfile(profile)
+        let hidden = MoonbaseHomeJSON.value("seasonalRowHiddenHolidays", in: profile) as? [Any]
+        let rawCountry = MoonbaseHomeJSON.text("seasonalRowCountry", in: profile)?.lowercased()
+        let country = switch rawCountry {
+        case "auto", "other": rawCountry
+        default: SeasonalHomePreferences.countryCode(rawCountry)
+        }
+        return try Self(enabled: sections?.seasonalVisibility() ?? MoonbaseHomeJSON.boolean("seasonalRowEnabled", in: profile),
+                        country: country, allYear: MoonbaseHomeJSON.boolean("seasonalRowAllYear", in: profile),
+                        hiddenHolidays: hidden.map { Set($0.compactMap { $0 as? String }) })
+    }
+
+    func updating(_ changes: Self) -> Self {
+        Self(enabled: changes.enabled ?? enabled, country: changes.country ?? country,
+             allYear: changes.allYear ?? allYear, hiddenHolidays: changes.hiddenHolidays ?? hiddenHolidays)
+    }
+}
+
 struct MoonbaseHomeSettingsClient {
     enum Endpoint {
         case settings, resolved(MoonbaseHomeDeviceProfile), publish(MoonbaseHomeDeviceProfile, MoonbaseHomeSections)
         case publishRowImages(MoonbaseHomeDeviceProfile, MoonbaseHomeRowImages)
         case publishRatingSources(MoonbaseHomeDeviceProfile, [NativeMediaBarRatingSource])
+        case publishSeasonalPreferences(MoonbaseHomeDeviceProfile, MoonbaseSeasonalPreferences, MoonbaseHomeSections?)
     }
 
     struct Receipt {
@@ -167,6 +225,10 @@ struct MoonbaseHomeSettingsClient {
             request = try profileRequest(profile, fields: [MoonbaseHomeRowImages.field: images.wire])
         case .publishRatingSources(let profile, let sources):
             request = try profileRequest(profile, fields: ["mediaBarMdblistRatingSources": sources.map(\.rawValue)])
+        case .publishSeasonalPreferences(let profile, let preferences, let sections):
+            var fields = preferences.fields
+            fields["homeSections"] = try sections?.items()
+            request = try profileRequest(profile, fields: fields)
         }
         if let authorization = request.value(forHTTPHeaderField: "Authorization"), authorization.hasPrefix("Emby ") {
             request.setValue("MediaBrowser " + authorization.dropFirst("Emby ".count), forHTTPHeaderField: "Authorization")
@@ -177,6 +239,45 @@ struct MoonbaseHomeSettingsClient {
     private func profileRequest(_ profile: MoonbaseHomeDeviceProfile, fields: [String: Any]) throws -> URLRequest {
         let body = try JSONSerialization.data(withJSONObject: ["profile": fields, "clientId": "moonfin-native-apple"])
         return try connection.request(path: ["Moonfin", "Settings", "Profile", profile.rawValue], method: "POST", body: body)
+    }
+
+    @MainActor
+    func synchronizeSeasonalPreferences(profile: MoonbaseHomeDeviceProfile = .current,
+                                        changes: MoonbaseSeasonalPreferences,
+                                        canPublish: () -> Bool) async throws -> MoonbaseSeasonalPreferences {
+        guard !changes.isEmpty else { return try await resolvedSeasonalPreferences(profile).preferences }
+        let initial = try await snapshot(profile)
+        let resolved = try await resolvedSeasonalPreferences(profile)
+        let expected = resolved.preferences.updating(changes)
+        if expected == resolved.preferences { return resolved.preferences }
+
+        let sections = try changes.enabled.flatMap { enabled in
+            try (initial?.sections ?? resolved.sections)?.updatingSeasonalVisibility(enabled)
+        }
+        guard initial.map({ ($0.revision ?? 0) > 0 }) != false,
+              initial == (try await snapshot(profile)) else { throw MoonbaseHomeSyncError.changed }
+        if sections != nil && initial?.sections == nil {
+            guard resolved.sections == (try await resolvedSeasonalPreferences(profile).sections) else {
+                throw MoonbaseHomeSyncError.changed
+            }
+        }
+        try Task.checkCancellation()
+        guard canPublish() else { throw CancellationError() }
+        let reply = try MoonbaseHomeJSON.object(await connection.send(request(.publishSeasonalPreferences(profile, changes, sections))))
+        guard MoonbaseHomeJSON.boolean("success", in: reply) == true else { throw MediaServerError.invalidResponse }
+        let confirmed = try await resolvedSeasonalPreferences(profile).preferences
+        guard confirmed.updating(changes) == confirmed else { throw MoonbaseHomeSyncError.unconfirmedSeasonal }
+        return confirmed
+    }
+
+    private func resolvedSeasonalPreferences(_ profile: MoonbaseHomeDeviceProfile) async throws
+        -> (preferences: MoonbaseSeasonalPreferences, sections: MoonbaseHomeSections?) {
+        do {
+            let raw = try MoonbaseHomeJSON.object(await connection.send(request(.resolved(profile))))
+            return try (MoonbaseSeasonalPreferences.fromProfile(raw), MoonbaseHomeSections.fromProfile(raw))
+        } catch MediaServerError.http(404) {
+            return (.init(), nil)
+        }
     }
 
     @MainActor
@@ -272,12 +373,13 @@ struct MoonbaseHomeSettingsClient {
 }
 
 private enum MoonbaseHomeSyncError: LocalizedError {
-    case changed, unconfirmed
+    case changed, unconfirmed, unconfirmedSeasonal
 
     var errorDescription: String? {
         switch self {
         case .changed: "The server’s Home layout changed during sync. Try again to use its latest layout."
         case .unconfirmed: "Moonbase couldn’t confirm the new rows. Sync again to check its current layout."
+        case .unconfirmedSeasonal: "Moonbase couldn’t confirm the seasonal settings."
         }
     }
 }
@@ -298,5 +400,11 @@ enum MoonbaseHomeJSON {
         guard let token = value(key, in: object) as? String else { return nil }
         let stripped = token.trimmingCharacters(in: .whitespacesAndNewlines)
         return stripped.isEmpty ? nil : stripped
+    }
+
+    static func boolean(_ key: String, in object: [String: Any]) -> Bool? {
+        guard let number = value(key, in: object) as? NSNumber,
+              CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+        return number.boolValue
     }
 }

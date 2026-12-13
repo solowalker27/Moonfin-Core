@@ -455,6 +455,10 @@ The runner builds Moonbase for Jellyfin 10.10.7 and supplies two synthetic XMLTV
 
 Run `python3 native-apple/Integration/run-moonbase-incomplete-recordings-fixture.py jellyfin` and `python3 native-apple/Integration/run-moonbase-incomplete-recordings-fixture.py emby`. Set `TEST_RUNNER_MOONFIN_JELLYFIN_INCOMPLETE_URL` and `TEST_RUNNER_MOONFIN_EMBY_INCOMPLETE_URL` to the printed addresses for `MoonbaseIncompleteRecordingsUITests`. The fixtures verify scoped DVR badges and confirmation of Keep as Complete for exactly one recording after the app rechecks the viewer’s permissions and the recording’s current state.
 
+## Seasonal Home settings sync
+
+Run `python3 native-apple/Integration/run-seasonal-home-settings-fixture.py` and set `TEST_RUNNER_MOONFIN_SEASONAL_HOME_SYNC_URL` to the printed address for `MoonbaseHomeSettingsUITests/testSeasonalPreferencesOptInAndRetryWithoutOverwritingOtherFields`. The signed iPhone test opts in per profile, pulls the server settings, encounters a concurrent revision, retries a single-field edit, and syncs the enabled seasonal row without changing the other Home rows.
+
 ## Live TV channel selection and favorites
 
 Run `python3 native-apple/Integration/run-live-channel-picker-fixture.py jellyfin` and `python3 native-apple/Integration/run-live-channel-picker-fixture.py emby`. Set `TEST_RUNNER_MOONFIN_JELLYFIN_CHANNEL_FIXTURE_URL` and `TEST_RUNNER_MOONFIN_EMBY_CHANNEL_FIXTURE_URL` to their printed addresses for the signed iPhone channel-picker tests. Run a separate Jellyfin fixture with `--reject-close` and set `TEST_RUNNER_MOONFIN_FAILED_CHANNEL_CLOSE_URL` for the tuner refusal case.

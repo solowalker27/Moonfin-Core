@@ -97,6 +97,83 @@ final class MoonbaseHomeSettingsTests: XCTestCase {
         XCTAssertEqual(restored.importMoonbaseRows(incoming, accountID: other), 1)
     }
 
+    // test/data/services/plugin_sync_seasonal_row_test.dart
+    func testSeasonalProfileDecodesItsFourWireFieldsAndPrefersAnExplicitBuiltinRow() throws {
+        let remote = try MoonbaseSeasonalPreferences.fromProfile([
+            "SeasonalRowEnabled": true, "seasonalRowCountry": " ca ", "seasonalRowAllYear": false,
+            "seasonalRowHiddenHolidays": ["pride", "easter", "futureHoliday", "pride"],
+            "homeSections": [["kind": "builtin", "type": "seasonal", "enabled": false, "order": 4]]
+        ])
+        XCTAssertEqual(remote, .init(enabled: false, country: "CA", allYear: false,
+                                     hiddenHolidays: ["pride", "easter", "futureHoliday"]))
+        let absent = try MoonbaseSeasonalPreferences.fromProfile([
+            "seasonalRowEnabled": true, "seasonalRowCountry": "everywhere", "seasonalRowAllYear": 1,
+            "homeSections": [["kind": "builtin", "type": "resume", "enabled": true]],
+            "seasonalRowHiddenHolidays": []
+        ])
+        XCTAssertEqual(absent, .init(enabled: true, hiddenHolidays: []))
+        XCTAssertEqual(try MoonbaseSeasonalPreferences.fromProfile(["seasonalRowCountry": " Other "]).country, "other")
+    }
+
+    func testSeasonalPublicationUsesTheOwnedMobileProfileAndPreservesEveryOtherLayoutEntry() throws {
+        let owner = session(.jellyfin)
+        let other: [String: Any] = ["type": "future", "order": 2, "unknown": ["keep"]]
+        let row: [String: Any] = ["kind": "builtin", "type": "seasonal", "enabled": false, "order": 7, "unknown": "keep"]
+        let layout = try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: JSONSerialization.data(withJSONObject: [
+            "lastUpdated": 100, "mobile": ["homeSections": [other, row]]
+        ]), profile: .mobile).sections)
+        let edited = try XCTUnwrap(layout.updatingSeasonalVisibility(true))
+        let client = MoonbaseHomeSettingsClient(server: MediaServer(session: owner))
+        let request = try client.request(.publishSeasonalPreferences(.mobile,
+            .init(enabled: true, hiddenHolidays: ["pride", "easter"]), edited))
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertEqual(request.url?.path, "/root/Moonfin/Settings/Profile/mobile")
+        XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains(owner.token) == true)
+        let data = try XCTUnwrap(request.httpBody)
+        let envelope = try MoonbaseHomeJSON.object(data)
+        XCTAssertEqual(Set(envelope.keys), ["profile", "clientId"])
+        let fields = try XCTUnwrap(envelope["profile"] as? [String: Any])
+        XCTAssertEqual(Set(fields.keys), ["seasonalRowEnabled", "seasonalRowHiddenHolidays", "homeSections"])
+        XCTAssertEqual(fields["seasonalRowHiddenHolidays"] as? [String], ["easter", "pride"])
+        let rows = try XCTUnwrap(fields["homeSections"] as? [NSDictionary])
+        XCTAssertEqual(rows.first, other as NSDictionary)
+        XCTAssertEqual(rows.last, row.merging(["enabled": true]) { _, new in new } as NSDictionary)
+    }
+
+    func testSeasonalOptInPreservesLegacyPreferencesAndRejectsAStaleProfileReceipt() throws {
+        let owner = "profile-a", other = "profile-b"
+        var legacy = HomeLayout()
+        legacy.setSeasonalHomePreferences(.init(country: "CA", allYear: true, hiddenHolidays: ["halloween"]), accountID: owner)
+        legacy.setEnabled(true, row: HomeLayout.seasonal, accountID: owner)
+        var layout = HomeLayout(data: legacy.data)
+        let pull = MoonbaseSeasonalPreferences(enabled: false, country: "US", allYear: false, hiddenHolidays: [])
+        XCTAssertFalse(layout.syncsSeasonalPreferences(accountID: owner))
+        layout.applySyncedSeasonalPreferences(pull, confirming: .init(), accountID: owner)
+        XCTAssertEqual(layout.seasonalHomePreferences(accountID: owner).country, "CA")
+        XCTAssertTrue(layout.isEnabled(row: HomeLayout.seasonal, accountID: owner))
+
+        layout.setSyncsSeasonalPreferences(true, accountID: owner)
+        layout.applySyncedSeasonalPreferences(pull, confirming: .init(), accountID: owner)
+        XCTAssertFalse(layout.isEnabled(row: HomeLayout.seasonal, accountID: owner))
+        XCTAssertEqual(layout.seasonalHomePreferences(accountID: owner), .init(country: "US"))
+        layout.setSeasonalHomePreferences(.init(country: "CA"), accountID: owner)
+        let first = layout.pendingSeasonalPreferences(accountID: owner)
+        XCTAssertEqual(first, .init(country: "CA"))
+        layout.setSeasonalHomePreferences(.init(country: "other"), accountID: owner)
+        layout.setEnabled(true, row: HomeLayout.seasonal, accountID: owner)
+
+        var reopened = HomeLayout(data: layout.data)
+        reopened.applySyncedSeasonalPreferences(.init(country: "CA"), confirming: first, accountID: owner)
+        reopened.applySyncedSeasonalPreferences(.init(country: "CA"), confirming: first, accountID: other)
+        XCTAssertEqual(reopened.pendingSeasonalPreferences(accountID: owner), .init(enabled: true, country: "other"))
+        XCTAssertEqual(reopened.seasonalHomePreferences(accountID: owner).country, "other")
+        XCTAssertEqual(reopened.seasonalHomePreferences(accountID: other), .init())
+        reopened.setSyncsSeasonalPreferences(false, accountID: owner)
+        XCTAssertTrue(reopened.pendingSeasonalPreferences(accountID: owner).isEmpty)
+        XCTAssertTrue(reopened.isEnabled(row: HomeLayout.seasonal, accountID: owner))
+        XCTAssertEqual(reopened.seasonalHomePreferences(accountID: owner).country, "other")
+    }
+
     private func envelope(revision: Int64, title: String = "Remote MDBList") throws -> Data {
         let custom: [String: Any] = [
             "kind": "pluginDynamic", "type": "none", "pluginSection": "custom_row_170", "pluginSource": "custom",

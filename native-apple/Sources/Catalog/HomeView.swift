@@ -104,6 +104,12 @@ struct HomeView: View {
         let retry: Int
     }
 
+    private struct SeasonalSyncLoad: Equatable {
+        let context: MoonbaseFeatureContext
+        let changes: MoonbaseSeasonalPreferences
+        let retry: Int
+    }
+
     let catalog: CatalogModel
     let accounts: Accounts
     let allowsFeaturedRotation: Bool
@@ -155,6 +161,7 @@ struct HomeView: View {
     @State private var genrePage: Task<Void, Never>?
     @State private var studioResult: (StudioLoad, [HomeStudioShelf.Card])?
     @State private var rowImageSyncRetry = 0
+    @State private var seasonalSyncRetry = 0
 
     private var accountID: String { catalog.server?.session.accountID ?? "demo" }
     private var visibility: HomeVisibility { catalog.isDemo ? demoVisibility : HomeVisibility(data: hiddenTitles) }
@@ -489,7 +496,7 @@ struct HomeView: View {
                                        supportsSettingsSync: status.installed != false && status.syncEnabled != false)
     }
 
-    private var rowImageSyncContext: MoonbaseFeatureContext? {
+    private var homeSettingsSyncContext: MoonbaseFeatureContext? {
         guard !kidsModePolicy.enabled, let context = featureContext, accounts.active == context.session,
               let status = externalCharts.currentAvailability(for: context),
               status.installed != false, status.syncEnabled != false else { return nil }
@@ -498,7 +505,7 @@ struct HomeView: View {
 
     private var rowImageSyncLoad: RowImageSyncLoad? {
         guard scenePhase == .active, layout.syncsRowImages(accountID: accountID),
-              let context = rowImageSyncContext else { return nil }
+              let context = homeSettingsSyncContext else { return nil }
         return RowImageSyncLoad(context: context, changes: layout.pendingMoonbaseRowImages(accountID: accountID),
                                 retry: rowImageSyncRetry)
     }
@@ -515,6 +522,23 @@ struct HomeView: View {
         } catch {
             // Local choices and pending edits remain available during downtime.
         }
+    }
+
+    private var seasonalSyncLoad: SeasonalSyncLoad? {
+        guard scenePhase == .active, layout.syncsSeasonalPreferences(accountID: accountID),
+              let context = homeSettingsSyncContext else { return nil }
+        return SeasonalSyncLoad(context: context, changes: layout.pendingSeasonalPreferences(accountID: accountID),
+                                retry: seasonalSyncRetry)
+    }
+
+    private func syncSeasonalPreferences(_ load: SeasonalSyncLoad?) async {
+        guard let load, let server = catalog.server, server.session == load.context.session else { return }
+        let client = MoonbaseHomeSettingsClient(server: server, companion: load.context.companion)
+        guard let remote = try? await client.synchronizeSeasonalPreferences(changes: load.changes, canPublish: { seasonalSyncLoad == load }),
+              !Task.isCancelled, seasonalSyncLoad == load else { return }
+        var current = HomeLayout(data: layoutData)
+        current.applySyncedSeasonalPreferences(remote, confirming: load.changes, accountID: load.context.session.accountID)
+        if current.data != layoutData { layoutData = current.data }
     }
 
     private var chartQuery: ExternalChartHome.Query? {
@@ -885,8 +909,9 @@ struct HomeView: View {
                              includesReleaseOptions: calendarAvailability != nil, externalRowsFeature: externalRowsFeature,
                              includesLatestOptions: catalog.server != nil, includesSeasonalOptions: includesSeasonalOptions,
                              includesActivityMerge: true, includesActivityAction: allowsLocalActivityAction,
-                             imageTypeRows: imageTypeRows, allowsRowImageSync: rowImageSyncContext != nil,
+                             imageTypeRows: imageTypeRows, allowsRowImageSync: homeSettingsSyncContext != nil,
                              retryRowImageSync: { rowImageSyncRetry += 1 },
+                             allowsSeasonalSync: homeSettingsSyncContext != nil, retrySeasonalSync: { seasonalSyncRetry += 1 },
                              latestSettingsAccounts: accounts, onLatestSettingsSaved: {
                                  cancelLatestPages()
                                  recentShelves.removeAll()
@@ -951,6 +976,7 @@ struct HomeView: View {
         .task(id: discoverContext) { await externalCharts.discover(context: discoverContext) }
         .task(id: chartQuery) { await externalCharts.load(chartQuery) }
         .task(id: rowImageSyncLoad) { await syncRowImages(rowImageSyncLoad) }
+        .task(id: seasonalSyncLoad) { await syncSeasonalPreferences(seasonalSyncLoad) }
         .task(id: seasonalQuery) { await loadSeasonalHome(seasonalQuery) }
         .task(id: gameLibraryDiscovery) {
             if let client = gamesClient(for: gameLibraryDiscovery) { await gamesHome.discover(client: client) }
@@ -1332,6 +1358,8 @@ struct HomeLayoutEditor: View {
     var imageTypeRows: [Row] = []
     var allowsRowImageSync = false
     var retryRowImageSync: () -> Void = {}
+    var allowsSeasonalSync = false
+    var retrySeasonalSync: () -> Void = {}
     var latestSettingsAccounts: Accounts? = nil
     var onLatestSettingsSaved: (() async -> Void)? = nil
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
@@ -1436,10 +1464,10 @@ struct HomeLayoutEditor: View {
                         .accessibilityIdentifier("home.recently-released.series-type")
                     }
                 }
-                if includesSeasonalOptions {
+                if includesSeasonalOptions || layout.syncsSeasonalPreferences(accountID: accountID) {
                     Section {
                         NavigationLink {
-                            SeasonalHomeSettingsView(accountID: accountID)
+                            SeasonalHomeSettingsView(accountID: accountID, allowsSync: allowsSeasonalSync, retrySync: retrySeasonalSync)
                         } label: {
                             Label("Seasonal Row", systemImage: "calendar")
                         }

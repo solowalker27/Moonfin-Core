@@ -15,7 +15,7 @@ struct SeasonalHomePreferences: Codable, Equatable, Sendable {
         }
     }
 
-    private static func countryCode(_ value: String?) -> String? {
+    static func countryCode(_ value: String?) -> String? {
         guard let code = value?.trimmingCharacters(in: .whitespacesAndNewlines),
               code.utf8.count == 2,
               code.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) }) else { return nil }
@@ -216,9 +216,12 @@ struct SeasonalHomeClient: Sendable {
 
 struct SeasonalHomeSettingsView: View {
     let accountID: String
+    let allowsSync: Bool
+    let retrySync: () -> Void
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
 
-    private var preferences: SeasonalHomePreferences { HomeLayout(data: layoutData).seasonalHomePreferences(accountID: accountID) }
+    private var layout: HomeLayout { HomeLayout(data: layoutData) }
+    private var preferences: SeasonalHomePreferences { layout.seasonalHomePreferences(accountID: accountID) }
 
     var body: some View {
         Form {
@@ -236,6 +239,23 @@ struct SeasonalHomeSettingsView: View {
                 .accessibilityIdentifier("home.seasonal.country")
                 Toggle("Show All Year", isOn: binding(\.allYear))
                     .accessibilityIdentifier("home.seasonal.all-year")
+            }
+            if allowsSync || layout.syncsSeasonalPreferences(accountID: accountID) {
+                Section {
+                    Toggle("Sync With Moonbase", isOn: Binding {
+                        layout.syncsSeasonalPreferences(accountID: accountID)
+                    } set: { enabled in
+                        var current = layout
+                        current.setSyncsSeasonalPreferences(enabled, accountID: accountID)
+                        layoutData = current.data
+                    })
+                    .accessibilityIdentifier("home.seasonal.sync")
+                    if layout.syncsSeasonalPreferences(accountID: accountID) {
+                        Button("Sync Now", action: retrySync)
+                            .accessibilityIdentifier("home.seasonal.sync-now")
+                            .disabled(!allowsSync)
+                    }
+                }
             }
             Section("Holidays") {
                 ForEach(SeasonalHoliday.allCases) { holiday in
