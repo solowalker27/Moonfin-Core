@@ -39,6 +39,7 @@ final class AchievementFriendsUITests: XCTestCase {
         var cardReads: [String]
         var cardMediaReads: [String]
         var cardFinished: Bool
+        var friendRemovals: [String]
         var writes: [String]
     }
 
@@ -82,6 +83,66 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertEqual(updated.friendAccepts, ["POST /Plugins/AchievementBadges/users/viewer/friends/margaret/accept"])
         XCTAssertEqual(updated.friendReads, Array(repeating: "GET /Plugins/AchievementBadges/users/viewer/friends", count: 2))
         XCTAssertTrue(updated.writes.isEmpty)
+    }
+
+    // Flutter's Requests screen declines incoming and cancels outgoing;
+    // the Friend Card removes an accepted friend with the same plugin route.
+    func testConfirmsDeclineCancelAndRemoveAgainstExactRelationships() async throws {
+        let root = try fixture("MANAGE")
+        let app = openAchievements(at: root.absoluteString)
+        try openFriends(in: app)
+        let prefix = "DELETE /Plugins/AchievementBadges/users/viewer/friends/"
+        let declineID = String(repeating: "e", count: 32)
+        let cancelID = String(repeating: "f", count: 32)
+        let removeID = String(repeating: "d", count: 32)
+        let decline = app.buttons["achievements.friends.decline." + declineID].firstMatch
+        reveal(decline, in: app)
+        try XCTUnwrap(decline.isHittable ? decline : nil, "Missing Decline action").tap()
+        let declined = app.alerts["Decline friend request?"]
+        XCTAssertTrue(declined.waitForExistence(timeout: 5))
+        declined.buttons["Cancel"].tap()
+        let before = try await receipt(at: root)
+        XCTAssertTrue(before.friendRemovals.isEmpty)
+        decline.tap()
+        declined.buttons["Decline"].tap()
+        XCTAssertTrue(decline.waitForNonExistence(timeout: 8), app.debugDescription)
+
+        let cancel = app.buttons["achievements.friends.cancel." + cancelID].firstMatch
+        reveal(cancel, in: app)
+        XCTAssertTrue(cancel.isHittable)
+        cancel.tap()
+        let cancelled = app.alerts["Cancel friend request?"]
+        XCTAssertTrue(cancelled.waitForExistence(timeout: 5))
+        cancelled.buttons["Cancel"].tap()
+        let declinedState = try await receipt(at: root)
+        XCTAssertEqual(declinedState.friendRemovals, [prefix + declineID])
+        cancel.tap()
+        cancelled.buttons["Cancel request"].tap()
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["No friend requests."].exists)
+
+        try openCard("Grace", id: removeID, in: app)
+        let remove = app.buttons["achievements.friendCard.remove"].firstMatch
+        reveal(remove, in: app)
+        XCTAssertTrue(remove.isHittable)
+        remove.tap()
+        let removed = app.alerts["Remove friend?"]
+        XCTAssertTrue(removed.waitForExistence(timeout: 5))
+        removed.buttons["Cancel"].tap()
+        let cancelledState = try await receipt(at: root)
+        XCTAssertEqual(cancelledState.friendRemovals, [prefix + declineID, prefix + cancelID])
+        remove.tap()
+        removed.buttons["Remove friend"].tap()
+        XCTAssertTrue(app.navigationBars["Friends"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.buttons["achievements.friends.card." + removeID].exists)
+        XCTAssertTrue(app.buttons["achievements.friends.card." + String(repeating: "a", count: 32)].exists)
+
+        let verified = try await receipt(at: root)
+        XCTAssertEqual(verified.friendRemovals, [prefix + declineID, prefix + cancelID, prefix + removeID])
+        XCTAssertGreaterThanOrEqual(verified.friendReads.count, 7)
+        XCTAssertTrue(verified.friendAccepts.isEmpty)
+        XCTAssertTrue(verified.friendSends.isEmpty)
+        XCTAssertTrue(verified.writes.isEmpty)
     }
 
     // Translates the public part of the Flutter Friend Card detail test.
@@ -221,6 +282,8 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Waiting for you"].exists)
         XCTAssertFalse(app.staticTexts["Sent by you"].exists)
         XCTAssertFalse(app.buttons["achievements.friends.accept.margaret"].exists)
+        XCTAssertFalse(app.buttons["achievements.friends.decline.margaret"].exists)
+        XCTAssertFalse(app.buttons["achievements.friends.cancel.katherine"].exists)
         XCTAssertFalse(app.buttons["achievements.friends.add"].exists)
         back("Achievements", in: app)
         back("Settings", in: app)

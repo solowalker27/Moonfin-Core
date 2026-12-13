@@ -18,6 +18,9 @@ CARD_IDS = {"grace": "d" * 32, "ada": "a" * 32, "private": "c" * 32, "delayed": 
 CARD_PATHS = {CARD_ROOT + user_id + "/summary": name for name, user_id in CARD_IDS.items()}
 CARD_ITEM = "7" * 32
 CARD_ITEM_PATH = "/Users/viewer/Items/" + CARD_ITEM
+MANAGE_IDS = {**CARD_IDS, "margaret": "e" * 32, "katherine": "f" * 32}
+MANAGE_PATHS = {FRIENDS_PATH + "/" + MANAGE_IDS[name]: MANAGE_IDS[name]
+                for name in ("grace", "margaret", "katherine")}
 BARBARA = "b" * 32
 SEND_PATH = FRIENDS_PATH + "/" + BARBARA
 DIRECTORY_IDS = {"ada": "a" * 32, "grace": "d" * 32, "margaret": "e" * 32, "katherine": "f" * 32}
@@ -123,6 +126,8 @@ class Fixture(BaseHTTPRequestHandler):
     friend_sends = []
     generic_user_reads = []
     card_reads = []
+    friend_removals = []
+    removed_friends = set()
     card_media_reads = []
     card_release = Event()
     card_finished = Event()
@@ -173,7 +178,17 @@ class Fixture(BaseHTTPRequestHandler):
 
     do_PUT = record_write
     do_PATCH = record_write
-    do_DELETE = record_write
+    def do_DELETE(self):
+        url = urlsplit(self.path)
+        target = MANAGE_PATHS.get(url.path)
+        if (self.server.friends_mode != "manage" or target is None or url.query or not self.authorized()
+                or int(self.headers.get("Content-Length", "0")) != 0):
+            return self.record_write()
+        with self.lock:
+            changed = target not in self.removed_friends
+            self.removed_friends.add(target)
+            self.friend_removals.append(f"DELETE {url.path}")
+            self.reply({"Success": changed, "Message": "Removed."})
 
     def do_GET(self):
         url = urlsplit(self.path)
@@ -187,7 +202,7 @@ class Fixture(BaseHTTPRequestHandler):
                             "friendAccepts": self.friend_accepts, "directoryReads": self.directory_reads,
                             "friendSends": self.friend_sends, "genericUserReads": self.generic_user_reads,
                             "cardReads": self.card_reads, "cardMediaReads": self.card_media_reads,
-                            "cardFinished": self.card_finished.is_set()})
+                            "cardFinished": self.card_finished.is_set(), "friendRemovals": self.friend_removals})
         elif url.path == "/fixture/release-card":
             self.card_release.set()
             self.reply({})
@@ -215,7 +230,7 @@ class Fixture(BaseHTTPRequestHandler):
             self.reply({}, 401)
         elif url.path == "/Plugins/AchievementBadges/public-config":
             self.reply({"LeaderboardEnabled": False, "ForcePrivacyMode": self.server.stats_mode not in ("ready", "held", "empty")
-                        and self.server.friends_mode != "cards",
+                        and self.server.friends_mode not in ("cards", "manage"),
                         "QuestsEnabled": self.server.quests_mode != "disabled",
                         "FriendsEnabled": self.server.friends_mode != "off",
                         "FriendsDisabledForMe": self.server.friends_mode == "restricted", "FriendsSimpleMode": False})
@@ -233,7 +248,7 @@ class Fixture(BaseHTTPRequestHandler):
             self.friends(url.query)
         elif url.path == DIRECTORY_PATH:
             self.directory(url.query)
-        elif self.server.friends_mode == "cards" and url.path in CARD_PATHS:
+        elif self.server.friends_mode in ("cards", "manage") and url.path in CARD_PATHS:
             self.card(CARD_PATHS[url.path], url.query)
         elif self.server.friends_mode == "cards" and url.path == CARD_ITEM_PATH:
             with self.lock:
@@ -255,7 +270,7 @@ class Fixture(BaseHTTPRequestHandler):
     def friends(self, query):
         with self.lock:
             self.friend_reads.append(f"GET {FRIENDS_PATH}")
-            if query or self.server.friends_mode not in ("ready", "simple", "directory", "directory404", "cards"):
+            if query or self.server.friends_mode not in ("ready", "simple", "directory", "directory404", "cards", "manage"):
                 return self.reply({}, 404)
             payload = {**FRIENDS, "SimpleMode": self.server.friends_mode == "simple"}
             if self.friend_accepts:
@@ -270,6 +285,10 @@ class Fixture(BaseHTTPRequestHandler):
                 payload["Friends"] = [{**row, "UserId": CARD_IDS[row["UserId"]]} for row in FRIENDS["Friends"]]
                 payload["Friends"][0]["NowPlaying"] = {**payload["Friends"][0]["NowPlaying"], "Id": CARD_ITEM}
                 payload["Friends"].append({"UserId": CARD_IDS["delayed"], "UserName": "Delayed Friend", "Online": False})
+            if self.server.friends_mode == "manage":
+                for group in ("Friends", "Incoming", "Outgoing"):
+                    payload[group] = [{**row, "UserId": MANAGE_IDS[row["UserId"]]} for row in FRIENDS[group]
+                                      if MANAGE_IDS[row["UserId"]] not in self.removed_friends]
             if self.friend_sends:
                 payload["Outgoing"].append({"UserId": BARBARA, "UserName": "Barbara"})
             self.reply(payload)
@@ -475,7 +494,7 @@ if __name__ == "__main__":
     scenario.add_argument("--quests", choices=("ready", "held", "disabled", "reroll", "reroll404"))
     scenario.add_argument("--stats", choices=("ready", "held", "privacy", "empty"))
     scenario.add_argument("--shop", choices=("ready", "missing", "activation"))
-    scenario.add_argument("--friends", choices=("ready", "simple", "restricted", "off", "directory", "directory404", "cards"))
+    scenario.add_argument("--friends", choices=("ready", "simple", "restricted", "off", "directory", "directory404", "cards", "manage"))
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         server.quests_mode = args.quests

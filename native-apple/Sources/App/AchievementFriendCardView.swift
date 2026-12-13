@@ -27,12 +27,14 @@ struct AchievementFriendCardView: View {
     let profileScope: AchievementProfileScope
     let friends: AchievementFriendsState
     @Environment(Accounts.self) private var accounts
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.catalogOpenFullDetails) private var openDetails
     @Environment(\.locale) private var locale
     @State private var state = AchievementFriendCardState()
     @State private var open = true
     @State private var loadingMedia = false
     @State private var mediaUnavailable = false
+    @State private var removal: AchievementFriendRemoval?
 
     var body: some View {
         Group {
@@ -48,6 +50,7 @@ struct AchievementFriendCardView: View {
         .onDisappear { open = false }
         .task(id: currentFriend?.person.userID) { await load() }
         .alert("Couldn’t Open Title", isPresented: $mediaUnavailable) { Button("OK", role: .cancel) {} }
+        .friendRemovalAlert($removal) { removal in Task { await remove(removal) } }
     }
 
     private var currentFriend: AchievementFriend? {
@@ -87,6 +90,22 @@ struct AchievementFriendCardView: View {
                     .foregroundStyle(.secondary)
             } else {
                 ProgressView("Loading Profile")
+            }
+            if friends.list?.simpleMode == false && !configuration.friendsAreSimple {
+                Section {
+                    let action = AchievementFriendRemoval.remove(friend.person)
+                    Button("Remove friend", role: .destructive) { removal = action }
+                        .disabled(!friends.canRemove(action, configuration: configuration))
+                        .accessibilityIdentifier("achievements.friendCard.remove")
+                }
+            }
+            if friends.isRemoving {
+                ProgressView("Updating Friends")
+            } else if friends.needsRefresh {
+                Section {
+                    Text("Moonfin couldn’t confirm the change. Refresh Friends to check its status.")
+                    Button("Try Again") { Task { await refreshFriends() } }
+                }
             }
         }
     }
@@ -135,6 +154,20 @@ struct AchievementFriendCardView: View {
             guard configuration.showsPublicProfiles else { return nil }
             return await client.friendCard(person.userID)
         }
+    }
+
+    private var isCurrent: Bool { open && profileScope.allows(in: accounts) }
+
+    private func remove(_ removal: AchievementFriendRemoval) async {
+        guard currentFriend?.person == removal.person else { return }
+        if await friends.remove(removal, client: client, configuration: configuration, whileCurrent: { isCurrent }), isCurrent {
+            dismiss()
+        }
+    }
+
+    private func refreshFriends() async {
+        await friends.load(client: client, configuration: configuration, whileCurrent: { isCurrent })
+        if isCurrent, currentFriend == nil { dismiss() }
     }
 
     private func openMedia(_ id: String) async {

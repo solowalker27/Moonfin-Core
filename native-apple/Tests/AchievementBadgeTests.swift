@@ -358,6 +358,108 @@ final class AchievementBadgeTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testEveryRelationshipRemovalUsesAConfirmedExactDeleteBetweenAuthorizedListReads() async throws {
+        let config = try decode(AchievementConfiguration.self, "{}")
+        let list = try decode(AchievementFriendsList.self, Self.removalListJSON)
+        let actions: [AchievementFriendRemoval] = [
+            .decline(try XCTUnwrap(list.incoming.first)), .cancel(try XCTUnwrap(list.outgoing.first)),
+            .remove(try XCTUnwrap(list.friends.first).person),
+        ]
+        for action in actions {
+            let fixture = RemovalTransport(target: action.person.userID)
+            let state = AchievementFriendsState()
+            var jellyfin = client(.jellyfin)
+            jellyfin.transport = { try await fixture.reply(to: $0) }
+            await state.load(client: jellyfin, configuration: config, whileCurrent: { true })
+            XCTAssertTrue(state.canRemove(action, configuration: config))
+            let removed = await state.remove(action, client: jellyfin, configuration: config, whileCurrent: { true })
+            XCTAssertTrue(removed)
+            XCTAssertFalse(state.list?.relatedUserIDs.contains(action.person.id) ?? true)
+            XCTAssertTrue(state.list?.relatedUserIDs.contains("unrelated") ?? false)
+            XCTAssertFalse(state.needsRefresh)
+            XCTAssertFalse(state.canRemove(action, configuration: config))
+            let methods = await fixture.methods
+            XCTAssertEqual(methods, ["GET", "GET", "DELETE", "GET"])
+        }
+    }
+
+    @MainActor
+    func testRemovalDoesNotWriteAfterARelationshipChangeOrClaimSuccessOnAnUnverifiedDelete() async throws {
+        let config = try decode(AchievementConfiguration.self, "{}")
+        let list = try decode(AchievementFriendsList.self, Self.removalListJSON)
+        let incoming = try XCTUnwrap(list.incoming.first)
+        let action = AchievementFriendRemoval.decline(incoming)
+        for mode in [RemovalTransport.Mode.changed, .ambiguous, .simple, .truncatedPreflight, .refused, .unknown, .truncatedReply] {
+            let fixture = RemovalTransport(target: incoming.userID, mode: mode)
+            let state = AchievementFriendsState()
+            var jellyfin = client(.jellyfin)
+            jellyfin.transport = { try await fixture.reply(to: $0) }
+            await state.load(client: jellyfin, configuration: config, whileCurrent: { true })
+            let removed = await state.remove(action, client: jellyfin, configuration: config, whileCurrent: { true })
+            XCTAssertFalse(removed)
+            let methods = await fixture.methods
+            let mayHaveWritten = mode == .refused || mode == .unknown || mode == .truncatedReply
+            XCTAssertEqual(methods.contains("DELETE"), mayHaveWritten)
+            XCTAssertEqual(state.needsRefresh, mayHaveWritten)
+            if mayHaveWritten { XCTAssertEqual(state.list?.incoming.first, incoming) }
+            XCTAssertFalse(state.canRemove(action, configuration: config))
+        }
+    }
+
+    @MainActor
+    func testRemovalBlocksDuplicateAndCompetingWritesAndAbandonsAStaleProfile() async throws {
+        let config = try decode(AchievementConfiguration.self, "{}")
+        let restricted = try decode(AchievementConfiguration.self, #"{"FriendsDisabledForMe":true}"#)
+        let state = AchievementFriendsState()
+        let observed = StatsReads()
+        let started = AsyncStream<Void>.makeStream()
+        let finish = AsyncStream<Data>.makeStream()
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { _ in Data(Self.removalListJSON.utf8) }
+        await state.load(client: jellyfin, configuration: config, whileCurrent: { true })
+        let incoming = try XCTUnwrap(state.list?.incoming.first)
+        let action = AchievementFriendRemoval.decline(incoming)
+        XCTAssertFalse(state.canRemove(action, configuration: restricted))
+        let candidate = try XCTUnwrap(try decode(AchievementFriendDirectory.self, Self.directoryJSON).people.last)
+        jellyfin.transport = { request in
+            await observed.record(request)
+            XCTAssertEqual(request.httpMethod, "GET")
+            started.continuation.yield(())
+            return await finish.stream.first { _ in true } ?? Data()
+        }
+        let current = jellyfin
+        var valid = true
+        let pending = Task { await state.remove(action, client: current, configuration: config, whileCurrent: { valid }) }
+        for await _ in started.stream { break }
+        XCTAssertTrue(state.isRemoving)
+        let duplicate = await state.remove(action, client: current, configuration: config, whileCurrent: { true })
+        XCTAssertFalse(duplicate)
+        await state.accept(incoming, client: current, configuration: config, whileCurrent: { true })
+        let competing = await state.send(candidate, client: current, configuration: config, whileCurrent: { true })
+        XCTAssertEqual(competing, .failed)
+        valid = false
+        finish.continuation.yield(Data(Self.removalListJSON.utf8))
+        finish.continuation.finish()
+        started.continuation.finish()
+        let outcome = await pending.value
+        XCTAssertFalse(outcome)
+        XCTAssertFalse(state.needsRefresh)
+        let routes = await observed.drain()
+        XCTAssertEqual(routes, ["/media/Plugins/AchievementBadges/users/user1/friends"])
+        for invalid in ["USER1", "../target", "", "%2F"] {
+            XCTAssertThrowsError(try current.request(.removeFriend(invalid)))
+        }
+        XCTAssertThrowsError(try client(.plex).request(.removeFriend("target")))
+    }
+
+    fileprivate static let removalListJSON = """
+        {"Friends":[{"UserId":"grace","UserName":"Grace","Online":true},
+                    {"UserId":"unrelated","UserName":"Unrelated","Online":false}],
+         "Incoming":[{"UserId":"margaret","UserName":"Margaret"}],
+         "Outgoing":[{"UserId":"katherine","UserName":"Katherine"}]}
+        """
+
     fileprivate static let cardProfileJSON = """
         {"UserId":"DDDDDDDD-DDDD-DDDD-DDDD-DDDDDDDDDDDD","UserName":"Grace","CustomTitle":"Cinephile",
          "Unlocked":40,"Total":200,"Percentage":20,"Score":900,"BestWatchStreak":14,
@@ -1242,5 +1344,57 @@ private actor DirectoryTransport {
             "Incoming": mode == .incoming ? [person] : [],
             "Outgoing": mode == .pending && sent ? [person] : [],
         ])
+    }
+}
+
+private actor RemovalTransport {
+    enum Mode { case removed, changed, ambiguous, simple, truncatedPreflight, refused, unknown, truncatedReply }
+
+    let target: String
+    let mode: Mode
+    private(set) var methods: [String] = []
+    private var didDelete = false
+
+    init(target: String, mode: Mode = .removed) {
+        self.target = target
+        self.mode = mode
+    }
+
+    func reply(to request: URLRequest) throws -> Data {
+        let method = try XCTUnwrap(request.httpMethod)
+        let path = "/media/Plugins/AchievementBadges/users/user1/friends"
+        XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+        XCTAssertNil(request.url?.query)
+        XCTAssertNil(request.httpBody)
+        methods.append(method)
+        if method == "DELETE" {
+            XCTAssertEqual(request.url?.path, path + "/" + target)
+            didDelete = mode == .removed
+            return Data((mode == .refused ? #"{"Success":false}"# : #"{"Success":true}"#).utf8)
+        }
+        XCTAssertEqual(request.url?.path, path)
+        let original = Data(AchievementBadgeTests.removalListJSON.utf8)
+        guard methods.count > 1 else { return original }
+        if mode == .simple { return Data(#"{"Friends":[],"SimpleMode":true}"#.utf8) }
+        if mode == .truncatedPreflight {
+            return Data(#"{"Friends":[],"Incoming":[{"UserId":"margaret","UserName":"Margaret"}]}"#.utf8)
+        }
+        if mode == .truncatedReply && methods.contains("DELETE") {
+            return Data(#"{"Friends":[],"Incoming":[]}"#.utf8)
+        }
+        var relationships = try XCTUnwrap(JSONSerialization.jsonObject(with: original) as? [String: [[String: Any]]])
+        if mode == .ambiguous, let incoming = relationships["Incoming"]?.first {
+            relationships["Outgoing", default: []].append(incoming)
+        }
+        if mode == .changed, let recipient = relationships["Incoming"]?.first {
+            relationships["Friends", default: []].append(recipient)
+            relationships["Incoming"] = []
+        }
+        if didDelete {
+            for group in ["Friends", "Incoming", "Outgoing"] {
+                relationships[group] = relationships[group]?.filter { $0["UserId"] as? String != target }
+            }
+        }
+        return try JSONSerialization.data(withJSONObject: relationships)
     }
 }

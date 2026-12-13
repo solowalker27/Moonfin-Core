@@ -69,6 +69,16 @@ struct AchievementFriendRequest: Decodable, Equatable, Identifiable, Sendable {
     }
 }
 
+enum AchievementFriendRemoval: Sendable {
+    case decline(AchievementFriendRequest), cancel(AchievementFriendRequest), remove(AchievementFriendRequest)
+
+    var person: AchievementFriendRequest {
+        switch self {
+        case .decline(let person), .cancel(let person), .remove(let person): person
+        }
+    }
+}
+
 struct AchievementFriend: Decodable, Identifiable, Sendable {
     struct Media: Decodable, Sendable {
         let id: String?
@@ -117,6 +127,8 @@ struct AchievementFriendsList: Decodable, Sendable {
     var incoming: [AchievementFriendRequest]
     var outgoing: [AchievementFriendRequest]
     var simpleMode: Bool
+    private var ambiguousUserIDs: Set<String> = []
+    private let hasCompleteRelationships: Bool
     var relatedUserIDs: Set<String> {
         Set(friends.map(\.id)).union(incoming.map(\.id)).union(outgoing.map(\.id))
     }
@@ -127,12 +139,32 @@ struct AchievementFriendsList: Decodable, Sendable {
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        friends = try values.decode([AchievementDecodedRow<AchievementFriend>].self, forKey: .friends).compactMap(\.value)
-        incoming = (try? values.decode([AchievementDecodedRow<AchievementFriendRequest>].self, forKey: .incoming))?
-            .compactMap(\.value) ?? []
-        outgoing = (try? values.decode([AchievementDecodedRow<AchievementFriendRequest>].self, forKey: .outgoing))?
-            .compactMap(\.value) ?? []
+        let friendRows = try values.decode([AchievementDecodedRow<AchievementFriend>].self, forKey: .friends)
+        let incomingRows = try? values.decode([AchievementDecodedRow<AchievementFriendRequest>].self, forKey: .incoming)
+        let outgoingRows = try? values.decode([AchievementDecodedRow<AchievementFriendRequest>].self, forKey: .outgoing)
+        friends = friendRows.compactMap(\.value)
+        incoming = incomingRows?.compactMap(\.value) ?? []
+        outgoing = outgoingRows?.compactMap(\.value) ?? []
         simpleMode = (try? values.decode(Bool.self, forKey: .simpleMode)) ?? false
+        hasCompleteRelationships = friendRows.count == friends.count
+            && incomingRows?.count == incoming.count && outgoingRows?.count == outgoing.count
+        let accepted = Set(friends.map(\.id))
+        let received = Set(incoming.map(\.id))
+        let sent = Set(outgoing.map(\.id))
+        ambiguousUserIDs = accepted.intersection(received.union(sent)).union(received.intersection(sent))
+    }
+
+    func confirms(_ removal: AchievementFriendRemoval) -> Bool {
+        guard hasCompleteRelationships, !simpleMode, !ambiguousUserIDs.contains(removal.person.id) else { return false }
+        switch removal {
+        case .decline(let person): return incoming.contains(person)
+        case .cancel(let person): return outgoing.contains(person)
+        case .remove(let person): return friends.contains { $0.person == person }
+        }
+    }
+
+    func confirmsRemoval(of person: AchievementFriendRequest) -> Bool {
+        hasCompleteRelationships && !simpleMode && !relatedUserIDs.contains(person.id)
     }
 
     mutating func scope(to userID: String, simpleMode: Bool = false) {

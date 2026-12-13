@@ -29,7 +29,7 @@ struct AchievementsClient: Sendable {
     enum Endpoint {
         case publicConfig, loginPing, summary, rank, badges, quests, completion, leaderboard, records, watchClock, serverStats
         case chase(String), recap(AchievementRecapPeriod), rerollQuests(AchievementQuestPeriod)
-        case friends, acceptFriend(String), friendDirectory, sendFriend(String), friendCard(String)
+        case friends, acceptFriend(String), friendDirectory, sendFriend(String), friendCard(String), removeFriend(String)
         case shopCatalog, powerUpInventory, purchasePowerUp(String), activatePowerUp(AchievementPowerUp)
     }
 
@@ -85,13 +85,18 @@ struct AchievementsClient: Sendable {
             }
             path = user + ["friends", id]
             method = "POST"
-        case .acceptFriend(let id):
+        case .acceptFriend(let id), .removeFriend(let id):
             guard AchievementFriendRequest.isValid(id),
                   AchievementFriendRequest.key(for: id) != AchievementFriendRequest.key(for: session.userID) else {
                 throw MediaServerError.invalidURL
             }
-            path = user + ["friends", id, "accept"]
-            method = "POST"
+            if case .acceptFriend = endpoint {
+                path = user + ["friends", id, "accept"]
+                method = "POST"
+            } else {
+                path = user + ["friends", id]
+                method = "DELETE"
+            }
         case .shopCatalog: path = root + ["shop", "catalog"]
         case .powerUpInventory: path = user + ["powerups"]
         case .purchasePowerUp(let id):
@@ -149,6 +154,7 @@ struct AchievementsClient: Sendable {
 
     func acceptFriend(_ id: String) async -> Bool { await friendWrite(.acceptFriend(id)) }
     func sendFriend(_ id: String) async -> Bool { await friendWrite(.sendFriend(id)) }
+    func removeFriend(_ id: String) async -> Bool { await friendWrite(.removeFriend(id)) }
 
     private func friendWrite(_ endpoint: Endpoint) async -> Bool {
         struct Reply: Decodable {

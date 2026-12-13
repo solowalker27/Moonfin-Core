@@ -4,9 +4,12 @@ import SwiftUI
 @Observable
 final class AchievementFriendsState {
     private(set) var list: AchievementFriendsList?
-    private(set) var isAccepting = false
-    private(set) var isSending = false
-    var isUpdating: Bool { isAccepting || isSending }
+    private enum Mutation { case accepting, sending, removing }
+    private var mutation: Mutation?
+    var isAccepting: Bool { mutation == .accepting }
+    var isSending: Bool { mutation == .sending }
+    var isRemoving: Bool { mutation == .removing }
+    var isUpdating: Bool { mutation != nil }
     private(set) var needsRefresh = false
     private var loadID: UUID?
 
@@ -29,8 +32,8 @@ final class AchievementFriendsState {
                 whileCurrent: () -> Bool) async {
         guard whileCurrent(), !Task.isCancelled, canAccept(person, configuration: configuration) else { return }
         loadID = nil
-        isAccepting = true
-        defer { isAccepting = false }
+        mutation = .accepting
+        defer { mutation = nil }
         // A cancelled or incomplete exchange can still have reached the server.
         // Require a fresh list before permitting another acceptance.
         needsRefresh = true
@@ -42,6 +45,39 @@ final class AchievementFriendsState {
         needsRefresh = false
     }
 
+    func canRemove(_ removal: AchievementFriendRemoval, configuration: AchievementConfiguration) -> Bool {
+        configuration.showsFriends && !configuration.friendsAreSimple && !isUpdating && !needsRefresh
+            && list?.confirms(removal) == true
+    }
+
+    func remove(_ removal: AchievementFriendRemoval, client: AchievementsClient, configuration: AchievementConfiguration,
+                whileCurrent: () -> Bool) async -> Bool {
+        guard whileCurrent(), !Task.isCancelled, canRemove(removal, configuration: configuration) else { return false }
+        let person = removal.person
+        mutation = .removing
+        loadID = nil
+        defer { mutation = nil }
+
+        // The plugin's DELETE clears any relationship for the pair. Check
+        // that the exact confirmed relationship still exists before sending it.
+        let refreshed = await client.friends()
+        guard whileCurrent(), !Task.isCancelled else { return false }
+        guard let refreshed else {
+            needsRefresh = true
+            return false
+        }
+        list = refreshed
+        guard refreshed.confirms(removal) else { return false }
+
+        needsRefresh = true
+        guard await client.removeFriend(person.userID), whileCurrent(), !Task.isCancelled,
+              let updated = await client.friends(), whileCurrent(), !Task.isCancelled,
+              updated.confirmsRemoval(of: person) else { return false }
+        list = updated
+        needsRefresh = false
+        return true
+    }
+
     enum SendResult: Equatable { case sent, friends, failed }
 
     func send(_ person: AchievementDirectoryPerson, client: AchievementsClient, configuration: AchievementConfiguration,
@@ -50,9 +86,9 @@ final class AchievementFriendsState {
         guard whileCurrent(), !Task.isCancelled, configuration.showsFriends, !configuration.friendsAreSimple,
               !isUpdating, !needsRefresh, let list, !list.simpleMode, person.id != viewer,
               !list.relatedUserIDs.contains(person.id) else { return .failed }
-        isSending = true
+        mutation = .sending
         loadID = nil
-        defer { isSending = false }
+        defer { mutation = nil }
 
         // Sending to an incoming request would accept it. Recheck both the
         // relationship and the plugin's visibility filter before writing.
@@ -92,6 +128,7 @@ struct AchievementFriendsView: View {
     @State private var pending: AchievementFriendRequest?
     @State private var hasLoaded = false
     @State private var showsConfirmation = false
+    @State private var removal: AchievementFriendRemoval?
 
     var body: some View {
         Group {
@@ -119,6 +156,9 @@ struct AchievementFriendsView: View {
             Button("Cancel", role: .cancel) { pending = nil }
         } message: { person in
             Text("\(person.name) wants to be friends")
+        }
+        .friendRemovalAlert($removal) { removal in
+            Task { _ = await state.remove(removal, client: client, configuration: configuration, whileCurrent: { allowsProfile }) }
         }
     }
 
@@ -160,28 +200,41 @@ struct AchievementFriendsView: View {
                 if !list.incoming.isEmpty {
                     Section("Waiting for you") {
                         ForEach(list.incoming) { person in
-                            Button {
-                                pending = person
-                                showsConfirmation = true
-                            } label: {
-                                LabeledContent(person.name) { Text("Accept") }
+                            HStack {
+                                Text(person.name)
+                                Spacer()
+                                Button("Accept") {
+                                    pending = person
+                                    showsConfirmation = true
+                                }
+                                .disabled(!state.canAccept(person, configuration: configuration))
+                                .accessibilityIdentifier("achievements.friends.accept.\(person.id)")
+                                removalButton(.decline(person), identifier: "achievements.friends.decline.\(person.id)")
                             }
-                            .disabled(!state.canAccept(person, configuration: configuration))
-                            .accessibilityIdentifier("achievements.friends.accept.\(person.id)")
+                            .buttonStyle(.borderless)
                         }
                     }
                 }
                 if !list.outgoing.isEmpty {
                     Section("Sent by you") {
-                        ForEach(list.outgoing) { person in LabeledContent(person.name) { Text("Pending") } }
+                        ForEach(list.outgoing) { person in
+                            HStack {
+                                Text(person.name)
+                                Spacer()
+                                removalButton(.cancel(person), identifier: "achievements.friends.cancel.\(person.id)")
+                            }
+                            .buttonStyle(.borderless)
+                        }
                     }
                 }
             }
             if state.isAccepting {
                 ProgressView("Accepting Friend Request")
+            } else if state.isRemoving {
+                ProgressView("Updating Friends")
             } else if state.needsRefresh {
                 Section {
-                    Text("Moonfin couldn’t confirm the friend request. Refresh Friends to check its status.")
+                    Text("Moonfin couldn’t confirm the change. Refresh Friends to check its status.")
                     Button("Try Again") { Task { await load() } }
                 }
             }
@@ -191,6 +244,12 @@ struct AchievementFriendsView: View {
             }
         }
         .refreshable { await load() }
+    }
+
+    private func removalButton(_ action: AchievementFriendRemoval, identifier: String) -> some View {
+        Button(role: .destructive) { removal = action } label: { action.buttonTitle }
+            .disabled(!state.canRemove(action, configuration: configuration))
+            .accessibilityIdentifier(identifier)
     }
 
     @ViewBuilder
@@ -230,5 +289,45 @@ struct AchievementFriendsView: View {
     private func load() async {
         await state.load(client: client, configuration: configuration, whileCurrent: { allowsProfile })
         if allowsProfile && !Task.isCancelled { hasLoaded = true }
+    }
+}
+
+private extension AchievementFriendRemoval {
+    var buttonTitle: Text {
+        switch self {
+        case .decline: Text("Decline")
+        case .cancel: Text("Cancel request")
+        case .remove: Text("Remove friend")
+        }
+    }
+
+    var confirmationTitle: LocalizedStringKey {
+        switch self {
+        case .decline: "Decline friend request?"
+        case .cancel: "Cancel friend request?"
+        case .remove: "Remove friend?"
+        }
+    }
+
+    var confirmationMessage: LocalizedStringKey {
+        switch self {
+        case .decline(let person): "Decline the friend request from \(person.name)?"
+        case .cancel(let person): "Take back the request you sent to \(person.name)?"
+        case .remove(let person): "Remove \(person.name) from your friends? You can add them again later."
+        }
+    }
+}
+
+extension View {
+    func friendRemovalAlert(_ selection: Binding<AchievementFriendRemoval?>,
+                            confirm: @escaping (AchievementFriendRemoval) -> Void) -> some View {
+        let presented = Binding(get: { selection.wrappedValue != nil }, set: { if !$0 { selection.wrappedValue = nil } })
+        return alert(selection.wrappedValue?.confirmationTitle ?? "Remove friend?", isPresented: presented,
+                     presenting: selection.wrappedValue) { action in
+            Button(role: .destructive) { confirm(action) } label: { action.buttonTitle }
+            Button("Cancel", role: .cancel) {}
+        } message: { action in
+            Text(action.confirmationMessage)
+        }
     }
 }
