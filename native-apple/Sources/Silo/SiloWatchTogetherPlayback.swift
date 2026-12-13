@@ -48,6 +48,9 @@ final class SiloWatchTogetherPlayback: Identifiable {
     @ObservationIgnored private var lastReport = Date.distantPast
     @ObservationIgnored private var lastSessionReport = Date.distantPast
     @ObservationIgnored private var stopped = false
+    @ObservationIgnored private nonisolated(unsafe) var endObserver: NSObjectProtocol?
+    private var preservesEndNotification = false
+    private(set) var reachedEpisodeEnd = false
 
     private enum InitialResume: Equatable {
         case awaitingSource(Double)
@@ -75,6 +78,7 @@ final class SiloWatchTogetherPlayback: Identifiable {
         commanding?.cancel()
         reporting?.cancel()
         requesting?.cancel()
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         if let session {
             Task { try? await session.stop(playerSeconds: nil) }
         }
@@ -99,7 +103,9 @@ final class SiloWatchTogetherPlayback: Identifiable {
                 self.sessionID = id
                 self.displayedPlan = lease.plan
                 self.title = title.title
-                self.player.replaceCurrentItem(with: AVPlayerItem(url: lease.plan.url))
+                let item = AVPlayerItem(url: lease.plan.url)
+                self.player.replaceCurrentItem(with: item)
+                self.observeEnd(of: item, plan: lease.plan)
                 self.status = String(localized: "Waiting for Room")
                 try await self.send(.attach(id))
                 self.beginReports()
@@ -289,6 +295,7 @@ final class SiloWatchTogetherPlayback: Identifiable {
             }
         }
         requestedCommand = command.id
+        reachedEpisodeEnd = false
         applied = nil
         failedSeekCommand = nil
         commanding?.cancel()
@@ -309,10 +316,18 @@ final class SiloWatchTogetherPlayback: Identifiable {
         }
     }
 
+    var canCorrelateEpisodeEnd: Bool {
+        guard !stopped, failure == nil, endObserver != nil, let plan = displayedPlan, let duration = plan.sourceDuration,
+              let item = player.currentItem, matchesSourceEnd(item: item, plan: plan) else { return false }
+        let elapsed = item.currentTime().seconds
+        return reachedEpisodeEnd || (elapsed.isFinite && abs(plan.sourcePosition(elapsed) - duration) <= 2.2)
+    }
+
     @discardableResult
-    func stop() -> Task<Bool, Never> {
+    func stop(preservingEpisodeEnd: Bool = false) -> Task<Bool, Never> {
         if let teardown { return teardown }
         stopped = true
+        preservesEndNotification = preservingEpisodeEnd && !reachedEpisodeEnd
         clearTransportRequest()
         let opening = opening
         opening?.cancel()
@@ -322,12 +337,18 @@ final class SiloWatchTogetherPlayback: Identifiable {
         player.cancelPendingPrerolls()
         player.pause()
         let position = player.currentTime().seconds
-        player.replaceCurrentItem(with: nil)
+        if !preservesEndNotification { clearEndedItem() }
         let session = session
         let displayedPlan = displayedPlan
         let reanchor = reanchoring?.task
         self.session = nil
-        let teardown = Task {
+        let awaitsEndNotification = preservesEndNotification
+        let teardown = Task { [weak self] in
+            if awaitsEndNotification {
+                // A frame can arrive just before AVFoundation delivers the queued end notification.
+                try? await Task.sleep(for: .milliseconds(250))
+                self?.clearEndedItem()
+            }
             // A dispatched start may still return a session after the room moves to the lobby.
             guard await opening?.value != false else { return false }
             guard let session else { return true }
@@ -420,7 +441,43 @@ final class SiloWatchTogetherPlayback: Identifiable {
         player.replaceCurrentItem(with: nil)
         player = replacement
         displayedPlan = plan
+        observeEnd(of: item, plan: plan)
         candidatePlayer = nil
+    }
+
+    private func observeEnd(of item: AVPlayerItem, plan: SiloPlaybackPlan) {
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        endObserver = nil
+        reachedEpisodeEnd = false
+        guard room.role == .host, let identity = SiloEpisodeIdentity(epoch.contentID), identity.season > 0,
+              plan.sourceDuration != nil, plan.fileID.utf8.elementsEqual(epoch.fileID.utf8) else { return }
+        endObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification,
+                                                              object: item, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.recordEpisodeEnd(of: item, plan: plan) }
+        }
+    }
+
+    private func recordEpisodeEnd(of item: AVPlayerItem, plan: SiloPlaybackPlan) {
+        guard !stopped || preservesEndNotification, player.currentItem === item,
+              let sessionID, room.attachedSessionID == sessionID, let applied, applied.id == requestedCommand,
+              applied.playbackState == .playing, let duration = plan.sourceDuration,
+              matchesSourceEnd(item: item, plan: plan) else { return }
+        let position = item.currentTime().seconds
+        guard position.isFinite, abs(plan.sourcePosition(position) - duration) <= 0.5 else { return }
+        reachedEpisodeEnd = true
+    }
+
+    private func matchesSourceEnd(item: AVPlayerItem, plan: SiloPlaybackPlan) -> Bool {
+        let extent = item.duration.seconds
+        guard let duration = plan.sourceDuration, extent.isFinite, extent > 0 else { return false }
+        return abs(plan.sourcePosition(extent) - duration) <= 0.5
+    }
+
+    private func clearEndedItem() {
+        preservesEndNotification = false
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        endObserver = nil
+        player.replaceCurrentItem(with: nil)
     }
 
     private func discardCandidatePlayer() {

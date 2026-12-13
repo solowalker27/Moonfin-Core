@@ -521,6 +521,19 @@ struct SiloWatchTogetherClient: Sendable {
                                                     forProfile: profile)
     }
 
+    func successor(to contentID: String) async throws -> (title: SiloTitle, fileID: String)? {
+        guard let identity = SiloEpisodeIdentity(contentID), identity.season > 0 else { return nil }
+        let current = try await silo.authorizedSeriesEpisode(contentID, seriesID: identity.seriesID, fresh: true, forProfile: profile)
+        guard identity.matches(current), let next = try await silo.nextPlaybackEpisode(after: current, fresh: true,
+              includesSpecials: false, forProfile: profile), let successor = SiloEpisodeIdentity(next.title.id),
+              successor.matches(next.title), successor.seriesKey == identity.seriesKey, successor.season > 0,
+              successor != identity else { return nil }
+        let editions = try await silo.playbackVersions(next.title, fresh: true, forProfile: profile)
+        guard let fileID = editions.first?.id,
+              editions.filter({ $0.id.utf8.elementsEqual(fileID.utf8) }).count == 1 else { return nil }
+        return (next.title, fileID)
+    }
+
     func selectionLabel(_ selection: SiloWatchTogetherRoom.Selection) async throws -> String {
         let detail = try await silo.detail(id: selection.contentID, forProfile: profile)
         guard detail.id.utf8.elementsEqual(selection.contentID.utf8),

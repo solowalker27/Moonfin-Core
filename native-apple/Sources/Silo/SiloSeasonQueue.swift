@@ -139,30 +139,37 @@ extension SiloClient {
         return SiloSeasonPlaybackSelection(episode: episode, mode: choice.mode)
     }
 
-    func nextPlaybackEpisode(after current: SiloTitle, in seasonContext: SiloSeasonScope? = nil,
-                             forProfile profile: ProfileIdentity) async throws -> SiloQueuedEpisode? {
+    func nextPlaybackEpisode(after current: SiloTitle, in seasonContext: SiloSeasonScope? = nil, fresh: Bool = false,
+                             includesSpecials: Bool = true, forProfile profile: ProfileIdentity) async throws -> SiloQueuedEpisode? {
         guard activeProfile == profile else { throw CancellationError() }
         try Task.checkCancellation()
         guard let identity = SiloEpisodeIdentity(current.id), identity.matches(current) else { return nil }
         let scope = seasonContext ?? identity.scope
         guard scope.contains(identity) else { return nil }
 
-        let season = try await playbackQueue(in: scope, forProfile: profile)
-        guard let currentIndex = season.episodes.firstIndex(where: { $0.title.id == current.id }),
-              season.validated(season.episodes[currentIndex]) else { return nil }
+        let season = try await playbackQueue(in: scope, fresh: fresh, forProfile: profile)
+        let episodes = includesSpecials ? season.episodes : regularEpisodes(in: season)
+        guard let currentIndex = episodes.firstIndex(where: { $0.title.id == current.id }),
+              season.validated(episodes[currentIndex]) else { return nil }
 
-        if let next = season.episodes.dropFirst(currentIndex + 1).first {
-            return try await playableQueueEpisode(next, in: season, forProfile: profile)
+        if let next = episodes.dropFirst(currentIndex + 1).first {
+            return try await playableQueueEpisode(next, in: season, fresh: fresh, forProfile: profile)
         }
 
-        let seasons = try await seriesSeasons(id: scope.seriesID, forProfile: profile)
+        let seasons = try await seriesSeasons(id: scope.seriesID, fresh: fresh, forProfile: profile)
         guard let successor = seasons.compactMap(SiloSeasonScope.init)
             .filter({ $0.seriesKey == scope.seriesKey && $0.season > scope.season })
             .min(by: { $0.season < $1.season }) else { return nil }
 
-        let nextSeason = try await playbackQueue(in: successor, forProfile: profile)
-        guard let first = nextSeason.episodes.first(where: { $0.title.hasAiredForPlayback }) else { return nil }
-        return try await playableQueueEpisode(first, in: nextSeason, forProfile: profile)
+        let nextSeason = try await playbackQueue(in: successor, fresh: fresh, forProfile: profile)
+        let nextEpisodes = includesSpecials ? nextSeason.episodes : regularEpisodes(in: nextSeason)
+        guard let first = nextEpisodes.first(where: { $0.title.hasAiredForPlayback }) else { return nil }
+        return try await playableQueueEpisode(first, in: nextSeason, fresh: fresh, forProfile: profile)
+    }
+
+    private func regularEpisodes(in queue: SiloSeasonQueue) -> [SiloSeasonQueue.Episode] {
+        queue.episodes.filter { $0.identity.season == queue.scope.season && $0.identity.season > 0 }
+            .sorted { $0.identity.episode < $1.identity.episode }
     }
 
     func episodeBrowserSeasons(for request: SiloEpisodeBrowserRequest) async throws -> [SiloEpisodeBrowserSeason] {

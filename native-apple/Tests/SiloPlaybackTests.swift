@@ -652,6 +652,120 @@ final class SiloPlaybackTests: XCTestCase {
     }
 
     @MainActor
+    func testStockSiloStagesTheNextOrdinaryEpisodeOnlyAfterNaturalRoomEnd() async throws {
+        try await verifyStockRoomEnd(mode: "natural")
+    }
+
+    @MainActor
+    func testStockSiloLeavesTheEpisodeStagedAfterManualRoomStop() async throws {
+        try await verifyStockRoomEnd(mode: "manual")
+    }
+
+    @MainActor
+    func testStockSiloLeavesTheEpisodeStagedAfterAnAmbiguousNearEndSnapshot() async throws {
+        try await verifyStockRoomEnd(mode: "ambiguous")
+    }
+
+    @MainActor
+    func testStockSiloDoesNotStageASuccessorWhenARoomMovieEnds() async throws {
+        try await verifyStockRoomEnd(mode: "movie")
+    }
+
+    @MainActor
+    private func verifyStockRoomEnd(mode: String) async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_ROOM_NATURAL_END_FIXTURE_URL"],
+              let address = URL(string: input), address.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated stock Silo real-media room finish fixture.")
+        }
+        var enable = try XCTUnwrap(URLComponents(url: address.appendingPathComponent("fixture/watch-together-enable-end"),
+                                                resolvingAgainstBaseURL: false))
+        enable.queryItems = [.init(name: "mode", value: mode)]
+        let (_, enabled) = try await URLSession.shared.data(from: try XCTUnwrap(enable.url))
+        XCTAssertEqual((enabled as? HTTPURLResponse)?.statusCode, 204)
+
+        let host = try await connectSiloRoomParticipant(at: address, role: "host", profileID: "fixture-family", pin: "1234")
+        let guest = try await connectSiloRoomParticipant(at: address, role: "guest", profileID: "fixture-viewer", pin: "2468")
+        defer { guest.retire(); host.retire() }
+        host.create()
+        try await waitForSiloRoom("The host never entered the room.") { host.connection == .connected }
+        guest.join(try XCTUnwrap(host.room?.code))
+        try await waitForSiloRoom("The guest never entered the same room.") { guest.connection == .connected }
+        let titleID = mode == "movie" ? "movie-fixture" : "episode-shared-1-1"
+        let title = try await host.client.silo.detail(id: titleID, forProfile: host.client.profile)
+        let stage = try XCTUnwrap(host.stagingContext)
+        try await host.stage(title: title, fileID: "301", context: stage, isCurrent: { true })
+        try await waitForSiloRoom("The guest never received the selected edition.") { guest.room?.selection?.fileID == "301" }
+        host.startPlayback()
+        try await waitForSiloRoom("The synthetic HLS should play for both members.") {
+            host.playback?.player.timeControlStatus == .playing && guest.playback?.player.timeControlStatus == .playing
+        }
+        let hostPlayer = try XCTUnwrap(host.playback)
+        let guestPlayer = try XCTUnwrap(guest.playback)
+        hostPlayer.player.isMuted = true
+        guestPlayer.player.isMuted = true
+        if mode == "ambiguous" {
+            try await waitForSiloRoom("The ambiguous lobby snapshot must interrupt video close to the end.") {
+                (hostPlayer.sourcePosition ?? 0) > 4.2 && hostPlayer.player.timeControlStatus == .playing
+            }
+            XCTAssertLessThan(hostPlayer.sourcePosition ?? 0, 5.7)
+        } else {
+            try await waitForSiloRoom("Both actual AVPlayers must finish the finite source before the server returns the lobby.") {
+                (hostPlayer.sourcePosition ?? 0) > 5.85 && (guestPlayer.sourcePosition ?? 0) > 5.85
+                    && hostPlayer.player.rate == 0 && guestPlayer.player.rate == 0
+            }
+        }
+
+        if mode == "manual" {
+            host.stopRoomPlayback()
+        } else {
+            let route = address.appendingPathComponent("fixture/watch-together-return-to-lobby")
+            let (_, reply) = try await URLSession.shared.data(from: route)
+            XCTAssertEqual((reply as? HTTPURLResponse)?.statusCode, 204)
+        }
+        try await waitForSiloRoom("Both participants must return to the original lobby.") {
+            host.room?.phase == .lobby && guest.room?.phase == .lobby && host.playback == nil && guest.playback == nil
+        }
+        let expectsSuccessor = mode == "natural"
+        if expectsSuccessor {
+            try await waitForSiloRoom("The same room should stage the authorized regular successor after genuine EOF.") {
+                host.room?.selection?.fileID == "304" && guest.room?.selection?.fileID == "304"
+            }
+        } else {
+            try await Task.sleep(for: .milliseconds(850))
+            XCTAssertEqual(host.room?.selection?.contentID, titleID)
+            XCTAssertEqual(guest.room?.selection?.contentID, titleID)
+        }
+
+        struct Receipt: Decodable {
+            struct Write: Decodable, Equatable { let room: UUID; let body: [String: String]; let revision: Int }
+            let starts: [String]
+            let stops: [String]
+            let ends: [Int]
+            let stages: [Write]
+            let catalogReads: [String]
+            let rejected: [String]
+        }
+        let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/watch-together-end"))
+        let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+        let epoch = hostPlayer.epoch
+        XCTAssertEqual(receipt.starts, ["host"])
+        XCTAssertEqual(receipt.stops, mode == "manual" ? ["host"] : [])
+        XCTAssertEqual(receipt.ends, mode == "manual" ? [] : [epoch.revision])
+        let original = Receipt.Write(room: epoch.roomID, body: ["content_id": titleID, "file_id": "301"], revision: epoch.revision - 1)
+        let next = Receipt.Write(room: epoch.roomID, body: ["content_id": "episode-shared-1-2", "file_id": "304"], revision: epoch.revision + 1)
+        XCTAssertEqual(receipt.stages, expectsSuccessor ? [original, next] : [original])
+        if expectsSuccessor {
+            XCTAssertTrue(receipt.catalogReads.contains("season"))
+            XCTAssertFalse(receipt.catalogReads.contains("episode-shared-0-1"))
+        } else {
+            XCTAssertTrue(receipt.catalogReads.isEmpty)
+        }
+        XCTAssertNil(host.playback)
+        XCTAssertNil(guest.playback)
+        XCTAssertTrue(receipt.rejected.isEmpty)
+    }
+
+    @MainActor
     func testStockSiloKeepsLateJoinAndCrossWindowSeekOnTheSameProfileSessions() async throws {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_ROOM_REANCHOR_FIXTURE_URL"],
               let address = URL(string: input), address.host() == "127.0.0.1" else {
@@ -1168,7 +1282,8 @@ final class SiloPlaybackTests: XCTestCase {
     private func timelinePlan(offset: Double, hls: Bool) -> SiloPlaybackPlan {
         SiloPlaybackPlan(url: URL(string: "https://silo.example/video")!, fileID: "file-1", startSeconds: 0,
                          timelineOffset: offset, canChangeQuality: hls, isHLS: hls, supportsServerAudioSelection: false,
-                         selectedAudioID: nil, subtitles: [], selectedSubtitleID: nil, embeddedSubtitles: .empty, roomReanchorDuration: nil)
+                         selectedAudioID: nil, subtitles: [], selectedSubtitleID: nil, embeddedSubtitles: .empty,
+                         sourceDuration: nil, roomReanchorDuration: nil)
     }
 
     func testProxyURLNeverReceivesTheAccountTokenAndUnplayedSessionStopsWithoutProgress() async throws {

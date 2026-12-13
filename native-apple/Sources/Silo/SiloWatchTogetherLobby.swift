@@ -97,6 +97,7 @@ final class SiloWatchTogetherLobby {
     @ObservationIgnored private var readinessID: UUID?
     @ObservationIgnored private var readinessTimeout: Task<Void, Never>?
     @ObservationIgnored private var dismissedPlayback: SiloWatchTogetherPlayback.Epoch?
+    @ObservationIgnored private var manuallyStoppedEpoch: SiloWatchTogetherPlayback.Epoch?
     @ObservationIgnored private var hostStart: (room: UUID, selection: SiloWatchTogetherRoom.Selection, priorRevision: Int,
                                                 acceptedRevision: Int?, resumeSeconds: Double?)?
     @ObservationIgnored private var clock = SiloRoomClock()
@@ -237,7 +238,7 @@ final class SiloWatchTogetherLobby {
     private func commitStage(title: SiloTitle, fileID: String, room: SiloWatchTogetherRoom, context: StageContext,
                              isCurrent: @escaping ServerAdministrationClient.CurrentScope) async throws {
         let receipt = try await client.stage(title: title, fileID: fileID, in: room, isCurrent: { [weak self] in
-            self?.stagingContext == context && isCurrent()
+            self?.stagingContext == context && self?.room?.selection == room.selection && isCurrent()
         })
         try Task.checkCancellation()
         guard await client.isCurrent(), isCurrent(), socketID == context.socket,
@@ -479,6 +480,7 @@ final class SiloWatchTogetherLobby {
 
     func stopRoomPlayback() {
         guard !busy, mayStopPlayback, let room, let socketID else { return }
+        manuallyStoppedEpoch = SiloWatchTogetherPlayback.Epoch(room)
         run { [weak self, client] in
             let result = try await client.stop(room, isCurrent: { [weak self] in
                 guard let self, self.socketID == socketID, self.mayStopPlayback, let observed = self.room else { return false }
@@ -632,7 +634,11 @@ final class SiloWatchTogetherLobby {
             guard let snapshot = event.room, snapshot.id == room.id, snapshot.role == room.role,
                   snapshot.generation >= room.generation else { return true }
             if snapshot.phase == .ended { return departed("Silo ended this room.") }
-            if room.phase == .playing && snapshot.phase != .playing { hostStart = nil }
+            let canCorrelateEnd = canCorrelateEpisodeEnd(from: room, to: snapshot)
+            if room.phase == .playing && snapshot.phase != .playing {
+                hostStart = nil
+                manuallyStoppedEpoch = nil
+            }
             self.room = snapshot
             let own = ownMember(in: snapshot)
             connection = own == nil ? .connecting : .connected
@@ -640,7 +646,7 @@ final class SiloWatchTogetherLobby {
                snapshot.generation != room.generation || snapshot.phase != .lobby || own?.isLobbyReady == waiting {
                 clearReadiness()
             }
-            followRoom(snapshot)
+            followRoom(snapshot, correlatingEpisodeEnd: canCorrelateEnd)
         case "suggestions_update":
             refreshSuggestions()
         case "transport_command":
@@ -665,14 +671,23 @@ final class SiloWatchTogetherLobby {
         return true
     }
 
-    private func followRoom(_ room: SiloWatchTogetherRoom) {
+    private func canCorrelateEpisodeEnd(from prior: SiloWatchTogetherRoom, to lobby: SiloWatchTogetherRoom) -> Bool {
+        guard prior.role == .host, lobby.mayStage, lobby.playback == .idle,
+              let previous = SiloWatchTogetherPlayback.Epoch(prior), let playback, playback.epoch == previous,
+              manuallyStoppedEpoch != previous, prior.selectionRevision < Int.max,
+              lobby.selectionRevision == prior.selectionRevision + 1, lobby.generation > prior.generation,
+              lobby.selection?.matches(contentID: previous.contentID, fileID: previous.fileID) == true else { return false }
+        return playback.canCorrelateEpisodeEnd
+    }
+
+    private func followRoom(_ room: SiloWatchTogetherRoom, correlatingEpisodeEnd: Bool = false) {
         let scope = suggestionContext
         if scope != suggestionScope {
             clearSuggestions()
             suggestionScope = scope
             if scope != nil { refreshSuggestions() }
         }
-        followRoomPlayback(room)
+        followRoomPlayback(room, correlatingEpisodeEnd: correlatingEpisodeEnd)
     }
 
     private func loadSuggestions(in context: SuggestionContext) async throws -> [SiloRoomSuggestion] {
@@ -710,10 +725,10 @@ final class SiloWatchTogetherLobby {
         suggestionFailure = nil
     }
 
-    private func followRoomPlayback(_ room: SiloWatchTogetherRoom) {
+    private func followRoomPlayback(_ room: SiloWatchTogetherRoom, correlatingEpisodeEnd: Bool) {
         guard connection == .connected, let epoch = SiloWatchTogetherPlayback.Epoch(room), let socketID else {
             if room.phase != .playing { dismissedPlayback = nil }
-            stopPlayback()
+            stopPlayback(episodeEndContext: correlatingEpisodeEnd ? stagingContext : nil)
             return
         }
         if room.role == .host {
@@ -753,11 +768,11 @@ final class SiloWatchTogetherLobby {
         player.begin()
     }
 
-    private func stopPlayback() {
+    private func stopPlayback(episodeEndContext: StageContext? = nil) {
         guard let playback else { return }
         self.playback = nil
         releasingPlayback = true
-        let release = playback.stop()
+        let release = playback.stop(preservingEpisodeEnd: episodeEndContext != nil)
         Task { [weak self] in
             let confirmed = await release.value
             guard let self else { return }
@@ -771,6 +786,21 @@ final class SiloWatchTogetherLobby {
                 return
             }
             if let room = self.room { self.followRoom(room) }
+            if let context = episodeEndContext, playback.reachedEpisodeEnd {
+                self.stageEpisodeSuccessor(after: playback.epoch, in: context)
+            }
+        }
+    }
+
+    private func stageEpisodeSuccessor(after previous: SiloWatchTogetherPlayback.Epoch, in context: StageContext) {
+        guard !busy, stagingContext == context, let room,
+              room.selection?.matches(contentID: previous.contentID, fileID: previous.fileID) == true else { return }
+        run { [weak self, client] in
+            guard await client.isCurrent(), self?.stagingContext == context, !Task.isCancelled,
+                  let next = try await client.successor(to: previous.contentID),
+                  await client.isCurrent(), let self, self.stagingContext == context, !Task.isCancelled,
+                  self.room?.selection?.matches(contentID: previous.contentID, fileID: previous.fileID) == true else { return }
+            try await self.commitStage(title: next.title, fileID: next.fileID, room: room, context: context, isCurrent: { true })
         }
     }
 
@@ -819,6 +849,7 @@ final class SiloWatchTogetherLobby {
         stopSocket()
         unreconciledRemovalRoom = nil
         dismissedPlayback = nil
+        manuallyStoppedEpoch = nil
         hostStart = nil
         access = nil
         room = nil

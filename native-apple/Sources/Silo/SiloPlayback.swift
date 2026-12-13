@@ -204,9 +204,10 @@ extension SiloClient {
             ? plan.subtitles?.embeddedSubtitles(client: self, sessionID: sessionID, fileID: fileID,
                 transcoded: plan.delivery == "server_transcode_hls", reportedID: plan.selectedTracks?.subtitle?.id,
                 reportedIndex: plan.selectedTracks?.subtitle?.index) ?? .empty : .empty
+        let sourceDuration = (plan.source?.duration).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         let roomReanchorDuration: Double?
         if roomReanchor, canReplan, isHLS, plan.timeline?.canSeekAnywhere == false,
-           SiloPlaybackPlan.hlsTransportMarker(in: url) != nil, let duration = plan.source?.duration, duration.isFinite, duration > 0 {
+           SiloPlaybackPlan.hlsTransportMarker(in: url) != nil, let duration = sourceDuration {
             roomReanchorDuration = duration
         } else {
             roomReanchorDuration = nil
@@ -215,7 +216,7 @@ extension SiloClient {
                                 timelineOffset: plan.timeline?.offset ?? 0,
                                 canChangeQuality: canReplan, isHLS: isHLS, supportsServerAudioSelection: isHLS && canReplan,
                                 selectedAudioID: plan.selectedAudioID(for: fileID), subtitles: subtitles, selectedSubtitleID: subtitles.first { $0.id == selected }?.id,
-                                embeddedSubtitles: embedded, roomReanchorDuration: roomReanchorDuration)
+                                embeddedSubtitles: embedded, sourceDuration: sourceDuration, roomReanchorDuration: roomReanchorDuration)
     }
 
     private func verifyChromecastStream(_ url: URL, sessionID: String, isHLS: Bool) throws {
@@ -265,6 +266,7 @@ struct SiloPlaybackPlan: Sendable {
     let subtitles: [SiloSubtitleTrack]
     let selectedSubtitleID: String?
     let embeddedSubtitles: SiloEmbeddedSubtitles
+    let sourceDuration: Double?
     let roomReanchorDuration: Double?
     let subtitleRevision = UUID()
 
