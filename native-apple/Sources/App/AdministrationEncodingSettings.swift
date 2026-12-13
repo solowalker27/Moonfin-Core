@@ -54,14 +54,27 @@ enum AdministrationEncodingField: String, Sendable {
     case hardwareEncoding = "EnableHardwareEncoding"
     case h264LowPower = "EnableIntelLowPowerH264HwEncoder"
     case hevcLowPower = "EnableIntelLowPowerHevcHwEncoder"
+    case toneMapping = "EnableTonemapping"
+    case vppToneMapping = "EnableVppTonemapping"
+    case videoToolboxToneMapping = "EnableVideoToolboxTonemapping"
+    case toneAlgorithm = "TonemappingAlgorithm"
+    case toneMode = "TonemappingMode"
+    case toneRange = "TonemappingRange"
+    case toneDesaturation = "TonemappingDesat"
+    case tonePeak = "TonemappingPeak"
+    case toneParameter = "TonemappingParam"
+    case vppBrightness = "VppTonemappingBrightness"
+    case vppContrast = "VppTonemappingContrast"
 
     private static let presets = ["auto", "veryslow", "slower", "slow", "medium", "fast",
                                   "faster", "veryfast", "superfast", "ultrafast"]
     private static let threadCounts = [-1] + Array(1...16) + [0]
     private static let deinterlacers = ["yadif", "bwdif"]
     private static let crfRange = 0...51
-    private static let downmixRange = 0.5...3.0
     private static let widths = [0, 3840, 1920, 1280, 720]
+    private static let toneAlgorithms = ["none", "clip", "linear", "gamma", "reinhard", "hable", "mobius", "bt2390"]
+    private static let toneModes = ["auto", "max", "rgb", "lum", "itp"]
+    private static let toneRanges = ["auto", "tv", "pc"]
 
     fileprivate var choices: [String] {
         switch self {
@@ -70,6 +83,9 @@ enum AdministrationEncodingField: String, Sendable {
         case .deinterlace: Self.deinterlacers
         case .maximumWidth: Self.widths.map(String.init)
         case .hardwareAcceleration: AdministrationJellyfinHardwareMode.allCases.map(\.rawValue)
+        case .toneAlgorithm: Self.toneAlgorithms
+        case .toneMode: Self.toneModes
+        case .toneRange: Self.toneRanges
         default: []
         }
     }
@@ -77,7 +93,10 @@ enum AdministrationEncodingField: String, Sendable {
     var suggestedNumber: Int {
         switch self {
         case .h265: 28
-        case .downmixBoost: 1
+        case .downmixBoost, .vppContrast: 1
+        case .vppBrightness: 16
+        case .tonePeak: 100
+        case .toneDesaturation, .toneParameter: 0
         default: 23
         }
     }
@@ -88,19 +107,34 @@ enum AdministrationEncodingField: String, Sendable {
         return Int(min(max(number, Double(Self.crfRange.lowerBound)), Double(Self.crfRange.upperBound)))
     }
 
-    static func clampedDownmix(_ text: String, decimalSeparator: String = Locale.current.decimalSeparator ?? ".") -> Double {
+    fileprivate var decimalBounds: ClosedRange<Double>? {
+        switch self {
+        case .downmixBoost: 0.5...3
+        case .vppBrightness: 0...100
+        case .vppContrast: 1...2
+        case .toneDesaturation, .tonePeak, .toneParameter: 0...Double.greatestFiniteMagnitude
+        default: nil
+        }
+    }
+
+    func clampedDecimal(_ text: String, decimalSeparator: String = Locale.current.decimalSeparator ?? ".") -> Double? {
+        guard let decimalBounds else { return nil }
         let normalized = text.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: decimalSeparator, with: ".")
         let parsed = Double(normalized)
-        let number = parsed.flatMap { $0.isFinite ? $0 : nil } ?? Double(Self.downmixBoost.suggestedNumber)
-        return min(max(number, Self.downmixRange.lowerBound), Self.downmixRange.upperBound)
+        let number = parsed.flatMap { $0.isFinite ? $0 : nil } ?? Double(suggestedNumber)
+        return min(max(number, decimalBounds.lowerBound), decimalBounds.upperBound)
+    }
+
+    static func clampedDownmix(_ text: String, decimalSeparator: String = Locale.current.decimalSeparator ?? ".") -> Double {
+        Self.downmixBoost.clampedDecimal(text, decimalSeparator: decimalSeparator) ?? Double(Self.downmixBoost.suggestedNumber)
     }
 
     fileprivate var isSwitch: Bool {
         switch self {
         case .hevc, .av1, .doubleRate, .throttle, .subtitleExtraction, .fontExtraction, .embyHevc,
              .hevc10Bit, .vp910Bit, .hevcRext10Bit, .hevcRext12Bit, .enhancedNvdec, .preferNativeDecoder,
-             .hardwareEncoding, .h264LowPower, .hevcLowPower: true
+             .hardwareEncoding, .h264LowPower, .hevcLowPower, .toneMapping, .vppToneMapping, .videoToolboxToneMapping: true
         default: false
         }
     }
@@ -110,11 +144,14 @@ enum AdministrationEncodingField: String, Sendable {
         case (_, .bool): isSwitch
         case (.preset, .string(let text)): Self.presets.contains(text)
         case (.deinterlace, .string(let text)): Self.deinterlacers.contains(text)
+        case (.toneAlgorithm, .string(let text)): Self.toneAlgorithms.contains(text)
+        case (.toneMode, .string(let text)): Self.toneModes.contains(text)
+        case (.toneRange, .string(let text)): Self.toneRanges.contains(text)
         case (.hardwareAcceleration, .string(let text)): AdministrationJellyfinHardwareMode(rawValue: text) != nil
         case (.vaapiDevice, .string), (.qsvDevice, .string), (.hardwareDecodingCodecs, .strings): true
         case (.threads, .integer(let count)): Self.threadCounts.contains(count)
         case (.maximumWidth, .integer(let width)): Self.widths.contains(width)
-        case (.downmixBoost, .decimal(let number)): number.isFinite && Self.downmixRange.contains(number)
+        case (_, .decimal(let number)): number.isFinite && decimalBounds?.contains(number) == true
         case (.h264, .integer(let number)), (.h265, .integer(let number)): Self.crfRange.contains(number)
         default: false
         }
@@ -126,7 +163,10 @@ enum AdministrationEncodingField: String, Sendable {
         case .h264, .h265: .integer(clampedNumber(text))
         case .threads, .maximumWidth: Int(text).map(AdministrationConfigurationEdit.integer)
         case .downmixBoost: .decimal(Self.clampedDownmix(text))
-        case .preset, .deinterlace, .hardwareAcceleration, .vaapiDevice, .qsvDevice: .string(text)
+        case .vppBrightness, .vppContrast, .toneDesaturation, .tonePeak, .toneParameter:
+            clampedDecimal(text).map(AdministrationConfigurationEdit.decimal)
+        case .preset, .deinterlace, .hardwareAcceleration, .vaapiDevice, .qsvDevice,
+             .toneAlgorithm, .toneMode, .toneRange: .string(text)
         default: nil
         }
     }
@@ -146,9 +186,13 @@ struct AdministrationEncodingConfiguration: Sendable {
     func text(_ field: AdministrationEncodingField) -> String {
         let decoder = JSONDecoder()
         if field == .hardwareAcceleration {
-            guard let data = baseline[field] else { return AdministrationJellyfinHardwareMode.none.rawValue }
-            if let type = try? decoder.decode(String.self, from: data) {
-                return type.isEmpty ? AdministrationJellyfinHardwareMode.none.rawValue : type
+            let defaultMode = AdministrationJellyfinHardwareMode.none.rawValue
+            guard let data = baseline[field] else { return defaultMode }
+            do {
+                guard let type = try decoder.decode(String?.self, from: data) else { return defaultMode }
+                return type.isEmpty ? defaultMode : type
+            } catch {
+                return ""
             }
         }
         if field == .maximumWidth {
@@ -176,8 +220,8 @@ struct AdministrationEncodingConfiguration: Sendable {
         }
     }
 
-    fileprivate func acceptsHardwareEdits(_ edits: [AdministrationEncodingField: AdministrationConfigurationEdit],
-                                          selecting acceleration: AdministrationConfigurationEdit?) -> Bool {
+    fileprivate func acceptsModeEdits(_ edits: [AdministrationEncodingField: AdministrationConfigurationEdit],
+                                      selecting acceleration: AdministrationConfigurationEdit?) -> Bool {
         guard !edits.isEmpty else { return true }
         let proposedType: String
         if case .string(let selected)? = acceleration {
@@ -186,7 +230,7 @@ struct AdministrationEncodingConfiguration: Sendable {
             proposedType = text(.hardwareAcceleration)
         }
         guard let mode = AdministrationJellyfinHardwareMode(rawValue: proposedType),
-              edits.keys.allSatisfy(mode.fields.contains) else { return false }
+              edits.keys.allSatisfy(mode.modeDependentFields.contains) else { return false }
         if case .strings(let proposed)? = edits[.hardwareDecodingCodecs] {
             guard let hardwareCodecs else { return false }
             return proposed == mode.projectedCodecs(original: hardwareCodecs, draft: proposed)
@@ -217,12 +261,12 @@ extension ServerAdministrationClient {
         }
         guard !edits.isEmpty else { return original }
         let acceleration = edits[.hardwareAcceleration]
-        let hardwareEdits = edits.filter { AdministrationJellyfinHardwareMode.dependentFields.contains($0.key) }
-        guard original.acceptsHardwareEdits(hardwareEdits, selecting: acceleration) else {
+        let modeEdits = edits.filter { AdministrationJellyfinHardwareMode.dependentFields.contains($0.key) }
+        guard original.acceptsModeEdits(modeEdits, selecting: acceleration) else {
             throw AdministrationConfigurationError.unsupported
         }
         var values = try await readAdministrationConfiguration(Self.encodingPath, isCurrent: isCurrent)
-        if !hardwareEdits.isEmpty, acceleration == nil {
+        if !modeEdits.isEmpty, acceleration == nil {
             let current = try AdministrationConfigurationDocument.fragments([AdministrationEncodingField.hardwareAcceleration], in: values)
             guard current[.hardwareAcceleration] == original.baseline[.hardwareAcceleration] else {
                 throw AdministrationConfigurationError.changed
@@ -275,16 +319,16 @@ struct AdministrationEncodingSettingsView: View {
 
     private var edits: [Field: AdministrationConfigurationEdit] {
         guard let original else { return [:] }
-        let hardwareFields = hardwareMode?.fields ?? []
+        let availableFields = hardwareMode?.modeDependentFields ?? []
         var changes = draft.reduce(into: [Field: AdministrationConfigurationEdit]()) { edits, entry in
-            if AdministrationJellyfinHardwareMode.dependentFields.contains(entry.key), !hardwareFields.contains(entry.key) {
+            if AdministrationJellyfinHardwareMode.dependentFields.contains(entry.key), !availableFields.contains(entry.key) {
                 return
             }
             if entry.value != original.text(entry.key), let edit = entry.key.edit(for: entry.value) {
                 edits[entry.key] = edit
             }
         }
-        if let hardwareMode, hardwareFields.contains(.hardwareDecodingCodecs), let originalCodecs = original.hardwareCodecs {
+        if let hardwareMode, availableFields.contains(.hardwareDecodingCodecs), let originalCodecs = original.hardwareCodecs {
             let projected = hardwareMode.projectedCodecs(original: originalCodecs, draft: draftHardwareCodecs)
             if projected != originalCodecs { changes[.hardwareDecodingCodecs] = .strings(projected) }
         }
@@ -316,6 +360,7 @@ struct AdministrationEncodingSettingsView: View {
                         case .jellyfin:
                             jellyfinHardwareControls
                             Section("Encoding") { jellyfinControls }
+                            jellyfinToneMappingControls
                         case .emby:
                             Section { embyControls }
                         }
@@ -470,6 +515,32 @@ struct AdministrationEncodingSettingsView: View {
         toggle(.doubleRate, LocalizedStringResource("Double the frame rate when deinterlacing"))
     }
 
+    @ViewBuilder private var jellyfinToneMappingControls: some View {
+        if let fields = hardwareMode?.toneMappingFields, !fields.isEmpty {
+            Section("Tone Mapping") {
+                if fields.contains(.vppToneMapping) {
+                    toggle(.vppToneMapping, LocalizedStringResource("Enable VPP tone mapping"))
+                    number(.vppBrightness, LocalizedStringResource("VPP tone mapping brightness"))
+                    number(.vppContrast, LocalizedStringResource("VPP tone mapping contrast"))
+                }
+                if fields.contains(.videoToolboxToneMapping) {
+                    toggle(.videoToolboxToneMapping, LocalizedStringResource("Enable VideoToolbox tone mapping"))
+                }
+                if fields.contains(.toneMapping) {
+                    toggle(.toneMapping, LocalizedStringResource("Enable tone mapping"))
+                }
+                selection(.toneAlgorithm, LocalizedStringResource("Tone mapping algorithm"))
+                if fields.contains(.toneMode) {
+                    selection(.toneMode, LocalizedStringResource("Tone mapping mode"))
+                }
+                selection(.toneRange, LocalizedStringResource("Tone mapping range"))
+                number(.toneDesaturation, LocalizedStringResource("Tone mapping desaturation"))
+                number(.tonePeak, LocalizedStringResource("Tone mapping peak"))
+                number(.toneParameter, LocalizedStringResource("Tone mapping parameter"))
+            }
+        }
+    }
+
     @ViewBuilder private var embyControls: some View {
         withHelp(LocalizedStringResource("Slows transcoding down once enough is buffered, to lower CPU use.")) {
             toggle(.throttle, LocalizedStringResource("Throttle buffering"))
@@ -506,7 +577,7 @@ struct AdministrationEncodingSettingsView: View {
             Text(title)
         }
         #if os(iOS)
-        .keyboardType(field == .downmixBoost ? .decimalPad : .numberPad)
+        .keyboardType(field.decimalBounds == nil ? .numberPad : .decimalPad)
         #endif
         .accessibilityIdentifier(identifier(field))
     }
@@ -535,8 +606,8 @@ struct AdministrationEncodingSettingsView: View {
 
     @ViewBuilder private func choiceCaption(_ field: Field, _ token: String) -> some View {
         switch (field, token) {
-        case (.preset, "auto"), (.threads, "-1"): Text("Auto")
-        case (.threads, "0"): Text("Max")
+        case (.preset, "auto"), (.threads, "-1"), (.toneMode, "auto"), (.toneRange, "auto"): Text("Auto")
+        case (.threads, "0"), (.toneMode, "max"): Text("Max")
         case (.deinterlace, "yadif"): Text(verbatim: "YADIF")
         case (.deinterlace, "bwdif"): Text(verbatim: "BWDIF")
         case (.maximumWidth, "0"): Text("No limit")
@@ -544,8 +615,12 @@ struct AdministrationEncodingSettingsView: View {
         case (.maximumWidth, "1920"): Text(verbatim: "1080p")
         case (.maximumWidth, "1280"): Text(verbatim: "720p")
         case (.maximumWidth, "720"): Text(verbatim: "480p")
-        case (.hardwareAcceleration, "none"): Text("None")
+        case (.hardwareAcceleration, "none"), (.toneAlgorithm, "none"): Text("None")
         case (.hardwareAcceleration, _): Text(verbatim: AdministrationJellyfinHardwareMode(rawValue: token)?.title ?? token)
+        case (.toneAlgorithm, "bt2390"): Text(verbatim: "BT.2390")
+        case (.toneAlgorithm, _): Text(verbatim: token.capitalized)
+        case (.toneMode, "lum"): Text(verbatim: "Luminance")
+        case (.toneMode, _), (.toneRange, _): Text(verbatim: token.uppercased())
         default: Text(verbatim: token)
         }
     }

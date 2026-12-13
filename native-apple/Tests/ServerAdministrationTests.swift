@@ -1581,6 +1581,164 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testJellyfinToneMappingModesAndNumberBoundsFollowTheSource() throws {
+        typealias Field = AdministrationEncodingField
+        typealias Mode = AdministrationJellyfinHardwareMode
+        let software: Set<Field> = [.toneAlgorithm, .toneRange, .toneDesaturation, .tonePeak, .toneParameter]
+        let hardware = software.union([.toneMapping, .toneMode])
+        let vpp = hardware.union([.vppToneMapping, .vppBrightness, .vppContrast])
+        XCTAssertEqual(Mode.none.toneMappingFields, software)
+        XCTAssertTrue(Mode.v4l2m2m.toneMappingFields.isEmpty)
+        for mode: Mode in [.amf, .nvenc, .rkmpp] { XCTAssertEqual(mode.toneMappingFields, hardware) }
+        for mode: Mode in [.qsv, .vaapi] { XCTAssertEqual(mode.toneMappingFields, vpp) }
+        XCTAssertEqual(Mode.videotoolbox.toneMappingFields, hardware.union([.videoToolboxToneMapping]))
+        XCTAssertEqual(Field.vppBrightness.clampedDecimal("120"), 100)
+        XCTAssertEqual(Field.vppBrightness.clampedDecimal("-2"), 0)
+        XCTAssertEqual(Field.vppBrightness.clampedDecimal(""), 16)
+        XCTAssertEqual(Field.vppContrast.clampedDecimal("0.7"), 1)
+        XCTAssertEqual(Field.vppContrast.clampedDecimal("2.7"), 2)
+        XCTAssertEqual(Field.vppContrast.clampedDecimal("1,5", decimalSeparator: ","), 1.5)
+        XCTAssertEqual(Field.tonePeak.clampedDecimal("400"), 400)
+        XCTAssertEqual(Field.tonePeak.clampedDecimal("NaN"), 100)
+        XCTAssertEqual(Field.toneDesaturation.clampedDecimal("-1"), 0)
+        XCTAssertEqual(Field.toneParameter.clampedDecimal(""), 0)
+
+        let missing = try AdministrationEncodingConfiguration(accountID: "fixture", values: [:])
+        let null = try AdministrationEncodingConfiguration(accountID: "fixture", values: ["HardwareAccelerationType": NSNull()])
+        let retired = try AdministrationEncodingConfiguration(accountID: "fixture", values: ["HardwareAccelerationType": "legacy"])
+        XCTAssertEqual(missing.text(.hardwareAcceleration), "none")
+        XCTAssertEqual(null.text(.hardwareAcceleration), "none")
+        XCTAssertNil(Mode(rawValue: retired.text(.hardwareAcceleration)))
+    }
+
+    func testJellyfinToneMappingMergesExactVisibleFieldsIntoFreshEncoding() async throws {
+        let path = "/media/System/Configuration/encoding"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            XCTAssertNil(request.url?.query)
+            if request.httpMethod == "GET" { try Self.assertReadRequest(request) }
+            let paths = await trace.record(request)
+            switch request.url?.path {
+            case "/media/Users/Me": return Self.adminPolicy
+            case path where request.httpMethod == "GET":
+                let reads = paths.filter { $0 == "GET \(path)" }.count
+                let values: [String: Any] = [
+                    "HardwareAccelerationType": "qsv",
+                    "EnableVppTonemapping": true,
+                    "VppTonemappingBrightness": 16,
+                    "VppTonemappingContrast": reads == 1 ? 1.25 : 1.5,
+                    "TonemappingAlgorithm": "future-tone",
+                    "TonemappingMode": "rgb",
+                    "TonemappingRange": "future-range",
+                    "TonemappingPeak": 100,
+                    "Future": ["generation": reads, "unknown": NSNull()],
+                ]
+                return try JSONSerialization.data(withJSONObject: values)
+            case path where request.httpMethod == "POST":
+                XCTAssertEqual(request.cachePolicy, .reloadIgnoringLocalCacheData)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("authenticated-token") == true)
+                return Data()
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let original = try await client.encodingConfiguration()
+        XCTAssertEqual(original.text(.toneAlgorithm), "future-tone")
+        XCTAssertEqual(original.text(.toneRange), "future-range")
+        for invalid: [AdministrationEncodingField: AdministrationConfigurationEdit] in [
+            [.toneAlgorithm: .string("Hable")], [.toneRange: .string("future-range")], [.toneMode: .string("TV")],
+            [.tonePeak: .decimal(.infinity)], [.toneDesaturation: .decimal(-0.1)],
+            [.vppBrightness: .decimal(101)], [.vppContrast: .decimal(0.9)],
+            [.videoToolboxToneMapping: .bool(true)],
+            [.hardwareAcceleration: .string("videotoolbox"), .vppBrightness: .decimal(20)],
+            [.hardwareAcceleration: .string("none"), .toneMode: .string("max")],
+            [.hardwareAcceleration: .string("v4l2m2m"), .tonePeak: .decimal(400)],
+        ] {
+            do {
+                _ = try await client.saveEncodingConfiguration(invalid, from: original)
+                XCTFail("The selected backend must not submit hidden or unknown tone mapping settings.")
+            } catch AdministrationConfigurationError.unsupported {}
+        }
+        let beforeSave = await trace.paths
+        XCTAssertEqual(beforeSave, ["GET /media/Users/Me", "GET \(path)"])
+        let updated = try await client.saveEncodingConfiguration([
+            .hardwareAcceleration: .string("videotoolbox"), .videoToolboxToneMapping: .bool(true),
+            .toneAlgorithm: .string("hable"), .tonePeak: .decimal(400),
+        ], from: original)
+        XCTAssertEqual(updated.text(.toneRange), "future-range")
+        XCTAssertEqual(updated.text(.tonePeak), "400")
+        let requests = await trace.paths
+        XCTAssertEqual(requests, ["GET /media/Users/Me", "GET \(path)", "GET /media/Users/Me",
+                                   "GET \(path)", "GET /media/Users/Me", "POST \(path)"])
+        let posts = await trace.posts
+        XCTAssertEqual(posts.count, 1)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(posts.first)) as? [String: Any])
+        XCTAssertEqual(body["HardwareAccelerationType"] as? String, "videotoolbox")
+        XCTAssertEqual(body["EnableVideoToolboxTonemapping"] as? Bool, true)
+        XCTAssertEqual(body["TonemappingAlgorithm"] as? String, "hable")
+        XCTAssertEqual(body["TonemappingPeak"] as? Double, 400)
+        XCTAssertEqual(body["TonemappingRange"] as? String, "future-range")
+        XCTAssertEqual(body["TonemappingMode"] as? String, "rgb")
+        XCTAssertEqual(body["EnableVppTonemapping"] as? Bool, true)
+        XCTAssertEqual(body["VppTonemappingBrightness"] as? Double, 16)
+        XCTAssertEqual(body["VppTonemappingContrast"] as? Double, 1.5)
+        XCTAssertEqual((body["Future"] as? [String: Any])?["generation"] as? Int, 2)
+        XCTAssertNil(body["TonemappingParam"])
+    }
+
+    func testJellyfinToneMappingRejectsChangedBackendRevokedRoleAndEmby() async throws {
+        let path = "/media/System/Configuration/encoding"
+        for scenario in ["backend", "permission", "profile"] {
+            let trace = EncodingConfigurationTrace()
+            let scope = await MainActor.run { MediaSummaryScope() }
+            let client = makeClient(kind: .jellyfin) { request in
+                let paths = await trace.record(request)
+                let reads = paths.filter { $0 == "GET \(path)" }.count
+                if request.url?.path == "/media/Users/Me" {
+                    if scenario == "permission", reads == 2 { return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) }
+                    return Self.adminPolicy
+                }
+                XCTAssertEqual(request.url?.path, path)
+                XCTAssertEqual(request.httpMethod, "GET")
+                if reads == 2 {
+                    if scenario == "profile" { await scope.retire() }
+                    if scenario == "backend" {
+                        return Data(#"{"HardwareAccelerationType":"vaapi","VppTonemappingContrast":1}"#.utf8)
+                    }
+                }
+                return Data(#"{"HardwareAccelerationType":"qsv","VppTonemappingContrast":1}"#.utf8)
+            }
+            let original = try await client.encodingConfiguration(isCurrent: { scope.current })
+            do {
+                _ = try await client.saveEncodingConfiguration([.vppContrast: .decimal(1.5)], from: original,
+                                                                 isCurrent: { scope.current })
+                XCTFail("Tone mapping must never save against a rotated backend or authorization.")
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertEqual(scenario, "backend")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "permission")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "profile")
+            }
+            let posts = await trace.posts
+            XCTAssertTrue(posts.isEmpty)
+        }
+
+        let embyTrace = EncodingConfigurationTrace()
+        let emby = makeClient(kind: .emby) { request in
+            await embyTrace.record(request)
+            if request.url?.path == "/media/Users/current" { return Self.adminPolicy }
+            return Data(#"{"HardwareAccelerationType":"qsv","TonemappingMode":"rgb"}"#.utf8)
+        }
+        let embyPrevious = try await emby.encodingConfiguration(for: .emby)
+        do {
+            _ = try await emby.saveEncodingConfiguration([.toneMode: .string("max")], from: embyPrevious, for: .emby)
+            XCTFail("Emby must use its own tone mapping capability contract.")
+        } catch AdministrationConfigurationError.unsupported {}
+        let embyRequests = await embyTrace.paths
+        XCTAssertEqual(embyRequests, ["GET /media/Users/current", "GET \(path)"])
+    }
+
     func testJellyfinHardwareModesExposeTheExactSourceCodecAndControlMatrix() {
         typealias Mode = AdministrationJellyfinHardwareMode
         let expected: [Mode: [String]] = [

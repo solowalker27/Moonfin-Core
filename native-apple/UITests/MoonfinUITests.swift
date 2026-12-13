@@ -2092,6 +2092,141 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testJellyfinToneMappingSavesOnlyControlsForTheSelectedBackend() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_ENCODING_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated Jellyfin tone mapping fixture.")
+        }
+        struct ToneReceipt: Decodable {
+            struct Payload: Decodable {
+                struct Future: Decodable { let generation: Int }
+                let backend: String
+                let qsvDevice: String
+                let enableTone: Bool
+                let enableVpp: Bool
+                let vppBrightness: Double
+                let vppContrast: Double
+                let enableVideoToolbox: Bool
+                let algorithm: String
+                let range: String
+                let mode: String
+                let peak: Double
+                let parameter: Double
+                let desaturation: Double?
+                let future: Future
+
+                enum CodingKeys: String, CodingKey {
+                    case backend = "HardwareAccelerationType", qsvDevice = "QsvDevice"
+                    case enableTone = "EnableTonemapping", enableVpp = "EnableVppTonemapping"
+                    case vppBrightness = "VppTonemappingBrightness", vppContrast = "VppTonemappingContrast"
+                    case enableVideoToolbox = "EnableVideoToolboxTonemapping", algorithm = "TonemappingAlgorithm"
+                    case range = "TonemappingRange", mode = "TonemappingMode", peak = "TonemappingPeak"
+                    case parameter = "TonemappingParam", desaturation = "TonemappingDesat", future = "Future"
+                }
+            }
+
+            let reads: Int
+            let posts: [Payload]
+            let rejected: [String]
+            let otherWrites: [Receipt.Write]
+        }
+        func call(_ command: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("encoding-fixture/\(command)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> ToneReceipt {
+            try JSONDecoder().decode(ToneReceipt.self, from: try await call("state"))
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons["admin.encoding.open"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Transcoding"].waitForExistence(timeout: 10))
+        func reveal(_ target: XCUIElement, down: Bool = true) -> Bool {
+            for _ in 0..<7 {
+                if target.exists && target.isHittable { return true }
+                if down { app.swipeUp(velocity: .fast) }
+                else { app.swipeDown(velocity: .fast) }
+            }
+            return target.waitForExistence(timeout: 6) && target.isHittable
+        }
+
+        let backend = app.descendants(matching: .any)["admin.encoding.field.HardwareAccelerationType"].firstMatch
+        let brightness = app.textFields["admin.encoding.field.VppTonemappingBrightness"].firstMatch
+        let videoToolbox = app.switches["admin.encoding.field.EnableVideoToolboxTonemapping"].firstMatch
+        let algorithm = app.descendants(matching: .any)["admin.encoding.field.TonemappingAlgorithm"].firstMatch
+        let peak = app.textFields["admin.encoding.field.TonemappingPeak"].firstMatch
+        let save = app.buttons["admin.encoding.save"].firstMatch
+        guard reveal(brightness) else { return XCTFail("The selected QSV backend should display its VPP tone mapping settings.") }
+        XCTAssertEqual(brightness.value as? String, "16")
+        XCTAssertFalse(videoToolbox.exists)
+        XCTAssertFalse(save.isEnabled)
+        brightness.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5)).tap()
+        brightness.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 2) + "120")
+        XCTAssertEqual(brightness.value as? String, "120")
+
+        guard reveal(backend, down: false) else { return XCTFail("The hardware picker should remain available.") }
+        tap(backend, in: app)
+        tap(app.buttons["Apple VideoToolBox"].firstMatch, in: app)
+        guard reveal(videoToolbox) else { return XCTFail("VideoToolbox should display its own tone mapping switch.") }
+        XCTAssertFalse(brightness.exists)
+        XCTAssertEqual(videoToolbox.value as? String, "0")
+        tap(videoToolbox.switches.firstMatch, in: app)
+        XCTAssertTrue(algorithm.label.contains("future-tone") || algorithm.value as? String == "future-tone")
+        tap(algorithm, in: app)
+        tap(app.buttons["Hable"].firstMatch, in: app)
+        guard reveal(peak) else { return XCTFail("The peak field should remain available on VideoToolbox.") }
+        XCTAssertEqual(peak.value as? String, "4")
+        peak.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5)).tap()
+        peak.typeText("00")
+        XCTAssertEqual(peak.value as? String, "400")
+        let draft = try await state()
+        XCTAssertEqual(draft.reads, 1)
+        XCTAssertTrue(draft.posts.isEmpty && draft.rejected.isEmpty)
+        _ = try await call("concurrent")
+        tap(save, in: app)
+        let done = app.staticTexts["Transcoding Settings Saved"].firstMatch
+        XCTAssertTrue(reveal(done, down: false))
+        XCTAssertFalse(save.isEnabled)
+
+        let saved = try await state()
+        let payload = try XCTUnwrap(saved.posts.first)
+        XCTAssertEqual(saved.reads, 2)
+        XCTAssertEqual(saved.posts.count, 1)
+        XCTAssertEqual(payload.backend, "videotoolbox")
+        XCTAssertTrue(payload.enableVideoToolbox)
+        XCTAssertFalse(payload.enableTone)
+        XCTAssertTrue(payload.enableVpp)
+        XCTAssertEqual(payload.vppBrightness, 16)
+        XCTAssertEqual(payload.vppContrast, 1.5)
+        XCTAssertEqual(payload.algorithm, "hable")
+        XCTAssertEqual(payload.range, "pc")
+        XCTAssertEqual(payload.mode, "rgb")
+        XCTAssertEqual(payload.peak, 400)
+        XCTAssertEqual(payload.parameter, 0.25)
+        XCTAssertNil(payload.desaturation)
+        XCTAssertEqual(payload.qsvDevice, "concurrent-device")
+        XCTAssertEqual(payload.future.generation, 2)
+
+        tap(videoToolbox.switches.firstMatch, in: app)
+        _ = try await call("revoke")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        XCTAssertFalse(videoToolbox.exists)
+        let revoked = try await state()
+        XCTAssertEqual(revoked.reads, saved.reads)
+        XCTAssertEqual(revoked.posts.count, saved.posts.count)
+        XCTAssertTrue(revoked.rejected.isEmpty && revoked.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testJellyfinHardwareAccelerationSavesOnlyTheSelectedModeAndCodecs() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_ENCODING_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {

@@ -100,6 +100,24 @@ class JellyfinHardwareEncoding(JellyfinEncoding):
         self.encoding["QsvDevice"] = "concurrent-device"
 
 
+class JellyfinToneMapping(JellyfinHardwareEncoding):
+    encoding = {
+        **JellyfinHardwareEncoding.encoding,
+        "HardwareAccelerationType": "qsv",
+        "QsvDevice": "initial-device",
+        "EnableTonemapping": False,
+        "EnableVppTonemapping": True,
+        "VppTonemappingBrightness": 16,
+        "VppTonemappingContrast": 1.5,
+        "EnableVideoToolboxTonemapping": False,
+        "TonemappingAlgorithm": "future-tone",
+        "TonemappingRange": "pc",
+        "TonemappingMode": "rgb",
+        "TonemappingPeak": 4,
+        "TonemappingParam": 0.25,
+    }
+
+
 class EmbyEncoding(EncodingFixture, BRANDING["EmbyBrandingFixture"]):
     encoding = {
         "EnableHevcEncoding": False,
@@ -121,8 +139,16 @@ if __name__ == "__main__":
     provider = parser.add_mutually_exclusive_group()
     provider.add_argument("--emby", action="store_true")
     provider.add_argument("--hardware", action="store_true")
+    provider.add_argument("--tone-mapping", action="store_true")
     args = parser.parse_args()
-    fixture = EmbyEncoding if args.emby else JellyfinHardwareEncoding if args.hardware else JellyfinEncoding
+    if args.emby:
+        fixture = EmbyEncoding
+    elif args.tone_mapping:
+        fixture = JellyfinToneMapping
+    elif args.hardware:
+        fixture = JellyfinHardwareEncoding
+    else:
+        fixture = JellyfinEncoding
     with ThreadingHTTPServer(("127.0.0.1", 0), fixture) as server:
         print(f"MOONFIN_ADMIN_ENCODING_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}{fixture.prefix}", flush=True)
         server.serve_forever()

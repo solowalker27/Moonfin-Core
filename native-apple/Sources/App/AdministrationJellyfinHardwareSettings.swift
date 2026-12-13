@@ -45,7 +45,11 @@ enum AdministrationJellyfinHardwareMode: String, CaseIterable, Sendable {
         }
     }
 
-    static let dependentFields = Set(allCases.flatMap(\.fields))
+    static let dependentFields = Set(allCases.flatMap(\.modeDependentFields))
+
+    var modeDependentFields: Set<AdministrationEncodingField> {
+        fields.union(toneMappingFields)
+    }
 
     var fields: Set<AdministrationEncodingField> {
         guard self != .none else { return [] }
@@ -66,6 +70,18 @@ enum AdministrationJellyfinHardwareMode: String, CaseIterable, Sendable {
         default: break
         }
         return fields
+    }
+
+    var toneMappingFields: Set<AdministrationEncodingField> {
+        let software: Set<AdministrationEncodingField> = [.toneAlgorithm, .toneRange, .toneDesaturation, .tonePeak, .toneParameter]
+        let accelerated = software.union([.toneMapping, .toneMode])
+        switch self {
+        case .none: return software
+        case .amf, .nvenc, .rkmpp: return accelerated
+        case .qsv, .vaapi: return accelerated.union([.vppToneMapping, .vppBrightness, .vppContrast])
+        case .videotoolbox: return accelerated.union([.videoToolboxToneMapping])
+        case .v4l2m2m: return []
+        }
     }
 
     func projectedCodecs(original: [String], draft: [String]) -> [String] {
