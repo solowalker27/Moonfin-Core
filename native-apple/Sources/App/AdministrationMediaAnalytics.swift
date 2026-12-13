@@ -85,6 +85,12 @@ struct AdministrationAnalyticsCategoryItem: Identifiable, Equatable, Sendable {
         self.position = position
         self.origins = origins
     }
+
+    fileprivate static func parentOrder(_ lhs: Self, _ rhs: Self) -> Bool {
+        let lhsGroup = lhs.parentName?.lowercased() ?? ""
+        let rhsGroup = rhs.parentName?.lowercased() ?? ""
+        return lhsGroup == rhsGroup ? lhs.position < rhs.position : lhsGroup < rhsGroup
+    }
 }
 
 struct AdministrationAnalyticsCategory: Sendable {
@@ -96,6 +102,7 @@ struct AdministrationAnalyticsCategory: Sendable {
     fileprivate enum Match: Sendable {
         case values(Set<String>)
         case allDated
+        case mediaType(AdministrationMediaMetric, usesInsightPages: Bool)
     }
 
     let dimension: AdministrationLibraryInsights.Dimension
@@ -115,10 +122,25 @@ struct AdministrationAnalyticsCategory: Sendable {
         return "admin.analytics.\(kind).\(key)"
     }
 
-    fileprivate func matches(_ values: [String]) -> Bool {
+    fileprivate var mediaMetric: AdministrationMediaMetric? {
+        if case .mediaType(let metric, _) = match { return metric }
+        return nil
+    }
+
+    fileprivate var pageMetric: AdministrationMediaMetric? {
+        if case .mediaType(let metric, usesInsightPages: false) = match { return metric }
+        return nil
+    }
+
+    fileprivate func matches(_ item: AdministrationAnalyticsItem, libraryKind: String) -> Bool {
         switch match {
-        case .values(let keys): values.contains { keys.contains(AdministrationLibraryInsights.categoryKey($0)) }
-        case .allDated: dimension == .years && !values.isEmpty
+        case .values(let keys):
+            return item.categoryValues(in: dimension, libraryKind: libraryKind)
+                .contains { keys.contains(AdministrationLibraryInsights.categoryKey($0)) }
+        case .allDated:
+            return dimension == .years && (item.year ?? 0) > 0
+        case .mediaType(let metric, _):
+            return item.type == metric.itemType
         }
     }
 }
@@ -134,7 +156,7 @@ enum AdministrationAnalyticsCategoryError: Error { case changed }
 
 struct AdministrationLibraryInsights: Sendable {
     enum Dimension: String, CaseIterable, Hashable, Identifiable, Sendable {
-        case genres, contributors, years, ratings, runtimes, containers, videoCodecs, audioCodecs
+        case genres, contributors, years, ratings, runtimes, containers, videoCodecs, audioCodecs, mediaTypes
 
         fileprivate static let technical: [Self] = [.containers, .videoCodecs, .audioCodecs]
         fileprivate static let libraryCategories: [Self] = [.genres, .contributors, .ratings, .years, .runtimes] + technical
@@ -149,6 +171,7 @@ struct AdministrationLibraryInsights: Sendable {
             case .containers: "Containers"
             case .videoCodecs: "Video Codecs"
             case .audioCodecs: "Audio Codecs"
+            case .mediaTypes: "Library Counts"
             }
         }
     }
@@ -156,12 +179,21 @@ struct AdministrationLibraryInsights: Sendable {
     private(set) var details: [Dimension: [String: Int]] = [:]
     private var spellings: [Dimension: [String: String]] = [:]
     private var matchingItems: [Dimension: [String: [AdministrationAnalyticsCategoryItem]]] = [:]
+    private var itemsByType: [String: [AdministrationAnalyticsCategoryItem]] = [:]
     private let library: AdministrationLibraryAnalytics
     private let accountID: String
 
     fileprivate init(library: AdministrationLibraryAnalytics, accountID: String) {
         self.library = library
         self.accountID = accountID
+    }
+
+    func mediaTypeCategory(_ metric: AdministrationMediaMetric) -> AdministrationAnalyticsCategory? {
+        guard library.insightTypes.contains(metric.itemType) else { return nil }
+        let items = (itemsByType[metric.itemType] ?? []).sorted(by: AdministrationAnalyticsCategoryItem.parentOrder)
+        return AdministrationAnalyticsCategory(dimension: .mediaTypes, key: String(localized: metric.title), items: items,
+                                               match: .mediaType(metric, usesInsightPages: true),
+                                               scope: .library(library), accountID: accountID)
     }
 
     func category(_ dimension: Dimension, key: String) -> AdministrationAnalyticsCategory? {
@@ -177,15 +209,14 @@ struct AdministrationLibraryInsights: Sendable {
         switch match {
         case .values(let keys): items = keys.flatMap { indexed[$0] ?? [] }
         case .allDated: items = dimension == .years ? indexed.values.flatMap { $0 } : []
+        case .mediaType: return nil
         }
         guard !items.isEmpty else { return nil }
         let ordered: [AdministrationAnalyticsCategoryItem]
         if dimension == .years || dimension == .runtimes || dimension == .contributors {
             ordered = items.sorted { lhs, rhs in
                 if dimension == .years, lhs.year != rhs.year { return (lhs.year ?? 0) > (rhs.year ?? 0) }
-                let lhsGroup = lhs.parentName?.lowercased() ?? ""
-                let rhsGroup = rhs.parentName?.lowercased() ?? ""
-                return lhsGroup == rhsGroup ? lhs.position < rhs.position : lhsGroup < rhsGroup
+                return AdministrationAnalyticsCategoryItem.parentOrder(lhs, rhs)
             }
         } else {
             ordered = items
@@ -240,6 +271,7 @@ struct AdministrationLibraryInsights: Sendable {
         let kind = library.kind
         let row = AdministrationAnalyticsCategoryItem(item: item, origins: [.init(libraryID: library.id, offset: offset)],
                                                       position: position)
+        if let row { itemsByType[item.type, default: []].append(row) }
         for dimension in Dimension.libraryCategories {
             let values = item.categoryValues(in: dimension, libraryKind: kind)
             add(values, to: dimension, oncePerItem: dimension == .genres || dimension == .contributors)
@@ -494,15 +526,15 @@ extension ServerAdministrationClient {
         return matches
     }
 
-    private func enumerateAnalyticsItems(in library: AdministrationLibraryAnalytics,
+    private func enumerateAnalyticsItems(in library: AdministrationLibraryAnalytics, metric: AdministrationMediaMetric? = nil,
                                          isCurrent: @escaping CurrentScope,
                                          consume: (AdministrationAnalyticsItem, Int) throws -> Void) async throws {
-        let types = library.insightTypes
+        let types = metric.map { [$0.itemType] } ?? library.insightTypes
         var knownIDs: Set<String> = []
         var start = 0
         var expectedTotal: Int?
         repeat {
-            let page = try await analyticsPage(for: library, startingAt: start, isCurrent: isCurrent)
+            let page = try await analyticsPage(for: library, startingAt: start, metric: metric, isCurrent: isCurrent)
             guard page.total >= start, expectedTotal == nil || expectedTotal == page.total,
                   page.items.count == min(AdministrationAnalyticsPage.size, page.total - start) else { throw MediaServerError.invalidResponse }
             for item in page.items {
@@ -516,6 +548,30 @@ extension ServerAdministrationClient {
         } while start < (expectedTotal ?? 0)
     }
 
+    func mediaTypeSelection(_ metric: AdministrationMediaMetric, in library: AdministrationLibraryAnalytics) -> AdministrationAnalyticsCategory {
+        AdministrationAnalyticsCategory(dimension: .mediaTypes, key: String(localized: metric.title), items: [],
+                                        match: .mediaType(metric, usesInsightPages: false), scope: .library(library),
+                                        accountID: currentAccountID)
+    }
+
+    private func readMediaTypeCategory(_ metric: AdministrationMediaMetric, in library: AdministrationLibraryAnalytics,
+                                       isCurrent: @escaping CurrentScope) async throws -> AdministrationAnalyticsCategory {
+        let current = try await analyticsLibrary(library, metric: metric, isCurrent: isCurrent)
+        var items: [AdministrationAnalyticsCategoryItem] = []
+        var position = 0
+        try await enumerateAnalyticsItems(in: current, metric: metric, isCurrent: isCurrent) { item, offset in
+            if let row = AdministrationAnalyticsCategoryItem(item: item, origins: [.init(libraryID: current.id, offset: offset)],
+                                                            position: position) {
+                items.append(row)
+            }
+            position += 1
+        }
+        return AdministrationAnalyticsCategory(dimension: .mediaTypes, key: String(localized: metric.title),
+                                               items: items.sorted(by: AdministrationAnalyticsCategoryItem.parentOrder),
+                                               match: .mediaType(metric, usesInsightPages: false), scope: .library(current),
+                                               accountID: currentAccountID)
+    }
+
     func authorizeAnalyticsCategory(_ category: AdministrationAnalyticsCategory,
                                     isCurrent: @escaping CurrentScope = { true }) async throws {
         _ = try await analyticsCategoryLibraries(category, isCurrent: isCurrent)
@@ -526,7 +582,11 @@ extension ServerAdministrationClient {
         guard category.accountID == currentAccountID else { throw CancellationError() }
         switch category.scope {
         case .library(let library):
+            if let metric = category.pageMetric {
+                return try await readMediaTypeCategory(metric, in: library, isCurrent: isCurrent)
+            }
             let insights = try await libraryAnalyticsInsights(for: library, isCurrent: isCurrent)
+            if let metric = category.mediaMetric { return insights.mediaTypeCategory(metric) }
             return insights.category(category.dimension, label: category.key, match: category.match)
         case .allLibraries(let libraries):
             let profile = try await allLibraryTechnicalProfile(for: libraries, isCurrent: isCurrent)
@@ -545,7 +605,7 @@ extension ServerAdministrationClient {
             guard let library = libraries.first(where: { $0.id.utf8.elementsEqual(origin.libraryID.utf8) }) else {
                 throw AdministrationAnalyticsCategoryError.changed
             }
-            let page = try await analyticsPage(for: library, startingAt: origin.offset, isCurrent: isCurrent)
+            let page = try await analyticsPage(for: library, startingAt: origin.offset, metric: category.pageMetric, isCurrent: isCurrent)
             // Only pages that actually supplied the title to this snapshot can confirm its category membership.
             if page.total < origin.offset { continue }
             guard page.items.count == min(AdministrationAnalyticsPage.size, page.total - origin.offset) else {
@@ -556,8 +616,7 @@ extension ServerAdministrationClient {
             guard matches.count == 1, let latest = matches.first, latest.type == item.type else {
                 throw AdministrationAnalyticsCategoryError.changed
             }
-            let values = latest.categoryValues(in: category.dimension, libraryKind: library.kind)
-            guard category.matches(values) else {
+            guard category.matches(latest, libraryKind: library.kind) else {
                 throw AdministrationAnalyticsCategoryError.changed
             }
             return
@@ -570,29 +629,30 @@ extension ServerAdministrationClient {
         guard category.accountID == currentAccountID else { throw CancellationError() }
         switch category.scope {
         case .library(let library):
-            return [try await analyticsLibrary(library, isCurrent: isCurrent)]
+            return [try await analyticsLibrary(library, metric: category.mediaMetric, isCurrent: isCurrent)]
         case .allLibraries(let libraries):
             return try await matchedTechnicalLibraries(for: libraries, isCurrent: isCurrent)
         }
     }
 
-    private func analyticsLibrary(_ library: AdministrationLibraryAnalytics,
+    private func analyticsLibrary(_ library: AdministrationLibraryAnalytics, metric: AdministrationMediaMetric? = nil,
                                   isCurrent: @escaping CurrentScope) async throws -> AdministrationLibraryAnalytics {
         let inventory = try await analyticsInventory(isCurrent: isCurrent)
         guard let current = inventory.first(where: { $0.id.utf8.elementsEqual(library.id.utf8) && $0.kind == library.kind }),
-              !current.insightTypes.isEmpty else { throw AdministrationAnalyticsCategoryError.changed }
+              metric.map({ current.metrics.contains($0) }) ?? !current.insightTypes.isEmpty else {
+            throw AdministrationAnalyticsCategoryError.changed
+        }
         return current
     }
 
     private func analyticsPage(for library: AdministrationLibraryAnalytics, startingAt start: Int,
+                               metric: AdministrationMediaMetric? = nil,
                                isCurrent: @escaping CurrentScope) async throws -> AdministrationAnalyticsPage {
-        var fields = library.kind == "books" ? "Genres,People,Path,MediaSources" : "Genres,MediaSources"
-        if isEmby { fields += ",ProductionYear,OfficialRating" }
-        let data = try await administrationRequest(path: ["Items"], query: [
+        let types = metric.map { [$0.itemType] } ?? library.insightTypes
+        var query = [
             URLQueryItem(name: "ParentId", value: library.id),
-            URLQueryItem(name: "IncludeItemTypes", value: library.insightTypes.joined(separator: ",")),
+            URLQueryItem(name: "IncludeItemTypes", value: types.joined(separator: ",")),
             URLQueryItem(name: "Recursive", value: "true"),
-            URLQueryItem(name: "Fields", value: fields),
             URLQueryItem(name: "SortBy", value: "SortName"),
             URLQueryItem(name: "SortOrder", value: "Ascending"),
             URLQueryItem(name: "StartIndex", value: String(start)),
@@ -600,7 +660,13 @@ extension ServerAdministrationClient {
             URLQueryItem(name: "EnableTotalRecordCount", value: "true"),
             URLQueryItem(name: "EnableImageTypes", value: "Primary"),
             URLQueryItem(name: "ImageTypeLimit", value: "1"),
-        ], isCurrent: isCurrent)
+        ]
+        if metric == nil {
+            var fields = library.kind == "books" ? "Genres,People,Path,MediaSources" : "Genres,MediaSources"
+            if isEmby { fields += ",ProductionYear,OfficialRating" }
+            query.append(URLQueryItem(name: "Fields", value: fields))
+        }
+        let data = try await administrationRequest(path: ["Items"], query: query, isCurrent: isCurrent)
         return try JSONDecoder().decode(AdministrationAnalyticsPage.self, from: data)
     }
 
@@ -828,13 +894,28 @@ private struct AdministrationLibraryAnalyticsView: View {
                     Section("Library Counts") {
                         ForEach(library.metrics) { metric in
                             let count = library.counts[metric]?.formatted()
-                            LabeledContent {
-                                if let count { Text(count).monospacedDigit() }
-                                else { Text("Unavailable") }
-                            } label: {
-                                Text(metric.title)
+                            Group {
+                                if let count {
+                                    let category = insights?.mediaTypeCategory(metric) ?? client.mediaTypeSelection(metric, in: library)
+                                    NavigationLink { [isCurrent] in
+                                        AdministrationAnalyticsCategoryView(client: client, selection: category,
+                                                                             isCurrent: { @MainActor @Sendable in isCurrent() })
+                                    } label: {
+                                        LabeledContent {
+                                            Text(count).monospacedDigit()
+                                        } label: {
+                                            Text(metric.title)
+                                        }
+                                    }
+                                } else {
+                                    LabeledContent {
+                                        Text("Unavailable")
+                                    } label: {
+                                        Text(metric.title)
+                                    }
+                                    .accessibilityElement(children: .ignore)
+                                }
                             }
-                            .accessibilityElement(children: .ignore)
                             .accessibilityLabel(Text(metric.title))
                             .accessibilityValue(count.map { Text($0) } ?? Text("Unavailable"))
                             .accessibilityIdentifier("admin.analytics.metric.\(metric.rawValue)")
@@ -940,19 +1021,17 @@ private struct AdministrationAnalyticsCategoryView: View {
                     if let category, !category.items.isEmpty {
                         Section {
                             ForEach(category.items) { item in
-                                Button { open(item, in: category) } label: {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(item.name)
-                                        let subtitle = [item.parentName, item.year.map(String.init)].compactMap { $0 }
-                                            .joined(separator: " · ")
-                                        if !subtitle.isEmpty { Text(subtitle).font(.subheadline).foregroundStyle(.secondary) }
-                                    }
+                                if TitleMetadataDraft.canEdit(kind: client.providerKind, itemType: item.type,
+                                                              kidsMode: !kidsModePolicy.allows(.editLibrary)) {
+                                    Button { open(item, in: category) } label: { itemLabel(item) }
+                                        .disabled(authorization != nil)
+                                        .accessibilityIdentifier("admin.analytics.item.\(item.id)")
+                                } else {
+                                    itemLabel(item).accessibilityIdentifier("admin.analytics.item.\(item.id)")
                                 }
-                                .disabled(authorization != nil || !kidsModePolicy.allows(.editLibrary))
-                                .accessibilityIdentifier("admin.analytics.item.\(item.id)")
                             }
                         } header: {
-                            Text(category.title)
+                            if category.mediaMetric == nil { Text(category.title) }
                         }
                     } else {
                         ContentUnavailableView("No Matching Titles", systemImage: "film")
@@ -983,6 +1062,14 @@ private struct AdministrationAnalyticsCategoryView: View {
         }
     }
 
+    private func itemLabel(_ item: AdministrationAnalyticsCategoryItem) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(item.name)
+            let subtitle = [item.parentName, item.year.map(String.init)].compactMap { $0 }.joined(separator: " · ")
+            if !subtitle.isEmpty { Text(subtitle).font(.subheadline).foregroundStyle(.secondary) }
+        }
+    }
+
     private func refresh() {
         refreshing = true
         revision += 1
@@ -994,7 +1081,7 @@ private struct AdministrationAnalyticsCategoryView: View {
         if issue != .permission { issue = nil }
         do {
             let result: AdministrationAnalyticsCategory?
-            if refreshing {
+            if refreshing || (category == nil && selection.pageMetric != nil) {
                 result = try await client.refreshAnalyticsCategory(selection, isCurrent: isCurrent)
             } else {
                 let existing = category ?? selection

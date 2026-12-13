@@ -1099,6 +1099,132 @@ final class ServerAdministrationTests: XCTestCase {
         return try JSONSerialization.data(withJSONObject: ["Items": rows, "TotalRecordCount": rows.count])
     }
 
+    func testContentAnalyticsMediaTypeUsesCachedExactTypesAndScopedProviderPaging() async throws {
+        for kind in [ServerKind.jellyfin, .emby] {
+            let trace = MediaSummaryTrace()
+            let inventory = #"[{"ItemId":"films","Name":"Films","CollectionType":"movies"},{"ItemId":"tv","Name":"TV","CollectionType":"tvshows"},{"ItemId":"music","Name":"Music","CollectionType":"music"},{"ItemId":"books","Name":"Books","CollectionType":"books"},{"ItemId":"home","Name":"Camera Roll","CollectionType":"homevideos"}]"#
+            let rows = ["films": ["Movie"], "tv": ["Series", "Episode"], "music": ["Audio", "MusicAlbum"],
+                        "books": ["Book", "AudioBook"], "home": ["Video"]]
+            let client = makeClient(kind: kind) { request in
+                try Self.assertReadRequest(request)
+                await trace.record(request)
+                switch request.url?.path {
+                case kind == .emby ? "/media/Users/current" : "/media/Users/Me": return Self.adminPolicy
+                case kind == .emby ? "/media/Library/VirtualFolders/Query" : "/media/Library/VirtualFolders":
+                    return Data((kind == .emby ? "{\"Items\":\(inventory)}" : inventory).utf8)
+                case "/media/Items":
+                    let query = await trace.requests.last?.query ?? [:]
+                    let parent = try XCTUnwrap(query["ParentId"])
+                    let types = try XCTUnwrap(query["IncludeItemTypes"]).split(separator: ",").map(String.init)
+                    let allowed = try XCTUnwrap(rows[parent]).filter(types.contains)
+                    let items = allowed.map { ["Id": "\(parent)-\($0)", "Name": "Same Title", "Type": $0] }
+                    return try JSONSerialization.data(withJSONObject: ["TotalRecordCount": items.count, "Items": items])
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let libraries = try await client.libraryAnalyticsCounts()
+            let choices: [(String, String, AdministrationMediaMetric)] = [("films", "Movie", .movies), ("tv", "Episode", .episodes),
+                                                                           ("music", "Audio", .songs), ("books", "Book", .books)]
+            var expectedPages: [[String: String]] = []
+            for (id, selected, metric) in choices {
+                let library = try XCTUnwrap(libraries.first { $0.id == id })
+                let insights = try await client.libraryAnalyticsInsights(for: library)
+                let category = try XCTUnwrap(insights.mediaTypeCategory(metric))
+                XCTAssertEqual(category.items.map(\.id), ["\(id)-\(selected)"])
+                XCTAssertEqual(category.items.map(\.name), ["Same Title"])
+                try await client.authorizeAnalyticsCategory(category)
+                try await client.verifyAnalyticsEditorItem(try XCTUnwrap(category.items.first), in: category)
+                let include = try XCTUnwrap(rows[id]).joined(separator: ",")
+                var expected = Self.analyticsQuery(parent: id, types: include, start: 0, emby: kind == .emby)
+                if id == "books" {
+                    expected["Fields"] = kind == .emby ? "Genres,People,Path,MediaSources,ProductionYear,OfficialRating" : "Genres,People,Path,MediaSources"
+                }
+                expectedPages += [expected, expected]
+            }
+            let home = try XCTUnwrap(libraries.first { $0.id == "home" })
+            let photo = try await client.refreshAnalyticsCategory(client.mediaTypeSelection(.photos, in: home))
+            XCTAssertEqual(photo?.items.count, 0, "An authorized zero is an empty list.")
+            let video = try await client.refreshAnalyticsCategory(client.mediaTypeSelection(.videos, in: home))
+            let recorded = try XCTUnwrap(video)
+            XCTAssertEqual(recorded.items.map(\.id), ["home-Video"])
+            try await client.verifyAnalyticsEditorItem(try XCTUnwrap(recorded.items.first), in: recorded)
+            expectedPages += ["Photo", "Video", "Video"].map { type in
+                var query = Self.analyticsQuery(parent: "home", types: type, start: 0)
+                query["Fields"] = nil
+                return query
+            }
+            let actual = await trace.requests.filter { $0.query["StartIndex"] != nil }.map(\.query)
+            XCTAssertEqual(actual, expectedPages)
+        }
+    }
+
+    func testContentAnalyticsMediaTypeRejectsWrongServerTypeAndRevokedZero() async throws {
+        for revoked in [false, true] {
+            let trace = MediaSummaryTrace()
+            let client = makeClient(kind: .jellyfin) { request in
+                try Self.assertReadRequest(request)
+                let reads = await trace.record(request)
+                switch request.url?.path {
+                case "/media/Users/Me":
+                    if revoked, reads > 6 { return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) }
+                    return Self.adminPolicy
+                case "/media/Library/VirtualFolders":
+                    return Data(#"[{"ItemId":"home","Name":"Camera Roll","CollectionType":"homevideos"}]"#.utf8)
+                case "/media/Items":
+                    let isPage = await trace.requests.last?.query["StartIndex"] != nil
+                    if isPage { return Data(#"{"TotalRecordCount":1,"Items":[{"Id":"injected","Name":"Same Title","Type":"Video"}]}"#.utf8) }
+                    return Data(#"{"TotalRecordCount":0,"Items":[]}"#.utf8)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let libraries = try await client.libraryAnalyticsCounts()
+            let home = try XCTUnwrap(libraries.first)
+            XCTAssertEqual(home.counts[.photos], 0)
+            do {
+                _ = try await client.refreshAnalyticsCategory(client.mediaTypeSelection(.photos, in: home))
+                XCTFail("A recognized zero must still check permission and the exact type returned by the server.")
+            } catch MediaServerError.http(403) {
+                XCTAssertTrue(revoked)
+            } catch MediaServerError.invalidResponse {
+                XCTAssertFalse(revoked)
+            }
+            let pages = await trace.requests.filter { $0.query["StartIndex"] != nil }
+            XCTAssertEqual(pages.count, revoked ? 0 : 1)
+        }
+    }
+
+    func testContentAnalyticsMediaTypeRechecksTheExactLaterScopedPage() async throws {
+        let trace = MediaSummaryTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            try Self.assertReadRequest(request)
+            await trace.record(request)
+            switch request.url?.path {
+            case "/media/Users/Me": return Self.adminPolicy
+            case "/media/Library/VirtualFolders":
+                return Data(#"[{"ItemId":"home","Name":"Camera Roll","CollectionType":"homevideos"}]"#.utf8)
+            case "/media/Items":
+                let query = await trace.requests.last?.query ?? [:]
+                guard let start = query["StartIndex"].flatMap(Int.init) else { return Data(#"{"TotalRecordCount":301}"#.utf8) }
+                let rows = (start..<min(start + 300, 301)).map { ["Id": "clip-\($0)", "Name": "Clip \($0)", "Type": "Video"] }
+                return try JSONSerialization.data(withJSONObject: ["TotalRecordCount": 301, "Items": rows])
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let libraries = try await client.libraryAnalyticsCounts()
+        let home = try XCTUnwrap(libraries.first)
+        let loaded = try await client.refreshAnalyticsCategory(client.mediaTypeSelection(.videos, in: home))
+        let category = try XCTUnwrap(loaded)
+        XCTAssertEqual(category.items.count, 301)
+        let late = try XCTUnwrap(category.items.first { $0.id == "clip-300" })
+        try await client.verifyAnalyticsEditorItem(late, in: category)
+        let queries = await trace.requests.filter { $0.query["StartIndex"] != nil }.map(\.query)
+        XCTAssertEqual(queries, [0, 300, 300].map { offset in
+            var expected = Self.analyticsQuery(parent: "home", types: "Video", start: offset)
+            expected["Fields"] = nil
+            return expected
+        })
+    }
+
     private static let adminPolicy = Data(#"{"Policy":{"IsAdministrator":true,"IsDisabled":false}}"#.utf8)
     private static let bookCountQuery = [
         "IncludeItemTypes": "Book", "Recursive": "true", "Limit": "1", "EnableTotalRecordCount": "true",

@@ -67,13 +67,16 @@ class Fixture(BASE["Fixture"]):
         if query == count_query and (parent, item_type) in self.counts:
             return self.reply({"TotalRecordCount": self.counts[(parent, item_type)], "Items": []})
         start = query.get("StartIndex", [""])[0]
-        page_query = {**PAGE_QUERY, "ParentId": [parent], "StartIndex": [start], **self.insight_parameters.get(parent, {})}
-        if start in self.insight_pages.get(parent, ()) and query == page_query:
+        if self.accepts_insight_page(parent, start, query):
             return self.insights_page(parent, int(start))
         with self.lock:
             self.rejected.append(f"Unexpected analytics read: {self.path}")
         return self.reply({}, 422)
 
+
+    def accepts_insight_page(self, parent, start, query):
+        expected = {**PAGE_QUERY, "ParentId": [parent], "StartIndex": [start], **self.insight_parameters.get(parent, {})}
+        return start in self.insight_pages.get(parent, ()) and query == expected
 
     def insights_page(self, parent, start):
         if start == 0 and not self.held.is_set():
@@ -367,6 +370,36 @@ class ContributorFixture(CodecFixture):
             return
 
 
+class MediaTypeFixture(CodecFixture):
+    inventory = [{"ItemId": "music1", "Name": "Music", "CollectionType": "music"},
+                 {"ItemId": "home1", "Name": "Camera Roll", "CollectionType": "homevideos"}]
+    counts = {("music1", "MusicAlbum"): 1, ("music1", "Audio"): 1, ("home1", "Video"): 1, ("home1", "Photo"): 0}
+    insight_pages = {"music1": {"0"}}
+    insight_parameters = {"music1": {"IncludeItemTypes": ["Audio,MusicAlbum"]}}
+    editor_prefixes = ("media-",)
+    editor_types = {"media-song": "Audio", "media-video": "Video"}
+
+    def editor_items(self):
+        return {"media-song": "Same Title", "media-video": "Camera Clip"}
+
+    def accepts_insight_page(self, parent, start, query):
+        if parent != "home1":
+            return super().accepts_insight_page(parent, start, query)
+        expected = {**PAGE_QUERY, "ParentId": ["home1"], "StartIndex": ["0"]}
+        del expected["Fields"]
+        return start == "0" and any(query == {**expected, "IncludeItemTypes": [kind]} for kind in ("Photo", "Video"))
+
+    def insights_page(self, parent, start):
+        if parent == "music1":
+            rows = [{"Id": "media-album", "Type": "MusicAlbum", "Name": "Same Title", "Artists": ["Sample Artist"]},
+                    {"Id": "media-song", "Type": "Audio", "Name": "Same Title", "Artists": ["Sample Artist"]}]
+        elif parse_qs(urlsplit(self.path).query)["IncludeItemTypes"] == ["Video"]:
+            rows = [{"Id": "media-video", "Type": "Video", "Name": "Camera Clip"}]
+        else:
+            rows = []
+        return self.reply({"Items": rows, "TotalRecordCount": len(rows)})
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group()
@@ -377,6 +410,7 @@ if __name__ == "__main__":
     mode.add_argument("--genre-rating-drilldown", dest="handler", action="store_const", const=GenreRatingFixture)
     mode.add_argument("--year-runtime-drilldown", dest="handler", action="store_const", const=YearRuntimeFixture)
     mode.add_argument("--contributor-drilldown", dest="handler", action="store_const", const=ContributorFixture)
+    mode.add_argument("--media-type-drilldown", dest="handler", action="store_const", const=MediaTypeFixture)
     parser.set_defaults(handler=Fixture)
     options = parser.parse_args()
     with BASE["ThreadingHTTPServer"](("127.0.0.1", 0), options.handler) as server:

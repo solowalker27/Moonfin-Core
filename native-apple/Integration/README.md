@@ -456,6 +456,8 @@ Pass `--year-runtime-drilldown` for `AdministrationMediaSummaryUITests/testConte
 
 Pass `--contributor-drilldown` for `AdministrationMediaSummaryUITests/testContentAnalyticsContributorNamesStayScopedToArtistsAndAuthors`. It verifies artist and author name matching in separate authorized libraries, stale credits and revoked access, and read-only editor handoffs. Both providers’ hosted tests check the scoped Music and Books fields.
 
+Pass `--media-type-drilldown` for `AdministrationMediaSummaryUITests/testContentAnalyticsMediaTypeCountsOpenExactRowsAndRecognizedZero`. It verifies identically named Music entries stay scoped to their selected types, Camera Roll photos with a verified zero show an empty list, and a Video rechecks its exact page before opening the editor. The fixture records read-only editor requests.
+
 ## Administrator Backups fixture
 
 Run `python3 native-apple/Integration/run-admin-backups-fixture.py` and set `TEST_RUNNER_MOONFIN_ADMIN_BACKUPS_FIXTURE_URL` to the printed URL for `MoonfinNativeUITests/AdministrationBackupsUITests`. Start with a clean iPhone simulator and a fresh fixture for each case. The fixture records authorized Jellyfin list and manifest reads, serves absent and deleted archives, and can hold a manifest while the app leaves the administrator profile.

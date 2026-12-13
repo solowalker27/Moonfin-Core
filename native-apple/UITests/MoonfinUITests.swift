@@ -1760,6 +1760,104 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testContentAnalyticsMediaTypeCountsOpenExactRowsAndRecognizedZero() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_LIBRARY_ANALYTICS_FIXTURE_URL"],
+              let fixture = URL(string: input), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated administrator media type fixture.")
+        }
+        let app = openFixtureAnalytics(fixture)
+        tap(app.buttons["admin.analytics.library.music1"], in: app)
+        XCTAssertTrue(app.navigationBars["Music"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Artists"].waitForExistence(timeout: 12))
+        let songs = app.buttons["admin.analytics.metric.songs"].firstMatch
+        XCTAssertTrue(songs.waitForExistence(timeout: 6), "A recognized song count should open only the library’s songs.")
+        tap(songs, in: app)
+
+        struct MediaTypeReceipt: Decodable {
+            struct Read: Decodable { let path: String; let query: [String: [String]] }
+            let reads: [Read]
+            let metadataReads: [String]
+            let writes: [Receipt.Write]
+            let rejected: [String]
+            var pages: [Read] { reads.filter { $0.query["StartIndex"] != nil } }
+        }
+        func call(_ command: String) async throws -> Data {
+            let url = fixture.appendingPathComponent("codec-fixture/\(command)")
+            let (data, response) = try await URLSession.shared.data(from: url)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> MediaTypeReceipt {
+            try JSONDecoder().decode(MediaTypeReceipt.self, from: try await call("state"))
+        }
+        let song = app.buttons["admin.analytics.item.media-song"].firstMatch
+        let album = app.buttons["admin.analytics.item.media-album"].firstMatch
+        let songList = app.navigationBars["Songs"]
+        let editor = app.navigationBars["Edit Metadata"]
+        let title = app.textFields["metadata.field.Name"]
+        func openAndClose(_ row: XCUIElement, title expected: String, category: XCUIElement) {
+            tap(row, in: app)
+            XCTAssertTrue(editor.waitForExistence(timeout: 12))
+            XCTAssertTrue(title.waitForExistence(timeout: 10))
+            XCTAssertEqual(title.value as? String, expected)
+            XCTAssertFalse(app.buttons["metadata.save"].isEnabled)
+            tap(editor.buttons["Cancel"], in: app)
+            XCTAssertTrue(category.waitForExistence(timeout: 10))
+            XCTAssertTrue(row.exists)
+        }
+
+        XCTAssertTrue(songList.waitForExistence(timeout: 10))
+        XCTAssertTrue(song.waitForExistence(timeout: 10))
+        XCTAssertFalse(album.exists, "An identically named album is a different media type.")
+        let initial = try await state()
+        XCTAssertEqual(initial.pages.compactMap { $0.query["IncludeItemTypes"]?.first }, ["Audio,MusicAlbum"])
+        _ = try await call("revoke")
+        tap(song, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        XCTAssertFalse(song.exists)
+        let revoked = try await state()
+        XCTAssertEqual(revoked.pages.count, initial.pages.count)
+        XCTAssertTrue(revoked.metadataReads.isEmpty)
+        _ = try await call("restore")
+        tap(app.buttons["Retry"], in: app)
+        openAndClose(song, title: "Same Title", category: songList)
+        let afterSong = try await state()
+        XCTAssertEqual(afterSong.pages.compactMap { $0.query["IncludeItemTypes"]?.first }, ["Audio,MusicAlbum", "Audio,MusicAlbum"])
+        XCTAssertEqual(afterSong.metadataReads, ["/Users/admin/Items/media-song", "/Items/media-song/MetadataEditor"])
+
+        tap(songList.buttons["BackButton"].firstMatch, in: app)
+        XCTAssertTrue(app.staticTexts["Artists"].waitForExistence(timeout: 12))
+        tap(app.buttons["admin.analytics.metric.albums"].firstMatch, in: app)
+        let albumList = app.navigationBars["Albums"]
+        XCTAssertTrue(albumList.waitForExistence(timeout: 10))
+        XCTAssertTrue(album.waitForExistence(timeout: 10))
+        XCTAssertFalse(song.exists)
+        tap(albumList.buttons["BackButton"].firstMatch, in: app)
+        tap(app.navigationBars["Music"].buttons["BackButton"].firstMatch, in: app)
+        tap(app.buttons["admin.analytics.library.home1"], in: app)
+        let photos = app.buttons["admin.analytics.metric.photos"].firstMatch
+        XCTAssertTrue(photos.waitForExistence(timeout: 10))
+        XCTAssertEqual(photos.value as? String, "0")
+        tap(photos, in: app)
+        let photoList = app.navigationBars["Photos"]
+        XCTAssertTrue(photoList.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["No Matching Titles"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["admin.analytics.item.media-video"].exists)
+        tap(photoList.buttons["BackButton"].firstMatch, in: app)
+        tap(app.buttons["admin.analytics.metric.videos"].firstMatch, in: app)
+        let videoList = app.navigationBars["Videos"]
+        XCTAssertTrue(videoList.waitForExistence(timeout: 10))
+        openAndClose(app.buttons["admin.analytics.item.media-video"].firstMatch, title: "Camera Clip", category: videoList)
+        let final = try await state()
+        let home = final.pages.filter { $0.query["ParentId"] == ["home1"] }
+        XCTAssertEqual(home.compactMap { $0.query["IncludeItemTypes"]?.first }, ["Photo", "Video", "Video"])
+        XCTAssertTrue(home.allSatisfy { $0.query["Fields"] == nil && $0.query["StartIndex"] == ["0"] })
+        XCTAssertEqual(final.metadataReads, afterSong.metadataReads + ["/Users/admin/Items/media-video", "/Items/media-video/MetadataEditor"])
+        XCTAssertTrue(final.rejected.isEmpty)
+        XCTAssertTrue(final.writes.isEmpty)
+    }
+
+    @MainActor
     private func openFixtureAnalytics(_ fixture: URL) -> XCUIApplication {
         let app = launch()
         let address = app.textFields["login.address"]
