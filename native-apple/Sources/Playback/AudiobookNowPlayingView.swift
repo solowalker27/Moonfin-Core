@@ -1,11 +1,13 @@
 import SwiftUI
 
-struct AudiobookNowPlayingView: View {
+struct AudioNowPlayingView: View {
     let session: NativePlayerSession
     let hasNextAudioItem: Bool
     let nextAudioItem: () -> Void
     let showControls: () -> Void
 
+    @Environment(\.locale) private var locale
+    @AppStorage(MusicPlaybackTimePreferences.storageKey) private var musicTimeData = Data()
     private var playbackSkips = PlaybackSkipPreferences()
     @State private var cover: CGImage?
     @State private var scrubbedPosition: Double?
@@ -28,7 +30,7 @@ struct AudiobookNowPlayingView: View {
                     }
                     timeline
                     transport
-                    additionalControls
+                    if session.offersAudiobookControls { additionalControls }
                 }
                 .frame(maxWidth: 540)
                 .padding(.horizontal, 24)
@@ -53,7 +55,7 @@ struct AudiobookNowPlayingView: View {
                     .scaledToFit()
                     .accessibilityIdentifier("playback.audio.cover")
             } else {
-                Image(systemName: "book.closed")
+                Image(systemName: session.offersAudiobookControls ? "book.closed" : "music.note")
                     .font(.system(size: size / 4, weight: .regular))
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
@@ -128,7 +130,9 @@ struct AudiobookNowPlayingView: View {
                     .accessibilityValue(timeText(position))
                     .accessibilityIdentifier("playback.audio.elapsed")
                 Spacer()
-                if let remaining = state.remaining(at: position) {
+                if !session.offersAudiobookControls {
+                    musicTrailingTime(rate: state.rate, duration: state.duration)
+                } else if let remaining = state.remaining(at: position) {
                     timeText(-remaining)
                         .accessibilityLabel("Remaining")
                         .accessibilityValue(timeText(remaining))
@@ -138,6 +142,36 @@ struct AudiobookNowPlayingView: View {
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
         }
+    }
+
+    @ViewBuilder
+    private func musicTrailingTime(rate: Double, duration: Double?) -> some View {
+        let mode = MusicPlaybackTimePreferences(data: musicTimeData).mode(for: session.request.accountID)
+        if mode == .endsAt {
+            TimelineView(.periodic(from: .now, by: 1)) { clock in
+                musicTrailingLabel(mode.trailing(position: position, duration: duration, rate: rate,
+                                                 now: clock.date, locale: locale))
+            }
+        } else {
+            musicTrailingLabel(mode.trailing(position: position, duration: duration, rate: rate, now: .now, locale: locale))
+        }
+    }
+
+    private func musicTrailingLabel(_ label: MusicPlaybackTimeDisplay.Label) -> some View {
+        let text: Text
+        let hint: Text
+        switch label {
+        case .duration(let value):
+            text = Text(verbatim: value)
+            hint = Text("Total duration")
+        case .remaining(let value):
+            text = Text(verbatim: "-\(value)")
+            hint = Text("Time remaining")
+        case .endsAt(let value):
+            text = Text("Ends at \(value)")
+            hint = Text("Estimated finish")
+        }
+        return text.accessibilityHint(hint).accessibilityIdentifier("playback.music.trailingTime")
     }
 
     private var transport: some View {
@@ -191,7 +225,8 @@ struct AudiobookNowPlayingView: View {
     }
 
     private func timeText(_ seconds: Double) -> Text {
-        Text(Duration.seconds(seconds), format: .time(pattern: .hourMinuteSecond))
+        if !session.offersAudiobookControls { return Text(verbatim: MusicPlaybackTimeDisplay.duration(seconds)) }
+        return Text(Duration.seconds(seconds), format: .time(pattern: .hourMinuteSecond))
     }
 
     #if os(iOS)
@@ -213,7 +248,8 @@ struct AudiobookNowPlayingView: View {
     #endif
 
     private func loadArtwork() async {
-        if let data = await AudiobookArtwork.data(at: session.request.audiobookArtworkURL),
+        let artworkURL = session.request.audiobookArtworkURL ?? session.request.nextUpArtworkURL
+        if let data = await AudiobookArtwork.data(at: artworkURL),
            let image = AudiobookArtwork.image(from: data), !Task.isCancelled {
             cover = image
         } else if let data = await AudiobookArtwork.embedded(in: session.request.localURL),
@@ -222,3 +258,29 @@ struct AudiobookNowPlayingView: View {
         }
     }
 }
+
+#if os(iOS)
+struct MusicPlaybackTimePicker: View {
+    let accounts: Accounts
+    let accountID: String
+
+    @AppStorage(MusicPlaybackTimePreferences.storageKey) private var data = Data()
+
+    var body: some View {
+        let revision = accounts.activeProfileRevision
+        let selection = Binding {
+            MusicPlaybackTimePreferences(data: data).mode(for: accountID)
+        } set: { mode in
+            guard accounts.activeProfileRevision == revision, (accounts.active?.accountID ?? "demo") == accountID else { return }
+            var current = MusicPlaybackTimePreferences(data: data)
+            current.set(mode, for: accountID)
+            data = current.data
+        }
+        Picker("Music Playback Time", selection: selection) {
+            ForEach(MusicPlaybackTimeDisplay.allCases) { Text($0.title).tag($0) }
+        }
+        .accessibilityHint("Choose what is shown on the right side of the music progress bar.")
+        .accessibilityIdentifier("settings.playback.musicTime")
+    }
+}
+#endif

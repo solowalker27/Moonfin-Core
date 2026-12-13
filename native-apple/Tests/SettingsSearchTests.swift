@@ -26,6 +26,7 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertEqual(results("quick connect", mobile).first?.route, .quickConnect)
         XCTAssertEqual(results("EDL", mobile).first?.route, .edl)
         XCTAssertEqual(results("next air date", mobile).first?.route, .nextAirDate)
+        XCTAssertEqual(results("music playback time", mobile).first?.route, .musicPlaybackTime)
 
         let unverified = SettingsSearchIndex.Scope(profileRevision: revision, kind: .jellyfin, platform: .mobile)
         for query in ["server dashboard", "certificate", "server messages", "next air date", "calendar settings"] {
@@ -35,6 +36,7 @@ final class SettingsSearchTests: XCTestCase {
                                                   verified: [.administration, .certificate])
         XCTAssertTrue(results("wifi downloads", television).isEmpty)
         XCTAssertTrue(results("client certificate", television).isEmpty)
+        XCTAssertTrue(results("music playback time", television).isEmpty)
 
         let plex = SettingsSearchIndex.Scope(profileRevision: revision, kind: .plex, platform: .mobile,
                                             verified: [.administration, .moonbaseAddress])
@@ -62,6 +64,7 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertFalse(restricted.allows(selection))
         XCTAssertTrue(results("home rows", restricted).isEmpty)
         XCTAssertTrue(results("playback", restricted).isEmpty)
+        XCTAssertTrue(results("music playback time", restricted).isEmpty)
     }
 
     private func results(_ query: String, _ scope: SettingsSearchIndex.Scope) -> [SettingsSearchIndex.Entry] {

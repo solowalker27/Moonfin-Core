@@ -417,6 +417,10 @@ The gameplay fixture also serves synthetic firmware and ZIP-delivered disc track
 
 Run `python3 native-apple/Integration/run-native-track-fixture.py` and set `TEST_RUNNER_MOONFIN_NATIVE_TRACK_FIXTURE_URL` to the printed loopback address for `NativeMediaTrackTests` and `NativeMediaTrackUITests`. The fixture generates two AAC audio tracks and two embedded text captions. The tests select actual AVPlayer options and verify that changing captions preserves the current EDL cut and mute timeline.
 
+## Music playback time
+
+Run `python3 native-apple/Integration/run-audiobook-chapters-fixture.py jellyfin --music` and set `TEST_RUNNER_MOONFIN_MUSIC_TIME_FIXTURE_URL` to the printed loopback address. The signed iPhone test `MoonfinNativeUITests/AudiobookNowPlayingUITests/testMusicTimeDisplayChangesTheTrailingLabelOnTheActualPlayer` plays a synthetic track, changes the music time display in Settings, and checks the estimated finish after selecting 2× playback speed.
+
 ## Jellyfin Playback Info fixture
 
 Run `python3 native-apple/Integration/run-native-track-fixture.py --playback-information` and set `TEST_RUNNER_MOONFIN_NATIVE_TRACK_FIXTURE_URL` to its printed URL and `TEST_RUNNER_MOONFIN_PLAYBACK_INFO_FIXTURE=1`. Run `MoonfinNativeUITests/NativeMediaTrackUITests/testPlaybackInfoDistinguishesTheJellyfinServerStreamFromOfferedCodecs` on a fresh iPhone simulator. The fixture delivers a copied HLS stream through a Jellyfin prepared-stream route with multiple offered codecs. The test checks the honest method and codec labels and observes zero session inventory requests.

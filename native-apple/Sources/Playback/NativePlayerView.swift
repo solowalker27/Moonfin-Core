@@ -43,6 +43,14 @@ struct NativePlayerView: View {
     let watchParty: MoonbaseWatchPartyPlayer?
     private var synchronized: Bool { syncPlay != nil || watchParty != nil }
     private var canUseAudiobookControls: Bool { !synchronized && session.offersAudiobookControls }
+    private var showsAudioNowPlaying: Bool {
+        guard !synchronized, !session.request.isLive else { return false }
+        #if os(iOS)
+        return session.request.isAudio
+        #else
+        return canUseAudiobookControls
+        #endif
+    }
     private var subtitleSource: RemoteSubtitleDownloadTarget? {
         guard !synchronized, !kidsModePolicy.enabled else { return nil }
         return session.remoteSubtitleTarget
@@ -173,12 +181,12 @@ struct NativePlayerView: View {
     private var playerBody: some View {
         let offersNavigation = !synchronized && session.offersNavigation
         let hasPlaybackInformation = session.playbackInformation != nil
-        let showsNowPlaying = canUseAudiobookControls && !session.request.isLive
+        let showsNowPlaying = showsAudioNowPlaying
         let content = ZStack {
             Color.black.ignoresSafeArea()
             playbackSurface
                 .ignoresSafeArea()
-                // Keep AVKit mounted while SwiftUI presents the audiobook controls.
+                // Keep AVKit mounted while SwiftUI presents the audio controls.
                 .opacity(showsNowPlaying ? 0.001 : 1)
                 .allowsHitTesting(!showsNowPlaying && !synchronized && !session.isFinished && session.prompt == nil)
                 .accessibilityHidden(showsNowPlaying || synchronized)
@@ -215,9 +223,9 @@ struct NativePlayerView: View {
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
                 }
             } else if showsNowPlaying, session.prompt == nil {
-                AudiobookNowPlayingView(session: session, hasNextAudioItem: hasNextAudioItem,
-                                        nextAudioItem: { _ = onQueueStep?(.next) },
-                                        showControls: { showsAudiobookControls = true })
+                AudioNowPlayingView(session: session, hasNextAudioItem: hasNextAudioItem,
+                                    nextAudioItem: { _ = onQueueStep?(.next) },
+                                    showControls: { showsAudiobookControls = true })
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("playback-screen")
             }
@@ -334,6 +342,7 @@ struct NativePlayerView: View {
                     })
                         .accessibilityIdentifier("playback.speed")
                 }
+                musicPlaybackSpeedMenu
                 if offersVideoFit, !session.isLoading, !session.isFinished, session.prompt == nil {
                     videoFitMenu
                 }
@@ -677,6 +686,15 @@ struct NativePlayerView: View {
         usesPictureInPictureSurface && PlaybackVideoFit.isAvailable(
             isAudio: session.request.isAudio, isLive: session.request.isLive, synchronized: synchronized
         )
+    }
+
+    @ViewBuilder private var musicPlaybackSpeedMenu: some View {
+        let options = session.musicPlaybackSpeedOptions
+        if showsAudioNowPlaying, !session.isLoading, !session.isFinished, session.prompt == nil, options.count > 1 {
+            let speed = PlaybackVideoSpeed(rawValue: Float(session.audiobookPlaybackState.rate)) ?? .normal
+            PlaybackVideoSpeedMenu(options: options, speed: speed, onSelect: session.setMusicPlaybackSpeed)
+                .accessibilityIdentifier("playback.music.speed")
+        }
     }
 
     private var videoFitAccountID: String { session.request.accountID ?? "demo" }

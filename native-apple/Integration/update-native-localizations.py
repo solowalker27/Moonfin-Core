@@ -15,6 +15,7 @@ LITERALS = re.compile(
     r'\(\s*(?:title:\s*)?("(?:[^"\\\r\n]|\\.)*")'
 )
 TRANSLATION_KEYS = {"Start Fresh": "startOver"}
+INTERPOLATED_TRANSLATION_KEYS = {"Ends at %@": ("endsAt", "{time}")}
 
 
 def native_keys():
@@ -40,6 +41,17 @@ def locale_identifier(flutter):
     return aliases.get(flutter, flutter.replace("_", "-"))
 
 
+def format_translation(value, text):
+    if not isinstance(text, str) or not text.strip():
+        return None
+    if value in INTERPOLATED_TRANSLATION_KEYS:
+        _, placeholder = INTERPOLATED_TRANSLATION_KEYS[value]
+        if text.count(placeholder) != 1:
+            return None
+        text = text.replace(placeholder, "%@")
+    return None if re.search(r"[{}]", text) else text
+
+
 def build_catalog():
     sources = ROOT / "lib" / "l10n"
     english = json.loads((sources / "app_en.arb").read_text(encoding="utf-8"))
@@ -53,6 +65,7 @@ def build_catalog():
         comparable = normalized(value)
         primary[value] = min(matches, key=lambda key: (normalized(key) != comparable, len(key), key))
     primary.update({value: key for value, key in TRANSLATION_KEYS.items() if value in keys and key in english})
+    primary.update({value: key for value, (key, _) in INTERPOLATED_TRANSLATION_KEYS.items() if key in english})
 
     strings = {value: {"extractionState": "manual", "localizations": {}} for value in primary}
     languages = set()
@@ -62,8 +75,8 @@ def build_catalog():
             continue
         translated = json.loads(path.read_text(encoding="utf-8"))
         for value, key in primary.items():
-            text = translated.get(key)
-            if not isinstance(text, str) or not text.strip() or re.search(r"[{}]", text):
+            text = format_translation(value, translated.get(key))
+            if text is None:
                 continue
             strings[value]["localizations"][locale] = {"stringUnit": {"state": "translated", "value": text}}
             languages.add(locale)

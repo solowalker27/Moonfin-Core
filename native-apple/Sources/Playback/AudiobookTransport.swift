@@ -4,9 +4,78 @@ struct AudiobookPlaybackState: Equatable {
     var position: Double = 0
     var duration: Double?
     var isPlaying = false
+    var rate: Double = 1
 
     func remaining(at position: Double) -> Double? {
         duration.map { max(0, $0 - position) }
+    }
+}
+
+enum MusicPlaybackTimeDisplay: String, CaseIterable, Identifiable {
+    case totalDuration, timeRemaining, endsAt
+
+    enum Label: Equatable {
+        case duration(String), remaining(String), endsAt(String)
+    }
+
+    var id: Self { self }
+
+    var title: LocalizedStringResource {
+        switch self {
+        case .totalDuration: LocalizedStringResource("Total duration")
+        case .timeRemaining: LocalizedStringResource("Time remaining")
+        case .endsAt: LocalizedStringResource("Ends at")
+        }
+    }
+
+    static func duration(_ seconds: Double) -> String {
+        let total = max(0, Int(exactly: seconds.rounded(.down)) ?? 0)
+        let hours = total / 3_600
+        let minutes = (total / 60) % 60
+        let remainder = total % 60
+        let secondsLabel = remainder < 10 ? "0\(remainder)" : String(remainder)
+        guard hours > 0 else { return "\(minutes):\(secondsLabel)" }
+        let minutesLabel = minutes < 10 ? "0\(minutes)" : String(minutes)
+        return "\(hours):\(minutesLabel):\(secondsLabel)"
+    }
+
+    func trailing(position: Double, duration: Double?, rate: Double, now: Date, locale: Locale,
+                  timeZone: TimeZone = .current) -> Label {
+        guard let duration, duration.isFinite, duration > 0 else { return .duration("0:00") }
+        let total = Self.duration(duration)
+        let remaining = max(0, duration - (position.isFinite ? max(0, position) : 0))
+        switch self {
+        case .totalDuration:
+            return .duration(total)
+        case .timeRemaining:
+            return .remaining(Self.duration(remaining))
+        case .endsAt:
+            let speed = rate.isFinite && rate > 0 ? rate : 1
+            let wait = (remaining / speed * 1_000).rounded() / 1_000
+            guard wait.isFinite, wait > 0 else { return .duration(total) }
+            let time = now.addingTimeInterval(wait)
+            let style = Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, timeZone: timeZone)
+            return .endsAt(time.formatted(style))
+        }
+    }
+}
+
+struct MusicPlaybackTimePreferences {
+    static let storageKey = "musicPlaybackTimeDisplayByProfile"
+    private var modes: [String: String]
+
+    init(data: Data) {
+        modes = (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
+    }
+
+    var data: Data { (try? JSONEncoder().encode(modes)) ?? Data() }
+
+    func mode(for accountID: String?) -> MusicPlaybackTimeDisplay {
+        accountID.flatMap { modes[$0] }.flatMap(MusicPlaybackTimeDisplay.init) ?? .totalDuration
+    }
+
+    mutating func set(_ mode: MusicPlaybackTimeDisplay, for accountID: String) {
+        modes[accountID] = mode == .totalDuration ? nil : mode.rawValue
     }
 }
 

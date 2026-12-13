@@ -173,6 +173,20 @@ final class NativePlayerSession {
         request.isAudio && (request.isAudiobook || currentAudioChapter != nil)
     }
 
+    #if os(iOS)
+    var musicPlaybackSpeedOptions: [PlaybackVideoSpeed] {
+        guard !offersAudiobookControls, request.isAudio, let item = player.currentItem else { return [] }
+        return PlaybackVideoSpeed.options(for: item, duration: audiobookPlaybackState.duration)
+    }
+
+    func setMusicPlaybackSpeed(_ speed: PlaybackVideoSpeed) {
+        guard !seeking, musicPlaybackSpeedOptions.contains(speed) else { return }
+        speed.apply(to: player)
+        updateAudiobookPlaybackState(at: navigationPosition)
+        onActivity?()
+    }
+    #endif
+
     var canSleepAtChapterEnd: Bool {
         AudiobookSleepTimer.chapterEnd(chapters: navigation.chapters, position: navigationPosition,
                                        runtime: navigationDuration) != nil
@@ -587,6 +601,7 @@ final class NativePlayerSession {
             guard let speed = PlaybackVideoSpeed.step(from: player.defaultRate, by: direction,
                                                       options: PlaybackVideoSpeed.allCases) else { return false }
             speed.apply(to: player)
+            updateAudiobookPlaybackState(at: navigationPosition)
             onActivity?()
             return true
         }
@@ -2200,8 +2215,9 @@ final class NativePlayerSession {
     private func updateAudiobookPlaybackState(at position: Double) {
         guard request.isAudio else { return }
         let duration = navigationDuration
+        let rate = player.rate > 0 ? player.rate : player.defaultRate
         let state = AudiobookPlaybackState(position: min(position, duration ?? position), duration: duration,
-                                           isPlaying: player.timeControlStatus != .paused)
+                                           isPlaying: player.timeControlStatus != .paused, rate: Double(rate))
         if audiobookPlaybackState != state { audiobookPlaybackState = state }
     }
 

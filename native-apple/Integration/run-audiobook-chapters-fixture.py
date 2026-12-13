@@ -18,26 +18,30 @@ PLACES_PATH = f"/Moonfin/Bookmarks/{BOOK_ID}"
 COVER_PATH = f"/Items/{BOOK_ID}/Images/Primary"
 COVER = b64decode("iVBORw0KGgoAAAANSUhEUgAAADwAAABUCAIAAABROcMSAAABCUlEQVR42u3Yuw3CMBSF4TMJHSOwADVNlomYhzUYgYYdWARLkdIFJT43NnZ+6RTu/Mny417rdLk2F4EGDRo0aNCgQYMG3Sv68xyX8o/oH9xYugqLQ9wqL/bdqiI23aoldtzHQ5vibDdo0KBBg+4YzTNOlddnPd1q59Jqj9hqN85nDWjQoEMy3MfG0Ek8pRn0LN7Jrb3Fe7hBL4jD3SojjnWrmDjQrZLiKPdR0ZvEIW6db4OTDPEUZ1JVEZtu1RI77iOhQ8TZbvni9+uRPc5zy19jH73VLX9XhKA3uXtHL52kKPR6t/zrIhC90i3/gotFr3G7tUdKQmSPK9QeoEGDBg0aNGjQoEHHob+VPKwiS/BcEgAAAABJRU5ErkJggg==")
 RUNTIME = 45
+MUSIC_RUNTIME = 150
 NARRATION = {"Id": "narration", "Container": "wav", "RunTimeTicks": RUNTIME * 10_000_000, "SupportsDirectPlay": True}
+MUSIC = {**NARRATION, "RunTimeTicks": MUSIC_RUNTIME * 10_000_000}
 CHAPTERS = [{"Name": name, "StartPositionTicks": seconds * 10_000_000}
             for name, seconds in [("Opening", 0), ("Night Journey", 12), ("Arrival", 26)]]
 
 
-def media():
+def media(runtime=RUNTIME):
     data = BytesIO()
     with wave.open(data, "wb") as audio:
         audio.setnchannels(1)
         audio.setsampwidth(2)
         audio.setframerate(8_000)
-        audio.writeframes(b"\0\0" * (8_000 * RUNTIME))
+        audio.writeframes(b"\0\0" * (8_000 * runtime))
     return data.getvalue()
 
 
-def book(include_chapters=False):
-    item = {"Id": BOOK_ID, "Name": "The Evening Train", "Type": "AudioBook", "MediaType": "Audio",
+def book(include_chapters=False, music=False):
+    source = MUSIC if music else NARRATION
+    item = {"Id": BOOK_ID, "Name": "The Music Fixture" if music else "The Evening Train",
+            "Type": "Audio" if music else "AudioBook", "MediaType": "Audio",
             "ImageTags": {"Primary": "fixture-cover"},
-            "RunTimeTicks": NARRATION["RunTimeTicks"], "MediaSources": [dict(NARRATION)]}
-    if include_chapters:
+            "RunTimeTicks": source["RunTimeTicks"], "MediaSources": [dict(source)]}
+    if include_chapters and not music:
         item["Chapters"] = [{"Name": "Other Edition Intro", "StartPositionTicks": 0}]
         item["MediaSources"][0]["Chapters"] = CHAPTERS
     return item
@@ -64,7 +68,8 @@ class Fixture(BaseHTTPRequestHandler):
         elif not self.authorized():
             self.json(401, {})
         elif path == f"/Items/{BOOK_ID}/PlaybackInfo":
-            self.json(200, {"MediaSources": [NARRATION], "PlaySessionId": "audiobook-session"})
+            source = MUSIC if self.server.music else NARRATION
+            self.json(200, {"MediaSources": [source], "PlaySessionId": "audiobook-session"})
         elif self.server.has_places and path in [PLACES_PATH, f"{PLACES_PATH}/Notes"]:
             collection = "notes" if path.endswith("/Notes") else "bookmarks"
             payload = json.loads(body)
@@ -125,11 +130,11 @@ class Fixture(BaseHTTPRequestHandler):
         elif path == f"/Users/viewer/Items/{BOOK_ID}":
             fields = query.get("Fields", [""])[0].split(",")
             if "Chapters" not in fields:
-                self.json(200, book())
+                self.json(200, book(music=self.server.music))
             elif self.record("chapterDetails"):
-                self.json(200, book(include_chapters=True))
+                self.json(200, book(include_chapters=True, music=self.server.music))
         elif path.endswith("/Latest"):
-            self.json(200, [book()])
+            self.json(200, [book(music=self.server.music)])
         elif path.startswith(("/Users/", "/Shows/", "/UserItems/")):
             self.json(200, {"Items": [], "TotalRecordCount": 0})
         else:
@@ -178,6 +183,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("provider", choices=("jellyfin", "emby"))
     parser.add_argument("--saved-places", action="store_true")
+    parser.add_argument("--music", action="store_true")
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         server.scheme = "Emby" if args.provider == "emby" else "MediaBrowser"
@@ -185,8 +191,10 @@ if __name__ == "__main__":
         server.offline = False
         server.counts = {}
         server.has_places = args.saved_places
+        server.music = args.music
         server.places_online = True
         server.places = {"bookmarks": [], "notes": []}
-        server.audio_data = media()
-        print(f"MOONFIN_AUDIOBOOK_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
+        server.audio_data = media(MUSIC_RUNTIME if args.music else RUNTIME)
+        environment_key = "MOONFIN_MUSIC_TIME_FIXTURE_URL" if args.music else "MOONFIN_AUDIOBOOK_FIXTURE_URL"
+        print(f"{environment_key}=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

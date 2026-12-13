@@ -3,6 +3,59 @@ import XCTest
 @testable import MoonfinNative
 
 final class AudiobookTransportTests: XCTestCase {
+    func testMusicPlaybackTimeUsesHoursOnlyWhenNeededAndClampsNegativeDurations() {
+        XCTAssertEqual(MusicPlaybackTimeDisplay.duration(245), "4:05")
+        XCTAssertEqual(MusicPlaybackTimeDisplay.duration(7_113), "1:58:33")
+        XCTAssertEqual(MusicPlaybackTimeDisplay.duration(7_207), "2:00:07")
+        XCTAssertEqual(MusicPlaybackTimeDisplay.duration(245.999), "4:05")
+        XCTAssertEqual(MusicPlaybackTimeDisplay.duration(-30), "0:00")
+        XCTAssertEqual(MusicPlaybackTimeDisplay.duration(.nan), "0:00")
+    }
+
+    func testMusicTrailingModesUseTheSelectedFormatAndFallBackIfDurationIsUnknown() {
+        let now = Date(timeIntervalSince1970: 21 * 3_600 + 10 * 60)
+        let timeZone = TimeZone(secondsFromGMT: 0)!
+        let uk = Locale(identifier: "en_GB")
+        let us = Locale(identifier: "en_US")
+        let position = 2_530.0
+        let duration = 7_113.0
+        XCTAssertEqual(MusicPlaybackTimeDisplay.totalDuration.trailing(position: position, duration: duration,
+                        rate: 1, now: now, locale: uk, timeZone: timeZone), .duration("1:58:33"))
+        XCTAssertEqual(MusicPlaybackTimeDisplay.timeRemaining.trailing(position: position, duration: duration,
+                        rate: 2, now: now, locale: uk, timeZone: timeZone), .remaining("1:16:23"))
+        XCTAssertEqual(MusicPlaybackTimeDisplay.timeRemaining.trailing(position: duration + 5, duration: duration,
+                        rate: 1, now: now, locale: uk, timeZone: timeZone), .remaining("0:00"))
+        XCTAssertEqual(MusicPlaybackTimeDisplay.endsAt.trailing(position: position, duration: duration,
+                        rate: 2, now: now, locale: uk, timeZone: timeZone), .endsAt("21:48"))
+        let usResult = MusicPlaybackTimeDisplay.endsAt.trailing(position: position, duration: duration,
+                        rate: 2, now: now, locale: us, timeZone: timeZone)
+        guard case .endsAt(let clock) = usResult else { return XCTFail("Expected a 12-hour clock") }
+        XCTAssertEqual(clock.split(whereSeparator: \.isWhitespace).joined(separator: " "), "9:48 PM")
+        for invalidRate in [0, -1, .nan, .infinity] {
+            XCTAssertEqual(MusicPlaybackTimeDisplay.endsAt.trailing(position: position, duration: duration,
+                            rate: invalidRate, now: now, locale: uk, timeZone: timeZone), .endsAt("22:26"))
+        }
+        for mode in MusicPlaybackTimeDisplay.allCases {
+            XCTAssertEqual(mode.trailing(position: 0, duration: nil, rate: 1, now: now, locale: uk, timeZone: timeZone),
+                           .duration("0:00"))
+        }
+        XCTAssertEqual(MusicPlaybackTimeDisplay.endsAt.trailing(position: duration, duration: duration,
+                        rate: 1, now: now, locale: uk, timeZone: timeZone), .duration("1:58:33"))
+    }
+
+    func testMusicTimePreferenceIsScopedToTheRequestProfileAndUnknownModesUseTheDefault() throws {
+        let oldData = Data(#"{"old":"unknown","profile B":"endsAt"}"#.utf8)
+        var preferences = MusicPlaybackTimePreferences(data: oldData)
+        XCTAssertEqual(preferences.mode(for: "old"), .totalDuration)
+        XCTAssertEqual(preferences.mode(for: nil), .totalDuration)
+        XCTAssertEqual(preferences.mode(for: "profile A"), .totalDuration)
+        preferences.set(.timeRemaining, for: "profile A")
+        let saved = MusicPlaybackTimePreferences(data: preferences.data)
+        XCTAssertEqual(saved.mode(for: "profile A"), .timeRemaining)
+        XCTAssertEqual(saved.mode(for: "profile B"), .endsAt)
+        XCTAssertEqual(saved.mode(for: "old"), .totalDuration)
+    }
+
     func testDurationCountsPlaybackTimeInsteadOfPausedOrBufferedWallTime() {
         let start = ContinuousClock().now
         var timer = AudiobookSleepTimer()

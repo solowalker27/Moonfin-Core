@@ -3,6 +3,84 @@ import XCTest
 #if os(iOS)
 final class AudiobookNowPlayingUITests: XCTestCase {
     @MainActor
+    func testMusicTimeDisplayChangesTheTrailingLabelOnTheActualPlayer() throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_MUSIC_TIME_FIXTURE_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the loopback music time fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-resumePlayback", "NO"]
+        app.launch()
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], "viewer")] {
+            tap(field, in: app)
+            field.typeText(value)
+        }
+        tap(app.buttons["login.signIn"], in: app)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12), app.debugDescription)
+
+        func playMusic() {
+            let play = app.buttons["detail.play"]
+            if !play.exists { tap(app.buttons["catalog.item.fixture-audiobook"].firstMatch, in: app) }
+            tap(play, in: app)
+            XCTAssertTrue(app.staticTexts["playback.audio.title"].waitForExistence(timeout: 10), app.debugDescription)
+            XCTAssertEqual(app.staticTexts["playback.audio.title"].label, "The Music Fixture")
+            XCTAssertTrue(app.sliders["playback.audio.transport.position"].waitForExistence(timeout: 8))
+            XCTAssertFalse(app.buttons["playback.audio.controls"].exists)
+        }
+
+        let trailing = app.staticTexts["playback.music.trailingTime"]
+        playMusic()
+        XCTAssertTrue(trailing.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(trailing.label, "2:30")
+        tap(app.buttons["playback-close"], in: app)
+
+        func tab(_ title: String, symbol: String) -> XCUIElement {
+            let bottomTab = app.tabBars.buttons[title].firstMatch
+            if bottomTab.exists { return bottomTab }
+            return app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", symbol, title)).firstMatch
+        }
+
+        func select(_ value: String) {
+            tap(tab("Settings", symbol: "gearshape"), in: app)
+            let search = app.searchFields.firstMatch
+            tap(search, in: app)
+            search.typeText("music playback time")
+            tap(app.buttons["settings.search.result.music-playback-time"].firstMatch, in: app)
+            XCTAssertTrue(app.navigationBars["Playback"].waitForExistence(timeout: 8), app.debugDescription)
+            tap(app.descendants(matching: .any)["settings.playback.musicTime"].firstMatch, in: app)
+            tap(app.buttons[value].firstMatch, in: app)
+            tap(app.navigationBars["Playback"].buttons.firstMatch, in: app)
+            tap(tab("Home", symbol: "house"), in: app)
+        }
+
+        select("Time remaining")
+        playMusic()
+        XCTAssertTrue(trailing.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(trailing.label.hasPrefix("-"), trailing.label)
+        tap(app.buttons["playback-close"], in: app)
+
+        select("Ends at")
+        playMusic()
+        XCTAssertTrue(trailing.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(trailing.label.hasPrefix("Ends at "), trailing.label)
+        let originalEnd = trailing.label
+        let speed = app.buttons["playback.music.speed"]
+        tap(speed, in: app)
+        tap(app.buttons["2×"].firstMatch, in: app)
+        let newEnd = app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label != %@",
+            "playback.music.trailingTime", originalEnd)).firstMatch
+        XCTAssertTrue(newEnd.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(newEnd.label.hasPrefix("Ends at "), newEnd.label)
+        XCTAssertEqual(speed.value as? String, "2×")
+        let preview = XCTAttachment(screenshot: app.screenshot())
+        preview.name = "Music playback estimated finish"
+        preview.lifetime = .keepAlways
+        add(preview)
+    }
+
+    @MainActor
     func testUsesRealCoverAndAccessibleTransportOnTheActiveBook() throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_AUDIOBOOK_FIXTURE_URL"],

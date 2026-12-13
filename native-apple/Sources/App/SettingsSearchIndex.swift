@@ -5,7 +5,7 @@ enum SettingsSearchIndex {
         case account, profilePIN, quickConnect, serverPassword, serverMessages, certificate, remoteControl, moonbaseAddress
         case administration, family, calendar
         case appearance, personalRating, appTheme, themeStore, homeRows, mediaBar, mediaBarSources, detailStyle, screensaver
-        case downloads, playback, cinemaMode, skipSegments, subtitles, edl, nextUpTimeout, nextAirDate, watchParties, syncPlay, about
+        case downloads, playback, musicPlaybackTime, cinemaMode, skipSegments, subtitles, edl, nextUpTimeout, nextAirDate, watchParties, syncPlay, about
 
         var symbol: String {
             switch self {
@@ -24,6 +24,7 @@ enum SettingsSearchIndex {
             case .downloads: "arrow.down.circle"
             case .subtitles: "captions.bubble"
             case .skipSegments, .edl: "forward.end"
+            case .musicPlaybackTime: "music.note"
             case .playback, .cinemaMode, .nextUpTimeout, .nextAirDate: "play.circle"
             case .watchParties, .syncPlay: "person.2.wave.2"
             case .about: "info.circle"
@@ -59,6 +60,7 @@ enum SettingsSearchIndex {
             case .calendar: return kind != nil && verified.contains(.calendar)
             case .screensaver: return verified.contains(.screensaver)
             case .downloads: return platform == .mobile
+            case .musicPlaybackTime: return platform == .mobile && (demo || kind != nil)
             case .cinemaMode: return demo || CinemaModePlan.supports(kind)
             case .nextUpTimeout: return verified.contains(.nextUp)
             case .nextAirDate: return verified.contains(.nextUp) && verified.contains(.nextAirDate)
@@ -138,6 +140,8 @@ enum SettingsSearchIndex {
         .init("download-storage", "Storage Limit", .downloads, ["Downloads", "Storage"], keywords: "offline capacity space"),
         .init("download-concurrency", "Concurrent Downloads", .downloads, ["Downloads", "Transfers"], keywords: "queue parallel simultaneous transfers"),
         .init("playback", "Playback", .playback, keywords: "player video streaming"),
+        .init("music-playback-time", "Music Playback Time", .musicPlaybackTime, ["Playback"],
+              keywords: "track duration remaining ends at seek bar", anchor: "music-playback-time"),
         .init("cinema-mode", "Cinema Mode", .cinemaMode, ["Playback"], keywords: "pre-roll preroll trailers", anchor: "cinema-mode"),
         .init("resume", "Resume from Last Position", .playback, ["Playback"], keywords: "continue watching bookmark seek", anchor: "resume"),
         .init("resume-rewind", "Resume Rewind", .playback, ["Playback"], keywords: "continue watching backward", anchor: "resume-rewind"),

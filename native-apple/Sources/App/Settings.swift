@@ -365,7 +365,7 @@ struct MoonfinSettingsView: View {
             return AnyView(focusedSettings("Account", anchor: anchor) { accountSettings })
         case .appearance, .personalRating:
             return AnyView(focusedSettings("Appearance", anchor: anchor) { appearanceSettings })
-        case .playback, .cinemaMode, .edl, .nextUpTimeout, .nextAirDate:
+        case .playback, .musicPlaybackTime, .cinemaMode, .edl, .nextUpTimeout, .nextAirDate:
             return AnyView(focusedSettings("Playback", anchor: anchor) { playbackSettings })
         case .family: return AnyView(focusedSettings("Family", anchor: anchor) { familySettings })
         case .about: return AnyView(focusedSettings("About", anchor: anchor) { aboutSettings })
@@ -671,6 +671,12 @@ struct MoonfinSettingsView: View {
             }
             .accessibilityIdentifier("settings.playback.skipForward")
             .id("skip-forward")
+            #if os(iOS)
+            if let accountID = accounts.active?.accountID ?? (demo ? "demo" : nil) {
+                MusicPlaybackTimePicker(accounts: accounts, accountID: accountID)
+                    .id("music-playback-time")
+            }
+            #endif
             NavigationLink {
                 skipSegmentSettings
             } label: {
