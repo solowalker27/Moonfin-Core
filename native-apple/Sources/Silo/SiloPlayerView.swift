@@ -726,7 +726,7 @@ private struct SiloPlayerView: View {
         .overlay(alignment: .top) { primarySubtitleDelayPanel }
         .sheet(item: $chapterSelection) { selection in
             SiloPlaybackChapterList(chapters: selection.chapters, clock: selection.clock, preview: { position in
-                await storyboardPreview(at: position, planID: selection.id)
+                await storyboardPreview(at: position, planID: selection.id) { chapterSelection?.id == selection.id }
             }) { position in
                 chapterSelection = nil
                 Task { await seekInVideoTimeline(position, for: selection.id) }
@@ -950,12 +950,19 @@ private struct SiloPlayerView: View {
         }
     }
 
-    private func storyboardPreview(at position: Double, planID: UUID) async -> CGImage? {
-        guard !didClose, chapterSelection?.id == planID, let plan = activePlan,
-              plan.subtitleRevision == planID, let playback else { return nil }
+    private func storyboardPreview(at position: Double, planID: UUID, isCurrent: () -> Bool) async -> CGImage? {
+        guard !didClose, isCurrent(), let plan = activePlan, plan.subtitleRevision == planID,
+              let playback else { return nil }
         let image = try? await playback.storyboardThumbnail(at: position, for: plan)
-        guard !Task.isCancelled, !didClose, chapterSelection?.id == planID else { return nil }
+        guard !Task.isCancelled, !didClose, isCurrent(), activePlan?.subtitleRevision == planID else { return nil }
         return image
+    }
+
+    private var inlineStoryboardSource: VideoTimelineStoryboardSource? {
+        guard case .catalog = presentation, let planID = activePlan?.subtitleRevision else { return nil }
+        return VideoTimelineStoryboardSource(scope: planID) { position in
+            await storyboardPreview(at: position, planID: planID) { isTimelineDragging && canUseVideoTimeline }
+        }
     }
 
     private func loadChapterChoices() async {
@@ -972,7 +979,8 @@ private struct SiloPlayerView: View {
     private var videoTimelineOverlay: some View {
         VideoPlaybackTimelineOverlay(accountID: automationScope,
                                      isVisible: showsPlayerActions && canUseVideoTimeline && !showsPrimarySubtitleDelay,
-                                     sample: { videoTimelineSample() }, seek: seekFromVideoTimeline) { interaction in
+                                     sample: { videoTimelineSample() }, seek: seekFromVideoTimeline,
+                                     storyboard: inlineStoryboardSource) { interaction in
             if case .drag(let active) = interaction { isTimelineDragging = active }
             actionChrome.reveal()
         }

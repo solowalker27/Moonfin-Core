@@ -1,12 +1,33 @@
 #if os(iOS)
 import SwiftUI
 
+struct VideoTimelineStoryboardRequest: Hashable {
+    let scope: UUID
+    let position: Double
+
+    init?(scope: UUID?, isEditing: Bool, position: Double?, range: ClosedRange<Double>) {
+        guard isEditing, let scope, let position, position.isFinite,
+              range.lowerBound.isFinite, range.upperBound.isFinite, range.upperBound > range.lowerBound,
+              range.contains(position) else { return nil }
+        self.scope = scope
+        self.position = position
+    }
+
+    func canKeepVisible(during request: Self?) -> Bool { scope == request?.scope }
+}
+
+struct VideoTimelineStoryboardSource {
+    let scope: UUID
+    let thumbnail: (Double) async -> CGImage?
+}
+
 struct VideoPlaybackTimelineOverlay: View {
     @AppStorage(VideoPlaybackTimePreferences.storageKey) private var data = Data()
     let accountID: String?
     let isVisible: Bool
     let sample: () -> VideoPlaybackTimelineSample?
     let seek: (Double) async -> Void
+    var storyboard: VideoTimelineStoryboardSource? = nil
     let onInteraction: (PlaybackSurfaceInteraction) -> Void
 
     var body: some View {
@@ -17,7 +38,8 @@ struct VideoPlaybackTimelineOverlay: View {
                 // Reserve space for AVKit's play, rewind, and fast-forward controls in landscape.
                 let sideLane = (geometry.size.width - 390) / 2
                 let width = isWide ? max(144, sideLane - 16) : geometry.size.width - 32
-                VideoPlaybackTimelineView(layout: layout, sample: sample, seek: seek, onInteraction: onInteraction)
+                VideoPlaybackTimelineView(layout: layout, sample: sample, seek: seek, storyboard: storyboard,
+                                          onInteraction: onInteraction)
                     .frame(width: max(1, min(width, 460)))
                     .frame(maxWidth: .infinity, alignment: isWide ? .leading : .center)
                     .padding(.leading, isWide ? 16 : 0)
@@ -32,17 +54,33 @@ private struct VideoPlaybackTimelineView: View {
     @State private var target: Double?
     @State private var isEditing = false
     @State private var isSeeking = false
+    @State private var storyboardFrame: (request: VideoTimelineStoryboardRequest, image: CGImage)?
 
     let layout: VideoPlaybackTimeLayout
     let sample: () -> VideoPlaybackTimelineSample?
     let seek: (Double) async -> Void
+    let storyboard: VideoTimelineStoryboardSource?
     let onInteraction: (PlaybackSurfaceInteraction) -> Void
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.25)) { context in
             if let current = sample() {
+                let request = VideoTimelineStoryboardRequest(scope: storyboard?.scope, isEditing: isEditing,
+                                                             position: target, range: current.seekRange)
                 card(current, at: context.date)
+                    .overlay { storyboardPreview(for: request, in: current.seekRange) }
+                    .task(id: request) {
+                        guard let request, let storyboard else {
+                            storyboardFrame = nil
+                            return
+                        }
+                        do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+                        let image = await storyboard.thumbnail(request.position)
+                        guard !Task.isCancelled else { return }
+                        storyboardFrame = image.map { (request, $0) }
+                    }
                     .onDisappear {
+                        storyboardFrame = nil
                         if isEditing {
                             isEditing = false
                             target = nil
@@ -76,6 +114,27 @@ private struct VideoPlaybackTimelineView: View {
     }
 
     @ViewBuilder
+    private func storyboardPreview(for request: VideoTimelineStoryboardRequest?, in range: ClosedRange<Double>) -> some View {
+        if let request, let storyboardFrame, storyboardFrame.request.canKeepVisible(during: request) {
+            GeometryReader { geometry in
+                let width = min(160, geometry.size.width * 0.38)
+                let height = min(90, width * CGFloat(storyboardFrame.image.height) / CGFloat(storyboardFrame.image.width))
+                let distance = range.upperBound - range.lowerBound
+                let offset = CGFloat((request.position - range.lowerBound) / distance) * geometry.size.width
+                let x = min(geometry.size.width - width / 2, max(width / 2, offset))
+                Image(storyboardFrame.image, scale: 1, label: Text("Seek Preview"))
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: width, height: height)
+                    .clipShape(.rect(cornerRadius: 8))
+                    .accessibilityIdentifier("playback.videoTimeline.storyboard")
+                    .position(x: x, y: geometry.size.height + 8 + height / 2)
+            }
+            .allowsHitTesting(false)
+        }
+    }
+
+    @ViewBuilder
     private func labels(_ positions: [VideoPlaybackTimeLayout.Position], clock: VideoPlaybackTimeClock) -> some View {
         if positions.contains(where: { layout[$0] != .none }) {
             HStack(spacing: 6) {
@@ -105,7 +164,10 @@ private struct VideoPlaybackTimelineView: View {
     private func edit(_ active: Bool) {
         isEditing = active
         onInteraction(.drag(active))
-        if !active { seekToTarget() }
+        if !active {
+            storyboardFrame = nil
+            seekToTarget()
+        }
     }
 
     private func updateTarget(_ position: Double) {

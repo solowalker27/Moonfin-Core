@@ -1852,6 +1852,28 @@ final class SiloPlaybackTests: XCTestCase {
     }
     #endif
 
+    #if os(iOS)
+    func testInlineVideoTimelineStoryboardsAreScopedToAnActiveSourceDrag() throws {
+        let original = UUID()
+        let replacement = UUID()
+        let range = 81.0...141.0
+        func request(_ scope: UUID?, active: Bool = true, target: Double? = 120) -> VideoTimelineStoryboardRequest? {
+            VideoTimelineStoryboardRequest(scope: scope, isEditing: active, position: target, range: range)
+        }
+
+        let visible = try XCTUnwrap(request(original))
+        XCTAssertEqual(visible.position, 120)
+        XCTAssertTrue(visible.canKeepVisible(during: request(original, target: 121)))
+        XCTAssertFalse(visible.canKeepVisible(during: request(replacement)))
+        XCTAssertFalse(visible.canKeepVisible(during: request(original, active: false)))
+        XCTAssertNil(request(nil))
+        XCTAssertNil(request(original, target: nil))
+        XCTAssertNil(request(original, target: .nan))
+        XCTAssertNil(request(original, target: 79))
+        XCTAssertNil(VideoTimelineStoryboardRequest(scope: original, isEditing: true, position: 120, range: 120...120))
+    }
+    #endif
+
     private func makeClient(transport: @escaping SiloClient.Transport) -> SiloClient {
         SiloClient(baseURL: URL(string: "https://silo.example/moon")!, deviceID: "fixture-1", transport: transport)
     }

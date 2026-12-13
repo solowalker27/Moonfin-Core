@@ -5471,6 +5471,138 @@ final class SiloPlaybackUITests: XCTestCase {
     }
 
     @MainActor
+    func testSiloInlineStoryboardDrawsWhileHeldAndDiscardsItOnReleaseAndEditionChange() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_INLINE_STORYBOARD_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run the storyboard fixture with --capture-device and a booted iPhone simulator.")
+        }
+        continueAfterFailure = false
+        struct Capture: Decodable {
+            let index: Int
+            let fileID: String
+        }
+        let settings = "settings.playback.videoTimeline"
+        let app = signIntoCredentialFixture(at: address)
+        tap(app.descendants(matching: .any)["silo.accountMenu"].firstMatch)
+        tap(app.buttons["silo.playback.settings"])
+        for _ in 0..<5 where !app.buttons[settings].isHittable { app.swipeUp() }
+        tap(app.buttons[settings])
+        let enable = app.switches["settings.videoTimeline.enabled"]
+        XCTAssertTrue(enable.waitForExistence(timeout: 8))
+        if enable.value as? String != "1" {
+            let toggle = enable.switches.firstMatch
+            if toggle.exists && toggle.isHittable {
+                toggle.tap()
+            } else {
+                enable.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+            }
+        }
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "1"), object: enable)
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 5), .completed, app.debugDescription)
+        tap(app.navigationBars["Video Timeline"].buttons.firstMatch)
+        tap(app.navigationBars["Playback Settings"].buttons["Done"])
+
+        tap(app.buttons["silo.library.1"])
+        tap(app.buttons["silo.title.movie-fixture"])
+        tap(app.buttons["silo.play"])
+        let slider = app.sliders["playback.videoTimeline.slider"]
+        let inline = app.images["playback.videoTimeline.storyboard"]
+        XCTAssertTrue(slider.waitForExistence(timeout: 12), app.debugDescription)
+        let nativePause = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", "Play/Pause", "Pause")).firstMatch
+        if !nativePause.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.6)).tap() }
+        XCTAssertTrue(nativePause.waitForExistence(timeout: 6) && nativePause.isHittable)
+        nativePause.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+
+        func drag(from start: CGFloat, to end: CGFloat) {
+            slider.coordinate(withNormalizedOffset: CGVector(dx: start, dy: 0.5)).press(
+                forDuration: 0.1,
+                thenDragTo: slider.coordinate(withNormalizedOffset: CGVector(dx: end, dy: 0.5)),
+                withVelocity: .fast, thenHoldForDuration: 5)
+        }
+
+        func heldCapture(file: String, startOfWindow: Double, target: CGFloat) async throws -> CGImage {
+            let route = address.appending(path: "fixture/storyboards/captures")
+            for offset in [0.0, -0.035, 0.035] {
+                let label = try XCTUnwrap(slider.value as? String)
+                let parts = label.split(separator: ":").compactMap { Int($0) }
+                XCTAssertGreaterThanOrEqual(parts.count, 2, label)
+                let position = Double(parts.reduce(0) { $0 * 60 + $1 })
+                XCTAssertTrue((startOfWindow...startOfWindow + 60).contains(position), label)
+                let positionFraction = (position - startOfWindow) / 60
+                drag(from: CGFloat(min(1, max(0, positionFraction + offset))), to: target)
+                for _ in 0..<8 {
+                    let (data, _) = try await URLSession.shared.data(from: route)
+                    if let captured = try JSONDecoder().decode([Capture].self, from: data).last(where: { $0.fileID == file }) {
+                        let frame = route.appending(path: String(captured.index))
+                        let (png, _) = try await URLSession.shared.data(from: frame)
+                        return try XCTUnwrap(UIImage(data: png)?.cgImage)
+                    }
+                    try await Task.sleep(for: .milliseconds(250))
+                }
+            }
+            return try XCTUnwrap(nil as CGImage?, "The fixture did not capture a frame during the held drag for \(file).")
+        }
+
+        func overlayRegion() -> CGRect {
+            CGRect(x: 0, y: slider.frame.minY, width: app.frame.width, height: 150)
+        }
+
+        let initialRegion = overlayRegion()
+        XCTAssertFalse(inline.exists)
+        let original = try await heldCapture(file: "fixture-file", startOfWindow: 81, target: 0.66)
+        let prior = try storyboardPreviewColors(original, in: initialRegion, window: app.frame)
+        XCTAssertGreaterThan(prior.green, 150, "The held scrub must show the actual green sprite tile.")
+        XCTAssertTrue(inline.waitForNonExistence(timeout: 6), "The preview must be removed on release.")
+        let released = try XCTUnwrap(XCUIScreen.main.screenshot().image.cgImage)
+        XCTAssertLessThan(try storyboardPreviewColors(released, in: initialRegion, window: app.frame).green, 25)
+
+        tap(app.buttons["silo.playback.quality"])
+        tap(app.buttons["4 Mbps"])
+        XCTAssertTrue(slider.wait(for: \.isEnabled, toEqual: true, timeout: 15))
+        XCTAssertFalse(inline.exists, "The retired edition must not show its last thumbnail.")
+        if nativePause.exists, nativePause.isHittable {
+            nativePause.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+        let replacementRegion = overlayRegion()
+        let replacement = try await heldCapture(file: "chapter-alternate", startOfWindow: 85, target: 0.88)
+        let new = try storyboardPreviewColors(replacement, in: replacementRegion, window: app.frame)
+        XCTAssertGreaterThan(new.blue, 150)
+        XCTAssertLessThan(new.green, 25)
+        XCTAssertTrue(inline.waitForNonExistence(timeout: 6))
+    }
+
+    @MainActor
+    private func storyboardPreviewColors(_ frame: CGImage, in region: CGRect, window: CGRect) throws -> (green: Int, blue: Int) {
+        let scaleX = Double(frame.width) / window.width
+        let scaleY = Double(frame.height) / window.height
+        let crop = try XCTUnwrap(frame.cropping(to: CGRect(
+            x: region.minX * scaleX, y: region.minY * scaleY, width: region.width * scaleX, height: region.height * scaleY
+        ).integral))
+        let width = 128
+        let height = 64
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let drawn = pixels.withUnsafeMutableBytes { bytes -> Bool in
+            guard let context = CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                          bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
+            else { return false }
+            context.interpolationQuality = .none
+            context.draw(crop, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        XCTAssertTrue(drawn)
+        var result = (green: 0, blue: 0)
+        for index in stride(from: 0, to: pixels.count, by: 4) {
+            let red = pixels[index]
+            let green = pixels[index + 1]
+            let blue = pixels[index + 2]
+            if green > 150, red < 80, blue < 80 { result.green += 1 }
+            if blue > 150, red < 80, green < 80 { result.blue += 1 }
+        }
+        return result
+    }
+
+    @MainActor
     func testSiloStoryboardScrubsAndRenewsOnlyTheActiveFileBeforeAnExplicitJump() async throws {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_STORYBOARD_FIXTURE_URL"],
               let address = URL(string: input), address.host == "127.0.0.1" else {

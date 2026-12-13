@@ -8,8 +8,8 @@ from pathlib import Path
 from runpy import run_path
 import subprocess
 from tempfile import TemporaryDirectory
-from threading import Lock
-from time import time
+from threading import Lock, Thread
+from time import sleep, time
 from urllib.parse import parse_qs, urlsplit
 
 HERE = Path(__file__).resolve().parent
@@ -36,6 +36,17 @@ class ChapterFixture(EMBEDDED["EmbeddedFixture"]):
     def do_GET(self):
         route = urlsplit(self.path)
         if self.server.storyboards:
+            if self.server.capture_device and route.path == "/fixture/storyboards/captures":
+                with self.server.state_lock:
+                    return self.json([{"index": index, "fileID": file_id}
+                                      for index, (file_id, _) in enumerate(self.server.captures)])
+            capture_prefix = "/fixture/storyboards/captures/"
+            if self.server.capture_device and route.path.startswith(capture_prefix):
+                index = route.path.removeprefix(capture_prefix)
+                with self.server.state_lock:
+                    if index.isdecimal() and int(index) < len(self.server.captures):
+                        return self.response(200, self.server.captures[int(index)][1], "image/png")
+                return self.json({"code": "missing_capture"}, 404)
             if route.path == "/fixture/storyboards":
                 with self.server.state_lock:
                     return self.json({"manifests": self.server.storyboard_reads, "sprites": self.server.sprite_reads,
@@ -94,7 +105,25 @@ class ChapterFixture(EMBEDDED["EmbeddedFixture"]):
                 self.server.rejected_sprites += 1
                 return self.json({"code": "invalid_sprite_signature"}, 403)
             self.server.sprite_reads.append(f"{file_id}/{variant}")
-        return self.response(200, self.server.storyboard_images[file_id], "image/jpeg")
+            capture_epoch = self.server.capture_epoch
+        self.response(200, self.server.storyboard_images[file_id], "image/jpeg")
+        if self.server.capture_device:
+            Thread(target=self.capture_storyboard_drag, args=(file_id, capture_epoch), daemon=True).start()
+
+    def capture_storyboard_drag(self, file_id, epoch):
+        sleep(0.65)
+        with TemporaryDirectory(prefix="moonfin-inline-storyboard-") as directory:
+            frame = Path(directory) / "held-drag.png"
+            result = subprocess.run(
+                ["xcrun", "simctl", "io", self.server.capture_device, "screenshot", "--type=png", str(frame)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=4,
+            )
+            if result.returncode != 0 or not frame.is_file():
+                return
+            pixels = frame.read_bytes()
+        with self.server.state_lock:
+            if epoch == self.server.capture_epoch and len(self.server.captures) < 8:
+                self.server.captures.append((file_id, pixels))
 
     def do_POST(self):
         path = urlsplit(self.path).path
@@ -119,6 +148,8 @@ class ChapterFixture(EMBEDDED["EmbeddedFixture"]):
                 self.server.storyboard_reads.clear()
                 self.server.sprite_reads.clear()
                 self.server.storyboard_signatures.clear()
+                self.server.captures.clear()
+                self.server.capture_epoch += 1
                 self.server.rejected_sprites = 0
                 self.server.chapter_revision = 0
                 return self.send_chapter_plan(0, OFFSET, 201)
@@ -266,8 +297,11 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--storyboards", action="store_true")
     mode.add_argument("--local-reanchor", action="store_true")
+    parser.add_argument("--capture-device", help="Simulator to capture during a held inline storyboard drag")
     parser.add_argument("--media", type=Path, default=HERE.parent / "Resources" / "Demo.mp4")
     arguments = parser.parse_args()
+    if arguments.capture_device and not arguments.storyboards:
+        parser.error("--capture-device requires --storyboards")
     with TemporaryDirectory(prefix="silo-chapters-") as directory:
         hls = Path(directory)
         subprocess.run([
@@ -296,6 +330,9 @@ def main():
             fixture.storyboards = arguments.storyboards
             fixture.storyboard_reads = []
             fixture.sprite_reads = []
+            fixture.capture_device = arguments.capture_device
+            fixture.capture_epoch = 0
+            fixture.captures = []
             fixture.storyboard_signatures = {}
             fixture.rejected_sprites = 0
             fixture.storyboard_images = ({
@@ -303,7 +340,9 @@ def main():
                 ALTERNATE: sheet((10, 10, 240), (10, 10, 240)),
             } if arguments.storyboards else {})
             variable = "MOONFIN_SILO_CHAPTERS_FIXTURE_URL"
-            if arguments.storyboards:
+            if arguments.capture_device:
+                variable = "MOONFIN_SILO_INLINE_STORYBOARD_FIXTURE_URL"
+            elif arguments.storyboards:
                 variable = "MOONFIN_SILO_STORYBOARD_FIXTURE_URL"
             if arguments.local_reanchor:
                 variable = "MOONFIN_SILO_LOCAL_REANCHOR_FIXTURE_URL"
