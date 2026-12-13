@@ -1161,6 +1161,102 @@ final class MoonbaseHomeSettingsTests: XCTestCase {
         return try JSONSerialization.data(withJSONObject: raw)
     }
 
+    @MainActor
+    func testActivityOrderRequiresTheConcreteModeAndMovesTheHiddenMergedPartner() async throws {
+        var profile = try activityOrderEnvelope(merged: false, nextEnabled: true)
+        let original = try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: profile, profile: .mobile).sections)
+        let imported = try XCTUnwrap(original.importedRows(owning: original).first)
+        let linked = MoonbaseLinkedRowOrderEntry(row: imported.row, receipt: try XCTUnwrap(imported.receipt))
+        let localOrder = [HomeLayout.resume, HomeLayout.nextUp, imported.row.chart.homeRowID]
+        var writes = 0
+        let client = MoonbaseHomeSettingsClient(server: MediaServer(session: session(.jellyfin)), transport: { request in
+            if request.httpMethod == "POST" { writes += 1 }
+            if request.url?.lastPathComponent == "Ping" {
+                return Data(#"{"installed":true,"settingsSyncEnabled":true}"#.utf8)
+            }
+            return profile
+        })
+
+        let split = try await client.prepareMixedHomeOrder(homeOrder: localOrder, linked: [linked], localActivityMerged: false) { true }
+        XCTAssertEqual(split?.map(\.title), ["Continue Watching", "Next Up", imported.row.title])
+        XCTAssertEqual(split?.compactMap(\.activityMerged), [false, false])
+        let localOverride = try await client.prepareMixedHomeOrder(homeOrder: localOrder, linked: [linked],
+                                                                   localActivityMerged: true) { true }
+        XCTAssertNil(localOverride)
+
+        profile = try activityOrderEnvelope(merged: true, nextEnabled: false)
+        let combined = try await client.prepareMixedHomeOrder(homeOrder: [HomeLayout.resume, imported.row.chart.homeRowID],
+                                                              linked: [linked], localActivityMerged: true) { true }
+        XCTAssertEqual(combined?.map(\.title), ["Continue Watching", "Next Up", imported.row.title])
+        XCTAssertEqual(combined?.compactMap(\.activityMerged), [true, true])
+
+        profile = try activityOrderEnvelope(merged: nil, nextEnabled: false)
+        let inheritedMode = try await client.prepareMixedHomeOrder(homeOrder: localOrder, linked: [linked],
+                                                                  localActivityMerged: true) { true }
+        XCTAssertNil(inheritedMode)
+
+        profile = try activityOrderEnvelope(merged: true, nextEnabled: false, omittingPartner: true)
+        let inheritedPartner = try await client.prepareMixedHomeOrder(homeOrder: localOrder, linked: [linked],
+                                                                     localActivityMerged: true) { true }
+        XCTAssertNil(inheritedPartner)
+
+        profile = try activityOrderEnvelope(merged: true, nextEnabled: false, introducingGap: true)
+        do {
+            _ = try await client.prepareMixedHomeOrder(homeOrder: localOrder, linked: [linked], localActivityMerged: true) { true }
+            XCTFail("A group should decline an order whose new slots would split the partners around an unrelated row.")
+        } catch { }
+        XCTAssertEqual(writes, 0)
+    }
+
+    @MainActor
+    func testActivityOrderRejectsAStaleConcreteCapabilityBeforeWriting() async throws {
+        let baseline = try activityOrderEnvelope(merged: true, nextEnabled: false)
+        let split = try activityOrderEnvelope(merged: false, nextEnabled: false)
+        let sections = try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: baseline, profile: .mobile).sections)
+        let imported = try XCTUnwrap(sections.importedRows(owning: sections).first)
+        let row = MoonbaseLinkedRowOrderEntry(row: imported.row, receipt: try XCTUnwrap(imported.receipt))
+        var reads = 0
+        var writes = 0
+        let client = MoonbaseHomeSettingsClient(server: MediaServer(session: session(.jellyfin)), transport: { request in
+            if request.httpMethod == "POST" { writes += 1 }
+            if request.url?.lastPathComponent == "Ping" {
+                return Data(#"{"installed":true,"settingsSyncEnabled":true}"#.utf8)
+            }
+            reads += 1
+            return reads >= 3 ? split : baseline
+        })
+
+        let preview = try await client.prepareMixedHomeOrder(homeOrder: [HomeLayout.resume, row.row.chart.homeRowID],
+                                                             linked: [row], localActivityMerged: true) { true }
+        let proposed = try XCTUnwrap(preview)
+        do {
+            _ = try await client.saveMixedHomeOrder(proposed) { true }
+            XCTFail("Changing the merge field at the last read must invalidate the proposed pair even at the same revision.")
+        } catch { }
+        XCTAssertEqual(reads, 3)
+        XCTAssertEqual(writes, 0)
+    }
+
+    private func activityOrderEnvelope(merged: Bool?, nextEnabled: Bool, omittingPartner: Bool = false,
+                                       introducingGap: Bool = false) throws -> Data {
+        var raw = try MoonbaseHomeJSON.object(envelope(revision: 97))
+        var profile = try XCTUnwrap(raw["mobile"] as? [String: Any])
+        var rows = try XCTUnwrap(profile["homeSections"] as? [[String: Any]])
+        rows[1]["enabled"] = true
+        rows[1]["order"] = 9
+        if introducingGap { rows.append(["type": "unknown", "order": 10, "opaque": [1, NSNull()]]) }
+        rows.append(["type": "resume", "enabled": true, "order": 11, "opaque": ["keep": 1]])
+        if !omittingPartner {
+            rows.append(["kind": "builtin", "type": "nextup", "enabled": nextEnabled, "order": 12])
+        }
+        rows.append(["kind": "future", "type": "resume", "order": 21])
+        profile["homeSections"] = rows
+        profile["mergeContinueWatchingNextUp"] = merged
+        raw["mobile"] = profile
+        raw["global"] = ["mergeContinueWatchingNextUp": true, "homeSections": [["type": "nextup", "enabled": true, "order": 1]]]
+        return try JSONSerialization.data(withJSONObject: raw)
+    }
+
     private func sectionsAfterAppendingDuplicate(to data: Data) throws -> MoonbaseHomeSections {
         try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: duplicateEnvelope(data), profile: .mobile).sections)
     }

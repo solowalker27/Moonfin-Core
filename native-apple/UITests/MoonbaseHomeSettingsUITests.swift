@@ -1143,6 +1143,116 @@ final class MoonbaseHomeSettingsUITests: XCTestCase {
         XCTAssertTrue(confirmed.preserved)
     }
 
+    @MainActor
+    func testMixedHomeOrderPublishesMergedActivityAsAnAdjacentPairAndRejectsStaleMode() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_HOME_ROW_ACTIVITY_ORDER_URL"],
+              let base = URL(string: address), base.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the signed Moonbase grouped activity order fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+
+        func tap(_ element: XCUIElement, scrolling: Bool = false) {
+            if scrolling {
+                let collection = app.collectionViews.containing(.switch, identifier: "home.activity.merge").firstMatch
+                let form = collection.exists ? collection.frame : app.frame
+                let viewport = form.insetBy(dx: 12, dy: 28)
+                let origin = app.coordinate(withNormalizedOffset: .zero)
+                let x = form.minX + form.width * 0.6 - app.frame.minX
+                let upper = origin.withOffset(CGVector(dx: x, dy: form.minY + form.height * 0.38 - app.frame.minY))
+                let lower = origin.withOffset(CGVector(dx: x, dy: form.minY + form.height * 0.78 - app.frame.minY))
+                for _ in 0..<14 {
+                    if element.exists, viewport.contains(CGPoint(x: element.frame.midX, y: element.frame.midY)) { break }
+                    lower.press(forDuration: 0.08, thenDragTo: upper)
+                }
+            }
+            XCTAssertTrue(element.waitForExistence(timeout: 10), app.debugDescription)
+            let toggle = element.switches.firstMatch
+            if element.elementType == .switch, toggle.exists, toggle.isHittable { toggle.tap() }
+            else { element.tap() }
+        }
+
+        func changeFixture(_ path: String) async throws {
+            let (_, response) = try await URLSession.shared.data(from: base.appending(path: "fixture/" + path))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        }
+
+        func state() async throws -> ActivityOrderState {
+            let (data, response) = try await URLSession.shared.data(from: base.appending(path: "fixture/state"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(ActivityOrderState.self, from: data)
+        }
+
+        signIn(to: address, in: app)
+        tap(app.buttons["home.options"])
+        tap(app.buttons["Edit Home"])
+        XCTAssertTrue(app.navigationBars["Edit Home"].waitForExistence(timeout: 8), app.debugDescription)
+        let merge = app.switches["home.activity.merge"]
+        XCTAssertTrue(merge.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(merge.value as? String, "0")
+        tap(merge)
+        XCTAssertEqual(merge.value as? String, "1")
+
+        tap(app.buttons["home.external-rows.manage"], scrolling: true)
+        tap(app.buttons["home.external-rows.sync"])
+        XCTAssertTrue(app.staticTexts["Imported 2 rows."].waitForExistence(timeout: 10), app.debugDescription)
+        let original = try await state()
+        XCTAssertEqual(original.writes, 0)
+        XCTAssertTrue(original.merged)
+        XCTAssertEqual(original.order, ["Custom_Row_170", "resume", "nextup", "Custom_Row_172"])
+
+        let publish = app.buttons["home.external-rows.mixed-order.publish"]
+        let confirmation = app.alerts["Publish Home Row Order?"]
+        let failure = app.alerts["Couldn’t Publish Home Row Order"]
+        tap(publish)
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 10), app.debugDescription)
+        let preview = confirmation.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: "\n")
+        let combined = try XCTUnwrap(preview.range(of: "Continue Watching & Next Up"))
+        let alpha = try XCTUnwrap(preview.range(of: "Alpha Picks"))
+        XCTAssertLessThan(combined.lowerBound, alpha.lowerBound)
+        XCTAssertEqual(preview.components(separatedBy: "Next Up").count, 2)
+
+        try await changeFixture("stale-grouping")
+        tap(confirmation.buttons["Publish"])
+        XCTAssertTrue(failure.waitForExistence(timeout: 8), app.debugDescription)
+        let stale = try await state()
+        XCTAssertFalse(stale.merged)
+        XCTAssertEqual(stale.writes, 0)
+        XCTAssertEqual(stale.order, original.order)
+        tap(failure.buttons["OK"])
+
+        try await changeFixture("restore-grouping")
+        try await changeFixture("lose-receipt")
+        tap(publish)
+        tap(confirmation.buttons["Publish"])
+        XCTAssertTrue(failure.waitForExistence(timeout: 8), app.debugDescription)
+        let lost = try await state()
+        XCTAssertEqual(lost.writes, 1)
+        XCTAssertTrue(lost.lostReceipt)
+        XCTAssertTrue(lost.preserved)
+        tap(failure.buttons["OK"])
+
+        tap(publish)
+        tap(confirmation.buttons["Publish"])
+        XCTAssertTrue(app.staticTexts["Home row order published to Moonbase."].waitForExistence(timeout: 8), app.debugDescription)
+        let confirmed = try await state()
+        XCTAssertEqual(confirmed.writes, 1)
+        XCTAssertTrue(confirmed.merged)
+        XCTAssertTrue(confirmed.preserved)
+        XCTAssertEqual(confirmed.order, ["resume", "nextup", "Custom_Row_170", "Custom_Row_172"])
+    }
+
+    private struct ActivityOrderState: Decodable {
+        let merged: Bool
+        let order: [String]
+        let writes: Int
+        let lostReceipt: Bool
+        let preserved: Bool
+    }
+
     private struct MixedOrderState: Decodable {
         let writes: Int
         let order: [String]

@@ -131,7 +131,7 @@ struct ExternalHomeRowsEditor: View {
                 Button("Publish") { syncTask = Task { await publishMixedOrder(proposed, using: feature) } }
             }
         } message: { proposed in
-            Text(proposed.rows.map(\.title).joined(separator: "\n"))
+            Text(proposed.rows.compactMap(\.previewTitle).joined(separator: "\n"))
         }
         .alert("Couldn’t Publish Home Row Order", isPresented: Binding(get: { mixedOrderError != nil }, set: {
             if !$0 { mixedOrderError = nil }
@@ -160,9 +160,9 @@ struct ExternalHomeRowsEditor: View {
 
     private func mixedHomeOrder(using feature: ExternalHomeRowsFeature) -> [String] {
         let linked = linkedOrder(using: feature).map(\.row.chart.homeRowID)
-        let builtins = MoonbaseHomeOrderBuiltin.allCases.map(\.homeRowID).filter {
-            homeOrderDefaults.contains($0) && layout.isEnabled(row: $0, accountID: accountID)
-        }
+        let activityMerged = layout.mergesContinueWatchingAndNextUp(accountID: accountID)
+        let builtins = MoonbaseHomeOrderBuiltin.allCases.filter { !activityMerged || $0 != .nextUp }
+            .map(\.homeRowID).filter { homeOrderDefaults.contains($0) && layout.isEnabled(row: $0, accountID: accountID) }
         guard !linked.isEmpty, !builtins.isEmpty else { return [] }
         let eligible = Set(linked + builtins)
         return layout.rows(defaults: homeOrderDefaults + linked, accountID: accountID).filter(eligible.contains)
@@ -181,7 +181,10 @@ struct ExternalHomeRowsEditor: View {
         syncResult = nil
         let client = MoonbaseHomeSettingsClient(server: feature.client.server, companion: feature.client.companion)
         do {
-            let proposed = try await client.prepareMixedHomeOrder(homeOrder: ordered, linked: linkedOrder(using: feature)) {
+            let proposed = try await client.prepareMixedHomeOrder(
+                homeOrder: ordered, linked: linkedOrder(using: feature),
+                localActivityMerged: layout.mergesContinueWatchingAndNextUp(accountID: accountID)
+            ) {
                 isCurrent(starting, using: feature)
             }
             guard isCurrent(starting, using: feature) else { return }
