@@ -72,6 +72,8 @@ Run `python3 native-apple/Integration/run-plex-preplay-caption-fixture.py --spli
 
 Run the signed `PlexMultipartTests` capped HLS cases for a selected audio language on split Plex originals. They verify the active file’s exact subtitle-preserving preference update, readback after an uncertain response, a distinct encoder for each reached file, and unchanged settings on unreached files. The encoder tests reject changed saved preferences, a wrong active file, or a missing title or version ID.
 
+Run the `PlexMultipartTests` cases named `testPremiereFindsUniqueEmbeddedTextAcrossSplitOriginalsWithoutRequiringAudio`, `testPremiereSplitCaptionResolvesEachLocalTrackAndKeepsOptionalExplicitAudio` and `testPremiereSplitCaptionClearsLocalSubtitlesAndRejectsUnverifiedFilesOrCappedBurn` for split-file local captions. They cover unambiguous embedded text by language and forced status, file-specific track IDs, Automatic audio, explicit audio, Off, stale tracks and capped playback refusal before a preference write. Signed Premiere UI against a disposable stock Plex library also verified reordered English/French MP4 text streams after a 79-second bookmark in file two and during natural rollover after a 63-second bookmark. It rendered the French cue in each reached file while leaving both files’ saved tracks unchanged.
+
 ## Plex server-rendered subtitle switching
 
 Use a disposable Plex Movies library named `Moonfin Plex Subtitles` with a title named `Moonfin Subtitle Fixture`. Give its video embedded English and French subtitles. Run `LivePlexSubtitleTests/testPlexSwitchesEmbeddedSubtitlesAndKeepsPausedEditedPlaybackPosition` with `TEST_RUNNER_MOONFIN_LIVE_PLEX_SUBTITLES_URL` set to the loopback address and `TEST_RUNNER_MOONFIN_RUN_LIVE_PLEX_BURNED_SWITCH=1`.

@@ -154,6 +154,110 @@ final class PlexMultipartTests: XCTestCase {
         XCTAssertEqual(resumed.navigationPosition, 20, accuracy: 0.4)
     }
 
+    func testPremiereFindsUniqueEmbeddedTextAcrossSplitOriginalsWithoutRequiringAudio() throws {
+        func choices(_ data: Data) throws -> MediaItem.Source {
+            let movie = try XCTUnwrap(PlexCatalog.decodePage(data, endpoint: .detail("23070")).items.first)
+            return try XCTUnwrap(movie.mediaSources?.first { $0.id == "31042" })
+        }
+        let source = try choices(Self.embeddedPremierePayload(hasAudio: false))
+        XCTAssertNil(source.plexPreplayAudio)
+        let captions = try XCTUnwrap(source.plexPreplayCaptions, "The exact split edition should expose its common local captions.")
+        XCTAssertEqual(captions.partID, 401)
+        XCTAssertEqual(captions.choices.map(\.id), [31, 32, 33])
+        XCTAssertEqual(captions.choices.map { $0.embeddedIdentity?.language }, ["en", "fr", "fr"])
+        XCTAssertEqual(captions.choices.map { $0.embeddedIdentity?.isForced }, [false, false, true])
+        let ambiguous = try choices(Self.embeddedPremierePayload(ambiguousFrench: true))
+        XCTAssertEqual(ambiguous.plexPreplayCaptions?.choices.map(\.id), [31, 33])
+        let incompatible = try choices(Self.embeddedPremierePayload(secondPath: "/library/parts/402/second.mkv"))
+        XCTAssertNil(incompatible.plexPreplayCaptions)
+    }
+
+    func testPremiereSplitCaptionResolvesEachLocalTrackAndKeepsOptionalExplicitAudio() async throws {
+        let base = try XCTUnwrap(URL(string: "https://plex.example.net/proxy"))
+        for selectAudio in [false, true] {
+            let metadata = Self.embeddedPremierePayload(hasAudio: selectAudio)
+            let fixture = PremiereStackMetadata(metadata)
+            let request = try Self.embeddedPremiereRequest(base, metadata: metadata, selectAudio: selectAudio)
+            let server = PlaybackServer(request: request, baseURL: base, plexTransport: { try await fixture.send($0) })
+            let resumed = try await server.resolve()
+            XCTAssertEqual(resumed.method, "DirectPlay")
+            XCTAssertEqual(resumed.plexPart?.id, 402)
+            XCTAssertEqual(resumed.partOffset, 20)
+            XCTAssertEqual(resumed.preferredPlexEmbeddedSubtitle?.id, 41)
+            XCTAssertEqual(resumed.preferredPlexAudio?.id, selectAudio ? 21 : nil)
+            XCTAssertTrue(resumed.usesPlexPreplaySubtitle)
+            let first = try await server.resolvePart(0, of: resumed)
+            XCTAssertEqual(first.preferredPlexEmbeddedSubtitle?.id, 32)
+            XCTAssertEqual(first.preferredPlexAudio?.id, selectAudio ? 12 : nil)
+            XCTAssertEqual(first.sessionID, resumed.sessionID)
+            let next = try await server.resolvePart(1, of: first)
+            XCTAssertEqual(next.preferredPlexEmbeddedSubtitle?.id, 41)
+            XCTAssertEqual(next.preferredPlexAudio?.id, selectAudio ? 21 : nil)
+            XCTAssertEqual(next.sessionID, resumed.sessionID)
+            let paths = await fixture.calls
+            XCTAssertEqual(paths, Array(repeating: "/proxy/library/metadata/23070", count: 3))
+        }
+    }
+
+    func testPremiereSplitCaptionClearsLocalSubtitlesAndRejectsUnverifiedFilesOrCappedBurn() async throws {
+        let base = try XCTUnwrap(URL(string: "https://plex.example.net/proxy"))
+        let metadata = Self.embeddedPremierePayload()
+        let fixture = PremiereStackMetadata(metadata)
+        var off = try Self.embeddedPremiereRequest(base, metadata: metadata, selectAudio: false)
+        off.trackSelection?.subtitles = .off
+        off.trackSelection?.plexEmbeddedSubtitle = nil
+        let offServer = PlaybackServer(request: off, baseURL: base, plexTransport: { try await fixture.send($0) })
+        let resumed = try await offServer.resolve()
+        XCTAssertTrue(resumed.usesPlexPreplaySubtitle)
+        XCTAssertNil(resumed.preferredPlexEmbeddedSubtitle)
+        let first = try await offServer.resolvePart(0, of: resumed)
+        XCTAssertTrue(first.usesPlexPreplaySubtitle)
+        XCTAssertNil(first.preferredPlexEmbeddedSubtitle)
+
+        let captioned = try Self.embeddedPremiereRequest(base, metadata: metadata, selectAudio: true)
+        let captionServer = PlaybackServer(request: captioned, baseURL: base, plexTransport: { try await fixture.send($0) })
+        let active = try await captionServer.resolve()
+        await fixture.replace(with: Self.embeddedPremierePayload(ambiguousFrench: true))
+        do {
+            _ = try await captionServer.resolvePart(0, of: active)
+            XCTFail("The stale text choice must not start another file.")
+        } catch let failure as PlaybackFailure {
+            XCTAssertTrue(failure.localizedDescription.contains("Automatic subtitles"))
+        }
+        var capped = captioned
+        capped.maxStreamingBitrate = 8_000_000
+        let cappedServer = PlaybackServer(request: capped, baseURL: base, plexTransport: { try await fixture.send($0) })
+        do {
+            _ = try await cappedServer.resolve()
+            XCTFail("A local split-file subtitle choice must not touch the HLS encoder.")
+        } catch let failure as PlaybackFailure {
+            XCTAssertTrue(failure.localizedDescription.contains("Direct Play"))
+        }
+        let paths = await fixture.calls
+        XCTAssertEqual(paths, Array(repeating: "/proxy/library/metadata/23070", count: 4))
+    }
+
+    private static func embeddedPremiereRequest(_ base: URL, metadata: Data, selectAudio: Bool) throws -> PlaybackRequest {
+        let movie = try XCTUnwrap(PlexCatalog.decodePage(metadata, endpoint: .detail("23070")).items.first)
+        let source = try XCTUnwrap(movie.mediaSources?.first { $0.id == "31042" })
+        let captions = try XCTUnwrap(source.plexPreplayCaptions)
+        let chosen = try XCTUnwrap(captions.choices.first { $0.id == 32 })
+        var draft = PlaybackTrackSelection()
+        draft.changeSource(to: source.id)
+        draft.plexPartID = captions.partID
+        draft.plexMultipartFiles = captions.files
+        draft.plexEmbeddedSubtitle = chosen
+        draft.subtitles = .track(chosen.id)
+        if selectAudio {
+            let audio = try XCTUnwrap(source.plexPreplayAudio?.choices.first { $0.language == "fr" })
+            draft.plexAudioChoice = audio
+            draft.audioIndex = audio.id
+        }
+        var request = playbackRequest(base, resume: 23)
+        request.trackSelection = draft
+        return request
+    }
+
     func testPremiereDirectAudioReresolvesEachExactPartOnTheOriginalTimeline() async throws {
         let metadata = Self.premierePayload()
         let fixture = PremiereStackMetadata(metadata)
@@ -195,7 +299,8 @@ final class PlexMultipartTests: XCTestCase {
                 _ = try await server.resolvePart(1, of: first)
                 XCTFail("A changed split file must leave the active original alone.")
             } catch let failure as PlaybackFailure {
-                XCTAssertTrue(failure.localizedDescription.contains("Automatic audio"))
+                XCTAssertTrue(failure.localizedDescription.contains("Automatic audio")
+                                  || failure.localizedDescription.contains("choose tracks again"))
             }
         }
         do {
@@ -352,7 +457,7 @@ final class PlexMultipartTests: XCTestCase {
         draft.changeSource(to: source.id)
         draft.plexPartID = audio.partID
         draft.plexAudioChoice = french
-        draft.plexMultipartAudioFiles = audio.files
+        draft.plexMultipartFiles = audio.files
         draft.audioIndex = french.id
         var request = playbackRequest(base, resume: resume)
         request.trackSelection = draft
@@ -380,6 +485,27 @@ final class PlexMultipartTests: XCTestCase {
         PlaybackRequest(title: "Split movie", itemID: "23070", serverURL: base, userID: "viewer", authorization: "",
                         accessToken: "", usesJellyfinEDL: false, resumeTicks: Int64((resume * 10_000_000).rounded()),
                         mediaSourceID: "31042", deviceID: "fixture", serverKind: .plex)
+    }
+
+    private static func embeddedPremierePayload(secondPath: String = "/library/parts/402/second.mp4",
+                                                 ambiguousFrench: Bool = false, hasAudio: Bool = true) -> Data {
+        let metadata = String(decoding: premierePayload(secondPath: secondPath, savedCaptions: (31, 42)), as: UTF8.self)
+        let first = metadata.replacingOccurrences(of: #""id":31,"streamType":3,"index":9,"codec":"mov_text","displayTitle":"Saved caption","selected":true"#, with: """
+          "id":31,"streamType":3,"codec":"mov_text","languageCode":"eng","displayTitle":"First English","selected":true},
+          {"id":32,"streamType":3,"codec":"mov_text","languageCode":"fra","displayTitle":"First French"},
+          {"id":33,"streamType":3,"codec":"mov_text","languageCode":"fra","displayTitle":"First French Forced","forced":true},
+          {"id":34,"streamType":3,"codec":"pgs","languageCode":"fra","displayTitle":"First bitmap","forced":true
+        """)
+        let extra = ambiguousFrench
+            ? #",{"id":45,"streamType":3,"codec":"mov_text","languageCode":"fra","displayTitle":"Second extra French""#
+            : ""
+        let both = first.replacingOccurrences(of: #""id":42,"streamType":3,"index":9,"codec":"mov_text","displayTitle":"Saved caption","selected":true"#, with: """
+          "id":41,"streamType":3,"codec":"tx3g","languageTag":"fr-FR","displayTitle":"Second French"},
+          {"id":42,"streamType":3,"codec":"mov_text","languageCode":"eng","displayTitle":"Second English","selected":true},
+          {"id":43,"streamType":3,"codec":"mov_text","languageCode":"fra","displayTitle":"Second French Forced","forced":true},
+          {"id":44,"streamType":3,"codec":"pgs","languageCode":"fra","displayTitle":"Second bitmap","forced":true\(ambiguousFrench ? "}" : "")\(extra)
+        """)
+        return Data((hasAudio ? both : both.replacingOccurrences(of: #""streamType":2"#, with: #""streamType":5"#)).utf8)
     }
 
     private static func premierePayload(secondPath: String = "/library/parts/402/second.mp4",

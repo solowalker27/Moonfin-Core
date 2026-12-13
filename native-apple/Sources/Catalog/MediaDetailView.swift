@@ -957,9 +957,12 @@ struct MediaDetailView: View {
             if var choices = trackSelection.validated(for: details.sourceID, audio: audio, subtitles: subtitles) {
                 choices.plexPartID = plexAudio?.partID ?? captions?.partID
                 choices.plexAudioChoice = plexAudio?.choices.first { $0.id == choices.audioIndex }
-                if choices.plexAudioChoice != nil { choices.plexMultipartAudioFiles = plexAudio?.files ?? [] }
+                if choices.plexAudioChoice != nil { choices.plexMultipartFiles = plexAudio?.files ?? [] }
                 choices.plexEmbeddedSubtitle = captions?.choices.first {
                     $0.id == choices.subtitles.serverIndex && $0.isEmbedded
+                }
+                if choices.subtitles != .automatic, let captions, !captions.files.isEmpty {
+                    choices.plexMultipartFiles = captions.files
                 }
                 selected.preferredMediaSourceID = choices.sourceID
                 selected.preferredTrackSelection = choices

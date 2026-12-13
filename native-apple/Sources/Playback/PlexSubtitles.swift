@@ -46,6 +46,28 @@ struct PlexPreplayCaptions: Hashable, Sendable {
 
     let partID: Int
     let choices: [Choice]
+    var files: [PlexPreplayFile] = []
+
+    func matchingEmbedded(_ identity: PlaybackEpisodeTrackIdentity) -> Choice? {
+        choices.first {
+            $0.embeddedIdentity?.language == identity.language && $0.embeddedIdentity?.isForced == identity.isForced
+        }
+    }
+
+    static func splitVersion(_ parts: [(PlexPreplayFile?, [PlexSubtitleStream])]) -> Self? {
+        let resolved = parts.compactMap { (file, streams) -> (PlexPreplayFile, Self)? in
+            guard let file, let captions = PlexSubtitleStream.preplayCaptions(partID: file.partID, partKey: file.key,
+                                                                             streams: streams) else { return nil }
+            return (file, captions)
+        }
+        guard resolved.count > 1, resolved.count == parts.count,
+              Set(resolved.map { $0.0.partID }).count == resolved.count, let first = resolved.first else { return nil }
+        let common = first.1.choices.filter { choice in
+            guard let identity = choice.embeddedIdentity else { return false }
+            return resolved.dropFirst().allSatisfy { $0.1.matchingEmbedded(identity) != nil }
+        }
+        return common.isEmpty ? nil : Self(partID: first.0.partID, choices: common, files: resolved.map { $0.0 })
+    }
 }
 
 struct PlexSubtitleStream: Decodable {

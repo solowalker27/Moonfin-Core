@@ -359,7 +359,7 @@ enum PlexCatalog {
 
     static func decodePlayback(_ data: Data, preferredID: String?, partDurations: [String: Int64] = [:],
                                castItemID: String? = nil, preplayItemID: String? = nil,
-                               multipartAudioFiles: [PlexPreplayAudio.File] = []) throws -> Playable {
+                               multipartFiles: [PlexPreplayFile] = []) throws -> Playable {
         let entries = try JSONDecoder().decode(Response.self, from: data).container?.metadata
         guard let item = entries?.first,
               let versions = item.media, !versions.isEmpty else { throw MediaServerError.invalidResponse }
@@ -385,13 +385,13 @@ enum PlexCatalog {
         if castItemID != nil, parts.count != 1 {
             throw PlaybackFailure("Chromecast supports Plex titles stored in one media file.")
         }
-        if preplayItemID != nil, parts.count != 1, multipartAudioFiles.isEmpty {
+        if preplayItemID != nil, parts.count != 1, multipartFiles.isEmpty {
             throw PlaybackFailure("Plex pre-play track choices require one media file.")
         }
-        if !multipartAudioFiles.isEmpty {
-            guard preplayItemID != nil, parts.count > 1, parts.count == multipartAudioFiles.count,
-                  parts.compactMap({ PlexPreplayAudio.File(partID: $0.id, key: $0.key) }) == multipartAudioFiles else {
-                throw PlaybackFailure(String(localized: "The Plex files changed. Select Automatic audio and try again."))
+        if !multipartFiles.isEmpty {
+            guard preplayItemID != nil, parts.count > 1, parts.count == multipartFiles.count,
+                  parts.compactMap({ PlexPreplayFile(partID: $0.id, key: $0.key) }) == multipartFiles else {
+                throw PlaybackFailure(String(localized: "The Plex files changed. Reopen the title and choose tracks again."))
             }
         }
         if parts.count == 1 {
@@ -636,7 +636,10 @@ enum PlexCatalog {
                             if part.preplayAudio?.hasMultipleTracks == true { mapped.plexPreplayAudio = part.preplayAudio }
                         } else {
                             mapped.plexPreplayAudio = PlexPreplayAudio.splitVersion(parts.map {
-                                (PlexPreplayAudio.File(partID: $0.id, key: $0.key), $0.preplayAudio)
+                                (PlexPreplayFile(partID: $0.id, key: $0.key), $0.preplayAudio)
+                            })
+                            mapped.plexPreplayCaptions = PlexPreplayCaptions.splitVersion(parts.map {
+                                (PlexPreplayFile(partID: $0.id, key: $0.key), $0.subtitles)
                             })
                         }
                     }
@@ -746,6 +749,18 @@ private extension String {
     var isPlexNumber: Bool { !isEmpty && utf8.allSatisfy { (48...57).contains($0) } }
 }
 
+struct PlexPreplayFile: Hashable, Sendable {
+    let partID: Int
+    let key: String
+
+    init?(partID: Int?, key: String) {
+        guard let partID, partID > 0, key.hasPrefix("/library/parts/\(partID)/"),
+              let address = URLComponents(string: key), address.query == nil, address.fragment == nil else { return nil }
+        self.partID = partID
+        self.key = key
+    }
+}
+
 struct PlexPreplayAudio: Hashable, Sendable {
     struct Choice: Identifiable, Hashable, Sendable {
         let id: Int
@@ -753,25 +768,13 @@ struct PlexPreplayAudio: Hashable, Sendable {
         let language: String
     }
 
-    struct File: Hashable, Sendable {
-        let partID: Int
-        let key: String
-
-        init?(partID: Int?, key: String) {
-            guard let partID, partID > 0, key.hasPrefix("/library/parts/\(partID)/"),
-                  let address = URLComponents(string: key), address.query == nil, address.fragment == nil else { return nil }
-            self.partID = partID
-            self.key = key
-        }
-    }
-
     let partID: Int
     let choices: [Choice]
     var hasMultipleTracks: Bool = true
-    var files: [File] = []
+    var files: [PlexPreplayFile] = []
 
-    static func splitVersion(_ parts: [(File?, Self?)]) -> Self? {
-        let resolved = parts.compactMap { (file, audio) -> (File, Self)? in
+    static func splitVersion(_ parts: [(PlexPreplayFile?, Self?)]) -> Self? {
+        let resolved = parts.compactMap { (file, audio) -> (PlexPreplayFile, Self)? in
             guard let file, let audio, file.partID == audio.partID else { return nil }
             return (file, audio)
         }
