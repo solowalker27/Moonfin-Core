@@ -60,6 +60,68 @@ final class PlexTests: XCTestCase {
         XCTAssertEqual(try PlexCatalog.decodePage(payload, endpoint: .search("Silent")).items.map(\.id), ["44"])
     }
 
+    // packages/server_plex/lib/src/api/plex_items_api.dart splits the unified hub before paging.
+    func testHomeActivityUsesPlexBookmarkPresenceAndPagesEachRowIndependently() throws {
+        let payload = Data(#"""
+        {"MediaContainer":{"totalSize":6,"Metadata":[
+            {"ratingKey":"81","title":"Next Episode","type":"episode"},
+            {"ratingKey":"41","title":"Saved Movie","type":"movie","viewOffset":17000},
+            {"ratingKey":"82","title":"Later Episode","type":"episode"},
+            {"ratingKey":"42","title":"Explicit Zero","type":"movie","viewOffset":0},
+            {"ratingKey":"81","title":"Duplicate Next Episode","type":"episode"},
+            {"ratingKey":"43","title":"More Resume","type":"movie","viewOffset":8000}
+        ]}}
+        """#.utf8)
+        let resumeEndpoint: MediaServer.Endpoint = .resume(startIndex: 1, limit: 1)
+        let nextEndpoint: MediaServer.Endpoint = .nextUp(startIndex: 0, limit: 1)
+        for endpoint in [resumeEndpoint, nextEndpoint] {
+            let route = try PlexCatalog.route(for: endpoint)
+            XCTAssertEqual(route.path, "/hubs/continueWatching/items")
+            XCTAssertTrue(route.query.isEmpty, "Plex’s window must not slice the mixed feed before each row filters it.")
+        }
+
+        let resume = try PlexCatalog.decodePage(payload, endpoint: resumeEndpoint)
+        XCTAssertEqual(resume.items.map(\.id), ["42"])
+        XCTAssertEqual(resume.items.first?.userData?.positionTicks, 0)
+        XCTAssertEqual(resume.total, 3)
+
+        let resumeFirst = try PlexCatalog.decodePage(payload, endpoint: .resume(startIndex: nil, limit: 1))
+        XCTAssertEqual(resumeFirst.items.map(\.id), ["41"])
+        XCTAssertEqual(resumeFirst.items.first?.userData?.positionTicks, 170_000_000)
+
+        let next = try PlexCatalog.decodePage(payload, endpoint: nextEndpoint)
+        XCTAssertEqual(next.items.map(\.id), ["81"])
+        XCTAssertEqual(next.total, 2)
+        XCTAssertEqual(try PlexCatalog.decodePage(payload, endpoint: .nextUp(startIndex: 1, limit: 1)).items.map(\.id), ["82"])
+        XCTAssertTrue(try PlexCatalog.decodePage(payload, endpoint: .nextUp(startIndex: Int.max, limit: Int.max)).items.isEmpty)
+    }
+
+    #if targetEnvironment(simulator)
+    @MainActor
+    func testSeedTheSyntheticPlexHomeActivityProfile() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_PLEX_HOME_ACTIVITY_SEED"] == "1",
+              let endpoint = environment["MOONFIN_PLEX_HOME_ACTIVITY_URL"].flatMap(URL.init(string:)),
+              endpoint.host == "127.0.0.1" else {
+            throw XCTSkip("Seed only a signed simulator with the Plex Home activity loopback fixture.")
+        }
+        let session = ServerSession(baseURL: endpoint, serverName: "Plex Home Activity Fixture", kind: .plex,
+            userID: "plex-activity-viewer", userName: "Plex Activity Viewer", token: "plex-home-activity-viewer-token",
+            deviceID: "plex-home-activity")
+        let defaults = UserDefaults.standard
+        defaults.set("useThisProfile", forKey: "startupAccountBehavior")
+        defaults.set(session.accountID, forKey: "preferredStartupAccount")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        defaults.set(true, forKey: "finishedWelcome")
+        var layout = HomeLayout(data: defaults.data(forKey: HomeLayout.storageKey) ?? Data())
+        layout.reset(accountID: session.accountID)
+        defaults.set(layout.data, forKey: HomeLayout.storageKey)
+        let accounts = Accounts(demo: false, defaults: defaults)
+        try accounts.add(session)
+        XCTAssertEqual(accounts.active, session)
+    }
+    #endif
+
     // packages/server_plex/test/plex_item_mapper_test.dart
     func testEpisodeMapsMillisecondsResumeAndSeriesIdentity() throws {
         let payload = Data(#"""

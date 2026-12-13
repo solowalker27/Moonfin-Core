@@ -972,6 +972,96 @@ final class NativeMediaBarUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Continue Watching & Next Up"].waitForExistence(timeout: 8), app.debugDescription)
     }
 
+    @MainActor
+    func testPlexHomeActivityOpensDetailsOrPlaysExactAuthorizedParts() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_PLEX_HOME_ACTIVITY_URL"],
+              let fixture = URL(string: address), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the authenticated Plex Home activity fixture and a seeded profile.")
+        }
+        continueAfterFailure = false
+        let app = launch(arguments: ["-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
+                                     "-alwaysAuthenticateSavedProfiles", "NO", "-resumePlayback", "YES",
+                                     "-mergeOpenServerLibraries", "NO", "-maximumBitrate", "0"])
+        let movie = app.buttons["catalog.item.41"].firstMatch
+        let next = app.buttons["catalog.item.81"].firstMatch
+        let denied = app.buttons["catalog.item.43"].firstMatch
+        let detail = app.buttons["detail.play"]
+        let detailsBack = app.navigationBars["Details"].buttons["BackButton"].firstMatch
+        let close = app.buttons["playback-close"]
+        XCTAssertTrue(movie.waitForExistence(timeout: 14), app.debugDescription)
+        tap(movie, in: app)
+        XCTAssertTrue(detail.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(close.exists)
+        let before = try await plexActivityReceipt(fixture)
+        XCTAssertTrue(before.parts.isEmpty)
+        XCTAssertTrue(before.playing.isEmpty)
+        tap(detailsBack, in: app)
+
+        tap(app.buttons["home.options"], in: app)
+        tap(app.buttons["Edit Home"], in: app)
+        let picker = element("home.activity.default-action", in: app)
+        tap(picker, in: app)
+        tap(app.buttons["Play immediately"].firstMatch, in: app)
+        tap(app.buttons["Done"], in: app)
+
+        tap(movie, in: app)
+        XCTAssertTrue(close.waitForExistence(timeout: 12), app.debugDescription)
+        let moviePlayback = try await plexActivityReceipt(fixture, untilPlaying: "41")
+        XCTAssertEqual(Set(moviePlayback.parts), ["410"])
+        XCTAssertEqual(Double(try XCTUnwrap(moviePlayback.playing["41"])), 17_000, accuracy: 1_500)
+        tap(close, in: app)
+        tap(detailsBack, in: app)
+
+        movie.press(forDuration: 0.85)
+        tap(app.buttons["home.activity.open-details"], in: app)
+        XCTAssertTrue(detail.waitForExistence(timeout: 10))
+        XCTAssertFalse(close.exists)
+        let manual = try await plexActivityReceipt(fixture)
+        XCTAssertEqual(manual.playing.keys.sorted(), ["41"])
+        tap(detailsBack, in: app)
+
+        tap(next, in: app)
+        XCTAssertTrue(close.waitForExistence(timeout: 12), app.debugDescription)
+        let episodePlayback = try await plexActivityReceipt(fixture, untilPlaying: "81")
+        XCTAssertEqual(Set(episodePlayback.parts), ["410", "810"])
+        XCTAssertEqual(Double(try XCTUnwrap(episodePlayback.playing["81"])), 0, accuracy: 1_500)
+        XCTAssertTrue(episodePlayback.paths.contains("/plex/library/metadata/71/children"))
+        tap(close, in: app)
+        tap(detailsBack, in: app)
+
+        XCTAssertTrue(movie.waitForExistence(timeout: 8), app.debugDescription)
+        movie.swipeLeft()
+        tap(denied, in: app)
+        XCTAssertTrue(app.alerts["Media Details"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(close.exists)
+        let final = try await plexActivityReceipt(fixture)
+        XCTAssertEqual(Set(final.deniedDetails), ["43"])
+        XCTAssertEqual(final.playing.keys.sorted(), ["41", "81"])
+        XCTAssertEqual(Set(final.parts), ["410", "810"])
+        XCTAssertTrue(final.unauthorized.isEmpty)
+    }
+
+    private struct PlexActivityReceipt: Decodable {
+        let playing: [String: Int]
+        let parts: [String]
+        let paths: [String]
+        let deniedDetails: [String]
+        let unauthorized: [String]
+    }
+
+    private func plexActivityReceipt(_ fixture: URL, untilPlaying id: String? = nil) async throws -> PlexActivityReceipt {
+        let deadline = ContinuousClock.now + .seconds(12)
+        repeat {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appending(path: "fixture/home-activity"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            let receipt = try JSONDecoder().decode(PlexActivityReceipt.self, from: data)
+            if id == nil || id.flatMap({ receipt.playing[$0] }) != nil { return receipt }
+            try await Task.sleep(for: .milliseconds(200))
+        } while ContinuousClock.now < deadline
+        throw NSError(domain: "Plex Home activity fixture", code: 1,
+                      userInfo: [NSLocalizedDescriptionKey: "Plex did not report the requested title in time."])
+    }
+
     private struct HomeActivityPlaybackReceipt: Decodable {
         let starts: [String: Int64]
         let startCounts: [String: Int]

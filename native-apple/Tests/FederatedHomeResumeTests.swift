@@ -36,7 +36,7 @@ final class FederatedHomeResumeTests: XCTestCase {
         XCTAssertEqual(snapshot.visible(to: [beta], visibility: HomeVisibility()).map(\.item.name), ["Beta Copy"])
     }
 
-    func testShelfLimitIsAppliedAfterProfileVisibilityAndProviderRoutesRequestFortyFiveItems() async throws {
+    func testShelfLimitIsAppliedAfterProfileVisibilityAndProviderPaging() async throws {
         let account = session("active")
         let sourceItems = (0..<22).map { Self.item("item-\($0)", name: "Item \($0)", date: nil) }
         let loader = FederatedHomeActivity(load: { _, _ in sourceItems })
@@ -56,7 +56,8 @@ final class FederatedHomeResumeTests: XCTestCase {
 
         let plex = try MediaServer(session: session("plex", kind: .plex)).request(for: .resume(startIndex: nil, limit: 45))
         XCTAssertEqual(plex.url?.path, "/plex/hubs/continueWatching/items")
-        XCTAssertEqual(try query(plex)["X-Plex-Container-Size"], "45")
+        XCTAssertTrue(try query(plex).isEmpty)
+        XCTAssertEqual(plex.value(forHTTPHeaderField: "X-Plex-Token"), "plex-token")
     }
 
     func testUnavailableServersCannotReplaceThePreviousShelfWithAnEmptySuccess() async throws {

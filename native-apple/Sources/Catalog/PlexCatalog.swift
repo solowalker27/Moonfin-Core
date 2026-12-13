@@ -119,10 +119,9 @@ enum PlexCatalog {
                 return route("/library/people/\(person)/media")
             }
             return try route(metadata(id), ("includeGuids", "1"), ("includeChapters", "1"))
-        case .resume(let offset, let limit):
-            return paged(route("/hubs/continueWatching/items"), offset: offset ?? 0, limit: limit)
-        case .nextUp(let offset, let limit, _, _):
-            return paged(route("/hubs/continueWatching/items"), offset: offset ?? 0, limit: limit)
+        case .resume, .nextUp:
+            // Plex supplies both shelves in one hub. Page only after splitting the rows.
+            return route("/hubs/continueWatching/items")
         case .recentlyPlayedEpisodes:
             return paged(route("/library/all", ("type", "4"), ("unwatched", "0"), ("sort", "lastViewedAt:desc")), limit: 100)
         case .seriesPlaybackHistory(let ids):
@@ -285,9 +284,9 @@ enum PlexCatalog {
         case .localTrailers:
             entries = metadata.flatMap { $0.extras?.metadata ?? [] }.filter(\.isTrailer)
         case .resume:
-            entries = metadata.filter { ($0.viewOffset ?? 0) > 0 }
+            entries = metadata.filter { $0.viewOffset != nil }
         case .nextUp:
-            entries = metadata.filter { ($0.viewOffset ?? 0) == 0 }
+            entries = metadata.filter { $0.viewOffset == nil }
         default:
             entries = metadata
         }
@@ -295,7 +294,13 @@ enum PlexCatalog {
         if case .playlist = endpoint { return MediaPage(items: decoded, total: container.totalSize) }
         var seen = Set<String>()
         let items = decoded.filter { seen.insert($0.id).inserted }
-        return MediaPage(items: items, total: container.totalSize)
+        switch endpoint {
+        case .resume(let offset, let limit), .nextUp(let offset, let limit, _, _):
+            let start = min(max(0, offset ?? 0), items.count)
+            return MediaPage(items: Array(items.dropFirst(start).prefix(max(0, limit))), total: items.count)
+        default:
+            return MediaPage(items: items, total: container.totalSize)
+        }
     }
 
     static func decodeOwnedItem(from decoder: any Decoder) -> MediaItem? {
