@@ -3,6 +3,99 @@ import XCTest
 #if os(iOS)
 final class MoonbaseHomeSettingsUITests: XCTestCase {
     @MainActor
+    func testMusicTimeSyncImportsAndPublishesOnlyAfterExplicitConfirmation() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_MUSIC_TIME_SYNC_URL"],
+              let base = URL(string: address), base.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the signed Music Playback Time sync fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+
+        func tap(_ control: XCUIElement, scroll: Bool = false) {
+            if scroll {
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.72))
+                let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.42))
+                for _ in 0..<12 where !control.isHittable { start.press(forDuration: 0.05, thenDragTo: end) }
+            }
+            XCTAssertTrue(control.waitForExistence(timeout: 10), app.debugDescription)
+            control.tap()
+        }
+
+        for (field, text) in [(app.textFields["login.address"], address), (app.textFields["login.username"], "viewer")] {
+            tap(field, scroll: true)
+            let focused = app.textFields.matching(NSPredicate(format: "identifier == %@ AND hasKeyboardFocus == true", field.identifier))
+                .firstMatch
+            if !focused.waitForExistence(timeout: 3) { tap(field) }
+            XCTAssertTrue(focused.waitForExistence(timeout: 5), app.debugDescription)
+            field.typeText(text)
+        }
+        tap(app.buttons["login.signIn"], scroll: true)
+        tap(app.tabBars.buttons["Settings"].firstMatch)
+        let search = app.searchFields.firstMatch
+        tap(search)
+        search.typeText("music playback time")
+        tap(app.buttons["settings.search.result.music-playback-time"].firstMatch)
+        tap(app.buttons["settings.playback.musicTime.sync"].firstMatch, scroll: true)
+
+        let initial = try await musicSyncState(base)
+        XCTAssertEqual(initial.imports, 0)
+        XCTAssertTrue(initial.writes.isEmpty)
+        let enable = app.switches["settings.musicTime.sync.enabled"]
+        XCTAssertTrue(enable.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(enable.value as? String, "0")
+        tap(enable.switches.firstMatch)
+        XCTAssertEqual(enable.value as? String, "1")
+        let optedIn = try await musicSyncState(base)
+        XCTAssertEqual(optedIn.imports, 0)
+        tap(app.buttons["settings.musicTime.sync.import"])
+        XCTAssertTrue(app.staticTexts["Imported from Moonbase."].waitForExistence(timeout: 8), app.debugDescription)
+        let selector = app.buttons["settings.playback.musicTime"].firstMatch
+        XCTAssertTrue(selector.staticTexts["Time remaining"].waitForExistence(timeout: 8), app.debugDescription)
+        tap(selector)
+        tap(app.buttons["Ends at"].firstMatch)
+        XCTAssertTrue(selector.staticTexts["Ends at"].waitForExistence(timeout: 8), app.debugDescription)
+
+        let (_, armed) = try await URLSession.shared.data(from: base.appending(path: "fixture/arm-stale"))
+        XCTAssertEqual((armed as? HTTPURLResponse)?.statusCode, 200)
+        let publish = app.buttons["settings.musicTime.sync.publish"]
+        let confirmation = app.alerts["Publish Music Playback Time?"].firstMatch
+        tap(publish)
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 8), app.debugDescription)
+        let unconfirmed = try await musicSyncState(base)
+        XCTAssertTrue(unconfirmed.writes.isEmpty)
+        tap(confirmation.buttons["Publish"])
+        let conflict = app.alerts["Couldn’t Sync Music Playback Time"].firstMatch
+        XCTAssertTrue(conflict.waitForExistence(timeout: 8), app.debugDescription)
+        let stale = try await musicSyncState(base)
+        XCTAssertTrue(stale.stale)
+        XCTAssertTrue(stale.writes.isEmpty)
+        tap(conflict.buttons["OK"])
+        XCTAssertTrue(selector.staticTexts["Ends at"].exists)
+        tap(publish)
+        tap(confirmation.buttons["Publish"])
+        XCTAssertTrue(app.staticTexts["Published to Moonbase."].waitForExistence(timeout: 8), app.debugDescription)
+        let final = try await musicSyncState(base)
+        XCTAssertEqual(final.writes, [["musicPlaybackTimeDisplay": "endsAt"]])
+        XCTAssertTrue(final.preserved)
+    }
+
+    private struct MusicSyncState: Decodable {
+        let imports: Int
+        let stale: Bool
+        let writes: [[String: String]]
+        let preserved: Bool
+    }
+
+    private func musicSyncState(_ base: URL) async throws -> MusicSyncState {
+        let (data, response) = try await URLSession.shared.data(from: base.appending(path: "fixture/state"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        return try JSONDecoder().decode(MusicSyncState.self, from: data)
+    }
+
+    @MainActor
     func testSignedSyncSkipsStaleRevisionThenImportsAndAppendsExactlyOnce() async throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_HOME_SETTINGS_SYNC_URL"],
               let base = URL(string: address), base.host == "127.0.0.1" else {

@@ -62,13 +62,17 @@ enum MusicPlaybackTimeDisplay: String, CaseIterable, Identifiable {
 
 struct MusicPlaybackTimePreferences {
     static let storageKey = "musicPlaybackTimeDisplayByProfile"
+    static let syncStorageKey = "musicPlaybackTimeSyncByProfile"
     private var modes: [String: String]
+    private var syncLocations: [String: String]
 
-    init(data: Data) {
+    init(data: Data, syncData: Data = Data()) {
         modes = (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
+        syncLocations = (try? JSONDecoder().decode([String: String].self, from: syncData)) ?? [:]
     }
 
     var data: Data { (try? JSONEncoder().encode(modes)) ?? Data() }
+    var syncData: Data { (try? JSONEncoder().encode(syncLocations)) ?? Data() }
 
     func mode(for accountID: String?) -> MusicPlaybackTimeDisplay {
         accountID.flatMap { modes[$0] }.flatMap(MusicPlaybackTimeDisplay.init) ?? .totalDuration
@@ -76,6 +80,14 @@ struct MusicPlaybackTimePreferences {
 
     mutating func set(_ mode: MusicPlaybackTimeDisplay, for accountID: String) {
         modes[accountID] = mode == .totalDuration ? nil : mode.rawValue
+    }
+
+    func syncEnabled(for context: MoonbaseFeatureContext) -> Bool {
+        syncLocations[context.session.accountID] == (context.companion?.baseURL ?? context.session.baseURL).absoluteString
+    }
+
+    mutating func setSyncEnabled(_ enabled: Bool, for context: MoonbaseFeatureContext) {
+        syncLocations[context.session.accountID] = enabled ? (context.companion?.baseURL ?? context.session.baseURL).absoluteString : nil
     }
 }
 

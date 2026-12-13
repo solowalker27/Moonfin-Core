@@ -690,6 +690,14 @@ struct MoonfinSettingsView: View {
                 MusicPlaybackTimePicker(accounts: accounts, accountID: accountID)
                     .id("music-playback-time")
             }
+            if let context = accounts.featureMoonbaseContext(for: accounts.active), !kidsModePolicy.enabled {
+                NavigationLink {
+                    MusicPlaybackTimeSyncView(accounts: accounts, context: context)
+                } label: {
+                    Label("Music Playback Time Sync", systemImage: "arrow.triangle.2.circlepath")
+                }
+                .accessibilityIdentifier("settings.playback.musicTime.sync")
+            }
             #endif
             NavigationLink {
                 skipSegmentSettings

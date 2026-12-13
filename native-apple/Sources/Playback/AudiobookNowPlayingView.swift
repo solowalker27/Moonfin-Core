@@ -283,4 +283,171 @@ struct MusicPlaybackTimePicker: View {
         .accessibilityIdentifier("settings.playback.musicTime")
     }
 }
+
+struct MusicPlaybackTimeSyncView: View {
+    private enum Action {
+        case read
+        case publish(MusicPlaybackTimeDisplay)
+    }
+
+    private struct Scope {
+        let context: MoonbaseFeatureContext
+        let revision: UUID
+    }
+
+    let accounts: Accounts
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.kidsModePolicy) private var kidsModePolicy
+    @AppStorage(MusicPlaybackTimePreferences.storageKey) private var data = Data()
+    @AppStorage(MusicPlaybackTimePreferences.syncStorageKey) private var syncData = Data()
+    @State private var scope: Scope
+    @State private var available: Bool?
+    @State private var probe = UUID()
+    @State private var work: Task<Void, Never>?
+    @State private var pendingMode = MusicPlaybackTimeDisplay.totalDuration
+    @State private var confirmsPublish = false
+    @State private var status: LocalizedStringResource?
+    @State private var error: String?
+
+    init(accounts: Accounts, context: MoonbaseFeatureContext) {
+        self.accounts = accounts
+        _scope = State(initialValue: Scope(context: context, revision: accounts.activeProfileRevision))
+    }
+
+    private var isCurrent: Bool {
+        !kidsModePolicy.enabled && !accounts.kidsMode.isEnabled && scenePhase == .active
+            && accounts.activeProfileRevision == scope.revision
+            && accounts.featureMoonbaseContext(for: accounts.active) == scope.context
+    }
+
+    private var accountID: String { scope.context.session.accountID }
+    private var preferences: MusicPlaybackTimePreferences { .init(data: data, syncData: syncData) }
+    private var client: MoonbaseHomeSettingsClient {
+        .init(server: MediaServer(session: scope.context.session), companion: scope.context.companion)
+    }
+
+    private var enabled: Binding<Bool> {
+        Binding {
+            preferences.syncEnabled(for: scope.context)
+        } set: { enabled in
+            guard isCurrent, available == true else { return }
+            var preferences = preferences
+            preferences.setSyncEnabled(enabled, for: scope.context)
+            syncData = preferences.syncData
+            status = nil
+            if !enabled { work?.cancel() }
+        }
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                MusicPlaybackTimePicker(accounts: accounts, accountID: accountID)
+                    .disabled(!isCurrent || work != nil)
+            }
+            if available == true, isCurrent {
+                syncControls
+            } else {
+                Section {
+                    if available == nil && isCurrent {
+                        ProgressView("Checking Moonbase…")
+                    } else {
+                        Text("Music Playback Time Sync Unavailable").foregroundStyle(.secondary)
+                        if isCurrent {
+                            Button("Check Again") { probe = UUID() }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Music Playback Time Sync")
+        .task(id: isCurrent ? probe : nil) {
+            guard isCurrent else { return }
+            available = nil
+            let supported = (try? await client.supportsMusicPlaybackTimeSync()) == true
+            guard !Task.isCancelled, isCurrent else { return }
+            available = supported
+        }
+        .onChange(of: isCurrent) { _, current in
+            if !current {
+                confirmsPublish = false
+                work?.cancel()
+            }
+        }
+        .onDisappear { work?.cancel() }
+        .alert("Publish Music Playback Time?", isPresented: $confirmsPublish) {
+            Button("Cancel", role: .cancel) {}
+            Button("Publish") {
+                guard preferences.mode(for: accountID) == pendingMode else { return }
+                sync(.publish(pendingMode))
+            }
+        } message: {
+            Text("Use \(Text(pendingMode.title)) for Music Playback Time on the Moonbase mobile profile.")
+        }
+        .alert("Couldn’t Sync Music Playback Time", isPresented: Binding(get: { error != nil },
+                                                                       set: { if !$0 { error = nil } })) {
+            Button("OK", role: .cancel) { error = nil }
+        } message: {
+            Text(error ?? "")
+        }
+    }
+
+    private var syncControls: some View {
+        Section {
+            Toggle("Sync with Moonbase", isOn: enabled)
+                .accessibilityIdentifier("settings.musicTime.sync.enabled")
+            if enabled.wrappedValue {
+                Button("Import from Moonbase", systemImage: "arrow.down") { sync(.read) }
+                    .disabled(work != nil)
+                    .accessibilityIdentifier("settings.musicTime.sync.import")
+                Button("Publish to Moonbase", systemImage: "arrow.up") {
+                    pendingMode = preferences.mode(for: accountID)
+                    confirmsPublish = true
+                }
+                .disabled(work != nil)
+                .accessibilityIdentifier("settings.musicTime.sync.publish")
+                if work != nil {
+                    ProgressView("Syncing Music Playback Time…")
+                } else if let status {
+                    Text(status).foregroundStyle(.secondary)
+                }
+            }
+        } footer: {
+            Text("Import or publish Music Playback Time for your Moonbase mobile profile.")
+        }
+    }
+
+    private func sync(_ action: Action) {
+        guard work == nil, isCurrent, available == true, enabled.wrappedValue else { return }
+        let starting = preferences.mode(for: accountID)
+        let canSync = {
+            isCurrent && available == true && enabled.wrappedValue && preferences.mode(for: accountID) == starting
+        }
+        status = nil
+        work = Task {
+            defer { work = nil }
+            do {
+                switch action {
+                case .read:
+                    let incoming = try await client.readMusicPlaybackTime(canSync: canSync)
+                    guard !Task.isCancelled, canSync() else { return }
+                    guard let incoming else {
+                        status = "Moonbase has no Music Playback Time to import."
+                        return
+                    }
+                    var updated = preferences
+                    updated.set(incoming, for: accountID)
+                    data = updated.data
+                    status = "Imported from Moonbase."
+                case .publish(let mode):
+                    try await client.publishMusicPlaybackTime(mode, canSync: canSync)
+                    guard !Task.isCancelled, canSync() else { return }
+                    status = "Published to Moonbase."
+                }
+            } catch where !Task.isCancelled && canSync() && !(error is CancellationError) {
+                self.error = error.localizedDescription
+            } catch {}
+        }
+    }
+}
 #endif

@@ -3,6 +3,120 @@ import XCTest
 @testable import MoonfinNative
 
 final class MoonbaseHomeSettingsTests: XCTestCase {
+    func testMusicPublicationUsesOnlyTheFlutterEnumFieldInTheMobileProfile() throws {
+        let companion = try PlexMoonbaseEndpoint("https://moonbase.example.test")
+        for kind in [ServerKind.jellyfin, .emby, .plex] {
+            let client = MoonbaseHomeSettingsClient(server: MediaServer(session: session(kind)),
+                                                    companion: kind == .plex ? companion : nil)
+            for mode in MusicPlaybackTimeDisplay.allCases {
+                let request = try client.request(.publishMusicPlaybackTime(.mobile, mode))
+                XCTAssertEqual(request.httpMethod, "POST")
+                XCTAssertTrue(request.url?.path.hasSuffix("/Moonfin/Settings/Profile/mobile") == true)
+                let payload = try MoonbaseHomeJSON.object(XCTUnwrap(request.httpBody))
+                XCTAssertEqual(Set(payload.keys), ["profile", "clientId"])
+                XCTAssertEqual(payload["clientId"] as? String, "moonfin-native-apple")
+                XCTAssertEqual(payload["profile"] as? [String: String], ["musicPlaybackTimeDisplay": mode.rawValue])
+                if kind == .plex {
+                    XCTAssertEqual(request.url?.host, "moonbase.example.test")
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "X-Plex-Token"), "fixture-plex")
+                } else {
+                    XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.hasPrefix("MediaBrowser ") == true)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testMusicReadUsesOnlyTheResolvedProfileAndRejectsAStaleReceipt() async throws {
+        var current = true
+        var requests: [String] = []
+        var response = Data(#"{"MusicPlaybackTimeDisplay":"timeRemaining","appearance":"future"}"#.utf8)
+        let client = MoonbaseHomeSettingsClient(server: MediaServer(session: session(.jellyfin)), transport: { request in
+            requests.append(request.url?.path ?? "")
+            return response
+        })
+        let imported = try await client.readMusicPlaybackTime(canSync: { current })
+        XCTAssertEqual(imported, .timeRemaining)
+        response = Data(#"{"musicPlaybackTimeDisplay":"futureMode"}"#.utf8)
+        let unknown = try await client.readMusicPlaybackTime(canSync: { current })
+        XCTAssertNil(unknown)
+
+        let retiring = MoonbaseHomeSettingsClient(server: client.server, transport: { _ in
+            current = false
+            return Data(#"{"musicPlaybackTimeDisplay":"endsAt"}"#.utf8)
+        })
+        do { _ = try await retiring.readMusicPlaybackTime(canSync: { current }); XCTFail("Accepted a retired scope") }
+        catch is CancellationError {}
+        XCTAssertEqual(requests, ["/root/Moonfin/Settings/Resolved/mobile", "/root/Moonfin/Settings/Resolved/mobile"])
+    }
+
+    @MainActor
+    func testMusicPublishRefusesMissingOrChangedRevisionAndRetiredAccessAfterRead() async throws {
+        let original = #"{"lastUpdated":13,"mobile":{"musicPlaybackTimeDisplay":"timeRemaining"}}"#
+        for (initial, second, retires) in [
+            (#"{"lastUpdated":true,"mobile":{"musicPlaybackTimeDisplay":"timeRemaining"}}"#, original, false),
+            (original, #"{"lastUpdated":14,"mobile":{"musicPlaybackTimeDisplay":"timeRemaining"}}"#, false),
+            (original, #"{"lastUpdated":13,"mobile":{"musicPlaybackTimeDisplay":"totalDuration"}}"#, false),
+            (original, original, true),
+        ] {
+            var current = true
+            var reads = 0
+            let client = MoonbaseHomeSettingsClient(server: MediaServer(session: session(.jellyfin)), transport: { request in
+                XCTAssertEqual(request.httpMethod, "GET", "An unsafe profile produced a write")
+                reads += 1
+                if reads == 2 && retires { current = false }
+                return Data((reads == 1 ? initial : second).utf8)
+            })
+            do { try await client.publishMusicPlaybackTime(.endsAt, canSync: { current }); XCTFail("Published a stale value") }
+            catch {}
+            XCTAssertLessThanOrEqual(reads, 2)
+        }
+    }
+
+    @MainActor
+    func testMusicPublishConfirmsTheStoredFieldAndRetryDoesNotRepeatASuccessfulWrite() async throws {
+        var settings = #"{"lastUpdated":13,"mobile":{"musicPlaybackTimeDisplay":"timeRemaining"}}"#
+        var writes = 0
+        var didLoseReceipt = false
+        let client = MoonbaseHomeSettingsClient(server: MediaServer(session: session(.jellyfin)), transport: { request in
+            if request.httpMethod == "POST" {
+                let body = try MoonbaseHomeJSON.object(XCTUnwrap(request.httpBody))
+                XCTAssertEqual(body["profile"] as? [String: String], ["musicPlaybackTimeDisplay": "endsAt"])
+                writes += 1
+                settings = #"{"lastUpdated":14,"mobile":{"musicPlaybackTimeDisplay":"endsAt"}}"#
+                return Data(#"{"Success":true}"#.utf8)
+            }
+            if writes == 1 && !didLoseReceipt {
+                didLoseReceipt = true
+                throw MediaServerError.http(503)
+            }
+            return Data(settings.utf8)
+        })
+        do { try await client.publishMusicPlaybackTime(.endsAt, canSync: { true }); XCTFail("Expected the lost confirmation") }
+        catch {}
+        XCTAssertTrue(didLoseReceipt)
+        XCTAssertEqual(writes, 1)
+        try await client.publishMusicPlaybackTime(.endsAt, canSync: { true })
+        XCTAssertEqual(writes, 1)
+    }
+
+    func testMusicSyncOptInRetainsOldDevicePreferencesAndIsScopedToTheExactCompanion() throws {
+        let plex = session(.plex)
+        let first = try XCTUnwrap(MoonbaseFeatureContext(session: plex, companion: PlexMoonbaseEndpoint("https://first.example.test")))
+        let second = try XCTUnwrap(MoonbaseFeatureContext(session: plex, companion: PlexMoonbaseEndpoint("https://second.example.test")))
+        let jellyfin = try XCTUnwrap(MoonbaseFeatureContext(session: session(.jellyfin), companion: nil))
+        let previousData = try JSONEncoder().encode([plex.accountID: "timeRemaining", jellyfin.session.accountID: "endsAt"])
+        var preferences = MusicPlaybackTimePreferences(data: previousData)
+        XCTAssertEqual(preferences.mode(for: plex.accountID), .timeRemaining)
+        XCTAssertFalse(preferences.syncEnabled(for: first))
+        preferences.setSyncEnabled(true, for: first)
+        let restored = MusicPlaybackTimePreferences(data: previousData, syncData: preferences.syncData)
+        XCTAssertTrue(restored.syncEnabled(for: first))
+        XCTAssertFalse(restored.syncEnabled(for: second))
+        XCTAssertFalse(restored.syncEnabled(for: jellyfin))
+        XCTAssertEqual(restored.mode(for: jellyfin.session.accountID), .endsAt)
+    }
+
     func testDeviceProfileWireContractPreservesExistingLayoutAndLeavesOtherSettingsOut() throws {
         let snapshot = try MoonbaseHomeLayoutSnapshot(envelope: envelope(revision: 15), profile: .mobile)
         let original = try XCTUnwrap(snapshot.sections)

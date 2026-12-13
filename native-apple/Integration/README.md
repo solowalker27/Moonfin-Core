@@ -427,6 +427,10 @@ Run `python3 native-apple/Integration/run-native-track-fixture.py` and set `TEST
 
 Run `python3 native-apple/Integration/run-audiobook-chapters-fixture.py jellyfin --music` and set `TEST_RUNNER_MOONFIN_MUSIC_TIME_FIXTURE_URL` to the printed loopback address. The signed iPhone test `MoonfinNativeUITests/AudiobookNowPlayingUITests/testMusicTimeDisplayChangesTheTrailingLabelOnTheActualPlayer` plays a synthetic track, changes the music time display in Settings, and checks the estimated finish after selecting 2× playback speed.
 
+Run `python3 native-apple/Integration/run-music-time-sync-fixture.py` and set `TEST_RUNNER_MOONFIN_MUSIC_TIME_SYNC_URL` to the printed loopback address for `MoonbaseHomeSettingsUITests/testMusicTimeSyncImportsAndPublishesOnlyAfterExplicitConfirmation`. The fixture imports the mobile setting, detects a changed revision, and accepts a confirmed retry containing only `musicPlaybackTimeDisplay`.
+
+The Moonbase profile write accepts that field without a revision precondition, so a simultaneous edit to Music Playback Time between the final check and the save can still be overwritten.
+
 ## Jellyfin Playback Info fixture
 
 Run `python3 native-apple/Integration/run-native-track-fixture.py --playback-information` and set `TEST_RUNNER_MOONFIN_NATIVE_TRACK_FIXTURE_URL` to its printed URL and `TEST_RUNNER_MOONFIN_PLAYBACK_INFO_FIXTURE=1`. Run `MoonfinNativeUITests/NativeMediaTrackUITests/testPlaybackInfoDistinguishesTheJellyfinServerStreamFromOfferedCodecs` on a fresh iPhone simulator. The fixture delivers a copied HLS stream through a Jellyfin prepared-stream route with multiple offered codecs. The test checks the honest method and codec labels and observes zero session inventory requests.

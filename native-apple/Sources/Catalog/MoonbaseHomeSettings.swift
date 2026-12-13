@@ -240,10 +240,11 @@ struct MoonbaseSeasonalPreferences: Codable, Equatable, Sendable {
 
 struct MoonbaseHomeSettingsClient {
     enum Endpoint {
-        case settings, resolved(MoonbaseHomeDeviceProfile), publish(MoonbaseHomeDeviceProfile, MoonbaseHomeSections)
+        case ping, settings, resolved(MoonbaseHomeDeviceProfile), publish(MoonbaseHomeDeviceProfile, MoonbaseHomeSections)
         case publishRowImages(MoonbaseHomeDeviceProfile, MoonbaseHomeRowImages)
         case publishRatingSources(MoonbaseHomeDeviceProfile, [NativeMediaBarRatingSource])
         case publishSeasonalPreferences(MoonbaseHomeDeviceProfile, MoonbaseSeasonalPreferences, MoonbaseHomeSections?)
+        case publishMusicPlaybackTime(MoonbaseHomeDeviceProfile, MusicPlaybackTimeDisplay)
     }
 
     struct Receipt {
@@ -255,13 +256,17 @@ struct MoonbaseHomeSettingsClient {
 
     let server: MediaServer
     var companion: PlexMoonbaseEndpoint? = nil
+    var transport: ((URLRequest) async throws -> Data)? = nil
 
     private var connection: MoonbaseFeatureConnection { .init(server: server, companion: companion) }
+    private static let musicTimeField = "musicPlaybackTimeDisplay"
 
     func request(_ endpoint: Endpoint) throws -> URLRequest {
         guard !server.session.token.isEmpty else { throw MediaServerError.http(401) }
         var request: URLRequest
         switch endpoint {
+        case .ping:
+            request = try connection.request(path: ["Moonfin", "Ping"])
         case .settings:
             request = try connection.request(path: ["Moonfin", "Settings"])
         case .resolved(let profile):
@@ -276,6 +281,8 @@ struct MoonbaseHomeSettingsClient {
             var fields = preferences.fields
             fields["homeSections"] = try sections?.items()
             request = try profileRequest(profile, fields: fields)
+        case .publishMusicPlaybackTime(let profile, let mode):
+            request = try profileRequest(profile, fields: [Self.musicTimeField: mode.rawValue])
         }
         if let authorization = request.value(forHTTPHeaderField: "Authorization"), authorization.hasPrefix("Emby ") {
             request.setValue("MediaBrowser " + authorization.dropFirst("Emby ".count), forHTTPHeaderField: "Authorization")
@@ -286,6 +293,70 @@ struct MoonbaseHomeSettingsClient {
     private func profileRequest(_ profile: MoonbaseHomeDeviceProfile, fields: [String: Any]) throws -> URLRequest {
         let body = try JSONSerialization.data(withJSONObject: ["profile": fields, "clientId": "moonfin-native-apple"])
         return try connection.request(path: ["Moonfin", "Settings", "Profile", profile.rawValue], method: "POST", body: body)
+    }
+
+    func supportsMusicPlaybackTimeSync() async throws -> Bool {
+        let status = try await musicSettings(.ping)
+        let installed = MoonbaseHomeJSON.boolean("installed", in: status)
+        let enabled = MoonbaseHomeJSON.boolean("settingsSyncEnabled", in: status) == true
+        return enabled && installed != false && (server.session.kind != .plex || installed == true)
+    }
+
+    @MainActor
+    func readMusicPlaybackTime(canSync: () -> Bool) async throws -> MusicPlaybackTimeDisplay? {
+        try checkMusicScope(canSync)
+        let resolved = try await musicSettings(.resolved(.mobile))
+        try checkMusicScope(canSync)
+        return MoonbaseHomeJSON.value(Self.musicTimeField, in: resolved).flatMap { $0 as? String }
+            .flatMap(MusicPlaybackTimeDisplay.init)
+    }
+
+    @MainActor
+    func publishMusicPlaybackTime(_ mode: MusicPlaybackTimeDisplay, canSync: () -> Bool) async throws {
+        try checkMusicScope(canSync)
+        let initial = try await musicTimeSnapshot()
+        try checkMusicScope(canSync)
+        if initial.value == mode.rawValue { return }
+        guard initial == (try await musicTimeSnapshot()) else { throw MoonbaseMusicTimeSyncError.changed }
+        try checkMusicScope(canSync)
+
+        let reply = try await musicSettings(.publishMusicPlaybackTime(.mobile, mode))
+        guard MoonbaseHomeJSON.boolean("success", in: reply) == true else { throw MediaServerError.invalidResponse }
+        try checkMusicScope(canSync)
+        let written = try await musicTimeSnapshot()
+        try checkMusicScope(canSync)
+        guard written.value == mode.rawValue else { throw MoonbaseMusicTimeSyncError.unconfirmed }
+    }
+
+    @MainActor
+    private func checkMusicScope(_ canSync: () -> Bool) throws {
+        try Task.checkCancellation()
+        guard canSync() else { throw CancellationError() }
+    }
+
+    private struct MusicTimeSnapshot: Equatable {
+        let revision: Int64
+        let hasProfile: Bool
+        let value: String?
+    }
+
+    private func musicTimeSnapshot() async throws -> MusicTimeSnapshot {
+        let settings = try await musicSettings(.settings)
+        guard let number = MoonbaseHomeJSON.value("lastUpdated", in: settings) as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID(),
+              let revision = number as? Int64, revision > 0 else { throw MoonbaseMusicTimeSyncError.missingRevision }
+        let profile = MoonbaseHomeJSON.value("mobile", in: settings) as? [String: Any]
+        let value = profile.flatMap { MoonbaseHomeJSON.value(Self.musicTimeField, in: $0) }
+        guard value == nil || value is NSNull || value is String else { throw MediaServerError.invalidResponse }
+        return MusicTimeSnapshot(revision: revision, hasProfile: profile != nil, value: value as? String)
+    }
+
+    private func musicSettings(_ endpoint: Endpoint) async throws -> [String: Any] {
+        let request = try request(endpoint)
+        let data: Data
+        if let transport { data = try await transport(request) }
+        else { data = try await connection.send(request) }
+        return try MoonbaseHomeJSON.object(data)
     }
 
     @MainActor
@@ -435,6 +506,18 @@ struct MoonbaseHomeSettingsClient {
             return try MoonbaseHomeSections.fromProfile(raw)?.importedRows(owning: owned) ?? []
         } catch MediaServerError.http(404) {
             return []
+        }
+    }
+}
+
+private enum MoonbaseMusicTimeSyncError: LocalizedError {
+    case missingRevision, changed, unconfirmed
+
+    var errorDescription: String? {
+        switch self {
+        case .missingRevision: "Moonbase needs an existing settings revision before it can publish Music Playback Time."
+        case .changed: "Moonbase settings changed during sync. Try publishing again."
+        case .unconfirmed: "Moonbase couldn’t confirm Music Playback Time. Publish again to check the saved value."
         }
     }
 }
