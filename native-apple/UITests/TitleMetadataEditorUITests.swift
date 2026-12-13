@@ -79,7 +79,7 @@ final class TitleMetadataEditorUITests: XCTestCase {
                                "-alwaysAuthenticateSavedProfiles", "NO"]
         app.launch()
         signIn(to: url, in: app)
-        tap(app.tabBars.buttons["Search"])
+        tap(shellTab("Search", symbol: "magnifyingglass", in: app))
 
         let search = app.searchFields.firstMatch
         tap(search)
@@ -114,7 +114,7 @@ final class TitleMetadataEditorUITests: XCTestCase {
                                "-alwaysAuthenticateSavedProfiles", "NO"]
         app.launch()
         signIn(to: url, in: app, password: "")
-        tap(app.tabBars.buttons["Search"])
+        tap(shellTab("Search", symbol: "magnifyingglass", in: app))
         let search = app.searchFields.firstMatch
         tap(search)
         search.typeText("Alien")
@@ -167,7 +167,7 @@ final class TitleMetadataEditorUITests: XCTestCase {
             tap(app.buttons["Emby"].firstMatch)
         }
         signIn(to: fixture, in: app, password: "")
-        tap(app.tabBars.buttons["Search"])
+        tap(shellTab("Search", symbol: "magnifyingglass", in: app))
         let search = app.searchFields.firstMatch
         tap(search)
         search.typeText("Alien")
@@ -199,7 +199,13 @@ final class TitleMetadataEditorUITests: XCTestCase {
         XCTAssertTrue(address.waitForNonExistence(timeout: 12))
         let postponePasswordSave = app.sheets["Save Password?"].buttons["Not Now"]
         if postponePasswordSave.waitForExistence(timeout: 3) { postponePasswordSave.tap() }
-        XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 12))
+        XCTAssertTrue(shellTab("Home", symbol: "house", in: app).waitForExistence(timeout: 12), app.debugDescription)
+    }
+
+    private func shellTab(_ title: String, symbol: String, in app: XCUIApplication) -> XCUIElement {
+        let bottomTab = app.tabBars.buttons[title].firstMatch
+        if bottomTab.exists { return bottomTab }
+        return app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", symbol, title)).firstMatch
     }
 
     @MainActor
