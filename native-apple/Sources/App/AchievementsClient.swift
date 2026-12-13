@@ -11,7 +11,7 @@ struct AchievementsOverview: Sendable {
 struct AchievementsClient: Sendable {
     enum Endpoint {
         case publicConfig, loginPing, summary, rank, badges, completion, leaderboard
-        case chase(String)
+        case chase(String), recap(AchievementRecapPeriod)
     }
 
     let server: MediaServer
@@ -38,6 +38,9 @@ struct AchievementsClient: Sendable {
         case .leaderboard:
             path = root + ["leaderboard"]
             query = [URLQueryItem(name: "limit", value: "10")]
+        case .recap(let period):
+            path = user + ["recap"]
+            query = [URLQueryItem(name: "period", value: period.rawValue)]
         case .chase(let id):
             guard !id.isEmpty else { throw MediaServerError.invalidURL }
             path = user + ["chase", id]
@@ -74,6 +77,10 @@ struct AchievementsClient: Sendable {
     func chase(for badge: AchievementBadge) async -> AchievementChase? {
         guard badge.canShowChase else { return nil }
         return await read(.chase(badge.id), as: AchievementChase.self)
+    }
+
+    func recap(for period: AchievementRecapPeriod) async -> AchievementRecap? {
+        await read(.recap(period), as: AchievementRecap.self)
     }
 
     private func read<Value: Decodable & Sendable>(_ endpoint: Endpoint, as type: Value.Type) async -> Value? {

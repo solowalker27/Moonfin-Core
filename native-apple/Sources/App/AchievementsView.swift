@@ -67,6 +67,13 @@ struct AchievementsView: View {
                 }
                 .accessibilityIdentifier("achievements.badges")
 
+                NavigationLink {
+                    AchievementRecapView(client: client)
+                } label: {
+                    Label("Recap", systemImage: "chart.bar.xaxis")
+                }
+                .accessibilityIdentifier("achievements.recap")
+
                 if !overview.completion.isEmpty {
                     NavigationLink {
                         achievementLibraries(overview.completion)
@@ -268,5 +275,119 @@ private struct AchievementBadgeDetailView: View {
             chase = result
             loading = false
         }
+    }
+}
+
+@MainActor @Observable
+final class AchievementRecapState {
+    enum Status: Equatable {
+        case loading, unavailable, ready(AchievementRecap)
+    }
+
+    var period = AchievementRecapPeriod.month {
+        didSet {
+            if period != oldValue {
+                requestID = nil
+                status = .loading
+            }
+        }
+    }
+    private(set) var status = Status.loading
+    @ObservationIgnored private var requestID: UUID?
+
+    func load(period: AchievementRecapPeriod, isCurrent: () -> Bool,
+              read: (AchievementRecapPeriod) async -> AchievementRecap?) async {
+        guard self.period == period, isCurrent(), !Task.isCancelled else { return }
+        let request = UUID()
+        requestID = request
+        status = .loading
+        let recap = await read(period)
+        guard requestID == request, self.period == period, isCurrent(), !Task.isCancelled else { return }
+        if let recap, recap.period == period { status = .ready(recap) }
+        else { status = .unavailable }
+    }
+}
+
+private struct AchievementRecapView: View {
+    let client: AchievementsClient
+    @Environment(Accounts.self) private var accounts
+    @Environment(\.kidsModePolicy) private var kidsModePolicy
+    @State private var state = AchievementRecapState()
+
+    private var isCurrent: Bool {
+        !kidsModePolicy.enabled && accounts.active == client.server.session
+    }
+
+    var body: some View {
+        @Bindable var state = state
+        Group {
+            if isCurrent {
+                List {
+                    Picker("Period", selection: $state.period) {
+                        Text("Week").tag(AchievementRecapPeriod.week)
+                        Text("Month").tag(AchievementRecapPeriod.month)
+                        Text("Year").tag(AchievementRecapPeriod.year)
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("achievements.recap.period")
+
+                    switch state.status {
+                    case .loading:
+                        ProgressView()
+                            .accessibilityLabel("Loading Recap")
+                    case .unavailable:
+                        ContentUnavailableView {
+                            Label("Recap Unavailable", systemImage: "chart.bar.xaxis")
+                        } description: {
+                            Text("The server couldn’t load this activity recap.")
+                        } actions: {
+                            Button("Try Again") { Task { await load(state.period) } }
+                        }
+                    case .ready(let recap):
+                        metrics(recap)
+                        topList(recap.topGenres, label: Text("Genres"))
+                        topList(recap.topDirectors, label: Text("Top directors"))
+                        topList(recap.topActors, label: Text("Top actors"))
+                    }
+                }
+                .refreshable { await load(state.period) }
+            } else {
+                ContentUnavailableView("Recap Unavailable", systemImage: "chart.bar.xaxis")
+            }
+        }
+        .navigationTitle("Recap")
+        .task(id: isCurrent ? state.period : nil) {
+            await load(state.period)
+        }
+    }
+
+    private func metrics(_ recap: AchievementRecap) -> some View {
+        Section("Viewing Activity") {
+            LabeledContent("Movies", value: recap.moviesWatched.formatted())
+                .accessibilityIdentifier("achievements.recap.movies")
+            LabeledContent("Episodes", value: recap.episodesWatched.formatted())
+                .accessibilityIdentifier("achievements.recap.episodes")
+            LabeledContent("Days Watched", value: recap.daysWatched.formatted())
+                .accessibilityIdentifier("achievements.recap.days")
+            LabeledContent("Badges Earned", value: recap.badgesUnlocked.formatted())
+                .accessibilityIdentifier("achievements.recap.badges")
+        }
+    }
+
+    @ViewBuilder
+    private func topList(_ counts: [AchievementRecap.Count], label: Text) -> some View {
+        if !counts.isEmpty {
+            Section {
+                ForEach(Array(counts.enumerated()), id: \.offset) { _, row in
+                    LabeledContent(row.name, value: row.count.formatted())
+                }
+            } header: {
+                label
+            }
+        }
+    }
+
+    private func load(_ period: AchievementRecapPeriod) async {
+        await state.load(period: period, isCurrent: { isCurrent }, read: client.recap(for:))
     }
 }

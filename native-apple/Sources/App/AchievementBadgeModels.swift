@@ -258,6 +258,54 @@ struct AchievementStanding: Decodable, Identifiable, Sendable {
     }
 }
 
+enum AchievementRecapPeriod: String, CaseIterable, Decodable, Identifiable, Sendable {
+    case week, month, year
+
+    var id: Self { self }
+}
+
+struct AchievementRecap: Decodable, Equatable, Sendable {
+    struct Count: Decodable, Equatable, Sendable {
+        let name: String
+        let count: Int
+
+        enum CodingKeys: String, CodingKey { case name = "Name", count = "Count" }
+
+        init(from decoder: Decoder) {
+            let row = try? decoder.container(keyedBy: CodingKeys.self)
+            name = row?.text(.name).trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            count = row?.count(.count) ?? 0
+        }
+    }
+
+    let period: AchievementRecapPeriod
+    let moviesWatched: Int
+    let episodesWatched: Int
+    let daysWatched: Int
+    let badgesUnlocked: Int
+    let topGenres: [Count]
+    let topDirectors: [Count]
+    let topActors: [Count]
+
+    enum CodingKeys: String, CodingKey {
+        case period = "Period", moviesWatched = "MoviesWatched", episodesWatched = "EpisodesWatched"
+        case daysWatched = "DaysWatched", badgesUnlocked = "BadgesUnlocked"
+        case topGenres = "TopGenres", topDirectors = "TopDirectors", topActors = "TopActors"
+    }
+
+    init(from decoder: Decoder) throws {
+        let data = try decoder.container(keyedBy: CodingKeys.self)
+        period = try data.decode(AchievementRecapPeriod.self, forKey: .period)
+        moviesWatched = data.count(.moviesWatched)
+        episodesWatched = data.count(.episodesWatched)
+        daysWatched = data.count(.daysWatched)
+        badgesUnlocked = data.count(.badgesUnlocked)
+        topGenres = data.recapCounts(.topGenres)
+        topDirectors = data.recapCounts(.topDirectors)
+        topActors = data.recapCounts(.topActors)
+    }
+}
+
 func achievementProgress(_ current: Int, target: Int) -> Double {
     target > 0 ? achievementFraction(Double(current) / Double(target)) : 0
 }
@@ -270,6 +318,10 @@ private extension KeyedDecodingContainer {
     func number(_ key: Key) -> Double? {
         let value = (try? decode(Double.self, forKey: key)) ?? Double(text(key))
         return value.flatMap { $0.isFinite ? $0 : nil }
+    }
+
+    func recapCounts(_ key: Key) -> [AchievementRecap.Count] {
+        ((try? decode([AchievementRecap.Count].self, forKey: key)) ?? []).filter { !$0.name.isEmpty }
     }
 
     func count(_ key: Key) -> Int {

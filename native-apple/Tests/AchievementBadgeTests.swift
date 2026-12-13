@@ -86,6 +86,100 @@ final class AchievementBadgeTests: XCTestCase {
         XCTAssertEqual(libraries.rows.map(\.percent), [63, 100, 12])
     }
 
+    // The plugin fake and data/services/achievements_service_test.dart
+    // describe one read for the signed-in user's selected recap period.
+    func testRequestsAReadOnlyRecapForEachPeriodOfTheSignedInJellyfinProfile() throws {
+        let jellyfin = client(.jellyfin)
+        XCTAssertEqual(AchievementRecapPeriod.allCases, [.week, .month, .year])
+        for period in AchievementRecapPeriod.allCases {
+            let request = try jellyfin.request(.recap(period))
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(request.url?.path, "/media/Plugins/AchievementBadges/users/user1/recap")
+            XCTAssertEqual(request.url?.query, "period=\(period.rawValue)")
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+            XCTAssertThrowsError(try client(.emby).request(.recap(period)))
+            XCTAssertThrowsError(try client(.plex).request(.recap(period)))
+        }
+    }
+
+    func testDecodesRecapTotalsAndKeepsServerTopListOrder() throws {
+        let recap = try decode(AchievementRecap.self, """
+            {"Period":"month","MoviesWatched":4,"EpisodesWatched":"9","DaysWatched":6,"BadgesUnlocked":2,
+            "TopGenres":[{"Name":"Drama","Count":7},{"Name":"Comedy","Count":"4"}],
+            "TopDirectors":[{"Name":"First","Count":3},false,{"Name":"  ","Count":50},{"Name":"Second","Count":1}],
+            "TopActors":[{"Name":"Performer","Count":5}]}
+            """)
+        XCTAssertEqual(recap.period, .month)
+        XCTAssertEqual(recap.moviesWatched, 4)
+        XCTAssertEqual(recap.episodesWatched, 9)
+        XCTAssertEqual(recap.daysWatched, 6)
+        XCTAssertEqual(recap.badgesUnlocked, 2)
+        XCTAssertEqual(recap.topGenres.map(\.name), ["Drama", "Comedy"])
+        XCTAssertEqual(recap.topGenres.map(\.count), [7, 4])
+        XCTAssertEqual(recap.topDirectors.map(\.name), ["First", "Second"])
+        XCTAssertEqual(recap.topActors.map(\.count), [5])
+
+        let empty = try decode(AchievementRecap.self, #"{"Period":"year","MoviesWatched":-1,"TopGenres":null}"#)
+        XCTAssertEqual(empty.moviesWatched, 0)
+        XCTAssertEqual(empty.topGenres, [])
+        XCTAssertThrowsError(try decode(AchievementRecap.self, #"{"Period":"day"}"#))
+        XCTAssertThrowsError(try decode(AchievementRecap.self, #"{"MoviesWatched":10}"#))
+    }
+
+    @MainActor
+    func testSignalFromAStalePeriodCannotReplaceTheReadyRecap() async throws {
+        let state = AchievementRecapState()
+        XCTAssertEqual(state.period, .month)
+        state.period = .week
+        let week = try decode(AchievementRecap.self, #"{"Period":"week","MoviesWatched":1}"#)
+        let year = try decode(AchievementRecap.self, #"{"Period":"year","MoviesWatched":26}"#)
+        let started = expectation(description: "Week request started")
+        var reply: CheckedContinuation<AchievementRecap?, Never>?
+        let stale = Task {
+            await state.load(period: .week, isCurrent: { true }) { period in
+                XCTAssertEqual(period, .week)
+                return await withCheckedContinuation { reply = $0; started.fulfill() }
+            }
+        }
+        await fulfillment(of: [started], timeout: 3)
+        guard let reply else {
+            stale.cancel()
+            return XCTFail("The held request did not start.")
+        }
+
+        state.period = .year
+        XCTAssertEqual(state.status, .loading)
+        await state.load(period: .year, isCurrent: { true }) { _ in year }
+        XCTAssertEqual(state.status, .ready(year))
+        reply.resume(returning: week)
+        await stale.value
+        XCTAssertEqual(state.status, .ready(year))
+    }
+
+    @MainActor
+    func testIgnoresTheClosedProfileAndRejectsTheWrongResponsePeriod() async throws {
+        let state = AchievementRecapState()
+        let month = try decode(AchievementRecap.self, #"{"Period":"month","MoviesWatched":4}"#)
+        let year = try decode(AchievementRecap.self, #"{"Period":"year","MoviesWatched":26}"#)
+        var authorized = true
+
+        await state.load(period: .month, isCurrent: { authorized }) { _ in
+            authorized = false
+            return month
+        }
+        XCTAssertEqual(state.status, .loading)
+        await state.load(period: .month, isCurrent: { authorized }) { _ in
+            XCTFail("A closed profile must not read recap data.")
+            return month
+        }
+
+        authorized = true
+        await state.load(period: .month, isCurrent: { authorized }) { _ in year }
+        XCTAssertEqual(state.status, .unavailable)
+        await state.load(period: .month, isCurrent: { authorized }) { _ in month }
+        XCTAssertEqual(state.status, .ready(month))
+    }
+
     private func decode<Value: Decodable>(_ type: Value.Type, _ json: String) throws -> Value {
         try JSONDecoder().decode(type, from: Data(json.utf8))
     }
