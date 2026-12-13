@@ -1116,6 +1116,55 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertTrue(verified.writes.isEmpty)
     }
 
+    func testBlocksOnlyTheSelectedDirectParticipantAfterCheckingTheLostReceipt() async throws {
+        let root = try fixture("DIRECTBLOCK")
+        let app = openAchievements(at: root.absoluteString)
+        try openFriends(in: app)
+        try openInbox(in: app)
+        let group = app.buttons["achievements.messages.thread." + String(repeating: "2", count: 32)].firstMatch
+        let direct = app.buttons["achievements.messages.thread." + String(repeating: "1", count: 32)].firstMatch
+        try XCTUnwrap(group.waitForExistence(timeout: 8) ? group : nil, "Missing group fixture").tap()
+        try openHistory(in: app)
+        let options = app.buttons["achievements.messages.historyActions"].firstMatch
+        try XCTUnwrap(options.waitForExistence(timeout: 8) ? options : nil, "Missing group History actions").tap()
+        let block = app.buttons["achievements.messages.blockDirectParticipant"].firstMatch
+        XCTAssertFalse(block.exists)
+        app.buttons["Clear Conversation"].firstMatch.tap()
+        app.alerts["Clear Conversation?"].buttons["Cancel"].tap()
+        back("Film Club", in: app)
+        back("Messages", in: app)
+        try XCTUnwrap(direct.waitForExistence(timeout: 8) ? direct : nil, "Missing direct chat fixture").tap()
+        try openHistory(in: app)
+        XCTAssertTrue(app.staticTexts["Bring popcorn"].waitForExistence(timeout: 8))
+
+        options.tap()
+        try XCTUnwrap(block.waitForExistence(timeout: 8) ? block : nil, "Missing direct chat Block action").tap()
+        let confirmation = app.alerts["Block Grace?"].firstMatch
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 8))
+        XCTAssertTrue(confirmation.staticTexts["Neither of you can send the other a direct message. Shared group chats stay open."].exists)
+        confirmation.buttons["Cancel"].tap()
+        let cancelled = try await receipt(at: root)
+        XCTAssertTrue(cancelled.blockWrites.isEmpty)
+        XCTAssertTrue(app.navigationBars["History"].exists)
+
+        options.tap()
+        block.tap()
+        confirmation.buttons["Block"].tap()
+        let check = app.buttons["achievements.messages.checkDirectBlock"].firstMatch
+        try XCTUnwrap(check.waitForExistence(timeout: 8) ? check : nil, "Unverified block must keep the selected History open").tap()
+        XCTAssertTrue(app.navigationBars["Messages"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(direct.exists)
+        XCTAssertFalse(app.staticTexts["Bring popcorn"].exists)
+        XCTAssertTrue(app.staticTexts["Blocked account"].firstMatch.exists)
+        XCTAssertTrue(group.exists)
+        let verified = try await receipt(at: root)
+        let target = String(repeating: "d", count: 32)
+        XCTAssertEqual(verified.blockWrites, ["POST /Plugins/AchievementBadges/users/viewer/block/\(target)"])
+        XCTAssertTrue(verified.genericUserReads.isEmpty)
+        XCTAssertTrue(verified.messagePosts.isEmpty)
+        XCTAssertTrue(verified.writes.isEmpty)
+    }
+
     func testSendsOneTextAndRetainsTheDraftWhenDeliveryIsUnconfirmed() async throws {
         let root = try fixture("SENDING")
         let app = openAchievements(at: root.absoluteString)

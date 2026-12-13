@@ -232,6 +232,8 @@ struct AchievementConversationHistoryView: View {
     let profileScope: AchievementProfileScope
     let messages: AchievementMessagesState
     let delivery: AchievementMessageDeliveryState
+    let blockState: AchievementFriendsState?
+    let closeConversation: () -> Void
     @Environment(Accounts.self) private var accounts
     @Environment(\.scenePhase) private var scenePhase
     @State private var state = AchievementConversationHistoryState()
@@ -239,6 +241,14 @@ struct AchievementConversationHistoryView: View {
     @State private var selectedPhoto: AchievementChatPhoto?
     @State private var confirmsDeletion = false
     @State private var confirmsClear = false
+    @State private var blockSelection: AchievementBlockChange?
+    @State private var blockRunning = false
+    @State private var blockNotice: BlockNotice?
+
+    private enum BlockNotice {
+        case unavailable
+        case notBlocked
+    }
     @State private var didBegin = false
     @State private var refreshOnReturn = false
     @State private var attemptedLimit = AchievementConversationHistoryState.initialLimit
@@ -250,6 +260,17 @@ struct AchievementConversationHistoryView: View {
         Group {
             if !allowsHistory {
                 ContentUnavailableView("History Unavailable", systemImage: "text.bubble")
+            } else if blockRunning {
+                ProgressView("Checking Block Status")
+            } else if isBlockUnconfirmed, let target = directBlockTarget {
+                ContentUnavailableView {
+                    Label("Block Status Unconfirmed", systemImage: "hand.raised.slash")
+                } description: {
+                    Text("Check whether Jellyfin blocked this account before continuing.")
+                } actions: {
+                    Button("Check Block Status") { actOnBlock(target, checking: true) }
+                        .accessibilityIdentifier("achievements.messages.checkDirectBlock")
+                }
             } else if !state.rows.isEmpty {
                 ScrollViewReader { proxy in
                     List {
@@ -280,7 +301,7 @@ struct AchievementConversationHistoryView: View {
         }
         .navigationTitle("History")
         .toolbar {
-            if allowsHistory, state.canLoadEarlier {
+            if allowsHistory, state.canLoadEarlier, !blockRunning, !isBlockUnconfirmed {
                 ToolbarItem {
                     Button("Load Earlier Messages", systemImage: "clock.arrow.circlepath") {
                         Task { await load(limit: state.nextLimit) }
@@ -289,7 +310,7 @@ struct AchievementConversationHistoryView: View {
                     .accessibilityIdentifier("achievements.messages.loadEarlier")
                 }
             }
-            if allowsHistory, state.hasLoaded, !state.loadFailed {
+            if allowsHistory, state.hasLoaded, !state.loadFailed, !blockRunning, !isBlockUnconfirmed {
                 ToolbarItem {
                     Menu("Conversation Actions", systemImage: "ellipsis.circle") {
                         Button("Clear Conversation", systemImage: "trash", role: .destructive) {
@@ -297,12 +318,31 @@ struct AchievementConversationHistoryView: View {
                             confirmsClear = true
                         }
                         .disabled(!canClear || scenePhase != .active)
+                        if let target = directBlockTarget, let blockState {
+                            Button("Block", systemImage: "hand.raised.slash", role: .destructive) {
+                                blockSelection = .direct(target)
+                            }
+                            .disabled(scenePhase != .active || delivery.isSending || blockState.isUpdating
+                                      || blockState.needsBlockRefresh || blockState.privacy.needsRefresh)
+                            .accessibilityIdentifier("achievements.messages.blockDirectParticipant")
+                        }
                     }
                     .accessibilityIdentifier("achievements.messages.historyActions")
                 }
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
+            if allowsHistory, let blockNotice, !blockRunning, !isBlockUnconfirmed {
+                Group {
+                    switch blockNotice {
+                    case .unavailable: Text("This conversation could not be verified.")
+                    case .notBlocked: Text("Jellyfin shows this account is still unblocked.")
+                    }
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal)
+            }
             if allowsHistory, !delivery.isSending, let issue = delivery.clearIssue(for: thread.id) {
                 Group {
                     switch issue {
@@ -320,7 +360,7 @@ struct AchievementConversationHistoryView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if allowsHistory, state.hasLoaded, !state.loadFailed {
                 AchievementMessageComposer(delivery: delivery, threadID: thread.id, profileID: profileScope.session.accountID,
-                                           canSend: !state.isLoading && scenePhase == .active) { text, confirmsRetry in
+                                           canSend: !state.isLoading && scenePhase == .active && !blockRunning && !isBlockUnconfirmed) { text, confirmsRetry in
                     Task { await send(text, confirmsRetry: confirmsRetry) }
                 } sendPhoto: { photo, caption in
                     Task { await sendPhoto(photo, caption: caption) }
@@ -342,6 +382,9 @@ struct AchievementConversationHistoryView: View {
             } save: { text in
                 Task { await saveEdit(message, text: text) }
             }
+        }
+        .friendBlockAlert($blockSelection) { selection in
+            if case .direct(let target) = selection { actOnBlock(target, checking: false) }
         }
         .alert("Delete Message?", isPresented: $confirmsDeletion, presenting: state.pendingDeletion) { message in
             Button("Delete for Everyone", role: .destructive) {
@@ -365,6 +408,8 @@ struct AchievementConversationHistoryView: View {
         }
         .onChange(of: allowsHistory) { _, allowed in
             if !allowed {
+                blockSelection = nil
+                blockNotice = nil
                 state.editing = nil
                 state.pendingDeletion = nil
                 state.clearConfirmationID = nil
@@ -395,6 +440,7 @@ struct AchievementConversationHistoryView: View {
         allowsHistory && open && scenePhase == .active && state.hasLoaded && !state.loadFailed
             && selectedPhoto == nil && state.editing == nil && state.pendingDeletion == nil
             && state.clearConfirmationID == nil && !confirmsDeletion && !confirmsClear
+            && blockSelection == nil && !blockRunning && !isBlockUnconfirmed
     }
 
     private func pollVisibleHistory() async {
@@ -416,6 +462,52 @@ struct AchievementConversationHistoryView: View {
     private func refreshVisibleHistory() async {
         await state.refresh(thread, inboxID: inboxID, client: client, messages: messages,
                             whileCurrent: { canPollHistory && !delivery.isSending })
+    }
+
+    private var directBlockTarget: AchievementDirectBlock? {
+        guard allowsHistory, let name = messages.inbox?.directName(of: thread) else { return nil }
+        return AchievementDirectBlock(thread: thread, name: name)
+    }
+
+    private var isBlockUnconfirmed: Bool {
+        guard let target = directBlockTarget else { return false }
+        return blockState?.hasUnconfirmedDirectBlock(target) == true
+    }
+
+    private func actOnBlock(_ target: AchievementDirectBlock, checking: Bool) {
+        guard let blockState, !blockRunning, blockTargetIsCurrent(target) else { return }
+        blockRunning = true
+        blockNotice = nil
+        Task {
+            defer { blockRunning = false }
+            let result: AchievementDirectBlockResult
+            if checking {
+                result = await blockState.checkDirectBlock(target, client: client, configuration: configuration) {
+                    blockTargetIsCurrent(target)
+                }
+            } else {
+                result = await blockState.beginDirectBlock(target, client: client, configuration: configuration) {
+                    blockTargetIsCurrent(target)
+                }
+            }
+            guard blockTargetIsCurrent(target), !Task.isCancelled else { return }
+            switch result {
+            case .confirmed(let blocked):
+                guard let inbox = messages.inbox else { return }
+                let visibility = AchievementMessagesInbox(threads: inbox.threads, names: inbox.names, blocked: blocked)
+                messages.updateSummaries(from: nil, for: inboxID, visibility: visibility)
+                closeConversation()
+            case .unconfirmed: break
+            case .notBlocked: blockNotice = .notBlocked
+            case .unavailable: blockNotice = .unavailable
+            }
+        }
+    }
+
+    private func blockTargetIsCurrent(_ target: AchievementDirectBlock) -> Bool {
+        guard open, scenePhase == .active, state.hasLoaded, !state.loadFailed, !state.isLoading, !delivery.isSending,
+              let current = directBlockTarget else { return false }
+        return current.userID == target.userID && current.name == target.name
     }
 
     private func canViewPhoto(_ photo: AchievementChatPhoto) -> Bool {

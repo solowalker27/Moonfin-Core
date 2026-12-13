@@ -12,6 +12,7 @@ final class AchievementFriendsState {
     private(set) var blocked: AchievementBlockedUsers?
     private(set) var needsBlockRefresh = false
     private var blockLoadID: UUID?
+    private var unconfirmedDirectBlocks: Set<String> = []
     private enum Mutation { case accepting, sending, removing, changingBlock, savingPrivacy }
     private var mutation: Mutation?
     var isAccepting: Bool { mutation == .accepting }
@@ -60,15 +61,19 @@ final class AchievementFriendsState {
         blockLoadID = id
         let latest = await client.blockedUsers()
         guard blockLoadID == id, whileCurrent(), !Task.isCancelled else { return }
-        if let latest { blocked = latest }
+        if let latest { adoptBlockedUsers(latest) }
         needsBlockRefresh = latest == nil && blocked != nil
     }
 
     func canUpdateBlock(_ change: AchievementBlockChange, configuration: AchievementConfiguration) -> Bool {
         guard configuration.showsFriends, !isUpdating, !privacy.needsRefresh, !needsBlockRefresh, let blocked,
               AchievementDirectoryPerson.isValid(change.id), blocked.contains(change.id) != change.blocks else { return false }
-        if case .block(let person) = change { return list?.friends.contains { $0.person == person } == true }
-        return true
+        switch change {
+        case .block(let person):
+            return !unconfirmedDirectBlocks.contains(person.id) && list?.friends.contains { $0.person == person } == true
+        case .direct: return false
+        case .unblock: return true
+        }
     }
 
     func updateBlock(_ change: AchievementBlockChange, client: AchievementsClient, configuration: AchievementConfiguration,
@@ -90,15 +95,65 @@ final class AchievementFriendsState {
             needsBlockRefresh = true
             return false
         }
-        blocked = latest
+        adoptBlockedUsers(latest)
         guard latest.contains(change.id) != change.blocks else { return false }
         needsBlockRefresh = true
         guard await client.updateBlock(change), whileCurrent(), !Task.isCancelled,
               let updated = await client.blockedUsers(), whileCurrent(), !Task.isCancelled,
               updated.contains(change.id) == change.blocks else { return false }
-        blocked = updated
+        adoptBlockedUsers(updated)
         needsBlockRefresh = false
         return true
+    }
+
+    func hasUnconfirmedDirectBlock(_ target: AchievementDirectBlock) -> Bool {
+        unconfirmedDirectBlocks.contains(target.userID)
+    }
+
+    func beginDirectBlock(_ target: AchievementDirectBlock, client: AchievementsClient, configuration: AchievementConfiguration,
+                          whileCurrent: () -> Bool) async -> AchievementDirectBlockResult {
+        guard configuration.showsFriends, !isUpdating, !privacy.needsRefresh, !needsBlockRefresh,
+              whileCurrent(), !Task.isCancelled else { return .unavailable }
+        guard !hasUnconfirmedDirectBlock(target) else { return .unconfirmed }
+        mutation = .changingBlock
+        blockLoadID = nil
+        defer { mutation = nil }
+
+        let viewer = client.server.session.userID
+        guard let membership = await client.messageConversation(target.thread.id), whileCurrent(), !Task.isCancelled,
+              membership.matches(target.thread, viewer: viewer),
+              let directory = await client.friendDirectory(), whileCurrent(), !Task.isCancelled,
+              directory.people.contains(where: { $0.id == target.userID && $0.name == target.name }),
+              let latest = await client.blockedUsers(), whileCurrent(), !Task.isCancelled else { return .unavailable }
+        adoptBlockedUsers(latest)
+        if latest.contains(target.userID) { return .confirmed(latest) }
+
+        unconfirmedDirectBlocks.insert(target.userID)
+        _ = await client.updateBlock(.direct(target))
+        guard whileCurrent(), !Task.isCancelled,
+              let updated = await client.blockedUsers(), whileCurrent(), !Task.isCancelled else { return .unconfirmed }
+        adoptBlockedUsers(updated)
+        return updated.contains(target.userID) ? .confirmed(updated) : .unconfirmed
+    }
+
+    func checkDirectBlock(_ target: AchievementDirectBlock, client: AchievementsClient, configuration: AchievementConfiguration,
+                          whileCurrent: () -> Bool) async -> AchievementDirectBlockResult {
+        guard configuration.showsFriends, !isUpdating, whileCurrent(), !Task.isCancelled else { return .unavailable }
+        mutation = .changingBlock
+        blockLoadID = nil
+        defer { mutation = nil }
+        let viewer = client.server.session.userID
+        guard let membership = await client.messageConversation(target.thread.id), whileCurrent(), !Task.isCancelled,
+              membership.matches(target.thread, viewer: viewer),
+              let latest = await client.blockedUsers(), whileCurrent(), !Task.isCancelled else { return .unconfirmed }
+        adoptBlockedUsers(latest)
+        unconfirmedDirectBlocks.remove(target.userID)
+        return latest.contains(target.userID) ? .confirmed(latest) : .notBlocked
+    }
+
+    private func adoptBlockedUsers(_ latest: AchievementBlockedUsers) {
+        blocked = latest
+        unconfirmedDirectBlocks.subtract(latest.ids)
     }
 
     func changePrivacy(_ option: AchievementFriendPrivacy.Option, to enabled: Bool, client: AchievementsClient,
@@ -305,7 +360,8 @@ struct AchievementFriendsView: View {
             Section {
                 NavigationLink {
                     AchievementMessagesView(client: client, configuration: configuration, profileScope: profileScope,
-                                            delivery: state.messageDelivery, groupCreation: state.groupCreation, groupInfo: state.groupInfo)
+                                            delivery: state.messageDelivery, groupCreation: state.groupCreation, groupInfo: state.groupInfo,
+                                            blockState: state)
                 } label: {
                     Label("Messages", systemImage: "bubble.left.and.bubble.right")
                 }

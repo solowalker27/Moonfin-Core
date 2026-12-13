@@ -553,6 +553,8 @@ For composition, run the fixture with `--friends photosend` and set `TEST_RUNNER
 
 Use a fresh `--friends photosend` fixture, the same synthetic PNG, and `TEST_RUNNER_MOONFIN_ACHIEVEMENT_FRIENDS_EMOJI_FIXTURE_URL` for `AchievementFriendsUITests/testChoosesAToneVariantAndDeletesItInThePhotoCaptionWithoutSending`. The signed test selects caption text, replaces it with a skin-tone emoji, verifies Recent, deletes one composed character and keeps the staged attachment without sending it.
 
+Use `--friends directblocklost` and `TEST_RUNNER_MOONFIN_ACHIEVEMENT_FRIENDS_DIRECTBLOCK_FIXTURE_URL` for `AchievementFriendsUITests/testBlocksOnlyTheSelectedDirectParticipantAfterCheckingTheLostReceipt`. The fixture checks for zero writes on cancel, one exact block, and read-only recovery after losing the response. The signed test verifies that the affected preview is masked and the same group remains available.
+
 ```sh
 python3 -c 'import pathlib,runpy,sys; pathlib.Path(sys.argv[2]).write_bytes(runpy.run_path(sys.argv[1])["PHOTO_COMPOSE_PNG"])' native-apple/Integration/run-achievement-recap-fixture.py /private/tmp/moonfin-compose.png
 xcrun simctl addmedia "$DISPOSABLE_MOONFIN_SIMULATOR" /private/tmp/moonfin-compose.png

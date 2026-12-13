@@ -149,6 +149,7 @@ struct AchievementMessagesView: View {
     let delivery: AchievementMessageDeliveryState
     let groupCreation: AchievementGroupCreationState
     let groupInfo: AchievementGroupInfoState
+    let blockState: AchievementFriendsState
     @Environment(Accounts.self) private var accounts
     @State private var state = AchievementMessagesState()
     @State private var opensNewGroup = false
@@ -166,7 +167,8 @@ struct AchievementMessagesView: View {
                         if inbox.canOpen(thread) {
                             NavigationLink {
                                 AchievementMessageDetailsView(client: client, profileScope: profileScope, configuration: configuration,
-                                                              messages: state, inbox: inbox, thread: thread, delivery: delivery, groupInfo: groupInfo)
+                                                              messages: state, inbox: inbox, thread: thread, delivery: delivery,
+                                                              groupInfo: groupInfo, blockState: blockState)
                             } label: {
                                 threadRow(thread, inbox: inbox)
                             }
@@ -246,6 +248,7 @@ struct AchievementMessageDetailsView: View {
     let thread: AchievementMessageThread
     let delivery: AchievementMessageDeliveryState
     var groupInfo: AchievementGroupInfoState? = nil
+    var blockState: AchievementFriendsState? = nil
     @Environment(Accounts.self) private var accounts
     @Environment(\.dismiss) private var dismiss
     @State private var state = AchievementMessageDetailsState()
@@ -253,7 +256,7 @@ struct AchievementMessageDetailsView: View {
     @State private var opensHistory = false
     @State private var adoptedThread: AchievementMessageThread?
     @State private var opensGroupInfo = false
-    @State private var leavesClosedGroup = false
+    @State private var exitsDetails = false
 
     private var selectedThread: AchievementMessageThread { adoptedThread ?? thread }
 
@@ -312,8 +315,8 @@ struct AchievementMessageDetailsView: View {
         .navigationTitle(title)
         .task { await load() }
         .onAppear {
-            if leavesClosedGroup {
-                leavesClosedGroup = false
+            if exitsDetails {
+                exitsDetails = false
                 dismiss()
             }
         }
@@ -330,7 +333,7 @@ struct AchievementMessageDetailsView: View {
                     if let updatedThread { adoptedThread = updatedThread }
                     state.adopt(verified, for: updatedThread ?? selectedThread, viewer: profileScope.session.userID)
                 } closeGroup: {
-                    leavesClosedGroup = true
+                    exitsDetails = true
                     opensGroupInfo = false
                 }
             }
@@ -338,7 +341,10 @@ struct AchievementMessageDetailsView: View {
         .navigationDestination(isPresented: $opensHistory) {
             AchievementConversationHistoryView(thread: selectedThread, inboxID: inbox.id, client: client,
                                                configuration: configuration, profileScope: profileScope, messages: messages,
-                                               delivery: delivery)
+                                               delivery: delivery, blockState: blockState) {
+                exitsDetails = true
+                opensHistory = false
+            }
         }
     }
 

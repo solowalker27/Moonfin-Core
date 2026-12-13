@@ -22,20 +22,43 @@ struct AchievementBlockedUsers: Decodable, Sendable {
     }
 }
 
+struct AchievementDirectBlock: Sendable {
+    let thread: AchievementMessageThread
+    let userID: String
+    let name: String
+
+    init?(thread: AchievementMessageThread, name: String) {
+        guard thread.kind == .dm, let partner = thread.directPartnerID, thread.participantIDs == [partner],
+              AchievementDirectoryPerson.isValid(partner), !name.isEmpty else { return nil }
+        self.thread = thread
+        userID = partner
+        self.name = name
+    }
+}
+
+enum AchievementDirectBlockResult {
+    case confirmed(AchievementBlockedUsers)
+    case unconfirmed
+    case notBlocked
+    case unavailable
+}
+
 enum AchievementBlockChange: Sendable {
     case block(AchievementFriendRequest)
+    case direct(AchievementDirectBlock)
     case unblock(id: String, name: String?)
 
     var id: String {
         switch self {
         case .block(let person): person.userID
+        case .direct(let partner): partner.userID
         case .unblock(let id, _): id
         }
     }
 
     var blocks: Bool {
-        if case .block = self { return true }
-        return false
+        if case .unblock = self { return false }
+        return true
     }
 
     var buttonTitle: Text { blocks ? Text("Block") : Text("Unblock") }
@@ -43,6 +66,7 @@ enum AchievementBlockChange: Sendable {
     fileprivate var confirmationTitle: LocalizedStringKey {
         switch self {
         case .block(let person): "Block \(person.name)?"
+        case .direct(let partner): "Block \(partner.name)?"
         case .unblock(_, let name):
             if let name { "Unblock \(name)?" } else { "Unblock this account?" }
         }

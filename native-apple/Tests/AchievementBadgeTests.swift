@@ -597,6 +597,54 @@ final class AchievementBadgeTests: XCTestCase {
     }
 
     @MainActor
+    func testDirectBlockVerifiesCurrentParticipantAndChecksLostReceiptWithoutWritingTwice() async throws {
+        let config = try decode(AchievementConfiguration.self, "{}")
+        let threads = try decode(AchievementMessageThreadList.self, Self.messageThreadsJSON).threads
+        let thread = try XCTUnwrap(threads.first)
+        let target = try XCTUnwrap(AchievementDirectBlock(thread: thread, name: "Grace"))
+        let transport = DirectBlockTransport()
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { try await transport.reply(to: $0) }
+        let state = AchievementFriendsState()
+        let first = await state.beginDirectBlock(target, client: jellyfin, configuration: config, whileCurrent: { true })
+        guard case .unconfirmed = first else { return XCTFail("An unverified receipt must stay pending.") }
+        XCTAssertTrue(state.hasUnconfirmedDirectBlock(target))
+        let duplicate = await state.beginDirectBlock(target, client: jellyfin, configuration: config, whileCurrent: { true })
+        guard case .unconfirmed = duplicate else { return XCTFail("A repeated action cannot issue another write.") }
+        let checked = await state.checkDirectBlock(target, client: jellyfin, configuration: config, whileCurrent: { true })
+        guard case .confirmed(let blocked) = checked else { return XCTFail("Readback must confirm the exact target.") }
+        XCTAssertTrue(blocked.contains(target.userID))
+        XCTAssertFalse(state.hasUnconfirmedDirectBlock(target))
+        XCTAssertTrue(state.blocked?.contains(target.userID) == true)
+        let observed = await transport.routes
+        XCTAssertEqual(observed, ["GET conversation", "GET directory", "GET blocked", "POST block", "GET blocked",
+                                  "GET conversation", "GET blocked"])
+    }
+
+    @MainActor
+    func testDirectBlockRejectsChangedRosterPrivateNameOrRetiredProfileBeforeWriting() async throws {
+        let config = try decode(AchievementConfiguration.self, "{}")
+        let threads = try decode(AchievementMessageThreadList.self, Self.messageThreadsJSON).threads
+        let thread = try XCTUnwrap(threads.first)
+        let target = try XCTUnwrap(AchievementDirectBlock(thread: thread, name: "Grace"))
+        for mode in [DirectBlockTransport.Mode.changed, .hidden, .retired] {
+            let transport = DirectBlockTransport(mode: mode)
+            let state = AchievementFriendsState()
+            var jellyfin = client(.jellyfin)
+            jellyfin.transport = { try await transport.reply(to: $0) }
+            var active = true
+            let result = await state.beginDirectBlock(target, client: jellyfin, configuration: config, whileCurrent: {
+                defer { if mode == .retired { active = false } }
+                return active
+            })
+            guard case .unavailable = result else { return XCTFail("A stale or private contact cannot be blocked here.") }
+            XCTAssertFalse(state.hasUnconfirmedDirectBlock(target))
+            let observed = await transport.routes
+            XCTAssertEqual(observed, mode == .hidden ? ["GET conversation", "GET directory"] : ["GET conversation"])
+        }
+    }
+
+    @MainActor
     func testBlockAndUnblockUseOnlyOwnedRoutesAndVerifyTheBlockedList() async throws {
         let config = try decode(AchievementConfiguration.self, "{}")
         let fixture = BlockTransport()
@@ -3161,6 +3209,52 @@ private actor PrivacyTransport {
             preferences["RankLayout"] = ["Refreshed", NSNull()]
         }
         return try JSONSerialization.data(withJSONObject: preferences)
+    }
+}
+
+private actor DirectBlockTransport {
+    enum Mode { case lost, changed, hidden, retired }
+    let mode: Mode
+    private(set) var routes: [String] = []
+    private var applied = false
+    private var firstReadback = true
+
+    init(mode: Mode = .lost) { self.mode = mode }
+
+    func reply(to request: URLRequest) throws -> Data {
+        let method = try XCTUnwrap(request.httpMethod)
+        let path = try XCTUnwrap(request.url?.path)
+        let partner = String(repeating: "d", count: 32)
+        let id = String(repeating: "1", count: 32)
+        let prefix = "/media/Plugins/AchievementBadges/users/user1"
+        XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+        XCTAssertNil(request.url?.query)
+        XCTAssertNil(request.httpBody)
+        switch (method, path) {
+        case ("GET", prefix + "/conversations/\(id)"):
+            routes.append("GET conversation")
+            let original = AchievementBadgeTests.messageConversationJSON
+            let value = mode == .changed ? original.replacingOccurrences(of: partner, with: "other") : original
+            return Data("{\"Success\":true,\"Conversation\":\(value)}".utf8)
+        case ("GET", prefix + "/directory"):
+            routes.append("GET directory")
+            let people: [[String: String]] = mode == .hidden ? [] : [["Id": partner, "Name": "Grace"]]
+            return try JSONSerialization.data(withJSONObject: people)
+        case ("GET", prefix + "/blocked"):
+            routes.append("GET blocked")
+            if applied && firstReadback {
+                firstReadback = false
+                throw URLError(.cannotConnectToHost)
+            }
+            return try JSONSerialization.data(withJSONObject: ["Blocked": applied ? [partner] : []])
+        case ("POST", prefix + "/block/\(partner)"):
+            routes.append("POST block")
+            applied = true
+            throw URLError(.networkConnectionLost)
+        default:
+            XCTFail("Unexpected direct block request: \(method) \(path)")
+            return Data()
+        }
     }
 }
 

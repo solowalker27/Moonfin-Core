@@ -76,7 +76,7 @@ struct AchievementFriendCardView: View {
             if let chatDestination {
                 AchievementMessageDetailsView(client: client, profileScope: profileScope, configuration: configuration,
                                               messages: friends.directChat.messages, inbox: chatDestination.inbox,
-                                              thread: chatDestination.thread, delivery: friends.messageDelivery)
+                                              thread: chatDestination.thread, delivery: friends.messageDelivery, blockState: friends)
             }
         }
     }
