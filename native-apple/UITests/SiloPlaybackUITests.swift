@@ -2684,6 +2684,52 @@ final class SiloPlaybackUITests: XCTestCase {
         XCTAssertEqual(finalPlayback.startFiles, ["fixture-file"])
     }
 
+    @MainActor
+    func testSiloLinkedLibraryPlayWaitsForTheVerifiedCatalogDetail() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_REQUESTS_LIBRARY_FENCE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run the local Silo linked-library verification fixture.")
+        }
+        continueAfterFailure = false
+        func requestsReceipt() async throws -> SiloRequestsReceipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/requests"))
+            return try JSONDecoder().decode(SiloRequestsReceipt.self, from: data)
+        }
+        struct Playback: Decodable { let startFiles: [String]; let mediaRequests: Int }
+        func playbackReceipt() async throws -> Playback {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/playback"))
+            return try JSONDecoder().decode(Playback.self, from: data)
+        }
+        let app = signIntoCredentialFixture(at: address)
+        tap(app.buttons["silo.requests.open"])
+        tap(app.buttons["silo.requests.discover.open"])
+        tap(app.buttons["silo.requests.discover.trending_movies.movie.949"])
+        tap(app.buttons["silo.requests.library.open"])
+        let play = app.buttons["silo.play"]
+        XCTAssertTrue(play.waitForExistence(timeout: 8), app.debugDescription)
+        var receipt = try await requestsReceipt()
+        for _ in 0..<30 where receipt.libraryVerificationWaiting != true {
+            try await Task.sleep(for: .milliseconds(150))
+            receipt = try await requestsReceipt()
+        }
+        XCTAssertEqual(receipt.libraryVerificationWaiting, true)
+        XCTAssertFalse(play.isEnabled)
+        let before = try await playbackReceipt()
+        XCTAssertEqual(before.startFiles, [])
+        XCTAssertEqual(before.mediaRequests, 0)
+
+        var release = URLRequest(url: address.appendingPathComponent("fixture/release-library-verification"))
+        release.httpMethod = "POST"
+        let (_, released) = try await URLSession.shared.data(for: release)
+        XCTAssertEqual((released as? HTTPURLResponse)?.statusCode, 204)
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: play)
+        await fulfillment(of: [enabled], timeout: 8)
+        XCTAssertTrue(app.descendants(matching: .any)["silo.versions"].firstMatch.waitForExistence(timeout: 8))
+        let after = try await playbackReceipt()
+        XCTAssertEqual(after.startFiles, [])
+        XCTAssertEqual(after.mediaRequests, 0)
+    }
+
     private struct SiloRequestsReceipt: Decodable {
         let statusChecks: Int
         let searchPages: [Int]
@@ -2695,6 +2741,7 @@ final class SiloPlaybackUITests: XCTestCase {
         let discoverPages: [String: [Int]]?
         let watchlistReads: [Int]?
         let libraryReads: [String]?
+        let libraryVerificationWaiting: Bool?
         let watchlistOperations: [String]?
         let watchlistMembershipReads: [Bool]?
         let cancelledRequestID: String?

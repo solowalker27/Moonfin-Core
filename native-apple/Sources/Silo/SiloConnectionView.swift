@@ -1981,7 +1981,18 @@ private struct SiloTitleDetailsView: View {
                 .buttonStyle(.bordered)
             }
         }
-        .disabled(homeOpening != nil && (detail == nil || error != nil))
+        .disabled(!canPlayCatalogTitle(title))
+    }
+
+    private func canPlayCatalogTitle(_ title: SiloTitle) -> Bool {
+        if let homeOpening {
+            guard detail != nil, let detailsProfile, error == nil, homeOpening.matches(title, profile: detailsProfile) else { return false }
+        }
+        if let requiredProfile {
+            return error == nil && title.permitsScopedPlayback(verified: detail, loadedProfile: detailsProfile,
+                                                               requiredProfile: requiredProfile)
+        }
+        return true
     }
 
     private func resumePosition(for title: SiloTitle) -> Double {
@@ -1989,13 +2000,12 @@ private struct SiloTitleDetailsView: View {
     }
 
     private func playCatalogTitle(_ title: SiloTitle, start: Double) {
+        guard canPlayCatalogTitle(title) else { return }
         let episodeProfile = title.kind == .episode && detail?.id == title.id ? detailsProfile : nil
-        if let homeOpening {
-            guard let detailsProfile, homeOpening.matches(title, profile: detailsProfile) else { return }
-        }
         let tracks = trackSelection.isExplicit && editionForTrackChoices?.id == trackSelection.sourceID ? trackSelection : nil
         presentation = .catalog(title, start: start, selectedFileID: tracks?.sourceID ?? selectedFileID,
-                                forProfile: homeOpening?.profile ?? (tracks == nil ? episodeProfile : trackPickerScope?.profile),
+                                forProfile: homeOpening?.profile ?? requiredProfile ??
+                                    (tracks == nil ? episodeProfile : trackPickerScope?.profile),
                                 seasonContext: seasonContext, trackSelection: tracks)
     }
 

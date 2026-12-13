@@ -1322,6 +1322,29 @@ extension SiloRequestsTests {
         }
     }
 
+    func testLinkedTitlePlaybackRequiresVerifiedCatalogDetailAndRetainsItsOriginalProfile() async throws {
+        let transport = SiloRequestLibraryTransport(kind: .movie)
+        let (client, profile) = try await requestLibrarySession(transport)
+        let id = SiloRequestTitle.ID(kind: .movie, tmdbID: 949)
+        let opening = try await client.openRequestLibraryTitle(id, contentID: "movie-linked", forProfile: profile)
+
+        XCTAssertFalse(opening.title.permitsScopedPlayback(verified: nil, loadedProfile: profile, requiredProfile: opening.profile))
+        XCTAssertFalse(opening.title.permitsScopedPlayback(verified: opening.title, loadedProfile: nil, requiredProfile: opening.profile))
+        let wrongKind = try JSONDecoder().decode(SiloTitle.self, from: Data(#"{"content_id":"movie-linked","type":"series","title":"Misidentified"}"#.utf8))
+        XCTAssertFalse(opening.title.permitsScopedPlayback(verified: wrongKind, loadedProfile: profile, requiredProfile: opening.profile))
+        XCTAssertTrue(opening.title.permitsScopedPlayback(verified: opening.title, loadedProfile: profile, requiredProfile: opening.profile))
+
+        try await client.selectProfile(.init(id: "other", name: "Other", hasPIN: false, isPrimary: false, isChild: false), pin: nil)
+        let other = await client.activeProfile
+        XCTAssertFalse(opening.title.permitsScopedPlayback(verified: opening.title, loadedProfile: other, requiredProfile: opening.profile))
+        do {
+            _ = try await client.startPlayback(opening.title, startSeconds: 0, forProfile: opening.profile)
+            XCTFail("The title’s original profile must be passed through and rejected after it retires.")
+        } catch is CancellationError {}
+        let calls = await transport.calls
+        XCTAssertEqual(calls, ["status", "request:movie", "library:movie-linked"])
+    }
+
     private func requestLibrarySession(_ transport: SiloRequestLibraryTransport) async throws -> (SiloClient, SiloClient.ProfileIdentity) {
         let client = SiloClient(baseURL: try XCTUnwrap(URL(string: "https://silo.example/root")), deviceID: "fixture") {
             try await transport.answer($0)

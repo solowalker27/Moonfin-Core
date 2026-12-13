@@ -7,7 +7,7 @@ import runpy
 import socket
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -53,7 +53,12 @@ class RequestsFixture(BASE["Fixture"]):
                     state["rejections"] += 1
                     return self.json({"code": "wrong_linked_library_item"}, 403)
                 state["libraryReads"].append("movie-fixture")
-                return self.json(self.profile_title())
+                waits = self.server.hold_library_verification and len(state["libraryReads"]) == 2
+                if waits:
+                    state["libraryVerificationWaiting"] = True
+            if waits and not self.server.release_library_verification.wait(timeout=20):
+                return self.json({"code": "fixture_verification_not_released"}, 503)
+            return self.json(self.profile_title())
         if self.server.cancel_request and route.path == "/api/v2/account/me" and not route.query:
             with self.server.requests_lock:
                 if not self.has_profile() or self.headers.get("X-Profile-Id") != "fixture-family":
@@ -196,6 +201,9 @@ class RequestsFixture(BASE["Fixture"]):
 
     def do_POST(self):
         path = urlsplit(self.path).path
+        if self.server.library_handoff and path == "/fixture/release-library-verification":
+            self.server.release_library_verification.set()
+            return self.response(204)
         if path == "/fixture/deny-requests":
             with self.server.requests_lock:
                 self.server.requests_allowed = False
@@ -331,6 +339,7 @@ def main():
     parser.add_argument("--history", action="store_true")
     parser.add_argument("--discover", action="store_true")
     parser.add_argument("--library-handoff", action="store_true")
+    parser.add_argument("--hold-library-verification", action="store_true")
     parser.add_argument("--watchlist", action="store_true")
     parser.add_argument("--watchlist-edit", action="store_true")
     parser.add_argument("--cancel-request", action="store_true")
@@ -346,6 +355,7 @@ def main():
         server.history = args.history or args.cancel_request
         server.discover = args.discover or args.library_handoff
         server.library_handoff = args.library_handoff
+        server.hold_library_verification = args.hold_library_verification
         server.watchlist = args.watchlist or args.watchlist_edit
         server.watchlist_edit = args.watchlist_edit
         server.watchlist_revision = 0
@@ -361,6 +371,8 @@ def main():
             server.requests_state["discoverPages"] = {}
         if server.library_handoff:
             server.requests_state["libraryReads"] = []
+            server.requests_state["libraryVerificationWaiting"] = False
+            server.release_library_verification = Event()
             server.media = (Path(__file__).resolve().parents[1] / "Resources" / "Demo.mp4").read_bytes()
             server.state_lock = Lock()
             server.start_files = []

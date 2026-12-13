@@ -1,5 +1,12 @@
 import Foundation
 
+extension SiloTitle {
+    func permitsScopedPlayback(verified: SiloTitle?, loadedProfile: SiloClient.ProfileIdentity?,
+                               requiredProfile: SiloClient.ProfileIdentity) -> Bool {
+        loadedProfile == requiredProfile && verified?.id == id && verified?.kind == kind
+    }
+}
+
 extension SiloClient {
     func playbackVersions(_ item: SiloTitle, fresh: Bool = false, forProfile profile: ProfileIdentity) async throws -> [SiloFileVersion] {
         guard activeProfile == profile else { throw CancellationError() }
