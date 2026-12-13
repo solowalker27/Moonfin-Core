@@ -535,3 +535,165 @@ private actor SiloSeriesRequestTransport {
         (try JSONSerialization.data(withJSONObject: value), status)
     }
 }
+
+extension SiloRequestsTests {
+    func testMyRequestsKeepsOpaqueCursorOrderAndUpdatesOnlyMatchingHistory() async throws {
+        let transport = SiloRequestHistoryTransport()
+        let (client, profile) = try await historySession(transport)
+        var history = SiloRequestHistory()
+        let first = try await client.myRequests(cursor: nil, forProfile: profile)
+        history.apply(first, requestedCursor: nil)
+        XCTAssertEqual(history.entries.map(\.id), ["request-movie", "request-series"])
+        XCTAssertEqual(history.entries.map(\.titleID.kind), [.movie, .series])
+        XCTAssertEqual(history.entries.map(\.titleID.tmdbID), [949, 949])
+        XCTAssertEqual(history.entries.map(\.status), [.pending, .approved])
+        XCTAssertEqual(history.entries.last?.seasons, [2, 5])
+        let cursor = try XCTUnwrap(history.nextCursor)
+        XCTAssertEqual(cursor, "next/+== ?cursor&")
+        let next = try await client.myRequests(cursor: cursor, forProfile: profile)
+        history.apply(next, requestedCursor: cursor)
+        XCTAssertEqual(history.entries.map(\.id), ["request-movie", "request-series", "earlier-series"])
+        XCTAssertEqual(history.entries.first?.title, "History Movie")
+        XCTAssertEqual(history.entries.first?.titleID.kind, .movie)
+        XCTAssertEqual(history.entries.first?.status, .processing)
+        XCTAssertNil(history.nextCursor, "A cursor echoed by its own page must not make another page.")
+        let calls = await transport.calls
+        XCTAssertEqual(calls, ["status", "mine", "status", "mine:next/+== ?cursor&"])
+    }
+
+    func testMyRequestsReopenReadsPersistedUpdatesAndStopsWhenAccessIsRevoked() async throws {
+        let transport = SiloRequestHistoryTransport()
+        let (client, profile) = try await historySession(transport)
+        let initial = try await client.myRequests(cursor: nil, forProfile: profile)
+        XCTAssertEqual(initial.entries.first?.status, .pending)
+        await transport.markCompleted()
+        let reopened = try await client.myRequests(cursor: nil, forProfile: profile)
+        XCTAssertEqual(reopened.entries.first?.status, .available)
+        await transport.denyRequests()
+        do {
+            _ = try await client.myRequests(cursor: nil, forProfile: profile)
+            XCTFail("Revoked Requests access must stop before reading history.")
+        } catch SiloClientError.http(403) {}
+        let calls = await transport.calls
+        XCTAssertEqual(calls, ["status", "mine", "status", "mine", "status"])
+    }
+
+    func testMyRequestsDiscardsLateHistoryFromARetiredProfile() async throws {
+        let transport = SiloRequestHistoryTransport(holdsHistory: true)
+        let (client, profile) = try await historySession(transport)
+        let task = Task { try await client.myRequests(cursor: nil, forProfile: profile) }
+        await transport.waitForHistory()
+        try await client.selectProfile(.init(id: "other", name: "Other", hasPIN: false, isPrimary: false, isChild: false), pin: nil)
+        await transport.releaseHistory()
+        do {
+            _ = try await task.value
+            XCTFail("A late history page may not cross a profile switch.")
+        } catch is CancellationError {}
+        let calls = await transport.calls
+        XCTAssertEqual(calls, ["status", "mine"])
+    }
+
+    private func historySession(_ transport: SiloRequestHistoryTransport) async throws -> (SiloClient, SiloClient.ProfileIdentity) {
+        let client = SiloClient(baseURL: try XCTUnwrap(URL(string: "https://silo.example/root")), deviceID: "fixture") {
+            try await transport.answer($0)
+        }
+        _ = try await client.signIn(username: "fixture", password: "fixture")
+        try await client.selectProfile(.init(id: "family", name: "Family", hasPIN: true, isPrimary: true, isChild: false), pin: "1234")
+        let active = await client.activeProfile
+        return (client, try XCTUnwrap(active))
+    }
+}
+
+private actor SiloRequestHistoryTransport {
+    let holdsHistory: Bool
+    private var completed = false
+    private var allowed = true
+    private var arriving: CheckedContinuation<Void, Never>?
+    private var holding: CheckedContinuation<Void, Never>?
+    private(set) var calls: [String] = []
+
+    init(holdsHistory: Bool = false) { self.holdsHistory = holdsHistory }
+
+    func markCompleted() { completed = true }
+    func denyRequests() { allowed = false }
+
+    func waitForHistory() async {
+        if holding != nil { return }
+        await withCheckedContinuation { arriving = $0 }
+    }
+
+    func releaseHistory() {
+        holding?.resume()
+        holding = nil
+    }
+
+    func answer(_ request: URLRequest) async throws -> (Data, Int) {
+        let url = try XCTUnwrap(request.url)
+        switch url.path {
+        case "/root/api/v2/auth/login":
+            return try json(["access_token": "access", "refresh_token": "refresh", "expires_in": 3600,
+                             "user": ["id": "viewer", "username": "fixture"]])
+        case "/root/api/v2/profiles/family/verify-pin":
+            return try json(["valid": true, "profile_token": "fixture-proof"])
+        default:
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer access")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Profile-Id"), "family")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Profile-Token"), "fixture-proof")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-cache")
+        }
+        switch url.path {
+        case "/root/api/v2/requests/status":
+            XCTAssertNil(url.query())
+            calls.append("status")
+            return try json(["requests_enabled": true, "allowed": allowed])
+        case "/root/api/v2/requests/mine":
+            let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            var queryValues = Dictionary(uniqueKeysWithValues: query.map { ($0.name, $0.value ?? "") })
+            let cursor = queryValues.removeValue(forKey: "cursor")
+            XCTAssertEqual(queryValues, ["limit": "50"])
+            if holdsHistory {
+                await withCheckedContinuation { continuation in
+                    holding = continuation
+                    arriving?.resume()
+                    arriving = nil
+                }
+            }
+            let nextCursor = "next/+== ?cursor&"
+            if let cursor {
+                XCTAssertEqual(cursor, nextCursor)
+                calls.append("mine:" + cursor)
+                return try json([
+                    "items": [movie(state: "processing", date: "2026-01-04T03:04:05Z"),
+                              movie(state: "failed", date: "2026-01-01T03:04:05Z"),
+                              series(id: "request-movie", title: "Conflicting Identity", tmdbID: 949),
+                              series(id: "earlier-series", title: "Earlier Series", tmdbID: 71)],
+                    "page": ["next_cursor": nextCursor],
+                ])
+            }
+            calls.append("mine")
+            return try json([
+                "items": [movie(state: completed ? "available" : "pending", date: "2026-01-03T03:04:05.000Z"),
+                          series(id: "request-series", title: "History Series", tmdbID: 949),
+                          ["id": "malformed", "media_type": "person", "tmdb_id": 949, "title": "Wrong Type"]],
+                "page": ["next_cursor": nextCursor],
+            ])
+        default:
+            XCTFail("Unexpected Silo Requests history path \(url.path)")
+            throw URLError(.unsupportedURL)
+        }
+    }
+
+    private func movie(state: String, date: String) -> [String: Any] {
+        ["id": "request-movie", "media_type": "movie", "tmdb_id": 949, "title": "History Movie", "state": state, "updated_at": date]
+    }
+
+    private func series(id: String, title: String, tmdbID: Int) -> [String: Any] {
+        ["id": id, "media_type": "series", "tmdb_id": tmdbID, "title": title, "state": "approved",
+         "seasons": [5, 2, 5], "updated_at": "2026-01-05T03:04:05Z"]
+    }
+
+    private func json(_ data: [String: Any]) throws -> (Data, Int) {
+        (try JSONSerialization.data(withJSONObject: data), 200)
+    }
+}

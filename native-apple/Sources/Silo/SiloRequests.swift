@@ -284,6 +284,83 @@ struct SiloRequestsPage: Decodable, Sendable {
     var nextPage: Int? { page < totalPages ? page + 1 : nil }
 }
 
+struct SiloRequestHistoryEntry: Decodable, Identifiable, Sendable {
+    let id: String
+    let titleID: SiloRequestTitle.ID
+    let title: String
+    let status: SiloRequestTitle.Status?
+    let seasons: [Int]
+    let updatedAt: Date?
+
+    private enum CodingKeys: String, CodingKey { case id, title, state, seasons, updatedAt = "updated_at" }
+
+    init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.identifier(forKey: .id)
+        titleID = try SiloRequestTitle.ID(from: decoder)
+        title = try fields.decode(String.self, forKey: .title).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard id.utf8.allSatisfy({ (33...126).contains($0) }), !title.isEmpty else {
+            throw SiloClientError.invalidResponse
+        }
+        status = try? fields.decode(SiloRequestTitle.Status.self, forKey: .state)
+        let numbers = (try? fields.decode([Int].self, forKey: .seasons)) ?? []
+        seasons = titleID.kind == .series ? Set(numbers.filter { $0 >= 0 }).sorted() : []
+        updatedAt = (try? fields.decode(String.self, forKey: .updatedAt)).flatMap { raw in
+            try? Date.ISO8601FormatStyle(includingFractionalSeconds: raw.contains(".")).parse(raw)
+        }
+    }
+}
+
+struct SiloRequestHistoryPage: Decodable, Sendable {
+    private struct Entry: Decodable {
+        let request: SiloRequestHistoryEntry?
+
+        init(from decoder: any Decoder) throws { request = try? SiloRequestHistoryEntry(from: decoder) }
+    }
+
+    private struct Page: Decodable {
+        let nextCursor: String?
+        enum CodingKeys: String, CodingKey { case nextCursor = "next_cursor" }
+    }
+
+    private let items: [Entry]
+    private let page: Page?
+
+    var entries: [SiloRequestHistoryEntry] { items.compactMap(\.request) }
+
+    var nextCursor: String? {
+        guard !items.isEmpty, let cursor = page?.nextCursor, !cursor.isEmpty else { return nil }
+        return cursor
+    }
+}
+
+struct SiloRequestHistory {
+    private(set) var entries: [SiloRequestHistoryEntry] = []
+    private(set) var nextCursor: String?
+    private var consumedCursors = Set<String>()
+
+    mutating func apply(_ page: SiloRequestHistoryPage, requestedCursor: String?) {
+        if let requestedCursor {
+            consumedCursors.insert(requestedCursor)
+        } else {
+            self = SiloRequestHistory()
+        }
+        var indices = Dictionary(uniqueKeysWithValues: entries.enumerated().map { ($0.element.id, $0.offset) })
+        for entry in page.entries {
+            if let index = indices[entry.id] {
+                let previous = entries[index]
+                guard previous.titleID == entry.titleID,
+                      (entry.updatedAt ?? .distantPast) >= (previous.updatedAt ?? .distantPast) else { continue }
+                entries[index] = entry
+            } else {
+                indices[entry.id] = entries.count
+                entries.append(entry)
+            }
+        }
+        nextCursor = page.nextCursor.flatMap { consumedCursors.contains($0) ? nil : $0 }
+    }
+}
+
 extension SiloClient {
     func requestsAvailable(forProfile profile: ProfileIdentity) async throws -> Bool {
         struct Access: Decodable {
@@ -299,6 +376,13 @@ extension SiloClient {
         } catch SiloClientError.http(403), SiloClientError.http(404) {
             return false
         }
+    }
+
+    func myRequests(cursor: String?, forProfile profile: ProfileIdentity) async throws -> SiloRequestHistoryPage {
+        try await requireRequests(forProfile: profile)
+        var query = [URLQueryItem(name: "limit", value: "50")]
+        if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
+        return try await decoded(["requests", "mine"], query: query, fresh: true, forProfile: profile)
     }
 
     func searchRequests(_ text: String, page: Int, forProfile profile: ProfileIdentity) async throws -> SiloRequestsPage {

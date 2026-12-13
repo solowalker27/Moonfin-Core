@@ -64,6 +64,16 @@ private struct SiloRequestsSearch: View {
         .navigationTitle("Requests")
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
+            if access == true {
+                ToolbarItem(placement: .primaryAction) {
+                    NavigationLink {
+                        SiloMyRequests(client: client, profile: profile, onSessionError: onSessionError, onAccessLost: loseAccess)
+                    } label: {
+                        Label("My Requests", systemImage: "tray.full")
+                    }
+                    .accessibilityIdentifier("silo.requests.history.open")
+                }
+            }
         }
         .task { await checkAccess() }
         .task(id: requested) { if let requested { await search(requested) } }
@@ -76,8 +86,8 @@ private struct SiloRequestsSearch: View {
             }
             ForEach(titles) { title in
                 NavigationLink {
-                    SiloRequestsDetail(client: client, selected: title, profile: profile,
-                                       onSessionError: onSessionError, onAccessLost: loseAccess)
+                    SiloRequestsDetail(client: client, selectedID: title.id, selectedTitle: title.title, profile: profile,
+                                       allowsSubmission: true, onSessionError: onSessionError, onAccessLost: loseAccess)
                 } label: {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(title.title)
@@ -149,6 +159,106 @@ private struct SiloRequestsSearch: View {
     }
 }
 
+private struct SiloMyRequests: View {
+    let client: SiloClient
+    let profile: SiloClient.ProfileIdentity
+    let onSessionError: (any Error) -> Bool
+    let onAccessLost: () -> Void
+
+    @State private var history = SiloRequestHistory()
+    @State private var loaded = false
+    @State private var loading = false
+    @State private var unavailable = false
+    @State private var errorMessage: String?
+    @State private var failedCursor: String?
+    @State private var pageTask: Task<Void, Never>?
+
+    var body: some View {
+        Group {
+            if unavailable {
+                ContentUnavailableView("Requests Unavailable", systemImage: "tray")
+            } else {
+                List {
+                    ForEach(history.entries, content: row)
+                    if loading {
+                        ProgressView()
+                    } else if let errorMessage {
+                        Text(errorMessage).foregroundStyle(.secondary)
+                        Button("Try Again") { startLoading(failedCursor) }
+                    } else if let cursor = history.nextCursor {
+                        Button("Load More") { startLoading(cursor) }
+                            .accessibilityIdentifier("silo.requests.history.more")
+                    } else if loaded, history.entries.isEmpty {
+                        ContentUnavailableView("No Requests", systemImage: "tray")
+                    }
+                }
+                .refreshable { await load(cursor: nil) }
+            }
+        }
+        .navigationTitle("My Requests")
+        .task { if !loaded { await load(cursor: nil) } }
+        .onDisappear { pageTask?.cancel() }
+    }
+
+    private func row(_ entry: SiloRequestHistoryEntry) -> some View {
+        NavigationLink {
+            SiloRequestsDetail(client: client, selectedID: entry.titleID, selectedTitle: entry.title, profile: profile,
+                               allowsSubmission: false, onSessionError: onSessionError, onAccessLost: loseAccess)
+        } label: {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(entry.title)
+                    Text(entry.titleID.kind.label).font(.subheadline).foregroundStyle(.secondary)
+                    if !entry.seasons.isEmpty {
+                        Text("Seasons \(entry.seasons.map(String.init).joined(separator: ", "))")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Text(entry.status?.label ?? "Unknown").font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityIdentifier("silo.requests.history.row." + entry.id)
+    }
+
+    private func startLoading(_ cursor: String?) {
+        guard pageTask == nil, !loading else { return }
+        pageTask = Task {
+            defer { pageTask = nil }
+            await load(cursor: cursor)
+        }
+    }
+
+    private func load(cursor: String?) async {
+        guard !loading, !unavailable else { return }
+        loading = true
+        errorMessage = nil
+        defer { loading = false }
+        do {
+            let page = try await client.myRequests(cursor: cursor, forProfile: profile)
+            guard !Task.isCancelled, !unavailable, await client.activeProfile == profile else { return }
+            history.apply(page, requestedCursor: cursor)
+            loaded = true
+        } catch is CancellationError {
+            return
+        } catch SiloClientError.http(403) {
+            guard !Task.isCancelled, await client.activeProfile == profile else { return }
+            loseAccess()
+        } catch {
+            guard !Task.isCancelled, await client.activeProfile == profile, !onSessionError(error) else { return }
+            failedCursor = cursor
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func loseAccess() {
+        pageTask?.cancel()
+        history = SiloRequestHistory()
+        unavailable = true
+        onAccessLost()
+    }
+}
+
 private struct SiloRequestsDetail: View {
     private enum Action {
         case submit(SiloRequestSelection)
@@ -156,8 +266,10 @@ private struct SiloRequestsDetail: View {
     }
 
     let client: SiloClient
-    let selected: SiloRequestTitle
+    let selectedID: SiloRequestTitle.ID
+    let selectedTitle: String
     let profile: SiloClient.ProfileIdentity
+    let allowsSubmission: Bool
     let onSessionError: (any Error) -> Bool
     let onAccessLost: () -> Void
 
@@ -178,7 +290,7 @@ private struct SiloRequestsDetail: View {
         return title.eligibleSeasonNumbers.subtracting(confirmedSeasons.keys)
     }
 
-    private var requestErrorTitle: LocalizedStringKey { selected.id.kind == .movie ? "Movie Request" : "Series Request" }
+    private var requestErrorTitle: LocalizedStringKey { selectedID.kind == .movie ? "Movie Request" : "Series Request" }
 
     var body: some View {
         Group {
@@ -191,7 +303,7 @@ private struct SiloRequestsDetail: View {
                             .accessibilityIdentifier("silo.requests.detail.status")
                     }
                     if let overview = title.overview, !overview.isEmpty { Text(overview) }
-                    requestAction(for: title)
+                    if allowsSubmission { requestAction(for: title) }
                     if submission != nil { ProgressView() }
                     if !title.seasons.isEmpty { seasonStatuses(title.seasons) }
                 }
@@ -209,7 +321,7 @@ private struct SiloRequestsDetail: View {
                 ProgressView()
             }
         }
-        .navigationTitle(title?.title ?? selected.title)
+        .navigationTitle(title?.title ?? selectedTitle)
         .task(id: attempt) { await load() }
         .onDisappear { submission?.cancel() }
         .sheet(isPresented: $choosesSeasons) {
@@ -224,7 +336,7 @@ private struct SiloRequestsDetail: View {
             Button("Cancel", role: .cancel) {}
             Button("Request Movie") { updateRequest(.submit(.movie)) }
         } message: {
-            Text("Send a request for \(title?.title ?? selected.title)?")
+            Text("Send a request for \(title?.title ?? selectedTitle)?")
         }
         .alert(requestErrorTitle, isPresented: Binding(
             get: { submissionError != nil }, set: { if !$0 { submissionError = nil } }
@@ -265,8 +377,12 @@ private struct SiloRequestsDetail: View {
     private func load() async {
         errorMessage = nil
         do {
-            let details = try await client.requestTitle(selected.id, forProfile: profile)
-            let pending = await client.pendingRequestStatus(selected.id, forProfile: profile)
+            let details = try await client.requestTitle(selectedID, forProfile: profile)
+            let pending: SiloRequestSelection? = if allowsSubmission {
+                await client.pendingRequestStatus(selectedID, forProfile: profile)
+            } else {
+                nil
+            }
             guard !Task.isCancelled, await client.activeProfile == profile else { return }
             title = details
             if let pending, let verified = details.viewerRequest(matching: pending) {
@@ -293,7 +409,7 @@ private struct SiloRequestsDetail: View {
     }
 
     private func updateRequest(_ action: Action) {
-        guard submission == nil, let title else { return }
+        guard allowsSubmission, submission == nil, let title else { return }
         switch action {
         case .submit(.movie): guard title.canRequestMovie, latestReceipt == nil, !checksRequestStatus else { return }
         case .submit(.series(let seasons)):

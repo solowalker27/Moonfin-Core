@@ -26,6 +26,7 @@ SERIES_PAYLOAD = {"media_type": "series", "tmdb_id": 949, "title": "Heat: The Se
 SERIES_REQUEST_ID = "7390012345678901235"
 SERIES_SEASONS = [(0, "missing", False), (1, "available", False), (2, "missing", False),
                   (3, "missing", True), (4, "partial", False), (5, "missing", False), (7, "unknown", False)]
+HISTORY_CURSOR = "next/+== ?cursor&"
 
 
 class RequestsFixture(BASE["Fixture"]):
@@ -51,6 +52,8 @@ class RequestsFixture(BASE["Fixture"]):
         if not self.server.requests_allowed:
             state["rejections"] += 1
             return self.json({"code": "permission_denied"}, 403)
+        if route.path == "/api/v2/requests/mine" and self.server.history:
+            return self.history_page(query)
         if route.path == "/api/v2/requests/search":
             if query == {"q": ["Heat & Smoke"], "media_type": ["all"], "page": ["1"]}:
                 state["searchPages"].append(1)
@@ -62,7 +65,7 @@ class RequestsFixture(BASE["Fixture"]):
                 ]})
         if route.path == "/api/v2/requests/detail/series/949" and not query:
             state["details"].append("series:949")
-            if self.server.series_submission:
+            if self.server.series_submission or self.server.history:
                 return self.series_detail()
             return self.json(SERIES)
         if route.path == "/api/v2/requests/detail/movie/949" and not query and self.server.movie_submission:
@@ -73,6 +76,24 @@ class RequestsFixture(BASE["Fixture"]):
             return self.json({**MOVIE_PAYLOAD, "request": request})
         state["rejections"] += 1
         return self.json({"code": "unexpected_requests_call"}, 422)
+
+    def history_page(self, query):
+        state = self.server.requests_state
+        movie = {"id": "request-movie", "media_type": "movie", "tmdb_id": 949,
+                 "title": "History Movie", "state": "available" if self.server.history_completed else "pending",
+                 "updated_at": "2026-01-03T03:04:05Z"}
+        series = {"id": "request-series", "media_type": "series", "tmdb_id": 949,
+                  "title": "History Series", "state": "approved", "seasons": [2, 5]}
+        if query == {"limit": ["50"]}:
+            state["historyCursors"].append(None)
+            return self.json({"items": [movie, series], "page": {"next_cursor": HISTORY_CURSOR}})
+        if query == {"limit": ["50"], "cursor": [HISTORY_CURSOR]}:
+            state["historyCursors"].append(HISTORY_CURSOR)
+            movie.update(state="processing", updated_at="2026-01-04T03:04:05.000Z")
+            earlier = dict(series, id="earlier-series", title="Earlier Series", tmdb_id=71, state="cancelled")
+            return self.json({"items": [movie, earlier], "page": {"next_cursor": HISTORY_CURSOR}})
+        state["rejections"] += 1
+        return self.json({"code": "unexpected_history_cursor"}, 422)
 
     def series_detail(self):
         selected = self.server.requested_seasons
@@ -88,6 +109,10 @@ class RequestsFixture(BASE["Fixture"]):
         if path == "/fixture/deny-requests":
             with self.server.requests_lock:
                 self.server.requests_allowed = False
+                return self.response(204, b"", "text/plain")
+        if path == "/fixture/complete-history" and self.server.history:
+            with self.server.requests_lock:
+                self.server.history_completed = True
                 return self.response(204, b"", "text/plain")
         if path == "/api/v2/requests" and self.server.movie_submission:
             return self.submit_movie()
@@ -155,6 +180,7 @@ def main():
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--movie-submission", action="store_true")
     parser.add_argument("--series-submission", action="store_true")
+    parser.add_argument("--history", action="store_true")
     parser.add_argument("--lose-response", action="store_true")
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", args.port), RequestsFixture) as server:
@@ -164,8 +190,12 @@ def main():
         server.movie_requested = False
         server.series_submission = args.series_submission
         server.requested_seasons = []
+        server.history = args.history
+        server.history_completed = False
         server.lose_response = args.lose_response
         server.requests_state = dict(statusChecks=0, searchPages=[], details=[], rejections=0, writes=0)
+        if args.history:
+            server.requests_state["historyCursors"] = []
         server.enable_subtitles = False
         server.enable_remote_subtitles = False
         server.library_navigation = False

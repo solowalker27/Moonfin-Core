@@ -1977,6 +1977,61 @@ final class SiloPlaybackUITests: XCTestCase {
         XCTAssertEqual(completed.rejections, 0)
     }
 
+    @MainActor
+    func testSiloMyRequestsRestoresDurableStatusAndRetainsAuthorizedTypedHistory() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_REQUEST_HISTORY_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the local Silo Requests history fixture.")
+        }
+        continueAfterFailure = false
+        let app = signIntoCredentialFixture(at: address)
+        tap(app.buttons["silo.requests.open"])
+        let history = app.buttons["silo.requests.history.open"]
+        tap(history)
+        let movie = app.buttons["silo.requests.history.row.request-movie"]
+        let series = app.buttons["silo.requests.history.row.request-series"]
+        XCTAssertTrue(movie.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(movie.label.contains("Pending"), movie.debugDescription)
+        XCTAssertTrue(series.label.contains("Approved"), series.debugDescription)
+        XCTAssertTrue(series.label.contains("2, 5"), series.debugDescription)
+
+        let more = app.buttons["silo.requests.history.more"]
+        tap(more)
+        XCTAssertTrue(app.buttons["silo.requests.history.row.earlier-series"].waitForExistence(timeout: 8))
+        XCTAssertTrue(movie.label.contains("Processing"), movie.debugDescription)
+        XCTAssertFalse(more.exists)
+
+        tap(series)
+        XCTAssertTrue(app.staticTexts["Details of the exact series."].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.navigationBars["Heat: The Series"].exists)
+        XCTAssertFalse(app.buttons["silo.requests.series.choose"].exists)
+        tap(app.navigationBars["Heat: The Series"].buttons["BackButton"])
+        XCTAssertTrue(movie.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(movie.label.contains("Processing"), movie.debugDescription)
+        tap(app.navigationBars["My Requests"].buttons["BackButton"])
+
+        var completion = URLRequest(url: address.appendingPathComponent("fixture/complete-history"))
+        completion.httpMethod = "POST"
+        let (_, completionResponse) = try await URLSession.shared.data(for: completion)
+        XCTAssertEqual((completionResponse as? HTTPURLResponse)?.statusCode, 204)
+        tap(history)
+        XCTAssertTrue(movie.waitForExistence(timeout: 8))
+        XCTAssertTrue(movie.label.contains("Available"), movie.debugDescription)
+
+        var deny = URLRequest(url: address.appendingPathComponent("fixture/deny-requests"))
+        deny.httpMethod = "POST"
+        let (_, response) = try await URLSession.shared.data(for: deny)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        tap(movie)
+        XCTAssertTrue(app.staticTexts["Requests Unavailable"].waitForExistence(timeout: 8), app.debugDescription)
+        let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/requests"))
+        let receipt = try JSONDecoder().decode(SiloRequestsReceipt.self, from: data)
+        XCTAssertEqual(receipt.historyCursors, [nil, "next/+== ?cursor&", nil])
+        XCTAssertEqual(receipt.details, ["series:949"])
+        XCTAssertEqual(receipt.rejections, 0)
+        XCTAssertEqual(receipt.writes, 0)
+    }
+
     private struct SiloRequestsReceipt: Decodable {
         let statusChecks: Int
         let searchPages: [Int]
@@ -1984,6 +2039,7 @@ final class SiloPlaybackUITests: XCTestCase {
         let rejections: Int
         let writes: Int
         let requestedSeasons: [Int]?
+        let historyCursors: [String?]?
     }
 
     private struct SiloPeopleReceipt: Decodable {
