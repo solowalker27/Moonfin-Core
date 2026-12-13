@@ -113,6 +113,11 @@ final class AchievementMessageDetailsState {
     private(set) var hasLoaded = false
     private var requestID: UUID?
 
+    func adopt(_ conversation: AchievementMessageConversation, for thread: AchievementMessageThread, viewer: String) {
+        guard conversation.matches(thread, viewer: viewer) else { return }
+        self.conversation = conversation
+    }
+
     func load(_ thread: AchievementMessageThread, viewer: String, whileCurrent: () -> Bool,
               fetch: () async -> AchievementMessageConversation?) async {
         guard whileCurrent(), !Task.isCancelled else { return }
@@ -133,6 +138,7 @@ struct AchievementMessagesView: View {
     let profileScope: AchievementProfileScope
     let delivery: AchievementMessageDeliveryState
     let groupCreation: AchievementGroupCreationState
+    let groupInfo: AchievementGroupInfoState
     @Environment(Accounts.self) private var accounts
     @State private var state = AchievementMessagesState()
     @State private var opensNewGroup = false
@@ -150,7 +156,7 @@ struct AchievementMessagesView: View {
                         if inbox.canOpen(thread) {
                             NavigationLink {
                                 AchievementMessageDetailsView(client: client, profileScope: profileScope, configuration: configuration,
-                                                              messages: state, inbox: inbox, thread: thread, delivery: delivery)
+                                                              messages: state, inbox: inbox, thread: thread, delivery: delivery, groupInfo: groupInfo)
                             } label: {
                                 threadRow(thread, inbox: inbox)
                             }
@@ -182,7 +188,7 @@ struct AchievementMessagesView: View {
         }
         .navigationDestination(isPresented: $opensNewGroup) {
             AchievementNewGroupView(client: client, configuration: configuration, profileScope: profileScope,
-                                    creation: groupCreation, messages: state, delivery: delivery)
+                                    creation: groupCreation, messages: state, delivery: delivery, groupInfo: groupInfo)
         }
         .task { if !state.hasLoaded { await load() } }
     }
@@ -229,6 +235,7 @@ struct AchievementMessageDetailsView: View {
     let inbox: AchievementMessagesInbox
     let thread: AchievementMessageThread
     let delivery: AchievementMessageDeliveryState
+    var groupInfo: AchievementGroupInfoState? = nil
     @Environment(Accounts.self) private var accounts
     @State private var state = AchievementMessageDetailsState()
     @State private var confirmsHistory = false
@@ -250,6 +257,17 @@ struct AchievementMessageDetailsView: View {
                     Section {
                         Button("Open History and Mark as Read") { confirmsHistory = true }
                             .accessibilityIdentifier("achievements.messages.openHistory")
+                    }
+                    if thread.kind == .group, let groupInfo {
+                        Section {
+                            NavigationLink("Group Info") {
+                                AchievementGroupInfoView(client: client, configuration: configuration, profileScope: profileScope,
+                                                         thread: thread, inboxID: inbox.id, messages: messages, groupInfo: groupInfo) { verified in
+                                    state.adopt(verified, for: thread, viewer: profileScope.session.userID)
+                                }
+                            }
+                            .accessibilityIdentifier("achievements.messages.groupInfo")
+                        }
                     }
                     if currentInbox.showsPreview(for: latestThread), let preview = latestThread.preview {
                         Section("Latest Preview") { preview }
@@ -297,8 +315,11 @@ struct AchievementMessageDetailsView: View {
 
     private var title: Text {
         guard let currentInbox else { return Text("Messages") }
-        if thread.kind == .group, let title = state.conversation?.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
-            return Text(title)
+        if thread.kind == .group, let conversation = state.conversation {
+            if let title = conversation.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+                return Text(title)
+            }
+            return Text("Group chat")
         }
         return currentInbox.title(of: thread)
     }

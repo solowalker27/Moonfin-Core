@@ -33,6 +33,7 @@ struct AchievementsClient: Sendable {
         case blockedUsers, blockUser(String), unblockUser(String)
         case messageThreads, messageConversation(String), messageHistory(String, limit: Int)
         case messageSend(String, text: String), startDirectConversation(String), createMessageGroup(AchievementGroupDraft)
+        case renameMessageGroup(String, title: String)
         case friends, acceptFriend(String), friendDirectory, sendFriend(String), friendCard(String), removeFriend(String)
         case shopCatalog, powerUpInventory, purchasePowerUp(String), activatePowerUp(AchievementPowerUp)
     }
@@ -97,6 +98,13 @@ struct AchievementsClient: Sendable {
             path = user + ["conversations"]
             method = "POST"
             body = try JSONEncoder().encode(draft)
+        case .renameMessageGroup(let id, let draft):
+            guard AchievementDirectoryPerson.isValid(id), let title = AchievementGroupInfoState.normalized(draft) else {
+                throw MediaServerError.invalidURL
+            }
+            path = user + ["conversations", id, "rename"]
+            method = "POST"
+            body = try JSONEncoder().encode(["Title": title])
         case .messageSend(let id, let draft):
             guard AchievementDirectoryPerson.isValid(id), let text = AchievementPlainText.normalized(draft) else {
                 throw MediaServerError.invalidURL
@@ -224,6 +232,22 @@ struct AchievementsClient: Sendable {
             guard reply.success else { return .declined }
             guard let conversation = reply.conversation else { return .uncertain }
             return .created(conversation)
+        } catch MediaServerError.http(404), MediaServerError.http(429) {
+            return .declined
+        } catch {
+            return .uncertain
+        }
+    }
+
+    func renameMessageGroup(_ id: String, title: String) async -> AchievementGroupRenameReceipt {
+        struct Reply: Decodable {
+            let success: Bool
+            enum CodingKeys: String, CodingKey { case success = "Success" }
+        }
+        guard !Task.isCancelled, let request = try? request(.renameMessageGroup(id, title: title)) else { return .declined }
+        do {
+            let body = try await transport(request)
+            return try JSONDecoder().decode(Reply.self, from: body).success ? .accepted : .declined
         } catch MediaServerError.http(404), MediaServerError.http(429) {
             return .declined
         } catch {

@@ -152,6 +152,7 @@ struct AchievementNewGroupView: View {
     let creation: AchievementGroupCreationState
     let messages: AchievementMessagesState
     let delivery: AchievementMessageDeliveryState
+    let groupInfo: AchievementGroupInfoState
 
     @Environment(Accounts.self) private var accounts
     @State private var eligibility: AchievementGroupCreationState.Eligibility?
@@ -247,7 +248,7 @@ struct AchievementNewGroupView: View {
         .navigationDestination(isPresented: $opensGroup) {
             if let destination {
                 AchievementMessageDetailsView(client: client, profileScope: profileScope, configuration: configuration,
-                                              messages: messages, inbox: destination.inbox, thread: destination.thread, delivery: delivery)
+                                              messages: messages, inbox: destination.inbox, thread: destination.thread, delivery: delivery, groupInfo: groupInfo)
             }
         }
     }

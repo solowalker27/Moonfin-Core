@@ -7,6 +7,7 @@ final class AchievementFriendsState {
     let messageDelivery = AchievementMessageDeliveryState()
     let directChat = AchievementDirectChatState()
     let groupCreation = AchievementGroupCreationState()
+    let groupInfo = AchievementGroupInfoState()
     private(set) var list: AchievementFriendsList?
     private(set) var blocked: AchievementBlockedUsers?
     private(set) var needsBlockRefresh = false
@@ -304,7 +305,7 @@ struct AchievementFriendsView: View {
             Section {
                 NavigationLink {
                     AchievementMessagesView(client: client, configuration: configuration, profileScope: profileScope,
-                                            delivery: state.messageDelivery, groupCreation: state.groupCreation)
+                                            delivery: state.messageDelivery, groupCreation: state.groupCreation, groupInfo: state.groupInfo)
                 } label: {
                     Label("Messages", systemImage: "bubble.left.and.bubble.right")
                 }

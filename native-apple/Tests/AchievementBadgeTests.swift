@@ -1047,6 +1047,88 @@ final class AchievementBadgeTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testGroupRenameRefreshesMetadataAndInboxForAnyCurrentParticipant() async throws {
+        let fixture = GroupRenameTransport(mode: .saved)
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { try await fixture.reply(to: $0) }
+        let state = AchievementGroupInfoState()
+        let (messages, inbox, group) = try await groupInfoFixture(jellyfin)
+        let unchanged = await state.rename(group, in: inbox.id, from: "Film Club", to: " Film Club ",
+                                           client: jellyfin, messages: messages, whileCurrent: { true })
+        XCTAssertNil(unchanged)
+        let saved = await state.rename(group, in: inbox.id, from: "Film Club", to: " Weekend Club ",
+                                       client: jellyfin, messages: messages, whileCurrent: { true })
+        XCTAssertEqual(saved?.conversation.title, "Weekend Club")
+        XCTAssertEqual(messages.inbox?.id, inbox.id)
+        XCTAssertTrue(messages.inbox?.stillContains(group) == true)
+        XCTAssertEqual(messages.inbox?.threads.first?.title, "Weekend Club")
+        XCTAssertEqual(state.notice(for: group.id), .updated)
+        let writes = await fixture.posts
+        XCTAssertEqual(writes, 1)
+
+        let blank = try jellyfin.request(.renameMessageGroup(group.id, title: " "))
+        let body = try XCTUnwrap(blank.httpBody)
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: body) as? [String: String], ["Title": ""])
+        XCTAssertThrowsError(try client(.plex).request(.renameMessageGroup(group.id, title: "Weekend Club")))
+        XCTAssertThrowsError(try jellyfin.request(.renameMessageGroup("../other", title: "Weekend Club")))
+        XCTAssertThrowsError(try jellyfin.request(.renameMessageGroup(group.id, title: String(repeating: "a", count: 101))))
+    }
+
+    @MainActor
+    func testGroupRenameDoesNotPostAfterMembershipTitleOrProfileChanges() async throws {
+        for mode in [GroupRenameTransport.Mode.changedTitle, .changedMembers, .saved] {
+            let fixture = GroupRenameTransport(mode: mode)
+            var jellyfin = client(.jellyfin)
+            jellyfin.transport = { try await fixture.reply(to: $0) }
+            let state = AchievementGroupInfoState()
+            let (messages, inbox, group) = try await groupInfoFixture(jellyfin)
+            var scopeChecks = 0
+            let result = await state.rename(group, in: inbox.id, from: "Film Club", to: "Weekend Club",
+                                            client: jellyfin, messages: messages, whileCurrent: {
+                scopeChecks += 1
+                return mode != .saved || scopeChecks < 3
+            })
+            XCTAssertEqual(result?.conversation.title, mode == .changedTitle ? "Changed elsewhere" : nil)
+            XCTAssertFalse(state.hasPendingRename(for: group.id))
+            let writes = await fixture.posts
+            XCTAssertEqual(writes, 0)
+        }
+    }
+
+    @MainActor
+    func testGroupRenameOnlyRechecksAfterAnUncertainReceipt() async throws {
+        for mode in [GroupRenameTransport.Mode.uncertain, .staleSummary] {
+            let fixture = GroupRenameTransport(mode: mode)
+            var jellyfin = client(.jellyfin)
+            jellyfin.transport = { try await fixture.reply(to: $0) }
+            let state = AchievementGroupInfoState()
+            let (messages, inbox, group) = try await groupInfoFixture(jellyfin)
+            let result = await state.rename(group, in: inbox.id, from: "Film Club", to: "Weekend Club",
+                                            client: jellyfin, messages: messages, whileCurrent: { true })
+            XCTAssertNil(result)
+            XCTAssertTrue(state.hasPendingRename(for: group.id))
+            let retry = await state.rename(group, in: inbox.id, from: "Film Club", to: "Weekend Club",
+                                           client: jellyfin, messages: messages, whileCurrent: { true })
+            XCTAssertNil(retry)
+            let checked = await state.check(group, in: inbox.id, client: jellyfin, messages: messages, whileCurrent: { true })
+            XCTAssertEqual(checked?.conversation.title, mode == .uncertain ? "Weekend Club" : nil)
+            XCTAssertEqual(state.hasPendingRename(for: group.id), mode == .staleSummary)
+            let writes = await fixture.posts
+            XCTAssertEqual(writes, 1)
+        }
+    }
+
+    @MainActor
+    private func groupInfoFixture(_ client: AchievementsClient) async throws
+        -> (AchievementMessagesState, AchievementMessagesInbox, AchievementMessageThread) {
+        let state = AchievementMessagesState()
+        let config = try decode(AchievementConfiguration.self, "{}")
+        await state.load(client: client, configuration: config, whileCurrent: { true })
+        let inbox = try XCTUnwrap(state.inbox)
+        return (state, inbox, try XCTUnwrap(inbox.threads.first))
+    }
+
     fileprivate static let messageThreadsJSON = """
         {"Threads":[{"conversationId":"11111111111111111111111111111111","type":"dm",
          "otherUserId":"dddddddddddddddddddddddddddddddd","otherUserName":"Untrusted Name",
@@ -2326,5 +2408,50 @@ private actor GroupCreationTransport {
                                             "participantIds": ["user1"] + Self.members,
                                             "createdByUserId": mode == .wrongOwner ? Self.members[0] : "user1"]
         return try JSONSerialization.data(withJSONObject: ["Success": true, "Conversation": conversation])
+    }
+}
+
+
+private actor GroupRenameTransport {
+    enum Mode { case saved, changedTitle, changedMembers, uncertain, staleSummary }
+
+    private let mode: Mode
+    private let prefix = "/media/Plugins/AchievementBadges/users/user1"
+    private let groupID = String(repeating: "2", count: 32)
+    private let people = ["a", "d"].map { String(repeating: $0, count: 32) }
+    private(set) var posts = 0
+
+    init(mode: Mode) { self.mode = mode }
+
+    func reply(to request: URLRequest) throws -> Data {
+        XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+        XCTAssertNil(request.url?.query)
+        let path = try XCTUnwrap(request.url?.path)
+        if path != prefix + "/conversations/" + groupID + "/rename" { XCTAssertEqual(request.httpMethod, "GET") }
+        switch path {
+        case prefix + "/messages/threads":
+            let title = posts > 0 && mode != .staleSummary ? "Weekend Club" : "Film Club"
+            return try JSONSerialization.data(withJSONObject: ["Threads": [["conversationId": groupID,
+                "type": "group", "title": title, "participants": people.map { ["userId": $0] }]]])
+        case prefix + "/directory":
+            return try JSONSerialization.data(withJSONObject: [["Id": people[0], "Name": "Ada"]])
+        case prefix + "/blocked":
+            return Data(#"{"Blocked":[]}"#.utf8)
+        case prefix + "/conversations/" + groupID:
+            let title = posts > 0 ? "Weekend Club" : mode == .changedTitle ? "Changed elsewhere" : "Film Club"
+            let participants = mode == .changedMembers ? ["user1", people[0]] : ["user1"] + people
+            return try JSONSerialization.data(withJSONObject: ["Success": true, "Conversation": ["id": groupID,
+                "type": "group", "title": title, "participantIds": participants, "createdByUserId": people[0]]])
+        case prefix + "/conversations/" + groupID + "/rename":
+            XCTAssertEqual(request.httpMethod, "POST")
+            let body = try XCTUnwrap(request.httpBody)
+            XCTAssertEqual(try JSONSerialization.jsonObject(with: body) as? [String: String], ["Title": "Weekend Club"])
+            posts += 1
+            if mode == .uncertain { throw MediaServerError.http(503) }
+            return Data(#"{"Success":true}"#.utf8)
+        default:
+            XCTFail("Unexpected route: \(path)")
+            throw MediaServerError.http(404)
+        }
     }
 }

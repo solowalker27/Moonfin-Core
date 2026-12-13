@@ -319,6 +319,7 @@ struct AchievementMessageConversation: Decodable, Sendable {
     let title: String?
     let participantIds: [String]
     let createdByUserId: String?
+    let adminIds: [String]?
 
     func matches(_ thread: AchievementMessageThread, viewer: String) -> Bool {
         let viewer = AchievementFriendRequest.key(for: viewer)

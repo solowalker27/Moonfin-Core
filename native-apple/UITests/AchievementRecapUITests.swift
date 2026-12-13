@@ -57,6 +57,7 @@ final class AchievementFriendsUITests: XCTestCase {
         var messagePosts: [String]
         var directRequests: [String]
         var groupPosts: [GroupPost]
+        var groupRenames: [[String: String]]
         var writes: [String]
     }
 
@@ -100,6 +101,85 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertEqual(updated.friendAccepts, ["POST /Plugins/AchievementBadges/users/viewer/friends/margaret/accept"])
         XCTAssertEqual(updated.friendReads, Array(repeating: "GET /Plugins/AchievementBadges/users/viewer/friends", count: 2))
         XCTAssertTrue(updated.writes.isEmpty)
+    }
+
+    func testGroupInfoMasksUnknownParticipantsAndRenamesForAnOrdinaryMember() async throws {
+        let root = try fixture("GROUPINFO")
+        let app = openAchievements(at: root.absoluteString)
+        try openGroupInfo(in: app)
+        XCTAssertTrue(app.staticTexts["Grace"].exists)
+        XCTAssertTrue(app.staticTexts["Ada"].exists)
+        XCTAssertTrue(app.staticTexts["Owner"].exists)
+        XCTAssertTrue(app.staticTexts["Admin"].exists)
+        XCTAssertTrue(app.staticTexts["Unknown participant"].exists)
+        XCTAssertTrue(app.staticTexts["Blocked account"].exists)
+        XCTAssertFalse(app.staticTexts["Hidden Identity"].exists)
+        XCTAssertFalse(app.staticTexts["Blocked Identity"].exists)
+        let rename = try prepareGroupRename(in: app)
+        rename.tap()
+        let confirmation = app.alerts["Rename Group?"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 8), app.debugDescription)
+        confirmation.buttons["Cancel"].tap()
+        let cancelled = try await receipt(at: root)
+        XCTAssertTrue(cancelled.groupRenames.isEmpty)
+        rename.tap()
+        confirmation.buttons["Rename Group"].tap()
+        XCTAssertTrue(app.staticTexts["Group Name Updated"].waitForExistence(timeout: 8), app.debugDescription)
+        back("Weekend Club", in: app)
+        XCTAssertTrue(app.navigationBars["Weekend Club"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["achievements.messages.openHistory"].exists)
+        let verified = try await receipt(at: root)
+        XCTAssertEqual(verified.groupRenames, [["Title": "Weekend Club"]])
+        XCTAssertTrue(verified.genericUserReads.isEmpty)
+        XCTAssertTrue(verified.historyLimits.isEmpty)
+        XCTAssertTrue(verified.messagePosts.isEmpty)
+        XCTAssertTrue(verified.writes.isEmpty)
+    }
+
+    func testUncertainGroupRenameChecksTheTitleWithoutRepeatingTheWrite() async throws {
+        let root = try fixture("GROUPRENAMELOST")
+        let app = openAchievements(at: root.absoluteString)
+        try openGroupInfo(in: app)
+        let rename = try prepareGroupRename(in: app)
+        rename.tap()
+        let confirmation = app.alerts["Rename Group?"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 8), app.debugDescription)
+        confirmation.buttons["Rename Group"].tap()
+        XCTAssertTrue(app.staticTexts["Group Rename Unconfirmed"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(rename.isEnabled)
+        let before = try await receipt(at: root)
+        XCTAssertEqual(before.groupRenames, [["Title": "Weekend Club"]])
+        app.buttons["achievements.messages.groupCheckTitle"].tap()
+        XCTAssertTrue(app.staticTexts["Group Name Updated"].waitForExistence(timeout: 8), app.debugDescription)
+        let after = try await receipt(at: root)
+        XCTAssertEqual(after.groupRenames, before.groupRenames)
+        XCTAssertTrue(after.genericUserReads.isEmpty)
+        XCTAssertTrue(after.historyLimits.isEmpty)
+        XCTAssertTrue(after.messagePosts.isEmpty)
+        XCTAssertTrue(after.writes.isEmpty)
+    }
+
+    private func openGroupInfo(in app: XCUIApplication) throws {
+        try openFriends(in: app)
+        try openInbox(in: app)
+        let row = app.buttons["achievements.messages.thread." + String(repeating: "2", count: 32)].firstMatch
+        try XCTUnwrap(row.waitForExistence(timeout: 8) ? row : nil, "Missing verified group").tap()
+        let info = app.buttons["achievements.messages.groupInfo"].firstMatch
+        try XCTUnwrap(info.waitForExistence(timeout: 8) ? info : nil, "Missing native Group Info action").tap()
+        XCTAssertTrue(app.navigationBars["Group Info"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["You"].waitForExistence(timeout: 8), app.debugDescription)
+    }
+
+    private func prepareGroupRename(in app: XCUIApplication) throws -> XCUIElement {
+        let rename = app.buttons["achievements.messages.groupRename"].firstMatch
+        XCTAssertTrue(rename.waitForExistence(timeout: 8))
+        XCTAssertFalse(rename.isEnabled)
+        let title = app.textFields["achievements.messages.groupInfoTitle"].firstMatch
+        try XCTUnwrap(title.waitForExistence(timeout: 8) ? title : nil, "Missing group title").tap()
+        XCTAssertEqual(title.value as? String, "Film Club")
+        title.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Film Club".count) + "Weekend Club")
+        XCTAssertTrue(rename.isEnabled)
+        return rename
     }
 
     func testCreatesNewGroupOnlyAfterSelectingTwoAcceptedFriendsAndConfirming() async throws {
