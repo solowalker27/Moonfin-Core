@@ -1962,6 +1962,105 @@ final class AchievementBadgeTests: XCTestCase {
     GH8MP4Yf3hA=
     """, options: .ignoreUnknownCharacters)!
 
+    @MainActor
+    func testForegroundRefreshPublishesNewRowsAndFreshMaskingWithoutReplacingHistoryOnFailure() async throws {
+        let fixture = ConversationHistoryTransport()
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { try await fixture.reply(to: $0) }
+        let (messages, inbox, thread) = try await groupInfoFixture(jellyfin)
+        let history = AchievementConversationHistoryState()
+        await history.load(thread, inboxID: inbox.id, client: jellyfin, messages: messages, limit: 200, whileCurrent: { true })
+        let arrived = String(repeating: "6", count: 32)
+        let route = "/media/Plugins/AchievementBadges/users/user1/conversations/" + thread.id + "/messages"
+        let fresh = try JSONSerialization.data(withJSONObject: ["Messages": [
+            ["id": arrived, "conversationId": thread.id, "fromUserId": String(repeating: "d", count: 32), "text": "Arrived"]
+        ]])
+        jellyfin.transport = { request in
+            if request.url?.path == route {
+                XCTAssertEqual(request.url?.query, "limit=200")
+                return fresh
+            }
+            return try await fixture.reply(to: request)
+        }
+        await history.refresh(thread, inboxID: inbox.id, client: jellyfin, messages: messages, whileCurrent: { true })
+        XCTAssertEqual(history.rows.first?.content, .text("Arrived"))
+        XCTAssertFalse(history.loadFailed)
+
+        var failure = jellyfin
+        failure.transport = { request in
+            if request.url?.path == route { throw MediaServerError.http(503) }
+            return try await fixture.reply(to: request)
+        }
+        await history.refresh(thread, inboxID: inbox.id, client: failure, messages: messages, whileCurrent: { true })
+        XCTAssertEqual(history.rows.map(\.id), [arrived])
+        XCTAssertFalse(history.loadFailed)
+
+        var malformed = jellyfin
+        malformed.transport = { request in
+            if request.url?.path == route { return Data(#"{"Messages":[{"id":"broken"}]}"#.utf8) }
+            return try await fixture.reply(to: request)
+        }
+        await history.refresh(thread, inboxID: inbox.id, client: malformed, messages: messages, whileCurrent: { true })
+        XCTAssertEqual(history.rows.map(\.id), [arrived])
+
+        await fixture.blockGrace()
+        await history.refresh(thread, inboxID: inbox.id, client: jellyfin, messages: messages, whileCurrent: { true })
+        XCTAssertEqual(history.rows.first?.author, .blocked)
+        XCTAssertEqual(history.rows.first?.content, .hidden)
+    }
+
+    @MainActor
+    func testHeldForegroundRefreshCannotReadAfterProfileDepartureOrReplaceANewerPage() async throws {
+        enum Interruption: CaseIterable { case preflightProfile, pageProfile, localMessage }
+        for interruption in Interruption.allCases {
+            let fixture = ConversationHistoryTransport()
+            var jellyfin = client(.jellyfin)
+            jellyfin.transport = { try await fixture.reply(to: $0) }
+            let (messages, inbox, thread) = try await groupInfoFixture(jellyfin)
+            let history = AchievementConversationHistoryState()
+            await history.load(thread, inboxID: inbox.id, client: jellyfin, messages: messages, limit: 200, whileCurrent: { true })
+            let before = history.rows.map(\.id)
+            let metadataRoute = "/media/Plugins/AchievementBadges/users/user1/conversations/" + thread.id
+            let messageRoute = metadataRoute + "/messages"
+            let began = AsyncStream<Void>.makeStream()
+            let release = AsyncStream<Void>.makeStream()
+            let remoteReads = StatsReads()
+            let latePage = try JSONSerialization.data(withJSONObject: ["Messages": [MessageEditTransport.row()]])
+            jellyfin.transport = { request in
+                let path = request.url?.path
+                if path == messageRoute { await remoteReads.record(request) }
+                let heldRoute = interruption == .preflightProfile ? metadataRoute : messageRoute
+                if path == heldRoute {
+                    began.continuation.yield(())
+                    for await _ in release.stream { break }
+                }
+                if path == messageRoute { return latePage }
+                return try await fixture.reply(to: request)
+            }
+            let client = jellyfin
+            var activeProfile = true
+            let pending = Task {
+                await history.refresh(thread, inboxID: inbox.id, client: client, messages: messages,
+                                      whileCurrent: { activeProfile })
+            }
+            for await _ in began.stream { break }
+            let local = try MessageEditTransport.message()
+            if interruption == .localMessage {
+                history.appendConfirmed(local, to: thread, viewer: "user1", currentInbox: inbox)
+            } else {
+                activeProfile = false
+            }
+            release.continuation.yield(())
+            release.continuation.finish()
+            began.continuation.finish()
+            await pending.value
+            let expected = interruption == .localMessage ? before + [local.id] : before
+            XCTAssertEqual(history.rows.map(\.id), expected)
+            let reads = await remoteReads.drain()
+            XCTAssertEqual(reads.count, interruption == .preflightProfile ? 0 : 1)
+        }
+    }
+
     fileprivate static let messageThreadsJSON = """
         {"Threads":[{"conversationId":"11111111111111111111111111111111","type":"dm",
          "otherUserId":"dddddddddddddddddddddddddddddddd","otherUserName":"Untrusted Name",

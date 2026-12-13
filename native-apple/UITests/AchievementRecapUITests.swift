@@ -125,6 +125,58 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertTrue(updated.writes.isEmpty)
     }
 
+    func testRefreshesExplicitHistoryAndPausesWhileHiddenOrClosed() async throws {
+        let root = try fixture("MESSAGEPOLL")
+        let app = openAchievements(at: root.absoluteString)
+        try openFriends(in: app)
+        try openInbox(in: app)
+        let thread = app.buttons["achievements.messages.thread." + String(repeating: "2", count: 32)].firstMatch
+        try XCTUnwrap(thread.waitForExistence(timeout: 8) ? thread : nil, "Missing refresh fixture conversation").tap()
+        XCTAssertTrue(app.buttons["achievements.messages.openHistory"].waitForExistence(timeout: 8))
+        try await Task.sleep(for: .seconds(7))
+        let preview = try await receipt(at: root)
+        XCTAssertTrue(preview.historyLimits.isEmpty)
+
+        try openHistory(in: app)
+        XCTAssertTrue(app.staticTexts["Initial fixture history"].waitForExistence(timeout: 8))
+        try await publishRefreshFixture("foreground", at: root)
+        let incoming = app.staticTexts["Foreground fixture arrived"].firstMatch
+        try XCTUnwrap(incoming.waitForExistence(timeout: 13) ? incoming : nil, "Missing new message in the open foreground history")
+
+        XCUIDevice.shared.press(.home)
+        let enteredBackground = app.wait(for: .runningBackground, timeout: 6)
+        XCTAssertTrue(enteredBackground || app.state == .runningBackgroundSuspended)
+        let beforeBackground = try await receipt(at: root)
+        try await publishRefreshFixture("background", at: root)
+        try await Task.sleep(for: .seconds(7))
+        let whileBackground = try await receipt(at: root)
+        XCTAssertEqual(whileBackground.historyLimits, beforeBackground.historyLimits)
+
+        app.activate()
+        XCTAssertTrue(app.staticTexts["Background fixture waits"].waitForExistence(timeout: 5))
+        let historyNavigation = app.navigationBars["History"]
+        historyNavigation.buttons.firstMatch.tap()
+        XCTAssertTrue(historyNavigation.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["achievements.messages.openHistory"].waitForExistence(timeout: 8))
+        let beforeClose = try await receipt(at: root)
+        try await publishRefreshFixture("dismissed", at: root)
+        try await Task.sleep(for: .seconds(7))
+        let afterClose = try await receipt(at: root)
+        XCTAssertEqual(afterClose.historyLimits, beforeClose.historyLimits)
+        XCTAssertFalse(app.staticTexts["Dismissed fixture waits"].exists)
+        XCTAssertTrue(afterClose.messageReads.isEmpty)
+        XCTAssertTrue(afterClose.messagePosts.isEmpty)
+        XCTAssertTrue(afterClose.writes.isEmpty)
+    }
+
+    private func publishRefreshFixture(_ phase: String, at root: URL) async throws {
+        let url = root.appending(path: "fixture/publish-message").appending(queryItems: [URLQueryItem(name: "phase", value: phase)])
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        let (_, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+    }
+
     func testClearsEveryoneMessagesAndPhotosOnlyFromOpenHistoryAfterConfirmation() async throws {
         let root = try fixture("MESSAGECLEAR")
         let app = openAchievements(at: root.absoluteString)
@@ -169,12 +221,12 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertEqual(cleared.conversationClears, ["DELETE /Plugins/AchievementBadges/users/viewer/conversations/" + String(repeating: "2", count: 32) + "/clear"])
         XCTAssertEqual(cleared.clearedMessages, ["6", "7", "8"].map { String(repeating: $0, count: 32) })
         XCTAssertEqual(cleared.clearedPhotos, ["e", "f"].map { String(repeating: $0, count: 32) })
-        XCTAssertEqual(cleared.historyLimits, [200, 200, 200])
+        assertHistoryReads(cleared.historyLimits, includes: [200, 200, 200])
         XCTAssertTrue(cleared.writes.isEmpty)
         XCTAssertTrue(cleared.messageDeletes.isEmpty)
     }
 
-    func testShowsSentAndSeenOnlyForMyMessagesWithoutReadingHistoryAgain() async throws {
+    func testShowsSentAndSeenOnlyForMyMessagesInOpenedHistory() async throws {
         let root = try fixture("MESSAGERECEIPTS")
         let app = openAchievements(at: root.absoluteString)
         try openFriends(in: app)
@@ -197,7 +249,7 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["undisclosed-receipt-reader"].exists)
 
         let opened = try await receipt(at: root)
-        XCTAssertEqual(opened.historyLimits, [200])
+        assertHistoryReads(opened.historyLimits, includes: [200])
         XCTAssertTrue(opened.messageReads.isEmpty)
         XCTAssertTrue(opened.genericUserReads.isEmpty)
         XCTAssertTrue(opened.messagePosts.isEmpty)
@@ -246,7 +298,7 @@ final class AchievementFriendsUITests: XCTestCase {
         let committed = try await receipt(at: root)
         XCTAssertEqual(committed.messageDeletes, ["DELETE /Plugins/AchievementBadges/users/viewer/messages/by-id/" + String(repeating: "7", count: 32)])
         XCTAssertEqual(committed.deletedMessagePhotos, [String(repeating: "e", count: 32)])
-        XCTAssertEqual(committed.historyLimits, [200, 200, 200])
+        assertHistoryReads(committed.historyLimits, includes: [200, 200, 200])
         XCTAssertTrue(committed.writes.isEmpty)
         XCTAssertTrue(committed.photoWriteOrder.isEmpty)
     }
@@ -293,7 +345,7 @@ final class AchievementFriendsUITests: XCTestCase {
         let committed = try await receipt(at: root)
         XCTAssertEqual(committed.messageEdits, [["path": "/Plugins/AchievementBadges/users/viewer/messages/" + String(repeating: "7", count: 32),
                                                  "Text": "Updated fixture caption"]])
-        XCTAssertEqual(committed.historyLimits, [200, 200, 200])
+        assertHistoryReads(committed.historyLimits, includes: [200, 200, 200])
         XCTAssertTrue(committed.writes.isEmpty)
         XCTAssertTrue(committed.photoWriteOrder.isEmpty)
         XCTAssertTrue(committed.genericUserReads.isEmpty)
@@ -457,7 +509,7 @@ final class AchievementFriendsUITests: XCTestCase {
         })
         XCTAssertTrue(observed.photoRedirectFollows.isEmpty)
         XCTAssertTrue(observed.genericUserReads.isEmpty)
-        XCTAssertEqual(observed.historyLimits, [200])
+        assertHistoryReads(observed.historyLimits, includes: [200])
         XCTAssertTrue(observed.writes.isEmpty)
     }
 
@@ -523,7 +575,7 @@ final class AchievementFriendsUITests: XCTestCase {
         })
         XCTAssertTrue(observed.photoRedirectFollows.isEmpty)
         XCTAssertTrue(observed.genericUserReads.isEmpty)
-        XCTAssertEqual(observed.historyLimits, [200])
+        assertHistoryReads(observed.historyLimits, includes: [200])
         XCTAssertTrue(observed.messagePosts.isEmpty)
         XCTAssertTrue(observed.writes.isEmpty)
     }
@@ -643,7 +695,7 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Kept group fixture history"].waitForExistence(timeout: 8))
         let verified = try await receipt(at: root)
         XCTAssertEqual(verified.groupRemovals, [expectedGroupRemoval(targetID)])
-        XCTAssertEqual(verified.historyLimits, [200])
+        assertHistoryReads(verified.historyLimits, includes: [200])
         XCTAssertEqual(verified.groupHistoryCount, cancelled.groupHistoryCount)
         XCTAssertTrue(verified.genericUserReads.isEmpty)
         XCTAssertTrue(verified.writes.isEmpty)
@@ -705,7 +757,7 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["No messages yet."].waitForExistence(timeout: 8))
         let verified = try await receipt(at: root)
         XCTAssertEqual(verified.groupAdds, [expectedGroupAddition])
-        XCTAssertEqual(verified.historyLimits, [200])
+        assertHistoryReads(verified.historyLimits, includes: [200])
         XCTAssertTrue(verified.genericUserReads.isEmpty)
         XCTAssertTrue(verified.messagePosts.isEmpty)
         XCTAssertTrue(verified.writes.isEmpty)
@@ -954,7 +1006,7 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertTrue(composer.waitForExistence(timeout: 8), app.debugDescription)
         let verified = try await receipt(at: root)
         XCTAssertEqual(verified.directRequests, created.directRequests)
-        XCTAssertEqual(verified.historyLimits, [200])
+        assertHistoryReads(verified.historyLimits, includes: [200])
         XCTAssertTrue(verified.messagePosts.isEmpty)
         XCTAssertTrue(verified.messageReads.isEmpty)
         XCTAssertTrue(verified.genericUserReads.isEmpty)
@@ -980,7 +1032,7 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertTrue(sentRow.waitForExistence(timeout: 8), app.debugDescription)
         let confirmed = try await receipt(at: root)
         XCTAssertEqual(confirmed.messagePosts, ["Synthetic hello"])
-        XCTAssertEqual(confirmed.historyLimits, [200])
+        assertHistoryReads(confirmed.historyLimits, includes: [200])
         back("Grace", in: app)
         XCTAssertTrue(app.staticTexts["You: Synthetic hello"].waitForExistence(timeout: 8), app.debugDescription)
         try openHistory(in: app)
@@ -996,7 +1048,7 @@ final class AchievementFriendsUITests: XCTestCase {
         confirmation.buttons["Cancel"].tap()
         let finished = try await receipt(at: root)
         XCTAssertEqual(finished.messagePosts, ["Synthetic hello", "Uncertain message"])
-        XCTAssertEqual(finished.historyLimits, [200, 200])
+        assertHistoryReads(finished.historyLimits, includes: [200, 200])
         XCTAssertTrue(finished.messageReads.isEmpty)
         XCTAssertTrue(finished.genericUserReads.isEmpty)
         XCTAssertTrue(finished.writes.isEmpty)
@@ -1044,7 +1096,7 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertTrue(unread.waitForExistence(timeout: 8))
         XCTAssertTrue(unread.label.contains("1"), app.debugDescription)
         let completed = try await receipt(at: root)
-        XCTAssertEqual(completed.historyLimits, [200, 300])
+        assertHistoryReads(completed.historyLimits, includes: [200, 300])
         XCTAssertGreaterThanOrEqual(completed.inboxReads.count, 3)
         XCTAssertTrue(completed.messageReads.isEmpty)
         XCTAssertTrue(completed.genericUserReads.isEmpty)
@@ -1577,6 +1629,19 @@ final class AchievementFriendsUITests: XCTestCase {
         reveal(link, in: app)
         try XCTUnwrap(link.isHittable ? link : nil, "Missing Add friends link", file: file, line: line).tap()
         XCTAssertTrue(app.navigationBars["Add friends"].waitForExistence(timeout: 8), file: file, line: line)
+    }
+
+    private func assertHistoryReads(_ observed: [Int], includes required: [Int],
+                                    file: StaticString = #filePath, line: UInt = #line) {
+        func changes(_ values: [Int]) -> [Int] {
+            values.reduce(into: []) { if $0.last != $1 { $0.append($1) } }
+        }
+        XCTAssertEqual(changes(observed), changes(required), file: file, line: line)
+        var next = 0
+        for value in observed where next < required.count && value == required[next] {
+            next += 1
+        }
+        XCTAssertEqual(next, required.count, file: file, line: line)
     }
 
     private func back(_ title: String, in app: XCUIApplication) {

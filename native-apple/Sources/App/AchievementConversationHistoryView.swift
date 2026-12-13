@@ -45,6 +45,7 @@ struct AchievementHistoryRow: Identifiable, Sendable {
 final class AchievementConversationHistoryState {
     static let initialLimit = 200
     static let maximumLimit = 500
+    static let foregroundRefreshInterval: Duration = .seconds(6)
 
     var editing: AchievementConversationMessage?
     var pendingDeletion: AchievementConversationMessage?
@@ -56,6 +57,8 @@ final class AchievementConversationHistoryState {
     private(set) var loadedLimit = initialLimit
     private var serverCount = 0
     private var visibility: AchievementMessagesInbox?
+    @ObservationIgnored private var isRefreshing = false
+    @ObservationIgnored private var revision = UUID()
 
     var canLoadEarlier: Bool { hasLoaded && serverCount >= loadedLimit && loadedLimit < Self.maximumLimit }
     var nextLimit: Int { min(loadedLimit + 100, Self.maximumLimit) }
@@ -65,6 +68,7 @@ final class AchievementConversationHistoryState {
         guard !isLoading, whileCurrent(), !Task.isCancelled, messages.inbox?.id == inboxID,
               messages.inbox?.stillContains(thread) == true else { return }
         isLoading = true
+        revision = UUID()
         loadFailed = false
         defer { isLoading = false }
         let userID = client.server.session.userID
@@ -109,11 +113,62 @@ final class AchievementConversationHistoryState {
         hasLoaded = true
     }
 
+    func refresh(_ thread: AchievementMessageThread, inboxID: UUID, client: AchievementsClient,
+                 messages: AchievementMessagesState, whileCurrent: () -> Bool) async {
+        let startingRevision = revision
+        func current() -> Bool {
+            hasLoaded && !loadFailed && !isLoading && revision == startingRevision && whileCurrent() && !Task.isCancelled
+                && messages.inbox?.id == inboxID && messages.inbox?.stillContains(thread) == true
+                && messages.inbox?.canOpen(thread) == true
+        }
+
+        guard !isRefreshing, current() else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
+        let viewer = client.server.session.userID
+        guard let membership = await client.messageConversation(thread.id), current() else { return }
+        guard membership.matches(thread, viewer: viewer) else {
+            invalidateHistory()
+            return
+        }
+
+        async let blockedRequest = client.blockedUsers()
+        async let directoryRequest = client.friendDirectory()
+        let (blocked, directory) = await (blockedRequest, directoryRequest)
+        guard current(), let blocked, let directory else { return }
+        let currentVisibility = AchievementMessagesInbox(threads: [thread],
+            names: AchievementMessagesInbox.names(from: directory, excluding: viewer), blocked: blocked)
+        guard currentVisibility.canOpen(thread) else {
+            messages.updateSummaries(from: nil, for: inboxID, visibility: currentVisibility)
+            invalidateHistory()
+            return
+        }
+
+        guard let page = await client.messageHistory(thread.id, limit: loadedLimit), current(),
+              page.serverCount == page.messages.count,
+              page.messages.allSatisfy({ $0.threadID == thread.id }) else { return }
+        let previousLast = rows.last?.message
+        let latestLast = page.messages.last
+        let previewChanged = switch (previousLast, latestLast) {
+        case (.none, .none): false
+        case (.some(let previous), .some(let latest)): !latest.matchesHistorySnapshot(previous)
+        default: true
+        }
+        let unread = messages.inbox?.threads.first(where: { $0.id == thread.id })?.unreadCount ?? 0
+        let latest = previewChanged || unread > 0 ? await client.messageThreads() : nil
+        guard current() else { return }
+        messages.updateSummaries(from: latest, for: inboxID, visibility: currentVisibility,
+                                  verifiedEmptyThread: page.serverCount == 0 ? thread : nil)
+        guard current() else { return }
+        replacePage(page, in: thread, viewer: viewer, currentInbox: currentVisibility)
+    }
+
     func appendConfirmed(_ message: AchievementConversationMessage, to thread: AchievementMessageThread,
                          viewer: String, currentInbox: AchievementMessagesInbox) {
         guard hasLoaded, message.threadID == thread.id, !rows.contains(where: { $0.id == message.id }) else { return }
         rows.append(AchievementHistoryRow(message: message, viewer: AchievementFriendRequest.key(for: viewer),
                                           thread: thread, visibility: currentInbox))
+        revision = UUID()
     }
 
     func replaceEdited(_ updated: AchievementConversationMessage, original: AchievementConversationMessage,
@@ -122,6 +177,7 @@ final class AchievementConversationHistoryState {
               let index = rows.firstIndex(where: { $0.message.matchesHistorySnapshot(original) }) else { return }
         rows[index] = AchievementHistoryRow(message: updated, viewer: AchievementFriendRequest.key(for: viewer),
                                             thread: thread, visibility: currentInbox)
+        revision = UUID()
     }
 
     func replacePage(_ page: AchievementConversationMessages, in thread: AchievementMessageThread,
@@ -132,6 +188,7 @@ final class AchievementConversationHistoryState {
             AchievementHistoryRow(message: $0, viewer: viewer, thread: thread, visibility: currentInbox)
         }
         serverCount = page.serverCount
+        revision = UUID()
     }
 
     func photo(_ photo: AchievementChatPhoto, in thread: AchievementMessageThread, inboxID: UUID,
@@ -158,6 +215,7 @@ final class AchievementConversationHistoryState {
     }
 
     private func invalidateHistory() {
+        revision = UUID()
         rows = []
         serverCount = 0
         hasLoaded = true
@@ -182,6 +240,7 @@ struct AchievementConversationHistoryView: View {
     @State private var confirmsDeletion = false
     @State private var confirmsClear = false
     @State private var didBegin = false
+    @State private var refreshOnReturn = false
     @State private var attemptedLimit = AchievementConversationHistoryState.initialLimit
     @State private var scrollTarget: String?
     @State private var scrollAnchor: UnitPoint = .bottom
@@ -314,6 +373,12 @@ struct AchievementConversationHistoryView: View {
         }
         .onAppear { open = true }
         .onDisappear { open = false }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background, open, state.hasLoaded { refreshOnReturn = true }
+        }
+        .task(id: canPollHistory) {
+            await pollVisibleHistory()
+        }
         .task {
             guard !didBegin else { return }
             didBegin = true
@@ -324,6 +389,33 @@ struct AchievementConversationHistoryView: View {
     private var allowsHistory: Bool {
         configuration.showsFriends && profileScope.allows(in: accounts) && messages.inbox?.id == inboxID
             && messages.inbox?.stillContains(thread) == true && messages.inbox?.canOpen(thread) == true
+    }
+
+    private var canPollHistory: Bool {
+        allowsHistory && open && scenePhase == .active && state.hasLoaded && !state.loadFailed
+            && selectedPhoto == nil && state.editing == nil && state.pendingDeletion == nil
+            && state.clearConfirmationID == nil && !confirmsDeletion && !confirmsClear
+    }
+
+    private func pollVisibleHistory() async {
+        guard canPollHistory else { return }
+        if refreshOnReturn {
+            refreshOnReturn = false
+            await refreshVisibleHistory()
+        }
+        while canPollHistory && !Task.isCancelled {
+            do {
+                try await Task.sleep(for: AchievementConversationHistoryState.foregroundRefreshInterval)
+            } catch {
+                return
+            }
+            await refreshVisibleHistory()
+        }
+    }
+
+    private func refreshVisibleHistory() async {
+        await state.refresh(thread, inboxID: inboxID, client: client, messages: messages,
+                            whileCurrent: { canPollHistory && !delivery.isSending })
     }
 
     private func canViewPhoto(_ photo: AchievementChatPhoto) -> Bool {
