@@ -1682,6 +1682,8 @@ private struct SiloTitleDetailsView: View {
     @State private var updateError: String?
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @State private var itemAdministrationAccess: TitleSectionRequest?
+    @State private var browsedSeason: TitleSectionRequest?
+    @State private var seasonIdentifyAccess: TitleSectionRequest?
     @State private var showingArtwork = false
     @State private var showingIdentify = false
     @State private var showingMetadataRefresh = false
@@ -1701,6 +1703,21 @@ private struct SiloTitleDetailsView: View {
 
     private var itemAdministrationRequest: TitleSectionRequest? {
         kidsModePolicy.enabled ? nil : titleSectionRequest
+    }
+
+    private var seasonIdentifyRequest: TitleSectionRequest? {
+        kidsModePolicy.enabled ? nil : browsedSeason
+    }
+
+    private var identifySource: (title: SiloTitle, request: TitleSectionRequest)? {
+        if let request = itemAdministrationAccess, request == itemAdministrationRequest,
+           let detail, SiloIdentifyMatchClient.canIdentify(detail) {
+            return (detail, request)
+        }
+        if let request = seasonIdentifyAccess, request == seasonIdentifyRequest {
+            return (summary, request)
+        }
+        return nil
     }
 
     private var seriesEpisodeRequest: TitleSectionRequest? {
@@ -1753,12 +1770,13 @@ private struct SiloTitleDetailsView: View {
                         showingMetadataRefresh = true
                     }
                     .accessibilityIdentifier("silo.metadata.refresh")
-                    if let detail, SiloIdentifyMatchClient.canIdentify(detail) {
-                        Button(detail.kind == .episode ? "Identify Series" : "Identify Match", systemImage: "magnifyingglass") {
-                            showingIdentify = true
-                        }
-                        .accessibilityIdentifier("silo.identify.open")
+                }
+                if let source = identifySource {
+                    Button([.season, .episode].contains(source.title.kind) ? "Identify Series" : "Identify Match",
+                           systemImage: "magnifyingglass") {
+                        showingIdentify = true
                     }
+                    .accessibilityIdentifier("silo.identify.open")
                 }
                 collectionMembershipSection
                 if let detail, let detailsProfile, !detail.credits.isEmpty {
@@ -1839,9 +1857,9 @@ private struct SiloTitleDetailsView: View {
             }
         }
         .sheet(isPresented: $showingIdentify) {
-            if let request = itemAdministrationAccess, request == itemAdministrationRequest, let detail {
-                let identify = SiloIdentifyMatchClient(server: client, openedTitle: detail, profile: request.profile)
-                SiloIdentifyMatchView(client: identify, isCurrent: { request == itemAdministrationRequest },
+            if let source = identifySource {
+                let identify = SiloIdentifyMatchClient(server: client, openedTitle: source.title, profile: source.request.profile)
+                SiloIdentifyMatchView(client: identify, isCurrent: { source.request == identifySource?.request },
                                       onVerifiedReplacement: onVerifiedReplacement)
             }
         }
@@ -1852,6 +1870,16 @@ private struct SiloTitleDetailsView: View {
                                            preferred: selectedFileID ?? defaultTrackFileID, context: context,
                                            isCurrent: { request == titleSectionRequest })
             }
+        }
+        .task(id: seasonIdentifyRequest) {
+            seasonIdentifyAccess = nil
+            guard let request = seasonIdentifyRequest else { return }
+            let identify = SiloIdentifyMatchClient(server: client, openedTitle: summary, profile: request.profile)
+            do {
+                _ = try await identify.target(isCurrent: { seasonIdentifyRequest == request })
+                guard !Task.isCancelled, seasonIdentifyRequest == request else { return }
+                seasonIdentifyAccess = request
+            } catch {}
         }
         .task(id: itemAdministrationRequest) {
             itemAdministrationAccess = nil
@@ -2258,6 +2286,7 @@ private struct SiloTitleDetailsView: View {
         error = nil
         trackPickerScope = nil
         seasonPlayback = nil
+        browsedSeason = nil
         defer { loading = false }
         do {
             guard let profile = await client.activeProfile else { throw SiloClientError.profileRequired }
@@ -2289,6 +2318,10 @@ private struct SiloTitleDetailsView: View {
                 let active = await client.activeProfile
                 guard !Task.isCancelled, active == profile else { return }
                 children = episodes
+                if summary.kind == .season {
+                    detailRevision += 1
+                    browsedSeason = TitleSectionRequest(titleID: summary.id, profile: profile, revision: detailRevision)
+                }
                 if let mode = SiloSeasonPlaybackMode.forSeason(episodes, scope: scope) {
                     seasonPlayback = SeasonPlaybackRequest(scope: scope, profile: profile, mode: mode)
                 }

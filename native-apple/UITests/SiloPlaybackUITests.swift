@@ -935,6 +935,123 @@ final class SiloPlaybackUITests: XCTestCase {
     }
 
     @MainActor
+    func testSiloIdentifySeriesFromSeasonRechecksTheExactParentAndKeepsSeasonOpen() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_SEASON_IDENTIFY_FIXTURE_URL"],
+              let address = URL(string: input), address.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated Silo season Identify Series fixture.")
+        }
+        continueAfterFailure = false
+        let app = openFixtureSiloSeason(at: address)
+        let identify = app.buttons["silo.identify.open"]
+        XCTAssertTrue(identify.waitForExistence(timeout: 12), "An authorized Silo season needs Identify Series.")
+        XCTAssertEqual(identify.label, "Identify Series")
+        XCTAssertFalse(app.buttons["silo.artwork.edit"].exists)
+        XCTAssertFalse(app.buttons["silo.metadata.refresh"].exists)
+        tap(identify)
+        let title = app.textFields["silo.identify.title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        XCTAssertEqual(title.value as? String, "Fixture Parent Series")
+
+        struct Receipt: Decodable {
+            struct SeasonRead: Decodable { let fresh: Bool; let season: String }
+            struct Request: Decodable {
+                struct Body: Decodable {
+                    let title: String?
+                    let year: Int?
+                    let providerIDs: [String: String]?
+                    enum CodingKeys: String, CodingKey { case title, year, providerIDs = "provider_ids" }
+                }
+                let path: String
+                let body: Body
+            }
+            let seasonReads: [SeasonRead]
+            let parentReads: [Bool]
+            let searches: [Request]
+            let applies: [Request]
+            let replacements: [String]
+            let rejected: [String]
+        }
+        func receipt() async throws -> Receipt {
+            let url = address.appendingPathComponent("fixture/season-identify")
+            let (data, _) = try await URLSession.shared.data(from: url)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func change(_ state: String) async throws {
+            let url = address.appendingPathComponent("fixture/season-identify-state/\(state)")
+            let (_, response) = try await URLSession.shared.data(from: url)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        }
+        func select() {
+            let candidate = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@",
+                "silo.identify.candidate", "Exact Series Candidate")).firstMatch
+            XCTAssertTrue(candidate.waitForExistence(timeout: 10))
+            XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@",
+                "silo.identify.candidate", "Wrong Movie Candidate")).firstMatch.exists)
+            tap(candidate)
+            XCTAssertTrue(app.alerts["Apply Match?"].waitForExistence(timeout: 10))
+        }
+        func failAfter(_ state: String, restoring restored: String) async throws {
+            select()
+            try await change(state)
+            tap(app.alerts["Apply Match?"].buttons["Apply Match"])
+            tap(app.alerts["Couldn’t Identify Title"].buttons["OK"])
+            let denied = try await receipt()
+            XCTAssertTrue(denied.applies.isEmpty)
+            XCTAssertTrue(denied.rejected.isEmpty)
+            try await change(restored)
+        }
+
+        tap(app.buttons["silo.identify.search"])
+        try await failAfter("replace-season-parent", restoring: "restore-season")
+        try await failAfter("deny-role", restoring: "allow-role")
+        select()
+        tap(app.alerts["Apply Match?"].buttons["Apply Match"])
+        XCTAssertTrue(app.alerts["Match Applied"].staticTexts["Silo applied the match to the series."].waitForExistence(timeout: 10))
+        tap(app.alerts["Match Applied"].buttons["Done"])
+        XCTAssertTrue(app.navigationBars["Season 1"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["silo.title.episode-imdb-tt9401-1-1"].exists)
+
+        let result = try await receipt()
+        let parent = "/api/v2/admin/items/series-imdb-tt9401/match/"
+        XCTAssertEqual(result.searches.map(\.path), [parent + "search", parent + "search"])
+        XCTAssertEqual(result.searches.map(\.body.title), ["Fixture Parent Series", "Fixture Parent Series"])
+        XCTAssertEqual(result.applies.map(\.path), [parent + "apply"])
+        XCTAssertEqual(result.applies.first?.body.providerIDs, ["tmdb": "9812", "tvdb": "519"])
+        XCTAssertTrue(result.seasonReads.contains { $0.fresh && $0.season == "mismatched" })
+        XCTAssertTrue(result.seasonReads.filter { $0.fresh && $0.season == "current" }.count >= 4)
+        XCTAssertTrue(result.parentReads.contains(true))
+        XCTAssertEqual(result.replacements, ["series-tmdb-9812"])
+        XCTAssertTrue(result.rejected.isEmpty)
+    }
+
+    @MainActor
+    func testSiloSeasonIdentifySeriesIsHiddenForANonAdministrator() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_SEASON_IDENTIFY_FIXTURE_URL"],
+              let address = URL(string: input), address.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated Silo season Identify Series fixture.")
+        }
+        continueAfterFailure = false
+        let deny = address.appendingPathComponent("fixture/season-identify-state/deny-role")
+        let (_, response) = try await URLSession.shared.data(from: deny)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        let app = openFixtureSiloSeason(at: address)
+        XCTAssertFalse(app.buttons["silo.identify.open"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["silo.artwork.edit"].exists)
+        XCTAssertFalse(app.buttons["silo.metadata.refresh"].exists)
+    }
+
+    @MainActor
+    private func openFixtureSiloSeason(at address: URL) -> XCUIApplication {
+        let app = signIntoCredentialFixture(at: address)
+        tap(app.buttons["silo.library.1"])
+        tap(app.buttons["silo.title.series-imdb-tt9401"])
+        tap(app.buttons["silo.title.season-imdb-tt9401-1"])
+        XCTAssertTrue(app.navigationBars["Season 1"].waitForExistence(timeout: 12))
+        XCTAssertTrue(app.buttons["silo.title.episode-imdb-tt9401-1-1"].waitForExistence(timeout: 10))
+        return app
+    }
+
+    @MainActor
     func testSiloIdentifyConfirmsExactProviderIDsAndFollowsOnlyAnAuthorizedReplacement() async throws {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_IDENTIFY_FIXTURE_URL"],
               let address = URL(string: input), address.host() == "127.0.0.1" else {

@@ -139,24 +139,39 @@ struct SiloIdentifyMatchClient: Sendable {
 
     static func canIdentify(_ title: SiloTitle) -> Bool {
         [.movie, .series].contains(title.kind) || (title.kind == .episode && title.seriesID?.isEmpty == false)
+            || SiloSeasonScope(title) != nil
     }
 
     func target(isCurrent: @escaping ServerAdministrationClient.CurrentScope) async throws -> SiloTitle {
         try await requireCurrent(isCurrent)
         guard Self.canIdentify(openedTitle) else { throw SiloClientError.invalidItem }
         try await server.requireItemAdministration(forProfile: profile)
+        if let season = SiloSeasonScope(openedTitle) {
+            let rows = try await server.seriesSeasons(id: season.seriesID, fresh: true, forProfile: profile)
+            let exact = rows.filter { $0.id.utf8.elementsEqual(openedTitle.id.utf8) }
+            guard exact.count == 1, let canonical = exact.first, SiloSeasonScope(canonical) == season,
+                  [openedTitle.seriesID, canonical.seriesID].compactMap({ $0 }).allSatisfy({
+                      $0.utf8.elementsEqual(season.seriesID.utf8)
+                  }) else { throw SiloClientError.invalidItem }
+            return try await parentSeries(season.seriesID, isCurrent: isCurrent)
+        }
         let current = try await server.detail(id: openedTitle.id, fresh: true, forProfile: profile)
         guard sameIdentity(current, openedTitle) else { throw SiloClientError.invalidItem }
         if current.kind == .episode {
             guard let seriesID = current.seriesID, let openedSeriesID = openedTitle.seriesID,
                   seriesID.utf8.elementsEqual(openedSeriesID.utf8) else { throw SiloClientError.invalidItem }
-            let series = try await server.detail(id: seriesID, fresh: true, forProfile: profile)
-            guard series.id.utf8.elementsEqual(seriesID.utf8), series.kind == .series else { throw SiloClientError.invalidItem }
-            try await requireCurrent(isCurrent)
-            return series
+            return try await parentSeries(seriesID, isCurrent: isCurrent)
         }
         try await requireCurrent(isCurrent)
         return current
+    }
+
+    private func parentSeries(_ id: String, isCurrent: Scope) async throws -> SiloTitle {
+        try await requireCurrent(isCurrent)
+        let series = try await server.detail(id: id, fresh: true, forProfile: profile)
+        guard series.id.utf8.elementsEqual(id.utf8), series.kind == .series else { throw SiloClientError.invalidItem }
+        try await requireCurrent(isCurrent)
+        return series
     }
 
     func search(_ query: SiloIdentifyQuery, target expected: SiloTitle,
@@ -179,6 +194,10 @@ struct SiloIdentifyMatchClient: Sendable {
                isCurrent: @escaping ServerAdministrationClient.CurrentScope) async throws -> Outcome {
         let current = try await search(query, target: expected, isCurrent: isCurrent)
         guard let exact = current.candidates.first(where: { $0.id == selected.id }) else { throw SiloIdentifyError.changed }
+        if openedTitle.kind == .season {
+            let verified = try await target(isCurrent: isCurrent)
+            guard sameIdentity(verified, expected) else { throw SiloClientError.invalidItem }
+        }
         try await server.requireItemAdministration(forProfile: profile)
         try await requireCurrent(isCurrent)
 
