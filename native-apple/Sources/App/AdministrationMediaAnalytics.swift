@@ -292,25 +292,71 @@ extension ServerAdministrationClient {
     func libraryAnalyticsInsights(for library: AdministrationLibraryAnalytics,
                                   isCurrent: @escaping CurrentScope = { true }) async throws -> AdministrationLibraryInsights {
         let current = try await analyticsLibrary(library, isCurrent: isCurrent)
-        let types = current.insightTypes
         var result = AdministrationLibraryInsights(library: current, accountID: currentAccountID)
+        try await enumerateAnalyticsItems(in: current, isCurrent: isCurrent) { item, start in
+            result.add(item, offset: start)
+        }
+        return result
+    }
+
+    func allLibraryTechnicalProfile(for surfaced: [AdministrationLibraryAnalytics],
+                                    isCurrent: @escaping CurrentScope = { true }) async throws -> [AdministrationLibraryInsights.Dimension: [String: Int]] {
+        let libraries = try await matchedTechnicalLibraries(for: surfaced, isCurrent: isCurrent)
+        var totals: [AdministrationLibraryInsights.Dimension: [String: Int]] = [:]
+        var samples: [String: AdministrationTechnicalSample] = [:]
+        for library in libraries {
+            try await enumerateAnalyticsItems(in: library, isCurrent: isCurrent) { item, _ in
+                let sample = AdministrationTechnicalSample(item: item, isBook: library.kind == "books")
+                if let previous = samples[item.id] {
+                    // Overlapping folders can return the same item. A changing copy cannot certify a complete total.
+                    guard previous == sample else { throw MediaServerError.invalidResponse }
+                    return
+                }
+                samples[item.id] = sample
+                for value in sample.values { totals[value.dimension, default: [:]][value.key, default: 0] += 1 }
+            }
+        }
+        // A role or inventory change during the final page must also stop publication.
+        _ = try await matchedTechnicalLibraries(for: surfaced, isCurrent: isCurrent)
+        return totals
+    }
+
+    private func matchedTechnicalLibraries(for surfaced: [AdministrationLibraryAnalytics],
+                                           isCurrent: @escaping CurrentScope) async throws -> [AdministrationLibraryAnalytics] {
+        let expected = surfaced.filter { !$0.insightTypes.isEmpty }
+        let actual = try await analyticsInventory(isCurrent: isCurrent).filter { !$0.insightTypes.isEmpty }
+        let indexed = Dictionary(uniqueKeysWithValues: actual.map { ($0.id, $0) })
+        let matches = expected.compactMap { library -> AdministrationLibraryAnalytics? in
+            guard let fresh = indexed[library.id], fresh.id.utf8.elementsEqual(library.id.utf8), fresh.kind == library.kind else { return nil }
+            return fresh
+        }
+        guard matches.count == expected.count, matches.count == actual.count,
+              Set(matches.map(\.id)).count == actual.count else {
+            throw AdministrationAnalyticsCategoryError.changed
+        }
+        return matches
+    }
+
+    private func enumerateAnalyticsItems(in library: AdministrationLibraryAnalytics,
+                                         isCurrent: @escaping CurrentScope,
+                                         consume: (AdministrationAnalyticsItem, Int) throws -> Void) async throws {
+        let types = library.insightTypes
         var knownIDs: Set<String> = []
         var start = 0
         var expectedTotal: Int?
         repeat {
-            let page = try await analyticsPage(for: current, startingAt: start, isCurrent: isCurrent)
+            let page = try await analyticsPage(for: library, startingAt: start, isCurrent: isCurrent)
             guard page.total >= start, expectedTotal == nil || expectedTotal == page.total,
                   page.items.count == min(AdministrationAnalyticsPage.size, page.total - start) else { throw MediaServerError.invalidResponse }
             for item in page.items {
                 guard !item.id.isEmpty, types.contains(item.type), knownIDs.insert(item.id).inserted else {
                     throw MediaServerError.invalidResponse
                 }
-                result.add(item, offset: start)
+                try consume(item, start)
             }
             start += page.items.count
             expectedTotal = page.total
         } while start < (expectedTotal ?? 0)
-        return result
     }
 
     func authorizeAnalyticsCategory(_ category: AdministrationAnalyticsCategory,
@@ -385,6 +431,23 @@ extension ServerAdministrationClient {
     }
 }
 
+private struct AdministrationTechnicalSample: Equatable {
+    struct Value: Equatable {
+        let dimension: AdministrationLibraryInsights.Dimension
+        let key: String
+    }
+
+    let type: String
+    let values: [Value]
+
+    init(item: AdministrationAnalyticsItem, isBook: Bool) {
+        type = item.type
+        values = AdministrationLibraryInsights.Dimension.technical.flatMap { dimension in
+            item.technicalValues(in: dimension, isBook: isBook).sorted().map { Value(dimension: dimension, key: $0) }
+        }
+    }
+}
+
 private struct AdministrationAnalyticsFolders: Decodable {
     let items: [AdministrationLibrary]
     private enum CodingKeys: String, CodingKey { case items = "Items" }
@@ -413,6 +476,14 @@ struct AdministrationMediaAnalyticsView: View {
                 } else if let libraries {
                     if libraries.isEmpty {
                         ContentUnavailableView("No Libraries", systemImage: "rectangle.stack")
+                    } else {
+                        NavigationLink { [isCurrent] in
+                            AdministrationAllLibraryAnalyticsView(client: client, libraries: libraries,
+                                                                 isCurrent: { @MainActor @Sendable in isCurrent() })
+                        } label: {
+                            Label("All Libraries", systemImage: "chart.bar")
+                        }
+                        .accessibilityIdentifier("admin.analytics.all.open")
                     }
                     ForEach(libraries) { library in
                         NavigationLink { [isCurrent] in
@@ -453,6 +524,74 @@ struct AdministrationMediaAnalyticsView: View {
         } catch {
             guard !Task.isCancelled, isCurrent(), self.revision == revision else { return }
             issue = AdministrationAnalyticsIssue(error)
+        }
+    }
+}
+
+private struct AdministrationAllLibraryAnalyticsView: View {
+    let client: ServerAdministrationClient
+    let libraries: [AdministrationLibraryAnalytics]
+    let isCurrent: ServerAdministrationClient.CurrentScope
+
+    @State private var profile: [AdministrationLibraryInsights.Dimension: [String: Int]]?
+    @State private var issue: AdministrationAnalyticsIssue?
+    @State private var revision = 0
+
+    var body: some View {
+        List {
+            if isCurrent() {
+                if let issue {
+                    issue.content { revision += 1 }
+                } else if let profile {
+                    if profile.isEmpty {
+                        ContentUnavailableView("No Library Insights", systemImage: "chart.bar")
+                    }
+                    ForEach(AdministrationLibraryInsights.Dimension.technical) { dimension in
+                        if let counts = profile[dimension], !counts.isEmpty {
+                            Section {
+                                ForEach(counts.keys.sorted { lhs, rhs in
+                                    if counts[lhs] != counts[rhs] { return (counts[lhs] ?? 0) > (counts[rhs] ?? 0) }
+                                    return lhs.localizedStandardCompare(rhs) == .orderedAscending
+                                }, id: \.self) { key in
+                                    let count = (counts[key] ?? 0).formatted()
+                                    LabeledContent(key, value: count)
+                                        .accessibilityElement(children: .ignore)
+                                        .accessibilityLabel(Text(key))
+                                        .accessibilityValue(Text(count))
+                                        .accessibilityIdentifier("admin.analytics.all.\(dimension.rawValue).\(key)")
+                                }
+                            } header: {
+                                Text(dimension.title)
+                            }
+                        }
+                    }
+                } else {
+                    ProgressView("Loading Library Insights…")
+                }
+            }
+        }
+        .navigationTitle("All Libraries")
+        .toolbar {
+            Button("Refresh", systemImage: "arrow.clockwise") { revision += 1 }
+                .disabled(profile == nil && issue == nil)
+        }
+        .task(id: revision) { await load(revision) }
+    }
+
+    private func load(_ revision: Int) async {
+        guard isCurrent() else { return }
+        issue = nil
+        profile = nil
+        do {
+            let result = try await client.allLibraryTechnicalProfile(for: libraries, isCurrent: isCurrent)
+            guard !Task.isCancelled, isCurrent(), self.revision == revision else { return }
+            profile = result
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled, isCurrent(), self.revision == revision else { return }
+            if case AdministrationAnalyticsCategoryError.changed = error { issue = .librariesChanged }
+            else { issue = AdministrationAnalyticsIssue(error) }
         }
     }
 }
@@ -669,7 +808,7 @@ private struct AdministrationAnalyticsCategoryView: View {
 }
 
 private enum AdministrationAnalyticsIssue: Equatable {
-    case permission, unavailable
+    case permission, unavailable, librariesChanged
 
     init(_ error: any Error) {
         if case MediaServerError.http(let status) = error, status == 401 || status == 403 { self = .permission }
@@ -682,8 +821,11 @@ private enum AdministrationAnalyticsIssue: Equatable {
             switch self {
             case .permission: Label("Administrator Access Required", systemImage: "lock")
             case .unavailable: Label("Couldn’t Load Library Analytics", systemImage: "exclamationmark.circle")
+            case .librariesChanged:
+                Label("Libraries Changed", systemImage: "rectangle.stack")
+                Text("Return to Content Analytics and refresh the library list.").foregroundStyle(.secondary)
             }
-            Button("Retry", action: retry)
+            if self != .librariesChanged { Button("Retry", action: retry) }
         }
     }
 }

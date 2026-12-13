@@ -1268,6 +1268,79 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testContentAnalyticsAllLibrariesPublishesOnlyCompleteAuthorizedTechnicalTotals() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_LIBRARY_ANALYTICS_FIXTURE_URL"],
+              let fixture = URL(string: input), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated administrator All Libraries fixture.")
+        }
+        let app = openFixtureAnalytics(fixture)
+        XCTAssertTrue(app.buttons["admin.analytics.library.m1"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["admin.analytics.library.m2"].exists)
+
+        struct AggregateReceipt: Decodable {
+            struct Read: Decodable { let path: String; let query: [String: [String]] }
+            let reads: [Read]
+            let writes: [Receipt.Write]
+            let rejected: [String]
+            var pages: [String] {
+                reads.compactMap { read in
+                    guard let parent = read.query["ParentId"]?.first, let offset = read.query["StartIndex"]?.first else { return nil }
+                    return "\(parent):\(offset)"
+                }
+            }
+        }
+        func call(_ command: String) async throws -> Data {
+            let url = fixture.appendingPathComponent("aggregate-fixture/\(command)")
+            let (data, response) = try await URLSession.shared.data(from: url)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> AggregateReceipt {
+            try JSONDecoder().decode(AggregateReceipt.self, from: try await call("state"))
+        }
+        func aggregate(_ dimension: String, _ key: String) -> XCUIElement {
+            app.descendants(matching: .any)["admin.analytics.all.\(dimension).\(key)"].firstMatch
+        }
+        let original = try await state()
+        XCTAssertTrue(original.pages.isEmpty, "Technical scans only start after opening All Libraries.")
+        let all = app.buttons["admin.analytics.all.open"].firstMatch
+        XCTAssertTrue(all.waitForExistence(timeout: 6), "Content Analytics should open the All Libraries technical summary.")
+        tap(all, in: app)
+        XCTAssertTrue(app.navigationBars["All Libraries"].waitForExistence(timeout: 10))
+        let mkv = aggregate("containers", "MKV")
+        XCTAssertTrue(app.staticTexts["Couldn’t Load Library Analytics"].waitForExistence(timeout: 10))
+        XCTAssertFalse(mkv.exists, "No partial total should be published when a page is incomplete.")
+        let incomplete = try await state()
+        XCTAssertEqual(incomplete.pages, ["m1:0", "m1:300"])
+
+        _ = try await call("revoke-midway")
+        tap(app.buttons["Retry"], in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        XCTAssertFalse(mkv.exists)
+        let revoked = try await state()
+        XCTAssertEqual(revoked.pages, incomplete.pages + ["m1:0", "m1:300"])
+
+        _ = try await call("restore")
+        tap(app.buttons["Retry"], in: app)
+        XCTAssertTrue(mkv.waitForExistence(timeout: 15), app.debugDescription)
+        for (dimension, key, count) in [("containers", "MKV", "2"), ("containers", "MP4", "1"),
+                                        ("videoCodecs", "H264", "1"), ("videoCodecs", "HEVC", "2"),
+                                        ("audioCodecs", "AAC", "3"), ("audioCodecs", "AC3", "1")] {
+            let row = aggregate(dimension, key)
+            for _ in 0..<3 where !row.exists { app.swipeUp() }
+            XCTAssertTrue(row.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(row.label, key)
+            XCTAssertEqual(row.value as? String, count)
+        }
+        let result = try await state()
+        XCTAssertEqual(result.pages, revoked.pages + ["m1:0", "m1:300", "m2:0"])
+        XCTAssertEqual(Set(result.reads.compactMap { $0.query["ParentId"]?.first }), ["m1", "m2", "h1"])
+        XCTAssertTrue(result.reads.allSatisfy { $0.path == "/Items" && $0.query["ParentId"]?.count == 1 })
+        XCTAssertTrue(result.rejected.isEmpty)
+        XCTAssertTrue(result.writes.isEmpty)
+    }
+
+    @MainActor
     private func openFixtureAnalytics(_ fixture: URL) -> XCUIApplication {
         let app = launch()
         let address = app.textFields["login.address"]

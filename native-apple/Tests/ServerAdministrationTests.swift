@@ -587,6 +587,117 @@ final class ServerAdministrationTests: XCTestCase {
         return try JSONSerialization.data(withJSONObject: ["Items": rows, "TotalRecordCount": 301])
     }
 
+    func testContentAnalyticsAllLibrariesAggregatesUniqueTechnicalSamplesAcrossBothProviders() async throws {
+        for kind in [ServerKind.jellyfin, .emby] {
+            let trace = MediaSummaryTrace()
+            let client = makeClient(kind: kind) { request in
+                try Self.assertReadRequest(request)
+                await trace.record(request)
+                switch request.url?.path {
+                case kind == .emby ? "/media/Users/current" : "/media/Users/Me": return Self.adminPolicy
+                case kind == .emby ? "/media/Library/VirtualFolders/Query" : "/media/Library/VirtualFolders":
+                    return Self.aggregateInventory(kind: kind)
+                case "/media/Items":
+                    let query = await trace.requests.last?.query ?? [:]
+                    let parent = try XCTUnwrap(query["ParentId"])
+                    let start = query["StartIndex"].flatMap(Int.init)
+                    return try Self.aggregatePage(parent: parent, start: start)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let surfaced = try await client.libraryAnalyticsCounts()
+            XCTAssertEqual(surfaced.map(\.id), ["m1", "h1", "m2"])
+            let before = await trace.requests.compactMap { $0.query["StartIndex"] }
+            XCTAssertTrue(before.isEmpty)
+            let profile = try await client.allLibraryTechnicalProfile(for: surfaced)
+            XCTAssertEqual(profile[.containers], ["MKV": 2, "MP4": 1])
+            XCTAssertEqual(profile[.videoCodecs], ["H264": 1, "HEVC": 2])
+            XCTAssertEqual(profile[.audioCodecs], ["AAC": 3, "AC3": 1])
+            let requests = await trace.requests
+            XCTAssertEqual(requests.filter { $0.query["StartIndex"] != nil }.map(\.query), [("m1", 0), ("m1", 300), ("m2", 0)].map {
+                Self.analyticsQuery(parent: $0.0, types: "Movie", start: $0.1, emby: kind == .emby)
+            })
+            XCTAssertEqual(Set(requests.compactMap { $0.query["ParentId"] }), ["m1", "m2", "h1"])
+            XCTAssertEqual(requests.filter { $0.path?.contains("/Library/VirtualFolders") == true }.count, 3,
+                           "The surfaced inventory must still be authorized after all pages complete.")
+        }
+    }
+
+    @MainActor
+    func testContentAnalyticsAllLibrariesWithholdsIncompleteRetiredAndChangedData() async throws {
+        enum Failure: CaseIterable, Equatable, Sendable { case partial, retired, revoked, changedInventory, inconsistentItem }
+        for failure in Failure.allCases {
+            let trace = MediaSummaryTrace()
+            let scope = MediaSummaryScope()
+            let client = makeClient(kind: .jellyfin) { request in
+                try Self.assertReadRequest(request)
+                await trace.record(request)
+                switch request.url?.path {
+                case "/media/Users/Me":
+                    let finished = await trace.requests.contains { $0.query["ParentId"] == "m2" && $0.query["StartIndex"] == "0" }
+                    if finished && failure == .revoked { return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) }
+                    return Self.adminPolicy
+                case "/media/Library/VirtualFolders":
+                    let attempts = await trace.requests.filter { $0.path == "/media/Library/VirtualFolders" }.count
+                    return Self.aggregateInventory(kind: .jellyfin, includeNewLibrary: attempts == 2 && failure == .changedInventory)
+                case "/media/Items":
+                    let query = await trace.requests.last?.query ?? [:]
+                    let parent = try XCTUnwrap(query["ParentId"])
+                    let start = query["StartIndex"].flatMap(Int.init)
+                    if parent == "m1", start == 300, failure == .retired { await scope.retire() }
+                    return try Self.aggregatePage(parent: parent, start: start,
+                                                  partial: failure == .partial, inconsistent: failure == .inconsistentItem)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let surfaced = try await client.libraryAnalyticsCounts()
+            do {
+                _ = try await client.allLibraryTechnicalProfile(for: surfaced, isCurrent: { scope.current })
+                XCTFail("Incomplete or no longer authorized reports must not produce totals: \(failure)")
+            } catch is CancellationError {
+                XCTAssertEqual(failure, .retired)
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(failure, .revoked)
+            } catch MediaServerError.invalidResponse {
+                XCTAssertTrue([Failure.inconsistentItem, .partial].contains(failure))
+            } catch AdministrationAnalyticsCategoryError.changed {
+                XCTAssertEqual(failure, .changedInventory)
+            }
+            let started = await trace.requests.compactMap { $0.query["StartIndex"] }
+            switch failure {
+            case .changedInventory: XCTAssertTrue(started.isEmpty)
+            case .partial, .retired: XCTAssertEqual(started, ["0", "300"])
+            case .revoked, .inconsistentItem: XCTAssertEqual(started, ["0", "300", "0"])
+            }
+        }
+    }
+
+    private static func aggregateInventory(kind: ServerKind, includeNewLibrary: Bool = false) -> Data {
+        let existing = #"[{"ItemId":"m1","Name":"Films","CollectionType":"movies"},{"ItemId":"m2","Name":"Archive","CollectionType":"movies"},{"ItemId":"h1","Name":"Camera Roll","CollectionType":"homevideos"},{"ItemId":"c1","Name":"Collections","CollectionType":"boxsets"}]"#
+        let extra = #",{"ItemId":"m3","Name":"Recently Added","CollectionType":"movies"}]"#
+        let inventory = includeNewLibrary ? String(existing.dropLast()) + extra : existing
+        return Data((kind == .emby ? "{\"Items\":\(inventory)}" : inventory).utf8)
+    }
+
+    private static func aggregatePage(parent: String, start: Int?, partial: Bool = false,
+                                      inconsistent: Bool = false) throws -> Data {
+        let counts = ["m1": 301, "m2": 2, "h1": 4]
+        let total = try XCTUnwrap(counts[parent])
+        func item(_ id: String, _ container: String, _ video: String, _ audio: [String]) -> [String: Any] {
+            let streams = [["Type": "Video", "Codec": video]] + audio.map { ["Type": "Audio", "Codec": $0] }
+            return ["Id": id, "Type": "Movie", "MediaSources": [["Container": container, "MediaStreams": streams]]]
+        }
+        let shared = item("shared-film", "mkv", "h264", [inconsistent && parent == "m2" ? "Opus" : "AAC"])
+        let items: [[String: Any]]
+        switch (parent, start) {
+        case ("m1", 0): items = [shared] + (0..<299).map { ["Id": "untagged-\($0)", "Type": "Movie"] }
+        case ("m1", 300): items = partial ? [] : [item("film-tail", "mp4", "hevc", ["aac", "AAC"])]
+        case ("m2", 0): items = [shared, item("archive-only", "MKV", "HEVC", ["ac3"])]
+        default: items = []
+        }
+        return try JSONSerialization.data(withJSONObject: ["Items": items, "TotalRecordCount": total])
+    }
+
     private static let adminPolicy = Data(#"{"Policy":{"IsAdministrator":true,"IsDisabled":false}}"#.utf8)
     private static let bookCountQuery = [
         "IncludeItemTypes": "Book", "Recursive": "true", "Limit": "1", "EnableTotalRecordCount": "true",

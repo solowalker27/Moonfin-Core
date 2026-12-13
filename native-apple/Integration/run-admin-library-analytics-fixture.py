@@ -25,6 +25,9 @@ class Fixture(BASE["Fixture"]):
     held = Event()
     released = Event()
     revoked = Event()
+    inventory = LIBRARIES
+    counts = COUNTS
+    insight_pages = {"m1": {"0", "300"}}
 
     def do_GET(self):
         url = urlsplit(self.path)
@@ -48,7 +51,7 @@ class Fixture(BASE["Fixture"]):
         if path == "/Users/Me" and admin and self.revoked.is_set():
             return self.reply({"Id": "admin", "Policy": {"IsAdministrator": False, "IsDisabled": False}})
         if path == "/Library/VirtualFolders" and admin and not self.revoked.is_set():
-            return self.reply(LIBRARIES)
+            return self.reply(self.inventory)
         query = parse_qs(url.query)
         if path != "/Items" or query == BASE["BOOK_QUERY"]:
             return super().do_GET()
@@ -60,17 +63,17 @@ class Fixture(BASE["Fixture"]):
                 self.rejected.append("An unauthorized profile read analytics")
                 return self.reply({}, 403)
         count_query = {"ParentId": [parent], "IncludeItemTypes": [item_type], "Limit": ["1"], **COMMON_QUERY}
-        if query == count_query and (parent, item_type) in COUNTS:
-            return self.reply({"TotalRecordCount": COUNTS[(parent, item_type)], "Items": []})
+        if query == count_query and (parent, item_type) in self.counts:
+            return self.reply({"TotalRecordCount": self.counts[(parent, item_type)], "Items": []})
         start = query.get("StartIndex", [""])[0]
-        if start in {"0", "300"} and query == {**PAGE_QUERY, "StartIndex": [start]}:
-            return self.insights_page(int(start))
+        if start in self.insight_pages.get(parent, ()) and query == {**PAGE_QUERY, "ParentId": [parent], "StartIndex": [start]}:
+            return self.insights_page(parent, int(start))
         with self.lock:
             self.rejected.append(f"Unexpected analytics read: {self.path}")
         return self.reply({}, 422)
 
 
-    def insights_page(self, start):
+    def insights_page(self, parent, start):
         if start == 0 and not self.held.is_set():
             self.held.set()
             self.released.wait(45)
@@ -132,7 +135,7 @@ class CodecFixture(Fixture):
     def editor_items(self):
         return {"film-0": "Night Film"} if self.moved.is_set() else {"film-300": "Late HEVC Film"}
 
-    def insights_page(self, start):
+    def insights_page(self, parent, start):
         rows = []
         for position in range(start, min(start + 300, 301)):
             index = {0: 300, 300: 0}.get(position, position) if self.moved.is_set() else position
@@ -158,7 +161,7 @@ class TechnicalFixture(CodecFixture):
     def editor_items(self):
         return {} if self.changed.is_set() else {"film-0": "Audio Match", "film-300": "Container Match"}
 
-    def insights_page(self, start):
+    def insights_page(self, parent, start):
         rows = []
         changed = self.changed.is_set()
         for index in range(start, min(start + 300, 301)):
@@ -186,13 +189,59 @@ class TechnicalFixture(CodecFixture):
             return
 
 
+class AggregateFixture(Fixture):
+    inventory = [*LIBRARIES, {"ItemId": "m2", "Name": "Archive", "CollectionType": "movies"}]
+    counts = {**COUNTS, ("m2", "Movie"): 2}
+    insight_pages = {**Fixture.insight_pages, "m2": {"0"}}
+    aggregate_state = {"mode": "partial"}
+
+    def do_GET(self):
+        path = urlsplit(self.path).path
+        if path.startswith("/aggregate-fixture/"):
+            command = path.rsplit("/", 1)[-1]
+            with self.lock:
+                if command == "state":
+                    return self.reply({"reads": self.analytics, "writes": self.writes, "rejected": self.rejected})
+                if command in {"revoke-midway", "restore"}:
+                    self.aggregate_state["mode"] = command
+                    self.revoked.clear()
+                    return self.reply({})
+            return self.reply({}, 404)
+        return super().do_GET()
+
+    @staticmethod
+    def item(item_id, container, video, *audio):
+        streams = [{"Type": "Video", "Codec": video}]
+        streams.extend({"Type": "Audio", "Codec": track} for track in audio)
+        return {"Id": item_id, "Name": item_id, "Type": "Movie",
+                "MediaSources": [{"Container": container, "MediaStreams": streams}]}
+
+    def insights_page(self, parent, start):
+        shared = self.item("shared-film", "mkv", "h264", "aac")
+        with self.lock:
+            mode = self.aggregate_state["mode"]
+            if parent == "m2":
+                return self.reply({"Items": [shared, self.item("archive-only", "MKV", "hevc", "ac3")],
+                                   "TotalRecordCount": 2})
+            if start == 0:
+                rows = [shared, *({"Id": f"untagged-{index}", "Type": "Movie"} for index in range(299))]
+            elif mode == "partial":
+                rows = []
+            else:
+                rows = [self.item("film-tail", "mp4", "HEVC", "AAC", "aac")]
+                if mode == "revoke-midway":
+                    self.revoked.set()
+            return self.reply({"Items": rows, "TotalRecordCount": 301})
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--codec-drilldown", action="store_true")
-    mode.add_argument("--technical-drilldown", action="store_true")
+    mode.add_argument("--codec-drilldown", dest="handler", action="store_const", const=CodecFixture)
+    mode.add_argument("--technical-drilldown", dest="handler", action="store_const", const=TechnicalFixture)
+    mode.add_argument("--all-libraries", dest="handler", action="store_const", const=AggregateFixture)
+    parser.set_defaults(handler=Fixture)
     options = parser.parse_args()
-    handler = TechnicalFixture if options.technical_drilldown else CodecFixture if options.codec_drilldown else Fixture
-    with BASE["ThreadingHTTPServer"](("127.0.0.1", 0), handler) as server:
+    with BASE["ThreadingHTTPServer"](("127.0.0.1", 0), options.handler) as server:
         print(f"MOONFIN_ADMIN_LIBRARY_ANALYTICS_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()
