@@ -378,4 +378,72 @@ final class PlaybackNavigationTests: XCTestCase {
         XCTAssertTrue(String(decoding: restored.data, as: UTF8.self).contains("futureField"))
     }
 
+
+    func testStoryboardFilmstripUsesStableSlotsAndTheConfiguredForwardSkip() throws {
+        let frame = CGRect(x: 95, y: 30, width: 134, height: 75)
+        let base = VideoTimelineStoryboardGeometry.stripSlots(center: frame, trackWidth: 324, position: 110,
+                                                              duration: 180, skipInterval: 30, reversed: false)
+        XCTAssertEqual(base.map(\.index), [-1, 0, 1])
+        XCTAssertEqual(base.map(\.position), [80, 110, 140])
+        XCTAssertEqual(base.map(\.frame.minX), [-43, 95, 233])
+        XCTAssertEqual(base.first(where: { $0.index == 0 })?.frame, frame)
+
+        let moved = VideoTimelineStoryboardGeometry.stripSlots(center: frame, trackWidth: 324, position: 110.016,
+                                                               duration: 180, skipInterval: 15, reversed: false)
+        XCTAssertEqual(moved.map(\.index), base.map(\.index))
+        XCTAssertEqual(moved.map(\.position), [95.016, 110.016, 125.016])
+        let reversed = VideoTimelineStoryboardGeometry.stripSlots(center: frame, trackWidth: 324, position: 110,
+                                                                  duration: 180, skipInterval: 30, reversed: true)
+        XCTAssertEqual(reversed.map(\.index), [1, 0, -1])
+        XCTAssertEqual(reversed.map(\.position), [140, 110, 80])
+    }
+
+    func testStoryboardFilmstripNeverRequestsOutsideSourceTimeOrItsSamplingBound() {
+        let trackWidth: CGFloat = 340
+        let nearStart = VideoTimelineStoryboardGeometry.stripSlots(
+            center: CGRect(x: 120, y: 0, width: 80, height: 45), trackWidth: trackWidth,
+            position: 10, duration: 130, skipInterval: 30, reversed: false
+        )
+        XCTAssertNil(nearStart.first(where: { $0.index == -1 })?.position)
+        XCTAssertEqual(nearStart.first(where: { $0.index == 0 })?.position, 10)
+        XCTAssertEqual(nearStart.first(where: { $0.index == 1 })?.position, 40)
+        let nearEnd = VideoTimelineStoryboardGeometry.stripSlots(
+            center: CGRect(x: 188, y: 0, width: 134, height: 75), trackWidth: trackWidth,
+            position: 100, duration: 130, skipInterval: 30, reversed: false
+        )
+        XCTAssertGreaterThan(nearEnd.filter { $0.index < 0 }.count, nearEnd.filter { $0.index > 0 }.count)
+        XCTAssertEqual(nearEnd.first(where: { $0.index == 1 })?.position, 130)
+        let outsideEnd = VideoTimelineStoryboardGeometry.stripSlots(
+            center: CGRect(x: 120, y: 0, width: 80, height: 45), trackWidth: trackWidth,
+            position: 101, duration: 130, skipInterval: 30, reversed: false
+        )
+        XCTAssertNil(outsideEnd.first(where: { $0.index == 1 })?.position)
+        let tinyTile = VideoTimelineStoryboardGeometry.stripSlots(
+            center: CGRect(x: 495, y: 0, width: 10, height: 10), trackWidth: 1_000,
+            position: 300, duration: 600, skipInterval: 30, reversed: false
+        )
+        XCTAssertEqual(tinyTile.map(\.index), Array(-4...4))
+    }
+
+    func testStoryboardFilmstripIsProfileLocalAndSingleIsTheLegacyDefault() {
+        let saved = Data("""
+        {"family":{"enabled":"true","pauseWhileScrubbing":"false","storyboardSizePercent":"60", "storyboardDistancePercent":"25", "storyboardFollowsPosition":"false"},
+         "guest":{"enabled":"true","storyboardMode":"full"}}
+        """.utf8)
+        var preferences = VideoPlaybackTimePreferences(data: saved)
+        let previous = preferences.layout(for: "family")
+        XCTAssertEqual(previous.storyboard.mode, .single)
+        XCTAssertEqual(preferences.layout(for: "guest").storyboard.mode, .single)
+        var changed = previous
+        changed.storyboard.mode = .strip
+        XCTAssertEqual(MoonbaseVideoTimeChoices(layout: changed), MoonbaseVideoTimeChoices(layout: previous))
+        preferences.set(changed, for: "family")
+        let restored = VideoPlaybackTimePreferences(data: preferences.data)
+        XCTAssertEqual(restored.layout(for: "family"), changed)
+        XCTAssertEqual(restored.layout(for: "guest").storyboard.mode, .single)
+        XCTAssertEqual(restored.layout(for: "family").storyboard.sizePercent, 60)
+        XCTAssertFalse(restored.layout(for: "family").storyboard.followsPosition)
+        XCTAssertFalse(restored.layout(for: "family").pauseWhileScrubbing)
+    }
+
 }

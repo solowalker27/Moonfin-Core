@@ -149,6 +149,18 @@ enum SiloStoryboardImages {
         return URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
     }()
 
+    static func filmstripPreview(_ croppedTile: CGImage) -> CGImage? {
+        // A crop can retain the full sheet backing it. Keep each small neighboring tile independent.
+        let scale = min(1, 480 / CGFloat(max(croppedTile.width, croppedTile.height)))
+        let width = max(1, Int(CGFloat(croppedTile.width) * scale))
+        let height = max(1, Int(CGFloat(croppedTile.height) * scale))
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.draw(croppedTile, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()
+    }
+
     static func load(_ tile: SiloStoryboard.Tile, isCurrent: @escaping @Sendable () async -> Bool) async throws -> CGImage {
         guard await isCurrent(), tile.expiresAt > .now, !Task.isCancelled else { throw CancellationError() }
         var request = URLRequest(url: tile.sheetURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)

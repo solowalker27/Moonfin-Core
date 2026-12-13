@@ -82,15 +82,18 @@ class ChapterFixture(EMBEDDED["EmbeddedFixture"]):
             if (not self.has_profile() or self.headers.get("X-Profile-Id") != "fixture-family"
                     or query != {"file_id": [file_id]}):
                 return self.json({"code": "wrong_file_or_profile"}, 403)
-            short = not self.server.storyboard_reads
+            short = not self.server.filmstrip and not self.server.storyboard_reads
             variant = "short" if short else "fresh"
             expiry = int(time()) + (20 if short else 600)
             self.server.storyboard_reads.append(file_id)
             self.server.storyboard_signatures[(file_id, variant)] = expiry
-        sheet_url = f"{SPRITES}{file_id}/hash/0.hash.jpg?exp={expiry}&sig={variant}"
-        return self.json({"file_id": file_id, "interval_ms": 100_000,
-                          "thumbnail_width": 120, "thumbnail_height": 68, "tile_columns": 2, "tile_rows": 1,
-                          "thumbnail_count": 2, "sheets": [{"index": 0, "url": sheet_url}],
+        sheet_count = len(self.server.storyboard_images[file_id])
+        columns = 3 if self.server.filmstrip else 2
+        return self.json({"file_id": file_id, "interval_ms": 30_000 if self.server.filmstrip else 100_000,
+                          "thumbnail_width": 120, "thumbnail_height": 68, "tile_columns": columns, "tile_rows": 1,
+                          "thumbnail_count": columns * sheet_count,
+                          "sheets": [{"index": index, "url": f"{SPRITES}{file_id}/hash/{index}.hash.jpg?exp={expiry}&sig={variant}"}
+                                     for index in range(sheet_count)],
                           "expires_at": datetime.fromtimestamp(expiry, timezone.utc).isoformat()})
 
     def storyboard_sprite(self, route):
@@ -99,16 +102,19 @@ class ChapterFixture(EMBEDDED["EmbeddedFixture"]):
             file_id = ALTERNATE if self.server.chapter_revision else "fixture-file"
             variant = query.get("sig", [None])[0]
             expiry = self.server.storyboard_signatures.get((file_id, variant))
-            scoped_route = f"{SPRITES}{file_id}/hash/0.hash.jpg"
-            if (expiry is None or expiry <= time() or route.path != scoped_route
+            sheets = self.server.storyboard_images[file_id]
+            index = next((i for i in range(len(sheets)) if route.path == f"{SPRITES}{file_id}/hash/{i}.hash.jpg"), None)
+            if (expiry is None or expiry <= time() or index is None
                     or query != {"exp": [str(expiry)], "sig": [variant]}
                     or any(key in self.headers for key in ("Authorization", "Cookie", "X-Profile-Id", "X-Profile-Token"))):
                 self.server.rejected_sprites += 1
                 return self.json({"code": "invalid_sprite_signature"}, 403)
-            self.server.sprite_reads.append(f"{file_id}/{variant}")
+            label = f"{file_id}/{variant}/{index}" if self.server.filmstrip else f"{file_id}/{variant}"
+            self.server.sprite_reads.append(label)
             capture_epoch = self.server.capture_epoch
-        self.response(200, self.server.storyboard_images[file_id], "image/jpeg")
-        if self.server.capture_device:
+            captures_ready = not self.server.filmstrip or sum(read.startswith(f"{file_id}/") for read in self.server.sprite_reads) == len(sheets)
+        self.response(200, sheets[index], "image/jpeg")
+        if self.server.capture_device and captures_ready:
             Thread(target=self.capture_storyboard_drag, args=(file_id, capture_epoch), daemon=True).start()
 
     def capture_storyboard_drag(self, file_id, epoch):
@@ -183,6 +189,7 @@ class ChapterFixture(EMBEDDED["EmbeddedFixture"]):
             "stream": {"url": f"{ROOT}/{revision}/main.m3u8?st=fixture-{revision}",
                        "container": "mpegts", "protocol": "hls"},
             "timeline": {"player_start_seconds": position - offset, "timeline_offset_seconds": offset},
+            **({"source": {"duration_seconds": 180}} if self.server.filmstrip else {}),
         }}, status)
 
 
@@ -296,11 +303,11 @@ class LocalReanchorFixture(ChapterFixture):
         }}, status)
 
 
-def sheet(first, second):
-    row = bytes(first) * 120 + bytes(second) * 120
+def sheet(*colors):
+    row = b"".join(bytes(color) * 120 for color in colors)
     return subprocess.run([
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pixel_format", "rgb24",
-        "-video_size", "240x68", "-i", "pipe:0", "-frames:v", "1", "-c:v", "mjpeg", "-f", "image2pipe", "pipe:1",
+        "-video_size", f"{120 * len(colors)}x68", "-i", "pipe:0", "-frames:v", "1", "-c:v", "mjpeg", "-f", "image2pipe", "pipe:1",
     ], input=row * 68, stdout=subprocess.PIPE, check=True).stdout
 
 
@@ -310,11 +317,14 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--storyboards", action="store_true")
     mode.add_argument("--local-reanchor", action="store_true")
+    parser.add_argument("--filmstrip", action="store_true", help="Use distinct adjacent tiles across two sheets per edition")
     parser.add_argument("--capture-device", help="Simulator to capture during a held inline storyboard drag")
     parser.add_argument("--media", type=Path)
     arguments = parser.parse_args()
     if arguments.capture_device and not arguments.storyboards:
         parser.error("--capture-device requires --storyboards")
+    if arguments.filmstrip and not arguments.storyboards:
+        parser.error("--filmstrip requires --storyboards")
     with TemporaryDirectory(prefix="silo-chapters-") as directory:
         hls = Path(directory)
         media = arguments.media or HERE.parent / "Resources" / "Demo.mp4"
@@ -346,6 +356,7 @@ def main():
             fixture.local_stops = []
             fixture.local_broken_reads = 0
             fixture.storyboards = arguments.storyboards
+            fixture.filmstrip = arguments.filmstrip
             fixture.storyboard_reads = []
             fixture.sprite_reads = []
             fixture.capture_device = arguments.capture_device
@@ -353,12 +364,23 @@ def main():
             fixture.captures = []
             fixture.storyboard_signatures = {}
             fixture.rejected_sprites = 0
-            fixture.storyboard_images = ({
-                "fixture-file": sheet((245, 10, 10), (10, 235, 10)),
-                ALTERNATE: sheet((10, 10, 240), (10, 10, 240)),
-            } if arguments.storyboards else {})
+            fixture.storyboard_images = {}
+            if arguments.filmstrip:
+                fixture.storyboard_images = {
+                    "fixture-file": (sheet((180, 100, 20), (130, 80, 20), (245, 235, 10)),
+                                     sheet((245, 10, 10), (10, 235, 10), (210, 100, 20))),
+                    ALTERNATE: (sheet((80, 10, 160), (20, 90, 130), (10, 235, 235)),
+                                sheet((10, 10, 240), (235, 10, 235), (120, 70, 205))),
+                }
+            elif arguments.storyboards:
+                fixture.storyboard_images = {
+                    "fixture-file": (sheet((245, 10, 10), (10, 235, 10)),),
+                    ALTERNATE: (sheet((10, 10, 240), (10, 10, 240)),),
+                }
             variable = "MOONFIN_SILO_CHAPTERS_FIXTURE_URL"
-            if arguments.capture_device:
+            if arguments.capture_device and arguments.filmstrip:
+                variable = "MOONFIN_SILO_STORYBOARD_STRIP_FIXTURE_URL"
+            elif arguments.capture_device:
                 variable = "MOONFIN_SILO_INLINE_STORYBOARD_FIXTURE_URL"
             elif arguments.storyboards:
                 variable = "MOONFIN_SILO_STORYBOARD_FIXTURE_URL"

@@ -459,6 +459,42 @@ actor SiloPlaybackSession {
     }
 
     func storyboardThumbnail(at sourceSeconds: Double, for plan: SiloPlaybackPlan) async throws -> CGImage? {
+        guard let storyboard = try await storyboardManifest(for: plan),
+              let tile = storyboard.tile(at: sourceSeconds, now: .now) else { return nil }
+        let image = try await storyboardSheet(for: tile, plan: plan)
+        guard tile.expiresAt > .now else { return nil }
+        return image.cropping(to: tile.rect)
+    }
+
+    func storyboardFilmstrip(at sourceSeconds: [Double], for plan: SiloPlaybackPlan) async throws -> [Double: CGImage] {
+        guard !sourceSeconds.isEmpty, sourceSeconds.count <= VideoTimelineStoryboardGeometry.maxStripNeighborsPerSide * 2,
+              let storyboard = try await storyboardManifest(for: plan) else { return [:] }
+        let requests = Set(sourceSeconds.filter(\.isFinite)).compactMap { position in
+            storyboard.tile(at: position, now: .now).map { (position: position, tile: $0) }
+        }
+        var groups = Dictionary(grouping: requests) { $0.tile.sheetURL }
+        let cachedGroup = spriteSheet.flatMap { groups.removeValue(forKey: $0.url) }
+        let batches = (cachedGroup.map { [$0] } ?? []) + Array(groups.values)
+        var previews: [Double: (image: CGImage, expiresAt: Date)] = [:]
+        for batch in batches {
+            guard let first = batch.first else { continue }
+            do {
+                try await requireStoryboardScope(plan)
+                let sheet = try await storyboardSheet(for: first.tile, plan: plan)
+                for request in batch where request.tile.expiresAt > .now {
+                    guard let crop = sheet.cropping(to: request.tile.rect),
+                          let frame = SiloStoryboardImages.filmstripPreview(crop) else { continue }
+                    previews[request.position] = (frame, request.tile.expiresAt)
+                }
+            } catch {
+                try await requireStoryboardScope(plan)
+            }
+        }
+        try await requireStoryboardScope(plan)
+        return previews.compactMapValues { $0.expiresAt > .now ? $0.image : nil }
+    }
+
+    private func storyboardManifest(for plan: SiloPlaybackPlan) async throws -> SiloStoryboard? {
         try await requireStoryboardScope(plan)
         guard let titleID else { return nil }
         if let unavailable = unavailableStoryboards[plan.fileID], unavailable > .now { return nil }
@@ -480,23 +516,21 @@ actor SiloPlaybackSession {
             storyboard = try SiloStoryboard(data: data, fileID: plan.fileID, server: client.baseURL, now: .now)
             storyboardByFileID[plan.fileID] = storyboard
         }
-        guard let tile = storyboard.tile(at: sourceSeconds, now: .now) else { return nil }
-        let image: CGImage
-        if let spriteSheet, spriteSheet.url == tile.sheetURL {
-            image = spriteSheet.image
-        } else {
-            image = try await SiloStoryboardImages.load(tile) { [weak self] in
-                guard let self else { return false }
-                do {
-                    try await self.requireStoryboardScope(plan)
-                    return true
-                } catch { return false }
-            }
-            try await requireStoryboardScope(plan)
-            spriteSheet = (tile.sheetURL, image)
+        return storyboard
+    }
+
+    private func storyboardSheet(for tile: SiloStoryboard.Tile, plan: SiloPlaybackPlan) async throws -> CGImage {
+        if let spriteSheet, spriteSheet.url == tile.sheetURL { return spriteSheet.image }
+        let image = try await SiloStoryboardImages.load(tile) { [weak self] in
+            guard let self else { return false }
+            do {
+                try await self.requireStoryboardScope(plan)
+                return true
+            } catch { return false }
         }
-        guard tile.expiresAt > .now else { return nil }
-        return image.cropping(to: tile.rect)
+        try await requireStoryboardScope(plan)
+        spriteSheet = (tile.sheetURL, image)
+        return image
     }
 
     private func requireStoryboardScope(_ plan: SiloPlaybackPlan) async throws {

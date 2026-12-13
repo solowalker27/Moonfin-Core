@@ -55,6 +55,19 @@ struct VideoPlaybackTimeLayout: Equatable {
     }
 }
 
+enum VideoTimelineStoryboardMode: String, CaseIterable, Identifiable {
+    case single, strip
+
+    var id: Self { self }
+
+    var title: LocalizedStringResource {
+        switch self {
+        case .single: LocalizedStringResource("Single Thumbnail")
+        case .strip: LocalizedStringResource("Filmstrip")
+        }
+    }
+}
+
 struct VideoTimelineStoryboardPreferences: Equatable {
     static let sizeRange = 10...100
     static let distanceRange = 0...100
@@ -62,15 +75,29 @@ struct VideoTimelineStoryboardPreferences: Equatable {
     var sizePercent: Int
     var distancePercent: Int
     var followsPosition: Bool
+    var mode: VideoTimelineStoryboardMode
 
-    init(sizePercent: Int = 30, distancePercent: Int = 0, followsPosition: Bool = true) {
+    init(sizePercent: Int = 30, distancePercent: Int = 0, followsPosition: Bool = true,
+         mode: VideoTimelineStoryboardMode = .single) {
         self.sizePercent = min(Self.sizeRange.upperBound, max(Self.sizeRange.lowerBound, sizePercent))
         self.distancePercent = min(Self.distanceRange.upperBound, max(Self.distanceRange.lowerBound, distancePercent))
         self.followsPosition = followsPosition
+        self.mode = mode
     }
 }
 
+struct VideoTimelineStoryboardStripSlot: Identifiable {
+    let index: Int
+    let frame: CGRect
+    let position: Double?
+
+    var id: Int { index }
+}
+
 enum VideoTimelineStoryboardGeometry {
+    static let stripOverflow: CGFloat = 16
+    static let maxStripNeighborsPerSide = 4
+
     static func frame(trackWidth: CGFloat, availableHeight: CGFloat, imageAspect: CGFloat,
                       seekFraction: Double, preferences: VideoTimelineStoryboardPreferences) -> CGRect? {
         guard trackWidth.isFinite, trackWidth > 0, availableHeight.isFinite, availableHeight > 0,
@@ -91,6 +118,27 @@ enum VideoTimelineStoryboardGeometry {
         let distance = CGFloat(min(100, max(0, preferences.distancePercent))) / 100
         return CGRect(x: left, y: distance * travel, width: width, height: height)
     }
+
+    static func stripSlots(center: CGRect, trackWidth: CGFloat, position: Double, duration: Double,
+                           skipInterval: Double, reversed: Bool) -> [VideoTimelineStoryboardStripSlot] {
+        guard trackWidth.isFinite, trackWidth > 0, center.width.isFinite, center.width > 0,
+              center.minX.isFinite, position.isFinite, duration.isFinite, duration >= 0,
+              skipInterval.isFinite, skipInterval > 0 else { return [] }
+        let step = center.width + 4
+        func count(available: CGFloat) -> Int {
+            Int(min(CGFloat(maxStripNeighborsPerSide), max(0, (available / step).rounded(.down) + 1)))
+        }
+        let left = count(available: center.minX + stripOverflow)
+        let right = count(available: trackWidth + stripOverflow - center.maxX)
+        return (-left...right).compactMap { offset in
+            let frame = center.offsetBy(dx: CGFloat(offset) * step, dy: 0)
+            guard frame.maxX > -stripOverflow, frame.minX < trackWidth + stripOverflow else { return nil }
+            let index = reversed ? -offset : offset
+            let seconds = ((position + Double(index) * skipInterval) * 1_000).rounded() / 1_000
+            let sample = seconds.isFinite && (0...duration).contains(seconds) ? seconds : nil
+            return VideoTimelineStoryboardStripSlot(index: index, frame: frame, position: sample)
+        }
+    }
 }
 
 struct VideoPlaybackTimePreferences {
@@ -109,7 +157,8 @@ struct VideoPlaybackTimePreferences {
         layout.storyboard = VideoTimelineStoryboardPreferences(
             sizePercent: saved["storyboardSizePercent"].flatMap(Int.init) ?? layout.storyboard.sizePercent,
             distancePercent: saved["storyboardDistancePercent"].flatMap(Int.init) ?? layout.storyboard.distancePercent,
-            followsPosition: saved["storyboardFollowsPosition"] != "false"
+            followsPosition: saved["storyboardFollowsPosition"] != "false",
+            mode: saved["storyboardMode"].flatMap(VideoTimelineStoryboardMode.init) ?? .single
         )
         for position in VideoPlaybackTimeLayout.Position.allCases {
             if let value = saved[position.rawValue].flatMap(VideoPlaybackTimeSlot.init) {
@@ -125,6 +174,7 @@ struct VideoPlaybackTimePreferences {
         fields[accountID, default: [:]]["storyboardSizePercent"] = String(layout.storyboard.sizePercent)
         fields[accountID, default: [:]]["storyboardDistancePercent"] = String(layout.storyboard.distancePercent)
         fields[accountID, default: [:]]["storyboardFollowsPosition"] = String(layout.storyboard.followsPosition)
+        fields[accountID, default: [:]]["storyboardMode"] = layout.storyboard.mode.rawValue
         for position in VideoPlaybackTimeLayout.Position.allCases {
             fields[accountID, default: [:]][position.rawValue] = layout[position].rawValue
         }

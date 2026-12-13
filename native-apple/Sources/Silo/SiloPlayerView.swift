@@ -983,10 +983,16 @@ private struct SiloPlayerView: View {
     }
 
     private var inlineStoryboardSource: VideoTimelineStoryboardSource? {
-        guard case .catalog = presentation, let planID = activePlan?.subtitleRevision else { return nil }
-        return VideoTimelineStoryboardSource(scope: planID) { position in
+        guard case .catalog = presentation, let plan = activePlan else { return nil }
+        let planID = plan.subtitleRevision
+        return VideoTimelineStoryboardSource(scope: planID, sourceDuration: plan.sourceDuration, thumbnail: { position in
             await storyboardPreview(at: position, planID: planID) { isTimelineDragging && canUseVideoTimeline }
-        }
+        }, filmstrip: { positions in
+            guard isTimelineDragging, canUseVideoTimeline, activePlan?.subtitleRevision == planID, let playback else { return [:] }
+            let images = (try? await playback.storyboardFilmstrip(at: positions, for: plan)) ?? [:]
+            guard !Task.isCancelled, isTimelineDragging, canUseVideoTimeline, activePlan?.subtitleRevision == planID else { return [:] }
+            return images
+        })
     }
 
     private func loadChapterChoices() async {

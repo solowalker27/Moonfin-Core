@@ -18,7 +18,9 @@ struct VideoTimelineStoryboardRequest: Hashable {
 
 struct VideoTimelineStoryboardSource {
     let scope: UUID
+    let sourceDuration: Double?
     let thumbnail: (Double) async -> CGImage?
+    let filmstrip: ([Double]) async -> [Double: CGImage]
 }
 
 struct VideoTimelineScrubActions {
@@ -65,6 +67,7 @@ private struct VideoPlaybackTimelineView: View {
     private static let trackInset: CGFloat = 16
     @Environment(\.locale) private var locale
     @Environment(\.layoutDirection) private var layoutDirection
+    private var skips = PlaybackSkipPreferences()
     @State private var target: Double?
     @State private var isEditing = false
     @State private var isSeeking = false
@@ -85,7 +88,7 @@ private struct VideoPlaybackTimelineView: View {
                 let request = VideoTimelineStoryboardRequest(scope: storyboard?.scope, isEditing: isEditing,
                                                              position: target, range: current.seekRange)
                 card(current, at: context.date)
-                    .overlay { storyboardPreview(for: request, in: current.seekRange) }
+                    .overlay { storyboardPreview(for: request, timeline: current) }
                     .task(id: request) {
                         guard let request, let storyboard else {
                             storyboardFrame = nil
@@ -132,23 +135,42 @@ private struct VideoPlaybackTimelineView: View {
     }
 
     @ViewBuilder
-    private func storyboardPreview(for request: VideoTimelineStoryboardRequest?, in range: ClosedRange<Double>) -> some View {
+    private func storyboardPreview(for request: VideoTimelineStoryboardRequest?, timeline: VideoPlaybackTimelineSample) -> some View {
         if let request, let storyboardFrame, storyboardFrame.request.canKeepVisible(during: request) {
             GeometryReader { geometry in
                 let previewTop = geometry.size.height + 8
+                let range = timeline.seekRange
                 let fraction = (request.position - range.lowerBound) / (range.upperBound - range.lowerBound)
+                let trackWidth = geometry.size.width - 2 * Self.trackInset
+                let reversed = layoutDirection == .rightToLeft
                 if let frame = VideoTimelineStoryboardGeometry.frame(
-                    trackWidth: geometry.size.width - 2 * Self.trackInset,
+                    trackWidth: trackWidth,
                     availableHeight: previewAreaHeight - previewTop,
                     imageAspect: CGFloat(storyboardFrame.image.height) / CGFloat(storyboardFrame.image.width),
-                    seekFraction: layoutDirection == .rightToLeft ? 1 - fraction : fraction,
+                    seekFraction: reversed ? 1 - fraction : fraction,
                     preferences: layout.storyboard
                 ) {
+                    if layout.storyboard.mode == .strip, storyboardFrame.request == request, let storyboard {
+                        let slots = VideoTimelineStoryboardGeometry.stripSlots(
+                            center: frame, trackWidth: trackWidth, position: request.position,
+                            duration: storyboard.sourceDuration ?? timeline.duration,
+                            skipInterval: Double(skips.forward.rawValue), reversed: reversed
+                        )
+                        VideoTimelineStoryboardStrip(request: request, slots: slots, source: storyboard)
+                            .frame(width: trackWidth + 2 * VideoTimelineStoryboardGeometry.stripOverflow, height: frame.height)
+                            .clipped()
+                            .position(x: Self.trackInset + trackWidth / 2, y: previewTop + frame.midY)
+                    }
                     Image(storyboardFrame.image, scale: 1, label: Text("Seek Preview"))
                         .resizable()
                         .scaledToFit()
                         .frame(width: frame.width, height: frame.height)
                         .clipShape(.rect(cornerRadius: 8))
+                        .overlay {
+                            if layout.storyboard.mode == .strip {
+                                RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor, lineWidth: 2)
+                            }
+                        }
                         .accessibilityIdentifier("playback.videoTimeline.storyboard")
                         .position(x: Self.trackInset + frame.midX, y: previewTop + frame.midY)
                         .onAppear {
@@ -225,6 +247,46 @@ private struct VideoPlaybackTimelineView: View {
     }
 }
 
+private struct VideoTimelineStoryboardStrip: View {
+    private struct Request: Hashable {
+        let center: VideoTimelineStoryboardRequest
+        let positions: [Double]
+    }
+
+    let request: VideoTimelineStoryboardRequest
+    let slots: [VideoTimelineStoryboardStripSlot]
+    let source: VideoTimelineStoryboardSource
+    @State private var loaded: (request: Request, images: [Double: CGImage])?
+
+    var body: some View {
+        let neighbors = slots.filter { $0.index != 0 }
+        let pending = Request(center: request, positions: neighbors.compactMap(\.position))
+        ZStack {
+            if let loaded, loaded.request == pending {
+                ForEach(neighbors) { slot in
+                    if let position = slot.position, let image = loaded.images[position] {
+                        Image(decorative: image, scale: 1)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: slot.frame.width, height: slot.frame.height)
+                            .clipShape(.rect(cornerRadius: 8))
+                            .position(x: VideoTimelineStoryboardGeometry.stripOverflow + slot.frame.midX,
+                                      y: slot.frame.height / 2)
+                    }
+                }
+            }
+        }
+        .task(id: pending) {
+            loaded = nil
+            guard !pending.positions.isEmpty else { return }
+            let images = await source.filmstrip(pending.positions)
+            guard !Task.isCancelled else { return }
+            loaded = (pending, images)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 struct VideoPlaybackTimeSettingsView: View {
     let accountID: String
     let canEdit: () -> Bool
@@ -269,6 +331,13 @@ struct VideoPlaybackTimeSettingsView: View {
 
     private var storyboardControls: some View {
         Group {
+            Picker("Trick Play", selection: selection(\.storyboard.mode)) {
+                ForEach(VideoTimelineStoryboardMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("settings.videoTimeline.storyboard.mode")
             storyboardPercentage(LocalizedStringResource("Preview Size"), value: selection(\.storyboard.sizePercent),
                                  range: VideoTimelineStoryboardPreferences.sizeRange,
                                  identifier: "settings.videoTimeline.storyboard.size")

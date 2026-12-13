@@ -5733,6 +5733,116 @@ final class SiloPlaybackUITests: XCTestCase {
     }
 
     @MainActor
+    func testSiloStoryboardFilmstripUsesAdjacentTilesAndRetiresThePreviousEdition() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_STORYBOARD_STRIP_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run the chapter fixture with --storyboards --filmstrip --capture-device.")
+        }
+        continueAfterFailure = false
+        let app = signIntoCredentialFixture(at: address)
+        tap(app.descendants(matching: .any)["silo.accountMenu"].firstMatch)
+        tap(app.buttons["silo.playback.settings"])
+        let settings = app.buttons["settings.playback.videoTimeline"]
+        for _ in 0..<5 where !settings.isHittable { app.swipeUp() }
+        tap(settings)
+        let enable = app.switches["settings.videoTimeline.enabled"]
+        XCTAssertTrue(enable.waitForExistence(timeout: 8))
+        if enable.value as? String != "1" {
+            let control = enable.switches.firstMatch
+            if control.exists && control.isHittable { control.tap() }
+            else { enable.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap() }
+        }
+        let expectedEnabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "1"), object: enable)
+        let enabled = await XCTWaiter.fulfillment(of: [expectedEnabled], timeout: 5)
+        XCTAssertEqual(enabled, .completed)
+
+        let mode = app.buttons["settings.videoTimeline.storyboard.mode"]
+        XCTAssertTrue(mode.waitForExistence(timeout: 6), "The Silo timeline needs a Single Thumbnail or Filmstrip choice.")
+        tap(mode)
+        XCTAssertTrue(app.buttons["Single Thumbnail"].waitForExistence(timeout: 5))
+        tap(app.buttons["Filmstrip"])
+        let follow = app.switches["settings.videoTimeline.storyboard.follow"]
+        for _ in 0..<4 where !follow.isHittable { app.swipeUp() }
+        XCTAssertTrue(follow.isHittable)
+        let control = follow.switches.firstMatch
+        if control.exists && control.isHittable { control.tap() }
+        else { follow.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap() }
+        let expectedCentered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "0"), object: follow)
+        let centered = await XCTWaiter.fulfillment(of: [expectedCentered], timeout: 5)
+        XCTAssertEqual(centered, .completed)
+        tap(app.navigationBars["Video Timeline"].buttons.firstMatch)
+        tap(app.navigationBars["Playback Settings"].buttons["Done"])
+
+        tap(app.buttons["silo.library.1"])
+        tap(app.buttons["silo.title.movie-fixture"])
+        tap(app.buttons["silo.play"])
+        let slider = app.sliders["playback.videoTimeline.slider"]
+        XCTAssertTrue(slider.waitForExistence(timeout: 12), app.debugDescription)
+        let nativePause = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", "Play/Pause", "Pause")).firstMatch
+        if !nativePause.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.6)).tap() }
+        XCTAssertTrue(nativePause.waitForExistence(timeout: 6) && nativePause.isHittable)
+        let track = revealSiloInlineSlider(in: app).frame
+        let inline = app.images["playback.videoTimeline.storyboard"]
+        let before = try await holdSiloInlineStoryboard(in: app, at: address, file: "fixture-file", startOfWindow: 81, target: 0.57)
+        for image in [before.early, before.late] {
+            XCTAssertEqual(try siloStripColorSamples(image, track: track, window: app.frame), [6, 4, 2],
+                           "The highlighted real title tile should be between its authored before and after tiles.")
+        }
+        XCTAssertLessThanOrEqual(abs(try videoFrameBrightness(before.early) - videoFrameBrightness(before.late)), 2)
+        XCTAssertTrue(inline.waitForNonExistence(timeout: 6))
+        let released = try XCTUnwrap(XCUIScreen.main.screenshot().image.cgImage)
+        XCTAssertEqual(try siloStripColorSamples(released, track: track, window: app.frame), [0, 0, 0])
+
+        if !nativePause.exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.6)).tap() }
+        XCTAssertTrue(nativePause.waitForExistence(timeout: 5) && nativePause.isHittable)
+        nativePause.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        tap(app.buttons["silo.playback.quality"])
+        tap(app.buttons["4 Mbps"])
+        XCTAssertTrue(slider.wait(for: \.isEnabled, toEqual: true, timeout: 15))
+        XCTAssertFalse(inline.exists, "The retired plan cannot leave its preview on the next edition.")
+        let after = try await holdSiloInlineStoryboard(in: app, at: address, file: "chapter-alternate", startOfWindow: 85, target: 0.43)
+        for image in [after.early, after.late] {
+            XCTAssertEqual(try siloStripColorSamples(image, track: track, window: app.frame), [3, 1, 5],
+                           "The next edition must show only its own three distinct tiles.")
+        }
+        XCTAssertTrue(inline.waitForNonExistence(timeout: 6))
+        let nextReleased = try XCTUnwrap(XCUIScreen.main.screenshot().image.cgImage)
+        XCTAssertEqual(try siloStripColorSamples(nextReleased, track: track, window: app.frame), [0, 0, 0])
+
+        struct Receipt: Decodable {
+            let manifests: [String]
+            let sprites: [String]
+            let rejectedSprites: Int
+        }
+        let (data, _) = try await URLSession.shared.data(from: address.appending(path: "fixture/storyboards"))
+        let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+        XCTAssertEqual(receipt.manifests, ["fixture-file", "chapter-alternate"])
+        XCTAssertEqual(Set(receipt.sprites), ["fixture-file/fresh/0", "fixture-file/fresh/1",
+                                              "chapter-alternate/fresh/0", "chapter-alternate/fresh/1"])
+        XCTAssertEqual(receipt.sprites.count, 4, "Each signed sheet should only be fetched once per authorized edition.")
+        XCTAssertEqual(receipt.rejectedSprites, 0)
+    }
+
+    @MainActor
+    private func siloStripColorSamples(_ frame: CGImage, track: CGRect, window: CGRect) throws -> [Int] {
+        let xScale = Double(frame.width) / window.width
+        let yScale = Double(frame.height) / window.height
+        return try [-95.0, 0, 95.0].map { offset in
+            let x = (track.midX - window.minX + offset) * xScale
+            let y = (track.midY - window.minY + 90) * yScale
+            let pixel = try XCTUnwrap(frame.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)))
+            var rgb = [UInt8](repeating: 0, count: 4)
+            try rgb.withUnsafeMutableBytes { bytes in
+                let context = try XCTUnwrap(CGContext(data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                                                      bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+                context.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            }
+            return (rgb[0] > 150 ? 4 : 0) + (rgb[1] > 150 ? 2 : 0) + (rgb[2] > 150 ? 1 : 0)
+        }
+    }
+
+    @MainActor
     private func greenSiloStoryboardBounds(_ frame: CGImage, window: CGRect) throws -> CGRect {
         let width = 160
         let height = max(1, Int(Double(width) * Double(frame.height) / Double(frame.width)))
