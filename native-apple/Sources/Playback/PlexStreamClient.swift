@@ -39,19 +39,33 @@ struct PlexStreamClient {
         let transcode = forceTranscoding || playback.maxStreamingBitrate != nil
         let session = UUID().uuidString
         if let selection = playback.trackSelection, selection.isExplicit {
-            guard !playback.isAudio, !playback.isLive, selection.audioIndex == nil, let source = selection.sourceID,
+            guard !playback.isAudio, !playback.isLive, let source = selection.sourceID,
                   source == playback.mediaSourceID, let partID = selection.plexPartID, partID > 0,
                   playback.serverKind == .plex, playback.serverURL == baseURL,
                   playback.deviceID == deviceID, playback.accessToken == token else {
-                throw PlaybackFailure("Plex could not confirm the requested subtitles for this version.")
+                throw PlaybackFailure("Plex could not confirm the requested tracks for this version.")
             }
             let media = try PlexCatalog.decodePlayback(data, preferredID: source, preplayItemID: playback.itemID)
             guard let part = media.parts.first, part.id == partID, let address = URLComponents(string: part.key),
                   address.query == nil, address.path.hasPrefix("/library/parts/\(partID)/") else {
                 throw PlaybackFailure("Plex did not return the selected media file.")
             }
+            let preferredAudio: PlexPreplayAudio.Choice?
+            if let audioID = selection.audioIndex {
+                guard !transcode else {
+                    throw PlaybackFailure("This Plex audio choice requires Direct Play. Select Automatic audio and try again.")
+                }
+                guard let requested = selection.plexAudioChoice, requested.id == audioID,
+                      part.preplayAudio?.choices.contains(requested) == true else {
+                    throw PlaybackFailure("The selected Plex audio is unavailable for this version. Select Automatic audio and try again.")
+                }
+                preferredAudio = requested
+            } else {
+                preferredAudio = nil
+            }
+            let localSubtitle = selection.subtitles == .automatic ? nil : selection.subtitles
             return try await resolvePart(0, of: media, playback: playback, logicalSessionID: session,
-                                         transcode: transcode, localSubtitleChoice: selection.subtitles)
+                                         transcode: transcode, localSubtitleChoice: localSubtitle, preferredAudio: preferredAudio)
         }
         let media = try await playbackMetadata(data, sourceID: playback.mediaSourceID)
         return try await resolvePart(media.partIndex(at: requestedPosition), of: media, playback: playback,
@@ -161,7 +175,8 @@ struct PlexStreamClient {
 
     func resolvePart(_ index: Int, of media: PlexCatalog.Playable, playback: PlaybackRequest,
                      logicalSessionID: String, transcode: Bool, replacementEncoderID: String? = nil,
-                     localSubtitleChoice: PlaybackSubtitleChoice? = nil) async throws -> PlaybackServer.Stream {
+                     localSubtitleChoice: PlaybackSubtitleChoice? = nil,
+                     preferredAudio: PlexPreplayAudio.Choice? = nil) async throws -> PlaybackServer.Stream {
         guard media.parts.indices.contains(index) else {
             throw PlaybackFailure("Plex did not provide the selected media part.")
         }
@@ -203,7 +218,8 @@ struct PlexStreamClient {
         return PlaybackServer.Stream(url: url, sourceID: media.sourceID, sessionID: logicalSessionID, liveStreamID: nil,
                                      runtime: runtime, method: transcode ? "Transcode" : "DirectPlay",
                                      externalSubtitles: externalSubtitles, preferredExternalSubtitle: preferredSubtitle,
-                                     usesPlexPreplaySubtitle: localSubtitleChoice != nil, plexMedia: media, partIndex: index, encoderSessionID: encoderID)
+                                     usesPlexPreplaySubtitle: localSubtitleChoice != nil, preferredPlexAudio: preferredAudio,
+                                     plexMedia: media, partIndex: index, encoderSessionID: encoderID)
     }
 
     func replacingBurnedSubtitle(_ id: Int?, in stream: PlaybackServer.Stream,

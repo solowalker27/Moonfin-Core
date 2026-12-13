@@ -223,6 +223,71 @@ final class NativeMediaTrackUITests: XCTestCase {
     }
 
     @MainActor
+    func testPlexPremiereAppliesTheSelectedEditionsActualAudioAndKeepsTheLocalCaption() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_PLEX_PREPLAY_AUDIO"] == "1",
+              let input = ProcessInfo.processInfo.environment["MOONFIN_PLEX_HOME_ACTIVITY_URL"],
+              let fixture = URL(string: input), fixture.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the authenticated Plex pre-play audio fixture and seeded simulator profile.")
+        }
+        struct Receipt: Decodable {
+            let parts: [String]
+            let captions: [Int]
+            let writes: [String]
+            let playing: [String: Int]
+            let unauthorized: [String]
+        }
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: fixture.appendingPathComponent("fixture/preplay-captions"))
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let profile = "plex|\(fixture.absoluteString)|plex-activity-viewer"
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
+                               "-preferredStartupAccount", profile, "-alwaysAuthenticateSavedProfiles", "NO",
+                               "-mergeOpenServerLibraries", "NO", "-maximumBitrate", "0", "-resumePlayback", "YES"]
+        app.launch()
+        tap(destination("Settings", in: app), in: app)
+        tap(app.descendants(matching: .any)["settings.detailStyle"].firstMatch, in: app)
+        tap(app.buttons["settings.detailStyle.style.premiere"], in: app)
+        tap(destination("Home", in: app), in: app)
+        tap(app.buttons["catalog.item.41"].firstMatch, in: app)
+        let version = app.descendants(matching: .any)["detail.premiere.version"].firstMatch
+        let audio = app.descendants(matching: .any)["detail.premiere.audio"].firstMatch
+        let subtitles = app.descendants(matching: .any)["detail.premiere.subtitles"].firstMatch
+        choose("1080", from: version, in: app)
+        try XCTUnwrap(audio.waitForExistence(timeout: 8) ? audio : nil, "Missing exact Plex pre-play Audio picker")
+        choose("Alternate Japanese", from: audio, in: app)
+        XCTAssertTrue(awaitSelection(on: audio, containing: "Alternate Japanese"))
+        choose("720", from: version, in: app)
+        XCTAssertTrue(audio.waitForNonExistence(timeout: 5), "Two indistinguishable English rows must remain Automatic")
+        choose("1080", from: version, in: app)
+        XCTAssertTrue(awaitSelection(on: audio, containing: "Automatic"))
+        choose("Alternate Japanese", from: audio, in: app)
+        choose("Alternate French", from: subtitles, in: app)
+        let draft = try await receipt()
+        XCTAssertTrue(draft.parts.isEmpty)
+        XCTAssertTrue(draft.captions.isEmpty)
+        XCTAssertTrue(draft.writes.isEmpty)
+        let play = app.buttons["detail.play"]
+        for _ in 0..<8 where !play.isHittable { app.swipeDown() }
+        tap(play, in: app)
+        let playerAudio = app.buttons["playback.audioTracks"]
+        XCTAssertTrue(playerAudio.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(awaitSelection(on: playerAudio, containing: "Japanese"))
+        XCTAssertTrue(app.staticTexts["Plex fixture French cue"].waitForExistence(timeout: 12), app.debugDescription)
+        let result = try await receipt()
+        XCTAssertEqual(Set(result.parts), ["420"])
+        XCTAssertEqual(result.captions, [94])
+        XCTAssertEqual(Double(try XCTUnwrap(result.playing["41"])), 17_000, accuracy: 2_000)
+        XCTAssertTrue(result.writes.isEmpty)
+        XCTAssertTrue(result.unauthorized.isEmpty)
+        let close = app.buttons["playback-close"]
+        if !close.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.53, dy: 0.42)).tap() }
+        tap(close, in: app)
+    }
+
+    @MainActor
     func testPlexPremiereAppliesOnlyTheSelectedEditionsLocalCaptionAndOff() async throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_PLEX_PREPLAY_CAPTIONS"] == "1",
               let input = ProcessInfo.processInfo.environment["MOONFIN_PLEX_HOME_ACTIVITY_URL"],

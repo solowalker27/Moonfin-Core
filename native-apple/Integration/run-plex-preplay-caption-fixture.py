@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Serve authenticated Plex editions and external captions for a per-play selection test."""
 
+import argparse
 import runpy
 import tempfile
 from http.server import ThreadingHTTPServer
@@ -15,7 +16,7 @@ MOVIE = BASE["RESUME"]
 PREFIX = BASE["BASE"]
 
 
-def captions():
+def captions(include_audio=False):
     def stream(identifier, index, title):
         return {"streamType": 3, "id": identifier, "index": index, "key": f"/library/streams/{identifier}",
                 "codec": "srt", "displayTitle": title}
@@ -24,9 +25,15 @@ def captions():
         return {"id": identifier, "container": "mp4", "videoResolution": resolution, "duration": BASE["DURATION"],
                 "Part": [{"id": part, "key": f"/library/parts/{part}/fixture.mp4", "Stream": streams}]}
 
-    return [version(411, 410, "720", [stream(90, 4, "Standard English")]),
-            version(421, 420, "1080", [stream(94, 7, "Alternate French"),
-                                       {"streamType": 3, "id": 71, "index": 3, "codec": "mov_text", "selected": True}])]
+    def audio(identifier, index, title, language):
+        return {"streamType": 2, "id": identifier, "index": index, "codec": "aac", "displayTitle": title,
+                "languageCode": language}
+
+    standard_audio = [audio(51, 1, "Primary English", "eng"), audio(52, 2, "English Commentary", "en")] if include_audio else []
+    alternate_audio = [audio(61, 1, "Alternate English", "eng"), audio(62, 2, "Alternate Japanese", "jpn")] if include_audio else []
+    return [version(411, 410, "720", standard_audio + [stream(90, 4, "Standard English")]),
+            version(421, 420, "1080", alternate_audio + [stream(94, 7, "Alternate French"),
+                                                         {"streamType": 3, "id": 71, "index": 3, "codec": "mov_text", "selected": True}])]
 
 
 class PreplayCaptions(BASE["PlexHomeActivity"]):
@@ -40,7 +47,7 @@ class PreplayCaptions(BASE["PlexHomeActivity"]):
         if route.path == PREFIX + "/library/metadata/41":
             if not self.authorized_plex():
                 return self.reply(401)
-            return self.container([{**MOVIE, "Media": captions()}])
+            return self.container([{**MOVIE, "Media": captions(self.server.include_audio)}])
         if route.path in (PREFIX + "/library/streams/90", PREFIX + "/library/streams/94"):
             if not self.authorized_plex() or route.query:
                 return self.reply(401)
@@ -72,9 +79,13 @@ class PreplayCaptions(BASE["PlexHomeActivity"]):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--audio", action="store_true", help="Advertise exact pre-play audio rows for the generated original.")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="plex-preplay-captions-") as directory:
         with ThreadingHTTPServer(("127.0.0.1", 0), PreplayCaptions) as server:
             server.movie = TRACKS["fixture_media"](Path(directory))
+            server.include_audio = args.audio
             server.lock = Lock()
             server.activity = [MOVIE]
             server.playing = {}

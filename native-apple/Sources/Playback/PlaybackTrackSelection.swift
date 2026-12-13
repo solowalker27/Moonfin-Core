@@ -17,6 +17,7 @@ enum PlaybackSubtitleChoice: Hashable, Sendable {
 struct PlaybackTrackSelection: Hashable, Sendable {
     private(set) var sourceID: String?
     var plexPartID: Int?
+    var plexAudioChoice: PlexPreplayAudio.Choice?
     var audioIndex: Int?
     var subtitles = PlaybackSubtitleChoice.automatic
 
@@ -27,6 +28,7 @@ struct PlaybackTrackSelection: Hashable, Sendable {
         guard sourceID != next else { return }
         sourceID = next
         plexPartID = nil
+        plexAudioChoice = nil
         audioIndex = nil
         subtitles = .automatic
     }
@@ -34,7 +36,10 @@ struct PlaybackTrackSelection: Hashable, Sendable {
     func validated(for id: String?, audio: [Int], subtitles subtitleIndices: [Int]) -> Self? {
         guard let id, sourceID == id else { return nil }
         var selection = self
-        if let audioIndex, audioIndex < 0 || !audio.contains(audioIndex) { selection.audioIndex = nil }
+        if let audioIndex, audioIndex < 0 || !audio.contains(audioIndex) {
+            selection.audioIndex = nil
+            selection.plexAudioChoice = nil
+        }
         if case .track(let index) = subtitles, index < 0 || !subtitleIndices.contains(index) {
             selection.subtitles = .automatic
         }

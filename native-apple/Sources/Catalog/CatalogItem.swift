@@ -44,6 +44,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
         var chapters: [MediaChapterEntry]?
         var downloadItemID: String?
         var plexPreplayCaptions: PlexPreplayCaptions? = nil
+        var plexPreplayAudio: PlexPreplayAudio? = nil
 
         enum CodingKeys: String, CodingKey {
             case id = "Id", name = "Name", container = "Container", runtimeTicks = "RunTimeTicks"

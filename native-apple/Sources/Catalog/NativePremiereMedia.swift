@@ -24,6 +24,7 @@ struct NativeTitleMediaDetails {
     let size: Int64?
     let tracks: [PlaybackInformation.Track]
     let plexPreplayCaptions: PlexPreplayCaptions?
+    let plexPreplayAudio: PlexPreplayAudio?
 
     var video: [PlaybackInformation.Track] { tracks.filter { $0.kind == .video } }
     var audio: [PlaybackInformation.Track] { tracks.filter { $0.kind == .audio } }
@@ -36,6 +37,7 @@ struct NativeTitleMediaDetails {
         let information = source?.mediaInformation
         self.sourceID = source?.id
         plexPreplayCaptions = source?.plexPreplayCaptions
+        plexPreplayAudio = source?.plexPreplayAudio
         sourceName = Self.nonempty(source?.name)
         container = Self.nonempty(information?.container ?? source?.container)?.uppercased()
         bitRate = information?.bitRate
@@ -43,7 +45,7 @@ struct NativeTitleMediaDetails {
         let sourceTracks = information?.tracks ?? []
         tracks = sourceTracks.isEmpty && source?.id == primary?.id ? item.mediaStreams?.tracks ?? [] : sourceTracks
         guard sourceName != nil || container != nil || bitRate != nil || size != nil || !tracks.isEmpty
-                || plexPreplayCaptions != nil else { return nil }
+                || plexPreplayCaptions != nil || plexPreplayAudio != nil else { return nil }
     }
 
     private static func nonempty(_ value: String?) -> String? {
@@ -100,7 +102,8 @@ struct NativePremiereMediaSections<Version: View>: View {
     @Environment(\.locale) private var locale
 
     var body: some View {
-        if showsVersions || details?.audio.isEmpty == false || details?.subtitles.isEmpty == false || details?.plexPreplayCaptions != nil {
+        if showsVersions || details?.audio.isEmpty == false || details?.subtitles.isEmpty == false
+            || details?.plexPreplayCaptions != nil || details?.plexPreplayAudio != nil {
             section("Audio and Subtitles", id: "tracks") {
                 VStack(alignment: .leading, spacing: 14) {
                     version
@@ -129,8 +132,9 @@ struct NativePremiereMediaSections<Version: View>: View {
     }
 
     @ViewBuilder private var trackPickers: some View {
-        if let trackSelection, let details, let captions = details.plexPreplayCaptions {
-            NativePlaybackTrackPickers(audio: [], subtitles: captions.choices.map { .init(id: $0.id, title: $0.title) },
+        if let trackSelection, let details, details.plexPreplayCaptions != nil || details.plexPreplayAudio != nil {
+            NativePlaybackTrackPickers(audio: details.plexPreplayAudio?.choices.map { .init(id: $0.id, title: $0.title) } ?? [],
+                                       subtitles: details.plexPreplayCaptions?.choices.map { .init(id: $0.id, title: $0.title) } ?? [],
                                        selection: trackSelection, accessibilityPrefix: "detail.premiere")
         } else if let trackSelection, let details {
             NativePlaybackTrackPickers(audio: details.audio.map { .init(id: $0.id, title: trackDescription($0).title) },

@@ -26,6 +26,7 @@ enum PlexCatalog {
             let key: String
             let offset: Double
             var subtitles: [PlexSubtitleStream] = []
+            var preplayAudio: PlexPreplayAudio?
             var id: Int?
             var size: Int64?
         }
@@ -370,11 +371,12 @@ enum PlexCatalog {
             throw PlaybackFailure("Chromecast supports Plex titles stored in one media file.")
         }
         if preplayItemID != nil, parts.count != 1 {
-            throw PlaybackFailure("Plex pre-play subtitles require a title stored in one media file.")
+            throw PlaybackFailure("Plex pre-play track choices require one media file.")
         }
         if parts.count == 1 {
             let runtime = (source.duration ?? item.duration ?? first.duration).map { Double($0) / 1_000 }
-            let part = Playable.Part(key: first.key, offset: 0, subtitles: first.subtitles, id: first.id, size: first.size)
+            let part = Playable.Part(key: first.key, offset: 0, subtitles: first.subtitles, preplayAudio: first.preplayAudio,
+                                     id: first.id, size: first.size)
             return Playable(sourceID: source.id.map(String.init), parts: [part], runtime: runtime, mediaIndex: index)
         }
 
@@ -607,6 +609,7 @@ enum PlexCatalog {
                     if ["Movie", "Episode"].contains(itemType), media?.filter({ $0.id == id }).count == 1,
                        let parts = source.parts, parts.count == 1, let part = parts.first, let partID = part.id, partID > 0 {
                         mapped.plexPreplayCaptions = PlexSubtitleStream.preplayCaptions(partID: partID, streams: part.subtitles)
+                        mapped.plexPreplayAudio = part.preplayAudio
                     }
                     return mapped
                 }, playlistEntryID: playlistItemID?.value, parentID: parentRatingKey,
@@ -675,6 +678,7 @@ enum PlexCatalog {
         let duration: Int64?
         let size: Int64?
         let subtitles: [PlexSubtitleStream]
+        let preplayAudio: PlexPreplayAudio?
 
         enum CodingKeys: String, CodingKey {
             case id, key, duration, size
@@ -690,6 +694,13 @@ enum PlexCatalog {
                 ?? (try? fields.decode(String.self, forKey: .size)).flatMap(Int64.init)
             size = bytes.flatMap { $0 > 0 ? $0 : nil }
             subtitles = (try? fields.decode([PlexSubtitleStream].self, forKey: .streams)) ?? []
+            if let id, id > 0, let address = URLComponents(string: key),
+               ["mp4", "m4v", "mov"].contains((address.path as NSString).pathExtension.lowercased()),
+               let streams = try? fields.decode([PlexAudioStream].self, forKey: .streams) {
+                preplayAudio = PlexAudioStream.preplayAudio(partID: id, streams: streams)
+            } else {
+                preplayAudio = nil
+            }
         }
     }
 
@@ -703,4 +714,58 @@ enum PlexCatalog {
 
 private extension String {
     var isPlexNumber: Bool { !isEmpty && utf8.allSatisfy { (48...57).contains($0) } }
+}
+
+struct PlexPreplayAudio: Hashable, Sendable {
+    struct Choice: Identifiable, Hashable, Sendable {
+        let id: Int
+        let title: String
+        let language: String
+    }
+
+    let partID: Int
+    let choices: [Choice]
+}
+
+private struct PlexAudioStream: Decodable {
+    private let isAudio: Bool
+    private let id: Int?
+    private let language: String?
+    private let title: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case streamType, id, languageTag, languageCode, displayTitle, title, language, key, embeddedInVideo
+    }
+
+    init(from decoder: Decoder) throws {
+        let fields = try? decoder.container(keyedBy: CodingKeys.self)
+        func integer(_ key: CodingKeys) -> Int? {
+            guard let fields else { return nil }
+            return (try? fields.decode(Int.self, forKey: key)) ?? (try? fields.decode(String.self, forKey: key)).flatMap(Int.init)
+        }
+        func string(_ key: CodingKeys) -> String? {
+            guard let fields, let value = try? fields.decode(String.self, forKey: key)
+                .trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
+            return value
+        }
+        isAudio = integer(.streamType) == 2 && fields?.contains(.key) == false && fields?.contains(.embeddedInVideo) == false
+        id = integer(.id).flatMap { $0 > 0 ? $0 : nil }
+        language = [string(.languageTag), string(.languageCode)].lazy.compactMap {
+            PlaybackEpisodeTrackIdentity(language: $0, title: nil)?.language
+        }.first
+        title = string(.displayTitle) ?? string(.title) ?? string(.language)
+    }
+
+    static func preplayAudio(partID: Int, streams: [Self]) -> PlexPreplayAudio? {
+        let audio = streams.filter(\.isAudio)
+        guard audio.count > 1 else { return nil }
+        let languages = Dictionary(grouping: audio.compactMap(\.language), by: { $0 }).mapValues(\.count)
+        let ids = Dictionary(grouping: audio.compactMap(\.id), by: { $0 }).mapValues(\.count)
+        let choices = audio.compactMap { stream -> PlexPreplayAudio.Choice? in
+            guard let id = stream.id, ids[id] == 1, let language = stream.language, languages[language] == 1 else { return nil }
+            let title = stream.title ?? Locale.current.localizedString(forLanguageCode: language) ?? language
+            return .init(id: id, title: title, language: language)
+        }
+        return choices.isEmpty ? nil : PlexPreplayAudio(partID: partID, choices: choices)
+    }
 }

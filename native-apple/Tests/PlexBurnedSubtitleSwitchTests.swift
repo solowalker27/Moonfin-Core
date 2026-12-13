@@ -79,6 +79,92 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
         }
     }
 
+    func testPremiereMapsExactSingleFilePlexAudioAndOmitsAmbiguousLanguages() throws {
+        let item = try XCTUnwrap(PlexCatalog.decodePage(Self.preplayMetadata(), endpoint: .detail("42")).items.first)
+        XCTAssertNil(item.mediaSources?.first?.plexPreplayAudio)
+        let available = try XCTUnwrap(item.mediaSources?.last?.plexPreplayAudio)
+        XCTAssertEqual(available.partID, 102)
+        XCTAssertEqual(available.choices.map(\.id), [81, 82])
+        XCTAssertEqual(available.choices.map(\.language), ["en", "ja"])
+        XCTAssertEqual(item.mediaSources?.last?.plexPreplayCaptions?.choices.map(\.id), [94])
+    }
+
+    func testPremiereVerifiesTheExactAudioPartAndCaptionWithoutPlanningHLSOrWritingPreferences() async throws {
+        let fixture = PreplayFixture()
+        let client = makePreplayClient(fixture)
+        var request = preplayRequest(.track(94))
+        request.trackSelection?.audioIndex = 82
+        request.trackSelection?.plexAudioChoice = .init(id: 82, title: "Alternate Japanese", language: "ja")
+        let original = try await client.resolve(request, forceTranscoding: false, initialTime: 12)
+        XCTAssertEqual(original.sourceID, "17")
+        XCTAssertEqual(original.plexPart?.id, 102)
+        XCTAssertEqual(original.partOffset, 0)
+        XCTAssertEqual(original.usesPlexPreplaySubtitle, true)
+        XCTAssertEqual(original.preferredExternalSubtitle, 6)
+        XCTAssertEqual(original.preferredPlexAudio?.id, 82)
+        XCTAssertEqual(original.method, "DirectPlay")
+        XCTAssertEqual(original.url.path, "/plex/library/parts/102/file.mp4")
+        XCTAssertNil(Self.query(original.url)["audioStreamID"])
+        XCTAssertNil(Self.query(original.url)["subtitleStreamID"])
+
+        for (stale, forced) in [(false, true), (true, false)] {
+            var invalid = request
+            if stale { invalid.trackSelection?.plexAudioChoice = .init(id: 82, title: "Changed track", language: "en") }
+            do {
+                _ = try await client.resolve(invalid, forceTranscoding: forced)
+                XCTFail("A stale or HLS audio draft cannot be ignored.")
+            } catch is PlaybackFailure { }
+        }
+        let reads = await fixture.calls
+        XCTAssertEqual(reads.map(\.path), Array(repeating: "/plex/library/metadata/42", count: 3))
+        XCTAssertTrue(reads.allSatisfy { $0.method == "GET" && $0.authenticated })
+    }
+
+    @MainActor
+    func testPremierePlexStartsTheActualJapaneseAudioWithLocalCaptionAtOriginalResumeTime() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["MOONFIN_PLEX_PREPLAY_AUDIO"] == "1",
+              let address = env["MOONFIN_PLEX_HOME_ACTIVITY_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1" else { throw XCTSkip("Run with the signed Plex pre-play audio fixture.") }
+        var choice = PlaybackTrackSelection()
+        choice.changeSource(to: "421")
+        choice.plexPartID = 420
+        choice.audioIndex = 62
+        choice.plexAudioChoice = .init(id: 62, title: "Alternate Japanese", language: "ja")
+        choice.subtitles = .track(94)
+        let request = PlaybackRequest(title: "Fixture", itemID: "41", serverURL: address, userID: "plex-activity-viewer",
+                                       authorization: "", accessToken: "plex-home-activity-viewer-token", usesJellyfinEDL: false,
+                                       resumeTicks: 170_000_000, mediaSourceID: "421", deviceID: "plex-home-activity",
+                                       serverKind: .plex, trackSelection: choice)
+        let playback = NativePlayerSession(request: request, startsPaused: true)
+        defer { playback.stop() }
+        await playback.start()
+        if let prompt = playback.prompt { throw PlaybackFailure(prompt.message) }
+        let item = try XCTUnwrap(playback.player.currentItem)
+        let group = try await item.asset.loadMediaSelectionGroup(for: .audible)
+        let audio = try XCTUnwrap(group)
+        XCTAssertEqual(item.currentMediaSelection.selectedMediaOption(in: audio)?.extendedLanguageTag, "ja")
+        XCTAssertEqual(playback.selectedExternalSubtitle, 7)
+        let start = playback.player.currentTime().seconds
+        XCTAssertEqual(start, 17, accuracy: 0.3)
+        playback.player.play()
+        let deadline = ContinuousClock.now + .seconds(8)
+        while playback.player.currentTime().seconds < start + 0.2 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertGreaterThanOrEqual(playback.player.currentTime().seconds, start + 0.2)
+        XCTAssertEqual(item.currentMediaSelection.selectedMediaOption(in: audio)?.extendedLanguageTag, "ja")
+        XCTAssertEqual(playback.selectedExternalSubtitle, 7)
+
+        await playback.stopAndWaitForReporting()
+        await playback.start(transcode: true)
+        guard case .playback(let message, false) = playback.prompt else {
+            return XCTFail("The explicit audio choice must leave a recoverable Direct Play error.")
+        }
+        XCTAssertTrue(message.contains("Automatic audio"))
+        XCTAssertNil(playback.player.currentItem)
+    }
+
     func testPremiereMapsOnlyUniqueAuthorizedLocalCaptionIDsForEachPlexEdition() throws {
         let item = try XCTUnwrap(PlexCatalog.decodePage(Self.preplayMetadata(), endpoint: .detail("42")).items.first)
         XCTAssertEqual(item.mediaSources?.first?.plexPreplayCaptions?.partID, 100)
@@ -181,8 +267,14 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
         Data("""
         {"MediaContainer":{"Metadata":[{"ratingKey":"42","type":"movie","title":"Fixture","Media":[
           {"id":16,"Part":[{"id":100,"key":"/library/parts/100/file.mp4","Stream":[
+            {"streamType":2,"index":1,"id":75,"languageCode":"eng","displayTitle":"Primary English"},
+            {"streamType":2,"index":2,"id":76,"languageCode":"en","displayTitle":"English Commentary"},
             {"streamType":3,"index":2,"id":73,"key":"/library/streams/73.srt","codec":"srt","displayTitle":"Standard"}]}]},
           {"id":17,"Part":[{"id":102,"key":"/library/parts/102/file.mp4","Stream":[
+            {"streamType":2,"index":1,"id":81,"languageCode":"eng","displayTitle":"Alternate English"},
+            {"streamType":2,"index":2,"id":82,"languageCode":"jpn","displayTitle":"Alternate Japanese"},
+            {"streamType":2,"index":4,"id":83,"languageCode":"spa","displayTitle":"Spanish"},
+            {"streamType":2,"index":5,"id":84,"languageCode":"es","displayTitle":"Spanish Commentary"},
             {"streamType":3,"index":3,"id":71,"codec":"srt","displayTitle":"Saved embedded","selected":true},
             {"streamType":3,"index":6,"id":94,"key":"/library/streams/94","codec":"srt","displayTitle":"Alternate French"},
             {"streamType":3,"index":7,"id":95,"key":"/library/streams/99","codec":"srt","displayTitle":"Mismatched"},

@@ -160,17 +160,12 @@ struct MediaDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .task(id: item.id) { await load() }
-        .onChange(of: item.id) {
-            trackSelection = PlaybackTrackSelection()
-            trackSelection.changeSource(to: premiereSourceDetails?.sourceID)
-        }
+        .onChange(of: item.id) { resetTrackSelection() }
         .onChange(of: premiereSourceDetails?.sourceID, initial: true) { _, sourceID in
             trackSelection.changeSource(to: sourceID)
         }
-        .onChange(of: premiereSourceDetails?.plexPreplayCaptions) {
-            trackSelection = PlaybackTrackSelection()
-            trackSelection.changeSource(to: premiereSourceDetails?.sourceID)
-        }
+        .onChange(of: premiereSourceDetails?.plexPreplayCaptions) { resetTrackSelection() }
+        .onChange(of: premiereSourceDetails?.plexPreplayAudio) { resetTrackSelection() }
         .onChange(of: detailStyle) {
             titleSectionSelection = NativeTitleSectionSelection()
             titleSectionSelection.update(visibleTitleSections)
@@ -407,7 +402,13 @@ struct MediaDetailView: View {
     private var canChoosePlaybackTracks: Bool {
         guard current.isPlayable, !kidsModePolicy.enabled, syncPlay?.group == nil,
               premiereSourceDetails?.sourceID?.isEmpty == false, let kind = catalog.server?.session.kind else { return false }
-        return kind == .jellyfin || kind == .emby || (kind == .plex && premiereSourceDetails?.plexPreplayCaptions != nil)
+        let offersPlexTracks = premiereSourceDetails?.plexPreplayCaptions != nil || premiereSourceDetails?.plexPreplayAudio != nil
+        return kind == .jellyfin || kind == .emby || (kind == .plex && offersPlexTracks)
+    }
+
+    private func resetTrackSelection() {
+        trackSelection = PlaybackTrackSelection()
+        trackSelection.changeSource(to: premiereSourceDetails?.sourceID)
     }
 
     private var hasPremiereSections: Bool {
@@ -949,10 +950,13 @@ struct MediaDetailView: View {
         selected.preferredMediaSourceID = mediaSourceID
         if canChoosePlaybackTracks, let details = premiereSourceDetails {
             let captions = details.plexPreplayCaptions
-            let audio = captions == nil ? details.audio.map(\.id) : []
-            let subtitles = captions?.choices.map(\.id) ?? details.subtitles.map(\.id)
+            let plexAudio = details.plexPreplayAudio
+            let isPlex = catalog.server?.session.kind == .plex
+            let audio = isPlex ? plexAudio?.choices.map(\.id) ?? [] : details.audio.map(\.id)
+            let subtitles = isPlex ? captions?.choices.map(\.id) ?? [] : details.subtitles.map(\.id)
             if var choices = trackSelection.validated(for: details.sourceID, audio: audio, subtitles: subtitles) {
-                choices.plexPartID = captions?.partID
+                choices.plexPartID = plexAudio?.partID ?? captions?.partID
+                choices.plexAudioChoice = plexAudio?.choices.first { $0.id == choices.audioIndex }
                 selected.preferredMediaSourceID = choices.sourceID
                 selected.preferredTrackSelection = choices
             }
