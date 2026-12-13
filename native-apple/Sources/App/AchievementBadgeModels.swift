@@ -303,6 +303,53 @@ struct AchievementMessageConversation: Decodable, Sendable {
     }
 }
 
+struct AchievementConversationMessages: Decodable, Sendable {
+    let messages: [AchievementConversationMessage]
+    let serverCount: Int
+
+    private enum CodingKeys: String, CodingKey { case messages = "Messages" }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let entries = try values.decode([AchievementDecodedRow<AchievementConversationMessage>].self, forKey: .messages)
+        serverCount = entries.count
+        var seen = Set<String>()
+        messages = entries.compactMap(\.value).filter { seen.insert($0.id).inserted }
+    }
+}
+
+struct AchievementConversationMessage: Decodable, Identifiable, Sendable {
+    let id: String
+    let threadID: String
+    let senderID: String
+    let text: String
+    let sentAt: Date?
+    let hasPhoto: Bool
+    let hasRecommendation: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case id, threadID = "conversationId", senderID = "fromUserId", text, sentAt, attachmentId, itemId
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        threadID = try values.decode(String.self, forKey: .threadID)
+        guard AchievementDirectoryPerson.isValid(id), AchievementDirectoryPerson.isValid(threadID) else {
+            throw DecodingError.dataCorruptedError(forKey: .id, in: values, debugDescription: "Invalid message or conversation ID.")
+        }
+        senderID = AchievementFriendRequest.key(for: (try? values.decode(String.self, forKey: .senderID)) ?? "")
+        text = (try? values.decode(String.self, forKey: .text)) ?? ""
+        if let timestamp = try? values.decode(String.self, forKey: .sentAt) {
+            sentAt = try? Date.ISO8601FormatStyle(includingFractionalSeconds: timestamp.contains(".")).parse(timestamp)
+        } else {
+            sentAt = nil
+        }
+        hasPhoto = (try? values.decode(String.self, forKey: .attachmentId))?.isEmpty == false
+        hasRecommendation = (try? values.decode(String.self, forKey: .itemId))?.isEmpty == false
+    }
+}
+
 struct AchievementDirectoryPerson: Decodable, Equatable, Identifiable, Sendable {
     let userID: String
     let name: String

@@ -48,6 +48,7 @@ final class AchievementFriendsUITests: XCTestCase {
         var threadReads: [String]
         var messageReads: [String]
         var threadFinished: Bool
+        var historyLimits: [Int]
         var writes: [String]
     }
 
@@ -91,6 +92,55 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertEqual(updated.friendAccepts, ["POST /Plugins/AchievementBadges/users/viewer/friends/margaret/accept"])
         XCTAssertEqual(updated.friendReads, Array(repeating: "GET /Plugins/AchievementBadges/users/viewer/friends", count: 2))
         XCTAssertTrue(updated.writes.isEmpty)
+    }
+
+    func testConversationHistoryRequiresConfirmationMasksSendersAndLoadsEarlierMessages() async throws {
+        let root = try fixture("HISTORY")
+        let app = openAchievements(at: root.absoluteString)
+        try openFriends(in: app)
+        try openInbox(in: app)
+        let group = app.buttons["achievements.messages.thread." + String(repeating: "2", count: 32)].firstMatch
+        XCTAssertTrue(group.waitForExistence(timeout: 8), app.debugDescription)
+        group.tap()
+        XCTAssertTrue(app.navigationBars["Film Club"].waitForExistence(timeout: 8))
+        let unread = row("achievements.messages.unread", in: app)
+        XCTAssertTrue(unread.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(unread.label.contains("4"))
+        let open = app.buttons["achievements.messages.openHistory"].firstMatch
+        reveal(open, in: app)
+        try XCTUnwrap(open.isHittable ? open : nil, "Missing Open History and Mark as Read control").tap()
+        let confirmation = app.alerts["Open history and mark as read?"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 6))
+        confirmation.buttons["Cancel"].tap()
+        let cancelled = try await receipt(at: root)
+        XCTAssertTrue(cancelled.historyLimits.isEmpty)
+        XCTAssertTrue(cancelled.messageReads.isEmpty)
+        open.tap()
+        confirmation.buttons["Open History"].tap()
+        XCTAssertTrue(app.navigationBars["History"].waitForExistence(timeout: 8))
+        let latest = app.staticTexts["Visible recent fixture message"].firstMatch
+        XCTAssertTrue(latest.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Blocked account"].exists)
+        XCTAssertTrue(app.staticTexts["Unknown participant"].exists)
+        XCTAssertFalse(app.staticTexts["Blocked fixture body"].exists)
+        XCTAssertFalse(app.staticTexts["Hidden fixture body"].exists)
+        XCTAssertFalse(app.staticTexts["Untrusted sender name"].exists)
+        let earlier = app.buttons["achievements.messages.loadEarlier"].firstMatch
+        XCTAssertTrue(earlier.isHittable, app.debugDescription)
+        earlier.tap()
+        XCTAssertTrue(earlier.waitForNonExistence(timeout: 8))
+        let oldest = app.staticTexts["Earlier fixture message"].firstMatch
+        reveal(oldest, in: app, upwards: false)
+        XCTAssertTrue(oldest.exists, app.debugDescription)
+        back("Film Club", in: app)
+        XCTAssertTrue(unread.waitForExistence(timeout: 8))
+        XCTAssertTrue(unread.label.contains("1"), app.debugDescription)
+        let completed = try await receipt(at: root)
+        XCTAssertEqual(completed.historyLimits, [200, 300])
+        XCTAssertGreaterThanOrEqual(completed.inboxReads.count, 3)
+        XCTAssertTrue(completed.messageReads.isEmpty)
+        XCTAssertTrue(completed.genericUserReads.isEmpty)
+        XCTAssertTrue(completed.writes.isEmpty)
     }
 
     // Translates the inbox preview and unread behavior from Flutter's chats

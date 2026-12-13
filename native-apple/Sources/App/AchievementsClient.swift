@@ -31,7 +31,7 @@ struct AchievementsClient: Sendable {
         case chase(String), recap(AchievementRecapPeriod), rerollQuests(AchievementQuestPeriod)
         case friendPrivacy, saveFriendPrivacy(Data)
         case blockedUsers, blockUser(String), unblockUser(String)
-        case messageThreads, messageConversation(String)
+        case messageThreads, messageConversation(String), messageHistory(String, limit: Int)
         case friends, acceptFriend(String), friendDirectory, sendFriend(String), friendCard(String), removeFriend(String)
         case shopCatalog, powerUpInventory, purchasePowerUp(String), activatePowerUp(AchievementPowerUp)
     }
@@ -78,6 +78,10 @@ struct AchievementsClient: Sendable {
         case .messageConversation(let id):
             guard AchievementDirectoryPerson.isValid(id) else { throw MediaServerError.invalidURL }
             path = user + ["conversations", id]
+        case .messageHistory(let id, let limit):
+            guard AchievementDirectoryPerson.isValid(id), (1...500).contains(limit) else { throw MediaServerError.invalidURL }
+            path = user + ["conversations", id, "messages"]
+            query = [URLQueryItem(name: "limit", value: String(limit))]
         case .blockedUsers: path = user + ["blocked"]
         case .blockUser(let id), .unblockUser(let id):
             guard AchievementDirectoryPerson.isValid(id),
@@ -180,6 +184,11 @@ struct AchievementsClient: Sendable {
         }
         guard let reply = await read(.messageConversation(id), as: Reply.self), reply.success else { return nil }
         return reply.conversation
+    }
+
+    // This route marks the selected conversation's inbound messages read.
+    func messageHistory(_ id: String, limit: Int) async -> AchievementConversationMessages? {
+        await read(.messageHistory(id, limit: limit), as: AchievementConversationMessages.self)
     }
 
     func blockedUsers() async -> AchievementBlockedUsers? {

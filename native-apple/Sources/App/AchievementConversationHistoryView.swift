@@ -1,0 +1,235 @@
+import SwiftUI
+
+struct AchievementHistoryRow: Identifiable, Sendable {
+    enum Author: Equatable, Sendable { case you, participant(String), blocked, unknown }
+    enum Content: Equatable, Sendable { case text(String), photo, recommendation, hidden, empty }
+
+    let id: String
+    let author: Author
+    let content: Content
+    let sentAt: Date?
+
+    init(message: AchievementConversationMessage, viewer: String, thread: AchievementMessageThread,
+         visibility: AchievementMessagesInbox) {
+        id = message.id
+        sentAt = message.sentAt
+        if message.senderID == viewer {
+            author = .you
+        } else if visibility.blocked?.contains(message.senderID) == true {
+            author = .blocked
+        } else if thread.participantIDs.contains(message.senderID), let name = visibility.name(for: message.senderID) {
+            author = .participant(name)
+        } else {
+            author = .unknown
+        }
+        switch author {
+        case .blocked, .unknown: content = .hidden
+        case .you, .participant:
+            if !message.text.isEmpty { content = .text(message.text) }
+            else if message.hasPhoto { content = .photo }
+            else if message.hasRecommendation { content = .recommendation }
+            else { content = .empty }
+        }
+    }
+}
+
+@MainActor
+@Observable
+final class AchievementConversationHistoryState {
+    static let initialLimit = 200
+    static let maximumLimit = 500
+
+    private(set) var rows: [AchievementHistoryRow] = []
+    private(set) var isLoading = false
+    private(set) var hasLoaded = false
+    private(set) var loadFailed = false
+    private(set) var loadedLimit = initialLimit
+    private var serverCount = 0
+    private var visibility: AchievementMessagesInbox?
+
+    var canLoadEarlier: Bool { hasLoaded && serverCount >= loadedLimit && loadedLimit < Self.maximumLimit }
+    var nextLimit: Int { min(loadedLimit + 100, Self.maximumLimit) }
+
+    func load(_ thread: AchievementMessageThread, inboxID: UUID, client: AchievementsClient,
+              messages: AchievementMessagesState, limit: Int, whileCurrent: () -> Bool) async {
+        guard !isLoading, whileCurrent(), !Task.isCancelled, messages.inbox?.id == inboxID,
+              messages.inbox?.stillContains(thread) == true else { return }
+        isLoading = true
+        loadFailed = false
+        defer { isLoading = false }
+        let userID = client.server.session.userID
+        let membership = await client.messageConversation(thread.id)
+        guard whileCurrent(), !Task.isCancelled else { return }
+        guard membership?.matches(thread, viewer: userID) == true else {
+            invalidateHistory()
+            return
+        }
+        async let blockedRequest = client.blockedUsers()
+        async let directoryRequest = client.friendDirectory()
+        let (blocked, directory) = await (blockedRequest, directoryRequest)
+        guard whileCurrent(), !Task.isCancelled else { return }
+        let currentVisibility = AchievementMessagesInbox(threads: [thread],
+            names: AchievementMessagesInbox.names(from: directory, excluding: userID), blocked: blocked)
+        messages.updateSummaries(from: nil, for: inboxID, visibility: currentVisibility)
+        guard let blocked, currentVisibility.canOpen(thread) else {
+            invalidateHistory()
+            return
+        }
+        if visibility?.names != currentVisibility.names || visibility?.blocked?.ids != blocked.ids {
+            rows = []
+            serverCount = 0
+        }
+        visibility = currentVisibility
+
+        let page = await client.messageHistory(thread.id, limit: limit)
+        guard whileCurrent(), !Task.isCancelled else { return }
+        // The history request can mark messages read even if the response is
+        // incomplete. Use the inbox endpoint for the resulting counts.
+        let latest = await client.messageThreads()
+        guard whileCurrent(), !Task.isCancelled else { return }
+        messages.updateSummaries(from: latest, for: inboxID, visibility: currentVisibility)
+        guard whileCurrent(), !Task.isCancelled else { return }
+        guard let page else {
+            hasLoaded = true
+            loadFailed = true
+            return
+        }
+        let viewer = AchievementFriendRequest.key(for: userID)
+        rows = page.messages.filter { $0.threadID == thread.id }.map {
+            AchievementHistoryRow(message: $0, viewer: viewer, thread: thread, visibility: currentVisibility)
+        }
+        serverCount = page.serverCount
+        loadedLimit = limit
+        hasLoaded = true
+    }
+
+    private func invalidateHistory() {
+        rows = []
+        serverCount = 0
+        hasLoaded = true
+        loadFailed = true
+        visibility = nil
+    }
+}
+
+struct AchievementConversationHistoryView: View {
+    let thread: AchievementMessageThread
+    let inboxID: UUID
+    let client: AchievementsClient
+    let configuration: AchievementConfiguration
+    let profileScope: AchievementProfileScope
+    let messages: AchievementMessagesState
+    @Environment(Accounts.self) private var accounts
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var state = AchievementConversationHistoryState()
+    @State private var open = true
+    @State private var didBegin = false
+    @State private var attemptedLimit = AchievementConversationHistoryState.initialLimit
+    @State private var scrollTarget: String?
+    @State private var scrollAnchor: UnitPoint = .bottom
+
+    var body: some View {
+        Group {
+            if !allowsHistory {
+                ContentUnavailableView("History Unavailable", systemImage: "text.bubble")
+            } else if !state.rows.isEmpty {
+                ScrollViewReader { proxy in
+                    List {
+                        ForEach(state.rows) { row in
+                            messageRow(row).id(row.id)
+                        }
+                        if state.isLoading {
+                            ProgressView("Loading History")
+                        } else if state.loadFailed {
+                            Button("Try Again") { Task { await load(limit: attemptedLimit) } }
+                        }
+                    }
+                    .onChange(of: scrollTarget, initial: true) { _, target in
+                        if let target { proxy.scrollTo(target, anchor: scrollAnchor) }
+                    }
+                }
+            } else if state.isLoading {
+                ProgressView("Loading History")
+            } else if state.hasLoaded && !state.loadFailed {
+                ContentUnavailableView("No messages yet.", systemImage: "text.bubble")
+            } else {
+                ContentUnavailableView {
+                    Label("History Unavailable", systemImage: "text.bubble")
+                } actions: {
+                    Button("Try Again") { Task { await load(limit: attemptedLimit) } }
+                }
+            }
+        }
+        .navigationTitle("History")
+        .toolbar {
+            if allowsHistory, state.canLoadEarlier {
+                ToolbarItem {
+                    Button("Load Earlier Messages", systemImage: "clock.arrow.circlepath") {
+                        Task { await load(limit: state.nextLimit) }
+                    }
+                    .disabled(state.isLoading || scenePhase != .active)
+                    .accessibilityIdentifier("achievements.messages.loadEarlier")
+                }
+            }
+        }
+        .onAppear { open = true }
+        .onDisappear { open = false }
+        .task {
+            guard !didBegin else { return }
+            didBegin = true
+            await load(limit: AchievementConversationHistoryState.initialLimit)
+        }
+    }
+
+    private var allowsHistory: Bool {
+        configuration.showsFriends && profileScope.allows(in: accounts) && messages.inbox?.id == inboxID
+            && messages.inbox?.stillContains(thread) == true && messages.inbox?.canOpen(thread) == true
+    }
+
+    private func load(limit: Int) async {
+        attemptedLimit = limit
+        let previousFirst = state.rows.first?.id
+        await state.load(thread, inboxID: inboxID, client: client, messages: messages, limit: limit,
+                         whileCurrent: { allowsHistory && open && scenePhase == .active })
+        guard allowsHistory, !Task.isCancelled else { return }
+        if let previousFirst, state.rows.contains(where: { $0.id == previousFirst }) {
+            scrollAnchor = .top
+            scrollTarget = previousFirst
+        } else {
+            scrollAnchor = .bottom
+            scrollTarget = state.rows.last?.id
+        }
+    }
+
+    private func messageRow(_ row: AchievementHistoryRow) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                row.author.label.font(.subheadline.weight(.semibold))
+                Spacer()
+                if let date = row.sentAt {
+                    Text(date, format: .dateTime.month(.abbreviated).day().hour().minute())
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            switch row.content {
+            case .text(let message): Text(message)
+            case .photo: Label("Photo", systemImage: "photo")
+            case .recommendation: Label("Recommendation", systemImage: "film")
+            case .hidden: Text("Message hidden").foregroundStyle(.secondary)
+            case .empty: EmptyView()
+            }
+        }
+    }
+}
+
+private extension AchievementHistoryRow.Author {
+    var label: Text {
+        switch self {
+        case .you: Text("You")
+        case .participant(let name): Text(name)
+        case .blocked: Text("Blocked account")
+        case .unknown: Text("Unknown participant")
+        }
+    }
+}

@@ -726,6 +726,72 @@ final class AchievementBadgeTests: XCTestCase {
         XCTAssertNil(state.conversation)
     }
 
+    @MainActor
+    func testHistoryUsesTheExactExpandedWindowAndPublishesAuthoritativeUnreadCounts() async throws {
+        let config = try decode(AchievementConfiguration.self, "{}")
+        let fixture = ConversationHistoryTransport()
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { try await fixture.reply(to: $0) }
+        let messages = AchievementMessagesState()
+        await messages.load(client: jellyfin, configuration: config, whileCurrent: { true })
+        let inbox = try XCTUnwrap(messages.inbox)
+        let selected = try XCTUnwrap(inbox.threads.first)
+        let history = AchievementConversationHistoryState()
+        await history.load(selected, inboxID: inbox.id, client: jellyfin, messages: messages, limit: 200, whileCurrent: { true })
+        XCTAssertTrue(history.hasLoaded)
+        XCTAssertEqual(history.rows.count, 4)
+        XCTAssertEqual(history.rows[0].content, .text("Visible"))
+        XCTAssertEqual(history.rows[1].author, .blocked)
+        XCTAssertEqual(history.rows[1].content, .hidden)
+        XCTAssertEqual(history.rows[2].author, .unknown)
+        XCTAssertEqual(history.rows[2].content, .hidden)
+        XCTAssertEqual(history.rows[3].author, .you)
+        XCTAssertEqual(messages.inbox?.threads.first?.unreadCount, 1)
+        XCTAssertEqual(messages.inbox?.id, inbox.id)
+        let observed = await fixture.limits
+        XCTAssertEqual(observed, [200])
+        XCTAssertThrowsError(try jellyfin.request(.messageHistory(selected.id, limit: 0)))
+        XCTAssertThrowsError(try jellyfin.request(.messageHistory(selected.id, limit: 501)))
+        XCTAssertThrowsError(try jellyfin.request(.messageHistory("../not-a-thread", limit: 200)))
+        XCTAssertThrowsError(try client(.emby).request(.messageHistory(selected.id, limit: 200)))
+    }
+
+    @MainActor
+    func testRetiredHistoryDoesNotMarkMessagesReadAfterHeldMembershipPreflight() async throws {
+        let config = try decode(AchievementConfiguration.self, "{}")
+        let fixture = ConversationHistoryTransport()
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { try await fixture.reply(to: $0) }
+        let messages = AchievementMessagesState()
+        await messages.load(client: jellyfin, configuration: config, whileCurrent: { true })
+        let inbox = try XCTUnwrap(messages.inbox)
+        let selected = try XCTUnwrap(inbox.threads.first)
+        let started = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Data>.makeStream()
+        let paths = StatsReads()
+        jellyfin.transport = { request in
+            await paths.record(request)
+            started.continuation.yield(())
+            return await release.stream.first { _ in true } ?? Data()
+        }
+        let current = jellyfin
+        let history = AchievementConversationHistoryState()
+        var active = true
+        let pending = Task {
+            await history.load(selected, inboxID: inbox.id, client: current, messages: messages, limit: 200, whileCurrent: { active })
+        }
+        for await _ in started.stream { break }
+        active = false
+        release.continuation.yield(Data(ConversationHistoryTransport.metadata.utf8))
+        release.continuation.finish()
+        started.continuation.finish()
+        await pending.value
+        XCTAssertTrue(history.rows.isEmpty)
+        XCTAssertEqual(messages.inbox?.threads.first?.unreadCount, 4)
+        let routes = await paths.drain()
+        XCTAssertEqual(routes, ["/media/Plugins/AchievementBadges/users/user1/conversations/" + selected.id])
+    }
+
     fileprivate static let messageThreadsJSON = """
         {"Threads":[{"conversationId":"11111111111111111111111111111111","type":"dm",
          "otherUserId":"dddddddddddddddddddddddddddddddd","otherUserName":"Untrusted Name",
@@ -1788,6 +1854,52 @@ private actor InboxTransport {
             return Data(#"[{"Id":"dddddddddddddddddddddddddddddddd","Name":"Grace"},{"Id":"88888888888888888888888888888888","Name":"Blocked"}]"#.utf8)
         case "/media/Plugins/AchievementBadges/users/user1/conversations/11111111111111111111111111111111":
             return Data(("{\"Success\":true,\"Conversation\":" + AchievementBadgeTests.messageConversationJSON + "}").utf8)
+        default:
+            XCTFail("Unexpected route: \(path)")
+            throw MediaServerError.http(404)
+        }
+    }
+}
+
+private actor ConversationHistoryTransport {
+    static let metadata = """
+        {"Success":true,"Conversation":{"id":"22222222222222222222222222222222","type":"group",
+          "participantIds":["user1","dddddddddddddddddddddddddddddddd","88888888888888888888888888888888","cccccccccccccccccccccccccccccccc"]}}
+        """
+    private(set) var limits: [Int] = []
+    private let threadID = String(repeating: "2", count: 32)
+    private let graceID = String(repeating: "d", count: 32)
+    private let blockedID = String(repeating: "8", count: 32)
+    private let hiddenID = String(repeating: "c", count: 32)
+
+    func reply(to request: URLRequest) throws -> Data {
+        XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertNil(request.httpBody)
+        XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+        let prefix = "/media/Plugins/AchievementBadges/users/user1"
+        let path = try XCTUnwrap(request.url?.path)
+        if path != prefix + "/conversations/\(threadID)/messages" { XCTAssertNil(request.url?.query) }
+        switch path {
+        case prefix + "/messages/threads":
+            return try JSONSerialization.data(withJSONObject: ["Threads": [["conversationId": threadID, "type": "group",
+                "participants": [graceID, blockedID, hiddenID].map { ["userId": $0] }, "unreadCount": limits.isEmpty ? 4 : 1]]])
+        case prefix + "/blocked":
+            return try JSONSerialization.data(withJSONObject: ["Blocked": [blockedID]])
+        case prefix + "/directory":
+            return try JSONSerialization.data(withJSONObject: [["Id": graceID, "Name": "Grace"], ["Id": blockedID, "Name": "Blocked Name"]])
+        case prefix + "/conversations/\(threadID)":
+            return Data(Self.metadata.utf8)
+        case prefix + "/conversations/\(threadID)/messages":
+            let query = try XCTUnwrap(URLComponents(url: XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems)
+            XCTAssertEqual(query, [URLQueryItem(name: "limit", value: "200")])
+            limits.append(200)
+            let people = [graceID, blockedID, hiddenID, "user1", graceID]
+            let texts = ["Visible", "Blocked body", "Hidden body", "Own message", "Cross-thread body"]
+            let messages = zip(people, texts).enumerated().map { index, pair in
+                ["id": String(repeating: String(index + 1), count: 32), "conversationId": index == 4 ? graceID : threadID,
+                 "fromUserId": pair.0, "fromUserName": "Untrusted Name", "text": pair.1]
+            }
+            return try JSONSerialization.data(withJSONObject: ["Messages": messages])
         default:
             XCTFail("Unexpected route: \(path)")
             throw MediaServerError.http(404)

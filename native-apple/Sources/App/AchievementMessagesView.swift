@@ -1,10 +1,27 @@
 import SwiftUI
 
 struct AchievementMessagesInbox: Sendable {
-    let id = UUID()
+    let id: UUID
     let threads: [AchievementMessageThread]
     let names: [String: String]
     let blocked: AchievementBlockedUsers?
+
+    init(id: UUID = UUID(), threads: [AchievementMessageThread], names: [String: String], blocked: AchievementBlockedUsers?) {
+        self.id = id
+        self.threads = threads
+        self.names = names
+        self.blocked = blocked
+    }
+
+    static func names(from directory: AchievementFriendDirectory?, excluding userID: String) -> [String: String] {
+        let owner = AchievementFriendRequest.key(for: userID)
+        return Dictionary(uniqueKeysWithValues: (directory?.people ?? []).filter { $0.id != owner }.map { ($0.id, $0.name) })
+    }
+
+    func stillContains(_ thread: AchievementMessageThread) -> Bool {
+        threads.contains { $0.id == thread.id && $0.kind == thread.kind && $0.knowsParticipants
+            && Set($0.participantIDs) == Set(thread.participantIDs) && $0.directPartnerID == thread.directPartnerID }
+    }
 
     func name(for id: String) -> String? {
         guard blocked?.contains(id) == false else { return nil }
@@ -50,11 +67,16 @@ final class AchievementMessagesState {
             async let blockedRequest = client.blockedUsers()
             let (directory, blocked) = await (directoryRequest, blockedRequest)
             guard requestID == id, whileCurrent(), !Task.isCancelled else { return }
-            let viewer = AchievementFriendRequest.key(for: client.server.session.userID)
-            let names = Dictionary(uniqueKeysWithValues: (directory?.people ?? []).filter { $0.id != viewer }.map { ($0.id, $0.name) })
+            let names = AchievementMessagesInbox.names(from: directory, excluding: client.server.session.userID)
             inbox = AchievementMessagesInbox(threads: listed.threads, names: names, blocked: blocked)
         }
         hasLoaded = true
+    }
+
+    func updateSummaries(from latest: AchievementMessageThreadList?, for inboxID: UUID, visibility: AchievementMessagesInbox) {
+        guard let inbox, inbox.id == inboxID else { return }
+        self.inbox = AchievementMessagesInbox(id: inbox.id, threads: latest?.threads ?? inbox.threads,
+                                               names: visibility.names, blocked: visibility.blocked)
     }
 }
 
@@ -167,30 +189,34 @@ private struct AchievementMessageDetailsView: View {
     let thread: AchievementMessageThread
     @Environment(Accounts.self) private var accounts
     @State private var state = AchievementMessageDetailsState()
+    @State private var confirmsHistory = false
+    @State private var opensHistory = false
 
     var body: some View {
         Group {
-            if !allowsThread {
-                ContentUnavailableView("Thread Details Unavailable", systemImage: "bubble.left.and.bubble.right")
-            } else if state.conversation != nil {
+            if let currentInbox, state.conversation != nil {
                 List {
                     Section {
-                        LabeledContent("Unread", value: thread.unreadCount.formatted())
+                        LabeledContent("Unread", value: unreadCount.formatted())
                             .accessibilityElement(children: .combine)
                             .accessibilityIdentifier("achievements.messages.unread")
                         if let date = thread.lastAt {
                             LabeledContent("Last Message") { Text(date, style: .relative) }
                         }
                     }
-                    if inbox.showsPreview(for: thread), let preview = thread.preview {
+                    Section {
+                        Button("Open History and Mark as Read") { confirmsHistory = true }
+                            .accessibilityIdentifier("achievements.messages.openHistory")
+                    }
+                    if currentInbox.showsPreview(for: thread), let preview = thread.preview {
                         Section("Latest Preview") { preview }
                     }
                     if !thread.participantIDs.isEmpty {
                         Section("Participants") {
                             ForEach(thread.participantIDs, id: \.self) { id in
-                                if let name = inbox.name(for: id) {
+                                if let name = currentInbox.name(for: id) {
                                     Text(name)
-                                } else if inbox.blocked?.contains(id) == true {
+                                } else if currentInbox.blocked?.contains(id) == true {
                                     Text("Blocked account")
                                 } else {
                                     Text("Unknown participant")
@@ -199,6 +225,8 @@ private struct AchievementMessageDetailsView: View {
                         }
                     }
                 }
+            } else if !allowsThread {
+                ContentUnavailableView("Thread Details Unavailable", systemImage: "bubble.left.and.bubble.right")
             } else if state.hasLoaded {
                 ContentUnavailableView {
                     Label("Thread Details Unavailable", systemImage: "bubble.left.and.bubble.right")
@@ -211,14 +239,24 @@ private struct AchievementMessageDetailsView: View {
         }
         .navigationTitle(title)
         .task { await load() }
+        .alert("Open history and mark as read?", isPresented: $confirmsHistory) {
+            Button("Open History") { if allowsThread, state.conversation != nil { opensHistory = true } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Jellyfin marks unread messages in this conversation as read when you open the history.")
+        }
+        .navigationDestination(isPresented: $opensHistory) {
+            AchievementConversationHistoryView(thread: thread, inboxID: inbox.id, client: client,
+                                               configuration: configuration, profileScope: profileScope, messages: messages)
+        }
     }
 
     private var title: Text {
-        guard allowsThread else { return Text("Messages") }
+        guard let currentInbox else { return Text("Messages") }
         if thread.kind == .group, let title = state.conversation?.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
             return Text(title)
         }
-        return inbox.title(of: thread)
+        return currentInbox.title(of: thread)
     }
 
     private func load() async {
@@ -227,8 +265,16 @@ private struct AchievementMessageDetailsView: View {
         }
     }
 
-    private var allowsThread: Bool {
-        configuration.showsFriends && profileScope.allows(in: accounts) && messages.inbox?.id == inbox.id && inbox.canOpen(thread)
+    private var unreadCount: Int {
+        messages.inbox?.threads.first { $0.id == thread.id }?.unreadCount ?? thread.unreadCount
+    }
+
+    private var allowsThread: Bool { currentInbox != nil }
+
+    private var currentInbox: AchievementMessagesInbox? {
+        guard configuration.showsFriends, profileScope.allows(in: accounts), let latest = messages.inbox,
+              latest.id == inbox.id, latest.stillContains(thread), latest.canOpen(thread) else { return nil }
+        return latest
     }
 }
 
