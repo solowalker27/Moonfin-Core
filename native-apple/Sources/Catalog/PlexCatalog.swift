@@ -343,12 +343,12 @@ enum PlexCatalog {
     }
 
     static func decodePlayback(_ data: Data, preferredID: String?, partDurations: [String: Int64] = [:],
-                               castItemID: String? = nil) throws -> Playable {
+                               castItemID: String? = nil, preplayItemID: String? = nil) throws -> Playable {
         let entries = try JSONDecoder().decode(Response.self, from: data).container?.metadata
         guard let item = entries?.first,
               let versions = item.media, !versions.isEmpty else { throw MediaServerError.invalidResponse }
-        if let castItemID {
-            guard entries?.count == 1, item.ratingKey == castItemID, item.type == "movie" || item.type == "episode" else {
+        if let expected = castItemID ?? preplayItemID {
+            guard entries?.count == 1, item.ratingKey == expected, item.type == "movie" || item.type == "episode" else {
                 throw PlaybackFailure("Plex did not return the selected movie or episode.")
             }
         }
@@ -356,6 +356,9 @@ enum PlexCatalog {
         if let preferredID {
             guard let selected = versions.firstIndex(where: { $0.id.map(String.init) == preferredID }) else {
                 throw MediaServerError.invalidResponse
+            }
+            if preplayItemID != nil, versions.filter({ $0.id.map(String.init) == preferredID }).count != 1 {
+                throw PlaybackFailure("Plex did not confirm the selected version.")
             }
             index = selected
         } else {
@@ -365,6 +368,9 @@ enum PlexCatalog {
         guard let parts = source.parts, let first = parts.first else { throw MediaServerError.invalidResponse }
         if castItemID != nil, parts.count != 1 {
             throw PlaybackFailure("Chromecast supports Plex titles stored in one media file.")
+        }
+        if preplayItemID != nil, parts.count != 1 {
+            throw PlaybackFailure("Plex pre-play subtitles require a title stored in one media file.")
         }
         if parts.count == 1 {
             let runtime = (source.duration ?? item.duration ?? first.duration).map { Double($0) / 1_000 }
@@ -595,8 +601,14 @@ enum PlexCatalog {
                 userData: MediaItem.UserData(positionTicks: ticks(viewOffset), isFavorite: userRating == 10,
                                              played: watched, rating: userRating, lastPlayedDate: watchDate),
                 mediaSources: media?.compactMap { source in
-                    source.id.map { MediaItem.Source(id: String($0), name: source.videoResolution, container: source.container,
-                                                     runtimeTicks: ticks(source.duration)) }
+                    guard let id = source.id else { return nil }
+                    var mapped = MediaItem.Source(id: String(id), name: source.videoResolution, container: source.container,
+                                                  runtimeTicks: ticks(source.duration))
+                    if ["Movie", "Episode"].contains(itemType), media?.filter({ $0.id == id }).count == 1,
+                       let parts = source.parts, parts.count == 1, let part = parts.first, let partID = part.id, partID > 0 {
+                        mapped.plexPreplayCaptions = PlexSubtitleStream.preplayCaptions(partID: partID, streams: part.subtitles)
+                    }
+                    return mapped
                 }, playlistEntryID: playlistItemID?.value, parentID: parentRatingKey,
                 providerIDs: providerIDs, sortName: titleSort, originalTitle: originalTitle,
                 dateCreated: addedAt.map { Date(timeIntervalSince1970: Double($0)).ISO8601Format() })

@@ -10,6 +10,7 @@ struct PlaybackServer {
         let method: String
         var externalSubtitles: [PlaybackSubtitleTrack] = []
         var preferredExternalSubtitle: Int? = nil
+        var usesPlexPreplaySubtitle = false
         var information: PlaybackInformation? = nil
         var plexMedia: PlexCatalog.Playable?
         var partIndex = 0
@@ -33,7 +34,7 @@ struct PlaybackServer {
         }
 
         var selectedBurnedSubtitleID: Int? {
-            guard method == "Transcode" else { return nil }
+            guard method == "Transcode", !usesPlexPreplaySubtitle else { return nil }
             return plexPart?.subtitles.first(where: \.selected)?.burnedTrack?.id
         }
     }

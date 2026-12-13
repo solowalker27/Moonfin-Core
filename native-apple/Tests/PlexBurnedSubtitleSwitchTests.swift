@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import XCTest
 @testable import MoonfinNative
@@ -75,6 +76,138 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
             let decisions = calls.filter { $0.path.hasSuffix("/decision") }
             XCTAssertEqual(stopped.query["session"], decisions.last?.query["session"])
             XCTAssertNotEqual(stopped.query["session"], Self.query(original.url)["session"])
+        }
+    }
+
+    func testPremiereMapsOnlyUniqueAuthorizedLocalCaptionIDsForEachPlexEdition() throws {
+        let item = try XCTUnwrap(PlexCatalog.decodePage(Self.preplayMetadata(), endpoint: .detail("42")).items.first)
+        XCTAssertEqual(item.mediaSources?.first?.plexPreplayCaptions?.partID, 100)
+        XCTAssertEqual(item.mediaSources?.first?.plexPreplayCaptions?.choices.map(\.id), [73])
+        let alternate = try XCTUnwrap(item.mediaSources?.last?.plexPreplayCaptions)
+        XCTAssertEqual(alternate.partID, 102)
+        XCTAssertEqual(alternate.choices.map(\.id), [94])
+        XCTAssertEqual(alternate.choices.map(\.title), ["Alternate French"])
+    }
+
+    func testPremiereLocalPlexSubtitleAndOffDoNotMutateTheSavedSelection() async throws {
+        for mode: PlaybackSubtitleChoice in [.track(94), .off] {
+            let fixture = PreplayFixture()
+            let client = makePreplayClient(fixture)
+            let request = preplayRequest(mode)
+            let direct = try await client.resolve(request, forceTranscoding: false, initialTime: 12)
+            XCTAssertEqual(direct.sourceID, "17")
+            XCTAssertEqual(direct.plexPart?.id, 102)
+            XCTAssertEqual(direct.partOffset, 0)
+            XCTAssertEqual(direct.method, "DirectPlay")
+            XCTAssertEqual(direct.preferredExternalSubtitle, mode == .off ? nil : 6)
+            XCTAssertTrue(direct.usesPlexPreplaySubtitle)
+            XCTAssertEqual(Self.query(direct.url)["X-Plex-Token"], "fixture-token")
+            XCTAssertTrue(direct.plexPart?.subtitles.contains { $0.selected && $0.serverID == 71 } == true)
+
+            let hls = try await client.resolve(request, forceTranscoding: true, initialTime: 12)
+            XCTAssertEqual(hls.preferredExternalSubtitle, direct.preferredExternalSubtitle)
+            XCTAssertNil(hls.selectedBurnedSubtitleID)
+            XCTAssertEqual(Self.query(hls.url)["subtitles"], "none")
+            XCTAssertNil(Self.query(hls.url)["subtitleStreamID"])
+            XCTAssertEqual(Self.query(hls.url)["mediaIndex"], "1")
+            let requests = await fixture.calls
+            XCTAssertTrue(requests.allSatisfy { $0.method == "GET" && $0.authenticated })
+        }
+    }
+
+    func testPremiereRejectsAnotherPlexPartOrABurnedReplacementWithoutChangingPreferences() async throws {
+        for (part, id, burned) in [(100, 94, false), (102, 73, false), (102, 95, false), (102, 94, true)] {
+            let fixture = PreplayFixture(burned: burned)
+            do {
+                _ = try await makePreplayClient(fixture).resolve(preplayRequest(.track(id), partID: part),
+                                                                 forceTranscoding: burned)
+                XCTFail("A stale file, wrong caption or unexpected burn cannot play as the chosen local subtitle.")
+            } catch is PlaybackFailure { }
+            let calls = await fixture.calls
+            XCTAssertTrue(calls.allSatisfy { $0.method == "GET" && $0.authenticated })
+            XCTAssertEqual(calls.filter { $0.path.hasSuffix("/stop") }.count, burned ? 1 : 0)
+        }
+    }
+
+    @MainActor
+    func testPremierePlexOffClearsTheRealNativeEmbeddedSubtitleGroup() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["MOONFIN_PLEX_PREPLAY_CAPTIONS"] == "1",
+              let address = env["MOONFIN_PLEX_HOME_ACTIVITY_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1" else { throw XCTSkip("Run with the signed Plex pre-play caption fixture.") }
+        var choice = PlaybackTrackSelection()
+        choice.changeSource(to: "421")
+        choice.plexPartID = 420
+        choice.subtitles = .off
+        let request = PlaybackRequest(title: "Fixture", itemID: "41", serverURL: address, userID: "plex-activity-viewer",
+                                       authorization: "", accessToken: "plex-home-activity-viewer-token", usesJellyfinEDL: false,
+                                       resumeTicks: 170_000_000, mediaSourceID: "421", deviceID: "plex-home-activity",
+                                       serverKind: .plex, trackSelection: choice)
+        let playback = NativePlayerSession(request: request, startsPaused: true)
+        defer { playback.stop() }
+        await playback.start()
+        if let prompt = playback.prompt { throw PlaybackFailure(prompt.message) }
+        let item = try XCTUnwrap(playback.player.currentItem)
+        let group = try await item.asset.loadMediaSelectionGroup(for: .legible)
+        let captions = try XCTUnwrap(group)
+        XCTAssertFalse(captions.options.isEmpty)
+        XCTAssertNil(item.currentMediaSelection.selectedMediaOption(in: captions))
+        XCTAssertNil(playback.selectedExternalSubtitle)
+        let start = playback.player.currentTime().seconds
+        playback.player.play()
+        let deadline = ContinuousClock.now + .seconds(6)
+        while playback.player.currentTime().seconds < start + 0.2 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertGreaterThanOrEqual(playback.player.currentTime().seconds, start + 0.2)
+        XCTAssertNil(item.currentMediaSelection.selectedMediaOption(in: captions))
+    }
+
+    private func makePreplayClient(_ fixture: PreplayFixture) -> PlexStreamClient {
+        PlexStreamClient(baseURL: baseURL, deviceID: "moonfin-plex-test", token: "fixture-token", transport: { try await fixture.send($0) })
+    }
+
+    private func preplayRequest(_ subtitles: PlaybackSubtitleChoice, partID: Int = 102) -> PlaybackRequest {
+        var selection = PlaybackTrackSelection()
+        selection.changeSource(to: "17")
+        selection.plexPartID = partID
+        selection.subtitles = subtitles
+        return PlaybackRequest(title: "Fixture", itemID: "42", serverURL: baseURL, userID: "viewer", authorization: "",
+                               accessToken: "fixture-token", usesJellyfinEDL: false, mediaSourceID: "17",
+                               deviceID: "moonfin-plex-test", serverKind: .plex, trackSelection: selection)
+    }
+
+    private static func preplayMetadata() -> Data {
+        Data("""
+        {"MediaContainer":{"Metadata":[{"ratingKey":"42","type":"movie","title":"Fixture","Media":[
+          {"id":16,"Part":[{"id":100,"key":"/library/parts/100/file.mp4","Stream":[
+            {"streamType":3,"index":2,"id":73,"key":"/library/streams/73.srt","codec":"srt","displayTitle":"Standard"}]}]},
+          {"id":17,"Part":[{"id":102,"key":"/library/parts/102/file.mp4","Stream":[
+            {"streamType":3,"index":3,"id":71,"codec":"srt","displayTitle":"Saved embedded","selected":true},
+            {"streamType":3,"index":6,"id":94,"key":"/library/streams/94","codec":"srt","displayTitle":"Alternate French"},
+            {"streamType":3,"index":7,"id":95,"key":"/library/streams/99","codec":"srt","displayTitle":"Mismatched"},
+            {"streamType":3,"index":8,"id":96,"key":"/library/streams/96","codec":"srt","displayTitle":"Ambiguous index"},
+            {"streamType":3,"index":8,"id":97,"key":"/library/streams/97","codec":"srt","displayTitle":"Ambiguous index"}]}]}
+        ]}]}}
+        """.utf8)
+    }
+
+    private actor PreplayFixture {
+        let burned: Bool
+        private(set) var calls: [Fixture.Call] = []
+
+        init(burned: Bool = false) { self.burned = burned }
+
+        func send(_ request: URLRequest) throws -> Data {
+            let url = try XCTUnwrap(request.url)
+            calls.append(.init(path: url.path, method: request.httpMethod ?? "", query: PlexBurnedSubtitleSwitchTests.query(url),
+                               authenticated: request.value(forHTTPHeaderField: "X-Plex-Token") == "fixture-token"))
+            if url.path.hasSuffix("/metadata/42") { return PlexBurnedSubtitleSwitchTests.preplayMetadata() }
+            if url.path.hasSuffix("/stop") { return Data() }
+            XCTAssertTrue(url.path.hasSuffix("/decision"))
+            let streams: [[String: Any]] = burned ? [["id": "71", "streamType": 3, "decision": "burn"]] : []
+            let part: [String: Any] = ["id": "102", "decision": "transcode", "Stream": streams]
+            return try JSONSerialization.data(withJSONObject: ["MediaContainer": ["Metadata": [["Media": [["Part": [part]]]]]]])
         }
     }
 

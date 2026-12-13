@@ -16,6 +16,7 @@ enum PlaybackSubtitleChoice: Hashable, Sendable {
 
 struct PlaybackTrackSelection: Hashable, Sendable {
     private(set) var sourceID: String?
+    var plexPartID: Int?
     var audioIndex: Int?
     var subtitles = PlaybackSubtitleChoice.automatic
 
@@ -25,6 +26,7 @@ struct PlaybackTrackSelection: Hashable, Sendable {
         let next = id?.isEmpty == false ? id : nil
         guard sourceID != next else { return }
         sourceID = next
+        plexPartID = nil
         audioIndex = nil
         subtitles = .automatic
     }

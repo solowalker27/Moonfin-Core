@@ -56,6 +56,10 @@ Run `RemoteSubtitleDownloadUITests/testPrimaryTextTimingChangesWithoutLeavingThe
 
 For Plex, run `python3 native-apple/Integration/run-plex-remote-subtitle-fixture.py` and set `MOONFIN_PLEX_REMOTE_SUBTITLE_FIXTURE_URL` in the app-hosted XCTest environment for `PlexRemoteSubtitleDownloadTests`. The signed test checks Plex authorization, saves a search result, and uses the matching text track on the active part of a split movie without replacing its player item or playback session. The stock Plex run depends on its subtitle service. [Plex On-Demand Subtitle Search](https://support.plex.tv/articles/subtitle-search/)
 
+## Plex Premiere local captions
+
+Run `python3 native-apple/Integration/run-plex-preplay-caption-fixture.py` and assign its address to `TEST_RUNNER_MOONFIN_PLEX_HOME_ACTIVITY_URL`. Set `TEST_RUNNER_MOONFIN_PLEX_HOME_ACTIVITY_SEED=1` for `PlexTests/testSeedTheSyntheticPlexHomeActivityProfile`, then run `NativeMediaTrackUITests/testPlexPremiereAppliesOnlyTheSelectedEditionsLocalCaptionAndOff` with `TEST_RUNNER_MOONFIN_PLEX_PREPLAY_CAPTIONS=1` on the same signed simulator. Use a separate fresh fixture with that flag for `PlexBurnedSubtitleSwitchTests/testPremierePlexOffClearsTheRealNativeEmbeddedSubtitleGroup`. The fixture checks the exact media version, authenticated text sidecar, untouched Plex track preferences and source-time resume.
+
 ## Plex server-rendered subtitle switching
 
 Use a disposable Plex Movies library named `Moonfin Plex Subtitles` with a title named `Moonfin Subtitle Fixture`. Give its video embedded English and French subtitles. Run `LivePlexSubtitleTests/testPlexSwitchesEmbeddedSubtitlesAndKeepsPausedEditedPlaybackPosition` with `TEST_RUNNER_MOONFIN_LIVE_PLEX_SUBTITLES_URL` set to the loopback address and `TEST_RUNNER_MOONFIN_RUN_LIVE_PLEX_BURNED_SWITCH=1`.

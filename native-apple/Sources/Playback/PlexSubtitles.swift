@@ -15,6 +15,16 @@ struct PlexBurnedSubtitleTrack: Equatable, Identifiable {
     let title: String
 }
 
+struct PlexPreplayCaptions: Hashable, Sendable {
+    struct Choice: Identifiable, Hashable, Sendable {
+        let id: Int
+        let title: String
+    }
+
+    let partID: Int
+    let choices: [Choice]
+}
+
 struct PlexSubtitleStream: Decodable {
     let track: PlaybackSubtitleTrack?
     let serverID: Int?
@@ -65,6 +75,26 @@ struct PlexSubtitleStream: Decodable {
         } else {
             burnedTrack = nil
         }
+    }
+
+    static func preplayCaptions(partID: Int, streams: [PlexSubtitleStream]) -> PlexPreplayCaptions? {
+        let choices = streams.compactMap { stream -> PlexPreplayCaptions.Choice? in
+            guard let id = stream.serverID, let track = preplayTrack(id: id, streams: streams) else { return nil }
+            return .init(id: id, title: track.title)
+        }
+        return choices.isEmpty ? nil : PlexPreplayCaptions(partID: partID, choices: choices)
+    }
+
+    static func preplayTrack(id: Int, streams: [PlexSubtitleStream]) -> PlaybackSubtitleTrack? {
+        let matches = streams.filter { $0.serverID == id }
+        guard id > 0, matches.count == 1, let track = matches.first?.track,
+              streams.filter({ $0.track?.id == track.id }).count == 1,
+              let path = track.plexSource?.path, let address = URLComponents(string: path),
+              address.host == nil, address.scheme == nil, address.query == nil, address.fragment == nil,
+              address.path == "/library/streams/\(id)" ||
+                   address.path == "/library/streams/\(id).\((address.path as NSString).pathExtension)",
+              address.path.range(of: #"^/library/streams/[0-9]+(\.[a-zA-Z0-9]+)?$"#, options: .regularExpression) != nil else { return nil }
+        return track
     }
 
     static func externalTracks(_ streams: [PlexSubtitleStream], baseURL: URL) -> [PlaybackSubtitleTrack] {

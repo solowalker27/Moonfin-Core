@@ -167,6 +167,10 @@ struct MediaDetailView: View {
         .onChange(of: premiereSourceDetails?.sourceID, initial: true) { _, sourceID in
             trackSelection.changeSource(to: sourceID)
         }
+        .onChange(of: premiereSourceDetails?.plexPreplayCaptions) {
+            trackSelection = PlaybackTrackSelection()
+            trackSelection.changeSource(to: premiereSourceDetails?.sourceID)
+        }
         .onChange(of: detailStyle) {
             titleSectionSelection = NativeTitleSectionSelection()
             titleSectionSelection.update(visibleTitleSections)
@@ -403,7 +407,7 @@ struct MediaDetailView: View {
     private var canChoosePlaybackTracks: Bool {
         guard current.isPlayable, !kidsModePolicy.enabled, syncPlay?.group == nil,
               premiereSourceDetails?.sourceID?.isEmpty == false, let kind = catalog.server?.session.kind else { return false }
-        return kind == .jellyfin || kind == .emby
+        return kind == .jellyfin || kind == .emby || (kind == .plex && premiereSourceDetails?.plexPreplayCaptions != nil)
     }
 
     private var hasPremiereSections: Bool {
@@ -943,11 +947,15 @@ struct MediaDetailView: View {
     private var itemForPlayback: MediaItem {
         var selected = current
         selected.preferredMediaSourceID = mediaSourceID
-        if canChoosePlaybackTracks, let details = premiereSourceDetails,
-           let choices = trackSelection.validated(for: details.sourceID, audio: details.audio.map(\.id),
-                                                   subtitles: details.subtitles.map(\.id)) {
-            selected.preferredMediaSourceID = choices.sourceID
-            selected.preferredTrackSelection = choices
+        if canChoosePlaybackTracks, let details = premiereSourceDetails {
+            let captions = details.plexPreplayCaptions
+            let audio = captions == nil ? details.audio.map(\.id) : []
+            let subtitles = captions?.choices.map(\.id) ?? details.subtitles.map(\.id)
+            if var choices = trackSelection.validated(for: details.sourceID, audio: audio, subtitles: subtitles) {
+                choices.plexPartID = captions?.partID
+                selected.preferredMediaSourceID = choices.sourceID
+                selected.preferredTrackSelection = choices
+            }
         }
         return selected
     }

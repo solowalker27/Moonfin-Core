@@ -266,6 +266,7 @@ final class NativePlayerSession {
     @ObservationIgnored private var secondarySubtitleLoad: Task<Void, Never>?
     @ObservationIgnored private var secondarySubtitleCues: PlaybackSubtitleCues?
     @ObservationIgnored private var nativeSubtitleSelection: (AVMediaSelectionGroup, AVMediaSelectionOption?)?
+    @ObservationIgnored private var automaticMediaSelectionBeforePlexPreplay: Bool?
     @ObservationIgnored private var previousKeyboardSubtitle: Int?
     @ObservationIgnored private(set) var episodeTrackSelection = PlaybackEpisodeTrackSelection()
     @ObservationIgnored private var pendingEpisodeTracks: PlaybackEpisodeTrackSelection?
@@ -1255,6 +1256,10 @@ final class NativePlayerSession {
         certificatePlayback = item?.certificate
         protectedHLS = item?.hls
         player.allowsExternalPlayback = certificatePlayback == nil && protectedHLS == nil
+        if let previous = automaticMediaSelectionBeforePlexPreplay {
+            player.appliesMediaSelectionCriteriaAutomatically = previous
+            automaticMediaSelectionBeforePlexPreplay = nil
+        }
         player.replaceCurrentItem(with: item?.playerItem)
         previous?.cancelRequests()
         previousHLS?.close()
@@ -1272,9 +1277,15 @@ final class NativePlayerSession {
             return
         }
         let prepared: PreparedItem
+        let preplaySubtitleGroup: AVMediaSelectionGroup?
         do {
             if let preparedItem { prepared = preparedItem }
             else { prepared = try await prepareItem(for: stream) }
+            preplaySubtitleGroup = stream.usesPlexPreplaySubtitle
+                ? try await prepared.playerItem.asset.loadMediaSelectionGroup(for: .legible) : nil
+            if preplaySubtitleGroup?.allowsEmptySelection == false {
+                throw PlaybackFailure("This Plex stream can’t turn off native subtitles.")
+            }
         } catch {
             guard attempt == generation, !Task.isCancelled else { return }
             isLoading = false
@@ -1290,13 +1301,13 @@ final class NativePlayerSession {
         }
         externalSubtitleTracks = stream.externalSubtitles
         updateBurnedSubtitleControls(for: stream)
-        if let preferred = stream.preferredExternalSubtitle { selectExternalSubtitle(preferred) }
+        if !stream.usesPlexPreplaySubtitle, let preferred = stream.preferredExternalSubtitle { selectExternalSubtitle(preferred) }
         loadPlaybackInformation(from: item, stream: stream, attempt: attempt)
         observe(item: item)
         watchLiveStream(stream, autoplay: shouldPlay)
 
-        if position.playerTime > 0 {
-            await seek(to: position, autoplay: shouldPlay)
+        if position.playerTime > 0 || stream.usesPlexPreplaySubtitle {
+            await seek(to: position, autoplay: shouldPlay && !stream.usesPlexPreplaySubtitle)
             guard attempt == generation, !Task.isCancelled else { return }
         } else {
             setEditMute(position.isMuted)
@@ -1304,6 +1315,16 @@ final class NativePlayerSession {
         }
 
         guard prompt == nil else { return }
+        if stream.usesPlexPreplaySubtitle {
+            // Keep the already selected audio. Automatic selection can enable a forced subtitle on play.
+            if let preplaySubtitleGroup {
+                automaticMediaSelectionBeforePlexPreplay = player.appliesMediaSelectionCriteriaAutomatically
+                player.appliesMediaSelectionCriteriaAutomatically = false
+                item.select(nil, in: preplaySubtitleGroup)
+            }
+            if let preferred = stream.preferredExternalSubtitle { selectExternalSubtitle(preferred) }
+            if shouldPlay { player.play() }
+        }
         isLoading = false
         if request.isLive { refreshLiveTVTimeShift() }
         playbackStarted(at: currentMediaTime)
