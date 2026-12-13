@@ -284,6 +284,87 @@ final class AchievementBadgeTests: XCTestCase {
         XCTAssertEqual(state.directory?.people, reliable.people)
     }
 
+    func testFriendCardReadsAnExactAuthenticatedTargetAndRejectsPrivateOrMismatchedPayloads() async throws {
+        let target = String(repeating: "d", count: 32)
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(request.url?.path, "/media/Plugins/AchievementBadges/profiles/\(target)/summary")
+            XCTAssertNil(request.url?.query)
+            XCTAssertNil(request.httpBody)
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+            return Data(Self.cardProfileJSON.utf8)
+        }
+        let fetched = await jellyfin.friendCard(target)
+        let profile = try XCTUnwrap(fetched)
+        XCTAssertEqual(profile.customTitle, "Cinephile")
+        XCTAssertEqual(profile.unlocked, 40)
+        XCTAssertEqual(profile.total, 200)
+        XCTAssertEqual(profile.completion, 0.2)
+        XCTAssertEqual(profile.score, 900)
+        XCTAssertEqual(profile.bestWatchStreak, 14)
+        XCTAssertEqual(profile.equipped.map(\.title), ["Opening Night", "Award Season"])
+        XCTAssertEqual(profile.equipped.map(\.rarity), ["Rare", "Epic"])
+
+        jellyfin.transport = { _ in throw MediaServerError.http(404) }
+        let unavailable = await jellyfin.friendCard(target)
+        XCTAssertNil(unavailable)
+        jellyfin.transport = { _ in Data(Self.cardProfileJSON.utf8) }
+        let mismatched = await jellyfin.friendCard(String(repeating: "a", count: 32))
+        XCTAssertNil(mismatched)
+        for invalid in ["", "../other", "%2f", "unexpected-target"] {
+            XCTAssertThrowsError(try jellyfin.request(.friendCard(invalid)))
+        }
+        let selfAccount = client(.jellyfin, userID: target)
+        XCTAssertThrowsError(try selfAccount.request(.friendCard("DDDDDDDD-DDDD-DDDD-DDDD-DDDDDDDDDDDD")))
+        XCTAssertThrowsError(try client(.jellyfin, token: "").request(.friendCard(target)))
+        XCTAssertThrowsError(try client(.plex).request(.friendCard(target)))
+        XCTAssertThrowsError(try client(.emby).request(.friendCard(target)))
+        XCTAssertFalse(try decode(AchievementConfiguration.self, #"{"ForcePrivacyMode":true}"#).showsPublicProfiles)
+    }
+
+    @MainActor
+    func testFriendCardDoesNotPublishEarlierSelectionOrRetiredProfileResults() async throws {
+        let grace = String(repeating: "d", count: 32)
+        let ada = String(repeating: "a", count: 32)
+        let profile = try decode(AchievementPublicFriendProfile.self, Self.cardProfileJSON)
+        let state = AchievementFriendCardState()
+        let started = AsyncStream<Void>.makeStream()
+        let old = AsyncStream<AchievementPublicFriendProfile>.makeStream()
+        let pending = Task {
+            await state.load(target: grace, whileCurrent: { true }) {
+                started.continuation.yield(())
+                return await old.stream.first { _ in true }
+            }
+        }
+        for await _ in started.stream { break }
+        await state.load(target: ada, whileCurrent: { true }) { nil }
+        XCTAssertTrue(state.hasLoaded)
+        old.continuation.yield(profile)
+        old.continuation.finish()
+        started.continuation.finish()
+        await pending.value
+        XCTAssertNil(state.profile)
+        var current = true
+        await state.load(target: grace, whileCurrent: { current }) {
+            current = false
+            return profile
+        }
+        XCTAssertNil(state.profile)
+        XCTAssertFalse(state.hasLoaded)
+        await state.load(target: grace, whileCurrent: { current }) {
+            XCTFail("Retired profiles cannot request a card.")
+            return nil
+        }
+    }
+
+    fileprivate static let cardProfileJSON = """
+        {"UserId":"DDDDDDDD-DDDD-DDDD-DDDD-DDDDDDDDDDDD","UserName":"Grace","CustomTitle":"Cinephile",
+         "Unlocked":40,"Total":200,"Percentage":20,"Score":900,"BestWatchStreak":14,
+         "Equipped":[{"Title":"Opening Night","Icon":"movie","Rarity":"Rare"},
+                     {"Title":"Award Season","Icon":"stars","Rarity":"Epic"},null,{"Title":""}]}
+        """
+
     fileprivate static let directoryFriendsJSON = """
         {"Friends":[{"UserId":"a1111111-1111-1111-1111-111111111111","UserName":"Grace","Online":true}],
          "Incoming":[{"UserId":"a2222222222222222222222222222222","UserName":"Margaret"}],

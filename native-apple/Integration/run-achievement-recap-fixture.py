@@ -13,6 +13,11 @@ USER_PATH = "/Plugins/AchievementBadges/users/viewer"
 FRIENDS_PATH = USER_PATH + "/friends"
 ACCEPT_PATH = FRIENDS_PATH + "/margaret/accept"
 DIRECTORY_PATH = USER_PATH + "/directory"
+CARD_ROOT = "/Plugins/AchievementBadges/profiles/"
+CARD_IDS = {"grace": "d" * 32, "ada": "a" * 32, "private": "c" * 32, "delayed": "6" * 32}
+CARD_PATHS = {CARD_ROOT + user_id + "/summary": name for name, user_id in CARD_IDS.items()}
+CARD_ITEM = "7" * 32
+CARD_ITEM_PATH = "/Users/viewer/Items/" + CARD_ITEM
 BARBARA = "b" * 32
 SEND_PATH = FRIENDS_PATH + "/" + BARBARA
 DIRECTORY_IDS = {"ada": "a" * 32, "grace": "d" * 32, "margaret": "e" * 32, "katherine": "f" * 32}
@@ -117,6 +122,10 @@ class Fixture(BaseHTTPRequestHandler):
     directory_reads = []
     friend_sends = []
     generic_user_reads = []
+    card_reads = []
+    card_media_reads = []
+    card_release = Event()
+    card_finished = Event()
     writes = []
 
     def reply(self, payload, status=200):
@@ -176,7 +185,12 @@ class Fixture(BaseHTTPRequestHandler):
                             "shopReads": self.shop_reads, "shopPurchases": self.shop_purchases,
                             "powerUpUses": self.power_up_uses, "friendReads": self.friend_reads,
                             "friendAccepts": self.friend_accepts, "directoryReads": self.directory_reads,
-                            "friendSends": self.friend_sends, "genericUserReads": self.generic_user_reads})
+                            "friendSends": self.friend_sends, "genericUserReads": self.generic_user_reads,
+                            "cardReads": self.card_reads, "cardMediaReads": self.card_media_reads,
+                            "cardFinished": self.card_finished.is_set()})
+        elif url.path == "/fixture/release-card":
+            self.card_release.set()
+            self.reply({})
         elif url.path == "/fixture/release-week":
             self.week_release.set()
             self.reply({})
@@ -200,7 +214,8 @@ class Fixture(BaseHTTPRequestHandler):
         elif not self.authorized():
             self.reply({}, 401)
         elif url.path == "/Plugins/AchievementBadges/public-config":
-            self.reply({"LeaderboardEnabled": False, "ForcePrivacyMode": self.server.stats_mode not in ("ready", "held", "empty"),
+            self.reply({"LeaderboardEnabled": False, "ForcePrivacyMode": self.server.stats_mode not in ("ready", "held", "empty")
+                        and self.server.friends_mode != "cards",
                         "QuestsEnabled": self.server.quests_mode != "disabled",
                         "FriendsEnabled": self.server.friends_mode != "off",
                         "FriendsDisabledForMe": self.server.friends_mode == "restricted", "FriendsSimpleMode": False})
@@ -218,6 +233,12 @@ class Fixture(BaseHTTPRequestHandler):
             self.friends(url.query)
         elif url.path == DIRECTORY_PATH:
             self.directory(url.query)
+        elif self.server.friends_mode == "cards" and url.path in CARD_PATHS:
+            self.card(CARD_PATHS[url.path], url.query)
+        elif self.server.friends_mode == "cards" and url.path == CARD_ITEM_PATH:
+            with self.lock:
+                self.card_media_reads.append(url.path)
+            self.reply({"Id": CARD_ITEM, "Name": "Pilot", "Type": "Episode", "SeriesName": "Severance"})
         elif url.path == "/Users":
             with self.lock:
                 self.generic_user_reads.append(url.path)
@@ -234,7 +255,7 @@ class Fixture(BaseHTTPRequestHandler):
     def friends(self, query):
         with self.lock:
             self.friend_reads.append(f"GET {FRIENDS_PATH}")
-            if query or self.server.friends_mode not in ("ready", "simple", "directory", "directory404"):
+            if query or self.server.friends_mode not in ("ready", "simple", "directory", "directory404", "cards"):
                 return self.reply({}, 404)
             payload = {**FRIENDS, "SimpleMode": self.server.friends_mode == "simple"}
             if self.friend_accepts:
@@ -245,9 +266,31 @@ class Fixture(BaseHTTPRequestHandler):
                 for group in ("Friends", "Incoming", "Outgoing"):
                     payload[group] = [{**row, "UserId": DIRECTORY_IDS.get(row["UserId"], row["UserId"])}
                                       for row in payload[group]]
+            if self.server.friends_mode == "cards":
+                payload["Friends"] = [{**row, "UserId": CARD_IDS[row["UserId"]]} for row in FRIENDS["Friends"]]
+                payload["Friends"][0]["NowPlaying"] = {**payload["Friends"][0]["NowPlaying"], "Id": CARD_ITEM}
+                payload["Friends"].append({"UserId": CARD_IDS["delayed"], "UserName": "Delayed Friend", "Online": False})
             if self.friend_sends:
                 payload["Outgoing"].append({"UserId": BARBARA, "UserName": "Barbara"})
             self.reply(payload)
+
+    def card(self, name, query):
+        with self.lock:
+            self.card_reads.append(f"GET {CARD_ROOT}{CARD_IDS[name]}/summary")
+        if query:
+            return self.reply({}, 400)
+        if name in ("ada", "private"):
+            return self.reply({}, 404)
+        delayed = name == "delayed"
+        if delayed:
+            self.card_release.wait(timeout=30)
+        self.reply({"UserId": CARD_IDS[name], "UserName": "Delayed Friend" if delayed else "Grace",
+                    "CustomTitle": "Late Profile" if delayed else "Cinephile",
+                    "Unlocked": 40, "Total": 200, "Percentage": 20.0, "Score": 900, "BestWatchStreak": 14,
+                    "Equipped": [{"Icon": "movie", "Title": "Opening Night", "Rarity": "Rare"},
+                                 {"Icon": "stars", "Title": "Award Season", "Rarity": "Epic"}]})
+        if delayed:
+            self.card_finished.set()
 
     def directory(self, query):
         with self.lock:
@@ -432,7 +475,7 @@ if __name__ == "__main__":
     scenario.add_argument("--quests", choices=("ready", "held", "disabled", "reroll", "reroll404"))
     scenario.add_argument("--stats", choices=("ready", "held", "privacy", "empty"))
     scenario.add_argument("--shop", choices=("ready", "missing", "activation"))
-    scenario.add_argument("--friends", choices=("ready", "simple", "restricted", "off", "directory", "directory404"))
+    scenario.add_argument("--friends", choices=("ready", "simple", "restricted", "off", "directory", "directory404", "cards"))
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         server.quests_mode = args.quests

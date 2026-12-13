@@ -29,7 +29,7 @@ struct AchievementsClient: Sendable {
     enum Endpoint {
         case publicConfig, loginPing, summary, rank, badges, quests, completion, leaderboard, records, watchClock, serverStats
         case chase(String), recap(AchievementRecapPeriod), rerollQuests(AchievementQuestPeriod)
-        case friends, acceptFriend(String), friendDirectory, sendFriend(String)
+        case friends, acceptFriend(String), friendDirectory, sendFriend(String), friendCard(String)
         case shopCatalog, powerUpInventory, purchasePowerUp(String), activatePowerUp(AchievementPowerUp)
     }
 
@@ -72,6 +72,12 @@ struct AchievementsClient: Sendable {
         case .serverStats: path = root + ["server", "stats"]
         case .friends: path = user + ["friends"]
         case .friendDirectory: path = user + ["directory"]
+        case .friendCard(let id):
+            guard AchievementDirectoryPerson.isValid(id),
+                  AchievementFriendRequest.key(for: id) != AchievementFriendRequest.key(for: session.userID) else {
+                throw MediaServerError.invalidURL
+            }
+            path = root + ["profiles", id, "summary"]
         case .sendFriend(let id):
             guard AchievementDirectoryPerson.isValid(id),
                   AchievementFriendRequest.key(for: id) != AchievementFriendRequest.key(for: session.userID) else {
@@ -121,6 +127,20 @@ struct AchievementsClient: Sendable {
         guard var result = await read(.friends, as: AchievementFriendsList.self) else { return nil }
         result.scope(to: server.session.userID, simpleMode: simpleMode)
         return result
+    }
+
+    func friendCard(_ id: String) async -> AchievementPublicFriendProfile? {
+        guard let profile = await read(.friendCard(id), as: AchievementPublicFriendProfile.self),
+              profile.matches(id), !Task.isCancelled else { return nil }
+        return profile
+    }
+
+    func friendMedia(_ id: String) async -> MediaItem? {
+        guard server.session.kind == .jellyfin, !server.session.token.isEmpty, !server.session.userID.isEmpty,
+              AchievementDirectoryPerson.isValid(id), !Task.isCancelled,
+              let item = try? await server.item(id), !Task.isCancelled,
+              AchievementFriendRequest.key(for: item.id) == AchievementFriendRequest.key(for: id) else { return nil }
+        return item
     }
 
     func friendDirectory() async -> AchievementFriendDirectory? {

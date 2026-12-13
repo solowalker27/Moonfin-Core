@@ -36,6 +36,9 @@ final class AchievementFriendsUITests: XCTestCase {
         var directoryReads: [String]
         var friendSends: [String]
         var genericUserReads: [String]
+        var cardReads: [String]
+        var cardMediaReads: [String]
+        var cardFinished: Bool
         var writes: [String]
     }
 
@@ -79,6 +82,73 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertEqual(updated.friendAccepts, ["POST /Plugins/AchievementBadges/users/viewer/friends/margaret/accept"])
         XCTAssertEqual(updated.friendReads, Array(repeating: "GET /Plugins/AchievementBadges/users/viewer/friends", count: 2))
         XCTAssertTrue(updated.writes.isEmpty)
+    }
+
+    // Translates the public part of the Flutter Friend Card detail test.
+    func testFriendCardShowsPublicAchievementsAndOpensDisclosedMedia() async throws {
+        let root = try fixture("CARDS")
+        let app = openAchievements(at: root.absoluteString)
+        try openFriends(in: app)
+        try openCard("Grace", id: String(repeating: "d", count: 32), in: app)
+        XCTAssertTrue(app.staticTexts["Cinephile"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["40 of 200 badges"].exists)
+        let completion = row("achievements.friendCard.completion", in: app)
+        reveal(completion, in: app)
+        XCTAssertTrue(completion.label.contains("20.0%"), completion.debugDescription)
+        let score = row("achievements.friendCard.score", in: app)
+        reveal(score, in: app)
+        XCTAssertTrue(score.label.contains("900"), app.debugDescription)
+        XCTAssertTrue(row("achievements.friendCard.bestStreak", in: app).label.contains("14"))
+        let badge = app.staticTexts["Opening Night"].firstMatch
+        reveal(badge, in: app)
+        XCTAssertTrue(badge.exists)
+        XCTAssertTrue(app.staticTexts["Award Season"].exists)
+        let watching = app.buttons["achievements.friendCard.openMedia"].firstMatch
+        reveal(watching, in: app, upwards: false)
+        XCTAssertTrue(watching.label.contains("Open Severance · Pilot"))
+        watching.tap()
+        XCTAssertTrue(app.navigationBars["Details"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Pilot"].firstMatch.exists)
+        let verified = try await receipt(at: root)
+        XCTAssertEqual(verified.cardReads,
+                       ["GET /Plugins/AchievementBadges/profiles/" + String(repeating: "d", count: 32) + "/summary"])
+        XCTAssertFalse(verified.cardMediaReads.isEmpty)
+        XCTAssertTrue(verified.cardMediaReads.allSatisfy { $0 == "/Users/viewer/Items/" + String(repeating: "7", count: 32) })
+        XCTAssertTrue(verified.genericUserReads.isEmpty)
+        XCTAssertTrue(verified.directoryReads.isEmpty)
+        XCTAssertTrue(verified.friendSends.isEmpty)
+        XCTAssertTrue(verified.friendAccepts.isEmpty)
+        XCTAssertTrue(verified.writes.isEmpty)
+    }
+
+    func testFriendCardTreatsPrivateAndAbsentAlikeAndIgnoresSlowSelection() async throws {
+        let root = try fixture("CARDS_HELD")
+        let app = openAchievements(at: root.absoluteString)
+        try openFriends(in: app)
+        try openCard("Delayed Friend", id: String(repeating: "6", count: 32), in: app)
+        let slow = "GET /Plugins/AchievementBadges/profiles/" + String(repeating: "6", count: 32) + "/summary"
+        _ = try await waitForCardRead(slow, at: root)
+        back("Friends", in: app)
+        try openCard("Ada", id: String(repeating: "a", count: 32), in: app)
+        let unavailable = app.staticTexts["Profile Unavailable"]
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 8))
+        let (ignored, _) = try await URLSession.shared.data(from: root.appending(path: "fixture/release-card"))
+        XCTAssertFalse(ignored.isEmpty)
+        _ = try await waitForCardRead(slow, at: root, finished: true)
+        XCTAssertTrue(unavailable.exists)
+        XCTAssertFalse(app.staticTexts["Late Profile"].exists)
+        XCTAssertFalse(app.buttons["achievements.friendCard.openMedia"].exists)
+        back("Friends", in: app)
+        try openCard("Private Friend", id: String(repeating: "c", count: 32), in: app)
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts["Cinephile"].exists)
+        let verified = try await receipt(at: root)
+        XCTAssertEqual(verified.cardReads, [slow,
+                    "GET /Plugins/AchievementBadges/profiles/" + String(repeating: "a", count: 32) + "/summary",
+                    "GET /Plugins/AchievementBadges/profiles/" + String(repeating: "c", count: 32) + "/summary"])
+        XCTAssertTrue(verified.genericUserReads.isEmpty)
+        XCTAssertTrue(verified.cardMediaReads.isEmpty)
+        XCTAssertTrue(verified.writes.isEmpty)
     }
 
     // test/ui/screens/settings/friends_panel_test.dart searches the plugin's
@@ -218,6 +288,26 @@ final class AchievementFriendsUITests: XCTestCase {
         reveal(link, in: app)
         try XCTUnwrap(link.isHittable ? link : nil, "Missing Friends link", file: file, line: line).tap()
         XCTAssertTrue(app.navigationBars["Friends"].waitForExistence(timeout: 8), file: file, line: line)
+    }
+
+    private func openCard(_ name: String, id: String, in app: XCUIApplication,
+                          file: StaticString = #filePath, line: UInt = #line) throws {
+        let link = app.buttons["achievements.friends.card." + id].firstMatch
+        reveal(link, in: app)
+        if !link.isHittable { reveal(link, in: app, upwards: false) }
+        try XCTUnwrap(link.isHittable ? link : nil, "Missing Friend Card link", file: file, line: line).tap()
+        XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 8), file: file, line: line)
+    }
+
+    private func waitForCardRead(_ path: String, at root: URL, finished: Bool = false) async throws -> Receipt {
+        var result = try await receipt(at: root)
+        for _ in 0..<40 {
+            if result.cardReads.contains(path) && (!finished || result.cardFinished) { return result }
+            try await Task.sleep(for: .milliseconds(100))
+            result = try await receipt(at: root)
+        }
+        XCTFail("The card fixture did not receive \(path).")
+        return result
     }
 
     private func openDirectory(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) throws {

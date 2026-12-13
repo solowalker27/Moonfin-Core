@@ -18,6 +18,7 @@ struct AchievementConfiguration: Decodable, Sendable {
     var showsLeaderboard: Bool { leaderboardEnabled != false && forcePrivacyMode != true }
     var showsQuests: Bool { questsEnabled != false }
     var showsServerStats: Bool { forcePrivacyMode != true }
+    var showsPublicProfiles: Bool { forcePrivacyMode != true }
     var showsFriends: Bool { friendsEnabled != false && friendsDisabledForMe != true }
     var friendsAreSimple: Bool { friendsSimpleMode == true }
 }
@@ -70,10 +71,11 @@ struct AchievementFriendRequest: Decodable, Equatable, Identifiable, Sendable {
 
 struct AchievementFriend: Decodable, Identifiable, Sendable {
     struct Media: Decodable, Sendable {
+        let id: String?
         let name: String
         let series: String?
 
-        enum CodingKeys: String, CodingKey { case name = "Name", series = "SeriesName" }
+        enum CodingKeys: String, CodingKey { case id = "Id", name = "Name", series = "SeriesName" }
 
         var title: String? {
             let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -142,6 +144,51 @@ struct AchievementFriendsList: Decodable, Sendable {
         var outgoingIDs = acceptedIDs
         incoming = self.simpleMode ? [] : incoming.filter { incomingIDs.insert($0.id).inserted }
         outgoing = self.simpleMode ? [] : outgoing.filter { outgoingIDs.insert($0.id).inserted }
+    }
+}
+
+struct AchievementPublicFriendProfile: Decodable, Sendable {
+    let userID: String
+    let customTitle: String?
+    let unlocked: Int?
+    let total: Int?
+    let completion: Double?
+    let score: Int?
+    let bestWatchStreak: Int?
+    let equipped: [AchievementBadge]
+
+    enum CodingKeys: String, CodingKey {
+        case userID = "UserId", customTitle = "CustomTitle", unlocked = "Unlocked", total = "Total"
+        case completion = "Percentage", score = "Score", bestWatchStreak = "BestWatchStreak", equipped = "Equipped"
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        userID = try values.decode(String.self, forKey: .userID)
+        guard AchievementDirectoryPerson.isValid(userID) else {
+            throw DecodingError.dataCorruptedError(forKey: .userID, in: values, debugDescription: "Invalid public profile identity.")
+        }
+        let title = (try? values.decode(String.self, forKey: .customTitle))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        customTitle = title?.isEmpty == false ? title : nil
+        func count(_ key: CodingKeys) -> Int? {
+            guard let value = try? values.decode(Int.self, forKey: key), value >= 0 else { return nil }
+            return value
+        }
+        unlocked = count(.unlocked)
+        total = count(.total)
+        score = count(.score)
+        bestWatchStreak = count(.bestWatchStreak)
+        if let percent = try? values.decode(Double.self, forKey: .completion), (0...100).contains(percent) {
+            completion = percent / 100
+        } else {
+            completion = nil
+        }
+        let previews = (try? values.decode([AchievementDecodedRow<AchievementBadge>].self, forKey: .equipped)) ?? []
+        equipped = previews.compactMap(\.value).filter { !$0.title.isEmpty && !$0.isSecret }
+    }
+
+    func matches(_ target: String) -> Bool {
+        AchievementFriendRequest.key(for: userID) == AchievementFriendRequest.key(for: target)
     }
 }
 

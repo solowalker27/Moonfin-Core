@@ -617,6 +617,10 @@ struct MoonfinLibraryShell: View {
                         screensaverPreviewRequest = UUID()
                     }
                 }
+                .environment(\.catalogOpenFullDetails, { item in
+                    guard let session, session.kind == .jellyfin else { return }
+                    openLibraryItem(.init(item: item, session: session, companion: nil))
+                })
             }
             #if os(iOS)
             Tab(value: DestinationTab.search, role: .search) {
@@ -651,8 +655,10 @@ struct MoonfinLibraryShell: View {
     }
 
     private func openNotificationLibraryItem(_ item: MediaItem, access: SeerrNotificationAccess) {
-        let request = NotifiedLibraryItem(item: item, session: access.client.server.session,
-                                          companion: access.client.companion)
+        openLibraryItem(.init(item: item, session: access.client.server.session, companion: access.client.companion))
+    }
+
+    private func openLibraryItem(_ request: NotifiedLibraryItem) {
         guard canOpenNotificationLibraryItem(request) else { return }
         notifiedLibraryItem = request
         selectedTab = .libraries

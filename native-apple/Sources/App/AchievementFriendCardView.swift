@@ -1,0 +1,148 @@
+import SwiftUI
+
+@MainActor
+@Observable
+final class AchievementFriendCardState {
+    private(set) var profile: AchievementPublicFriendProfile?
+    private(set) var hasLoaded = false
+    private var requestID: UUID?
+
+    func load(target: String, whileCurrent: () -> Bool, fetch: () async -> AchievementPublicFriendProfile?) async {
+        guard whileCurrent(), !Task.isCancelled else { return }
+        let request = UUID()
+        requestID = request
+        profile = nil
+        hasLoaded = false
+        let result = await fetch()
+        guard requestID == request, whileCurrent(), !Task.isCancelled else { return }
+        profile = result.flatMap { $0.matches(target) ? $0 : nil }
+        hasLoaded = true
+    }
+}
+
+struct AchievementFriendCardView: View {
+    let target: String
+    let client: AchievementsClient
+    let configuration: AchievementConfiguration
+    let profileScope: AchievementProfileScope
+    let friends: AchievementFriendsState
+    @Environment(Accounts.self) private var accounts
+    @Environment(\.catalogOpenFullDetails) private var openDetails
+    @Environment(\.locale) private var locale
+    @State private var state = AchievementFriendCardState()
+    @State private var open = true
+    @State private var loadingMedia = false
+    @State private var mediaUnavailable = false
+
+    var body: some View {
+        Group {
+            if let friend = currentFriend {
+                card(for: friend)
+                    .navigationTitle(friend.person.name)
+            } else {
+                ContentUnavailableView("Profile Unavailable", systemImage: "person.crop.circle.badge.exclamationmark")
+                    .navigationTitle("Friend")
+            }
+        }
+        .onAppear { open = true }
+        .onDisappear { open = false }
+        .task(id: currentFriend?.person.userID) { await load() }
+        .alert("Couldn’t Open Title", isPresented: $mediaUnavailable) { Button("OK", role: .cancel) {} }
+    }
+
+    private var currentFriend: AchievementFriend? {
+        guard configuration.showsFriends, profileScope.allows(in: accounts) else { return nil }
+        return friends.list?.friends.first { $0.id == target }
+    }
+
+    private func card(for friend: AchievementFriend) -> some View {
+        List {
+            if let title = state.profile?.customTitle {
+                Label(title, systemImage: "person.crop.circle.fill")
+                    .font(.title3.weight(.semibold))
+            }
+            if let media = friend.nowPlaying, let title = media.title {
+                if let itemID = media.id, AchievementDirectoryPerson.isValid(itemID), openDetails != nil {
+                    Button {
+                        Task { await openMedia(itemID) }
+                    } label: {
+                        Label {
+                            Text("Open \(title)")
+                        } icon: {
+                            if loadingMedia { ProgressView() } else { Image(systemName: "play.circle") }
+                        }
+                    }
+                    .disabled(loadingMedia)
+                    .accessibilityIdentifier("achievements.friendCard.openMedia")
+                } else {
+                    Label("Watching \(title)", systemImage: "play.circle")
+                }
+            } else if let title = friend.lastWatched?.title {
+                Label("Last watched \(title)", systemImage: "clock")
+            }
+            if let profile = state.profile {
+                achievementSummary(profile)
+            } else if state.hasLoaded || !configuration.showsPublicProfiles {
+                Label("Profile Unavailable", systemImage: "lock")
+                    .foregroundStyle(.secondary)
+            } else {
+                ProgressView("Loading Profile")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func achievementSummary(_ profile: AchievementPublicFriendProfile) -> some View {
+        Section("Achievements") {
+            if let unlocked = profile.unlocked, let total = profile.total {
+                Text("\(unlocked.formatted()) of \(total.formatted()) badges")
+            }
+            if let completion = profile.completion {
+                LabeledContent("Completion") {
+                    Text(completion.formatted(.percent.precision(.fractionLength(1)).locale(locale)))
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("achievements.friendCard.completion")
+            }
+            if let score = profile.score {
+                LabeledContent("Score", value: score.formatted())
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("achievements.friendCard.score")
+            }
+            if let streak = profile.bestWatchStreak {
+                LabeledContent("Best Watch Streak", value: streak.formatted())
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("achievements.friendCard.bestStreak")
+            }
+        }
+        if !profile.equipped.isEmpty {
+            Section("Equipped Badges") {
+                ForEach(Array(profile.equipped.enumerated()), id: \.offset) { _, badge in
+                    LabeledContent {
+                        if !badge.rarity.isEmpty { Text(badge.rarity) }
+                    } label: {
+                        Label(badge.title, systemImage: badge.symbol)
+                    }
+                }
+            }
+        }
+    }
+
+    private func load() async {
+        guard let friend = currentFriend else { return }
+        let person = friend.person
+        await state.load(target: person.userID, whileCurrent: { open && currentFriend?.id == person.id }) {
+            guard configuration.showsPublicProfiles else { return nil }
+            return await client.friendCard(person.userID)
+        }
+    }
+
+    private func openMedia(_ id: String) async {
+        guard !loadingMedia, open, currentFriend?.nowPlaying?.id == id, let openDetails else { return }
+        loadingMedia = true
+        defer { loadingMedia = false }
+        let item = await client.friendMedia(id)
+        guard open, !Task.isCancelled, currentFriend?.nowPlaying?.id == id else { return }
+        if let item { openDetails(item) } else { mediaUnavailable = true }
+    }
+}

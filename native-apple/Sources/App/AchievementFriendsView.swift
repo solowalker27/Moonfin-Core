@@ -143,8 +143,8 @@ struct AchievementFriendsView: View {
             } else {
                 let online = list.friends.filter(\.online)
                 let offline = list.friends.filter { !$0.online }
-                if !online.isEmpty { Section("Online") { ForEach(online, content: friendRow) } }
-                if !offline.isEmpty { Section("Offline") { ForEach(offline, content: friendRow) } }
+                if !online.isEmpty { Section("Online") { ForEach(online, content: friendDestination) } }
+                if !offline.isEmpty { Section("Offline") { ForEach(offline, content: friendDestination) } }
             }
             if !list.simpleMode {
                 NavigationLink {
@@ -191,6 +191,21 @@ struct AchievementFriendsView: View {
             }
         }
         .refreshable { await load() }
+    }
+
+    @ViewBuilder
+    private func friendDestination(_ friend: AchievementFriend) -> some View {
+        if AchievementDirectoryPerson.isValid(friend.person.userID) {
+            NavigationLink {
+                AchievementFriendCardView(target: friend.id, client: client, configuration: configuration,
+                                          profileScope: profileScope, friends: state)
+            } label: {
+                friendRow(friend)
+            }
+            .accessibilityIdentifier("achievements.friends.card.\(friend.id)")
+        } else {
+            friendRow(friend)
+        }
     }
 
     private func friendRow(_ friend: AchievementFriend) -> some View {
