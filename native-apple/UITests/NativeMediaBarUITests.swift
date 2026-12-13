@@ -973,6 +973,75 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
+    func testPlexChromecastUsesItsConfirmedEncoderAndPreservesLocalPlayback() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_PLEX_HOME_ACTIVITY_URL"],
+              let fixture = URL(string: address), fixture.host == "127.0.0.1",
+              ProcessInfo.processInfo.environment["MOONFIN_PLEX_CHROMECAST"] == "1" else {
+            throw XCTSkip("Run with the authenticated Plex Chromecast fixture and its seeded profile.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["MOONFIN_CHROMECAST_FIXTURE_URL"] = fixture.absoluteString
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-resumePlayback", "YES",
+                               "-mergeOpenServerLibraries", "NO", "-maximumBitrate", "0"]
+        app.launch()
+        tap(app.buttons["catalog.item.41"].firstMatch, in: app)
+        tap(app.buttons["detail.play"], in: app)
+        XCTAssertTrue(app.buttons["playback-close"].waitForExistence(timeout: 10))
+        let cast = app.buttons["playback.googleCast"]
+        if !cast.waitForExistence(timeout: 4) || !cast.isHittable {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.6)).tap()
+        }
+        XCTAssertTrue(cast.waitForExistence(timeout: 8), "The authorized Plex movie needs a Chromecast destination.")
+
+        struct Receipt: Decodable {
+            struct Load: Decodable {
+                let receiver: String
+                let position: Double
+            }
+            let decisions: [String]
+            let encoderSession: String?
+            let encoderStops: [String]
+            let receiverReads: Int
+            let localSessions: [String]
+            let loads: [Load]
+            let commands: [String]
+        }
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: fixture.appendingPathComponent("fixture/plex-cast-receipt"))
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        tap(cast, in: app)
+        let before = try await receipt()
+        XCTAssertTrue(before.decisions.isEmpty)
+        tap(app.buttons["cast.receiver.fixture-receiver"], in: app)
+        XCTAssertTrue(app.staticTexts["Casting to Fixture Receiver"].waitForExistence(timeout: 15), app.debugDescription)
+        tap(app.buttons["Done"], in: app)
+        XCTAssertTrue(app.staticTexts["cast.cover.receiver"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["playback-close"].exists)
+        tap(app.buttons["cast.cover.controls"], in: app)
+        tap(app.buttons["cast.pause"], in: app)
+        tap(app.buttons["cast.stop"], in: app)
+        XCTAssertTrue(app.buttons["cast.receiver.fixture-receiver"].waitForExistence(timeout: 8))
+        tap(app.buttons["Done"], in: app)
+        XCTAssertTrue(app.buttons["playback-close"].waitForExistence(timeout: 8))
+
+        let stopped = try await receipt()
+        let encoder = try XCTUnwrap(stopped.encoderSession)
+        let load = try XCTUnwrap(stopped.loads.first)
+        XCTAssertEqual(load.receiver, "fixture-receiver")
+        XCTAssertGreaterThanOrEqual(load.position, 16)
+        XCTAssertEqual(stopped.decisions, ["probe", encoder])
+        XCTAssertEqual(stopped.encoderStops, [encoder])
+        XCTAssertGreaterThan(stopped.receiverReads, 0)
+        XCTAssertEqual(stopped.commands, ["pause", "stop"])
+        XCTAssertEqual(Set(stopped.localSessions).count, 1)
+        XCTAssertFalse(stopped.localSessions.contains(encoder))
+    }
+
+    @MainActor
     func testPlexHomeActivityOpensDetailsOrPlaysExactAuthorizedParts() async throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_PLEX_HOME_ACTIVITY_URL"],
               let fixture = URL(string: address), fixture.host == "127.0.0.1" else {

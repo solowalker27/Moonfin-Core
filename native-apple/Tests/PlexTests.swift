@@ -3,6 +3,164 @@ import XCTest
 @testable import MoonfinNative
 
 final class PlexTests: XCTestCase {
+    func testPlexChromecastRejectsADifferentClientCredentialBeforeNegotiating() async throws {
+        let base = try XCTUnwrap(URL(string: "https://plex.example/owned"))
+        let client = PlexStreamClient(baseURL: base, deviceID: "fixture-device", token: "other-token", transport: { _ in
+            XCTFail("A different Plex profile must not negotiate this receiver stream.")
+            throw URLError(.unsupportedURL)
+        })
+        do {
+            _ = try await client.resolveForChromecast(castRequest(base))
+            XCTFail("The receiver should use only the request’s active server credentials.")
+        } catch is PlaybackFailure {}
+    }
+
+    func testPlexChromecastUsesTheReceiverDecisionForTheExactSelectedVersion() async throws {
+        let base = try XCTUnwrap(URL(string: "https://plex.example/owned"))
+        let request = castRequest(base)
+        let server = PlaybackServer(request: request, baseURL: base, plexTransport: { request in
+            let url = try XCTUnwrap(request.url)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Plex-Token"), "fixture+token")
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+            if url.path == "/owned/library/metadata/41" {
+                return Self.castMetadata(part: "/library/parts/42/movie.mp4")
+            }
+            XCTAssertEqual(url.path, "/owned/video/:/transcode/universal/decision")
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            XCTAssertEqual(query.first { $0.name == "mediaIndex" }?.value, "1")
+            XCTAssertEqual(query.first { $0.name == "partIndex" }?.value, "0")
+            XCTAssertEqual(query.first { $0.name == "path" }?.value, "/library/metadata/41")
+            XCTAssertEqual(query.first { $0.name == "directPlay" }?.value, "1")
+            XCTAssertNil(query.first { $0.name == "session" })
+            return Self.castDecision(partID: 42)
+        })
+        let resolved = try await server.resolveGoogleCast(at: 12.5)
+        XCTAssertEqual(resolved.media.contentType, "video/mp4")
+        XCTAssertEqual(resolved.media.position, 12.5)
+        XCTAssertEqual(resolved.stream.sourceID, "18")
+        XCTAssertEqual(resolved.stream.method, "DirectPlay")
+        XCTAssertEqual(resolved.media.url.host, base.host)
+        XCTAssertEqual(resolved.media.url.path, "/owned/library/parts/42/movie.mp4")
+        let token = URLComponents(url: resolved.media.url, resolvingAgainstBaseURL: false)?.queryItems?.filter {
+            $0.name == "X-Plex-Token"
+        }
+        XCTAssertEqual(token?.map(\.value), ["fixture+token"])
+    }
+
+    func testPlexChromecastRejectsUnownedPartRoutesAndMismatchedDecisions() async throws {
+        let base = try XCTUnwrap(URL(string: "https://plex.example/owned"))
+        let unsafeOffers = [
+            ("https://outside.example/library/parts/42/movie.mp4", 42),
+            ("/library/parts/99/movie.mp4", 42),
+            ("/library/parts/42/movie.mp4", 99),
+        ]
+        for (part, decisionID) in unsafeOffers {
+            let server = PlaybackServer(request: castRequest(base), baseURL: base, plexTransport: { request in
+                let url = try XCTUnwrap(request.url)
+                XCTAssertEqual(url.host, base.host)
+                if url.path == "/owned/library/metadata/41" { return Self.castMetadata(part: part) }
+                XCTAssertEqual(url.path, "/owned/video/:/transcode/universal/decision")
+                return Self.castDecision(partID: decisionID)
+            })
+            do {
+                _ = try await server.resolveGoogleCast(at: 12.5)
+                XCTFail("A different Plex part must not receive the current profile’s token.")
+            } catch is PlaybackFailure {}
+            catch MediaServerError.invalidURL {}
+        }
+    }
+
+    func testPlexChromecastReleasesOnlyTheUnconfirmedEncoderSession() async throws {
+        actor Encoders {
+            var attempted: String?
+            var stopped: [String] = []
+
+            func attempt(_ session: String) { attempted = session }
+            func stop(_ session: String) { stopped.append(session) }
+        }
+        let encoders = Encoders()
+        let base = try XCTUnwrap(URL(string: "https://plex.example/owned"))
+        let server = PlaybackServer(request: castRequest(base), baseURL: base, plexTransport: { request in
+            let url = try XCTUnwrap(request.url)
+            XCTAssertEqual(url.host, base.host)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Plex-Token"), "fixture+token")
+            if url.path == "/owned/library/metadata/41" { return Self.castMetadata(part: "/library/parts/42/movie.mp4") }
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let session = query.first { $0.name == "session" }?.value
+            switch url.path {
+            case "/owned/video/:/transcode/universal/decision":
+                guard let session else { return Self.castDecision(partID: 42, decision: "transcode") }
+                XCTAssertEqual(query.first { $0.name == "X-Plex-Session-Identifier" }?.value, session)
+                await encoders.attempt(session)
+                return Self.castDecision(partID: 99, decision: "transcode")
+            case "/owned/video/:/transcode/universal/stop":
+                let id = try XCTUnwrap(session)
+                XCTAssertEqual(query.first { $0.name == "X-Plex-Session-Identifier" }?.value, id)
+                await encoders.stop(id)
+                return Data()
+            default:
+                XCTFail("An unconfirmed encoder should never be used.")
+                throw URLError(.unsupportedURL)
+            }
+        })
+        do {
+            _ = try await server.resolveGoogleCast(at: 12.5)
+            XCTFail("The second decision must confirm the same authorized part.")
+        } catch is PlaybackFailure {}
+        let attempted = await encoders.attempted
+        let stopped = await encoders.stopped
+        XCTAssertEqual(stopped, [try XCTUnwrap(attempted)])
+    }
+
+    func testPlexChromecastUsesTheExactBurnedSubtitleWithoutChangingTheLibraryTrack() async throws {
+        let base = try XCTUnwrap(URL(string: "https://plex.example/owned"))
+        let server = PlaybackServer(request: castRequest(base), baseURL: base, plexTransport: { request in
+            let url = try XCTUnwrap(request.url)
+            XCTAssertEqual(request.httpMethod, "GET")
+            if url.path == "/owned/library/metadata/41" {
+                return Self.castMetadata(part: "/library/parts/42/movie.mp4", subtitle: 73)
+            }
+            XCTAssertEqual(url.path, "/owned/video/:/transcode/universal/decision")
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let subtitles = query.first { $0.name == "subtitles" }?.value
+            if !query.contains(where: { $0.name == "session" }) {
+                XCTAssertEqual(subtitles, "none")
+                return Self.castDecision(partID: 42)
+            }
+            XCTAssertEqual(subtitles, "burn")
+            return Self.castDecision(partID: 42, decision: "transcode", burnedSubtitle: 73)
+        })
+        let resolved = try await server.resolveGoogleCast(at: 12.5)
+        XCTAssertEqual(resolved.media.contentType, "application/x-mpegURL")
+        XCTAssertEqual(resolved.stream.method, "Transcode")
+        XCTAssertEqual(resolved.stream.sessionID, resolved.stream.encoderSessionID)
+    }
+
+    private func castRequest(_ base: URL) -> PlaybackRequest {
+        PlaybackRequest(title: "Fixture Movie", itemID: "41", serverURL: base, userID: "plex-viewer",
+                        authorization: "", accessToken: "fixture+token", usesJellyfinEDL: false,
+                        mediaSourceID: "18", deviceID: "fixture-device", serverKind: .plex, accountID: "profile")
+    }
+
+    private static func castMetadata(part: String, subtitle: Int? = nil) -> Data {
+        let tracks = subtitle.map { ",\"Stream\":[{\"id\":\($0),\"streamType\":3,\"codec\":\"srt\",\"selected\":true}]" } ?? ""
+        return Data("""
+        {"MediaContainer":{"Metadata":[{"ratingKey":"41","type":"movie","duration":45000,"Media":[
+          {"id":17,"Part":[{"id":41,"key":"/library/parts/41/other.mp4"}]},
+          {"id":18,"Part":[{"id":42,"key":"\(part)"\(tracks)}]}
+        ]}]}}
+        """.utf8)
+    }
+
+    private static func castDecision(partID: Int, decision: String = "directplay", burnedSubtitle: Int? = nil) -> Data {
+        let tracks = burnedSubtitle.map { ",\"Stream\":[{\"id\":\($0),\"streamType\":3,\"decision\":\"burn\"}]" } ?? ""
+        return Data("""
+        {"MediaContainer":{"Metadata":[{"ratingKey":"41","Media":[
+          {"id":18,"Part":[{"id":\(partID),"decision":"\(decision)"\(tracks)}]}
+        ]}]}}
+        """.utf8)
+    }
+
     // lib/data/services/plex_tv_service.dart and the Plex sign-in screen.
     func testLinkRequestIdentifiesThisClientWithoutCollectingPlexCredentials() throws {
         let request = PlexLinkClient(deviceID: "moonfin-fixture").pinRequest()

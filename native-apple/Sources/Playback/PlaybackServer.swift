@@ -77,7 +77,10 @@ struct PlaybackServer {
     func resolve(forceTranscoding: Bool = false, initialTime: Double? = nil,
                  allowsMatroska: Bool = false, sourceID: String? = nil, quality: StreamingQuality? = nil,
                  timeout: TimeInterval = 180, googleCast: Bool = false) async throws -> Stream {
-        if let plex { return try await plex.resolve(request, forceTranscoding: forceTranscoding, initialTime: initialTime) }
+        if let plex {
+            if googleCast { return try await plex.resolveForChromecast(request) }
+            return try await plex.resolve(request, forceTranscoding: forceTranscoding, initialTime: initialTime)
+        }
         let preferredTracks = request.trackSelection.flatMap { selection in
             (request.serverKind == .jellyfin || request.serverKind == .emby) && !request.isLive && selection.isExplicit ? selection : nil
         }

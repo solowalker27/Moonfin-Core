@@ -342,9 +342,16 @@ enum PlexCatalog {
         return PlexSubtitleStream.externalTracks(part.subtitles, baseURL: baseURL)
     }
 
-    static func decodePlayback(_ data: Data, preferredID: String?, partDurations: [String: Int64] = [:]) throws -> Playable {
-        guard let item = try JSONDecoder().decode(Response.self, from: data).container?.metadata?.first,
+    static func decodePlayback(_ data: Data, preferredID: String?, partDurations: [String: Int64] = [:],
+                               castItemID: String? = nil) throws -> Playable {
+        let entries = try JSONDecoder().decode(Response.self, from: data).container?.metadata
+        guard let item = entries?.first,
               let versions = item.media, !versions.isEmpty else { throw MediaServerError.invalidResponse }
+        if let castItemID {
+            guard entries?.count == 1, item.ratingKey == castItemID, item.type == "movie" || item.type == "episode" else {
+                throw PlaybackFailure("Plex did not return the selected movie or episode.")
+            }
+        }
         let index: Int
         if let preferredID {
             guard let selected = versions.firstIndex(where: { $0.id.map(String.init) == preferredID }) else {
@@ -356,6 +363,9 @@ enum PlexCatalog {
         }
         let source = versions[index]
         guard let parts = source.parts, let first = parts.first else { throw MediaServerError.invalidResponse }
+        if castItemID != nil, parts.count != 1 {
+            throw PlaybackFailure("Chromecast supports Plex titles stored in one media file.")
+        }
         if parts.count == 1 {
             let runtime = (source.duration ?? item.duration ?? first.duration).map { Double($0) / 1_000 }
             let part = Playable.Part(key: first.key, offset: 0, subtitles: first.subtitles, id: first.id, size: first.size)

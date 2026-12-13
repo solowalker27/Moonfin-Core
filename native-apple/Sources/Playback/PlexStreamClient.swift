@@ -9,6 +9,16 @@ struct PlexStreamClient {
         "add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mpegts&videoCodec=h264&audioCodec=aac)"
     private static let audioProfile =
         "add-transcode-target(type=musicProfile&context=streaming&protocol=hls&container=mpegts&audioCodec=aac)"
+    // Plex's translation of the Chromecast receiver profile in the cross-platform player.
+    private static let chromecastProfile = [
+        "add-settings(DirectPlayStreamSelection=true)",
+        "add-direct-play-profile(type=videoProfile&container=mp4&videoCodec=h264&audioCodec=aac,mp3)",
+        "add-direct-play-profile(type=videoProfile&container=webm&videoCodec=vp8,vp9&audioCodec=vorbis,opus)",
+        "add-limitation(scope=videoCodec&scopeName=h264&type=match&name=video.profile&list=high|main|baseline|constrained baseline)",
+        "add-limitation(scope=videoCodec&scopeName=h264&type=upperBound&name=video.level&value=41)",
+        "add-limitation(scope=videoCodec&scopeName=h264&type=upperBound&name=video.width&value=1920)",
+        "add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mpegts&videoCodec=h264&audioCodec=aac,mp3)",
+    ].joined(separator: "+")
 
     let baseURL: URL
     let deviceID: String
@@ -30,6 +40,85 @@ struct PlexStreamClient {
         let transcode = forceTranscoding || playback.maxStreamingBitrate != nil
         return try await resolvePart(media.partIndex(at: requestedPosition), of: media, playback: playback,
                                      logicalSessionID: UUID().uuidString, transcode: transcode)
+    }
+
+    func resolveForChromecast(_ playback: PlaybackRequest) async throws -> PlaybackServer.Stream {
+        guard playback.canOfferGoogleCast, playback.serverKind == .plex, playback.serverURL == baseURL,
+              playback.deviceID == deviceID, playback.accessToken == token else {
+            throw PlaybackFailure("The Chromecast request doesn’t match the current Plex server authorization.")
+        }
+        let data = try await send(PlexCatalog.route(for: .detail(playback.itemID)))
+        let media = try PlexCatalog.decodePlayback(data, preferredID: playback.mediaSourceID, castItemID: playback.itemID)
+        guard let part = media.parts.first, let partID = part.id, partID > 0,
+              let address = URLComponents(string: part.key), address.query == nil,
+              address.path.hasPrefix("/library/parts/\(partID)/") else {
+            throw PlaybackFailure("Plex did not supply the selected media file.")
+        }
+        let original = try PlexCatalog.url(base: baseURL, path: part.key, query: identity, token: token)
+        let subtitle = part.subtitles.first(where: \.selected)
+        guard subtitle == nil || subtitle?.burnedTrack != nil else {
+            throw PlaybackFailure("Plex can’t render the selected subtitle on Chromecast.")
+        }
+
+        let sessionID = UUID().uuidString
+        let runtime = media.runtime ?? playback.runtimeTicks.map { Double($0) / 10_000_000 }
+        let selectedFile = media.sourceID
+        let prefix = Self.transcoder(isAudio: false)
+        let bitrate = ChromecastDeviceProfile.bitrate(playback.maxStreamingBitrate)
+        let encoderQuery = transcodeQuery(itemID: playback.itemID, mediaIndex: media.mediaIndex, isAudio: false,
+                                         sessionID: sessionID, bitrate: bitrate, burnSubtitle: subtitle != nil)
+            .map { item in
+                if item.name == "X-Plex-Client-Profile-Extra" { return URLQueryItem(name: item.name, value: Self.chromecastProfile) }
+                return item
+            }
+        // Plex pins the first decision for a session. Probe capabilities before allocating the encoder.
+        let probe = encoderQuery.filter { !["session", "X-Plex-Session-Identifier"].contains($0.name) }.map { item in
+            if item.name == "directPlay" { return URLQueryItem(name: item.name, value: "1") }
+            if item.name == "subtitles" { return URLQueryItem(name: item.name, value: "none") }
+            return item
+        }
+        let probeData = try await send(PlexCatalog.Route(path: prefix + "/decision", query: probe))
+        let decision = try Self.receiverDecision(probeData, itemID: playback.itemID, version: selectedFile, partID: partID)
+        if decision == "directplay", subtitle == nil, ["mp4", "m4v", "webm"].contains(original.pathExtension.lowercased()) {
+            return PlaybackServer.Stream(url: original, sourceID: selectedFile, sessionID: sessionID, liveStreamID: nil,
+                                         runtime: runtime, method: "DirectPlay", plexMedia: media)
+        }
+        do {
+            let response = try await send(PlexCatalog.Route(path: prefix + "/decision", query: encoderQuery))
+            guard try Self.receiverDecision(response, itemID: playback.itemID, version: selectedFile, partID: partID) == "transcode" else {
+                throw PlaybackFailure("Plex did not confirm the Chromecast encoder.")
+            }
+            if let burned = subtitle?.burnedTrack {
+                try verifySubtitleDecision(response, partID: partID, subtitleID: burned.id)
+            }
+            let url = try PlexCatalog.url(base: baseURL, path: prefix + "/start.m3u8", query: encoderQuery, token: token)
+            return PlaybackServer.Stream(url: url, sourceID: selectedFile, sessionID: sessionID, liveStreamID: nil,
+                                         runtime: runtime, method: "Transcode", plexMedia: media, encoderSessionID: sessionID)
+        } catch {
+            await stopEncoder(sessionID, isAudio: false)
+            throw error
+        }
+    }
+
+    private static func receiverDecision(_ response: Data, itemID: String, version: String?, partID: Int) throws -> String {
+        func matches(_ field: Any?, _ expected: String?) -> Bool {
+            guard let field else { return true }
+            let id = (field as? String) ?? (field as? Int).map(String.init)
+            return id != nil && id == expected
+        }
+        func single(_ value: Any?) -> [String: Any]? {
+            guard let entries = value as? [[String: Any]], entries.count == 1 else { return nil }
+            return entries.first
+        }
+        guard let root = try JSONSerialization.jsonObject(with: response) as? [String: Any],
+              let container = root["MediaContainer"] as? [String: Any],
+              let item = single(container["Metadata"]), matches(item["ratingKey"], itemID),
+              let media = single(item["Media"]), matches(media["id"], version),
+              let part = single(media["Part"]), matches(part["id"], String(partID)),
+              let decision = part["decision"] as? String, ["directplay", "transcode"].contains(decision) else {
+            throw PlaybackFailure("Plex couldn’t prepare this version for Chromecast.")
+        }
+        return decision
     }
 
     private func playbackMetadata(_ data: Data, sourceID: String?) async throws -> PlexCatalog.Playable {

@@ -27,7 +27,7 @@ An H.264/AAC Matroska title can offer **Try Compatibility Playback** after AVKit
 
 With XcodeGen and CocoaPods installed, run `bash native-apple/Integration/prepare-google-cast.sh` from the repository root. Open `native-apple/GoogleCastBuild/MoonfinNativeCast.xcworkspace` and choose **MoonfinNative**. The separate workspace uses the original sender’s Google Cast no-Bluetooth SDK 4.8.0 and Protobuf 3.29.6. CocoaPods can prepare it offline once those versions are cached. The SDK is provided under the [Google Cast developer terms](https://developers.google.com/cast/docs/terms).
 
-In the Cast-enabled build, open the Chromecast button during Jellyfin or Emby video playback and choose a receiver. Moonfin pauses playback on the device and shows a casting screen where you can reopen the receiver’s play, pause, seek, stop, volume, and mute controls. Stopping the cast reveals the same paused video. The receiver uses its own network connection to reach the media server.
+In the Cast-enabled build, open the Chromecast button during Jellyfin, Emby, or Plex video playback and choose a receiver. Plex casting supports movies and episodes stored in one file. Moonfin pauses playback on the device and shows a casting screen where you can reopen the receiver’s play, pause, seek, stop, volume, and mute controls. Stopping the cast reveals the same paused video. The receiver uses its own network connection to reach the media server.
 
 Chromecast is also available during Silo movie and episode playback. Moonfin starts a receiver session for the current edition and ends the session on the device. Silo saves the receiver’s position on the title’s timeline. Stopping the cast returns to the title.
 

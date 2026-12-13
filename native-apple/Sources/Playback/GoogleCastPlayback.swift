@@ -50,8 +50,9 @@ enum ChromecastDeviceProfile {
 
 extension PlaybackRequest {
     var canOfferGoogleCast: Bool {
-        (serverKind == .jellyfin || serverKind == .emby) && localURL == nil && serverURL != nil
+        (serverKind == .jellyfin || serverKind == .emby || serverKind == .plex) && localURL == nil && serverURL != nil
             && !isAudio && !isLive && !accessToken.isEmpty
+            && (serverKind != .plex || deviceID?.isEmpty == false)
     }
 
     func belongsToGoogleCastProfile(_ session: ServerSession) -> Bool {
@@ -74,7 +75,8 @@ extension PlaybackServer {
                 throw PlaybackFailure("The server returned a stream on a different address.")
             }
             let query = URLComponents(url: stream.url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-            let tokens = query.filter { $0.name.caseInsensitiveCompare("api_key") == .orderedSame }
+            let credentialName = request.serverKind == .plex ? "X-Plex-Token" : "api_key"
+            let tokens = query.filter { $0.name.caseInsensitiveCompare(credentialName) == .orderedSame }
             guard tokens.count == 1, tokens.first?.value == request.accessToken else {
                 throw PlaybackFailure("The receiver stream doesn’t match the current server authorization.")
             }
