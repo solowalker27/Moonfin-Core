@@ -1285,6 +1285,17 @@ private struct SiloPlayerView: View {
         }
         guard !didClose, !isPreparing, !isChangingPlaybackPlan, let plan = activePlan,
               plan.subtitleRevision == revision, plan.isHLS, plan.canChangeQuality else { return }
+        // Checking unchanged credentials must leave the current transport and any held seek in place.
+        do {
+            guard try await playback.requiresHLSAuthorizationRenewal(for: plan) else { return }
+        } catch is CancellationError {
+            return
+        } catch {
+            handleHLSAuthorizationError(error, plan: plan)
+            return
+        }
+        guard !Task.isCancelled, !didClose, !isPreparing, !isChangingPlaybackPlan,
+              activePlan?.subtitleRevision == plan.subtitleRevision else { return }
         let position = player.currentTime().seconds
         credentialRenewal = Task {
             defer { credentialRenewal = nil }
@@ -1295,9 +1306,13 @@ private struct SiloPlayerView: View {
             } catch is CancellationError {
                 return
             } catch {
-                if !didClose, activePlan?.subtitleRevision == plan.subtitleRevision, onSessionError(error) { dismiss() }
+                handleHLSAuthorizationError(error, plan: plan)
             }
         }
+    }
+
+    private func handleHLSAuthorizationError(_ error: Error, plan: SiloPlaybackPlan) {
+        if !Task.isCancelled, !didClose, activePlan?.subtitleRevision == plan.subtitleRevision, onSessionError(error) { dismiss() }
     }
 
     private func changeQuality(_ selection: SiloPlaybackQuality) {

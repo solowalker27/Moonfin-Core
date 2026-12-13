@@ -672,13 +672,19 @@ actor SiloPlaybackSession {
         }
     }
 
-    func renewHLSAuthorization(for plan: SiloPlaybackPlan, playerSeconds: Double) async throws -> SiloPlaybackPlan? {
+    func requiresHLSAuthorizationRenewal(for plan: SiloPlaybackPlan) async throws -> Bool {
         try checkPlan(plan)
-        guard plan.isHLS, plan.canChangeQuality, credentialRenewalAttempt != plan.subtitleRevision else { return nil }
+        guard plan.isHLS, plan.canChangeQuality, credentialRenewalAttempt != plan.subtitleRevision else { return false }
         // Only a URL that Moonfin authorized using its account token changes here. Signed URLs remain intact.
         let renewedURL = try await client.streamURL(decision.stream.url, forProfile: profile)
         try checkPlan(plan)
-        guard renewedURL != plan.url, credentialRenewalAttempt != plan.subtitleRevision else { return nil }
+        return renewedURL != plan.url && credentialRenewalAttempt != plan.subtitleRevision
+    }
+
+    func renewHLSAuthorization(for plan: SiloPlaybackPlan, playerSeconds: Double) async throws -> SiloPlaybackPlan? {
+        guard try await requiresHLSAuthorizationRenewal(for: plan) else { return nil }
+        try checkPlan(plan)
+        guard credentialRenewalAttempt != plan.subtitleRevision else { return nil }
         credentialRenewalAttempt = plan.subtitleRevision
         return try await replan(.trackChange, playerSeconds: playerSeconds, ceiling: bandwidthCap, requiredFileID: plan.fileID)
     }

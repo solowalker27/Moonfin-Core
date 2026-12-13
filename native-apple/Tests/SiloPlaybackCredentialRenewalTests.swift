@@ -7,10 +7,16 @@ final class SiloPlaybackCredentialRenewalTests: XCTestCase {
         let transport = CredentialRenewalTransport()
         let (client, session) = try await start(transport)
         let original = session.plan
+        let needsUnchangedRenewal = try await session.requiresHLSAuthorizationRenewal(for: original)
+        XCTAssertFalse(needsUnchangedRenewal)
         let noRotation = try await session.renewHLSAuthorization(for: original, playerSeconds: 6)
         XCTAssertNil(noRotation)
         await transport.expire()
         try await session.progress(playerSeconds: 7.5, paused: true)
+        let needsRotatedRenewal = try await session.requiresHLSAuthorizationRenewal(for: original)
+        XCTAssertTrue(needsRotatedRenewal)
+        let preflightWrites = await transport.replans
+        XCTAssertTrue(preflightWrites.isEmpty)
         let replacement = try await session.renewHLSAuthorization(for: original, playerSeconds: 7.5)
         let renewed = try XCTUnwrap(replacement)
         XCTAssertEqual(renewed.fileID, original.fileID)
@@ -18,6 +24,12 @@ final class SiloPlaybackCredentialRenewalTests: XCTestCase {
         XCTAssertEqual(renewed.selectedAudioID, original.selectedAudioID)
         XCTAssertEqual(renewed.embeddedSubtitles.burnedSubtitleID, original.embeddedSubtitles.burnedSubtitleID)
         XCTAssertEqual(renewed.url.query(), "st=new-lease&token=new-access")
+        do {
+            _ = try await session.requiresHLSAuthorizationRenewal(for: original)
+            XCTFail("A superseded plan must not qualify for renewal preflight.")
+        } catch is CancellationError {}
+        let needsReplacementRenewal = try await session.requiresHLSAuthorizationRenewal(for: renewed)
+        XCTAssertFalse(needsReplacementRenewal)
         let unchanged = try await session.renewHLSAuthorization(for: renewed, playerSeconds: 8)
         XCTAssertNil(unchanged)
         let calls = await transport.replans
@@ -33,6 +45,8 @@ final class SiloPlaybackCredentialRenewalTests: XCTestCase {
             let (_, session) = try await start(transport)
             await transport.expire()
             try await session.progress(playerSeconds: 7.5, paused: false)
+            let needsRenewal = try await session.requiresHLSAuthorizationRenewal(for: session.plan)
+            XCTAssertFalse(needsRenewal)
             let updated = try await session.renewHLSAuthorization(for: session.plan, playerSeconds: 7.5)
             XCTAssertNil(updated)
             let replans = await transport.replans
@@ -48,6 +62,10 @@ final class SiloPlaybackCredentialRenewalTests: XCTestCase {
         try await client.selectProfile(SiloProfile(id: "other", name: "Other", hasPIN: false,
                                                    isPrimary: false, isChild: false), pin: nil)
         do {
+            _ = try await session.requiresHLSAuthorizationRenewal(for: session.plan)
+            XCTFail("An old profile must not qualify for renewal preflight.")
+        } catch is CancellationError {}
+        do {
             _ = try await session.renewHLSAuthorization(for: session.plan, playerSeconds: 7.5)
             XCTFail("An old profile must not acquire a renewed stream.")
         } catch is CancellationError {}
@@ -56,6 +74,10 @@ final class SiloPlaybackCredentialRenewalTests: XCTestCase {
         let item = try fixtureTitle()
         let closed = try await client.startPlayback(item, startSeconds: 0)
         try await closed.stop(playerSeconds: 7.5)
+        do {
+            _ = try await closed.requiresHLSAuthorizationRenewal(for: closed.plan)
+            XCTFail("Closing must invalidate renewal preflight.")
+        } catch is CancellationError {}
         do {
             _ = try await closed.renewHLSAuthorization(for: closed.plan, playerSeconds: 7.5)
             XCTFail("Closing should invalidate pending or future renewals.")

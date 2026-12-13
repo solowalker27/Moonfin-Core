@@ -6651,7 +6651,10 @@ final class SiloPlaybackUITests: XCTestCase {
                                      "Native Play should advance the renewed source clock.")
         let stillShowing = try await waitsForBitmapPixels(burned: true)
         XCTAssertTrue(stillShowing, "The renewed HLS stream must still show decoded PGS pixels when playing.")
-        tap(app.buttons["silo.playback.close"])
+        let close = app.buttons["silo.playback.close"]
+        if !close.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.6)).tap() }
+        XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        close.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         for _ in 0..<30 {
             let ended = try await receipt()
             if let stop = ended.stop {
