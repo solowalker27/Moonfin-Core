@@ -591,6 +591,9 @@ private struct SiloBrowserView: View {
     @State private var search = ""
     @State private var searchScope = SearchScope.titles
     @State private var error: String?
+    #if os(iOS)
+    @State private var requestsProfile: SiloClient.ProfileIdentity?
+    #endif
 
     private var homeRows: [HomeLayoutEditor.Row] {
         [HomeLayoutEditor.Row(id: HomeLayout.resume, title: "Continue Watching"),
@@ -665,6 +668,11 @@ private struct SiloBrowserView: View {
                         }
                     }
                     Section {
+                        #if os(iOS)
+                        if let requestsProfile, permitsActivityAccess() {
+                            SiloRequestsLink(client: client, profile: requestsProfile, onSessionError: onSessionError)
+                        }
+                        #endif
                         NavigationLink {
                             SiloFavoritesView(client: client, onSessionError: onSessionError)
                                 .environment(\.siloWatchTogetherLobby, watchTogether)
@@ -734,12 +742,35 @@ private struct SiloBrowserView: View {
                 .environment(\.siloWatchTogetherLobby, watchTogether)
         }
         .task { await loadHome() }
+        #if os(iOS)
+        .task(id: homeRequestRevision) { await refreshRequestsAccess() }
+        #endif
         .task(id: curatedLoad) { await loadCurated(curatedLoad) }
         .task(id: homeCollectionRequest) {
             if let requested = homeCollectionRequest { await loadHomeCollections(requested) }
             else { loadedCollections = nil }
         }
     }
+
+    #if os(iOS)
+    private func refreshRequestsAccess() async {
+        guard permitsActivityAccess(), let profile = await client.activeProfile else {
+            requestsProfile = nil
+            return
+        }
+        do {
+            let available = try await client.requestsAvailable(forProfile: profile)
+            guard !Task.isCancelled, await client.activeProfile == profile else { return }
+            requestsProfile = available ? profile : nil
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled, await client.activeProfile == profile else { return }
+            requestsProfile = nil
+            _ = onSessionError(error)
+        }
+    }
+    #endif
 
     @ViewBuilder private var homeCollectionSection: some View {
         if let loadedCollections, loadedCollections.sources == homeCollectionRequest, !loadedCollections.cards.isEmpty {

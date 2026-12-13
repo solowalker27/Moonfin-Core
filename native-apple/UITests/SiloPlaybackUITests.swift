@@ -1715,6 +1715,65 @@ final class SiloPlaybackUITests: XCTestCase {
         XCTAssertEqual(receipt.rejections, 0)
     }
 
+    @MainActor
+    func testSiloRequestsSearchOpensTypedDetailsAndRechecksAccess() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_REQUESTS_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run this opt-in test with the local Silo Requests fixture.")
+        }
+        continueAfterFailure = false
+        let app = signIntoCredentialFixture(at: address)
+        let entry = app.buttons["silo.requests.open"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 12), app.debugDescription)
+        tap(entry)
+        let search = app.searchFields["Search Requests"].firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 8), app.debugDescription)
+        tap(search)
+        search.typeText("Heat & Smoke\n")
+
+        let movie = app.buttons["silo.requests.result.movie.949"]
+        let series = app.buttons["silo.requests.result.series.949"]
+        XCTAssertTrue(movie.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(series.exists, app.debugDescription)
+        XCTAssertFalse(app.staticTexts["Owned Heat"].exists)
+        tap(app.buttons["silo.requests.more"])
+        XCTAssertTrue(app.buttons["silo.requests.result.movie.71"].waitForExistence(timeout: 8))
+        XCTAssertEqual(app.buttons.matching(identifier: "silo.requests.result.movie.949").count, 1)
+
+        tap(series)
+        XCTAssertTrue(app.staticTexts["Details of the exact series."].waitForExistence(timeout: 8), app.debugDescription)
+        let status = app.descendants(matching: .any)["silo.requests.detail.status"].firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 8), app.debugDescription)
+        let showsPending = status.label.contains("Pending") || (status.value as? String)?.contains("Pending") == true
+            || status.staticTexts["Pending"].exists
+        XCTAssertTrue(showsPending, status.debugDescription)
+        XCTAssertTrue(app.navigationBars["Heat: The Series"].exists)
+        tap(app.navigationBars["Heat: The Series"].buttons["BackButton"])
+
+        var deny = URLRequest(url: address.appendingPathComponent("fixture/deny-requests"))
+        deny.httpMethod = "POST"
+        let (_, response) = try await URLSession.shared.data(for: deny)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        tap(movie)
+        XCTAssertTrue(app.staticTexts["Requests Unavailable"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["Details of the exact series."].exists)
+        let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/requests"))
+        let receipt = try JSONDecoder().decode(SiloRequestsReceipt.self, from: data)
+        XCTAssertEqual(receipt.searchPages, [1, 2])
+        XCTAssertEqual(receipt.details, ["series:949"])
+        XCTAssertGreaterThanOrEqual(receipt.statusChecks, 5)
+        XCTAssertEqual(receipt.rejections, 0)
+        XCTAssertEqual(receipt.writes, 0)
+    }
+
+    private struct SiloRequestsReceipt: Decodable {
+        let statusChecks: Int
+        let searchPages: [Int]
+        let details: [String]
+        let rejections: Int
+        let writes: Int
+    }
+
     private struct SiloPeopleReceipt: Decodable {
         let people: [String]
         let cursors: [String?]
