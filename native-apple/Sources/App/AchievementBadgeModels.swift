@@ -268,6 +268,21 @@ struct AchievementMessageThread: Decodable, Identifiable, Sendable {
         case lastMessage, lastFromMe, lastAt, unreadCount, hasAttachment, hasItem
     }
 
+    init(clearedHistoryOf thread: Self) {
+        id = thread.id
+        kind = thread.kind
+        title = thread.title
+        participantIDs = thread.participantIDs
+        knowsParticipants = thread.knowsParticipants
+        directPartnerID = thread.directPartnerID
+        lastMessage = ""
+        lastFromMe = false
+        lastAt = nil
+        unreadCount = 0
+        hasAttachment = false
+        hasItem = false
+    }
+
     init(emptyDirectID: String, partner: String) {
         id = emptyDirectID
         kind = .dm

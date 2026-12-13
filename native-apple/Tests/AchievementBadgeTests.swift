@@ -1801,6 +1801,66 @@ final class AchievementBadgeTests: XCTestCase {
         }
     }
 
+    func testClearConversationUsesTheParticipantScopedRouteWithNoRequestBody() throws {
+        let id = MessageEditTransport.groupID
+        let request = try client(.jellyfin).request(.messageClear(id))
+        XCTAssertEqual(request.httpMethod, "DELETE")
+        XCTAssertEqual(request.url?.path, "/media/Plugins/AchievementBadges/users/user1/conversations/" + id + "/clear")
+        XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+        XCTAssertNil(request.url?.query)
+        XCTAssertNil(request.httpBody)
+        XCTAssertThrowsError(try client(.jellyfin).request(.messageClear("../another")))
+        XCTAssertThrowsError(try client(.plex).request(.messageClear(id)))
+    }
+
+    @MainActor
+    func testClearConversationReconcilesConfirmedOrLostResponsesOnlyWithAnAuthorizedEmptyPage() async throws {
+        for mode in [ConversationClearTransport.Mode.confirmed, .lostEmpty, .emptyDirect, .lostWithoutInbox] {
+            let fixture = ConversationClearTransport(mode: mode)
+            var jellyfin = client(.jellyfin)
+            jellyfin.transport = { try await fixture.read($0) }
+            jellyfin.chatMutationTransport = { try await fixture.write($0) }
+            let (messages, inbox, thread) = try await groupInfoFixture(jellyfin)
+            let state = AchievementMessageDeliveryState()
+            state.setDraft("Keep the unsent draft", for: thread.id)
+            let cleared = await state.clearConversation(thread, inboxID: inbox.id, limit: 3, client: jellyfin,
+                                                        messages: messages, whileCurrent: { true })
+            XCTAssertEqual(cleared?.serverCount, 0)
+            XCTAssertEqual(state.draft(for: thread.id), "Keep the unsent draft")
+            XCTAssertNil(state.clearIssue(for: thread.id))
+            XCTAssertTrue(messages.inbox?.stillContains(thread) == true)
+            XCTAssertEqual(messages.inbox?.threads.first?.lastMessage, "")
+            let writes = await fixture.writes
+            let reads = await fixture.historyReads
+            XCTAssertEqual(writes, [thread.id])
+            XCTAssertEqual(reads, 2)
+        }
+    }
+
+    @MainActor
+    func testClearConversationRejectsStaleMembershipAndNeverRepeatsAnUnresolvedWrite() async throws {
+        for mode in [ConversationClearTransport.Mode.lateMessage, .malformedHistory, .lostScope, .changedRoster, .emptyBefore] {
+            let fixture = ConversationClearTransport(mode: mode)
+            var jellyfin = client(.jellyfin)
+            jellyfin.transport = { try await fixture.read($0) }
+            jellyfin.chatMutationTransport = { try await fixture.write($0) }
+            let (messages, inbox, thread) = try await groupInfoFixture(jellyfin)
+            let state = AchievementMessageDeliveryState()
+            for _ in 0..<2 {
+                let cleared = await state.clearConversation(thread, inboxID: inbox.id, limit: 3, client: jellyfin,
+                                                            messages: messages, whileCurrent: { true })
+                XCTAssertNil(cleared)
+            }
+            let writes = await fixture.writes
+            if [.changedRoster, .emptyBefore].contains(mode) {
+                XCTAssertTrue(writes.isEmpty)
+            } else {
+                XCTAssertEqual(writes, [thread.id])
+                XCTAssertEqual(state.clearIssue(for: thread.id), .unconfirmed)
+            }
+        }
+    }
+
     fileprivate static let messageThreadsJSON = """
         {"Threads":[{"conversationId":"11111111111111111111111111111111","type":"dm",
          "otherUserId":"dddddddddddddddddddddddddddddddd","otherUserName":"Untrusted Name",
@@ -3522,5 +3582,72 @@ private actor MessageDeletionTransport {
         writes.append(MessageEditTransport.messageID)
         if ![.confirmed, .emptyDirect].contains(mode) { throw MediaServerError.http(503) }
         return Data(#"{"Success":true}"#.utf8)
+    }
+}
+
+private actor ConversationClearTransport {
+    enum Mode {
+        case confirmed, lostEmpty, emptyDirect, lostWithoutInbox, lateMessage, malformedHistory, lostScope, changedRoster, emptyBefore
+    }
+
+    private let mode: Mode
+    private let scope: MessageEditTransport
+    private let prefix = "/media/Plugins/AchievementBadges/users/user1"
+    private let groupID = MessageEditTransport.groupID
+    private let graceID = String(repeating: "d", count: 32)
+    private(set) var writes: [String] = []
+    private(set) var historyReads = 0
+
+    init(mode: Mode) {
+        self.mode = mode
+        scope = MessageEditTransport(mode: mode == .emptyDirect ? .oldDirect : .updated)
+    }
+
+    func read(_ request: URLRequest) async throws -> Data {
+        XCTAssertEqual(request.httpMethod, "GET")
+        let url = try XCTUnwrap(request.url)
+        if url.path == prefix + "/messages/threads" {
+            if mode == .lostWithoutInbox, !writes.isEmpty { throw MediaServerError.http(503) }
+            if mode == .emptyDirect, !writes.isEmpty { return Data(#"{"Threads":[]}"#.utf8) }
+            var thread: [String: Any] = ["conversationId": groupID, "type": mode == .emptyDirect ? "dm" : "group",
+                                         "participants": [["userId": graceID]], "lastMessage": writes.isEmpty ? "Fixture photo" : ""]
+            if mode == .emptyDirect { thread["otherUserId"] = graceID }
+            return try JSONSerialization.data(withJSONObject: ["Threads": [thread]])
+        }
+        if url.path == prefix + "/conversations/" + groupID, mode == .changedRoster || (mode == .lostScope && !writes.isEmpty) {
+            return try JSONSerialization.data(withJSONObject: ["Success": true, "Conversation": [
+                "id": groupID, "type": "group", "participantIds": ["user1", String(repeating: "c", count: 32)]]])
+        }
+        guard url.path == prefix + "/conversations/" + groupID + "/messages" else { return try await scope.read(request) }
+        XCTAssertEqual(url.query, "limit=3")
+        historyReads += 1
+        if mode == .malformedHistory, !writes.isEmpty { return Data(#"{"Messages":[{"id":"invalid"}]}"#.utf8) }
+        var another = MessageEditTransport.row(text: "Other sender's fixture row")
+        another["id"] = String(repeating: "8", count: 32)
+        another["fromUserId"] = graceID
+        let rows: [[String: String]]
+        if mode == .emptyBefore {
+            rows = []
+        } else if writes.isEmpty {
+            rows = [MessageEditTransport.row(), another]
+        } else if mode == .lateMessage {
+            another["id"] = String(repeating: "9", count: 32)
+            rows = [another]
+        } else {
+            rows = []
+        }
+        return try JSONSerialization.data(withJSONObject: ["Messages": rows])
+    }
+
+    func write(_ request: URLRequest) throws -> Data {
+        XCTAssertEqual(request.httpMethod, "DELETE")
+        XCTAssertEqual(request.url?.path, prefix + "/conversations/" + groupID + "/clear")
+        XCTAssertNil(request.url?.query)
+        XCTAssertNil(request.httpBody)
+        XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+        writes.append(groupID)
+        if mode == .confirmed || mode == .emptyDirect { return Data(#"{"Success":true,"Deleted":2}"#.utf8) }
+        if mode == .lateMessage { return Data(#"{"Success":true,"Deleted":0}"#.utf8) }
+        throw MediaServerError.http(503)
     }
 }

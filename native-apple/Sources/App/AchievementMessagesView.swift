@@ -89,13 +89,17 @@ final class AchievementMessagesState {
     }
 
     func updateSummaries(from latest: AchievementMessageThreadList?, for inboxID: UUID, visibility: AchievementMessagesInbox,
-                         retainingEmptyDirect: AchievementMessageThread? = nil) {
+                         verifiedEmptyThread: AchievementMessageThread? = nil) {
         guard let inbox, inbox.id == inboxID else { return }
         var threads = latest?.threads ?? inbox.threads
-        if let thread = retainingEmptyDirect, let partner = thread.directPartnerID, inbox.stillContains(thread),
-           latest?.canLocateDirects == true, visibility.canOpen(thread),
-           !threads.contains(where: { $0.id == thread.id || $0.directPartnerID == partner }) {
-            unlistedDirect = AchievementMessageThread(emptyDirectID: thread.id, partner: partner)
+        if let thread = verifiedEmptyThread, inbox.stillContains(thread), visibility.canOpen(thread) {
+            let empty = AchievementMessageThread(clearedHistoryOf: thread)
+            if latest == nil, let index = threads.firstIndex(where: { $0.id == thread.id }) {
+                threads[index] = empty
+            } else if let partner = thread.directPartnerID, latest?.canLocateDirects == true,
+                      !threads.contains(where: { $0.id == thread.id || $0.directPartnerID == partner }) {
+                unlistedDirect = empty
+            }
         }
         // Jellyfin omits empty DMs from the inbox. An independently verified
         // direct destination stays open until it has a message or the inbox reloads.

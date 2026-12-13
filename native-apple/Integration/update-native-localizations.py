@@ -28,6 +28,7 @@ TRANSLATION_KEYS = {
     "Edit Message": "edit",
     "Edited": "chatEdited",
     "Delete Message": "delete",
+    "Clear Conversation": "chatClear",
 }
 INTERPOLATED_TRANSLATION_KEYS = {
     "Ends at %@": ("endsAt", "{time}"),

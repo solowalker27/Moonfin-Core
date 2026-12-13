@@ -48,6 +48,7 @@ final class AchievementConversationHistoryState {
 
     var editing: AchievementConversationMessage?
     var pendingDeletion: AchievementConversationMessage?
+    var clearConfirmationID: UUID?
     private(set) var rows: [AchievementHistoryRow] = []
     private(set) var isLoading = false
     private(set) var hasLoaded = false
@@ -178,6 +179,7 @@ struct AchievementConversationHistoryView: View {
     @State private var open = true
     @State private var selectedPhoto: AchievementChatPhoto?
     @State private var confirmsDeletion = false
+    @State private var confirmsClear = false
     @State private var didBegin = false
     @State private var attemptedLimit = AchievementConversationHistoryState.initialLimit
     @State private var scrollTarget: String?
@@ -227,6 +229,33 @@ struct AchievementConversationHistoryView: View {
                     .accessibilityIdentifier("achievements.messages.loadEarlier")
                 }
             }
+            if allowsHistory, state.hasLoaded, !state.loadFailed {
+                ToolbarItem {
+                    Menu("Conversation Actions", systemImage: "ellipsis.circle") {
+                        Button("Clear Conversation", systemImage: "trash", role: .destructive) {
+                            state.clearConfirmationID = UUID()
+                            confirmsClear = true
+                        }
+                        .disabled(!canClear || scenePhase != .active)
+                    }
+                    .accessibilityIdentifier("achievements.messages.historyActions")
+                }
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if allowsHistory, !delivery.isSending, let issue = delivery.clearIssue(for: thread.id) {
+                Group {
+                    switch issue {
+                    case .changed: Text("The conversation or its history has changed.")
+                    case .refused: Text("Conversation Couldn’t Be Cleared")
+                    case .unconfirmed: Text("Conversation Clearing Unconfirmed")
+                    }
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal)
+                .padding(.bottom, 6)
+            }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if allowsHistory, state.hasLoaded, !state.loadFailed {
@@ -266,10 +295,20 @@ struct AchievementConversationHistoryView: View {
                 Text("Delete this message for everyone?")
             }
         }
+        .alert("Clear Conversation?", isPresented: $confirmsClear, presenting: state.clearConfirmationID) { confirmation in
+            Button("Clear for Everyone", role: .destructive) {
+                Task { await clearConversation(confirmation) }
+            }
+            Button("Cancel", role: .cancel) { state.clearConfirmationID = nil }
+        } message: { _ in
+            Text("This deletes every message and attached photo for everyone in this conversation.")
+        }
         .onChange(of: allowsHistory) { _, allowed in
             if !allowed {
                 state.editing = nil
                 state.pendingDeletion = nil
+                state.clearConfirmationID = nil
+                confirmsClear = false
             }
         }
         .onAppear { open = true }
@@ -362,6 +401,24 @@ struct AchievementConversationHistoryView: View {
         defer { if state.pendingDeletion?.id == original.id { state.pendingDeletion = nil } }
         let page = await delivery.deleteMessage(original, in: thread, inboxID: inboxID, limit: state.loadedLimit,
                                                 client: client, messages: messages, whileCurrent: isCurrent)
+        guard let page, isCurrent(), !Task.isCancelled, let inbox = messages.inbox else { return }
+        state.replacePage(page, in: thread, viewer: profileScope.session.userID, currentInbox: inbox)
+    }
+
+    private var canClear: Bool {
+        allowsHistory && state.hasLoaded && !state.loadFailed && !state.isLoading && !state.rows.isEmpty
+            && !delivery.isSending && delivery.clearIssue(for: thread.id) != .unconfirmed
+    }
+
+    private func clearConversation(_ confirmation: UUID) async {
+        func isCurrent() -> Bool {
+            state.clearConfirmationID == confirmation && allowsHistory && state.hasLoaded && !state.loadFailed
+                && !state.isLoading && scenePhase != .background
+        }
+        guard isCurrent(), canClear else { return }
+        defer { if state.clearConfirmationID == confirmation { state.clearConfirmationID = nil } }
+        let page = await delivery.clearConversation(thread, inboxID: inboxID, limit: state.loadedLimit,
+                                                    client: client, messages: messages, whileCurrent: isCurrent)
         guard let page, isCurrent(), !Task.isCancelled, let inbox = messages.inbox else { return }
         state.replacePage(page, in: thread, viewer: profileScope.session.userID, currentInbox: inbox)
     }

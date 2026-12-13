@@ -33,6 +33,7 @@ final class AchievementMessageDeliveryState {
     enum PhotoIssue { case uploadRefused, uploadUnconfirmed, deliveryStopped, deliveryRefused, deliveryUnconfirmed }
     enum EditIssue { case changed, refused, unconfirmed }
     enum DeleteIssue { case changed, refused, unconfirmed }
+    enum ClearIssue { case changed, refused, unconfirmed }
 
     private struct EditVersion: Hashable {
         let id: String
@@ -60,6 +61,7 @@ final class AchievementMessageDeliveryState {
     private var issues: [String: Issue] = [:]
     private var editIssues: [String: EditIssue] = [:]
     private var deleteIssues: [String: DeleteIssue] = [:]
+    private var clearIssues: [String: ClearIssue] = [:]
     private var unconfirmedEdits: Set<EditVersion> = []
     private var sendingThreadID: String?
 
@@ -249,10 +251,57 @@ final class AchievementMessageDeliveryState {
         let latest = await client.messageThreads()
         guard whileCurrent(), !Task.isCancelled else { return nil }
         messages.updateSummaries(from: latest, for: inboxID, visibility: visibility,
-                                  retainingEmptyDirect: after.messages.isEmpty ? thread : nil)
+                                  verifiedEmptyThread: after.messages.isEmpty ? thread : nil)
         guard whileCurrent() else { return nil }
         deleteIssues[original.id] = nil
         return after
+    }
+
+    func clearIssue(for threadID: String) -> ClearIssue? { clearIssues[threadID] }
+
+    func clearConversation(_ thread: AchievementMessageThread, inboxID: UUID, limit: Int, client: AchievementsClient,
+                           messages: AchievementMessagesState,
+                           whileCurrent: () -> Bool) async -> AchievementConversationMessages? {
+        guard !isSending, clearIssue(for: thread.id) != .unconfirmed, whileCurrent(), !Task.isCancelled else { return nil }
+        sendingThreadID = thread.id
+        clearIssues[thread.id] = nil
+        defer { sendingThreadID = nil }
+
+        guard let before = await verifiedClearPage(thread, inboxID: inboxID, limit: limit, client: client,
+                                                   messages: messages, whileCurrent: whileCurrent),
+              before.page.serverCount > 0 else {
+            clearIssues[thread.id] = .changed
+            return nil
+        }
+        if await client.clearConversation(thread.id) == .refused {
+            clearIssues[thread.id] = .refused
+            return nil
+        }
+
+        // The plugin can acknowledge an absent conversation with a zero count.
+        // The same authorized conversation's empty history confirms the result.
+        clearIssues[thread.id] = .unconfirmed
+        guard let after = await verifiedClearPage(thread, inboxID: inboxID, limit: limit, client: client,
+                                                  messages: messages, whileCurrent: whileCurrent),
+              after.page.serverCount == 0 else { return nil }
+        let latest = await client.messageThreads()
+        guard whileCurrent(), !Task.isCancelled else { return nil }
+        messages.updateSummaries(from: latest, for: inboxID, visibility: after.visibility, verifiedEmptyThread: thread)
+        guard whileCurrent() else { return nil }
+        clearIssues[thread.id] = nil
+        return after.page
+    }
+
+    private func verifiedClearPage(_ thread: AchievementMessageThread, inboxID: UUID, limit: Int, client: AchievementsClient,
+                                   messages: AchievementMessagesState, whileCurrent: () -> Bool)
+        async -> (page: AchievementConversationMessages, visibility: AchievementMessagesInbox)? {
+        guard let visibility = await verifiedVisibility(thread, inboxID: inboxID, client: client, messages: messages,
+                                                        requiresFriendship: false, whileCurrent: whileCurrent),
+              let page = await client.messageHistory(thread.id, limit: limit), whileCurrent(), !Task.isCancelled,
+              page.serverCount == page.messages.count, page.messages.allSatisfy({ $0.threadID == thread.id }),
+              let membership = await client.messageConversation(thread.id), whileCurrent(), !Task.isCancelled,
+              membership.matches(thread, viewer: client.server.session.userID) else { return nil }
+        return (page, visibility)
     }
 
     private func verifiedOriginalHistory(_ original: AchievementConversationMessage, in thread: AchievementMessageThread,

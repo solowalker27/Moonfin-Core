@@ -69,6 +69,9 @@ final class AchievementFriendsUITests: XCTestCase {
         var messageEdits: [[String: String]]
         var messageDeletes: [String]
         var deletedMessagePhotos: [String]
+        var conversationClears: [String]
+        var clearedMessages: [String]
+        var clearedPhotos: [String]
 
         struct PhotoUpload: Decodable, Equatable {
             let field: String
@@ -119,6 +122,55 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertEqual(updated.friendAccepts, ["POST /Plugins/AchievementBadges/users/viewer/friends/margaret/accept"])
         XCTAssertEqual(updated.friendReads, Array(repeating: "GET /Plugins/AchievementBadges/users/viewer/friends", count: 2))
         XCTAssertTrue(updated.writes.isEmpty)
+    }
+
+    func testClearsEveryoneMessagesAndPhotosOnlyFromOpenHistoryAfterConfirmation() async throws {
+        let root = try fixture("MESSAGECLEAR")
+        let app = openAchievements(at: root.absoluteString)
+        try openFriends(in: app)
+        try openInbox(in: app)
+        let thread = app.buttons["achievements.messages.thread." + String(repeating: "2", count: 32)].firstMatch
+        try XCTUnwrap(thread.waitForExistence(timeout: 8) ? thread : nil, "Missing clear fixture conversation").tap()
+
+        let actions = app.buttons["achievements.messages.historyActions"].firstMatch
+        XCTAssertFalse(actions.exists)
+        let unopened = try await receipt(at: root)
+        XCTAssertTrue(unopened.historyLimits.isEmpty)
+        try openHistory(in: app)
+        let anotherMessage = app.staticTexts["Grace fixture message"].firstMatch
+        try XCTUnwrap(anotherMessage.waitForExistence(timeout: 8) ? anotherMessage : nil, "Missing other sender fixture row")
+        XCTAssertTrue(messagePhoto("6", in: app).exists)
+        XCTAssertTrue(messagePhoto("7", in: app).exists)
+        try XCTUnwrap(actions.waitForExistence(timeout: 8) ? actions : nil, "Missing Clear Conversation from open history").tap()
+        app.buttons["Clear Conversation"].firstMatch.tap()
+
+        let confirmation = app.alerts["Clear Conversation?"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 8), app.debugDescription)
+        let consequence = confirmation.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS[c] %@", "every message and attached photo for everyone")
+        ).firstMatch
+        XCTAssertTrue(consequence.exists)
+        confirmation.buttons["Cancel"].tap()
+        let cancelled = try await receipt(at: root)
+        XCTAssertTrue(cancelled.conversationClears.isEmpty)
+        XCTAssertTrue(messagePhoto("7", in: app).exists)
+
+        actions.tap()
+        app.buttons["Clear Conversation"].firstMatch.tap()
+        confirmation.buttons["Clear for Everyone"].tap()
+        XCTAssertTrue(app.staticTexts["No messages yet."].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.navigationBars["History"].exists)
+        XCTAssertFalse(anotherMessage.exists)
+        XCTAssertFalse(messagePhoto("6", in: app).exists)
+        XCTAssertFalse(messagePhoto("7", in: app).exists)
+
+        let cleared = try await receipt(at: root)
+        XCTAssertEqual(cleared.conversationClears, ["DELETE /Plugins/AchievementBadges/users/viewer/conversations/" + String(repeating: "2", count: 32) + "/clear"])
+        XCTAssertEqual(cleared.clearedMessages, ["6", "7", "8"].map { String(repeating: $0, count: 32) })
+        XCTAssertEqual(cleared.clearedPhotos, ["e", "f"].map { String(repeating: $0, count: 32) })
+        XCTAssertEqual(cleared.historyLimits, [200, 200, 200])
+        XCTAssertTrue(cleared.writes.isEmpty)
+        XCTAssertTrue(cleared.messageDeletes.isEmpty)
     }
 
     func testShowsSentAndSeenOnlyForMyMessagesWithoutReadingHistoryAgain() async throws {
