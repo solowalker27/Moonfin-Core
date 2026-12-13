@@ -610,7 +610,7 @@ struct NativePlayerView: View {
                     Button {
                         Task { await session.start(transcode: true) }
                     } label: {
-                        if session.hasExplicitPlexAudio {
+                        if session.hasExplicitPlexTracks {
                             Text("Try Plex Transcoding")
                         } else {
                             Text("Try Server Transcoding")
@@ -620,7 +620,9 @@ struct NativePlayerView: View {
             }
             Button("Close Player", role: .cancel) { close() }
         } message: { prompt in
-            if session.hasExplicitPlexAudio, case .playback(_, true) = prompt {
+            if session.hasExplicitPlexEmbeddedSubtitle, case .playback(_, true) = prompt {
+                Text("\(prompt.message)\n\nPlex saves the selected tracks for this file when transcoding.")
+            } else if session.hasExplicitPlexTracks, case .playback(_, true) = prompt {
                 Text("\(prompt.message)\n\nPlex saves the selected audio for this file when transcoding.")
             } else {
                 Text(prompt.message)

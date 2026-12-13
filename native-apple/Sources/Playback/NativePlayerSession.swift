@@ -46,7 +46,7 @@ final class NativePlayerSession {
     var canUseCompatibilityPlayback: Bool {
         guard let stream, let base = request.serverURL, request.localURL == nil,
               PlaybackHTTP.sameOrigin(base, stream.url), !compatibilityAttempted, prompt != nil,
-              !hasExplicitPlexAudio, !hasExplicitPlexEmbeddedSubtitle else { return false }
+              !hasExplicitPlexTracks else { return false }
         let appleFormatErrors = [AVError.fileFormatNotRecognized.rawValue, AVError.decoderNotFound.rawValue,
                                  AVError.formatUnsupported.rawValue]
         let unsupported = compatibilityError.map {
@@ -1221,16 +1221,18 @@ final class NativePlayerSession {
         _ = await reportTask?.value
     }
 
-    var hasExplicitPlexAudio: Bool {
+    var hasExplicitPlexTracks: Bool { hasExplicitPlexAudio || hasExplicitPlexEmbeddedSubtitle }
+
+    private var hasExplicitPlexAudio: Bool {
         request.serverKind == .plex && request.trackSelection?.audioIndex != nil
     }
 
-    private var hasExplicitPlexEmbeddedSubtitle: Bool {
+    var hasExplicitPlexEmbeddedSubtitle: Bool {
         request.serverKind == .plex && request.trackSelection?.plexEmbeddedSubtitle != nil
     }
 
     private var canTranscode: Bool {
-        !hasExplicitPlexEmbeddedSubtitle && !forceTranscoding && !(hasExplicitPlexAudio && request.maxStreamingBitrate != nil)
+        !forceTranscoding && !(hasExplicitPlexTracks && request.maxStreamingBitrate != nil)
             && request.serverURL != nil && request.localURL == nil
             && (stream?.method != "Transcode" || stream?.allowsLegacyVideoFallback == true)
     }
@@ -1363,7 +1365,7 @@ final class NativePlayerSession {
                item.currentMediaSelection.selectedMediaOption(in: preplaySubtitleGroup) != preplayEmbeddedSubtitle {
                 replaceNativeItem(with: nil)
                 isLoading = false
-                prompt = .playback(Self.unavailablePlexEmbeddedSubtitle, canTranscode: false)
+                prompt = .playback(Self.unavailablePlexEmbeddedSubtitle, canTranscode: canTranscode)
                 return
             }
             mediaTracks.synchronizeSelection(for: item)

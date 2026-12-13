@@ -296,6 +296,96 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
         XCTAssertNil(playback.player.currentItem)
     }
 
+    func testPremierePlexHLSBurnsTheExactEmbeddedCaptionAndPreservesOrSetsTheRequestedAudio() async throws {
+        for explicitAudio in [false, true] {
+            let fixture = HLSCaptionFixture(.applied, explicitAudio: explicitAudio)
+            let client = makeHLSCaptionClient(fixture)
+            let request = try hlsCaptionRequest(explicitAudio: explicitAudio)
+            let stream: PlaybackServer.Stream
+            do {
+                stream = try await client.resolve(request, forceTranscoding: true, initialTime: 12)
+            } catch {
+                let calls = await fixture.calls
+                return XCTFail("The Plex HLS caption could not be prepared after \(calls.map(\.path)): \(error.localizedDescription)")
+            }
+            XCTAssertEqual(stream.method, "Transcode")
+            XCTAssertEqual(stream.sourceID, "17")
+            XCTAssertEqual(stream.partOffset, 0)
+            XCTAssertEqual(stream.plexPart?.id, 102)
+            XCTAssertEqual(stream.selectedBurnedSubtitleID, 72)
+            XCTAssertNil(stream.preferredExternalSubtitle)
+            XCTAssertNil(stream.preferredPlexAudio)
+            XCTAssertNil(stream.preferredPlexEmbeddedSubtitle)
+            XCTAssertFalse(stream.usesPlexPreplaySubtitle, "The exact encoder supplied this caption.")
+            let query = Self.query(stream.url)
+            XCTAssertEqual(query["mediaIndex"], "1")
+            XCTAssertEqual(query["partIndex"], "0")
+            XCTAssertEqual(query["subtitles"], "burn")
+            XCTAssertNil(query["audioStreamID"])
+            XCTAssertNil(query["subtitleStreamID"])
+            let calls = await fixture.calls
+            XCTAssertEqual(calls.map(\.method), ["GET", "PUT", "GET", "GET"])
+            XCTAssertEqual(calls[1].path, "/plex/library/parts/102")
+            XCTAssertEqual(calls[1].query["allParts"], "0")
+            XCTAssertEqual(calls[1].query["subtitleStreamID"], "72")
+            XCTAssertEqual(calls[1].query["audioStreamID"], explicitAudio ? "82" : nil)
+            XCTAssertEqual(calls.last?.query["session"], query["session"])
+            XCTAssertTrue(calls.allSatisfy(\.authenticated))
+        }
+    }
+
+    func testPremierePlexHLSVerifiesALostCaptionReceiptWithoutRepeatingTheUpdate() async throws {
+        let fixture = HLSCaptionFixture(.unconfirmed, explicitAudio: true)
+        let client = makeHLSCaptionClient(fixture)
+        let request = try hlsCaptionRequest(explicitAudio: true)
+        do {
+            _ = try await client.resolve(request, forceTranscoding: true)
+            XCTFail("An uncertain preference readback cannot prepare HLS.")
+        } catch is PlaybackFailure { }
+        let unconfirmed = await fixture.calls
+        XCTAssertEqual(unconfirmed.map(\.method), ["GET", "PUT", "GET"])
+        let verified = try await client.resolve(request, forceTranscoding: true)
+        XCTAssertEqual(verified.selectedBurnedSubtitleID, 72)
+        let confirmed = await fixture.calls
+        XCTAssertEqual(confirmed.map(\.method), ["GET", "PUT", "GET", "GET", "GET"])
+        XCTAssertEqual(confirmed.filter { $0.method == "PUT" }.count, 1)
+    }
+
+    func testPremierePlexHLSRejectsUnexpectedAudioOrAnEncoderWithoutVerifiedBurnIn() async throws {
+        for mode in [HLSCaptionFixture.Mode.changedSavedAudio, .wrongEncoderAudio, .wrongCaption, .copiedVideo] {
+            let fixture = HLSCaptionFixture(mode, explicitAudio: false)
+            let client = makeHLSCaptionClient(fixture)
+            do {
+                _ = try await client.resolve(hlsCaptionRequest(explicitAudio: false), forceTranscoding: true)
+                XCTFail("Unverified audio preservation or encoded captions cannot reach the player.")
+            } catch is PlaybackFailure { }
+            let calls = await fixture.calls
+            XCTAssertEqual(calls.filter { $0.method == "PUT" }.count, 1)
+            let decisions = calls.filter { $0.path.hasSuffix("/decision") }
+            let stops = calls.filter { $0.path.hasSuffix("/stop") }
+            XCTAssertEqual(decisions.count, mode == .changedSavedAudio ? 0 : 1)
+            XCTAssertEqual(stops.count, decisions.count)
+            if let stop = stops.first { XCTAssertEqual(stop.query["session"], decisions.first?.query["session"]) }
+        }
+    }
+
+    private func hlsCaptionRequest(explicitAudio: Bool) throws -> PlaybackRequest {
+        let item = try XCTUnwrap(PlexCatalog.decodePage(Self.embeddedPreplayMetadata(), endpoint: .detail("42")).items.first)
+        let caption = try XCTUnwrap(item.mediaSources?.last?.plexPreplayCaptions?.choices.first { $0.id == 72 })
+        var request = preplayRequest(.track(72))
+        request.trackSelection?.plexEmbeddedSubtitle = caption
+        if explicitAudio {
+            request.trackSelection?.audioIndex = 82
+            request.trackSelection?.plexAudioChoice = .init(id: 82, title: "Alternate Japanese", language: "ja")
+        }
+        return request
+    }
+
+    private func makeHLSCaptionClient(_ fixture: HLSCaptionFixture) -> PlexStreamClient {
+        PlexStreamClient(baseURL: baseURL, deviceID: "moonfin-plex-test", token: "fixture-token",
+                         transport: { try await fixture.send($0) })
+    }
+
     func testPremiereMapsOnlyUnambiguousEmbeddedTextAlongsideExistingPlexSidecars() throws {
         let original = try XCTUnwrap(PlexCatalog.decodePage(Self.embeddedPreplayMetadata(), endpoint: .detail("42")).items.first)
         let first = try XCTUnwrap(original.mediaSources?.first?.plexPreplayCaptions)
@@ -456,6 +546,68 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
             {"streamType":3,"index":8,"id":97,"key":"/library/streams/97","codec":"srt","displayTitle":"Ambiguous index"}]}]}
         ]}]}}
         """.utf8)
+    }
+
+    private actor HLSCaptionFixture {
+        enum Mode { case applied, unconfirmed, changedSavedAudio, wrongEncoderAudio, wrongCaption, copiedVideo }
+        private let mode: Mode
+        private let explicitAudio: Bool
+        private var savedAudio = 81
+        private var savedCaption = 71
+        private var needsReadback = false
+        private(set) var calls: [Fixture.Call] = []
+
+        init(_ mode: Mode, explicitAudio: Bool) {
+            self.mode = mode
+            self.explicitAudio = explicitAudio
+        }
+
+        func send(_ request: URLRequest) throws -> Data {
+            let url = try XCTUnwrap(request.url)
+            let method = try XCTUnwrap(request.httpMethod)
+            let query = PlexBurnedSubtitleSwitchTests.query(url)
+            calls.append(.init(path: url.path, method: method, query: query,
+                               authenticated: request.value(forHTTPHeaderField: "X-Plex-Token") == "fixture-token"
+                                   && request.value(forHTTPHeaderField: "X-Plex-Client-Identifier") == "moonfin-plex-test"))
+            XCTAssertNil(request.httpBody)
+            if url.path.hasSuffix("/metadata/42") {
+                XCTAssertEqual(method, "GET")
+                if needsReadback {
+                    needsReadback = false
+                    throw URLError(.networkConnectionLost)
+                }
+                let original = String(decoding: PlexBurnedSubtitleSwitchTests.embeddedPreplayMetadata(), as: UTF8.self)
+                let metadata = original.replacingOccurrences(of: ",\"selected\":true", with: "")
+                    .replacingOccurrences(of: "\"id\":\(savedAudio),", with: "\"id\":\(savedAudio),\"selected\":true,")
+                    .replacingOccurrences(of: "\"id\":\(savedCaption),", with: "\"id\":\(savedCaption),\"selected\":true,")
+                return Data(metadata.utf8)
+            }
+            if method == "PUT" {
+                XCTAssertEqual(url.path, "/plex/library/parts/102")
+                XCTAssertFalse(savedCaption == 72, "An applied preference must not be written twice.")
+                var expected = ["subtitleStreamID": "72", "allParts": "0"]
+                if explicitAudio { expected["audioStreamID"] = "82" }
+                XCTAssertEqual(query, expected)
+                savedCaption = 72
+                if explicitAudio || mode == .changedSavedAudio { savedAudio = 82 }
+                if mode == .unconfirmed {
+                    needsReadback = true
+                    throw URLError(.networkConnectionLost)
+                }
+                return Data()
+            }
+            if url.path.hasSuffix("/stop") { return Data() }
+            XCTAssertTrue(url.path.hasSuffix("/decision"))
+            XCTAssertEqual(savedCaption, 72)
+            let video: [String: Any] = ["id": "80", "streamType": 1, "decision": mode == .copiedVideo ? "copy" : "transcode"]
+            let audio: [String: Any] = ["id": mode == .wrongEncoderAudio ? "82" : String(savedAudio), "streamType": 2,
+                                       "selected": true, "decision": "copy"]
+            let caption: [String: Any] = ["id": mode == .wrongCaption ? "71" : "72", "streamType": 3, "decision": "burn"]
+            let part: [String: Any] = ["id": "102", "decision": "transcode", "Stream": [video, audio, caption]]
+            let media: [String: Any] = ["id": "17", "Part": [part]]
+            let item: [String: Any] = ["ratingKey": "42", "Media": [media]]
+            return try JSONSerialization.data(withJSONObject: ["MediaContainer": ["Metadata": [item]]])
+        }
     }
 
     private actor HLSAudioFixture {

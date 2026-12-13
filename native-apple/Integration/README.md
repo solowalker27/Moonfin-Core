@@ -64,6 +64,8 @@ Run the same fixture with `--audio`, seed the disposable Plex profile as above, 
 
 Use the same fixture with `--audio --embedded` and `TEST_RUNNER_MOONFIN_PLEX_PREPLAY_EMBEDDED=1` for `NativeMediaTrackUITests/testPlexPremiereRendersTheSelectedEmbeddedCaptionWithTheExactAudioAndResume`. The signed test recognizes the rendered French caption on the original video, confirms its selected Japanese audio and playback position, and checks that the fixture saw no sidecar or preference requests.
 
+Run the signed `PlexBurnedSubtitleSwitchTests` cases `testPremierePlexHLSBurnsTheExactEmbeddedCaptionAndPreservesOrSetsTheRequestedAudio`, `testPremierePlexHLSVerifiesALostCaptionReceiptWithoutRepeatingTheUpdate`, and `testPremierePlexHLSRejectsUnexpectedAudioOrAnEncoderWithoutVerifiedBurnIn` for the Premiere HLS path. The hosted fixtures translate the embedded transcode selection in `packages/server_plex/test/plex_playback_api_test.dart` and exercise a caption-only or combined single-file update, exact saved preferences and encoder decisions, read-only recovery and cleanup after refusal.
+
 ## Plex server-rendered subtitle switching
 
 Use a disposable Plex Movies library named `Moonfin Plex Subtitles` with a title named `Moonfin Subtitle Fixture`. Give its video embedded English and French subtitles. Run `LivePlexSubtitleTests/testPlexSwitchesEmbeddedSubtitlesAndKeepsPausedEditedPlaybackPosition` with `TEST_RUNNER_MOONFIN_LIVE_PLEX_SUBTITLES_URL` set to the loopback address and `TEST_RUNNER_MOONFIN_RUN_LIVE_PLEX_BURNED_SWITCH=1`.
