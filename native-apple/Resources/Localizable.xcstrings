@@ -54535,6 +54535,47 @@
         }
       }
     },
+    "Guests can play and pause": {
+      "extractionState": "manual",
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Els convidats poden reproduir i posar en pausa"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vieraat voivat toistaa ja keskeyttää"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les invités peuvent lire et mettre en pause"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gli ospiti possono riprodurre e mettere in pausa"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "게스트도 재생/일시정지 가능"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Konuklar oynatıp duraklatabilir"
+          }
+        }
+      }
+    },
     "Guide": {
       "extractionState": "manual",
       "localizations": {

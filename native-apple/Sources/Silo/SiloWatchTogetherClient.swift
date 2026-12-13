@@ -23,6 +23,7 @@ struct SiloWatchTogetherRoom: Decodable, Sendable {
     enum Playback: String, Decodable, Sendable { case idle, waiting, paused, playing }
     enum Role: String, Decodable, Sendable { case host, guest }
     enum SelectionMode: String, Decodable, Sendable { case hostPick = "host_pick", vote }
+    enum GuestControlPolicy: String, Sendable { case hostOnly = "host_only", guestPlayPause = "guest_play_pause" }
 
     struct Selection: Hashable, Sendable {
         let contentID: String
@@ -79,6 +80,7 @@ struct SiloWatchTogetherRoom: Decodable, Sendable {
     let role: Role
     let canEnd: Bool
     let canControlTransport: Bool?
+    private let guestControlPolicyValue: String?
     let generation: Int
     let selectionMode: SelectionMode
     let selectionRevision: Int
@@ -91,7 +93,7 @@ struct SiloWatchTogetherRoom: Decodable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id = "room_id", playback = "playback_state", role = "self_role", canEnd = "self_can_manage_room"
-        case canControlTransport = "self_can_control_transport"
+        case canControlTransport = "self_can_control_transport", guestControlPolicyValue = "guest_control_policy"
         case invitePath = "invite_path", selectionMode = "selection_mode", selectionRevision = "selection_revision"
         case selectedContentID = "selected_content_id", selectedFileID = "selected_file_id"
         case attachedSessionID = "attached_session_id", anchorPosition = "anchor_position_seconds"
@@ -113,6 +115,7 @@ struct SiloWatchTogetherRoom: Decodable, Sendable {
     }
 
     var mayEnd: Bool { role == .host && canEnd }
+    var guestControlPolicy: GuestControlPolicy? { guestControlPolicyValue.flatMap(GuestControlPolicy.init(rawValue:)) }
     var mayStage: Bool { mayEnd && phase == .lobby && selectionMode == .hostPick }
     var mayStopPlayback: Bool { mayEnd && phase == .playing }
     var selection: Selection? {
@@ -259,6 +262,20 @@ struct SiloWatchTogetherClient: Sendable {
               result.room.generation >= room.generation, result.room.selectionRevision >= room.selectionRevision else {
             throw SiloClientError.invalidResponse
         }
+        return result
+    }
+
+    func setGuestPolicy(_ policy: SiloWatchTogetherRoom.GuestControlPolicy, in room: SiloWatchTogetherRoom,
+                        isCurrent: @escaping ServerAdministrationClient.CurrentScope) async throws -> Access {
+        guard room.mayEnd, room.phase != .ended, room.guestControlPolicy != nil,
+              await self.isCurrent(), await isCurrent(), !Task.isCancelled else { throw CancellationError() }
+        let path = Self.root + ["rooms", room.id.uuidString.lowercased(), "policy"]
+        let body = try JSONEncoder().encode(["guest_control_policy": policy.rawValue])
+        let reply = try await silo.send(path, method: "PATCH", body: body, retryUnauthorized: false,
+                                        expectingStatus: 200, forProfile: profile)
+        let result = try decodeAccess(reply)
+        guard result.room.id == room.id, result.room.role == .host, result.room.generation >= room.generation,
+              result.room.guestControlPolicy != nil else { throw SiloClientError.invalidResponse }
         return result
     }
 

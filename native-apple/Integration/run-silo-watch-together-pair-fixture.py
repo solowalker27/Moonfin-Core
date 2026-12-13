@@ -7,6 +7,7 @@ import re
 import runpy
 import subprocess
 import tempfile
+import time
 import uuid
 from pathlib import Path
 from threading import Event, Lock
@@ -34,7 +35,7 @@ STATE = {"room": None, "selected": False, "phase": "lobby", "playback": "idle", 
          "rejected": [], "foreign": [], "requests": [], "acknowledged": {},
          "guestControls": False, "pending": None, "command": None, "roomStops": [], "openedEpochs": {},
          "releaseAttempts": {}, "releaseGates": {}, "staleCommands": [], "staleReports": [],
-         "sourceSeek": False, "startPositions": {}, "attempts": {}, "replans": [], "transports": {}, "transportMarker": {}}
+         "sourceSeek": False, "startPositions": {}, "attempts": {}, "replans": [], "transports": {}, "transportMarker": {}, "policyRequests": []}
 
 
 def server_time(delay=0):
@@ -67,7 +68,7 @@ class PairFixture(LOBBY["Fixture"]):
             with LOCK:
                 keys = ("roomStarts", "opened", "attached", "readiness", "progress", "paused", "released", "rejected", "foreign",
                         "requests", "acknowledged", "roomStops", "openedEpochs", "releaseAttempts",
-                        "staleCommands", "staleReports", "startPositions", "replans")
+                        "staleCommands", "staleReports", "startPositions", "replans", "policyRequests")
                 media = {role: sorted(files) for role, files in STATE["media"].items()}
                 return self.json({**{key: STATE[key] for key in keys}, "media": media})
         if path == "/fixture/watch-together-enable-source-seek":
@@ -75,13 +76,6 @@ class PairFixture(LOBBY["Fixture"]):
                 if STATE["room"] is not None:
                     return self.reject_pair("Late source fixture setup")
                 STATE["sourceSeek"] = True
-            return self.response(204)
-        if path == "/fixture/watch-together-guest-controls":
-            with LOCK:
-                STATE["guestControls"] = True
-                STATE["generation"] += 1
-                events = self.snapshot_events()
-            self.emit(events)
             return self.response(204)
         if path == "/fixture/watch-together-transport":
             with LOCK:
@@ -261,6 +255,32 @@ class PairFixture(LOBBY["Fixture"]):
                          "can_seek_anywhere": False, "seek_window_start_seconds": origin},
             "source": {"duration_seconds": 68}}}
 
+    def do_PATCH(self):
+        path = urlsplit(self.path).path
+        body = self.body()
+        with LOCK:
+            if (self.profile() != "host" or path != f'{PREFIX}/rooms/{STATE["room"]}/policy'
+                    or self.headers.get("X-Room-Token") or set(body) != {"guest_control_policy"}):
+                return self.reject_pair("Wrong room or profile for policy update")
+            expected = ["guest_play_pause", "guest_play_pause", "host_only"]
+            count = len(STATE["policyRequests"])
+            policy = body["guest_control_policy"]
+            if count >= len(expected) or policy != expected[count]:
+                return self.reject_pair("Unexpected or repeated policy update")
+            STATE["policyRequests"].append(["host", policy])
+            STATE["guestControls"] = policy == "guest_play_pause"
+            STATE["generation"] += 1
+            answer = self.access("host")
+            if count == 0:
+                # A competing host update commits before this earlier response is delivered.
+                STATE["guestControls"] = False
+                STATE["generation"] += 1
+            events = self.snapshot_events()
+        self.emit(events)
+        if count == 0:
+            time.sleep(0.25)
+        return self.json(answer)
+
     def do_PUT(self):
         path = urlsplit(self.path).path
         body = self.body()
@@ -334,7 +354,7 @@ class PairFixture(LOBBY["Fixture"]):
                       "anchor_updated_at": STATE["anchor"] or server_time(), "host_connected": "host" in STATE["channels"],
                       "attached_session_id": STATE["attached"].get(viewer),
                       "guest_control_policy": "guest_play_pause" if STATE["guestControls"] else "host_only",
-                      "self_can_control_transport": host or STATE["guestControls"]})
+                      "self_can_control_transport": host or (STATE["phase"] == "playing" and STATE["guestControls"])})
         if STATE["selected"]:
             value.update({"selected_content_id": TITLE, "selected_file_id": FILE})
         value["members"] = [dict(LOBBY["member"](profile_id, role.title(), role == "host", role == viewer),

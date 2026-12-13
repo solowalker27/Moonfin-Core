@@ -206,6 +206,63 @@ final class SiloPlaybackUITests: XCTestCase {
     }
 
     @MainActor
+    func testSiloWatchTogetherHostChoosesGuestPlaybackPolicyAndGuestsCannotEdit() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_GUEST_POLICY_FIXTURE_URL"],
+              let address = URL(string: input), address.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated Silo guest playback policy fixture.")
+        }
+        continueAfterFailure = false
+        let app = signIntoCredentialFixture(at: address)
+        tap(app.buttons["silo.watchTogether.open"])
+        tap(app.buttons["silo.watchTogether.create"])
+        XCTAssertTrue(app.staticTexts["Remote Guest"].waitForExistence(timeout: 15))
+        let toggle = app.switches["silo.watchTogether.guestPolicy"]
+        if !toggle.exists { app.swipeUp() }
+        XCTAssertTrue(toggle.waitForExistence(timeout: 10), "The stock room host must have the guest play and pause switch.")
+        XCTAssertEqual(toggle.label, "Guests can play and pause")
+        XCTAssertEqual(toggle.value as? String, "0")
+        func tapSwitch() {
+            XCTAssertTrue(toggle.wait(for: \.isEnabled, toEqual: true, timeout: 8))
+            let control = toggle.switches.firstMatch
+            if control.exists && control.isHittable {
+                control.tap()
+            } else {
+                toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+            }
+        }
+        tapSwitch()
+        let granted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "1"), object: toggle)
+        XCTAssertEqual(XCTWaiter.wait(for: [granted], timeout: 8), .completed)
+        tapSwitch()
+        let revoked = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "0"), object: toggle)
+        XCTAssertEqual(XCTWaiter.wait(for: [revoked], timeout: 8), .completed)
+
+        tap(app.buttons["silo.watchTogether.end"])
+        tap(app.alerts["End Room?"].buttons["End Room"])
+        let join = app.buttons["silo.watchTogether.join"]
+        XCTAssertTrue(join.waitForExistence(timeout: 12))
+        type("JOIN1234", into: app.textFields["silo.watchTogether.code"])
+        tap(join)
+        XCTAssertTrue(app.staticTexts["Remote Host"].waitForExistence(timeout: 15))
+        XCTAssertFalse(toggle.exists)
+
+        struct Receipt: Decodable {
+            struct Request: Decodable, Equatable { let room: String; let policy: String }
+            let hostID: String
+            let policy: String
+            let policyRequests: [Request]
+            let rejected: [String]
+        }
+        let path = address.appendingPathComponent("fixture/watch-together-policy")
+        let (data, _) = try await URLSession.shared.data(from: path)
+        let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+        XCTAssertEqual(receipt.policyRequests, [.init(room: receipt.hostID, policy: "guest_play_pause"),
+                                                .init(room: receipt.hostID, policy: "host_only")])
+        XCTAssertEqual(receipt.policy, "host_only")
+        XCTAssertTrue(receipt.rejected.isEmpty)
+    }
+
+    @MainActor
     private func openSiloRoomPlayer(at address: URL) -> XCUIApplication {
         let app = signIntoCredentialFixture(at: address)
         let open = app.buttons["silo.watchTogether.open"]

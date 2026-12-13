@@ -67,6 +67,12 @@ final class SiloWatchTogetherLobby {
         features.stopPlayback && connection == .connected && room?.mayStopPlayback == true
     }
 
+    var guestsMayPlayPause: Bool? { room?.guestControlPolicy.map { $0 == .guestPlayPause } }
+
+    var maySetGuestPolicy: Bool {
+        connection == .connected && room?.mayEnd == true && room?.phase != .ended && guestsMayPlayPause != nil
+    }
+
     var ownReadiness: Bool? {
         guard features.lobbyReady, connection == .connected, let room, room.phase == .lobby else { return nil }
         return ownMember(in: room)?.isLobbyReady
@@ -159,6 +165,26 @@ final class SiloWatchTogetherLobby {
             } catch {
                 if self?.socketID == context.socket, self?.room?.phase != .playing { self?.hostStart = nil }
                 throw error
+            }
+        }
+    }
+
+    func setGuestsMayPlayPause(_ allowed: Bool) {
+        guard !busy, maySetGuestPolicy, let room, let socketID, let prior = room.guestControlPolicy else { return }
+        let policy: SiloWatchTogetherRoom.GuestControlPolicy = allowed ? .guestPlayPause : .hostOnly
+        guard prior != policy else { return }
+        run { [weak self, client] in
+            let result = try await client.setGuestPolicy(policy, in: room, isCurrent: { [weak self] in
+                guard let self, self.socketID == socketID, self.maySetGuestPolicy, let observed = self.room else { return false }
+                return observed.id == room.id && observed.guestControlPolicy == prior
+            })
+            guard await client.isCurrent(), !Task.isCancelled, let self, self.socketID == socketID,
+                  let observed = self.room, observed.id == room.id, observed.role == .host else { return }
+            guard result.room.generation >= observed.generation else { return }
+            self.access = result
+            if result.room.generation > observed.generation {
+                self.room = result.room
+                self.followRoomPlayback(result.room)
             }
         }
     }
@@ -610,6 +636,12 @@ struct SiloWatchTogetherLobbyView: View {
             } else if lobby.mayStopPlayback {
                 Button("Back to Lobby", systemImage: "stop.fill") { lobby.stopRoomPlayback() }
                     .accessibilityIdentifier("silo.watchTogether.stop")
+            }
+            if lobby.maySetGuestPolicy, let allowed = lobby.guestsMayPlayPause {
+                Toggle("Guests can play and pause", isOn: Binding(
+                    get: { lobby.guestsMayPlayPause ?? allowed }, set: { lobby.setGuestsMayPlayPause($0) }
+                ))
+                .accessibilityIdentifier("silo.watchTogether.guestPolicy")
             }
             if lobby.connection == .disconnected {
                 Button("Reconnect", systemImage: "arrow.clockwise") { lobby.reconnect() }

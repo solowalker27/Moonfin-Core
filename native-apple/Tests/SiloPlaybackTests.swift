@@ -184,6 +184,7 @@ final class SiloPlaybackTests: XCTestCase {
             let releaseAttempts: [String: String]
             let staleCommands: [String]
             let staleReports: [String]
+            let policyRequests: [[String]]
         }
 
         func receipt() async throws -> Receipt {
@@ -311,8 +312,32 @@ final class SiloPlaybackTests: XCTestCase {
         try await fixtureStep("transport")
         _ = try await waitForReceipt("Both players must advance from the same resumed anchor.") { $0.acknowledged["host-play"]?.count == 2 }
 
-        try await fixtureStep("guest-controls")
-        try await waitForSiloRoom("The room granted the guest play/pause.") { guestPlayback.allowsTransport(.pause) }
+        XCTAssertTrue(host.maySetGuestPolicy)
+        XCTAssertFalse(guest.maySetGuestPolicy)
+        XCTAssertEqual(host.guestsMayPlayPause, false)
+        guest.setGuestsMayPlayPause(true)
+        let beforePolicy = try await receipt()
+        XCTAssertTrue(beforePolicy.policyRequests.isEmpty)
+        let priorGeneration = try XCTUnwrap(host.room?.generation)
+        host.setGuestsMayPlayPause(true)
+        host.setGuestsMayPlayPause(true)
+        XCTAssertEqual(host.guestsMayPlayPause, false, "The host toggle waits for Silo's authoritative update.")
+        try await waitForSiloRoom("The older matching response must not replace the newer host-only snapshot.") {
+            !host.busy && (host.room?.generation ?? 0) == priorGeneration + 2
+        }
+        let contested = try await receipt()
+        XCTAssertEqual(contested.policyRequests, [["host", "guest_play_pause"]])
+        XCTAssertEqual(host.guestsMayPlayPause, false)
+        XCTAssertEqual(guest.guestsMayPlayPause, false)
+        XCTAssertFalse(guestPlayback.allowsTransport(.pause))
+
+        host.setGuestsMayPlayPause(true)
+        try await waitForSiloRoom("Silo must grant the guest play and pause on the same playback epoch.") {
+            !host.busy && host.guestsMayPlayPause == true && guest.guestsMayPlayPause == true
+                && guestPlayback.allowsTransport(.pause)
+        }
+        XCTAssertEqual(host.playback?.id, hostPlayback.id)
+        XCTAssertEqual(guest.playback?.id, guestPlayback.id)
         XCTAssertFalse(guestPlayback.allowsTransport(.seek))
         guestPlayback.requestTransport(.seek, to: 54)
         guestPlayback.requestTransport(.pause)
@@ -324,6 +349,16 @@ final class SiloPlaybackTests: XCTestCase {
         try await fixtureStep("transport")
         try await waitForSiloRoom("Both players must apply the command from the guest’s permitted pause.") { bothPaused(at: 53) }
         _ = try await waitForReceipt("Both viewers must acknowledge the guest pause.") { $0.acknowledged["guest-pause"]?.count == 2 }
+        host.setGuestsMayPlayPause(false)
+        try await waitForSiloRoom("Silo must revoke guest playback control without replacing the session.") {
+            !host.busy && host.guestsMayPlayPause == false && guest.guestsMayPlayPause == false
+        }
+        XCTAssertFalse(guestPlayback.allowsTransport(.play))
+        guestPlayback.requestTransport(.play)
+        let revoked = try await receipt()
+        XCTAssertEqual(revoked.policyRequests, [["host", "guest_play_pause"], ["host", "guest_play_pause"], ["host", "host_only"]])
+        XCTAssertEqual(revoked.requests.count, 4)
+        XCTAssertEqual(revoked.openedEpochs, ["host-playback": 12, "guest-playback": 12])
 
         let roomID = try XCTUnwrap(host.room?.id)
         let selection = try XCTUnwrap(host.room?.selection)
