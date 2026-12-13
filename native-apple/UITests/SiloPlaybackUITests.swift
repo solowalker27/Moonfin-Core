@@ -5241,6 +5241,118 @@ final class SiloPlaybackUITests: XCTestCase {
     }
 
     @MainActor
+    func testSiloStoryboardScrubsAndRenewsOnlyTheActiveFileBeforeAnExplicitJump() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_STORYBOARD_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run the chapter fixture with --storyboards.")
+        }
+        continueAfterFailure = false
+        struct Receipt: Decodable {
+            struct Progress: Decodable { let revision: Int; let position: Double }
+            let manifests: [String]
+            let sprites: [String]
+            let rejectedSprites: Int
+            let progress: [Progress]
+        }
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/storyboards"))
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        let app = openCredentialFixtureTitle(at: address)
+        tap(app.buttons["silo.play"])
+        let chapters = app.buttons["silo.playback.chapters"]
+        let chapterSheet = app.navigationBars["Chapters"]
+        let timeline = app.descendants(matching: .any)["silo.playback.timeline"].firstMatch
+        func openPreview() {
+            for _ in 0..<3 where !chapterSheet.exists {
+                XCTAssertTrue(chapters.wait(for: \.isEnabled, toEqual: true, timeout: 8), app.debugDescription)
+                chapters.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                if chapterSheet.waitForExistence(timeout: 2) { break }
+            }
+            XCTAssertTrue(chapterSheet.exists, app.debugDescription)
+            tap(timeline)
+        }
+        let preview = app.images["silo.playback.storyboard"]
+        let slider = app.sliders["silo.playback.storyboard.position"]
+        let jump = app.buttons["silo.playback.storyboard.jump"]
+        let pause = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", "Play/Pause", "Pause")).firstMatch
+        XCTAssertTrue(chapters.waitForExistence(timeout: 12), app.debugDescription)
+        if !pause.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.6)).tap() }
+        XCTAssertTrue(pause.waitForExistence(timeout: 5) && pause.isHittable)
+        pause.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+
+        openPreview()
+        XCTAssertTrue(preview.waitForExistence(timeout: 12), app.debugDescription)
+        let initial = try storyboardPixel(preview, in: app)
+        XCTAssertGreaterThan(initial.red, 150)
+        XCTAssertLessThan(initial.green, 80)
+        XCTAssertLessThan(initial.blue, 80)
+        XCTAssertTrue(slider.exists)
+        slider.adjust(toNormalizedSliderPosition: 0.65)
+        var checkedGreen = false
+        for _ in 0..<20 {
+            if preview.exists {
+                let pixel = try storyboardPixel(preview, in: app)
+                if pixel.green > 150, pixel.red < 80, pixel.blue < 80 {
+                    checkedGreen = true
+                    break
+                }
+            }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        XCTAssertTrue(checkedGreen, "The visible sheet tile should change when the previews are scrubbed.")
+        let previewed = try await receipt()
+        XCTAssertEqual(previewed.manifests, ["fixture-file", "fixture-file"])
+        XCTAssertEqual(previewed.sprites, ["fixture-file/short", "fixture-file/fresh"])
+        XCTAssertFalse(previewed.progress.contains { $0.revision == 0 && $0.position > 105 }, "Scrubbing must not seek.")
+
+        tap(jump)
+        var played = try await receipt()
+        for _ in 0..<20 where !played.progress.contains(where: { $0.revision == 0 && $0.position > 105 }) {
+            try await Task.sleep(for: .milliseconds(250))
+            played = try await receipt()
+        }
+        XCTAssertTrue(played.progress.contains { $0.revision == 0 && $0.position > 105 })
+
+        tap(app.buttons["silo.playback.quality"])
+        tap(app.buttons["4 Mbps"])
+        XCTAssertTrue(chapters.wait(for: \.isEnabled, toEqual: true, timeout: 15))
+        openPreview()
+        XCTAssertTrue(preview.waitForExistence(timeout: 12), app.debugDescription)
+        let alternate = try storyboardPixel(preview, in: app)
+        XCTAssertGreaterThan(alternate.blue, 150)
+        XCTAssertLessThan(alternate.red, 80)
+        XCTAssertLessThan(alternate.green, 80)
+        let result = try await receipt()
+        XCTAssertEqual(result.manifests, ["fixture-file", "fixture-file", "chapter-alternate"])
+        XCTAssertEqual(result.sprites, ["fixture-file/short", "fixture-file/fresh", "chapter-alternate/fresh"])
+        XCTAssertEqual(result.rejectedSprites, 0)
+    }
+
+    @MainActor
+    private func storyboardPixel(_ preview: XCUIElement, in app: XCUIApplication) throws
+        -> (red: UInt8, green: UInt8, blue: UInt8) {
+        let screen = try XCTUnwrap(XCUIScreen.main.screenshot().image.cgImage)
+        let frame = preview.frame
+        let window = app.frame
+        let x = Double(screen.width) * frame.midX / window.width
+        let y = Double(screen.height) * frame.midY / window.height
+        let sample = try XCTUnwrap(screen.cropping(to: CGRect(x: x.rounded(), y: y.rounded(), width: 2, height: 2)))
+        var pixels = [UInt8](repeating: 0, count: 4)
+        let drawn = pixels.withUnsafeMutableBytes { bytes -> Bool in
+            guard let context = CGContext(data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                          space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
+            else { return false }
+            context.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return true
+        }
+        XCTAssertTrue(drawn)
+        return (pixels[0], pixels[1], pixels[2])
+    }
+
+    @MainActor
     func testSiloChapterJumpsFollowTheEffectiveFileAndSourceClock() async throws {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_CHAPTERS_FIXTURE_URL"],
               let address = URL(string: input), address.host == "127.0.0.1" else {

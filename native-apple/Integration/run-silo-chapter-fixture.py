@@ -2,18 +2,22 @@
 """Serve edition-specific Silo chapters and offset HLS playback on loopback."""
 
 import argparse
+from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from runpy import run_path
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Lock
+from time import time
 from urllib.parse import parse_qs, urlsplit
 
 HERE = Path(__file__).resolve().parent
 EMBEDDED = run_path(str(HERE / "run-silo-embedded-subtitle-fixture.py"))
 ROOT, SESSION, OFFSET = (EMBEDDED[key] for key in ("ROOT", "SESSION", "OFFSET"))
 ALTERNATE = "chapter-alternate"
+SPRITES = "/api/v2/artwork/trickplay/"
+MANIFEST = "/api/v2/watch/movie-fixture/trickplay"
 CHAPTERS = {
     "fixture-file": [
         {"title": "Original chapter", "start_seconds": 105},
@@ -31,6 +35,15 @@ class ChapterFixture(EMBEDDED["EmbeddedFixture"]):
 
     def do_GET(self):
         route = urlsplit(self.path)
+        if self.server.storyboards:
+            if route.path == "/fixture/storyboards":
+                with self.server.state_lock:
+                    return self.json({"manifests": self.server.storyboard_reads, "sprites": self.server.sprite_reads,
+                                      "rejectedSprites": self.server.rejected_sprites, "progress": self.server.chapter_progress})
+            if route.path == MANIFEST:
+                return self.storyboard_manifest(parse_qs(route.query))
+            if route.path.startswith(SPRITES):
+                return self.storyboard_sprite(route)
         if route.path == "/fixture/chapters":
             with self.server.state_lock:
                 return self.json({"starts": self.server.opened_files,
@@ -50,6 +63,38 @@ class ChapterFixture(EMBEDDED["EmbeddedFixture"]):
                 *title["versions"],
             ]})
         return super().do_GET()
+
+    def storyboard_manifest(self, query):
+        with self.server.state_lock:
+            file_id = ALTERNATE if self.server.chapter_revision else "fixture-file"
+            if (not self.has_profile() or self.headers.get("X-Profile-Id") != "fixture-family"
+                    or query != {"file_id": [file_id]}):
+                return self.json({"code": "wrong_file_or_profile"}, 403)
+            short = not self.server.storyboard_reads
+            variant = "short" if short else "fresh"
+            expiry = int(time()) + (20 if short else 600)
+            self.server.storyboard_reads.append(file_id)
+            self.server.storyboard_signatures[(file_id, variant)] = expiry
+        sheet_url = f"{SPRITES}{file_id}/hash/0.hash.jpg?exp={expiry}&sig={variant}"
+        return self.json({"file_id": file_id, "interval_ms": 100_000,
+                          "thumbnail_width": 120, "thumbnail_height": 68, "tile_columns": 2, "tile_rows": 1,
+                          "thumbnail_count": 2, "sheets": [{"index": 0, "url": sheet_url}],
+                          "expires_at": datetime.fromtimestamp(expiry, timezone.utc).isoformat()})
+
+    def storyboard_sprite(self, route):
+        query = parse_qs(route.query)
+        with self.server.state_lock:
+            file_id = ALTERNATE if self.server.chapter_revision else "fixture-file"
+            variant = query.get("sig", [None])[0]
+            expiry = self.server.storyboard_signatures.get((file_id, variant))
+            scoped_route = f"{SPRITES}{file_id}/hash/0.hash.jpg"
+            if (expiry is None or expiry <= time() or route.path != scoped_route
+                    or query != {"exp": [str(expiry)], "sig": [variant]}
+                    or any(key in self.headers for key in ("Authorization", "Cookie", "X-Profile-Id", "X-Profile-Token"))):
+                self.server.rejected_sprites += 1
+                return self.json({"code": "invalid_sprite_signature"}, 403)
+            self.server.sprite_reads.append(f"{file_id}/{variant}")
+        return self.response(200, self.server.storyboard_images[file_id], "image/jpeg")
 
     def do_POST(self):
         path = urlsplit(self.path).path
@@ -71,6 +116,10 @@ class ChapterFixture(EMBEDDED["EmbeddedFixture"]):
                 self.server.media_revisions.clear()
                 self.server.chapter_reads.clear()
                 self.server.chapter_progress.clear()
+                self.server.storyboard_reads.clear()
+                self.server.sprite_reads.clear()
+                self.server.storyboard_signatures.clear()
+                self.server.rejected_sprites = 0
                 self.server.chapter_revision = 0
                 return self.send_chapter_plan(0, OFFSET, 201)
             position = body.get("position_seconds", 0)
@@ -93,9 +142,18 @@ class ChapterFixture(EMBEDDED["EmbeddedFixture"]):
         }}, status)
 
 
+def sheet(first, second):
+    row = bytes(first) * 120 + bytes(second) * 120
+    return subprocess.run([
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pixel_format", "rgb24",
+        "-video_size", "240x68", "-i", "pipe:0", "-frames:v", "1", "-c:v", "mjpeg", "-f", "image2pipe", "pipe:1",
+    ], input=row * 68, stdout=subprocess.PIPE, check=True).stdout
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--storyboards", action="store_true")
     parser.add_argument("--media", type=Path, default=HERE.parent / "Resources" / "Demo.mp4")
     arguments = parser.parse_args()
     with TemporaryDirectory(prefix="silo-chapters-") as directory:
@@ -118,7 +176,17 @@ def main():
             fixture.chapter_reads = []
             fixture.chapter_progress = []
             fixture.chapter_revision = 0
-            print(f"MOONFIN_SILO_CHAPTERS_FIXTURE_URL=http://127.0.0.1:{fixture.server_port}", flush=True)
+            fixture.storyboards = arguments.storyboards
+            fixture.storyboard_reads = []
+            fixture.sprite_reads = []
+            fixture.storyboard_signatures = {}
+            fixture.rejected_sprites = 0
+            fixture.storyboard_images = ({
+                "fixture-file": sheet((245, 10, 10), (10, 235, 10)),
+                ALTERNATE: sheet((10, 10, 240), (10, 10, 240)),
+            } if arguments.storyboards else {})
+            variable = "MOONFIN_SILO_STORYBOARD_FIXTURE_URL" if arguments.storyboards else "MOONFIN_SILO_CHAPTERS_FIXTURE_URL"
+            print(f"{variable}=http://127.0.0.1:{fixture.server_port}", flush=True)
             fixture.serve_forever()
 
 

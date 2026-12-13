@@ -53,14 +53,32 @@ struct SiloPlaybackCover: View {
 private struct SiloPlaybackChapterList: View {
     @Environment(\.dismiss) private var dismiss
     let chapters: [PlaybackChapter]
-    let seekRange: ClosedRange<Double>?
-    let select: (PlaybackChapter) -> Void
+    let clock: VideoPlaybackTimelineSample?
+    let preview: (Double) async -> CGImage?
+    let jump: (Double) -> Void
 
     var body: some View {
         NavigationStack {
-            List(Array(chapters.enumerated()), id: \.offset) { index, chapter in
+            Group {
+                if chapters.isEmpty, let clock {
+                    SiloStoryboardTimelineView(clock: clock, preview: preview, jump: jump)
+                } else {
+                    chapterRows
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private var chapterRows: some View {
+        List {
+            ForEach(Array(chapters.enumerated()), id: \.offset) { index, chapter in
                 Button {
-                    select(chapter)
+                    jump(chapter.start)
                 } label: {
                     LabeledContent {
                         Text(Duration.seconds(chapter.start), format: .time(pattern: .hourMinuteSecond))
@@ -69,15 +87,69 @@ private struct SiloPlaybackChapterList: View {
                         Text(chapter.title)
                     }
                 }
-                .disabled(seekRange?.contains(chapter.start) != true)
+                .disabled(clock?.seekRange.contains(chapter.start) != true)
                 .accessibilityIdentifier("silo.playback.chapter.\(index)")
             }
-            .navigationTitle("Chapters")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
+            if let clock {
+                NavigationLink {
+                    SiloStoryboardTimelineView(clock: clock, preview: preview, jump: jump)
+                } label: {
+                    Label("Seek Preview", systemImage: "photo")
                 }
+                .accessibilityIdentifier("silo.playback.timeline")
             }
+        }
+        .navigationTitle("Chapters")
+    }
+}
+
+private struct SiloStoryboardTimelineView: View {
+    let clock: VideoPlaybackTimelineSample
+    let preview: (Double) async -> CGImage?
+    let jump: (Double) -> Void
+    @State private var position: Double
+    @State private var thumbnail: CGImage?
+
+    init(clock: VideoPlaybackTimelineSample, preview: @escaping (Double) async -> CGImage?,
+         jump: @escaping (Double) -> Void) {
+        self.clock = clock
+        self.preview = preview
+        self.jump = jump
+        _position = State(initialValue: min(clock.seekRange.upperBound, max(clock.seekRange.lowerBound, clock.position)))
+    }
+
+    var body: some View {
+        List {
+            if let thumbnail {
+                Image(thumbnail, scale: 1, label: Text("Seek Preview"))
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: 360)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityIdentifier("silo.playback.storyboard")
+            }
+            HStack {
+                Text(Duration.seconds(position), format: .time(pattern: .hourMinuteSecond))
+                    .monospacedDigit()
+                Spacer()
+                Text(Duration.seconds(clock.duration), format: .time(pattern: .hourMinuteSecond))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+            Slider(value: $position, in: clock.seekRange) { Text("Playback Position") }
+                .accessibilityValue(MusicPlaybackTimeDisplay.duration(position))
+                .accessibilityIdentifier("silo.playback.storyboard.position")
+            Button("Jump to Position", systemImage: "location") {
+                jump(position)
+            }
+            .accessibilityIdentifier("silo.playback.storyboard.jump")
+        }
+        .navigationTitle("Playback Timeline")
+        .task(id: position) {
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            let image = await preview(position)
+            guard !Task.isCancelled else { return }
+            thumbnail = image
         }
     }
 }
@@ -88,7 +160,7 @@ private struct SiloPlayerView: View {
     private struct ChapterSelection: Identifiable {
         let id: UUID
         let chapters: [PlaybackChapter]
-        let seekRange: ClosedRange<Double>?
+        let clock: VideoPlaybackTimelineSample?
     }
 
     private struct CastSelection: Identifiable {
@@ -595,9 +667,11 @@ private struct SiloPlayerView: View {
         .overlay { videoTimelineOverlay }
         .overlay(alignment: .top) { primarySubtitleDelayPanel }
         .sheet(item: $chapterSelection) { selection in
-            SiloPlaybackChapterList(chapters: selection.chapters, seekRange: selection.seekRange) { chapter in
+            SiloPlaybackChapterList(chapters: selection.chapters, clock: selection.clock, preview: { position in
+                await storyboardPreview(at: position, planID: selection.id)
+            }) { position in
                 chapterSelection = nil
-                Task { await seekInVideoTimeline(chapter.start, for: selection.id) }
+                Task { await seekInVideoTimeline(position, for: selection.id) }
             }
         }
         .task(id: activePlan?.subtitleRevision) { await loadChapterChoices() }
@@ -792,14 +866,30 @@ private struct SiloPlayerView: View {
 
     @ViewBuilder
     private var chapterControl: some View {
-        if let chapterChoices, chapterChoices.planID == activePlan?.subtitleRevision,
-           !chapterChoices.chapters.isEmpty, automationScope != nil {
-            Button("Chapters", systemImage: "list.bullet") {
-                chapterSelection = ChapterSelection(id: chapterChoices.planID, chapters: chapterChoices.chapters,
-                                                   seekRange: videoTimelineSample()?.seekRange)
+        if case .catalog = presentation, let planID = activePlan?.subtitleRevision, automationScope != nil {
+            let chapters = chapterChoices.flatMap { $0.planID == planID ? $0.chapters : nil } ?? []
+            let clock = videoTimelineSample()
+            if !chapters.isEmpty || clock != nil {
+                Button {
+                    chapterSelection = ChapterSelection(id: planID, chapters: chapters, clock: videoTimelineSample())
+                } label: {
+                    if chapters.isEmpty {
+                        Label("Playback Timeline", systemImage: "clock")
+                    } else {
+                        Label("Chapters", systemImage: "list.bullet")
+                    }
+                }
+                .accessibilityIdentifier(chapters.isEmpty ? "silo.playback.timeline" : "silo.playback.chapters")
             }
-            .accessibilityIdentifier("silo.playback.chapters")
         }
+    }
+
+    private func storyboardPreview(at position: Double, planID: UUID) async -> CGImage? {
+        guard !didClose, chapterSelection?.id == planID, let plan = activePlan,
+              plan.subtitleRevision == planID, let playback else { return nil }
+        let image = try? await playback.storyboardThumbnail(at: position, for: plan)
+        guard !Task.isCancelled, !didClose, chapterSelection?.id == planID else { return nil }
+        return image
     }
 
     private func loadChapterChoices() async {

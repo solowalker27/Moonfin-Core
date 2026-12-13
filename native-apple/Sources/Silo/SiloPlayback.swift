@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 extension SiloTitle {
@@ -343,6 +344,9 @@ actor SiloPlaybackSession {
     private let start: Data
     private var audioByFileID: [String: [SiloAudioTrack]]
     private var chaptersByFileID: [String: [PlaybackChapter]]
+    private var storyboardByFileID: [String: SiloStoryboard] = [:]
+    private var unavailableStoryboards: [String: Date] = [:]
+    private var spriteSheet: (url: URL, image: CGImage)?
     private var markersByFileID: [String: SiloMarkerResponse] = [:]
     private var currentPlan: SiloPlaybackPlan
     private var decision: SiloPlaybackDecision.Plan
@@ -444,6 +448,53 @@ actor SiloPlaybackSession {
         let chapters = matching.count == 1 ? matching.first?.playbackChapters ?? [] : []
         chaptersByFileID[plan.fileID] = chapters
         return chapters
+    }
+
+    func storyboardThumbnail(at sourceSeconds: Double, for plan: SiloPlaybackPlan) async throws -> CGImage? {
+        try await requireStoryboardScope(plan)
+        guard let titleID else { return nil }
+        if let unavailable = unavailableStoryboards[plan.fileID], unavailable > .now { return nil }
+        let storyboard: SiloStoryboard
+        if let saved = storyboardByFileID[plan.fileID], !saved.needsRefresh(at: .now) {
+            storyboard = saved
+        } else {
+            let data: Data
+            do {
+                data = try await client.send(["watch", titleID, "trickplay"],
+                                             query: [URLQueryItem(name: "file_id", value: plan.fileID)],
+                                             fresh: true, forProfile: profile)
+            } catch SiloClientError.http(404) {
+                try await requireStoryboardScope(plan)
+                unavailableStoryboards[plan.fileID] = .now.addingTimeInterval(600)
+                return nil
+            }
+            try await requireStoryboardScope(plan)
+            storyboard = try SiloStoryboard(data: data, fileID: plan.fileID, server: client.baseURL, now: .now)
+            storyboardByFileID[plan.fileID] = storyboard
+        }
+        guard let tile = storyboard.tile(at: sourceSeconds, now: .now) else { return nil }
+        let image: CGImage
+        if let spriteSheet, spriteSheet.url == tile.sheetURL {
+            image = spriteSheet.image
+        } else {
+            image = try await SiloStoryboardImages.load(tile) { [weak self] in
+                guard let self else { return false }
+                do {
+                    try await self.requireStoryboardScope(plan)
+                    return true
+                } catch { return false }
+            }
+            try await requireStoryboardScope(plan)
+            spriteSheet = (tile.sheetURL, image)
+        }
+        guard tile.expiresAt > .now else { return nil }
+        return image.cropping(to: tile.rect)
+    }
+
+    private func requireStoryboardScope(_ plan: SiloPlaybackPlan) async throws {
+        try checkPlan(plan)
+        guard await client.activeProfile == profile else { throw CancellationError() }
+        try checkPlan(plan)
     }
 
     func changeAudio(_ track: SiloAudioTrack, for plan: SiloPlaybackPlan,

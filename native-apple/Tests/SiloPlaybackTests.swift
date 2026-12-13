@@ -1685,6 +1685,72 @@ final class SiloPlaybackTests: XCTestCase {
         } catch is CancellationError {}
     }
 
+    func testSiloStoryboardUsesTheAuthorizedFileSpriteCoordinatesAndExpiry() throws {
+        let server = try XCTUnwrap(URL(string: "https://silo.example/moon"))
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+        let signedUntil = now.addingTimeInterval(180)
+        let until = now.addingTimeInterval(240)
+        let first = "/api/v2/artwork/trickplay/89618/hash/0.hash.jpg?exp=2000000180&sig=first"
+        let second = "https://silo.example/moon/api/v2/artwork/trickplay/89618/hash/1.hash.jpg?exp=2000000180&sig=second"
+        let data = try Self.storyboardData(file: "89618", expiry: until, urls: [first, second])
+        let manifest = try SiloStoryboard(data: data, fileID: "89618", server: server, now: now)
+
+        let firstThumbnail = try XCTUnwrap(manifest.tile(at: 12, now: now))
+        XCTAssertEqual(firstThumbnail.rect, CGRect(x: 160, y: 0, width: 160, height: 90))
+        XCTAssertEqual(firstThumbnail.sheetURL.absoluteString, "https://silo.example/moon" + first)
+        XCTAssertEqual(try XCTUnwrap(manifest.tile(at: 25, now: now)).rect, CGRect(x: 0, y: 90, width: 160, height: 90))
+        let secondThumbnail = try XCTUnwrap(manifest.tile(at: 40, now: now))
+        XCTAssertEqual(secondThumbnail.rect, CGRect(x: 0, y: 0, width: 160, height: 90))
+        XCTAssertEqual(secondThumbnail.sheetURL.absoluteString, second)
+        XCTAssertEqual(manifest.tile(at: 90, now: now), secondThumbnail, "The final actual tile covers the rest of the source.")
+        XCTAssertNil(manifest.tile(at: -1, now: now))
+        XCTAssertNil(manifest.tile(at: .infinity, now: now))
+        XCTAssertFalse(manifest.needsRefresh(at: now))
+        XCTAssertTrue(manifest.needsRefresh(at: signedUntil.addingTimeInterval(-119)))
+        XCTAssertNil(manifest.tile(at: 40, now: signedUntil), "The independent sheet signature expires first.")
+        XCTAssertThrowsError(try SiloStoryboard(data: data, fileID: "other", server: server, now: now))
+        XCTAssertThrowsError(try SiloStoryboard(data: data, fileID: "89618", server: server, now: until))
+    }
+
+    func testSiloStoryboardRejectsForeignOriginsAmbiguousPathsAndUnsignedRequests() throws {
+        let server = try XCTUnwrap(URL(string: "https://silo.example/moon"))
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+        let until = now.addingTimeInterval(240)
+        let base = "/api/v2/artwork/trickplay/89618/hash/0.hash.jpg"
+        let query = "?exp=2000000180&sig=first"
+        let second = "/api/v2/artwork/trickplay/89618/hash/1.hash.jpg?exp=2000000180&sig=second"
+        let rejected = [
+            "https://foreign.example/moon" + base + query,
+            "https://silo.example:8443/moon" + base + query,
+            "http://silo.example/moon" + base + query,
+            "https://silo.example" + base + query,
+            "//silo.example/moon" + base + query,
+            base.replacingOccurrences(of: "89618", with: "different-file") + query,
+            base.replacingOccurrences(of: "/hash/", with: "/%2e%2e/") + query,
+            base.replacingOccurrences(of: "/hash/", with: "/x%2fy/") + query,
+            base + "?sig=missing-exp",
+            base + "?exp=1999999999&sig=expired",
+            base + query + "&token=forbidden",
+            base + query + "&sig=another",
+            base + query + "#invalid",
+        ]
+        for url in rejected {
+            let data = try Self.storyboardData(file: "89618", expiry: until, urls: [url, second])
+            XCTAssertThrowsError(try SiloStoryboard(data: data, fileID: "89618", server: server, now: now), url)
+        }
+        let repeated = try Self.storyboardData(file: "89618", expiry: until, urls: [base + query, second], indexes: [0, 0])
+        XCTAssertThrowsError(try SiloStoryboard(data: repeated, fileID: "89618", server: server, now: now))
+    }
+
+    private static func storyboardData(file: String, expiry: Date, urls: [String], indexes: [Int] = [0, 1]) throws -> Data {
+        try JSONSerialization.data(withJSONObject: [
+            "file_id": file, "interval_ms": 10_000, "thumbnail_width": 160, "thumbnail_height": 90,
+            "tile_columns": 2, "tile_rows": 2, "thumbnail_count": 5,
+            "sheets": zip(indexes, urls).map { ["index": $0, "url": $1] },
+            "expires_at": expiry.ISO8601Format(),
+        ])
+    }
+
     private func makeClient(transport: @escaping SiloClient.Transport) -> SiloClient {
         SiloClient(baseURL: URL(string: "https://silo.example/moon")!, deviceID: "fixture-1", transport: transport)
     }
