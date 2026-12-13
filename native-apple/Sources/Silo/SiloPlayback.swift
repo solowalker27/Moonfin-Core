@@ -1,11 +1,11 @@
 import Foundation
 
 extension SiloClient {
-    func playbackVersions(_ item: SiloTitle, forProfile profile: ProfileIdentity) async throws -> [SiloFileVersion] {
+    func playbackVersions(_ item: SiloTitle, fresh: Bool = false, forProfile profile: ProfileIdentity) async throws -> [SiloFileVersion] {
         guard activeProfile == profile else { throw CancellationError() }
         if let listed = item.versions, !listed.isEmpty { return listed }
         let result: SiloItems<SiloFileVersion> = try await decoded(["catalog", "items", item.id, "versions"],
-            query: [URLQueryItem(name: "image_size", value: "large")], forProfile: profile)
+            query: [URLQueryItem(name: "image_size", value: "large")], fresh: fresh, forProfile: profile)
         return result.items
     }
 

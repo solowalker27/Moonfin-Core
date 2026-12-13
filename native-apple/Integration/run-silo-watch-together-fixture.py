@@ -83,12 +83,12 @@ class Fixture(BASE["Fixture"]):
                     return self.reject("bad create payload")
                 STATE["hostID"] = id_value
                 STATE["created"].append(body)
-                return self.json({"room": room(id_value, True), "room_access_token": "host-room-proof"}, 201)
+                return self.json({"room": self.room_snapshot(id_value, True), "room_access_token": "host-room-proof"}, 201)
             if path == PREFIX + "/join":
                 if body != {"code": "JOIN1234"}:
                     return self.reject("bad join payload")
                 STATE["joined"].append(body)
-                return self.json({"room": room(GUEST_ROOM, False), "room_access_token": "guest-room-proof"})
+                return self.json({"room": self.room_snapshot(GUEST_ROOM, False), "room_access_token": "guest-room-proof"})
             if path.endswith("/ws-ticket"):
                 room_id = path.split("/")[-2]
                 expected = {STATE["hostID"]: "host-room-proof", GUEST_ROOM: "guest-room-proof"}
@@ -139,11 +139,11 @@ class Fixture(BASE["Fixture"]):
         self.send_header("Sec-WebSocket-Protocol", PROTOCOL)
         self.end_headers()
         self.close_connection = True
-        wrong = room(WRONG_ROOM, host, True)
+        wrong = self.room_snapshot(WRONG_ROOM, host, True)
         wrong["members"][1]["display_name"] = "Wrong Room Member"
         self.send_frame(1, json.dumps({"type": "snapshot", "room": wrong}).encode())
         time.sleep(0.15)
-        self.send_frame(1, json.dumps({"type": "snapshot", "room": room(room_id, host, True)}).encode())
+        self.send_frame(1, json.dumps({"type": "snapshot", "room": self.room_snapshot(room_id, host, True)}).encode())
         self.connection.settimeout(55)
         try:
             while header := self.rfile.read(2):
@@ -161,10 +161,18 @@ class Fixture(BASE["Fixture"]):
                         STATE["disconnected"].append({"id": room_id, "code": int.from_bytes(payload[:2], "big")})
                     self.send_frame(8, payload)
                     break
+                if opcode == 1:
+                    self.socket_message(room_id, host, payload)
                 if opcode == 9:
                     self.send_frame(10, payload)
         except (TimeoutError, OSError):
             pass
+
+    def room_snapshot(self, room_id, host, connected=False):
+        return room(room_id, host, connected)
+
+    def socket_message(self, room_id, host, payload):
+        pass
 
     def send_frame(self, opcode, payload):
         if len(payload) < 126:

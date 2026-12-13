@@ -1,5 +1,9 @@
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var siloWatchTogetherLobby: SiloWatchTogetherLobby? = nil
+}
+
 @MainActor @Observable
 final class SiloWatchTogetherLobby {
     enum Connection: String {
@@ -8,15 +12,25 @@ final class SiloWatchTogetherLobby {
         case disconnected = "Disconnected"
     }
 
+    struct StageContext: Equatable, Identifiable {
+        let room: UUID
+        let generation: Int
+        let revision: Int
+        let socket: UUID
+        var id: UUID { socket }
+    }
+
     struct Notice {
         let title: String
         let message: String
     }
 
     let client: SiloWatchTogetherClient
+    let features: SiloWatchTogetherClient.Features
     private(set) var room: SiloWatchTogetherRoom?
     private(set) var connection = Connection.disconnected
     private(set) var busy = false
+    private(set) var requestedReadiness: Bool?
     var notice: Notice?
 
     @ObservationIgnored private var access: SiloWatchTogetherClient.Access?
@@ -25,10 +39,26 @@ final class SiloWatchTogetherLobby {
     @ObservationIgnored private var socket: SiloWatchTogetherSocket?
     @ObservationIgnored private var reading: Task<Void, Never>?
     @ObservationIgnored private var socketID: UUID?
+    @ObservationIgnored private var readinessID: UUID?
+    @ObservationIgnored private var readinessTimeout: Task<Void, Never>?
 
-    init(client: SiloWatchTogetherClient) { self.client = client }
+    init(client: SiloWatchTogetherClient, features: SiloWatchTogetherClient.Features) {
+        self.client = client
+        self.features = features
+    }
+
+    var stagingContext: StageContext? {
+        guard features.stagedSelection, connection == .connected, let room, room.mayStage, let socketID else { return nil }
+        return StageContext(room: room.id, generation: room.generation, revision: room.selectionRevision, socket: socketID)
+    }
+
+    var ownReadiness: Bool? {
+        guard features.lobbyReady, connection == .connected, let room, room.phase == .lobby else { return nil }
+        return ownMember(in: room)?.isLobbyReady
+    }
 
     deinit {
+        readinessTimeout?.cancel()
         socket?.close()
         reading?.cancel()
         operation?.cancel()
@@ -62,6 +92,57 @@ final class SiloWatchTogetherLobby {
             let current = try await client.renew(access)
             try Task.checkCancellation()
             try await self?.connect(current)
+        }
+    }
+
+    func stage(title: SiloTitle, fileID: String, context: StageContext,
+               isCurrent: @escaping ServerAdministrationClient.CurrentScope) async throws {
+        guard !busy, stagingContext == context, let room, isCurrent() else { throw SiloWatchTogetherError.selectionChanged }
+        busy = true
+        defer { busy = false }
+
+        let receipt = try await client.stage(title: title, fileID: fileID, in: room, isCurrent: { [weak self] in
+            self?.stagingContext == context && isCurrent()
+        })
+        try Task.checkCancellation()
+        guard isCurrent(), socketID == context.socket, let active = self.room, active.id == context.room else {
+            throw CancellationError()
+        }
+        if receipt.room.generation >= active.generation {
+            access = receipt
+            if receipt.room.generation > active.generation {
+                self.room = receipt.room
+                clearReadiness()
+            }
+        }
+        guard let actual = self.room, actual.phase == .lobby, actual.selectionRevision == context.revision,
+              actual.selection?.matches(contentID: title.id, fileID: fileID) == true else {
+            throw SiloWatchTogetherError.selectionChanged
+        }
+    }
+
+    func toggleReadiness() {
+        guard !busy, requestedReadiness == nil, let ready = ownReadiness,
+              let room, let socket, let socketID else { return }
+
+        let requested = !ready
+        let request = UUID()
+        requestedReadiness = requested
+        readinessID = request
+        run { [weak self, client] in
+            do {
+                guard try await client.features()?.lobbyReady == true, await client.isCurrent(),
+                      let self, self.readinessID == request, self.socketID == socketID,
+                      self.room?.id == room.id, self.room?.generation == room.generation,
+                      self.room?.phase == .lobby, self.ownReadiness == ready, !Task.isCancelled else {
+                    throw SiloWatchTogetherError.readinessUnavailable
+                }
+                try await socket.setLobbyReady(requested)
+                if self.readinessID == request { self.waitForReadiness(request) }
+            } catch {
+                if self?.readinessID == request { self?.clearReadiness() }
+                throw error
+            }
         }
     }
 
@@ -164,10 +245,12 @@ final class SiloWatchTogetherLobby {
                   snapshot.generation >= room.generation else { return true }
             if snapshot.phase == .ended { return departed("Silo ended this room.") }
             self.room = snapshot
-            let connectedSelf = (snapshot.members ?? []).contains {
-                $0.isSelf && $0.connected && $0.id.utf8.elementsEqual(client.profile.id.utf8)
+            let own = ownMember(in: snapshot)
+            connection = own == nil ? .connecting : .connected
+            if let waiting = requestedReadiness,
+               snapshot.generation != room.generation || snapshot.phase != .lobby || own?.isLobbyReady == waiting {
+                clearReadiness()
             }
-            connection = connectedSelf ? .connected : .connecting
         case "room_closed":
             return departed("Silo ended this room.")
         case "removed":
@@ -176,10 +259,42 @@ final class SiloWatchTogetherLobby {
             return departed("This profile joined the room on another device.")
         case "error" where event.code == "not_found" || event.code == "gone":
             return departed("Silo could no longer find this room.")
+        case "error" where requestedReadiness != nil:
+            readinessFailed()
         default:
             break
         }
         return true
+    }
+
+    private func ownMember(in snapshot: SiloWatchTogetherRoom) -> SiloWatchTogetherRoom.Member? {
+        snapshot.members?.first {
+            $0.isSelf && $0.connected && $0.id.utf8.elementsEqual(client.profile.id.utf8)
+        }
+    }
+
+    private func waitForReadiness(_ request: UUID) {
+        readinessTimeout = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(8))
+                guard self?.readinessID == request else { return }
+                self?.readinessFailed()
+            } catch is CancellationError {
+            } catch {}
+        }
+    }
+
+    private func readinessFailed() {
+        clearReadiness()
+        notice = Notice(title: String(localized: "Watch Together Error"),
+                        message: SiloWatchTogetherError.readinessUnavailable.localizedDescription)
+    }
+
+    private func clearReadiness() {
+        readinessTimeout?.cancel()
+        readinessTimeout = nil
+        readinessID = nil
+        requestedReadiness = nil
     }
 
     private func departed(_ message: String) -> Bool {
@@ -200,6 +315,7 @@ final class SiloWatchTogetherLobby {
     }
 
     private func stopSocket() {
+        clearReadiness()
         socketID = nil
         socket?.close()
         socket = nil
@@ -214,6 +330,7 @@ struct SiloWatchTogetherLobbyView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var invitation = ""
     @State private var confirmsEnd = false
+    @State private var stagedLabel: (selection: SiloWatchTogetherRoom.Selection, title: String)?
     @FocusState private var editingInvitation: Bool
 
     var body: some View {
@@ -243,6 +360,12 @@ struct SiloWatchTogetherLobbyView: View {
                 if lobby.busy { ProgressView() }
             }
             .navigationTitle("Watch Together")
+            .task(id: lobby.room?.selection) {
+                guard let selection = lobby.room?.selection else { return }
+                let label = try? await lobby.client.selectionLabel(selection)
+                guard !Task.isCancelled, lobby.room?.selection == selection else { return }
+                stagedLabel = (selection, label ?? String(localized: "Staged Title Unavailable"))
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { dismiss() }
@@ -281,6 +404,16 @@ struct SiloWatchTogetherLobbyView: View {
                 .accessibilityLabel("Room Code")
                 .accessibilityValue(Text(room.code))
                 .accessibilityIdentifier("silo.watchTogether.roomCode")
+            if let selection = room.selection {
+                let label = stagedLabel?.selection == selection
+                    ? stagedLabel?.title ?? String(localized: "Staged Title Unavailable")
+                    : String(localized: "Loading Staged Title…")
+                LabeledContent("Staged Title") { Text(label) }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Staged Title")
+                    .accessibilityValue(Text(label))
+                    .accessibilityIdentifier("silo.watchTogether.selection")
+            }
             #if os(iOS)
             if let invitation = lobby.client.inviteURL(for: room) {
                 ShareLink(item: invitation) {
@@ -295,7 +428,11 @@ struct SiloWatchTogetherLobbyView: View {
                 ForEach(members) { member in
                     LabeledContent {
                         if member.isHost { Text("Host") }
-                        if !member.connected { Text("Disconnected") }
+                        if !member.connected {
+                            Text("Disconnected")
+                        } else if lobby.features.lobbyReady && room.phase == .lobby {
+                            Text(member.isLobbyReady ? "Ready" : "Not Ready")
+                        }
                     } label: {
                         Text(member.name)
                     }
@@ -304,6 +441,13 @@ struct SiloWatchTogetherLobbyView: View {
         }
 
         Section {
+            if let ready = lobby.ownReadiness {
+                Button(ready ? "Mark Not Ready" : "Mark Ready", systemImage: ready ? "checkmark.circle.fill" : "checkmark.circle") {
+                    lobby.toggleReadiness()
+                }
+                .disabled(lobby.requestedReadiness != nil)
+                .accessibilityIdentifier("silo.watchTogether.ready")
+            }
             if lobby.connection == .disconnected {
                 Button("Reconnect", systemImage: "arrow.clockwise") { lobby.reconnect() }
             }
@@ -316,5 +460,77 @@ struct SiloWatchTogetherLobbyView: View {
             }
         }
         .disabled(lobby.busy)
+    }
+}
+
+struct SiloWatchTogetherStageView: View {
+    let lobby: SiloWatchTogetherLobby
+    let title: SiloTitle
+    let editions: [SiloFileVersion]
+    let context: SiloWatchTogetherLobby.StageContext
+    let isCurrent: ServerAdministrationClient.CurrentScope
+    @Environment(\.dismiss) private var dismiss
+    @State private var choice: String?
+    @State private var work: Task<Void, Never>?
+    @State private var failure: String?
+
+    init(lobby: SiloWatchTogetherLobby, title: SiloTitle, editions: [SiloFileVersion], preferred: String?,
+         context: SiloWatchTogetherLobby.StageContext, isCurrent: @escaping ServerAdministrationClient.CurrentScope) {
+        self.lobby = lobby
+        self.title = title
+        self.editions = editions
+        self.context = context
+        self.isCurrent = isCurrent
+        _choice = State(initialValue: editions.first(where: { $0.id == preferred })?.id ?? editions.first?.id)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("Edition", selection: $choice) {
+                        ForEach(Array(editions.enumerated()), id: \.element.id) { index, edition in
+                            Text(edition.displayName ?? String(localized: "Version \(index + 1)")).tag(Optional(edition.id))
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .accessibilityIdentifier("silo.watchTogether.stage.edition")
+                    .disabled(work != nil)
+                } header: { Text(title.title) }
+                Section {
+                    if work != nil { ProgressView("Staging Title…") }
+                    Button("Stage Title", action: stage)
+                        .accessibilityIdentifier("silo.watchTogether.stage.confirm")
+                        .disabled(choice == nil || work != nil || !isCurrent())
+                }
+            }
+            .navigationTitle("Stage in Watch Together")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(work != nil)
+                }
+            }
+            .alert("Couldn’t Stage Title", isPresented: Binding(
+                get: { failure != nil }, set: { if !$0 { failure = nil } }
+            )) {
+                Button("OK", role: .cancel) { failure = nil }
+            } message: { Text(failure ?? "") }
+        }
+        .interactiveDismissDisabled(work != nil)
+        .onDisappear { work?.cancel() }
+    }
+
+    private func stage() {
+        guard work == nil, let choice, isCurrent() else { return }
+        work = Task {
+            defer { work = nil }
+            do {
+                try await lobby.stage(title: title, fileID: choice, context: context, isCurrent: isCurrent)
+                if !Task.isCancelled && isCurrent() { dismiss() }
+            } catch is CancellationError {
+            } catch {
+                if !Task.isCancelled && isCurrent() { failure = error.localizedDescription }
+            }
+        }
     }
 }

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct SiloPeopleSearchView: View {
+    @Environment(\.siloWatchTogetherLobby) private var watchTogether
     private enum Phase {
         case loading
         case matches([SiloPerson], SiloClient.ProfileIdentity)
@@ -53,6 +54,7 @@ struct SiloPeopleSearchView: View {
             NavigationLink {
                 SiloPersonView(client: client, name: person.name, photo: person.photo, personID: person.id,
                                profile: profile, onSessionError: onSessionError)
+                    .environment(\.siloWatchTogetherLobby, watchTogether)
             } label: {
                 HStack(spacing: 12) {
                     SiloArtwork(url: client.artworkURL(person.photo), symbol: "person.fill", aspect: 2 / 3)

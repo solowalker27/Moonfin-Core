@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct SiloPersonView: View {
+    @Environment(\.siloWatchTogetherLobby) private var watchTogether
     private struct PageRequest: Equatable {
         let id = UUID()
         let cursor: String?
@@ -43,6 +44,7 @@ struct SiloPersonView: View {
                 ForEach(titles) { title in
                     NavigationLink {
                         SiloTitleView(client: client, summary: title, onSessionError: onSessionError)
+                            .environment(\.siloWatchTogetherLobby, watchTogether)
                     } label: {
                         Label(title.title, systemImage: title.kind.symbol)
                             .frame(maxWidth: .infinity, alignment: .leading)

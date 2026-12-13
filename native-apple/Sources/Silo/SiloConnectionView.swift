@@ -69,6 +69,7 @@ struct SiloConnectionView: View {
             } else if let client, let scope = activeAutomationScope {
                 SiloBrowserView(client: client, accountScope: scope, onSessionError: handleSessionError,
                                 permitsActivityAccess: { [accounts] in !accounts.kidsMode.isEnabled })
+                    .environment(\.siloWatchTogetherLobby, watchTogether)
                     .id(scope)
             } else {
                 Form {
@@ -93,6 +94,7 @@ struct SiloConnectionView: View {
                 }
             }
         }
+        .environment(\.siloWatchTogetherLobby, watchTogether)
         .navigationTitle(activeProfile.map { "\($0.name) · Silo" } ?? "Silo")
         .task { restoreSavedAccount() }
         .task(id: pendingDevice?.challenge.id) { await waitForDeviceSignIn() }
@@ -465,9 +467,9 @@ struct SiloConnectionView: View {
         if let current = watchTogether?.client, current.silo === client, current.profile == profile { return }
         retireWatchTogether()
         let service = SiloWatchTogetherClient(silo: client, profile: profile)
-        guard (try? await service.isAvailable()) == true, await service.isCurrent(),
+        guard let features = try? await service.features(), await service.isCurrent(),
               watchTogetherScope == scope, !Task.isCancelled else { return }
-        watchTogether = SiloWatchTogetherLobby(client: service)
+        watchTogether = SiloWatchTogetherLobby(client: service, features: features)
     }
 
     private func retireWatchTogether() {
@@ -551,6 +553,7 @@ struct SiloConnectionView: View {
 }
 
 private struct SiloBrowserView: View {
+    @Environment(\.siloWatchTogetherLobby) private var watchTogether
     private enum SearchScope {
         case titles, people
     }
@@ -664,12 +667,14 @@ private struct SiloBrowserView: View {
                     Section {
                         NavigationLink {
                             SiloFavoritesView(client: client, onSessionError: onSessionError)
+                                .environment(\.siloWatchTogetherLobby, watchTogether)
                         } label: {
                             Label("Favorites", systemImage: "heart")
                         }
                         .accessibilityIdentifier("silo.favorites")
                         NavigationLink {
                             SiloCollectionsView(client: client, scope: .personal, onSessionError: onSessionError)
+                                .environment(\.siloWatchTogetherLobby, watchTogether)
                         } label: {
                             Label("Collections", systemImage: "rectangle.stack")
                         }
@@ -694,6 +699,7 @@ private struct SiloBrowserView: View {
                                     SiloCatalogView(client: client, scope: .library(library),
                                                     onSessionError: onSessionError, accountScope: accountScope)
                                         .navigationTitle(library.name)
+                                        .environment(\.siloWatchTogetherLobby, watchTogether)
                                 } label: {
                                     Label(library.name, systemImage: library.symbol)
                                 }
@@ -725,6 +731,7 @@ private struct SiloBrowserView: View {
         }
         .navigationDestination(item: $activityOpening) { opening in
             SiloTitleView(client: client, summary: opening.title, onSessionError: onSessionError, homeOpening: opening)
+                .environment(\.siloWatchTogetherLobby, watchTogether)
         }
         .task { await loadHome() }
         .task(id: curatedLoad) { await loadCurated(curatedLoad) }
@@ -786,6 +793,7 @@ private struct SiloBrowserView: View {
                     } else if dismissal == nil {
                         NavigationLink {
                             SiloTitleView(client: client, summary: title, onSessionError: onSessionError)
+                                .environment(\.siloWatchTogetherLobby, watchTogether)
                         } label: {
                             Label(title.title, systemImage: title.kind.symbol)
                         }
@@ -951,6 +959,7 @@ private struct SiloFavoritesView: View {
 }
 
 struct SiloCatalogView: View {
+    @Environment(\.siloWatchTogetherLobby) private var watchTogether
     enum Scope: Equatable {
         case library(SiloLibrary)
         case search(String)
@@ -1228,6 +1237,7 @@ struct SiloCatalogView: View {
     private func titleLink(_ title: SiloTitle) -> some View {
         NavigationLink {
             SiloTitleView(client: client, summary: title, onSessionError: onSessionError)
+                .environment(\.siloWatchTogetherLobby, watchTogether)
         } label: {
             VStack(alignment: .leading, spacing: 6) {
                 SiloArtwork(url: client.artworkURL(title.poster), symbol: title.kind.symbol, aspect: 2 / 3)
@@ -1287,6 +1297,7 @@ struct SiloCatalogView: View {
                 NavigationLink {
                     SiloCollectionsView(client: client, scope: .library(library.id), onSessionError: onSessionError,
                                         expectedProfile: profile)
+                        .environment(\.siloWatchTogetherLobby, watchTogether)
                 } label: {
                     Label("Collections", systemImage: "rectangle.stack")
                 }
@@ -1576,6 +1587,8 @@ private struct SiloTitleDetailsView: View {
     var homeOpening: SiloHomeActivityOpening? = nil
     let requiredProfile: SiloClient.ProfileIdentity?
     let onVerifiedReplacement: (SiloTitle, SiloClient.ProfileIdentity) -> Void
+    @Environment(\.siloWatchTogetherLobby) private var watchTogether
+    @State private var stagingContext: SiloWatchTogetherLobby.StageContext?
     @State private var detail: SiloTitle?
     @State private var detailsProfile: SiloClient.ProfileIdentity?
     @State private var detailRevision = 0
@@ -1638,6 +1651,13 @@ private struct SiloTitleDetailsView: View {
                 if [.movie, .episode].contains(title.kind) {
                     playButtons(for: title)
                     if versions.count > 1 { versionMenu }
+                    if !versions.isEmpty, let watchTogether, watchTogether.client.profile == detailsProfile,
+                       let context = watchTogether.stagingContext {
+                        Button("Stage in Watch Together", systemImage: "person.2.wave.2") {
+                            stagingContext = context
+                        }
+                        .accessibilityIdentifier("silo.watchTogether.stage")
+                    }
                     playbackTrackPickers
                 } else if title.kind == .series {
                     seriesPlayControls
@@ -1680,6 +1700,7 @@ private struct SiloTitleDetailsView: View {
                         NavigationLink {
                             SiloTitleView(client: client, summary: child, onSessionError: onSessionError,
                                           seasonContext: SiloSeasonScope(title))
+                                .environment(\.siloWatchTogetherLobby, watchTogether)
                         } label: {
                             Label(child.title, systemImage: child.kind.symbol)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1749,6 +1770,14 @@ private struct SiloTitleDetailsView: View {
                 let identify = SiloIdentifyMatchClient(server: client, openedTitle: detail, profile: request.profile)
                 SiloIdentifyMatchView(client: identify, isCurrent: { request == itemAdministrationRequest },
                                       onVerifiedReplacement: onVerifiedReplacement)
+            }
+        }
+        .sheet(item: $stagingContext) { context in
+            if let watchTogether, let request = titleSectionRequest, let detail,
+               watchTogether.client.profile == request.profile {
+                SiloWatchTogetherStageView(lobby: watchTogether, title: detail, editions: versions,
+                                           preferred: selectedFileID ?? defaultTrackFileID, context: context,
+                                           isCurrent: { request == titleSectionRequest })
             }
         }
         .task(id: itemAdministrationRequest) {
@@ -1961,6 +1990,7 @@ private struct SiloTitleDetailsView: View {
                         NavigationLink {
                             SiloPersonView(client: client, name: credit.name, photo: credit.photo, personID: personID,
                                            profile: profile, onSessionError: onSessionError)
+                                .environment(\.siloWatchTogetherLobby, watchTogether)
                         } label: {
                             creditLabel(credit)
                         }

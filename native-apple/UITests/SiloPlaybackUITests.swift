@@ -7,6 +7,110 @@ import UIKit
 
 final class SiloPlaybackUITests: XCTestCase {
     @MainActor
+    func testSiloWatchTogetherStagesTheConfirmedEditionAndAcknowledgesSameRoomReadiness() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_WATCH_TOGETHER_STAGE_FIXTURE_URL"],
+              let address = URL(string: input), address.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated Silo Watch Together staging fixture.")
+        }
+        continueAfterFailure = false
+        let app = signIntoCredentialFixture(at: address)
+        let open = app.buttons["silo.watchTogether.open"]
+        let stage = app.buttons["silo.watchTogether.stage"]
+        let submit = app.buttons["silo.watchTogether.stage.confirm"]
+        let ready = app.buttons["silo.watchTogether.ready"]
+        let room = app.navigationBars["Watch Together"]
+        let title = app.navigationBars["Fixture Movie"]
+        let library = app.navigationBars["Movies"]
+        struct Receipt: Decodable {
+            struct Selection: Decodable, Equatable {
+                let roomID: String
+                let body: [String: String]
+            }
+            struct Readiness: Decodable, Equatable {
+                let roomID: String
+                let ready: Bool
+            }
+            let hostID: String
+            let stages: [Selection]
+            let readiness: [Readiness]
+            let rejected: [String]
+        }
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/watch-together-stage"))
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func changeEdition(_ route: String) async throws {
+            let (_, reply) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/\(route)"))
+            XCTAssertEqual((reply as? HTTPURLResponse)?.statusCode, 204)
+        }
+        func arriveAtTitle() {
+            if !library.exists { tap(app.buttons["silo.library.1"]) }
+            tap(app.buttons["silo.title.movie-fixture"])
+            XCTAssertTrue(title.waitForExistence(timeout: 10))
+        }
+        func leaveTitle() {
+            tap(title.buttons.firstMatch)
+            if library.exists { tap(library.buttons.firstMatch) }
+        }
+        func expectReadyLabel(_ label: String) {
+            XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@",
+                "silo.watchTogether.ready", label)).firstMatch.waitForExistence(timeout: 12), app.debugDescription)
+        }
+
+        tap(open)
+        tap(app.buttons["silo.watchTogether.create"])
+        XCTAssertTrue(app.staticTexts["Remote Guest"].waitForExistence(timeout: 15))
+        tap(room.buttons["Done"])
+        arriveAtTitle()
+        XCTAssertTrue(stage.waitForExistence(timeout: 12), "The connected host needs staging for an authorized title.")
+        tap(stage)
+        tap(app.buttons["silo.watchTogether.stage.edition"])
+        tap(app.buttons["Premiere"])
+        try await changeEdition("retire-edition")
+        tap(submit)
+        XCTAssertTrue(app.alerts["Couldn’t Stage Title"].waitForExistence(timeout: 12))
+        let refused = try await receipt()
+        XCTAssertTrue(refused.stages.isEmpty, "A retired edition must fail before the room write.")
+        tap(app.alerts.buttons["OK"])
+        try await changeEdition("restore-edition")
+        tap(submit)
+        XCTAssertTrue(title.waitForExistence(timeout: 12))
+        leaveTitle()
+
+        tap(open)
+        let selection = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ AND value == %@",
+            "silo.watchTogether.selection", "Fixture Movie · Premiere")).firstMatch
+        XCTAssertTrue(selection.waitForExistence(timeout: 15), app.debugDescription)
+        expectReadyLabel("Mark Ready")
+        tap(ready)
+        expectReadyLabel("Mark Not Ready")
+        tap(ready)
+        expectReadyLabel("Mark Ready")
+        tap(app.buttons["silo.watchTogether.end"])
+        tap(app.alerts["End Room?"].buttons["End Room"])
+        let join = app.buttons["silo.watchTogether.join"]
+        XCTAssertTrue(join.waitForExistence(timeout: 10))
+
+        type("JOIN1234", into: app.textFields["silo.watchTogether.code"])
+        tap(join)
+        XCTAssertTrue(app.staticTexts["Remote Host"].waitForExistence(timeout: 15))
+        expectReadyLabel("Mark Ready")
+        tap(ready)
+        expectReadyLabel("Mark Not Ready")
+        tap(room.buttons["Done"])
+        arriveAtTitle()
+        XCTAssertFalse(stage.exists, "The room guest may mark readiness but must not stage a title.")
+
+        let accepted = try await receipt()
+        let guestID = "277037a0-b1ca-4cf7-8e87-e66baa653701"
+        XCTAssertEqual(accepted.stages, [.init(roomID: accepted.hostID,
+                                              body: ["content_id": "movie-fixture", "file_id": "edition-premiere"])])
+        XCTAssertEqual(accepted.readiness, [.init(roomID: accepted.hostID, ready: true),
+                                          .init(roomID: accepted.hostID, ready: false), .init(roomID: guestID, ready: true)])
+        XCTAssertTrue(accepted.rejected.isEmpty)
+    }
+
+    @MainActor
     func testSiloWatchTogetherConnectsAuthoritativeMembersAndDistinguishesEndFromLeave() async throws {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_WATCH_TOGETHER_FIXTURE_URL"],
               let address = URL(string: input), address.host() == "127.0.0.1" else {

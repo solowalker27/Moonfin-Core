@@ -69,6 +69,7 @@ struct SiloCollectionsView: View {
 }
 
 struct SiloCollectionLink: View {
+    @Environment(\.siloWatchTogetherLobby) private var watchTogether
     let client: SiloClient
     let collection: SiloCollection
     let profile: SiloClient.ProfileIdentity
@@ -79,6 +80,7 @@ struct SiloCollectionLink: View {
             SiloCatalogView(client: client, scope: .collection(collection), onSessionError: onSessionError,
                             expectedProfile: profile)
                 .navigationTitle(collection.name)
+                .environment(\.siloWatchTogetherLobby, watchTogether)
         } label: {
             HStack(spacing: 12) {
                 SiloArtwork(url: client.artworkURL(collection.poster ?? collection.backdrop),

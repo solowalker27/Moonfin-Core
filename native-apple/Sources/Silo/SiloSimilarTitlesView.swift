@@ -24,6 +24,7 @@ private struct SiloSimilarCard: Decodable {
 }
 
 struct SiloSimilarTitlesView: View {
+    @Environment(\.siloWatchTogetherLobby) private var watchTogether
     let client: SiloClient
     let titles: [SiloTitle]
     let onSessionError: (any Error) -> Bool
@@ -44,6 +45,7 @@ struct SiloSimilarTitlesView: View {
                     ForEach(titles) { title in
                         NavigationLink {
                             SiloTitleView(client: client, summary: title, onSessionError: onSessionError)
+                                .environment(\.siloWatchTogetherLobby, watchTogether)
                         } label: {
                             VStack(alignment: .leading, spacing: 6) {
                                 SiloArtwork(url: client.artworkURL(title.poster ?? title.backdrop),
