@@ -51,6 +51,7 @@ struct HomeLayout {
         var externalRows: [ExternalHomeRow]?
         var hiddenMoonbaseExternalRows: Set<String>?
         var moonbaseExternalRowReceipts: [String: Data]?
+        var moonbaseExternalRowCompanions: [String: URL]?
         var pendingMoonbaseExternalRemovals: [String: Data]?
         var releaseCalendarOptions: HomeReleaseCalendarOptions?
         var latestOptions: FederatedHomeLatest.Options?
@@ -300,13 +301,17 @@ struct HomeLayout {
     }
 
     mutating func confirmLinkedExternalRow(_ row: ExternalHomeRow, replacing original: ExternalHomeRow,
-                                           receipt: Data, accountID: String) -> Bool {
+                                           receipt: Data, accountID: String, companionURL: URL? = nil) -> Bool {
         var linked = row
         linked.linkedMoonbaseSectionID = original.linkedMoonbaseSectionID
         guard ownedExternalRowReceipt(original.id, accountID: accountID) != nil,
               MoonbaseHomeSections.receipt(receipt, matches: linked),
               saveExternalRow(linked, replacing: original, accountID: accountID) else { return false }
-        accounts[accountID]?.moonbaseExternalRowReceipts?[linked.moonbaseSectionID.lowercased()] = receipt
+        let section = linked.moonbaseSectionID.lowercased()
+        accounts[accountID]?.moonbaseExternalRowReceipts?[section] = receipt
+        var companions = accounts[accountID]?.moonbaseExternalRowCompanions ?? [:]
+        companions[section] = companionURL
+        accounts[accountID]?.moonbaseExternalRowCompanions = companions.isEmpty ? nil : companions
         return true
     }
 
@@ -324,6 +329,7 @@ struct HomeLayout {
         hidden.insert(remote)
         accounts[accountID, default: AccountLayout()].hiddenMoonbaseExternalRows = hidden
         accounts[accountID]?.moonbaseExternalRowReceipts?[remote] = nil
+        accounts[accountID]?.moonbaseExternalRowCompanions?[remote] = nil
         accounts[accountID]?.externalRows?.removeAll { $0.id == id }
         accounts[accountID]?.explicitlyEnabled?.remove(row.chart.homeRowID)
         accounts[accountID]?.order.removeAll { $0 == row.chart.homeRowID }
@@ -344,31 +350,48 @@ struct HomeLayout {
         accounts[accountID]?.pendingMoonbaseExternalRemovals = nil
     }
 
-    mutating func importMoonbaseRows(_ incoming: [MoonbaseHomeSections.ImportedRow], accountID: String) -> Int {
+    mutating func importMoonbaseRows(_ incoming: [MoonbaseHomeSections.ImportedRow], accountID: String,
+                                     companionURL: URL? = nil) -> Int {
         var local = externalRows(accountID: accountID)
         let hidden = accounts[accountID]?.hiddenMoonbaseExternalRows ?? []
         var receipts = accounts[accountID]?.moonbaseExternalRowReceipts ?? [:]
+        var companions = accounts[accountID]?.moonbaseExternalRowCompanions ?? [:]
         var imported = 0
         for entry in incoming {
             let remote = entry.row.moonbaseSectionID
-            guard !hidden.contains(remote.lowercased()) else { continue }
-            let visible: ExternalHomeRow
+            let section = remote.lowercased()
+            guard !hidden.contains(section) else { continue }
+            let proof = entry.receipt.flatMap { MoonbaseHomeSections.receipt($0, matches: entry.row) ? $0 : nil }
+
             if let index = local.firstIndex(where: { $0.moonbaseSectionID.caseInsensitiveCompare(remote) == .orderedSame }) {
-                local[index].linkedMoonbaseSectionID = remote
-                visible = local[index]
+                guard let proof else { continue }
+                let original = local[index]
+                var linked = original
+                linked.linkedMoonbaseSectionID = remote
+                if !MoonbaseHomeSections.receipt(proof, matches: linked) {
+                    // An unchanged local definition can adopt a peer edit from
+                    // the same account's previously proven companion.
+                    guard let previous = receipts[section], companions[section] == companionURL,
+                          MoonbaseHomeSections.receipt(previous, matches: original),
+                          var edited = try? ExternalHomeRow.Draft(entry.row).row(id: original.id) else { continue }
+                    edited.linkedMoonbaseSectionID = remote
+                    linked = edited
+                }
+                local[index] = linked
             } else {
                 local.append(entry.row)
                 setEnabled(entry.enabled, row: entry.row.chart.homeRowID, accountID: accountID)
                 imported += 1
-                visible = entry.row
             }
-            if let receipt = entry.receipt, MoonbaseHomeSections.receipt(receipt, matches: visible) {
-                receipts[remote.lowercased()] = receipt
+            if let proof {
+                receipts[section] = proof
+                companions[section] = companionURL
             }
         }
         if !local.isEmpty {
             accounts[accountID, default: AccountLayout()].externalRows = local
             accounts[accountID]?.moonbaseExternalRowReceipts = receipts.isEmpty ? nil : receipts
+            accounts[accountID]?.moonbaseExternalRowCompanions = companions.isEmpty ? nil : companions
         }
         return imported
     }

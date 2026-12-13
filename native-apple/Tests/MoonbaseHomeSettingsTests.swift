@@ -592,6 +592,124 @@ final class MoonbaseHomeSettingsTests: XCTestCase {
         }
     }
 
+    func testExplicitSyncAdoptsAnOwnedPeerEditOnlyIfLocalDraftStillMatchesItsReceipt() throws {
+        let old = try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: envelope(revision: 27), profile: .mobile).sections)
+        let new = try XCTUnwrap(MoonbaseHomeLayoutSnapshot(
+            envelope: envelope(revision: 28, title: "Changed Elsewhere"), profile: .mobile).sections)
+        let oldRows = try old.importedRows(owning: old)
+        let newRows = try new.importedRows(owning: new)
+        var visible = HomeLayout()
+        XCTAssertEqual(visible.importMoonbaseRows(oldRows, accountID: "same"), 1)
+        XCTAssertEqual(visible.importMoonbaseRows(oldRows, accountID: "other"), 1)
+        let original = try XCTUnwrap(visible.externalRows(accountID: "same").first)
+        let unlinked = try ExternalHomeRow.Draft(title: "Local Picks", reference: "55").row()
+        XCTAssertTrue(visible.saveExternalRow(unlinked, replacing: nil, accountID: "same"))
+        let placement = [original.chart.homeRowID, HomeLayout.nextUp, unlinked.chart.homeRowID]
+        visible.move(row: original.chart.homeRowID, aheadOf: HomeLayout.nextUp, defaults: Array(placement.reversed()), accountID: "same")
+        visible.setEnabled(true, row: original.chart.homeRowID, accountID: "same")
+        let priorPlacement = visible.rows(defaults: placement, accountID: "same")
+
+        var localOnly = visible
+        var localDraft = ExternalHomeRow.Draft(original)
+        localDraft.title = "Local Override"
+        XCTAssertTrue(localOnly.saveExternalRow(try localDraft.row(id: original.id), replacing: original, accountID: "same"))
+        XCTAssertEqual(localOnly.importMoonbaseRows(newRows, accountID: "same"), 0)
+        XCTAssertEqual(localOnly.externalRows(accountID: "same").first?.title, "Local Override")
+
+        XCTAssertEqual(visible.importMoonbaseRows(try new.importedRows(), accountID: "same"), 0)
+        XCTAssertEqual(visible.externalRows(accountID: "same").first?.title, original.title)
+        XCTAssertEqual(visible.importMoonbaseRows(newRows, accountID: "same"), 0)
+        XCTAssertEqual(visible.externalRows(accountID: "same").first?.id, original.id)
+        XCTAssertEqual(visible.externalRows(accountID: "same").first?.title, "Changed Elsewhere")
+        XCTAssertEqual(visible.externalRows(accountID: "other").first?.title, original.title)
+        XCTAssertEqual(visible.externalRows(accountID: "same").last, unlinked)
+        let updated = try XCTUnwrap(visible.ownedExternalRowReceipt(original.id, accountID: "same"))
+        XCTAssertEqual(updated, newRows.first?.receipt)
+        XCTAssertTrue(HomeLayout(data: visible.data).isEnabled(row: original.chart.homeRowID, accountID: "same"))
+        XCTAssertEqual(visible.rows(defaults: placement, accountID: "same"), priorPlacement)
+        XCTAssertTrue(visible.isEnabled(row: original.chart.homeRowID, accountID: "same"))
+    }
+
+    func testPeerEditsAcrossAChangedCompanionNeedAnExactAuthorizedBaseline() throws {
+        let before = try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: envelope(revision: 41), profile: .mobile).sections)
+        let after = try XCTUnwrap(MoonbaseHomeLayoutSnapshot(
+            envelope: envelope(revision: 42, title: "Remote Peer Edit"), profile: .mobile).sections)
+        let original = try before.importedRows(owning: before)
+        let edited = try after.importedRows(owning: after)
+        let account = "plex-shared-account"
+        let oldCompanion = URL(string: "https://first.example.test/moonbase")!
+        let newCompanion = URL(string: "https://second.example.test/moonbase")!
+
+        var layout = HomeLayout()
+        XCTAssertEqual(layout.importMoonbaseRows(original, accountID: account), 1)
+        let initial = try XCTUnwrap(layout.externalRows(accountID: account).first)
+        XCTAssertEqual(layout.importMoonbaseRows(edited, accountID: account, companionURL: oldCompanion), 0)
+        XCTAssertEqual(layout.externalRows(accountID: account).first, initial, "A receipt created before endpoint binding cannot authorize a foreign edit.")
+
+        XCTAssertEqual(layout.importMoonbaseRows(original, accountID: account, companionURL: oldCompanion), 0)
+        layout = HomeLayout(data: layout.data)
+        XCTAssertEqual(layout.importMoonbaseRows(edited, accountID: account, companionURL: newCompanion), 0)
+        XCTAssertEqual(layout.externalRows(accountID: account).first, initial)
+        XCTAssertEqual(layout.importMoonbaseRows(edited, accountID: account, companionURL: oldCompanion), 0)
+        XCTAssertEqual(layout.externalRows(accountID: account).first?.id, initial.id)
+        XCTAssertEqual(layout.externalRows(accountID: account).first?.title, "Remote Peer Edit")
+    }
+
+    func testPeerEditDoesNotLinkAnUnrelatedLocalDraftWithACollidingIdentifier() throws {
+        var localDraft = ExternalHomeRow.Draft(title: "Local Draft", kind: .mdbListURL,
+                                               reference: "https://mdblist.com/lists/official/shows/anticipated", sort: .year)
+        let local = try localDraft.row()
+        let data = try envelope(revision: 7)
+        let raw = try MoonbaseHomeJSON.object(data)
+        let profile = try XCTUnwrap(raw["mobile"] as? [String: Any])
+        var rows = try XCTUnwrap(profile["homeSections"] as? [[String: Any]])
+        rows[1]["pluginSection"] = local.moonbaseSectionID
+
+        func imported(_ rows: [[String: Any]]) throws -> [MoonbaseHomeSections.ImportedRow] {
+            let response = try JSONSerialization.data(withJSONObject: ["lastUpdated": 7, "mobile": ["homeSections": rows]])
+            let sections = try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: response, profile: .mobile).sections)
+            return try sections.importedRows(owning: sections)
+        }
+
+        var layout = HomeLayout()
+        XCTAssertTrue(layout.saveExternalRow(local, replacing: nil, accountID: "owner"))
+        XCTAssertEqual(layout.importMoonbaseRows(try imported(rows), accountID: "owner"), 0)
+        XCTAssertEqual(layout.externalRows(accountID: "owner"), [local])
+        XCTAssertNil(layout.ownedExternalRowReceipt(local.id, accountID: "owner"))
+
+        localDraft.title = "Remote MDBList"
+        let matching = try localDraft.row(id: local.id)
+        XCTAssertTrue(layout.saveExternalRow(matching, replacing: local, accountID: "owner"))
+        XCTAssertEqual(layout.importMoonbaseRows(try imported(rows), accountID: "owner"), 0)
+        XCTAssertEqual(layout.externalRows(accountID: "owner").first?.linkedMoonbaseSectionID, local.moonbaseSectionID)
+        XCTAssertNotNil(layout.ownedExternalRowReceipt(local.id, accountID: "owner"))
+    }
+
+    @MainActor
+    func testResolvedPeerReplyIsDiscardedIfTheActiveProfileRetiresDuringTheRead() async throws {
+        let raw = try envelope(revision: 47)
+        let bytes = try MoonbaseHomeJSON.object(raw)
+        let profile = try JSONSerialization.data(withJSONObject: XCTUnwrap(bytes["mobile"]))
+        var isCurrent = true
+        var writes = 0
+        let settings = MoonbaseHomeSettingsClient(server: MediaServer(session: session(.jellyfin)), transport: { request in
+            if request.httpMethod == "POST" { writes += 1 }
+            XCTAssertEqual(request.cachePolicy, .reloadIgnoringLocalCacheData)
+            if request.url?.lastPathComponent == "mobile" {
+                isCurrent = false
+                return profile
+            }
+            return raw
+        })
+
+        do {
+            _ = try await settings.synchronize(layout: HomeLayout()) { isCurrent }
+            XCTFail("The retired profile's resolved settings escaped the read.")
+        } catch is CancellationError { }
+        XCTAssertFalse(isCurrent)
+        XCTAssertEqual(writes, 0)
+    }
+
     private func sectionsAfterAppendingDuplicate(to data: Data) throws -> MoonbaseHomeSections {
         try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: duplicateEnvelope(data), profile: .mobile).sections)
     }

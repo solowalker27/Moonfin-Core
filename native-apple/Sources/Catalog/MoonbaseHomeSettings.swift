@@ -414,7 +414,8 @@ struct MoonbaseHomeSettingsClient {
     }
 
     private func settingsData(_ endpoint: Endpoint) async throws -> Data {
-        let request = try request(endpoint)
+        var request = try request(endpoint)
+        if request.httpMethod == "GET" { request.cachePolicy = .reloadIgnoringLocalCacheData }
         if let transport { return try await transport(request) }
         return try await connection.send(request)
     }
@@ -503,20 +504,31 @@ struct MoonbaseHomeSettingsClient {
     @MainActor
     func synchronize(profile: MoonbaseHomeDeviceProfile = .current, layout: HomeLayout,
                      canPublish: () -> Bool) async throws -> Receipt {
+        func checkScope() throws {
+            try Task.checkCancellation()
+            guard canPublish() else { throw CancellationError() }
+        }
+
+        func readReceipt(owning sections: MoonbaseHomeSections? = nil, deferred: Bool = false,
+                         confirmedRemovals: [String: Data] = [:]) async throws -> Receipt {
+            try checkScope()
+            let incoming = try await resolved(profile, owning: sections)
+            try checkScope()
+            return Receipt(incoming: incoming, published: 0, deferred: deferred, confirmedRemovals: confirmedRemovals)
+        }
+
+        try checkScope()
         let accountID = server.session.accountID
         let rows = layout.externalRows(accountID: accountID)
         let unlinked = rows.filter { $0.linkedMoonbaseSectionID == nil }
         let removals = layout.pendingMoonbaseExternalRemovals(accountID: accountID)
         guard !unlinked.isEmpty || !removals.isEmpty else {
             let proof = try? await snapshot(profile)
-            try Task.checkCancellation()
-            guard canPublish() else { throw CancellationError() }
-            let owned = (proof?.revision ?? 0) > 0 ? proof?.sections : nil
-            return try await Receipt(incoming: resolved(profile, owning: owned), published: 0)
+            return try await readReceipt(owning: proof?.revision == nil ? nil : proof?.sections)
         }
         guard let initial = try await snapshot(profile), let revision = initial.revision, revision > 0,
               let remote = initial.sections else {
-            return try await Receipt(incoming: resolved(profile), published: 0, deferred: true)
+            return try await readReceipt(deferred: true)
         }
 
         let remaining = try remote.removing(removals)
@@ -530,22 +542,23 @@ struct MoonbaseHomeSettingsClient {
         // Moonbase merges fields but replaces this array. The envelope
         // revision is metadata, so recheck the complete layout before POST.
         if updated == remote && removals.isEmpty {
-            return try await Receipt(incoming: resolved(profile, owning: remote), published: 0)
+            return try await readReceipt(owning: remote)
         }
         guard let current = try await snapshot(profile), initial.matchesRevision(of: current) else {
             throw MoonbaseHomeSyncError.changed
         }
-        try Task.checkCancellation()
-        guard canPublish() else { throw CancellationError() }
+        try checkScope()
         if updated == remote {
-            return try await Receipt(incoming: resolved(profile, owning: remote), published: 0, confirmedRemovals: removals)
+            return try await readReceipt(owning: remote, confirmedRemovals: removals)
         }
 
         let response = try MoonbaseHomeJSON.object(await connection.send(request(.publish(profile, updated))))
         guard MoonbaseHomeJSON.value("success", in: response) as? Bool == true else { throw MediaServerError.invalidResponse }
         let added = append?.added ?? []
-        guard let written = try await snapshot(profile)?.sections, try written.contains(added),
-              try written.removing(removals) == written else {
+        try checkScope()
+        let written = try await snapshot(profile)?.sections
+        try checkScope()
+        guard let written, try written.contains(added), try written.removing(removals) == written else {
             throw MoonbaseHomeSyncError.unconfirmed
         }
         return try Receipt(incoming: written.importedRows(owning: written), published: added.count, confirmedRemovals: removals)
@@ -596,7 +609,7 @@ struct MoonbaseHomeSettingsClient {
     private func resolved(_ profile: MoonbaseHomeDeviceProfile, owning owned: MoonbaseHomeSections? = nil)
         async throws -> [MoonbaseHomeSections.ImportedRow] {
         do {
-            let raw = try MoonbaseHomeJSON.object(await connection.send(request(.resolved(profile))))
+            let raw = try await settingsJSON(.resolved(profile))
             return try MoonbaseHomeSections.fromProfile(raw)?.importedRows(owning: owned) ?? []
         } catch MediaServerError.http(404) {
             return []

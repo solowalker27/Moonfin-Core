@@ -548,6 +548,104 @@ final class MoonbaseHomeSettingsUITests: XCTestCase {
         XCTAssertTrue(local.preserved)
     }
 
+    @MainActor
+    func testSyncAdoptsAnOwnedPeerEditAndKeepsTheLocalOverride() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_HOME_ROW_PEER_URL"],
+              let base = URL(string: address), base.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the signed Moonbase peer Home row fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+
+        func tap(_ element: XCUIElement, scroll: Bool = false) {
+            if scroll {
+                let viewport = app.frame.insetBy(dx: 18, dy: 140)
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.60, dy: 0.78))
+                let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.60, dy: 0.41))
+                for _ in 0..<12 {
+                    if element.exists, viewport.contains(CGPoint(x: element.frame.midX, y: element.frame.midY)) { break }
+                    start.press(forDuration: 0.08, thenDragTo: end)
+                }
+            }
+            XCTAssertTrue(element.waitForExistence(timeout: 10), app.debugDescription)
+            element.tap()
+        }
+
+        func savedRow(_ title: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
+        }
+
+        func changePeer(_ path: String) async throws {
+            let (_, reply) = try await URLSession.shared.data(from: base.appending(path: "fixture/" + path))
+            XCTAssertEqual((reply as? HTTPURLResponse)?.statusCode, 200)
+        }
+
+        func expectRead(_ count: Int) async throws {
+            for _ in 0..<40 {
+                let (data, reply) = try await URLSession.shared.data(from: base.appending(path: "fixture/state"))
+                XCTAssertEqual((reply as? HTTPURLResponse)?.statusCode, 200)
+                let state = try JSONDecoder().decode([String: Int].self, from: data)
+                XCTAssertEqual(state["writes"], 0)
+                if let reads = state["reads"], reads >= count { return }
+                try await Task.sleep(for: .milliseconds(150))
+            }
+            XCTFail("The fixture did not see the authorized resolved profile read.")
+        }
+
+        signIn(to: address, in: app)
+        tap(app.buttons["home.options"])
+        tap(app.buttons["Edit Home"])
+        tap(app.buttons["home.external-rows.manage"], scroll: true)
+        let sync = app.buttons["home.external-rows.sync"]
+        let upToDate = app.staticTexts["External rows are up to date."]
+        tap(sync)
+        XCTAssertTrue(app.staticTexts["Imported 1 row."].waitForExistence(timeout: 8), app.debugDescription)
+        let original = savedRow("Server Picks")
+        XCTAssertTrue(original.exists, app.debugDescription)
+        let localID = original.identifier
+        XCTAssertTrue(localID.hasPrefix("home.external-rows.saved."))
+
+        try await changePeer("peer-with-mismatch")
+        tap(sync)
+        try await expectRead(2)
+        XCTAssertTrue(upToDate.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(original.exists, app.debugDescription)
+        XCTAssertFalse(savedRow("Unconfirmed Picks").exists)
+
+        try await changePeer("confirm-peer")
+        tap(sync)
+        try await expectRead(3)
+        let peer = savedRow("From Other iPhone")
+        XCTAssertTrue(peer.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(peer.identifier, localID)
+        tap(peer)
+        let reference = app.textFields["home.external-rows.reference"]
+        XCTAssertTrue(reference.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(reference.value as? String, "26")
+
+        let name = app.textFields["home.external-rows.title"]
+        tap(name)
+        name.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+        name.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "From Other iPhone".count))
+        name.typeText("Local Override Picks")
+        tap(app.buttons["home.external-rows.save"])
+        let confirm = app.alerts["Save Row to Moonbase?"]
+        tap(confirm.buttons["Save on This Device"])
+        let local = savedRow("Local Override Picks")
+        XCTAssertTrue(local.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(local.identifier, localID)
+
+        try await changePeer("another-peer")
+        tap(sync)
+        try await expectRead(4)
+        XCTAssertTrue(upToDate.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(local.exists)
+        XCTAssertFalse(savedRow("Later Peer Picks").exists)
+    }
+
     private struct LinkedEditState: Decodable {
         let writes: Int
         let title: String

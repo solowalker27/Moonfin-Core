@@ -110,7 +110,8 @@ struct ExternalHomeRowsEditor: View {
                   layoutData == starting else { return }
             var layout = HomeLayout(data: layoutData)
             layout.confirmMoonbaseExternalRemovals(result.confirmedRemovals, accountID: accountID)
-            let imported = layout.importMoonbaseRows(result.incoming, accountID: accountID)
+            let imported = layout.importMoonbaseRows(result.incoming, accountID: accountID,
+                                                     companionURL: feature.client.companion?.baseURL)
             layoutData = layout.data
             var messages: [String] = []
             if imported > 0 {
@@ -280,7 +281,8 @@ private struct ExternalHomeRowForm: View {
                 }
                 guard !Task.isCancelled, kidsModePolicy.allows(.requests), ownedReceipt == receipt else { return }
                 var layout = HomeLayout(data: layoutData)
-                guard layout.confirmLinkedExternalRow(row, replacing: existing, receipt: confirmed, accountID: accountID) else {
+                guard layout.confirmLinkedExternalRow(row, replacing: existing, receipt: confirmed, accountID: accountID,
+                                                      companionURL: feature.client.companion?.baseURL) else {
                     throw ExternalHomeRow.ValidationError.modified
                 }
                 layoutData = layout.data
