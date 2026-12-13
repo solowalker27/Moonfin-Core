@@ -18,12 +18,12 @@ extension ServerAdministrationClient {
         _ = try await administrationRequest(path: ["Items", draft.id], method: "POST", body: body)
     }
 
-    private func titleMetadataItem(id: String) async throws -> [String: Any] {
+    func titleMetadataItem(id: String, isCurrent: CurrentScope? = nil) async throws -> [String: Any] {
         guard !id.isEmpty, id == id.trimmingCharacters(in: .whitespacesAndNewlines), !id.contains("/") else {
             throw TitleMetadataError.invalidItem
         }
         let fields = isEmby ? [] : [URLQueryItem(name: "Fields", value: "Overview,Genres,People,DateCreated,ProviderIds")]
-        let data = try await administrationRequest(path: ["Users", currentUserID, "Items", id], query: fields)
+        let data = try await administrationRequest(path: ["Users", currentUserID, "Items", id], query: fields, isCurrent: isCurrent)
         guard let item = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let received = item["Id"] as? String, received.caseInsensitiveCompare(id) == .orderedSame,
               let type = item["Type"] as? String,

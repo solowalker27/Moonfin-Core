@@ -400,6 +400,8 @@ Run `python3 native-apple/Integration/run-title-metadata-fixture.py` and set `TE
 
 The same metadata fixture exercises listing existing artwork, confirming removal of the selected image, and refreshing the list after the server accepts the deletion.
 
+For remote artwork, run `python3 native-apple/Integration/run-remote-artwork-fixture.py --provider Jellyfin` or `--provider Emby`. Set `TEST_RUNNER_MOONFIN_REMOTE_ARTWORK_FIXTURE_URL` to the printed URL and `TEST_RUNNER_MOONFIN_REMOTE_ARTWORK_PROVIDER` to the matching provider. The corresponding case in `TitleMetadataEditorUITests` browses artwork, applies the exact selected category and image, and checks that previews at a separate origin receive no media-server authorization or cookies.
+
 ## Moonbase Games fixture
 
 Run `python3 native-apple/Integration/run-moonbase-games-fixture.py` and set `TEST_RUNNER_MOONFIN_GAMES_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/MoonbaseGamesUITests`. The signed UI test opens Games from Settings, browses a system and its titles, validates game metadata, and links and unlinks a fixture RomM account.

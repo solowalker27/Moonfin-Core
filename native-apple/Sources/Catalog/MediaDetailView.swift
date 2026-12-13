@@ -28,7 +28,7 @@ struct MediaDetailView: View {
     @State private var addingToList: LibraryListKind?
     @State private var editingList = false
     @State private var editingMetadata = false
-    @State private var editingArtwork = false
+    @State private var editingArtwork: ArtworkSelection?
     @State private var metadataAccountID: String?
     @State private var playbackPreparation: Task<Void, Never>?
     @State private var showsMinimalistDetails = false
@@ -47,6 +47,7 @@ struct MediaDetailView: View {
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @Environment(\.homePlaybackIntent) private var homePlaybackIntent
     @Environment(\.quickLookActions) private var quickLookActions
+    @Environment(Accounts.self) private var accounts: Accounts?
     #if os(iOS)
     @Environment(DownloadLibrary.self) private var downloads
     #endif
@@ -55,6 +56,14 @@ struct MediaDetailView: View {
         let itemID: String
         let context: MoonbaseFeatureContext
         let query: TitleTrailerFallback.Query
+    }
+
+    private struct ArtworkSelection: Identifiable, Sendable {
+        let id = UUID()
+        let itemID: String
+        let itemType: String
+        let session: ServerSession
+        let profileRevision: UUID
     }
 
     private var current: MediaItem { catalog.resolved(fetched ?? item) }
@@ -179,10 +188,12 @@ struct MediaDetailView: View {
                 }
             }
         }
-        .sheet(isPresented: $editingArtwork) {
-            if let session = metadataSession, canEditMetadata {
-                TitleArtworkEditorView(client: TitleArtworkClient(session: session), itemID: current.id) {
-                    Task { await load() }
+        .sheet(item: $editingArtwork) { selection in
+            TitleArtworkEditorView(client: TitleArtworkClient(session: selection.session), itemID: selection.itemID,
+                                   itemType: selection.itemType, isCurrent: { artworkIsCurrent(selection) }) {
+                Task {
+                    guard artworkIsCurrent(selection) else { return }
+                    await load()
                 }
             }
         }
@@ -197,6 +208,19 @@ struct MediaDetailView: View {
         } message: {
             Text(message ?? "")
         }
+    }
+
+    private func beginArtworkEditing() {
+        guard let accounts, let session = metadataSession, accounts.active == session, canEditMetadata else { return }
+        editingArtwork = ArtworkSelection(itemID: current.id, itemType: current.type,
+                                          session: session, profileRevision: accounts.activeProfileRevision)
+    }
+
+    private func artworkIsCurrent(_ selection: ArtworkSelection) -> Bool {
+        guard let accounts else { return false }
+        return accounts.active == selection.session && accounts.activeProfileRevision == selection.profileRevision
+            && !accounts.kidsMode.isEnabled && metadataSession == selection.session
+            && current.id == selection.itemID && current.type == selection.itemType
     }
 
     private func downloadSelected(_ quality: OfflineDownloadQuality) {
@@ -964,7 +988,7 @@ struct MediaDetailView: View {
                 }
                 if canEditMetadata {
                     Button("Edit Metadata", systemImage: "square.and.pencil") { editingMetadata = true }
-                    Button("Edit Artwork", systemImage: "photo.on.rectangle") { editingArtwork = true }
+                    Button("Edit Artwork", systemImage: "photo.on.rectangle", action: beginArtworkEditing)
                 }
                 if catalog.server != nil {
                     if let kind = LibraryListKind(item: current) {
