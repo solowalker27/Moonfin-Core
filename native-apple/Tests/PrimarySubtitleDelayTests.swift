@@ -147,6 +147,6 @@ extension PrimarySubtitleDelayTests {
                                 fileID: "exact-file", startSeconds: 0, timelineOffset: offset,
                                 canChangeQuality: true, isHLS: true, supportsServerAudioSelection: false,
                                 selectedAudioID: nil, subtitles: [], selectedSubtitleID: nil,
-                                embeddedSubtitles: embedded, roomReanchorDuration: nil)
+                                embeddedSubtitles: embedded, roomReanchorDuration: nil, sourceDuration: nil)
     }
 }
