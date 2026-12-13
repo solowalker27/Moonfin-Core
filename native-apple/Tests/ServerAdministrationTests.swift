@@ -1315,6 +1315,139 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testBrandingSavesOnlyRequestedFieldsOnFreshMapsAcrossBothProviders() async throws {
+        for kind in [ServerKind.jellyfin, .emby] {
+            let splash = kind == .jellyfin
+            let trace = BrandingContractTrace()
+            let client = makeClient(kind: kind) { request in
+                let path = try XCTUnwrap(request.url?.path)
+                XCTAssertNil(request.url?.query)
+                if request.httpMethod == "GET" { try Self.assertReadRequest(request) }
+                await trace.record(request)
+                switch path {
+                case splash ? "/media/Users/Me" : "/media/Users/current": return Self.adminPolicy
+                case "/media/System/Configuration/branding":
+                    if request.httpMethod == "POST" { return Data() }
+                    let reads = await trace.configurationReads
+                    let disclaimer = reads >= (splash ? 4 : 3) ? "Exact web draft" : "Hello"
+                    var object: [String: Any] = ["LoginDisclaimer": disclaimer,
+                        "SplashscreenLocation": "/synthetic/config/splash.png",
+                        "Future": ["generation": reads, "array": [NSNull(), true, 7, "untouched"]]]
+                    if splash { object["SplashscreenEnabled"] = reads >= 3 }
+                    if !splash { object["CustomCss"] = NSNull() }
+                    return try JSONSerialization.data(withJSONObject: object)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let original = try await client.brandingConfiguration()
+            XCTAssertEqual(original.disclaimer, "Hello")
+            XCTAssertEqual(original.customCSS, "")
+            XCTAssertFalse(original.splashEnabled)
+            let noChange = try await client.saveBranding(.website(disclaimer: nil, customCSS: nil), from: original)
+            XCTAssertEqual(noChange.disclaimer, "Hello")
+            let startCount = await trace.configurationReads
+            XCTAssertEqual(startCount, 1)
+            let textBaseline: AdministrationBrandingConfiguration
+            if splash {
+                textBaseline = try await client.saveBranding(.splash(enabled: true), from: original)
+                XCTAssertTrue(textBaseline.splashEnabled)
+                XCTAssertEqual(textBaseline.disclaimer, "Hello")
+                let bodies = await trace.posts
+                let firstBody = try XCTUnwrap(bodies.first)
+                let firstPost = try XCTUnwrap(JSONSerialization.jsonObject(with: firstBody) as? [String: Any])
+                XCTAssertEqual(firstPost["LoginDisclaimer"] as? String, "Hello")
+                XCTAssertTrue(firstPost["SplashscreenEnabled"] as? Bool == true)
+                XCTAssertNil(firstPost["CustomCss"])
+            } else {
+                do {
+                    _ = try await client.saveBranding(.splash(enabled: true), from: original)
+                    XCTFail("Emby must not request Jellyfin-specific splash changes.")
+                } catch AdministrationBrandingError.unsupported {}
+                let unsupportedReads = await trace.configurationReads
+                XCTAssertEqual(unsupportedReads, startCount)
+                textBaseline = original
+            }
+            let saved = try await client.saveBranding(.website(disclaimer: "Exact web draft", customCSS: nil), from: textBaseline)
+            XCTAssertEqual(saved.disclaimer, "Exact web draft")
+            XCTAssertEqual(saved.splashEnabled, splash)
+            let posts = await trace.posts
+            XCTAssertEqual(posts.count, splash ? 2 : 1)
+            let textPost = try XCTUnwrap(JSONSerialization.jsonObject(with: posts[posts.count - 1]) as? [String: Any])
+            XCTAssertEqual(textPost["LoginDisclaimer"] as? String, "Exact web draft")
+            XCTAssertEqual(textPost["SplashscreenEnabled"] as? Bool, splash ? true : nil)
+            XCTAssertEqual(textPost["SplashscreenLocation"] as? String, "/synthetic/config/splash.png")
+            let future = try XCTUnwrap(textPost["Future"] as? [String: Any])
+            XCTAssertEqual(future["generation"] as? Int, splash ? 3 : 2)
+            XCTAssertEqual((future["array"] as? [Any])?.count, 4)
+            if splash { XCTAssertNil(textPost["CustomCss"]) }
+            else { XCTAssertTrue(textPost["CustomCss"] is NSNull) }
+
+            // A prior POST can succeed even if its response was lost. Confirmed state need not be posted again.
+            _ = try await client.saveBranding(.website(disclaimer: "Exact web draft", customCSS: nil), from: textBaseline)
+            let afterRetry = await trace.posts.count
+            XCTAssertEqual(afterRetry, posts.count)
+        }
+    }
+
+    func testBrandingRejectsSameFieldConflictsAndRetiredAuthorizationBeforePosting() async throws {
+        for scenario in ["conflict", "role", "profile", "malformed"] {
+            let trace = BrandingContractTrace()
+            let scope = await MainActor.run { MediaSummaryScope() }
+            let client = makeClient(kind: .jellyfin) { request in
+                await trace.record(request)
+                let reads = await trace.configurationReads
+                switch request.url?.path {
+                case "/media/Users/Me":
+                    if scenario == "role", reads == 2 { return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) }
+                    return Self.adminPolicy
+                case "/media/System/Configuration/branding":
+                    XCTAssertEqual(request.httpMethod, "GET")
+                    if reads == 2 {
+                        if scenario == "profile" { await scope.retire() }
+                        if scenario == "conflict" { return Data(#"{"CustomCss":"concurrent"}"#.utf8) }
+                        if scenario == "malformed" { return Data("[]".utf8) }
+                    }
+                    return Data(#"{"CustomCss":"original"}"#.utf8)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let baseline = try await client.brandingConfiguration(isCurrent: { scope.current })
+            do {
+                _ = try await client.saveBranding(.website(disclaimer: nil, customCSS: "my draft"), from: baseline,
+                                                  isCurrent: { scope.current })
+                XCTFail("An unverified configuration must never be posted.")
+            } catch AdministrationBrandingError.changed {
+                XCTAssertEqual(scenario, "conflict")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "role")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "profile")
+            } catch MediaServerError.invalidResponse {
+                XCTAssertEqual(scenario, "malformed")
+            }
+            let posts = await trace.posts
+            XCTAssertTrue(posts.isEmpty)
+        }
+    }
+
+    private actor BrandingContractTrace {
+        private(set) var configurationReads = 0
+        private(set) var posts: [Data] = []
+
+        func record(_ request: URLRequest) {
+            guard request.url?.path == "/media/System/Configuration/branding" else { return }
+            if request.httpMethod == "GET" {
+                configurationReads += 1
+            } else {
+                XCTAssertEqual(request.httpMethod, "POST")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                XCTAssertEqual(request.cachePolicy, .reloadIgnoringLocalCacheData)
+                XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("authenticated-token") == true)
+                if let body = request.httpBody { posts.append(body) }
+            }
+        }
+    }
+
     private static let adminPolicy = Data(#"{"Policy":{"IsAdministrator":true,"IsDisabled":false}}"#.utf8)
     private static let bookCountQuery = [
         "IncludeItemTypes": "Book", "Recursive": "true", "Limit": "1", "EnableTotalRecordCount": "true",

@@ -593,6 +593,14 @@ struct ServerAdministrationView: View {
                         .accessibilityIdentifier("admin.emby.backups")
                     }
                     let client = ServerAdministrationClient(session: session)
+                    if client.supportsBranding, isCurrent() {
+                        NavigationLink { [isCurrent] in
+                            AdministrationBrandingView(client: client, isCurrent: { @MainActor @Sendable in isCurrent() })
+                        } label: {
+                            Label("Branding", systemImage: "paintbrush")
+                        }
+                        .accessibilityIdentifier("admin.branding.open")
+                    }
                     if isCurrent() {
                         NavigationLink { [isCurrent] in
                             AdministrationMediaAnalyticsView(client: client, isCurrent: { @MainActor @Sendable in isCurrent() })

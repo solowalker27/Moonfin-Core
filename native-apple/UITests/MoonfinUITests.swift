@@ -1969,6 +1969,128 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testBrandingRequiresExplicitSavesAndPreservesFreshConfiguration() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_BRANDING_FIXTURE_URL"],
+              let fixture = URL(string: input), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated Jellyfin or Emby branding fixture.")
+        }
+        let emby = fixture.path.hasSuffix("/emby")
+        struct BrandingReceipt: Decodable {
+            struct Payload: Decodable {
+                struct Extra: Decodable { let generation: Int }
+                let disclaimer: String
+                let css: String?
+                let splash: Bool?
+                let location: String
+                let extra: Extra
+
+                enum CodingKeys: String, CodingKey {
+                    case disclaimer = "LoginDisclaimer", css = "CustomCss", splash = "SplashscreenEnabled"
+                    case location = "SplashscreenLocation", extra = "ExtraSetting"
+                }
+            }
+
+            let reads: Int
+            let posts: [Payload]
+            let rejected: [String]
+            let otherWrites: [Receipt.Write]
+        }
+        func call(_ command: String) async throws -> Data {
+            let url = fixture.appendingPathComponent("branding-fixture/\(command)")
+            let (data, response) = try await URLSession.shared.data(from: url)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> BrandingReceipt {
+            try JSONDecoder().decode(BrandingReceipt.self, from: try await call("state"))
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        if emby {
+            tap(app.buttons["login.type"], in: app)
+            tap(app.buttons["Emby"].firstMatch, in: app)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        let branding = app.buttons["admin.branding.open"].firstMatch
+        for _ in 0..<5 where !branding.exists { app.swipeUp() }
+        XCTAssertTrue(branding.waitForExistence(timeout: 6), "Server Administration should open Branding for both legacy servers.")
+        tap(branding, in: app)
+        let screen = app.navigationBars["Branding"]
+        XCTAssertTrue(screen.waitForExistence(timeout: 10))
+        let disclaimer = app.textViews["admin.branding.disclaimer"].firstMatch
+        let css = app.textViews["admin.branding.css"].firstMatch
+        let save = app.buttons["admin.branding.save"].firstMatch
+        let splash = app.switches["admin.branding.splash.enabled"].firstMatch
+        let saveSplash = app.buttons["admin.branding.splash.save"].firstMatch
+        XCTAssertTrue(disclaimer.waitForExistence(timeout: 10))
+        XCTAssertEqual(disclaimer.value as? String, "Hello")
+        XCTAssertFalse(save.isEnabled)
+        XCTAssertEqual(splash.exists, !emby)
+        XCTAssertEqual(saveSplash.exists, !emby)
+        tap(disclaimer, in: app)
+        disclaimer.typeText(" from Moonfin")
+        let editedDisclaimer = try XCTUnwrap(disclaimer.value as? String)
+        XCTAssertTrue(editedDisclaimer.contains("from Moonfin"))
+        XCTAssertTrue(editedDisclaimer.contains("Hello"))
+        XCTAssertTrue(save.isEnabled)
+        let edited = try await state()
+        XCTAssertEqual(edited.reads, 1)
+        XCTAssertTrue(edited.posts.isEmpty)
+
+        if !emby {
+            tap(app.buttons["admin.branding.keyboard.done"].firstMatch, in: app)
+            tap(splash.switches.firstMatch, in: app)
+            XCTAssertEqual(splash.value as? String, "1")
+            XCTAssertTrue(saveSplash.isEnabled)
+            let toggled = try await state()
+            XCTAssertTrue(toggled.posts.isEmpty)
+            tap(saveSplash, in: app)
+            XCTAssertTrue(app.staticTexts["Splash Screen Setting Saved"].waitForExistence(timeout: 10))
+            let independent = try await state()
+            XCTAssertEqual(independent.posts.count, 1)
+            XCTAssertEqual(independent.posts.first?.disclaimer, "Hello")
+            XCTAssertNil(independent.posts.first?.css)
+            XCTAssertEqual(independent.posts.first?.splash, true)
+            XCTAssertTrue(save.isEnabled, "Saving the splash setting must leave the web draft pending.")
+        }
+
+        _ = try await call("change-other")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Branding Saved"].waitForExistence(timeout: 10))
+        XCTAssertFalse(save.isEnabled)
+        let saved = try await state()
+        XCTAssertEqual(saved.posts.count, emby ? 1 : 2)
+        XCTAssertEqual(saved.posts.last?.disclaimer, editedDisclaimer)
+        XCTAssertEqual(saved.posts.last?.css, "body { color: teal; }")
+        XCTAssertEqual(saved.posts.last?.splash, emby ? nil : true)
+        XCTAssertEqual(saved.posts.last?.location, "/synthetic/config/login.png")
+        XCTAssertEqual(saved.posts.last?.extra.generation, 2)
+
+        tap(css, in: app)
+        css.typeText(" /* draft */")
+        _ = try await call("revoke")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        XCTAssertFalse(disclaimer.exists)
+        let revoked = try await state()
+        XCTAssertEqual(revoked.reads, saved.reads)
+        XCTAssertEqual(revoked.posts.count, saved.posts.count)
+        XCTAssertTrue(revoked.rejected.isEmpty)
+        XCTAssertTrue(revoked.otherWrites.isEmpty)
+        _ = try await call("restore")
+        tap(app.buttons["Retry"].firstMatch, in: app)
+        XCTAssertTrue(disclaimer.waitForExistence(timeout: 10))
+        XCTAssertEqual(disclaimer.value as? String, editedDisclaimer)
+        XCTAssertFalse(save.isEnabled)
+    }
+
+    @MainActor
     private func openFixtureAnalytics(_ fixture: URL) -> XCUIApplication {
         let app = launch()
         let address = app.textFields["login.address"]
