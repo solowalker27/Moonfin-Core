@@ -55,7 +55,7 @@ struct AchievementsClient: Sendable {
 
     let server: MediaServer
     var transport: @Sendable (URLRequest) async throws -> Data = MediaServer.sendRequest
-    var attachmentTransport: @Sendable (URLRequest) async throws -> CGImage = AchievementPhotoReader.read
+    var attachmentTransport: @Sendable (URLRequest) async throws -> AchievementChatPhotoPresentation = { try await AchievementPhotoReader.read($0) }
     var chatMutationTransport: @Sendable (URLRequest) async throws -> Data = { try await AchievementsClient.chatMutationData($0) }
     var powerUpMutationTransport: @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse) = MediaServer.response(for:)
 
@@ -366,7 +366,7 @@ struct AchievementsClient: Sendable {
         return .unavailable
     }
 
-    func messageAttachment(_ id: String) async -> CGImage? {
+    func messageAttachment(_ id: String) async -> AchievementChatPhotoPresentation? {
         guard !Task.isCancelled, let request = try? request(.messageAttachment(id)) else { return nil }
         return try? await attachmentTransport(request)
     }

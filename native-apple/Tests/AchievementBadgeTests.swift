@@ -1,4 +1,6 @@
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 import XCTest
 @testable import MoonfinNative
 
@@ -1449,7 +1451,7 @@ final class AchievementBadgeTests: XCTestCase {
         jellyfin.transport = { try await fixture.reply(to: $0) }
         jellyfin.attachmentTransport = { request in
             await recorded.record(request)
-            return try AchievementPhotoReader.decode(Self.photoPNG, mime: "image/png")
+            return try AchievementPhotoReader.presentation(Self.photoPNG, mime: "image/png")
         }
         let messages = AchievementMessagesState()
         await messages.load(client: jellyfin, configuration: config, whileCurrent: { true })
@@ -1495,7 +1497,7 @@ final class AchievementBadgeTests: XCTestCase {
             await recorded.record(request)
             began.continuation.yield(())
             for await _ in release.stream { break }
-            return try AchievementPhotoReader.decode(Self.photoPNG, mime: "image/png")
+            return try AchievementPhotoReader.presentation(Self.photoPNG, mime: "image/png")
         }
         let activeClient = jellyfin
         var selected = true
@@ -1891,6 +1893,74 @@ final class AchievementBadgeTests: XCTestCase {
         XCTAssertThrowsError(try AchievementOutgoingPhoto.prepareFile(XCTUnwrap(URL(string: "https://invalid.test/photo.png"))))
     }
     #endif
+
+    func testAuthorizedGIFAndWebPAnimationRetainTheirFirstFrameWhenMotionIsSuppressed() throws {
+        for (bytes, mime, frames, elapsed) in [
+            (Self.animatedPhotoGIF, "image/gif", 4, 1.25),
+            (Self.animatedPhotoWebP, "image/webp", 2, 0.75),
+        ] {
+            let presentation = try AchievementPhotoReader.presentation(bytes, mime: mime)
+            let animation = try XCTUnwrap(presentation.animation)
+            XCTAssertEqual(animation.frames.count, frames)
+            XCTAssertEqual(animation.minimumInterval, 0.5, accuracy: 0.001)
+            XCTAssertEqual(presentation.still.width, 32)
+            XCTAssertTrue(presentation.frame(at: 0, isActive: true, reduceMotion: false) === presentation.still)
+            XCTAssertFalse(presentation.frame(at: elapsed, isActive: true, reduceMotion: false) === presentation.still)
+            XCTAssertTrue(presentation.frame(at: elapsed, isActive: false, reduceMotion: false) === presentation.still)
+            XCTAssertTrue(presentation.frame(at: elapsed, isActive: true, reduceMotion: true) === presentation.still)
+            XCTAssertThrowsError(try AchievementPhotoReader.presentation(bytes, mime: "image/png"))
+        }
+    }
+
+    func testChatAnimationBudgetsRejectOverflowWithoutDiscardingAPlayableStill() throws {
+        var source = AchievementPhotoReader.maximumAnimationSourcePixels
+        XCTAssertTrue(AchievementPhotoReader.reserveAnimationPixels(width: 8_000, height: 5_000, remaining: &source))
+        XCTAssertTrue(AchievementPhotoReader.reserveAnimationPixels(width: 8_000, height: 5_000, remaining: &source))
+        XCTAssertEqual(source, 0)
+        XCTAssertFalse(AchievementPhotoReader.reserveAnimationPixels(width: 1, height: 1, remaining: &source))
+
+        var retained = AchievementPhotoReader.maximumAnimationRetainedPixels
+        XCTAssertTrue(AchievementPhotoReader.reserveAnimationPixels(width: 6_000, height: 4_000, remaining: &retained))
+        XCTAssertEqual(retained, 0)
+        XCTAssertFalse(AchievementPhotoReader.reserveAnimationPixels(width: Int.max, height: Int.max, remaining: &retained))
+
+        let still = try AchievementPhotoReader.decode(Self.photoPNG, mime: "image/png")
+        let frameCount = AchievementPhotoReader.maximumAnimationFrames + 1
+        let bytes = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(bytes, UTType.gif.identifier as CFString, frameCount, nil))
+        for _ in 0..<frameCount { CGImageDestinationAddImage(destination, still, nil) }
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        let sourceImage = try XCTUnwrap(CGImageSourceCreateWithData(bytes, nil))
+        XCTAssertEqual(CGImageSourceGetCount(sourceImage), frameCount)
+        let presentation = try AchievementPhotoReader.presentation(bytes as Data, mime: "image/gif")
+        XCTAssertEqual(presentation.still.width, still.width)
+        XCTAssertNil(presentation.animation)
+    }
+
+    private static let animatedPhotoGIF = Data(base64Encoded: """
+    R0lGODlhIAAYAPcfMQAAACQAAEgAAGwAAJAAALQAANgAAPwAAAAkACQkAEgkAGwkAJAkALQkANgkAPwkAABIACRIAEhIAGxI
+    AJBIALRIANhIAPxIAABsACRsAEhsAGxsAJBsALRsANhsAPxsAACQACSQAEiQAGyQAJCQALSQANiQAPyQAAC0ACS0AEi0AGy0
+    AJC0ALS0ANi0APy0AADYACTYAEjYAGzYAJDYALTYANjYAPzYAAD8ACT8AEj8AGz8AJD8ALT8ANj8APz8AAAAVSQAVUgAVWwA
+    VZAAVbQAVdgAVfwAVQAkVSQkVUgkVWwkVZAkVbQkVdgkVfwkVQBIVSRIVUhIVWxIVZBIVbRIVdhIVfxIVQBsVSRsVUhsVWxs
+    VZBsVbRsVdhsVfxsVQCQVSSQVUiQVWyQVZCQVbSQVdiQVfyQVQC0VSS0VUi0VWy0VZC0VbS0Vdi0Vfy0VQDYVSTYVUjYVWzY
+    VZDYVbTYVdjYVfzYVQD8VST8VUj8VWz8VZD8VbT8Vdj8Vfz8VQAAqiQAqkgAqmwAqpAAqrQAqtgAqvwAqgAkqiQkqkgkqmwk
+    qpAkqrQkqtgkqvwkqgBIqiRIqkhIqmxIqpBIqrRIqthIqvxIqgBsqiRsqkhsqmxsqpBsqrRsqthsqvxsqgCQqiSQqkiQqmyQ
+    qpCQqrSQqtiQqvyQqgC0qiS0qki0qmy0qpC0qrS0qti0qvy0qgDYqiTYqkjYqmzYqpDYqrTYqtjYqvzYqgD8qiT8qkj8qmz8
+    qpD8qrT8qtj8qvz8qgAA/yQA/0gA/2wA/5AA/7QA/9gA//wA/wAk/yQk/0gk/2wk/5Ak/7Qk/9gk//wk/wBI/yRI/0hI/2xI
+    /5BI/7RI/9hI//xI/wBs/yRs/0hs/2xs/5Bs/7Rs/9hs//xs/wCQ/ySQ/0iQ/2yQ/5CQ/7SQ/9iQ//yQ/wC0/yS0/0i0/2y0
+    /5C0/7S0/9i0//y0/wDY/yTY/0jY/2zY/5DY/7TY/9jY//zY/wD8/yT8/0j8/2z8/5D8/7T8/9j8//z8/yH/C05FVFNDQVBF
+    Mi4wAwEAAAAh+QQEMgAfACwAAAAAIAAYAAAITAAPCBxIsKDBgwgTKlzIsGFBAwchGpT40KHFixgzakRIkWDHgR8FhtxIsqTJ
+    iCgnpjzJsqVLkCs9xnxJsybHmSJx2tzJs6LKnz4PBAQAIfkEBTIAAAAsHwAXAAEAAQAACAQAAQQEACH5BAUyAAAALAAAAAAg
+    ABgAAAhKAAEBG0gQmMCCAw8iVIiwocOHECNKnEixIkSGBDEmdKjRosePIEM+7EiSo8iTKFOeLNmQpcqXMFG6LDgzps2bIWtu
+    bImzp8+GAQEAIfkEBTIAAAAsHwAXAAEAAQAACAQAAQQEADs=
+    """, options: .ignoreUnknownCharacters)!
+
+    private static let animatedPhotoWebP = Data(base64Encoded: """
+    UklGRtgAAABXRUJQVlA4WAoAAAACAAAAHwAAFwAAQU5JTQYAAAAAAAD/AABBTk1GUgAAAAAAAAAAAB8AABcAAPQBAAJWUDgg
+    OgAAABADAJ0BKiAAGAAARwiFhYiZhIgCAgJ1qgP4A/oCCFkukHD+/W7z/+Rv4+dG/8jj//xKnuOJ4//8RoBBTk1GUgAAAAAA
+    AAAAAB8AABcAAPQBAAJWUDggOgAAANACAJ0BKiAAGAAARwiFhYiZhIgCAgJ1qgP4AgghKZ5w/v9NEv/8SqfxKp/Eqn/xKp/9
+    GH8MP4Yf3hA=
+    """, options: .ignoreUnknownCharacters)!
 
     fileprivate static let messageThreadsJSON = """
         {"Threads":[{"conversationId":"11111111111111111111111111111111","type":"dm",

@@ -19,12 +19,45 @@ struct AchievementChatPhoto: Hashable, Identifiable, Sendable {
     }
 }
 
+struct AchievementChatPhotoPresentation: Sendable {
+    struct Animation: Sendable {
+        struct Frame: Sendable {
+            let image: CGImage
+            let endsAt: TimeInterval
+        }
+
+        let frames: [Frame]
+        let minimumInterval: TimeInterval
+        let cycles: Int?
+
+        func frame(at elapsed: TimeInterval) -> CGImage? {
+            guard let last = frames.last, last.endsAt > 0 else { return nil }
+            guard elapsed.isFinite, elapsed >= 0 else { return frames.first?.image }
+            if let cycles, elapsed / last.endsAt >= Double(cycles) { return last.image }
+            let offset = elapsed.truncatingRemainder(dividingBy: last.endsAt)
+            return frames.first(where: { $0.endsAt > offset })?.image ?? last.image
+        }
+    }
+
+    let still: CGImage
+    let animation: Animation?
+
+    func frame(at elapsed: TimeInterval, isActive: Bool, reduceMotion: Bool) -> CGImage {
+        guard isActive, !reduceMotion else { return still }
+        return animation?.frame(at: elapsed) ?? still
+    }
+}
+
 enum AchievementPhotoReader {
     static let maximumBytes = 8 * 1_048_576
     private static let maximumPixels = 40_000_000
+    static let maximumAnimationFrames = 60
+    static let maximumAnimationSourcePixels = 80_000_000
+    static let maximumAnimationRetainedPixels = 24_000_000
+    private static let maximumAnimatedThumbnailSize = 640
     private static let supportedMIMEs: Set<String> = ["image/png", "image/jpeg", "image/gif", "image/webp"]
 
-    static func read(_ request: URLRequest) async throws -> CGImage {
+    static func read(_ request: URLRequest) async throws -> AchievementChatPhotoPresentation {
         let (body, response) = try await MediaServer.stream(for: request, allowsRedirects: false)
         defer { body.task.cancel() }
         // Foundation can replace mimeType with a sniffed type. Validate the server's declaration against ImageIO.
@@ -42,14 +75,24 @@ enum AchievementPhotoReader {
             body.task.cancel()
         }
         try Task.checkCancellation()
-        return try decode(data, mime: mime)
+        let photo = try presentation(data, mime: mime)
+        try Task.checkCancellation()
+        return photo
     }
 
     static func decode(_ data: Data, mime: String) throws -> CGImage {
         try inspect(data, declaredMIME: mime).preview
     }
 
-    static func inspect(_ data: Data, declaredMIME: String? = nil) throws -> (mime: String, width: Int, height: Int, preview: CGImage) {
+    static func presentation(_ data: Data, mime: String) throws -> AchievementChatPhotoPresentation {
+        let photo = try inspect(data, declaredMIME: mime)
+        let animation = animation(in: photo.source, mime: photo.mime, first: photo.preview,
+                                  firstSize: (photo.width, photo.height))
+        return AchievementChatPhotoPresentation(still: photo.preview, animation: animation)
+    }
+
+    static func inspect(_ data: Data, declaredMIME: String? = nil) throws
+        -> (source: CGImageSource, mime: String, width: Int, height: Int, preview: CGImage) {
         guard !data.isEmpty, data.count <= maximumBytes,
               let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetStatus(source) == .statusComplete,
               let actual = CGImageSourceGetType(source), let type = UTType(actual as String),
@@ -58,12 +101,75 @@ enum AchievementPhotoReader {
               let width = properties[kCGImagePropertyPixelWidth] as? Int, (1...16_384).contains(width),
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
               (1...min(16_384, maximumPixels / width)).contains(height),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 2_048,
-              ] as CFDictionary) else { throw MediaServerError.invalidResponse }
-        return (mime, width, height, image)
+              let image = thumbnail(source, at: 0, maximumSize: 2_048) else {
+            throw MediaServerError.invalidResponse
+        }
+        return (source, mime, width, height, image)
+    }
+
+    private static func thumbnail(_ source: CGImageSource, at index: Int, maximumSize: Int) -> CGImage? {
+        CGImageSourceCreateThumbnailAtIndex(source, index, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maximumSize,
+        ] as CFDictionary)
+    }
+
+    static func reserveAnimationPixels(width: Int, height: Int, remaining: inout Int) -> Bool {
+        guard width > 0, height > 0, width <= remaining / height else { return false }
+        remaining -= width * height
+        return true
+    }
+
+    private static func animation(in source: CGImageSource, mime: String, first: CGImage,
+                                  firstSize: (width: Int, height: Int)) -> AchievementChatPhotoPresentation.Animation? {
+        let isGIF = mime == "image/gif"
+        guard isGIF || mime == "image/webp" else { return nil }
+        let count = CGImageSourceGetCount(source)
+        guard (2...maximumAnimationFrames).contains(count) else { return nil }
+
+        let dictionaryKey = isGIF ? kCGImagePropertyGIFDictionary : kCGImagePropertyWebPDictionary
+        let unclampedKey = isGIF ? kCGImagePropertyGIFUnclampedDelayTime : kCGImagePropertyWebPUnclampedDelayTime
+        let delayKey = isGIF ? kCGImagePropertyGIFDelayTime : kCGImagePropertyWebPDelayTime
+        let loopKey = isGIF ? kCGImagePropertyGIFLoopCount : kCGImagePropertyWebPLoopCount
+        let canvasWidthKey = isGIF ? kCGImagePropertyGIFCanvasPixelWidth : kCGImagePropertyWebPCanvasPixelWidth
+        let canvasHeightKey = isGIF ? kCGImagePropertyGIFCanvasPixelHeight : kCGImagePropertyWebPCanvasPixelHeight
+        let sourceProperties = CGImageSourceCopyProperties(source, nil) as? [CFString: Any]
+        let globalTiming = sourceProperties?[dictionaryKey] as? [CFString: Any]
+        let canvasWidth = (globalTiming?[canvasWidthKey] as? Int) ?? firstSize.width
+        let canvasHeight = (globalTiming?[canvasHeightKey] as? Int) ?? firstSize.height
+        var sourcePixels = maximumAnimationSourcePixels
+        var delays: [TimeInterval] = []
+        for index in 0..<count {
+            guard !Task.isCancelled, CGImageSourceGetStatusAtIndex(source, index) == .statusComplete,
+                  let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
+                  let frameWidth = properties[kCGImagePropertyPixelWidth] as? Int,
+                  let frameHeight = properties[kCGImagePropertyPixelHeight] as? Int else { return nil }
+            // Delta frames still need the complete composed canvas.
+            let width = max(frameWidth, canvasWidth)
+            let height = max(frameHeight, canvasHeight)
+            guard (1...16_384).contains(width), (1...min(16_384, maximumPixels / width)).contains(height),
+                  reserveAnimationPixels(width: width, height: height, remaining: &sourcePixels) else { return nil }
+            let timing = properties[dictionaryKey] as? [CFString: Any]
+            let delay = (timing?[unclampedKey] as? TimeInterval) ?? (timing?[delayKey] as? TimeInterval) ?? 0.1
+            delays.append(delay.isFinite && delay >= 0.02 ? delay : 0.1)
+        }
+
+        var retainedPixels = maximumAnimationRetainedPixels
+        var frames: [AchievementChatPhotoPresentation.Animation.Frame] = []
+        var endsAt: TimeInterval = 0
+        for (index, delay) in delays.enumerated() {
+            guard !Task.isCancelled,
+                  let image = index == 0 ? first : thumbnail(source, at: index, maximumSize: maximumAnimatedThumbnailSize),
+                  reserveAnimationPixels(width: image.width, height: image.height, remaining: &retainedPixels) else { return nil }
+            endsAt += delay
+            guard endsAt.isFinite else { return nil }
+            frames.append(.init(image: image, endsAt: endsAt))
+        }
+
+        let loops = (globalTiming?[loopKey] as? Int).flatMap { (0...65_535).contains($0) ? $0 : nil }
+        let cycles = loops == 0 ? nil : loops.map { isGIF ? $0 + 1 : $0 } ?? 1
+        return .init(frames: frames, minimumInterval: delays.min() ?? 0.1, cycles: cycles)
     }
 }
 
@@ -131,23 +237,28 @@ extension AchievementOutgoingPhoto: Transferable {
 
 struct AchievementChatPhotoView: View {
     let isCurrent: () -> Bool
-    let load: (() -> Bool) async -> CGImage?
+    let load: (() -> Bool) async -> AchievementChatPhotoPresentation?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
-    @State private var image: CGImage?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var photo: AchievementChatPhotoPresentation?
+    @State private var animationStarted = Date.now
     @State private var loaded = false
 
     private var mayDisplay: Bool { scenePhase != .background && isCurrent() }
 
     var body: some View {
         ZStack {
-            if mayDisplay, let image {
-                Image(image, scale: 1, label: Text("Chat Photo"))
-                    .resizable()
-                    .scaledToFit()
-                    .padding()
-                    .accessibilityIdentifier("achievements.messages.photoImage")
+            if mayDisplay, let photo {
+                if let animation = photo.animation, !reduceMotion, scenePhase == .active {
+                    TimelineView(.animation(minimumInterval: animation.minimumInterval)) { context in
+                        let elapsed = context.date.timeIntervalSince(animationStarted)
+                        image(photo.frame(at: elapsed, isActive: scenePhase == .active, reduceMotion: reduceMotion))
+                    }
+                } else {
+                    image(photo.still)
+                }
             } else if !mayDisplay || loaded {
                 ContentUnavailableView("Photo Unavailable", systemImage: "photo")
             } else {
@@ -162,13 +273,25 @@ struct AchievementChatPhotoView: View {
             }
         }
         .task(id: scenePhase == .background) {
-            image = nil
+            photo = nil
             loaded = false
             guard mayDisplay else { return }
             let fetched = await load { mayDisplay }
             guard mayDisplay, !Task.isCancelled else { return }
-            image = fetched
+            photo = fetched
+            animationStarted = .now
             loaded = true
         }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { animationStarted = .now }
+        }
+    }
+
+    private func image(_ frame: CGImage) -> some View {
+        Image(frame, scale: 1, label: Text("Chat Photo"))
+            .resizable()
+            .scaledToFit()
+            .padding()
+            .accessibilityIdentifier("achievements.messages.photoImage")
     }
 }

@@ -32,6 +32,27 @@ PHOTO_UPLOAD_PATH = USER_PATH + "/attachments"
 PHOTO_UPLOAD_ID = "e" * 32
 PHOTO_COMPOSE_PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAEAAAAAvCAIAAADcqVsGAAAASElEQVR4nO3PMQ0AMAgAMLxwo2Tq5gWBqICrSQ00st+qrr8qBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBM4CA3w/JmIGlFJRAAAAAElFTkSuQmCC")
 PHOTO_PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAIAAAA7ljmRAAAAGElEQVR4nGPYIhcVsM9IKmrfrzsiDDg5ADwyEJlmVNqeAAAAAElFTkSuQmCC")
+PHOTO_ANIMATED_GIF = base64.b64decode(
+    "R0lGODlhIAAYAPcfMQAAACQAAEgAAGwAAJAAALQAANgAAPwAAAAkACQkAEgkAGwkAJAkALQkANgkAPwkAABIACRIAEhIAGxIAJBI"
+    "ALRIANhIAPxIAABsACRsAEhsAGxsAJBsALRsANhsAPxsAACQACSQAEiQAGyQAJCQALSQANiQAPyQAAC0ACS0AEi0AGy0AJC0ALS0"
+    "ANi0APy0AADYACTYAEjYAGzYAJDYALTYANjYAPzYAAD8ACT8AEj8AGz8AJD8ALT8ANj8APz8AAAAVSQAVUgAVWwAVZAAVbQAVdgA"
+    "VfwAVQAkVSQkVUgkVWwkVZAkVbQkVdgkVfwkVQBIVSRIVUhIVWxIVZBIVbRIVdhIVfxIVQBsVSRsVUhsVWxsVZBsVbRsVdhsVfxs"
+    "VQCQVSSQVUiQVWyQVZCQVbSQVdiQVfyQVQC0VSS0VUi0VWy0VZC0VbS0Vdi0Vfy0VQDYVSTYVUjYVWzYVZDYVbTYVdjYVfzYVQD8"
+    "VST8VUj8VWz8VZD8VbT8Vdj8Vfz8VQAAqiQAqkgAqmwAqpAAqrQAqtgAqvwAqgAkqiQkqkgkqmwkqpAkqrQkqtgkqvwkqgBIqiRI"
+    "qkhIqmxIqpBIqrRIqthIqvxIqgBsqiRsqkhsqmxsqpBsqrRsqthsqvxsqgCQqiSQqkiQqmyQqpCQqrSQqtiQqvyQqgC0qiS0qki0"
+    "qmy0qpC0qrS0qti0qvy0qgDYqiTYqkjYqmzYqpDYqrTYqtjYqvzYqgD8qiT8qkj8qmz8qpD8qrT8qtj8qvz8qgAA/yQA/0gA/2wA"
+    "/5AA/7QA/9gA//wA/wAk/yQk/0gk/2wk/5Ak/7Qk/9gk//wk/wBI/yRI/0hI/2xI/5BI/7RI/9hI//xI/wBs/yRs/0hs/2xs/5Bs"
+    "/7Rs/9hs//xs/wCQ/ySQ/0iQ/2yQ/5CQ/7SQ/9iQ//yQ/wC0/yS0/0i0/2y0/5C0/7S0/9i0//y0/wDY/yTY/0jY/2zY/5DY/7TY"
+    "/9jY//zY/wD8/yT8/0j8/2z8/5D8/7T8/9j8//z8/yH/C05FVFNDQVBFMi4wAwEAAAAh+QQEMgAfACwAAAAAIAAYAAAITAAPCBxI"
+    "sKDBgwgTKlzIsGFBAwchGpT40KHFixgzakRIkWDHgR8FhtxIsqTJiCgnpjzJsqVLkCs9xnxJsybHmSJx2tzJs6LKnz4PBAQAIfkE"
+    "BTIAAAAsHwAXAAEAAQAACAQAAQQEACH5BAUyAAAALAAAAAAgABgAAAhKAAEBG0gQmMCCAw8iVIiwocOHECNKnEixIkSGBDEmdKjR"
+    "osePIEM+7EiSo8iTKFOeLNmQpcqXMFG6LDgzps2bIWtubImzp8+GAQEAIfkEBTIAAAAsHwAXAAEAAQAACAQAAQQEADs="
+)
+PHOTO_ANIMATED_WEBP = base64.b64decode(
+    "UklGRtgAAABXRUJQVlA4WAoAAAACAAAAHwAAFwAAQU5JTQYAAAAAAAD/AABBTk1GUgAAAAAAAAAAAB8AABcAAPQBAAJWUDggOgAA"
+    "ABADAJ0BKiAAGAAARwiFhYiZhIgCAgJ1qgP4A/oCCFkukHD+/W7z/+Rv4+dG/8jj//xKnuOJ4//8RoBBTk1GUgAAAAAAAAAAAB8A"
+    "ABcAAPQBAAJWUDggOgAAANACAJ0BKiAAGAAARwiFhYiZhIgCAgJ1qgP4AgghKZ5w/v9NEv/8SqfxKp/Eqn/xKp/9GH8MP4Yf3hA="
+)
 THREAD_PEOPLE = {DIRECT_THREAD: [GRACE_ID], GROUP_THREAD: [GRACE_ID, ADA_ID],
                  BLOCKED_THREAD: [BLOCKED_ID], HIDDEN_THREAD: [HIDDEN_ID]}
 BLOCKED_PATH = USER_PATH + "/blocked"
@@ -326,6 +347,10 @@ class Fixture(BaseHTTPRequestHandler):
             with self.lock:
                 self.photo_redirect_follows.append(bool(self.headers.get("Authorization")))
             self.reply({})
+        elif url.path == "/fixture/redirect-animated-photo" and self.server.friends_mode == "photoanimation":
+            with self.lock:
+                self.photo_redirect_follows.append(bool(self.headers.get("Authorization")))
+            self.photo_response(PHOTO_ANIMATED_GIF, "image/gif")
         elif url.path == "/fixture/release-thread":
             self.thread_release.set()
             self.reply({})
@@ -380,7 +405,7 @@ class Fixture(BaseHTTPRequestHandler):
             self.blocked_users(url.query)
         elif url.path == THREADS_PATH:
             self.inbox(url.query)
-        elif self.server.friends_mode == "photos" and url.path.startswith(PHOTO_PATH):
+        elif self.server.friends_mode in ("photos", "photoanimation") and url.path.startswith(PHOTO_PATH):
             self.photo(url.path.removeprefix(PHOTO_PATH), url.query)
         elif url.path == USER_PATH + "/messages/" + GRACE_ID and self.server.friends_mode in ("dmnew", "dmexisting"):
             self.resolve_direct(url.query)
@@ -388,15 +413,17 @@ class Fixture(BaseHTTPRequestHandler):
             tail = url.path.removeprefix(CONVERSATIONS_PATH)
             if tail == CREATED_GROUP and self.server.group_created:
                 self.created_group(url.query)
-            elif tail in THREAD_PEOPLE and self.server.friends_mode in ("inbox", "inboxheld", "history", "sending", "dmnew", "dmexisting", *GROUP_MODES, *GROUP_INFO_MODES, *GROUP_ADD_MODES, *GROUP_REMOVE_MODES, *GROUP_LEAVE_MODES, "photos", "photosend", "messageedit", "messagedelete", "messagereceipts", "messageclear"):
+            elif tail in THREAD_PEOPLE and self.server.friends_mode in ("inbox", "inboxheld", "history", "sending", "dmnew", "dmexisting", *GROUP_MODES, *GROUP_INFO_MODES, *GROUP_ADD_MODES, *GROUP_REMOVE_MODES, *GROUP_LEAVE_MODES, "photos", "photosend", "messageedit", "messagedelete", "messagereceipts", "messageclear", "photoanimation"):
                 self.thread(tail, url.query)
             elif tail == GROUP_THREAD + "/messages" and self.server.friends_mode == "history":
                 self.history(url.query)
             elif tail == GROUP_THREAD + "/messages" and self.server.friends_mode == "photos":
                 self.photo_history(url.query)
+            elif tail == GROUP_THREAD + "/messages" and self.server.friends_mode == "photoanimation":
+                self.animated_photo_history(url.query)
             elif tail == GROUP_THREAD + "/messages" and self.server.friends_mode == "photosend":
                 self.photo_send_history(url.query)
-            elif tail == GROUP_THREAD + "/messages" and self.server.friends_mode in ("messageedit", "messagedelete", "messagereceipts", "messageclear"):
+            elif tail == GROUP_THREAD + "/messages" and self.server.friends_mode in ("messageedit", "messagedelete", "messagereceipts", "messageclear", "photoanimation"):
                 self.message_fixture_history(url.query)
             elif tail == GROUP_THREAD + "/messages" and self.server.friends_mode in (*GROUP_ADD_MODES, *GROUP_REMOVE_MODES, *GROUP_LEAVE_MODES, "photos", "photosend"):
                 self.group_add_history(url.query)
@@ -435,7 +462,7 @@ class Fixture(BaseHTTPRequestHandler):
         with self.lock:
             self.friend_reads.append(f"GET {FRIENDS_PATH}")
             if query or self.server.friends_mode not in ("ready", "simple", "directory", "directory404", "cards", "manage", "privacy",
-                                                        "privacy404", "blocking", "inbox", "inboxheld", "history", "sending", "dmnew", "dmexisting", *GROUP_MODES, *GROUP_INFO_MODES, *GROUP_ADD_MODES, *GROUP_REMOVE_MODES, *GROUP_LEAVE_MODES, "photos", "photosend", "messageedit", "messagedelete", "messagereceipts", "messageclear"):
+                                                        "privacy404", "blocking", "inbox", "inboxheld", "history", "sending", "dmnew", "dmexisting", *GROUP_MODES, *GROUP_INFO_MODES, *GROUP_ADD_MODES, *GROUP_REMOVE_MODES, *GROUP_LEAVE_MODES, "photos", "photosend", "messageedit", "messagedelete", "messagereceipts", "messageclear", "photoanimation"):
                 return self.reply({}, 404)
             payload = {**FRIENDS, "SimpleMode": self.server.friends_mode == "simple"}
             if self.friend_accepts:
@@ -450,7 +477,7 @@ class Fixture(BaseHTTPRequestHandler):
                 payload["Friends"] = [{**row, "UserId": CARD_IDS[row["UserId"]]} for row in FRIENDS["Friends"]]
                 payload["Friends"][0]["NowPlaying"] = {**payload["Friends"][0]["NowPlaying"], "Id": CARD_ITEM}
                 payload["Friends"].append({"UserId": CARD_IDS["delayed"], "UserName": "Delayed Friend", "Online": False})
-            if self.server.friends_mode in (*GROUP_MODES, *GROUP_ADD_MODES, *GROUP_REMOVE_MODES, *GROUP_LEAVE_MODES, "photos", "photosend", "messageedit", "messagedelete", "messagereceipts", "messageclear"):
+            if self.server.friends_mode in (*GROUP_MODES, *GROUP_ADD_MODES, *GROUP_REMOVE_MODES, *GROUP_LEAVE_MODES, "photos", "photosend", "messageedit", "messagedelete", "messagereceipts", "messageclear", "photoanimation"):
                 payload["Friends"] = [{**row, "UserId": CARD_IDS[row["UserId"]]} for row in FRIENDS["Friends"]]
                 payload["Friends"].append({"UserId": BLOCKED_ID, "UserName": "Blocked Identity", "Online": False})
             if self.server.friends_mode in GROUP_ADD_MODES:
@@ -466,7 +493,7 @@ class Fixture(BaseHTTPRequestHandler):
     def inbox(self, query):
         with self.lock:
             self.inbox_reads.append(f"GET {THREADS_PATH}")
-            if query or self.server.friends_mode not in ("inbox", "inboxheld", "history", "sending", "dmnew", "dmexisting", *GROUP_MODES, *GROUP_INFO_MODES, *GROUP_ADD_MODES, *GROUP_REMOVE_MODES, *GROUP_LEAVE_MODES, "photos", "photosend", "messageedit", "messagedelete", "messagereceipts", "messageclear"):
+            if query or self.server.friends_mode not in ("inbox", "inboxheld", "history", "sending", "dmnew", "dmexisting", *GROUP_MODES, *GROUP_INFO_MODES, *GROUP_ADD_MODES, *GROUP_REMOVE_MODES, *GROUP_LEAVE_MODES, "photos", "photosend", "messageedit", "messagedelete", "messagereceipts", "messageclear", "photoanimation"):
                 return self.reply({}, 404)
             names = {GRACE_ID: "Untrusted Grace Name", ADA_ID: "Untrusted Ada Name",
                      BLOCKED_ID: "Blocked Identity", HIDDEN_ID: "Hidden Identity", BARBARA: "Untrusted Barbara Name"}
@@ -480,7 +507,7 @@ class Fixture(BaseHTTPRequestHandler):
                 if is_group and ((self.server.friends_mode == "groupdissolve" and self.server.group_member_removed)
                                  or self.server.group_viewer_left):
                     continue
-                if is_group and self.server.friends_mode in ("history", *GROUP_INFO_MODES, *GROUP_ADD_MODES, *GROUP_REMOVE_MODES, *GROUP_LEAVE_MODES, "photos", "photosend", "messageedit", "messagedelete", "messagereceipts", "messageclear"):
+                if is_group and self.server.friends_mode in ("history", *GROUP_INFO_MODES, *GROUP_ADD_MODES, *GROUP_REMOVE_MODES, *GROUP_LEAVE_MODES, "photos", "photosend", "messageedit", "messagedelete", "messagereceipts", "messageclear", "photoanimation"):
                     people = self.group_roster(people)
                 unread = 2 if identifier == DIRECT_THREAD else 0
                 if is_group and self.server.friends_mode == "history":
@@ -520,7 +547,7 @@ class Fixture(BaseHTTPRequestHandler):
         if identifier == GROUP_THREAD and ((self.server.friends_mode == "groupdissolve" and self.server.group_member_removed)
                                           or self.server.group_viewer_left):
             return self.reply({"Success": False, "Message": "Not found or not a participant."})
-        if self.server.friends_mode in ("history", *GROUP_INFO_MODES, *GROUP_ADD_MODES, *GROUP_REMOVE_MODES, *GROUP_LEAVE_MODES, "photos", "photosend", "messageedit", "messagedelete", "messagereceipts", "messageclear") and identifier == GROUP_THREAD:
+        if self.server.friends_mode in ("history", *GROUP_INFO_MODES, *GROUP_ADD_MODES, *GROUP_REMOVE_MODES, *GROUP_LEAVE_MODES, "photos", "photosend", "messageedit", "messagedelete", "messagereceipts", "messageclear", "photoanimation") and identifier == GROUP_THREAD:
             people = self.group_roster(people)
         is_removal = identifier == GROUP_THREAD and self.server.friends_mode in GROUP_REMOVE_MODES
         admins = [GRACE_ID] if is_removal and GRACE_ID in people else [] if is_removal else [ADA_ID]
@@ -625,16 +652,41 @@ class Fixture(BaseHTTPRequestHandler):
                                   "fromUserId": sender, "attachmentId": identifier, "text": text}
                                  for digit, sender, identifier, text in entries]})
 
+    def animated_photo_history(self, query):
+        if parse_qs(query) != {"limit": ["200"]}:
+            return self.reply({}, 400)
+        with self.lock:
+            self.history_limits.append(200)
+        entries = [("1", GRACE_ID, "animation-gif"), ("2", ADA_ID, "animation-webp"),
+                   ("3", "viewer", "animation-mismatch"), ("4", "viewer", "animation-redirect")]
+        self.reply({"Messages": [{"id": digit * 32, "conversationId": GROUP_THREAD,
+                                  "fromUserId": sender, "attachmentId": identifier, "text": ""}
+                                 for digit, sender, identifier in entries]})
+
+    def photo_response(self, payload, mime):
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
     def photo(self, identifier, query):
         if query:
             return self.reply({}, 400)
         with self.lock:
             self.photo_reads.append(f"GET {PHOTO_PATH}{identifier}")
-        if identifier == "photo-redirect":
+        if identifier in ("photo-redirect", "animation-redirect"):
+            endpoint = "redirect-animated-photo" if identifier == "animation-redirect" else "redirect-photo"
             self.send_response(302)
-            self.send_header("Location", f"http://localhost:{self.server.server_address[1]}/fixture/redirect-photo")
+            self.send_header("Location", f"http://localhost:{self.server.server_address[1]}/fixture/{endpoint}")
             self.end_headers()
             return
+        if identifier == "animation-gif":
+            return self.photo_response(PHOTO_ANIMATED_GIF, "image/gif")
+        if identifier == "animation-webp":
+            return self.photo_response(PHOTO_ANIMATED_WEBP, "image/webp")
+        if identifier == "animation-mismatch":
+            return self.photo_response(PHOTO_ANIMATED_GIF, "image/png")
         if identifier not in ("photo-good", "photo-oversized", "photo-mismatch"):
             return self.reply({}, 404)
         self.send_response(200)
@@ -819,7 +871,7 @@ class Fixture(BaseHTTPRequestHandler):
     def blocked_users(self, query):
         with self.lock:
             self.block_reads.append(f"GET {BLOCKED_PATH}")
-            if query or self.server.friends_mode not in ("blocking", "inbox", "inboxheld", "history", "sending", "dmnew", "dmexisting", *GROUP_MODES, *GROUP_INFO_MODES, *GROUP_ADD_MODES, *GROUP_REMOVE_MODES, *GROUP_LEAVE_MODES, "photos", "photosend", "messageedit", "messagedelete", "messagereceipts", "messageclear"):
+            if query or self.server.friends_mode not in ("blocking", "inbox", "inboxheld", "history", "sending", "dmnew", "dmexisting", *GROUP_MODES, *GROUP_INFO_MODES, *GROUP_ADD_MODES, *GROUP_REMOVE_MODES, *GROUP_LEAVE_MODES, "photos", "photosend", "messageedit", "messagedelete", "messagereceipts", "messageclear", "photoanimation"):
                 return self.reply({}, 404)
             self.reply({"Blocked": self.server.blocked_users})
 
@@ -884,7 +936,7 @@ class Fixture(BaseHTTPRequestHandler):
     def directory(self, query):
         with self.lock:
             self.directory_reads.append(f"GET {DIRECTORY_PATH}")
-            if query or self.server.friends_mode not in ("directory", "blocking", "inbox", "inboxheld", "history", "sending", "dmnew", "dmexisting", *GROUP_MODES, *GROUP_INFO_MODES, *GROUP_ADD_MODES, *GROUP_REMOVE_MODES, *GROUP_LEAVE_MODES, "photos", "photosend", "messageedit", "messagedelete", "messagereceipts", "messageclear"):
+            if query or self.server.friends_mode not in ("directory", "blocking", "inbox", "inboxheld", "history", "sending", "dmnew", "dmexisting", *GROUP_MODES, *GROUP_INFO_MODES, *GROUP_ADD_MODES, *GROUP_REMOVE_MODES, *GROUP_LEAVE_MODES, "photos", "photosend", "messageedit", "messagedelete", "messagereceipts", "messageclear", "photoanimation"):
                 return self.reply({}, 404)
             self.reply(DIRECTORY)
 
@@ -1064,7 +1116,7 @@ if __name__ == "__main__":
     scenario.add_argument("--quests", choices=("ready", "held", "disabled", "reroll", "reroll404"))
     scenario.add_argument("--stats", choices=("ready", "held", "privacy", "empty"))
     scenario.add_argument("--shop", choices=("ready", "missing", "activation"))
-    scenario.add_argument("--friends", choices=("ready", "simple", "restricted", "off", "directory", "directory404", "cards", "manage", "privacy", "privacy404", "blocking", "inbox", "inboxheld", "history", "sending", "dmnew", "dmexisting", *GROUP_MODES, *GROUP_INFO_MODES, *GROUP_ADD_MODES, *GROUP_REMOVE_MODES, *GROUP_LEAVE_MODES, "photos", "photosend", "messageedit", "messagedelete", "messagereceipts", "messageclear"))
+    scenario.add_argument("--friends", choices=("ready", "simple", "restricted", "off", "directory", "directory404", "cards", "manage", "privacy", "privacy404", "blocking", "inbox", "inboxheld", "history", "sending", "dmnew", "dmexisting", *GROUP_MODES, *GROUP_INFO_MODES, *GROUP_ADD_MODES, *GROUP_REMOVE_MODES, *GROUP_LEAVE_MODES, "photos", "photosend", "messageedit", "messagedelete", "messagereceipts", "messageclear", "photoanimation"))
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         server.quests_mode = args.quests

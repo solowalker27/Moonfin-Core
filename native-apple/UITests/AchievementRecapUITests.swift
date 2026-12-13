@@ -1,5 +1,6 @@
 #if os(iOS)
 import Foundation
+import ImageIO
 import XCTest
 
 @MainActor
@@ -409,6 +410,80 @@ final class AchievementFriendsUITests: XCTestCase {
         try XCTUnwrap(preview.waitForExistence(timeout: 8) ? preview : nil, "Missing selected photo preview")
         try XCTUnwrap(preview.value as? String == "64 by 47 pixels" ? true : nil,
                       "Send requires the generated simulator fixture photo.")
+    }
+
+    func testAnimatesAuthorizedGIFAndWebPOnlyWhileTheViewerIsActive() async throws {
+        let root = try fixture("PHOTOANIMATION")
+        let app = openAchievements(at: root.absoluteString)
+        try openFriends(in: app)
+        try openInbox(in: app)
+        let thread = app.buttons["achievements.messages.thread." + String(repeating: "2", count: 32)].firstMatch
+        try XCTUnwrap(thread.waitForExistence(timeout: 8) ? thread : nil, "Missing animation fixture conversation").tap()
+        try openHistory(in: app)
+
+        let image = app.images["achievements.messages.photoImage"].firstMatch
+        for digit in ["1", "2"] {
+            let photo = messagePhoto(digit, in: app)
+            reveal(photo, in: app, upwards: false)
+            try XCTUnwrap(photo.isHittable ? photo : nil, "Missing approved animated fixture").tap()
+            try XCTUnwrap(image.waitForExistence(timeout: 8) ? image : nil, "Missing animated image viewer")
+            try await requireBothPhotoColors(image)
+            if digit == "1" {
+                XCUIDevice.shared.press(.home)
+                let enteredBackground = app.wait(for: .runningBackground, timeout: 6)
+                XCTAssertTrue(enteredBackground || app.state == .runningBackgroundSuspended)
+                app.activate()
+                try XCTUnwrap(image.waitForExistence(timeout: 8) ? image : nil, "The authorized viewer did not resume")
+                try await requireBothPhotoColors(image)
+            }
+            app.buttons["achievements.messages.closePhoto"].tap()
+            XCTAssertTrue(image.waitForNonExistence(timeout: 8))
+            XCTAssertTrue(app.navigationBars["History"].waitForExistence(timeout: 8))
+        }
+
+        for digit in ["3", "4"] {
+            let unsafe = messagePhoto(digit, in: app)
+            reveal(unsafe, in: app)
+            reveal(unsafe, in: app, upwards: false)
+            try XCTUnwrap(unsafe.isHittable ? unsafe : nil, "Missing rejected animation fixture").tap()
+            XCTAssertTrue(app.staticTexts["Photo Unavailable"].waitForExistence(timeout: 8))
+            XCTAssertFalse(image.exists)
+            app.buttons["achievements.messages.closePhoto"].tap()
+        }
+
+        let observed = try await receipt(at: root)
+        XCTAssertEqual(observed.photoReads, ["gif", "gif", "webp", "mismatch", "redirect"].map {
+            "GET /Plugins/AchievementBadges/attachments/animation-" + $0
+        })
+        XCTAssertTrue(observed.photoRedirectFollows.isEmpty)
+        XCTAssertTrue(observed.genericUserReads.isEmpty)
+        XCTAssertEqual(observed.historyLimits, [200])
+        XCTAssertTrue(observed.writes.isEmpty)
+    }
+
+    private func requireBothPhotoColors(_ image: XCUIElement) async throws {
+        var red = false
+        var blue = false
+        let deadline = Date().addingTimeInterval(8)
+        repeat {
+            let screenshot = image.screenshot().pngRepresentation
+            let source = try XCTUnwrap(CGImageSourceCreateWithData(screenshot as CFData, nil))
+            let bitmap = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            let sample = try XCTUnwrap(bitmap.cropping(to: CGRect(x: bitmap.width / 2, y: bitmap.height / 2, width: 1, height: 1)))
+            var rgba = [UInt8](repeating: 0, count: 4)
+            try rgba.withUnsafeMutableBytes { channelBytes in
+                let colorSpace = CGColorSpaceCreateDeviceRGB()
+                let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+                let raster = try XCTUnwrap(CGContext(data: channelBytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                                                    bytesPerRow: 4, space: colorSpace, bitmapInfo: info))
+                raster.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            }
+            red = red || (rgba[0] > 160 && rgba[2] < 80)
+            blue = blue || (rgba[2] > 160 && rgba[0] < 80)
+            if red && blue { return }
+            try await Task.sleep(for: .milliseconds(170))
+        } while Date() < deadline
+        try XCTUnwrap(red && blue ? true : nil, "Missing a visibly different animation frame in the authorized viewer")
     }
 
     func testOpensOnlyApprovedGroupPhotosWithAnAccessibleViewerAndRejectsUnsafeResponses() async throws {

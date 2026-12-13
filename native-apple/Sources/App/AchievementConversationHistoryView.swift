@@ -135,7 +135,8 @@ final class AchievementConversationHistoryState {
     }
 
     func photo(_ photo: AchievementChatPhoto, in thread: AchievementMessageThread, inboxID: UUID,
-               client: AchievementsClient, messages: AchievementMessagesState, whileCurrent: () -> Bool) async -> CGImage? {
+               client: AchievementsClient, messages: AchievementMessagesState,
+               whileCurrent: () -> Bool) async -> AchievementChatPhotoPresentation? {
         func current() -> Bool {
             whileCurrent() && !Task.isCancelled && rows.contains { $0.photo == photo }
                 && messages.inbox?.id == inboxID && messages.inbox?.stillContains(thread) == true
