@@ -604,6 +604,24 @@ actor SiloClient {
         }
     }
 
+    func watchTogetherRoomRequest(_ room: UUID, proof: String, issueTicket: Bool,
+                                  forProfile expected: ProfileIdentity) async throws -> Data {
+        guard (1...8_192).contains(proof.utf8.count), proof.utf8.allSatisfy({ (33...126).contains($0) }) else {
+            throw SiloClientError.invalidResponse
+        }
+        var path = ["watch-together", "rooms", room.uuidString.lowercased()]
+        if issueTicket { path.append("ws-ticket") }
+        return try await send(scope: .profile, retryUnauthorized: !issueTicket, expectingStatus: 200,
+                              forProfile: expected) { access, profile in
+            var request = try request(path, query: [], method: issueTicket ? "POST" : "GET",
+                                      body: nil, access: access, profile: profile)
+            request.setValue(proof, forHTTPHeaderField: "X-Room-Token")
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+            return request
+        }
+    }
+
     func persistSeriesSubtitlePreference(_ preference: SiloSeriesSubtitlePreference, seriesID: String,
                                          forProfile profile: ProfileIdentity,
                                          validate: @escaping @Sendable () async -> Bool) async {

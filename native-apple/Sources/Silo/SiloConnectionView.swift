@@ -24,6 +24,8 @@ struct SiloConnectionView: View {
     @State private var client: SiloClient?
     @State private var pendingDevice: PendingDevice?
     @State private var showsApproval = false
+    @State private var showsWatchTogether = false
+    @State private var watchTogether: SiloWatchTogetherLobby?
     @State private var account: SiloAccount?
     @State private var changingPassword = false
     @State private var profiles: [SiloProfile]?
@@ -54,6 +56,10 @@ struct SiloConnectionView: View {
     private var activeAutomationScope: String? {
         guard let client, let account, let activeProfile else { return nil }
         return SiloHomeRows.scope(baseURL: client.baseURL, accountID: account.id, profileID: activeProfile.id)
+    }
+
+    private var watchTogetherScope: String? {
+        accounts.kidsMode.isEnabled ? nil : activeAutomationScope
     }
 
     var body: some View {
@@ -90,6 +96,10 @@ struct SiloConnectionView: View {
         .navigationTitle(activeProfile.map { "\($0.name) · Silo" } ?? "Silo")
         .task { restoreSavedAccount() }
         .task(id: pendingDevice?.challenge.id) { await waitForDeviceSignIn() }
+        .task(id: watchTogetherScope) { await prepareWatchTogether() }
+        .sheet(isPresented: $showsWatchTogether) {
+            if let watchTogether { SiloWatchTogetherLobbyView(lobby: watchTogether) }
+        }
         .sheet(isPresented: $showsApproval) {
             if let client { SiloApproveDeviceView(client: client) }
         }
@@ -131,9 +141,17 @@ struct SiloConnectionView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("All Accounts") {
                         operation?.cancel()
+                        retireWatchTogether()
                         onExit()
                     }
                     .accessibilityIdentifier("silo.allAccounts")
+                }
+            }
+            if watchTogether != nil && watchTogetherScope != nil {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Watch Together", systemImage: "person.2.wave.2") { showsWatchTogether = true }
+                        .labelStyle(.iconOnly)
+                        .accessibilityIdentifier("silo.watchTogether.open")
                 }
             }
             if client != nil && !accounts.kidsMode.isEnabled {
@@ -438,8 +456,29 @@ struct SiloConnectionView: View {
         activeProfile = profile
     }
 
+    private func prepareWatchTogether() async {
+        guard let scope = watchTogetherScope, let client else {
+            retireWatchTogether()
+            return
+        }
+        guard let profile = await client.activeProfile, watchTogetherScope == scope, !Task.isCancelled else { return }
+        if let current = watchTogether?.client, current.silo === client, current.profile == profile { return }
+        retireWatchTogether()
+        let service = SiloWatchTogetherClient(silo: client, profile: profile)
+        guard (try? await service.isAvailable()) == true, await service.isCurrent(),
+              watchTogetherScope == scope, !Task.isCancelled else { return }
+        watchTogether = SiloWatchTogetherLobby(client: service)
+    }
+
+    private func retireWatchTogether() {
+        watchTogether?.retire()
+        watchTogether = nil
+        showsWatchTogether = false
+    }
+
     private func switchProfile() {
         guard let client else { return }
+        retireWatchTogether()
         run {
             showsPlaybackSettings = false
             activeProfile = nil
@@ -451,6 +490,7 @@ struct SiloConnectionView: View {
 
     private func signOut() {
         guard let client else { return }
+        retireWatchTogether()
         run {
             defer {
                 if let savedCredentials { accounts.forgetSiloStartupReferences(for: savedCredentials) }
@@ -462,6 +502,7 @@ struct SiloConnectionView: View {
     }
 
     private func reset() {
+        retireWatchTogether()
         client = nil
         savedCredentials = nil
         pendingDevice = nil
@@ -482,6 +523,7 @@ struct SiloConnectionView: View {
         switch error {
         case SiloClientError.signedOut: reset()
         case SiloClientError.pinRequired:
+            retireWatchTogether()
             showsPlaybackSettings = false
             lockedProfile = activeProfile
             activeProfile = nil

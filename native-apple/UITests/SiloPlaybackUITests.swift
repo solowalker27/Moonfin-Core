@@ -7,6 +7,100 @@ import UIKit
 
 final class SiloPlaybackUITests: XCTestCase {
     @MainActor
+    func testSiloWatchTogetherConnectsAuthoritativeMembersAndDistinguishesEndFromLeave() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_WATCH_TOGETHER_FIXTURE_URL"],
+              let address = URL(string: input), address.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated Silo Watch Together fixture.")
+        }
+        continueAfterFailure = false
+        let app = signIntoCredentialFixture(at: address)
+        let openLobby = app.buttons["silo.watchTogether.open"]
+        XCTAssertTrue(openLobby.waitForExistence(timeout: 12), "An available Silo v2 room capability needs a native lobby.")
+        tap(openLobby)
+        let create = app.buttons["silo.watchTogether.create"]
+        let join = app.buttons["silo.watchTogether.join"]
+        tap(create)
+
+        struct Receipt: Decodable {
+            struct Disconnect: Decodable, Equatable {
+                let id: String
+                let code: Int
+            }
+            let hostID: String
+            let created: [[String: String]]
+            let joined: [[String: String]]
+            let ended: [String]
+            let tickets: [String]
+            let handshakes: [String]
+            let disconnected: [Disconnect]
+            let rejected: [String]
+        }
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/watch-together"))
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func change(_ command: String) async throws {
+            let (_, response) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/\(command)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        }
+        func waitForDisconnects(_ count: Int) async throws -> Receipt {
+            var current = try await receipt()
+            for _ in 0..<24 where current.disconnected.count != count {
+                try await Task.sleep(for: .milliseconds(250))
+                current = try await receipt()
+            }
+            return current
+        }
+
+        XCTAssertTrue(app.staticTexts["Remote Guest"].waitForExistence(timeout: 15))
+        let status = app.descendants(matching: .any)["silo.watchTogether.status"].firstMatch
+        let connection = app.descendants(matching: .any)["silo.watchTogether.connection"].firstMatch
+        let roomCode = app.descendants(matching: .any)["silo.watchTogether.roomCode"].firstMatch
+        XCTAssertEqual(status.value as? String, "Lobby", app.debugDescription)
+        XCTAssertEqual(connection.value as? String, "Connected")
+        XCTAssertEqual(roomCode.value as? String, "HOST1234")
+        XCTAssertFalse(app.staticTexts["Wrong Room Member"].exists)
+        let end = app.buttons["silo.watchTogether.end"]
+        tap(end)
+        let confirm = app.alerts["End Room?"]
+        tap(confirm.buttons["Cancel"])
+        let cancel = try await receipt()
+        XCTAssertTrue(cancel.ended.isEmpty)
+        tap(end)
+        tap(confirm.buttons["End Room"])
+        XCTAssertTrue(create.waitForExistence(timeout: 10))
+        let ended = try await waitForDisconnects(1)
+        XCTAssertEqual(ended.ended, [ended.hostID])
+        XCTAssertEqual(ended.created, [["room_id": ended.hostID, "selection_mode": "host_pick"]])
+        XCTAssertEqual(ended.disconnected, [.init(id: ended.hostID, code: 1000)])
+
+        let inputField = app.textFields["silo.watchTogether.code"]
+        type("join1234", into: inputField)
+        try await change("disable-watch-together")
+        tap(join)
+        XCTAssertTrue(app.alerts["Watch Together Unavailable"].waitForExistence(timeout: 10))
+        tap(app.alerts.buttons["OK"])
+        let disabled = try await receipt()
+        XCTAssertTrue(disabled.joined.isEmpty)
+        try await change("enable-watch-together")
+        tap(join)
+        XCTAssertTrue(app.staticTexts["Remote Host"].waitForExistence(timeout: 15))
+        XCTAssertEqual(status.value as? String, "Paused", app.debugDescription)
+        XCTAssertEqual(connection.value as? String, "Connected")
+        XCTAssertFalse(end.exists)
+        tap(app.buttons["silo.watchTogether.leave"])
+
+        let departed = try await waitForDisconnects(2)
+        let guest = "277037a0-b1ca-4cf7-8e87-e66baa653701"
+        XCTAssertEqual(departed.joined, [["code": "JOIN1234"]])
+        XCTAssertEqual(departed.ended, [departed.hostID])
+        XCTAssertEqual(departed.tickets, [departed.hostID, guest])
+        XCTAssertEqual(departed.handshakes, departed.tickets)
+        XCTAssertEqual(departed.disconnected, [.init(id: departed.hostID, code: 1000), .init(id: guest, code: 1000)])
+        XCTAssertTrue(departed.rejected.isEmpty)
+    }
+
+    @MainActor
     func testSiloIdentifyConfirmsExactProviderIDsAndFollowsOnlyAnAuthorizedReplacement() async throws {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_IDENTIFY_FIXTURE_URL"],
               let address = URL(string: input), address.host() == "127.0.0.1" else {

@@ -137,6 +137,8 @@ The signed tests seek across Plex parts on the whole-title clock, distinguish pa
 
 ## Silo contract fixtures
 
+Run `python3 native-apple/Integration/run-silo-watch-together-fixture.py --port 0` and set `TEST_RUNNER_MOONFIN_SILO_WATCH_TOGETHER_FIXTURE_URL` to the printed address for `SiloPlaybackUITests/testSiloWatchTogetherConnectsAuthoritativeMembersAndDistinguishesEndFromLeave`. The disposable server verifies the active profile and PIN on HTTP, one-use proof on the room socket, authoritative membership snapshots, a confirmed host DELETE, and a guest's normal socket departure.
+
 Run `python3 native-apple/Integration/run-silo-identify-fixture.py --port 0` and set `TEST_RUNNER_MOONFIN_SILO_IDENTIFY_FIXTURE_URL` to the printed address for `SiloPlaybackUITests/testSiloIdentifyConfirmsExactProviderIDsAndFollowsOnlyAnAuthorizedReplacement`. The fixture verifies primary-profile scope, exact source provider IDs, no apply after cancellation, stale results or denied permission, and authorized readback of the acknowledged replacement ID before opening it.
 
 Run `python3 native-apple/Integration/run-silo-refresh-fixture.py --port 0` and set `TEST_RUNNER_MOONFIN_SILO_REFRESH_FIXTURE_URL` to the printed address for `SiloPlaybackUITests/testSiloRefreshQueuesOnlyTheConfirmedModeWithFreshAdministratorAndTitle`. The fixture verifies Quick and Complete payloads for the primary PIN-protected profile, zero writes on cancellation or stale authority or title, and a queued-job acknowledgment only for the documented HTTP 202.
