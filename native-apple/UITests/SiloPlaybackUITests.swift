@@ -5939,6 +5939,150 @@ final class SiloPlaybackUITests: XCTestCase {
         XCTAssertTrue(nativePlay.waitForExistence(timeout: 5), "The native player should remain paused after releasing the alternate preview.")
     }
 
+    @MainActor
+    func testSiloTrickPlayDisabledKeepsPlaybackMovingAndCommitsTheSourceSeek() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_STORYBOARD_DISABLED_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run the chapter fixture with --storyboards --capture-without-artwork --capture-device.")
+        }
+        continueAfterFailure = false
+        let app = signIntoCredentialFixture(at: address)
+        let accountMenu = app.descendants(matching: .any)["silo.accountMenu"].firstMatch
+        let enable = app.switches["settings.videoTimeline.enabled"]
+        let mode = app.buttons["settings.videoTimeline.storyboard.mode"]
+        func openTimelineSettings() async {
+            tap(accountMenu)
+            tap(app.buttons["silo.playback.settings"])
+            let settings = app.buttons["settings.playback.videoTimeline"]
+            for _ in 0..<5 where !settings.isHittable { app.swipeUp() }
+            tap(settings)
+            XCTAssertTrue(enable.waitForExistence(timeout: 8))
+            if enable.value as? String != "1" {
+                let control = enable.switches.firstMatch
+                if control.exists && control.isHittable { control.tap() }
+                else { enable.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap() }
+            }
+            let expected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "1"), object: enable)
+            let enabled = await XCTWaiter.fulfillment(of: [expected], timeout: 5)
+            XCTAssertEqual(enabled, .completed)
+        }
+        func leaveTimelineSettings() {
+            tap(app.navigationBars["Video Timeline"].buttons.firstMatch)
+            tap(app.navigationBars["Playback Settings"].buttons["Done"])
+        }
+        func checkCurrentMode(_ title: String) {
+            XCTAssertTrue(mode.waitForExistence(timeout: 5))
+            XCTAssertTrue(mode.value as? String == title || mode.label.contains(title) || app.staticTexts[title].exists,
+                          app.debugDescription)
+        }
+
+        await openTimelineSettings()
+        tap(mode)
+        let disabled = app.buttons["Disabled"]
+        XCTAssertTrue(disabled.waitForExistence(timeout: 6), "The Silo timeline needs a Disabled Trick Play choice.")
+        tap(disabled)
+        checkCurrentMode("Disabled")
+        XCTAssertFalse(app.switches["settings.videoTimeline.pauseWhileScrubbing"].exists)
+        leaveTimelineSettings()
+
+        tap(accountMenu)
+        tap(app.buttons["Switch Profile"])
+        tap(app.buttons["silo.profile.fixture-open"])
+        await openTimelineSettings()
+        checkCurrentMode("Single Thumbnail")
+        leaveTimelineSettings()
+        tap(accountMenu)
+        tap(app.buttons["Switch Profile"])
+        tap(app.buttons["silo.profile.fixture-family"])
+        let pin = app.secureTextFields["silo.pin"]
+        if pin.waitForExistence(timeout: 3) {
+            type("1234", into: pin)
+            tap(app.buttons["silo.unlock"])
+        }
+        await openTimelineSettings()
+        checkCurrentMode("Disabled")
+        leaveTimelineSettings()
+
+        struct Receipt: Decodable {
+            struct Progress: Decodable { let position: Double; let paused: Bool; let responsePending: Bool }
+            let manifests: [String]
+            let sprites: [String]
+            let manifestAttempts: Int
+            let spriteAttempts: Int
+            let progress: [Progress]
+        }
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appending(path: "fixture/storyboards"))
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func sourceSeconds(_ slider: XCUIElement) throws -> Double {
+            let label = try XCTUnwrap(slider.value as? String)
+            let units = label.split(separator: ":").compactMap { Int($0) }
+            XCTAssertGreaterThanOrEqual(units.count, 2, label)
+            return Double(units.reduce(0) { $0 * 60 + $1 })
+        }
+
+        tap(app.buttons["silo.library.1"])
+        tap(app.buttons["silo.title.movie-fixture"])
+        tap(app.buttons["silo.play"])
+        let slider = app.sliders["playback.videoTimeline.slider"]
+        XCTAssertTrue(slider.waitForExistence(timeout: 12), app.debugDescription)
+        let before = try await receipt()
+        let frame = revealSiloInlineSlider(in: app).frame
+        let start = CGFloat(min(1, max(0, (try sourceSeconds(slider) - 81) / 60)))
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let thumb = origin.withOffset(CGVector(dx: frame.minX + start * frame.width, dy: frame.midY))
+        let target = origin.withOffset(CGVector(dx: frame.minX + 0.64 * frame.width, dy: frame.midY))
+        var arm = URLRequest(url: address.appending(path: "fixture/storyboards/capture-held-drag"))
+        arm.httpMethod = "POST"
+        let (_, response) = try await URLSession.shared.data(for: arm)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 202)
+        thumb.press(forDuration: 0.1, thenDragTo: target, withVelocity: .fast, thenHoldForDuration: 12)
+        let released = try sourceSeconds(revealSiloInlineSlider(in: app))
+        var progress = try await receipt().progress.dropFirst(before.progress.count)
+        func committedLanding() -> Receipt.Progress? {
+            progress.first { $0.responsePending && (105..<135).contains($0.position) }
+        }
+        for _ in 0..<24 where committedLanding() == nil {
+            try await Task.sleep(for: .milliseconds(250))
+            progress = try await receipt().progress.dropFirst(before.progress.count)
+        }
+        XCTAssertTrue(progress.contains { (89..<104).contains($0.position) && !$0.paused },
+                      "Ordinary viewing should still advance on the source clock during the held drag.")
+        let landing = try XCTUnwrap(committedLanding(),
+                                    "Release at \(released) s should commit a seek to the new source position.")
+        XCTContext.runActivity(named: "Committed slider source \(Int(released)) s; Silo landing \(landing.position) s") { _ in
+            XCTAssertEqual(floor(landing.position), released,
+                           "The signed server landing must agree with the supplemental slider’s committed source clock.")
+        }
+        XCTAssertFalse(progress.contains(where: \.paused))
+
+        let capture = address.appending(path: "fixture/storyboards/captures/0")
+        let (earlyData, _) = try await URLSession.shared.data(from: capture)
+        let (lateData, _) = try await URLSession.shared.data(from: capture.appending(path: "later"))
+        let early = try XCTUnwrap(UIImage(data: earlyData)?.cgImage)
+        let late = try XCTUnwrap(UIImage(data: lateData)?.cgImage)
+        XCTAssertGreaterThan(abs(try videoFrameBrightness(early) - videoFrameBrightness(late)), 8,
+                             "The real HLS picture must keep moving while the Disabled scrub is held.")
+        for held in [early, late] {
+            let colors = try storyboardPreviewColors(held, in: app.frame, window: app.frame)
+            XCTAssertLessThan(colors.green, 25)
+        }
+
+        let chapters = app.buttons["silo.playback.chapters"]
+        if !chapters.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.6)).tap() }
+        tap(chapters)
+        tap(app.descendants(matching: .any)["silo.playback.timeline"].firstMatch)
+        XCTAssertTrue(app.sliders["silo.playback.storyboard.position"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["silo.playback.storyboard.jump"].isEnabled)
+        XCTAssertFalse(app.images["silo.playback.storyboard"].exists)
+        let final = try await receipt()
+        XCTAssertEqual(final.manifestAttempts, 0)
+        XCTAssertEqual(final.spriteAttempts, 0)
+        XCTAssertTrue(final.manifests.isEmpty)
+        XCTAssertTrue(final.sprites.isEmpty)
+    }
+
     private enum SiloStoryboardPrimaryColor: Int { case green = 1, blue = 2 }
 
     @MainActor

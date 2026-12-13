@@ -51,6 +51,7 @@ class ChapterFixture(EMBEDDED["EmbeddedFixture"]):
             if route.path == "/fixture/storyboards":
                 with self.server.state_lock:
                     return self.json({"manifests": self.server.storyboard_reads, "sprites": self.server.sprite_reads,
+                                      "manifestAttempts": self.server.manifest_attempts, "spriteAttempts": self.server.sprite_attempts,
                                       "rejectedSprites": self.server.rejected_sprites, "progress": self.server.chapter_progress})
             if route.path == MANIFEST:
                 return self.storyboard_manifest(parse_qs(route.query))
@@ -78,6 +79,7 @@ class ChapterFixture(EMBEDDED["EmbeddedFixture"]):
 
     def storyboard_manifest(self, query):
         with self.server.state_lock:
+            self.server.manifest_attempts += 1
             file_id = ALTERNATE if self.server.chapter_revision else "fixture-file"
             if (not self.has_profile() or self.headers.get("X-Profile-Id") != "fixture-family"
                     or query != {"file_id": [file_id]}):
@@ -99,6 +101,7 @@ class ChapterFixture(EMBEDDED["EmbeddedFixture"]):
     def storyboard_sprite(self, route):
         query = parse_qs(route.query)
         with self.server.state_lock:
+            self.server.sprite_attempts += 1
             file_id = ALTERNATE if self.server.chapter_revision else "fixture-file"
             variant = query.get("sig", [None])[0]
             expiry = self.server.storyboard_signatures.get((file_id, variant))
@@ -114,13 +117,13 @@ class ChapterFixture(EMBEDDED["EmbeddedFixture"]):
             capture_epoch = self.server.capture_epoch
             captures_ready = not self.server.filmstrip or sum(read.startswith(f"{file_id}/") for read in self.server.sprite_reads) == len(sheets)
         self.response(200, sheets[index], "image/jpeg")
-        if self.server.capture_device and captures_ready:
+        if self.server.capture_device and captures_ready and not self.server.capture_without_artwork:
             Thread(target=self.capture_storyboard_drag, args=(file_id, capture_epoch), daemon=True).start()
 
-    def capture_storyboard_drag(self, file_id, epoch):
+    def capture_storyboard_drag(self, file_id, epoch, initial_delay=0.65):
         frames = []
         with TemporaryDirectory(prefix="moonfin-inline-storyboard-") as directory:
-            for index, delay in enumerate((0.65, 1.35)):
+            for index, delay in enumerate((initial_delay, 1.35)):
                 sleep(delay)
                 frame = Path(directory) / f"held-drag-{index}.png"
                 result = subprocess.run(
@@ -136,6 +139,12 @@ class ChapterFixture(EMBEDDED["EmbeddedFixture"]):
 
     def do_POST(self):
         path = urlsplit(self.path).path
+        if path == "/fixture/storyboards/capture-held-drag" and self.server.capture_without_artwork:
+            with self.server.state_lock:
+                epoch = self.server.capture_epoch
+            self.response(202)
+            Thread(target=self.capture_storyboard_drag, args=("held-drag", epoch, 2), daemon=True).start()
+            return
         paths = ("/api/v2/playback/start", f"/api/v2/playback/{SESSION}/replan", f"/api/v2/playback/{SESSION}/progress")
         if path not in paths:
             return super().do_POST()
@@ -319,12 +328,15 @@ def main():
     mode.add_argument("--local-reanchor", action="store_true")
     parser.add_argument("--filmstrip", action="store_true", help="Use distinct adjacent tiles across two sheets per edition")
     parser.add_argument("--capture-device", help="Simulator to capture during a held inline storyboard drag")
+    parser.add_argument("--capture-without-artwork", action="store_true", help="Capture on an explicit test cue without a sprite request")
     parser.add_argument("--media", type=Path)
     arguments = parser.parse_args()
     if arguments.capture_device and not arguments.storyboards:
         parser.error("--capture-device requires --storyboards")
     if arguments.filmstrip and not arguments.storyboards:
         parser.error("--filmstrip requires --storyboards")
+    if arguments.capture_without_artwork and (not arguments.capture_device or arguments.filmstrip):
+        parser.error("--capture-without-artwork requires --capture-device without --filmstrip")
     with TemporaryDirectory(prefix="silo-chapters-") as directory:
         hls = Path(directory)
         media = arguments.media or HERE.parent / "Resources" / "Demo.mp4"
@@ -359,7 +371,10 @@ def main():
             fixture.filmstrip = arguments.filmstrip
             fixture.storyboard_reads = []
             fixture.sprite_reads = []
+            fixture.manifest_attempts = 0
+            fixture.sprite_attempts = 0
             fixture.capture_device = arguments.capture_device
+            fixture.capture_without_artwork = arguments.capture_without_artwork
             fixture.capture_epoch = 0
             fixture.captures = []
             fixture.storyboard_signatures = {}
@@ -378,7 +393,9 @@ def main():
                     ALTERNATE: (sheet((10, 10, 240), (10, 10, 240)),),
                 }
             variable = "MOONFIN_SILO_CHAPTERS_FIXTURE_URL"
-            if arguments.capture_device and arguments.filmstrip:
+            if arguments.capture_without_artwork:
+                variable = "MOONFIN_SILO_STORYBOARD_DISABLED_FIXTURE_URL"
+            elif arguments.capture_device and arguments.filmstrip:
                 variable = "MOONFIN_SILO_STORYBOARD_STRIP_FIXTURE_URL"
             elif arguments.capture_device:
                 variable = "MOONFIN_SILO_INLINE_STORYBOARD_FIXTURE_URL"

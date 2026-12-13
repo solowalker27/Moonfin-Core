@@ -56,12 +56,15 @@ struct VideoPlaybackTimeLayout: Equatable {
 }
 
 enum VideoTimelineStoryboardMode: String, CaseIterable, Identifiable {
-    case single, strip, full
+    case disabled, single, strip, full
 
     var id: Self { self }
+    var showsPreview: Bool { self != .disabled }
+    var showsCompactOptions: Bool { self == .single || self == .strip }
 
     var title: LocalizedStringResource {
         switch self {
+        case .disabled: LocalizedStringResource("Disabled")
         case .single: LocalizedStringResource("Single Thumbnail")
         case .strip: LocalizedStringResource("Filmstrip")
         case .full: LocalizedStringResource("Full Screen")

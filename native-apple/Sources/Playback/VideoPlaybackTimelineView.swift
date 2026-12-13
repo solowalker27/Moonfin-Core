@@ -74,6 +74,7 @@ struct VideoPlaybackTimelineOverlay: View {
 
     var body: some View {
         let layout = VideoPlaybackTimePreferences(data: data).layout(for: accountID)
+        let previewsEnabled = layout.storyboard.mode.showsPreview
         if layout.isEnabled, isVisible {
             GeometryReader { geometry in
                 let isWide = geometry.size.width > geometry.size.height
@@ -82,8 +83,9 @@ struct VideoPlaybackTimelineOverlay: View {
                 // Reserve space for AVKit's play, rewind, and fast-forward controls in landscape.
                 let sideLane = (geometry.size.width - 390) / 2
                 let width = isWide ? max(144, sideLane - 16) : geometry.size.width - 32
-                VideoPlaybackTimelineView(layout: layout, sample: sample, seek: seek, storyboard: storyboard,
-                                          scrubActions: layout.pauseWhileScrubbing ? scrubActions : nil,
+                VideoPlaybackTimelineView(layout: layout, sample: sample, seek: seek,
+                                          storyboard: previewsEnabled ? storyboard : nil,
+                                          scrubActions: previewsEnabled && layout.pauseWhileScrubbing ? scrubActions : nil,
                                           fullStoryboard: fullStoryboard,
                                           previewAreaHeight: geometry.size.height - topInset - bottomReserve,
                                           onInteraction: onInteraction)
@@ -356,8 +358,6 @@ struct VideoPlaybackTimeSettingsView: View {
                 Toggle("Show Video Timeline", isOn: showTimeline)
                     .accessibilityIdentifier("settings.videoTimeline.enabled")
                 if supportsStoryboardPreviews && showTimeline.wrappedValue {
-                    Toggle("Pause While Scrubbing", isOn: selection(\.pauseWhileScrubbing))
-                        .accessibilityIdentifier("settings.videoTimeline.pauseWhileScrubbing")
                     storyboardControls
                 }
             } footer: {
@@ -385,15 +385,21 @@ struct VideoPlaybackTimeSettingsView: View {
     }
 
     private var storyboardControls: some View {
-        Group {
-            Picker("Trick Play", selection: selection(\.storyboard.mode)) {
+        let mode = selection(\.storyboard.mode)
+        return Group {
+            Picker("Trick Play", selection: mode) {
                 ForEach(VideoTimelineStoryboardMode.allCases) { mode in
                     Text(mode.title).tag(mode)
                 }
             }
             .pickerStyle(.menu)
+            .accessibilityValue(Text(mode.wrappedValue.title))
             .accessibilityIdentifier("settings.videoTimeline.storyboard.mode")
-            if selection(\.storyboard.mode).wrappedValue != .full {
+            if mode.wrappedValue.showsPreview {
+                Toggle("Pause While Scrubbing", isOn: selection(\.pauseWhileScrubbing))
+                    .accessibilityIdentifier("settings.videoTimeline.pauseWhileScrubbing")
+            }
+            if mode.wrappedValue.showsCompactOptions {
                 storyboardPercentage(LocalizedStringResource("Preview Size"), value: selection(\.storyboard.sizePercent),
                                      range: VideoTimelineStoryboardPreferences.sizeRange,
                                      identifier: "settings.videoTimeline.storyboard.size")

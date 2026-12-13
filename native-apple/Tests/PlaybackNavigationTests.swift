@@ -502,4 +502,33 @@ final class PlaybackNavigationTests: XCTestCase {
         XCTAssertEqual(VideoPlaybackTimePreferences(data: restored.data).layout(for: "family"), original)
     }
 
+
+    func testDisabledStoryboardKeepsTimelineAndScopedPreviewChoices() {
+        let data = Data("""
+        {"first":{"enabled":"true","storyboardMode":"full","pauseWhileScrubbing":"true",
+                  "storyboardSizePercent":"60","storyboardDistancePercent":"25","storyboardFollowsPosition":"false",
+                  "aboveCenter":"time"},"second":{"enabled":"true","storyboardMode":"strip"}}
+        """.utf8)
+        var preferences = VideoPlaybackTimePreferences(data: data)
+        let previous = preferences.layout(for: "first")
+        var disabled = previous
+        disabled.storyboard.mode = .disabled
+        XCTAssertFalse(disabled.storyboard.mode.showsPreview)
+        XCTAssertTrue(VideoTimelineStoryboardMode.single.showsPreview)
+        XCTAssertTrue(VideoTimelineStoryboardMode.strip.showsPreview)
+        XCTAssertTrue(VideoTimelineStoryboardMode.full.showsPreview)
+        XCTAssertEqual(MoonbaseVideoTimeChoices(layout: disabled), MoonbaseVideoTimeChoices(layout: previous))
+        preferences.set(disabled, for: "first")
+        var reopened = VideoPlaybackTimePreferences(data: preferences.data)
+        var resumed = reopened.layout(for: "first")
+        XCTAssertEqual(resumed, disabled)
+        XCTAssertTrue(resumed.isEnabled)
+        XCTAssertTrue(resumed.pauseWhileScrubbing)
+        XCTAssertEqual(reopened.layout(for: "second"), preferences.layout(for: "second"))
+        XCTAssertEqual(reopened.layout(for: nil).storyboard.mode, .single)
+        resumed.storyboard.mode = .full
+        reopened.set(resumed, for: "first")
+        XCTAssertEqual(VideoPlaybackTimePreferences(data: reopened.data).layout(for: "first"), previous)
+    }
+
 }

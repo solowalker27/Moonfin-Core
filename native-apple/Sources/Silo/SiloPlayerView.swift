@@ -130,7 +130,7 @@ private struct SiloPlaybackChapterList: View {
     @Environment(\.dismiss) private var dismiss
     let chapters: [PlaybackChapter]
     let clock: VideoPlaybackTimelineSample?
-    let preview: (Double) async -> CGImage?
+    let preview: ((Double) async -> CGImage?)?
     let jump: (Double) -> Void
 
     var body: some View {
@@ -170,7 +170,11 @@ private struct SiloPlaybackChapterList: View {
                 NavigationLink {
                     SiloStoryboardTimelineView(clock: clock, preview: preview, jump: jump)
                 } label: {
-                    Label("Seek Preview", systemImage: "photo")
+                    if preview != nil {
+                        Label("Seek Preview", systemImage: "photo")
+                    } else {
+                        Label("Playback Timeline", systemImage: "clock")
+                    }
                 }
                 .accessibilityIdentifier("silo.playback.timeline")
             }
@@ -181,12 +185,12 @@ private struct SiloPlaybackChapterList: View {
 
 private struct SiloStoryboardTimelineView: View {
     let clock: VideoPlaybackTimelineSample
-    let preview: (Double) async -> CGImage?
+    let preview: ((Double) async -> CGImage?)?
     let jump: (Double) -> Void
     @State private var position: Double
     @State private var thumbnail: CGImage?
 
-    init(clock: VideoPlaybackTimelineSample, preview: @escaping (Double) async -> CGImage?,
+    init(clock: VideoPlaybackTimelineSample, preview: ((Double) async -> CGImage?)?,
          jump: @escaping (Double) -> Void) {
         self.clock = clock
         self.preview = preview
@@ -196,7 +200,7 @@ private struct SiloStoryboardTimelineView: View {
 
     var body: some View {
         List {
-            if let thumbnail {
+            if preview != nil, let thumbnail {
                 Image(thumbnail, scale: 1, label: Text("Seek Preview"))
                     .resizable()
                     .scaledToFit()
@@ -221,7 +225,11 @@ private struct SiloStoryboardTimelineView: View {
             .accessibilityIdentifier("silo.playback.storyboard.jump")
         }
         .navigationTitle("Playback Timeline")
-        .task(id: position) {
+        .task(id: preview == nil ? nil : position) {
+            guard let preview else {
+                thumbnail = nil
+                return
+            }
             do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
             let image = await preview(position)
             guard !Task.isCancelled else { return }
@@ -312,6 +320,7 @@ private struct SiloPlayerView: View {
     @State private var isTimelineDragging = false
     @State private var timelineScrub: (intent: SiloTimelineScrubHold, item: AVPlayerItem, isHolding: Bool)?
     @State private var fullStoryboardFrame: VideoTimelineFullStoryboardFrame?
+    @AppStorage(VideoPlaybackTimePreferences.storageKey) private var videoTimelinePreferences = Data()
     @State private var chapterChoices: (planID: UUID, chapters: [PlaybackChapter])?
     @State private var chapterSelection: ChapterSelection?
     @State private var localSeekError: String?
@@ -747,9 +756,10 @@ private struct SiloPlayerView: View {
         .overlay { videoTimelineOverlay }
         .overlay(alignment: .top) { primarySubtitleDelayPanel }
         .sheet(item: $chapterSelection) { selection in
-            SiloPlaybackChapterList(chapters: selection.chapters, clock: selection.clock, preview: { position in
+            let preview: ((Double) async -> CGImage?)? = storyboardPreviewsEnabled ? { position in
                 await storyboardPreview(at: position, planID: selection.id) { chapterSelection?.id == selection.id }
-            }) { position in
+            } : nil
+            SiloPlaybackChapterList(chapters: selection.chapters, clock: selection.clock, preview: preview) { position in
                 chapterSelection = nil
                 Task { await seekInVideoTimeline(position, for: selection.id) }
             }
@@ -930,7 +940,7 @@ private struct SiloPlayerView: View {
                                selectedSpeed: videoSpeed, onSelectSpeed: selectVideoSpeed)
         #else
         VideoPlayer(player: player) {
-            if let fullStoryboardFrame,
+            if storyboardPreviewsEnabled, let fullStoryboardFrame,
                fullStoryboardFrame.canPresent(on: activePlan?.subtitleRevision, whileDragging: isTimelineDragging && canUseVideoTimeline) {
                 VideoTimelineFullStoryboardCover(image: fullStoryboardFrame.image) {
                     if let scrubID = fullStoryboardFrame.scrubID { holdTimelineScrub(scrubID) }
@@ -983,11 +993,16 @@ private struct SiloPlayerView: View {
         }
     }
 
+    private var storyboardPreviewsEnabled: Bool {
+        VideoPlaybackTimePreferences(data: videoTimelinePreferences).layout(for: automationScope).storyboard.mode.showsPreview
+    }
+
     private func storyboardPreview(at position: Double, planID: UUID, isCurrent: () -> Bool) async -> CGImage? {
-        guard !didClose, isCurrent(), let plan = activePlan, plan.subtitleRevision == planID,
+        guard storyboardPreviewsEnabled, !didClose, isCurrent(), let plan = activePlan, plan.subtitleRevision == planID,
               let playback else { return nil }
         let image = try? await playback.storyboardThumbnail(at: position, for: plan)
-        guard !Task.isCancelled, !didClose, isCurrent(), activePlan?.subtitleRevision == planID else { return nil }
+        guard !Task.isCancelled, storyboardPreviewsEnabled, !didClose, isCurrent(),
+              activePlan?.subtitleRevision == planID else { return nil }
         return image
     }
 
@@ -997,9 +1012,11 @@ private struct SiloPlayerView: View {
         return VideoTimelineStoryboardSource(scope: planID, sourceDuration: plan.sourceDuration, thumbnail: { position in
             await storyboardPreview(at: position, planID: planID) { isTimelineDragging && canUseVideoTimeline }
         }, filmstrip: { positions in
-            guard isTimelineDragging, canUseVideoTimeline, activePlan?.subtitleRevision == planID, let playback else { return [:] }
+            guard storyboardPreviewsEnabled, isTimelineDragging, canUseVideoTimeline,
+                  activePlan?.subtitleRevision == planID, let playback else { return [:] }
             let images = (try? await playback.storyboardFilmstrip(at: positions, for: plan)) ?? [:]
-            guard !Task.isCancelled, isTimelineDragging, canUseVideoTimeline, activePlan?.subtitleRevision == planID else { return [:] }
+            guard !Task.isCancelled, storyboardPreviewsEnabled, isTimelineDragging, canUseVideoTimeline,
+                  activePlan?.subtitleRevision == planID else { return [:] }
             return images
         })
     }
