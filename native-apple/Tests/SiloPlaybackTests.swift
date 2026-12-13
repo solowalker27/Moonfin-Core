@@ -3,6 +3,74 @@ import XCTest
 @testable import MoonfinNative
 
 final class SiloPlaybackTests: XCTestCase {
+    func testIdentifyAnEpisodeAppliesOnlyToItsCanonicalSeriesAndKeepsTheEpisodeOpen() async throws {
+        actor ApplyCount {
+            private(set) var count = 0
+            func record() { count += 1 }
+        }
+        let writes = ApplyCount()
+        let episode = Data(#"{"content_id":"episode-1","type":"episode","title":"The Episode","series_id":"original-series"}"#.utf8)
+        let client = makeClient { request in
+            switch request.url?.path {
+            case "/moon/api/v2/auth/login":
+                return Self.authentication
+            case "/moon/api/v2/profiles/family/verify-pin":
+                XCTAssertEqual(try Self.body(request)["pin"] as? String, "1234")
+                return (Data(#"{"valid":true,"profile_token":"series-proof"}"#.utf8), 200)
+            case "/moon/api/v2/account/me":
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test+token")
+                return (Data(#"{"id":"9","role":"admin","password_change_required":false}"#.utf8), 200)
+            case "/moon/api/v2/profiles":
+                XCTAssertEqual(request.value(forHTTPHeaderField: "X-Profile-Token"), "series-proof")
+                return (Data(#"{"items":[{"id":"family","name":"Family","has_pin":true,"is_primary":true}]}"#.utf8), 200)
+            case "/moon/api/v2/catalog/items/episode-1":
+                return (episode, 200)
+            case "/moon/api/v2/catalog/items/original-series":
+                return (Data(#"{"content_id":"original-series","type":"series","title":"The Series","year":2024}"#.utf8), 200)
+            case "/moon/api/v2/admin/items/original-series/match/search":
+                XCTAssertEqual(request.httpMethod, "POST")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "X-Profile-Token"), "series-proof")
+                let query = try Self.body(request)
+                XCTAssertEqual(Set(query.keys), ["title", "year", "imdb_id"])
+                XCTAssertEqual(query["title"] as? String, "The Series")
+                XCTAssertEqual(query["year"] as? Int, 2024)
+                XCTAssertEqual(query["imdb_id"] as? String, "tt42")
+                return (Data(#"{"candidates":[{"title":"Matched Series","year":2024,"content_type":"series","provider_ids":{"tvdb":"102","imdb":"tt42"},"sources":["tvdb"]}],"truncated":false}"#.utf8), 200)
+            case "/moon/api/v2/admin/items/original-series/match/apply":
+                XCTAssertEqual(request.httpMethod, "POST")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "X-Profile-Id"), "family")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "X-Profile-Token"), "series-proof")
+                let body = try Self.body(request)
+                XCTAssertEqual(Set(body.keys), ["provider_ids"])
+                XCTAssertEqual(body["provider_ids"] as? [String: String], ["tvdb": "102", "imdb": "tt42"])
+                await writes.record()
+                return (Data(#"{"content_id":"new-series","updated":true}"#.utf8), 200)
+            case "/moon/api/v2/catalog/items/new-series":
+                XCTAssertEqual(request.value(forHTTPHeaderField: "X-Profile-Id"), "family")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "X-Profile-Token"), "series-proof")
+                return (Data(#"{"content_id":"new-series","type":"series","title":"New Canonical Series"}"#.utf8), 200)
+            default:
+                return try Self.unexpected(request)
+            }
+        }
+        _ = try await client.signIn(username: "alice", password: "secret")
+        let family = SiloProfile(id: "family", name: "Family", hasPIN: true, isPrimary: true, isChild: false)
+        try await client.selectProfile(family, pin: "1234")
+        let current = await client.activeProfile
+        let profile = try XCTUnwrap(current)
+        let title = try JSONDecoder().decode(SiloTitle.self, from: episode)
+        let identify = SiloIdentifyMatchClient(server: client, openedTitle: title, profile: profile)
+        let target = try await identify.target(isCurrent: { true })
+        XCTAssertEqual(target.id, "original-series")
+        let query = SiloIdentifyQuery(title: "  The Series  ", year: "2024", imdbID: " tt42 ")
+        let candidates = try await identify.search(query, target: target, isCurrent: { true })
+        let selected = try XCTUnwrap(candidates.candidates.first)
+        let result = try await identify.apply(selected, from: query, target: target, isCurrent: { true })
+        guard case .updatedSeries = result else { return XCTFail("An episode route must keep its own identity.") }
+        let applied = await writes.count
+        XCTAssertEqual(applied, 1)
+    }
+
     // Translates the Silo v3 start, stream-auth, progress and stop tests for AVPlayer.
     func testNativePlanPreservesSignedHLSQueryAndReportsSourceTimeline() async throws {
         let requests = PlaybackRequests()

@@ -1491,6 +1491,31 @@ struct SiloCatalogView: View {
 }
 
 struct SiloTitleView: View {
+    private struct VerifiedReplacement {
+        let title: SiloTitle
+        let profile: SiloClient.ProfileIdentity
+        let revision = UUID()
+    }
+
+    let client: SiloClient
+    let summary: SiloTitle
+    let onSessionError: (any Error) -> Bool
+    var seasonContext: SiloSeasonScope? = nil
+    var homeOpening: SiloHomeActivityOpening? = nil
+    @State private var replacement: VerifiedReplacement?
+
+    var body: some View {
+        SiloTitleDetailsView(client: client, summary: replacement?.title ?? summary, onSessionError: onSessionError,
+                             seasonContext: replacement == nil ? seasonContext : nil,
+                             homeOpening: replacement == nil ? homeOpening : nil,
+                             requiredProfile: replacement?.profile) { title, profile in
+            replacement = VerifiedReplacement(title: title, profile: profile)
+        }
+        .id(replacement?.revision)
+    }
+}
+
+private struct SiloTitleDetailsView: View {
     private struct TitleSectionRequest: Equatable {
         let titleID: String
         let profile: SiloClient.ProfileIdentity
@@ -1507,6 +1532,8 @@ struct SiloTitleView: View {
     let onSessionError: (any Error) -> Bool
     var seasonContext: SiloSeasonScope? = nil
     var homeOpening: SiloHomeActivityOpening? = nil
+    let requiredProfile: SiloClient.ProfileIdentity?
+    let onVerifiedReplacement: (SiloTitle, SiloClient.ProfileIdentity) -> Void
     @State private var detail: SiloTitle?
     @State private var detailsProfile: SiloClient.ProfileIdentity?
     @State private var detailRevision = 0
@@ -1530,6 +1557,7 @@ struct SiloTitleView: View {
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @State private var itemAdministrationAccess: TitleSectionRequest?
     @State private var showingArtwork = false
+    @State private var showingIdentify = false
     @State private var showingMetadataRefresh = false
     @State private var showingAddToCollection = false
 
@@ -1590,6 +1618,12 @@ struct SiloTitleView: View {
                         showingMetadataRefresh = true
                     }
                     .accessibilityIdentifier("silo.metadata.refresh")
+                    if let detail, SiloIdentifyMatchClient.canIdentify(detail) {
+                        Button(detail.kind == .episode ? "Identify Series" : "Identify Match", systemImage: "magnifyingglass") {
+                            showingIdentify = true
+                        }
+                        .accessibilityIdentifier("silo.identify.open")
+                    }
                 }
                 collectionMembershipSection
                 if let detail, let detailsProfile, !detail.credits.isEmpty {
@@ -1666,6 +1700,13 @@ struct SiloTitleView: View {
             if let request = itemAdministrationAccess, request == itemAdministrationRequest, let detail {
                 SiloMetadataRefreshView(client: client, title: detail, profile: request.profile,
                                         isCurrent: { request == itemAdministrationRequest })
+            }
+        }
+        .sheet(isPresented: $showingIdentify) {
+            if let request = itemAdministrationAccess, request == itemAdministrationRequest, let detail {
+                let identify = SiloIdentifyMatchClient(server: client, openedTitle: detail, profile: request.profile)
+                SiloIdentifyMatchView(client: identify, isCurrent: { request == itemAdministrationRequest },
+                                      onVerifiedReplacement: onVerifiedReplacement)
             }
         }
         .task(id: itemAdministrationRequest) {
@@ -2028,6 +2069,7 @@ struct SiloTitleView: View {
         defer { loading = false }
         do {
             guard let profile = await client.activeProfile else { throw SiloClientError.profileRequired }
+            guard requiredProfile == nil || requiredProfile == profile else { throw CancellationError() }
             if detailsProfile != profile {
                 trackSelection = PlaybackTrackSelection()
                 selectedFileID = nil

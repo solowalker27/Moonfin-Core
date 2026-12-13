@@ -7,6 +7,102 @@ import UIKit
 
 final class SiloPlaybackUITests: XCTestCase {
     @MainActor
+    func testSiloIdentifyConfirmsExactProviderIDsAndFollowsOnlyAnAuthorizedReplacement() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_IDENTIFY_FIXTURE_URL"],
+              let address = URL(string: input), address.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated Silo Identify Match fixture.")
+        }
+        continueAfterFailure = false
+        let app = signIntoCredentialFixture(at: address)
+        tap(app.buttons["silo.library.1"])
+        tap(app.buttons["silo.title.movie-fixture"])
+        let identify = app.buttons["silo.identify.open"]
+        XCTAssertTrue(identify.waitForExistence(timeout: 12), "The primary Silo administrator needs Identify Match.")
+
+        struct Receipt: Decodable {
+            struct Choice: Codable, Equatable {
+                let providerIDs: [String: String]
+                enum CodingKeys: String, CodingKey { case providerIDs = "provider_ids" }
+            }
+            let applies: [Choice]
+            let readback: [[String]]
+            let rejected: [String]
+        }
+
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/identify-receipt"))
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func change(_ state: String) async throws {
+            let (_, response) = try await URLSession.shared.data(
+                from: address.appendingPathComponent("fixture/identify-state/\(state)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        }
+        func selectMatch() {
+            let candidate = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@",
+                "silo.identify.candidate", "Exact Provider Result")).firstMatch
+            XCTAssertTrue(candidate.waitForExistence(timeout: 10))
+            let wrongKind = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@",
+                "silo.identify.candidate", "Wrong Content Type")).firstMatch
+            XCTAssertFalse(wrongKind.exists)
+            tap(candidate)
+            XCTAssertTrue(app.alerts["Apply Match?"].waitForExistence(timeout: 10))
+        }
+        func applyMatch() {
+            tap(app.alerts["Apply Match?"].buttons["Apply Match"])
+        }
+        func expectNoWrite() async throws {
+            XCTAssertTrue(app.alerts["Couldn’t Identify Title"].waitForExistence(timeout: 10))
+            let observed = try await receipt()
+            XCTAssertTrue(observed.applies.isEmpty)
+            tap(app.alerts.buttons["OK"])
+        }
+
+        tap(identify)
+        tap(app.buttons["silo.identify.search"])
+        selectMatch()
+        tap(app.alerts["Apply Match?"].buttons["Cancel"])
+        let cancelled = try await receipt()
+        XCTAssertTrue(cancelled.applies.isEmpty)
+        selectMatch()
+        try await change("replace-candidate")
+        applyMatch()
+        try await expectNoWrite()
+
+        tap(app.buttons["silo.identify.search"])
+        selectMatch()
+        try await change("deny-role")
+        applyMatch()
+        try await expectNoWrite()
+        try await change("allow-role")
+        selectMatch()
+        applyMatch()
+        let kept = app.alerts["Match Applied"]
+        XCTAssertTrue(kept.waitForExistence(timeout: 10))
+        XCTAssertTrue(kept.staticTexts["Moonfin couldn’t verify the updated title. The original title remains open."].exists)
+        tap(kept.buttons["Done"])
+        XCTAssertTrue(app.navigationBars["Fixture Movie"].waitForExistence(timeout: 12))
+        XCTAssertFalse(app.staticTexts["Unverified Decoy"].exists)
+        let unverified = try await receipt()
+        XCTAssertEqual(unverified.readback, [["movie-tmdb-unverified"]], "Read only the returned ID. Do not fall back to another title.")
+
+        try await change("restore-readback")
+        tap(identify)
+        tap(app.buttons["silo.identify.search"])
+        selectMatch()
+        applyMatch()
+        XCTAssertTrue(app.navigationBars["Verified Rematched Movie"].waitForExistence(timeout: 12))
+        XCTAssertTrue(app.buttons["silo.play"].exists)
+        let verified = try await receipt()
+        let choice = Receipt.Choice(providerIDs: ["tmdb": "9812", "imdb": "tt0295701"])
+        XCTAssertEqual(verified.applies, [choice, choice])
+        XCTAssertEqual(verified.readback.first?.first, "movie-tmdb-unverified")
+        XCTAssertEqual(verified.readback.last?.first, "movie-tmdb-9812")
+        XCTAssertTrue(verified.readback.last?.allSatisfy { $0 == "movie-tmdb-9812" } == true)
+        XCTAssertTrue(verified.rejected.isEmpty)
+    }
+
+    @MainActor
     func testSiloRefreshQueuesOnlyTheConfirmedModeWithFreshAdministratorAndTitle() async throws {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_REFRESH_FIXTURE_URL"],
               let address = URL(string: input), address.host() == "127.0.0.1" else {

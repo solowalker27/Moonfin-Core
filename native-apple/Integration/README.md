@@ -137,6 +137,8 @@ The signed tests seek across Plex parts on the whole-title clock, distinguish pa
 
 ## Silo contract fixtures
 
+Run `python3 native-apple/Integration/run-silo-identify-fixture.py --port 0` and set `TEST_RUNNER_MOONFIN_SILO_IDENTIFY_FIXTURE_URL` to the printed address for `SiloPlaybackUITests/testSiloIdentifyConfirmsExactProviderIDsAndFollowsOnlyAnAuthorizedReplacement`. The fixture verifies primary-profile scope, exact source provider IDs, no apply after cancellation, stale results or denied permission, and authorized readback of the acknowledged replacement ID before opening it.
+
 Run `python3 native-apple/Integration/run-silo-refresh-fixture.py --port 0` and set `TEST_RUNNER_MOONFIN_SILO_REFRESH_FIXTURE_URL` to the printed address for `SiloPlaybackUITests/testSiloRefreshQueuesOnlyTheConfirmedModeWithFreshAdministratorAndTitle`. The fixture verifies Quick and Complete payloads for the primary PIN-protected profile, zero writes on cancellation or stale authority or title, and a queued-job acknowledgment only for the documented HTTP 202.
 
 Run `python3 native-apple/Integration/run-silo-artwork-fixture.py --port 0` and set `TEST_RUNNER_MOONFIN_SILO_ARTWORK_FIXTURE_URL` to its printed address for `SiloPlaybackUITests/testSiloPrimaryAdministratorAppliesOnlyFreshCanonicalArtwork`. The disposable fixture verifies the primary profile’s PIN scope, a paginated exact provider choice, credential-free preview, and zero writes after cancellation, artwork replacement, role revocation, or a canonical title-type change.
