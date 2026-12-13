@@ -70,9 +70,14 @@ actor SiloClient {
         let seriesID: String
     }
 
-    private enum MovieRequestAttempt {
+    private struct RequestKey: Hashable {
+        let titleID: SiloRequestTitle.ID
+        let selection: SiloRequestSelection
+    }
+
+    private enum RequestAttempt {
         case submitting
-        case received(ProfileIdentity, SiloMovieRequestReceipt)
+        case received(ProfileIdentity, SiloRequestReceipt)
         case uncertain(any Error)
     }
 
@@ -87,7 +92,7 @@ actor SiloClient {
     private var playbackAutomation: (profile: ProfileIdentity, scope: String)?
     private var refreshTask: Task<SiloCredentials, Error>?
     private var searchCapabilities: (SearchCapabilities, Date)?
-    private var movieRequests: [SiloRequestTitle.ID: MovieRequestAttempt] = [:]
+    private var requests: [RequestKey: RequestAttempt] = [:]
     private var deviceChallenge: SiloDeviceChallenge?
     private var pollingChallengeID: UUID?
 
@@ -819,7 +824,7 @@ actor SiloClient {
 
     private func resetSession() {
         loginGeneration = UUID()
-        movieRequests.removeAll()
+        requests.removeAll()
         tokens = nil
         persistence = nil
         deviceChallenge = nil
@@ -936,24 +941,51 @@ actor SiloClient {
 }
 
 extension SiloClient {
-    func needsMovieRequestStatusCheck(_ id: SiloRequestTitle.ID, forProfile profile: ProfileIdentity) -> Bool {
-        guard activeProfile == profile, case .uncertain = movieRequests[id] else { return false }
-        return true
+    func pendingRequestStatus(_ id: SiloRequestTitle.ID, forProfile profile: ProfileIdentity) -> SiloRequestSelection? {
+        guard activeProfile == profile else { return nil }
+        return requests.first { key, attempt in
+            guard key.titleID == id, case .uncertain = attempt else { return false }
+            return true
+        }?.key.selection
     }
 
-    func submitMovieRequest(_ id: SiloRequestTitle.ID, forProfile profile: ProfileIdentity) async throws -> SiloMovieRequestReceipt {
-        guard id.kind == .movie, id.tmdbID > 0 else { throw SiloClientError.invalidItem }
+    func checkRequestStatus(_ id: SiloRequestTitle.ID, forProfile profile: ProfileIdentity) async throws -> SiloRequestReceipt? {
+        guard activeProfile == profile else { throw CancellationError() }
+        guard let selection = pendingRequestStatus(id, forProfile: profile) else { return nil }
+        let key = RequestKey(titleID: id, selection: selection)
+        let detail = try await requestTitle(id, forProfile: profile)
+        guard let receipt = detail.viewerRequest(matching: selection) else { return nil }
+        if case .uncertain = requests[key] { requests[key] = .received(profile, receipt) }
+        return receipt
+    }
+
+    func submitMovieRequest(_ id: SiloRequestTitle.ID, forProfile profile: ProfileIdentity) async throws -> SiloRequestReceipt {
+        try await submitRequest(id, selection: .movie, forProfile: profile)
+    }
+
+    func submitSeriesRequest(_ id: SiloRequestTitle.ID, seasons: Set<Int>, forProfile profile: ProfileIdentity) async throws -> SiloRequestReceipt {
+        guard !seasons.isEmpty, seasons.allSatisfy({ $0 > 0 }) else { throw SiloClientError.invalidItem }
+        return try await submitRequest(id, selection: .series(seasons), forProfile: profile)
+    }
+
+    private func submitRequest(_ id: SiloRequestTitle.ID, selection: SiloRequestSelection,
+                               forProfile profile: ProfileIdentity) async throws -> SiloRequestReceipt {
+        guard id.kind == selection.kind, id.tmdbID > 0 else { throw SiloClientError.invalidItem }
         guard activeProfile == profile else { throw CancellationError() }
         try Task.checkCancellation()
         let generation = loginGeneration
-        let previous = movieRequests[id]
-        if case .submitting = previous { throw SiloMovieRequestError.inProgress }
-        movieRequests[id] = .submitting
+        let key = RequestKey(titleID: id, selection: selection)
+        let attempts = requests.filter { $0.key.titleID == id }
+        for attempt in attempts.values {
+            if case .submitting = attempt { throw SiloRequestSubmissionError.inProgress }
+        }
+        let previous = attempts[key]
+        requests[key] = .submitting
         var outcome = previous
-        defer { if generation == loginGeneration { movieRequests[id] = outcome } }
+        defer { if generation == loginGeneration { requests[key] = outcome } }
 
         let detail = try await requestTitle(id, forProfile: profile)
-        if let receipt = detail.viewerMovieRequest {
+        if let receipt = detail.viewerRequest(matching: selection) {
             outcome = .received(profile, receipt)
             return receipt
         }
@@ -961,20 +993,21 @@ extension SiloClient {
         case .received(let owner, let receipt) where owner == profile:
             return receipt
         case .received:
-            throw SiloMovieRequestError.unconfirmed("")
+            throw SiloRequestSubmissionError.unconfirmed("")
         case .uncertain(let error):
             throw error
         case .submitting, nil:
             break
         }
+        try checkOtherRequests(attempts, proposed: key, detail: detail, forProfile: profile)
 
-        let body = try detail.movieRequestBody()
-        outcome = .uncertain(SiloMovieRequestError.unconfirmed(""))
+        let body = try detail.requestBody(for: selection)
+        outcome = .uncertain(SiloRequestSubmissionError.unconfirmed(""))
         do {
             let data = try await send(["requests"], method: "POST", body: body, retryUnauthorized: false,
                                       expectingStatus: 201, forProfile: profile)
-            let receipt = try JSONDecoder().decode(SiloMovieRequestReceipt.self, from: data)
-            guard receipt.titleID == id else { throw SiloClientError.invalidResponse }
+            let receipt = try JSONDecoder().decode(SiloRequestReceipt.self, from: data)
+            guard receipt.titleID == id, receipt.seasons == selection.seasonNumbers else { throw SiloClientError.invalidResponse }
             outcome = .received(profile, receipt)
             return receipt
         } catch is CancellationError {
@@ -990,10 +1023,10 @@ extension SiloClient {
             if let serverError = error as? SiloClientError, case .http(409) = serverError {
                 failure = serverError
             } else {
-                failure = SiloMovieRequestError.unconfirmed(error.localizedDescription)
+                failure = SiloRequestSubmissionError.unconfirmed(error.localizedDescription)
             }
             outcome = .uncertain(failure)
-            if let receipt = try await reconcileMovieRequest(id, forProfile: profile) {
+            if let receipt = try await reconcileRequest(key, forProfile: profile) {
                 outcome = .received(profile, receipt)
                 return receipt
             }
@@ -1001,9 +1034,25 @@ extension SiloClient {
         }
     }
 
-    private func reconcileMovieRequest(_ id: SiloRequestTitle.ID, forProfile profile: ProfileIdentity) async throws -> SiloMovieRequestReceipt? {
+    private func checkOtherRequests(_ attempts: [RequestKey: RequestAttempt], proposed: RequestKey,
+                                    detail: SiloRequestTitle, forProfile profile: ProfileIdentity) throws {
+        for (key, attempt) in attempts where key != proposed {
+            switch attempt {
+            case .uncertain(let error):
+                guard let receipt = detail.viewerRequest(matching: key.selection) else { throw error }
+                requests[key] = .received(profile, receipt)
+            case .received, .submitting:
+                break
+            }
+            guard key.selection.seasonNumbers.isDisjoint(with: proposed.selection.seasonNumbers) else {
+                throw SiloRequestSubmissionError.unavailable(proposed.selection.kind)
+            }
+        }
+    }
+
+    private func reconcileRequest(_ key: RequestKey, forProfile profile: ProfileIdentity) async throws -> SiloRequestReceipt? {
         do {
-            return try await requestTitle(id, forProfile: profile).viewerMovieRequest
+            return try await requestTitle(key.titleID, forProfile: profile).viewerRequest(matching: key.selection)
         } catch is CancellationError {
             throw CancellationError()
         } catch SiloClientError.pinRequired {

@@ -21,6 +21,11 @@ MOVIE_PAYLOAD = {
     "poster_path": "/heat.jpg", "backdrop_path": "/heat-backdrop.jpg",
 }
 MOVIE_REQUEST_ID = "7390012345678901234"
+SERIES_PAYLOAD = {"media_type": "series", "tmdb_id": 949, "title": "Heat: The Series", "year": 2022,
+                  "tvdb_id": 371980, "overview": "Details of the exact series."}
+SERIES_REQUEST_ID = "7390012345678901235"
+SERIES_SEASONS = [(0, "missing", False), (1, "available", False), (2, "missing", False),
+                  (3, "missing", True), (4, "partial", False), (5, "missing", False), (7, "unknown", False)]
 
 
 class RequestsFixture(BASE["Fixture"]):
@@ -57,6 +62,8 @@ class RequestsFixture(BASE["Fixture"]):
                 ]})
         if route.path == "/api/v2/requests/detail/series/949" and not query:
             state["details"].append("series:949")
+            if self.server.series_submission:
+                return self.series_detail()
             return self.json(SERIES)
         if route.path == "/api/v2/requests/detail/movie/949" and not query and self.server.movie_submission:
             state["details"].append("movie:949")
@@ -67,6 +74,15 @@ class RequestsFixture(BASE["Fixture"]):
         state["rejections"] += 1
         return self.json({"code": "unexpected_requests_call"}, 422)
 
+    def series_detail(self):
+        selected = self.server.requested_seasons
+        seasons = [dict(season_number=number, availability=availability, requested=requested or number in selected)
+                   for number, availability, requested in SERIES_SEASONS]
+        request = {"requestable": not selected}
+        if selected:
+            request.update(request_id=SERIES_REQUEST_ID, state="pending", requested_by_viewer=True, seasons=selected)
+        return self.json({**SERIES_PAYLOAD, "request": request, "seasons": seasons, "library_content_id": "owned-partially"})
+
     def do_POST(self):
         path = urlsplit(self.path).path
         if path == "/fixture/deny-requests":
@@ -75,6 +91,8 @@ class RequestsFixture(BASE["Fixture"]):
                 return self.response(204, b"", "text/plain")
         if path == "/api/v2/requests" and self.server.movie_submission:
             return self.submit_movie()
+        if path == "/api/v2/requests" and self.server.series_submission:
+            return self.submit_series()
         if path == "/api/v2/requests" or path.startswith("/api/v2/requests/"):
             with self.server.requests_lock:
                 self.server.requests_state["writes"] += 1
@@ -97,23 +115,46 @@ class RequestsFixture(BASE["Fixture"]):
                 return self.json({"code": "conflict"}, 409)
             self.server.movie_requested = True
         if self.server.lose_response:
-            # Store the request, then interrupt a response whose headers already arrived.
-            self.send_response(201)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", "160")
-            self.end_headers()
-            self.wfile.write(b"{")
-            self.wfile.flush()
-            self.close_connection = True
-            self.connection.shutdown(socket.SHUT_RDWR)
-            return
+            return self.interrupt_response()
         return self.json({**MOVIE, "id": MOVIE_REQUEST_ID, "state": "pending"}, 201)
+
+    def submit_series(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+        state = self.server.requests_state
+        with self.server.requests_lock:
+            state["writes"] += 1
+            if not self.has_profile() or self.headers.get("X-Profile-Id") != "fixture-family" or not self.server.requests_allowed:
+                state["rejections"] += 1
+                return self.json({"code": "permission_denied"}, 403)
+            if body != {**SERIES_PAYLOAD, "seasons": [2, 5]} or state["details"].count("series:949") < 2:
+                state["rejections"] += 1
+                return self.json({"code": "unverified_seasons"}, 422)
+            if self.server.requested_seasons:
+                state["rejections"] += 1
+                return self.json({"code": "conflict"}, 409)
+            self.server.requested_seasons = body["seasons"]
+            state["requestedSeasons"] = self.server.requested_seasons
+        if self.server.lose_response:
+            return self.interrupt_response()
+        return self.json({**SERIES, "id": SERIES_REQUEST_ID, "state": "pending", "seasons": body["seasons"]}, 201)
+
+    def interrupt_response(self):
+        # Store the request, then interrupt a response whose headers already arrived.
+        self.send_response(201)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", "160")
+        self.end_headers()
+        self.wfile.write(b"{")
+        self.wfile.flush()
+        self.close_connection = True
+        self.connection.shutdown(socket.SHUT_RDWR)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--movie-submission", action="store_true")
+    parser.add_argument("--series-submission", action="store_true")
     parser.add_argument("--lose-response", action="store_true")
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", args.port), RequestsFixture) as server:
@@ -121,6 +162,8 @@ def main():
         server.requests_allowed = True
         server.movie_submission = args.movie_submission
         server.movie_requested = False
+        server.series_submission = args.series_submission
+        server.requested_seasons = []
         server.lose_response = args.lose_response
         server.requests_state = dict(statusChecks=0, searchPages=[], details=[], rejections=0, writes=0)
         server.enable_subtitles = False

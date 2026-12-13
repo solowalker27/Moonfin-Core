@@ -1,9 +1,53 @@
 import Foundation
 
-struct SiloRequestTitle: Decodable, Identifiable, Sendable {
-    enum Kind: String, Decodable, Sendable {
-        case movie, series
+enum SiloRequestSelection: Hashable, Sendable {
+    case movie
+    case series(Set<Int>)
+
+    var kind: SiloRequestTitle.Kind {
+        switch self {
+        case .movie: .movie
+        case .series: .series
+        }
     }
+
+    var seasonNumbers: Set<Int> {
+        switch self {
+        case .movie: []
+        case .series(let seasons): seasons
+        }
+    }
+}
+
+struct SiloRequestSeason: Decodable, Identifiable, Sendable {
+    enum State: Int, Sendable { case requestable, unavailable, requested, partlyOwned, owned }
+
+    let number: Int
+    let state: State
+    var id: Int { number }
+
+    private enum CodingKeys: String, CodingKey { case number = "season_number", availability, requested }
+
+    init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        number = try fields.decode(Int.self, forKey: .number)
+        guard number > 0 else {
+            throw DecodingError.dataCorruptedError(forKey: .number, in: fields, debugDescription: "Missing valid Silo season number.")
+        }
+        let availability = try? fields.decode(String.self, forKey: .availability)
+        let requested = try fields.decodeIfPresent(Bool.self, forKey: .requested) ?? false
+        switch availability {
+        case "available": state = .owned
+        case "partial", "partially_available": state = .partlyOwned
+        case _ where requested: state = .requested
+        case "missing": state = .requestable
+        default: state = .unavailable
+        }
+    }
+}
+
+struct SiloRequestTitle: Decodable, Identifiable, Sendable {
+    enum Kind: String, Decodable, Sendable { case movie, series }
 
     struct ID: Decodable, Hashable, Sendable {
         let kind: Kind
@@ -39,9 +83,10 @@ struct SiloRequestTitle: Decodable, Identifiable, Sendable {
         let requestable: Bool
         let requestedByViewer: Bool
         let requestID: String?
+        let seasons: Set<Int>?
 
         enum CodingKeys: String, CodingKey {
-            case state, requestable, requestedByViewer = "requested_by_viewer", requestID = "request_id"
+            case state, requestable, requestedByViewer = "requested_by_viewer", requestID = "request_id", seasons
         }
 
         init(from decoder: any Decoder) throws {
@@ -50,7 +95,14 @@ struct SiloRequestTitle: Decodable, Identifiable, Sendable {
             requestable = (try? fields.decode(Bool.self, forKey: .requestable)) == true
             requestedByViewer = (try? fields.decode(Bool.self, forKey: .requestedByViewer)) == true
             requestID = (try? fields.identifier(forKey: .requestID)).flatMap(validatedSiloRequestID)
+            seasons = (try? fields.decode([Int].self, forKey: .seasons)).flatMap(validatedSeasonNumbers)
         }
+    }
+
+    private struct SeasonEntry: Decodable {
+        let season: SiloRequestSeason?
+
+        init(from decoder: any Decoder) throws { season = try? SiloRequestSeason(from: decoder) }
     }
 
     let id: ID
@@ -59,6 +111,8 @@ struct SiloRequestTitle: Decodable, Identifiable, Sendable {
     let year: Int?
     let requestStatus: Status?
     let isInLibrary: Bool
+    let seasons: [SiloRequestSeason]
+    private let isFullyAvailable: Bool
     private let request: Request?
     private let imdbID: String?
     private let tvdbID: Int?
@@ -67,29 +121,45 @@ struct SiloRequestTitle: Decodable, Identifiable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case libraryContentID = "library_content_id"
-        case title, overview, year, request, availability
+        case title, overview, year, request, availability, seasons
         case imdbID = "imdb_id", tvdbID = "tvdb_id", posterPath = "poster_path", backdropPath = "backdrop_path"
     }
 
     var canRequestMovie: Bool {
         guard id.kind == .movie, !isInLibrary, request?.requestable == true,
-              viewerMovieRequest == nil else { return false }
+              viewerRequest(matching: .movie) == nil else { return false }
         switch requestStatus {
         case .pending, .approved, .processing, .available, .partiallyAvailable: return false
         case .declined, .cancelled, .failed, nil: return true
         }
     }
 
-    var viewerMovieRequest: SiloMovieRequestReceipt? {
-        guard id.kind == .movie, let request, request.requestedByViewer,
-              let requestID = request.requestID, let status = request.state else { return nil }
-        return SiloMovieRequestReceipt(titleID: id, requestID: requestID, status: status)
+    var eligibleSeasonNumbers: Set<Int> {
+        Set(seasons.lazy.filter { $0.state == .requestable }.map(\.number))
     }
 
-    func movieRequestBody() throws -> Data {
-        guard canRequestMovie else { throw SiloMovieRequestError.unavailable }
+    var canRequestSeries: Bool {
+        id.kind == .series && !isFullyAvailable && request?.requestable == true && !eligibleSeasonNumbers.isEmpty
+    }
+
+    func viewerRequest(matching selection: SiloRequestSelection) -> SiloRequestReceipt? {
+        guard id.kind == selection.kind, let request, request.requestedByViewer,
+              let requestID = request.requestID, let status = request.state else { return nil }
+        if case .series(let selected) = selection, request.seasons != selected { return nil }
+        return SiloRequestReceipt(titleID: id, requestID: requestID, status: status, seasons: selection.seasonNumbers)
+    }
+
+    func requestBody(for selection: SiloRequestSelection) throws -> Data {
+        switch selection {
+        case .movie:
+            guard canRequestMovie else { throw SiloRequestSubmissionError.unavailable(.movie) }
+        case .series(let selected):
+            guard canRequestSeries, !selected.isEmpty, selected.isSubset(of: eligibleSeasonNumbers) else {
+                throw SiloRequestSubmissionError.unavailable(.series)
+            }
+        }
         struct Payload: Encodable {
-            let mediaType = "movie"
+            let mediaType: String
             let tmdbID: Int
             let tvdbID: Int?
             let imdbID: String?
@@ -98,15 +168,16 @@ struct SiloRequestTitle: Decodable, Identifiable, Sendable {
             let overview: String?
             let posterPath: String?
             let backdropPath: String?
+            let seasons: [Int]?
 
             enum CodingKeys: String, CodingKey {
                 case mediaType = "media_type", tmdbID = "tmdb_id", tvdbID = "tvdb_id", imdbID = "imdb_id"
-                case title, year, overview, posterPath = "poster_path", backdropPath = "backdrop_path"
+                case title, year, overview, posterPath = "poster_path", backdropPath = "backdrop_path", seasons
             }
         }
-        return try JSONEncoder().encode(Payload(tmdbID: id.tmdbID, tvdbID: tvdbID, imdbID: imdbID,
-            title: title, year: year.flatMap { $0 > 0 ? $0 : nil }, overview: overview,
-            posterPath: posterPath, backdropPath: backdropPath))
+        return try JSONEncoder().encode(Payload(mediaType: id.kind.rawValue, tmdbID: id.tmdbID, tvdbID: tvdbID, imdbID: imdbID,
+            title: title, year: year.flatMap { $0 > 0 ? $0 : nil }, overview: overview, posterPath: posterPath,
+            backdropPath: backdropPath, seasons: id.kind == .series ? selection.seasonNumbers.sorted() : nil))
     }
 
     init(from decoder: any Decoder) throws {
@@ -125,45 +196,58 @@ struct SiloRequestTitle: Decodable, Identifiable, Sendable {
         backdropPath = try? fields.decode(String.self, forKey: .backdropPath)
         request = try? fields.decode(Request.self, forKey: .request)
         isInLibrary = fields.contains(.libraryContentID) && (try? fields.decodeNil(forKey: .libraryContentID)) == false
-        if (try? fields.decode(Status.self, forKey: .availability)) == .available {
-            requestStatus = .available
-        } else {
-            requestStatus = request?.state
-        }
+        isFullyAvailable = (try? fields.decode(Status.self, forKey: .availability)) == .available
+        requestStatus = isFullyAvailable ? .available : request?.state
+        let reported = (try? fields.decode([SeasonEntry].self, forKey: .seasons)) ?? []
+        let indexed = Dictionary(reported.compactMap(\.season).map { ($0.number, $0) }, uniquingKeysWith: {
+            $0.state.rawValue >= $1.state.rawValue ? $0 : $1
+        })
+        seasons = indexed.values.sorted { $0.number < $1.number }
     }
 }
 
-struct SiloMovieRequestReceipt: Decodable, Equatable, Sendable {
+struct SiloRequestReceipt: Decodable, Equatable, Sendable {
     let titleID: SiloRequestTitle.ID
     let requestID: String
     let status: SiloRequestTitle.Status
+    let seasons: Set<Int>
 
-    private enum CodingKeys: String, CodingKey { case id, state }
+    private enum CodingKeys: String, CodingKey { case id, state, seasons }
 
-    init(titleID: SiloRequestTitle.ID, requestID: String, status: SiloRequestTitle.Status) {
+    init(titleID: SiloRequestTitle.ID, requestID: String, status: SiloRequestTitle.Status, seasons: Set<Int>) {
         self.titleID = titleID
         self.requestID = requestID
         self.status = status
+        self.seasons = seasons
     }
 
     init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         titleID = try SiloRequestTitle.ID(from: decoder)
-        guard titleID.kind == .movie, let requestID = validatedSiloRequestID(try fields.identifier(forKey: .id)) else {
+        guard let requestID = validatedSiloRequestID(try fields.identifier(forKey: .id)) else {
             throw SiloClientError.invalidResponse
         }
         self.requestID = requestID
         status = try fields.decode(SiloRequestTitle.Status.self, forKey: .state)
+        if titleID.kind == .series {
+            guard let seasons = validatedSeasonNumbers(try fields.decode([Int].self, forKey: .seasons)) else {
+                throw SiloClientError.invalidResponse
+            }
+            self.seasons = seasons
+        } else {
+            seasons = []
+        }
     }
 }
 
-enum SiloMovieRequestError: LocalizedError {
-    case unavailable, inProgress, unconfirmed(String)
+enum SiloRequestSubmissionError: LocalizedError {
+    case unavailable(SiloRequestTitle.Kind), inProgress, unconfirmed(String)
 
     var errorDescription: String? {
         switch self {
-        case .unavailable: "This movie is unavailable to request through Silo."
-        case .inProgress: "A request for this movie is already in progress."
+        case .unavailable(.movie): "This movie is unavailable to request through Silo."
+        case .unavailable(.series): "The selected seasons are unavailable to request through Silo."
+        case .inProgress: "A request for this title is already in progress."
         case .unconfirmed(let reason): "Moonfin couldn’t confirm whether Silo received the request. \(reason)"
         }
     }
@@ -172,6 +256,11 @@ enum SiloMovieRequestError: LocalizedError {
 private func validatedSiloRequestID(_ value: String) -> String? {
     guard value.utf8.allSatisfy({ (48...57).contains($0) }), (UInt64(value) ?? 0) > 0 else { return nil }
     return value
+}
+
+private func validatedSeasonNumbers(_ values: [Int]) -> Set<Int>? {
+    guard !values.isEmpty, values.allSatisfy({ $0 > 0 }) else { return nil }
+    return Set(values)
 }
 
 struct SiloRequestsPage: Decodable, Sendable {

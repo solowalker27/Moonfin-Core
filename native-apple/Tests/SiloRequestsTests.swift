@@ -216,8 +216,8 @@ extension SiloRequestsTests {
         }
         let calls = await transport.calls
         XCTAssertEqual(calls.filter { $0 == "POST" }.count, 1)
-        let needsStatus = await client.needsMovieRequestStatusCheck(movie, forProfile: profile)
-        XCTAssertTrue(needsStatus)
+        let needsStatus = await client.pendingRequestStatus(movie, forProfile: profile)
+        XCTAssertEqual(needsStatus, .movie)
     }
 
     func testUnresolvedDeliveryDoesNotUseASecondPostToCheckStatus() async throws {
@@ -227,12 +227,12 @@ extension SiloRequestsTests {
             do {
                 _ = try await client.submitMovieRequest(movie, forProfile: profile)
                 XCTFail("There is no verified receipt for this viewer.")
-            } catch SiloMovieRequestError.unconfirmed(_) {}
+            } catch SiloRequestSubmissionError.unconfirmed(_) {}
         }
         let calls = await transport.calls
         XCTAssertEqual(calls.filter { $0 == "POST" }.count, 1)
-        let needsStatus = await client.needsMovieRequestStatusCheck(movie, forProfile: profile)
-        XCTAssertTrue(needsStatus)
+        let needsStatus = await client.pendingRequestStatus(movie, forProfile: profile)
+        XCTAssertEqual(needsStatus, .movie)
     }
 
     func testDefinitiveErrorPreservesTheHTTPStatusWithoutRetryOrSuccess() async throws {
@@ -244,8 +244,8 @@ extension SiloRequestsTests {
         } catch SiloClientError.http(422) {}
         let calls = await transport.calls
         XCTAssertEqual(calls, ["status", "detail", "POST"])
-        let needsStatus = await client.needsMovieRequestStatusCheck(movie, forProfile: profile)
-        XCTAssertFalse(needsStatus)
+        let needsStatus = await client.pendingRequestStatus(movie, forProfile: profile)
+        XCTAssertNil(needsStatus)
     }
 
     func testMovieRequestRequiresCurrentCapabilityExactKindAndExplicitRequestability() async throws {
@@ -277,7 +277,7 @@ extension SiloRequestsTests {
         do {
             _ = try await client.submitMovieRequest(movie, forProfile: profile)
             XCTFail("A second call cannot post while the original submission is in progress.")
-        } catch SiloMovieRequestError.inProgress {}
+        } catch SiloRequestSubmissionError.inProgress {}
         await transport.releasePost()
         let result = try await first.value
         XCTAssertEqual(result.requestID, "7390012345678901234")
@@ -383,4 +383,155 @@ private actor SiloMovieRequestTransport {
     }
 
     private func json(_ value: String, status: Int = 200) -> (Data, Int) { (Data(value.utf8), status) }
+}
+
+extension SiloRequestsTests {
+    func testSeriesRequestUsesOnlyReportedEligibleSeasonNumbers() async throws {
+        let transport = SiloSeriesRequestTransport(mode: .created)
+        let (client, profile) = try await seriesSession(transport)
+        let detail = try await client.requestTitle(series, forProfile: profile)
+        XCTAssertEqual(detail.seasons.map(\.number), [1, 2, 3, 4, 5, 7, 8])
+        XCTAssertEqual(detail.seasons.map(\.state), [.owned, .requestable, .requested, .partlyOwned, .requestable, .unavailable, .requestable])
+        XCTAssertEqual(detail.eligibleSeasonNumbers, [2, 5, 8])
+        XCTAssertTrue(detail.canRequestSeries)
+        XCTAssertFalse(detail.canRequestMovie)
+
+        let receipt = try await client.submitSeriesRequest(series, seasons: [5, 2], forProfile: profile)
+        XCTAssertEqual(receipt.titleID, series)
+        XCTAssertEqual(receipt.seasons, [2, 5])
+        XCTAssertEqual(receipt.status, .pending)
+        let second = try await client.submitSeriesRequest(series, seasons: [8], forProfile: profile)
+        XCTAssertEqual(second.seasons, [8])
+        let repeated = try await client.submitSeriesRequest(series, seasons: [2, 5], forProfile: profile)
+        XCTAssertEqual(repeated, receipt)
+        let payloads = await transport.selections
+        XCTAssertEqual(payloads, [[2, 5], [8]])
+    }
+
+    func testSeriesRequestRejectsMixedIneligibleAndStaleSeasonSelectionsBeforeWriting() async throws {
+        let transport = SiloSeriesRequestTransport(mode: .staleSeason)
+        let (client, profile) = try await seriesSession(transport)
+        let first = try await client.requestTitle(series, forProfile: profile)
+        XCTAssertEqual(first.eligibleSeasonNumbers, [2, 5, 8])
+        let invalid: [Set<Int>] = [[], [0], [2, 3], [2, 4], [2, 5], [2, 7], [6]]
+        for selection in invalid {
+            do {
+                _ = try await client.submitSeriesRequest(series, seasons: selection, forProfile: profile)
+                XCTFail("Selection \(selection) must be both exact and eligible on the fresh service response.")
+            } catch {}
+        }
+        let payloads = await transport.selections
+        XCTAssertTrue(payloads.isEmpty)
+    }
+
+    func testSeriesRequestReconcilesOnlyTheExactViewerOwnedSeasonsAfterLostResponse() async throws {
+        let transport = SiloSeriesRequestTransport(mode: .lostComplete)
+        let (client, profile) = try await seriesSession(transport)
+        let first = try await client.submitSeriesRequest(series, seasons: [2, 5], forProfile: profile)
+        XCTAssertEqual(first.seasons, [2, 5])
+        let repeated = try await client.submitSeriesRequest(series, seasons: [2, 5], forProfile: profile)
+        XCTAssertEqual(first, repeated)
+        let payloads = await transport.selections
+        XCTAssertEqual(payloads, [[2, 5]])
+    }
+
+    func testSeriesRequestDoesNotResubmitOrConfirmWhenOnlyASubsetIsVerified() async throws {
+        let transport = SiloSeriesRequestTransport(mode: .lostSubset)
+        let (client, profile) = try await seriesSession(transport)
+        let attempts: [Set<Int>] = [[2, 5], [2, 5], [8]]
+        for selection in attempts {
+            do {
+                _ = try await client.submitSeriesRequest(series, seasons: selection, forProfile: profile)
+                XCTFail("An exact season set must be confirmed before another submission.")
+            } catch SiloRequestSubmissionError.unconfirmed(_) {}
+        }
+        let payloads = await transport.selections
+        XCTAssertEqual(payloads, [[2, 5]])
+    }
+
+    private var series: SiloRequestTitle.ID { .init(kind: .series, tmdbID: 949) }
+
+    private func seriesSession(_ transport: SiloSeriesRequestTransport) async throws -> (SiloClient, SiloClient.ProfileIdentity) {
+        let client = SiloClient(baseURL: try XCTUnwrap(URL(string: "https://silo.example/root")), deviceID: "fixture") {
+            try await transport.answer($0)
+        }
+        _ = try await client.signIn(username: "fixture", password: "fixture")
+        try await client.selectProfile(.init(id: "family", name: "Family", hasPIN: true, isPrimary: true, isChild: false), pin: "1234")
+        let active = await client.activeProfile
+        return (client, try XCTUnwrap(active))
+    }
+}
+
+private actor SiloSeriesRequestTransport {
+    enum Mode: Equatable { case created, staleSeason, lostComplete, lostSubset }
+
+    private let mode: Mode
+    private var detailReads = 0
+    private var latestRequest: [Int] = []
+    private var covered = Set<Int>()
+    private(set) var selections: [[Int]] = []
+
+    init(mode: Mode) { self.mode = mode }
+
+    func answer(_ request: URLRequest) async throws -> (Data, Int) {
+        let url = try XCTUnwrap(request.url)
+        switch url.path {
+        case "/root/api/v2/auth/login":
+            return try json(["access_token": "access", "refresh_token": "refresh", "expires_in": 3600,
+                             "user": ["id": "viewer", "username": "fixture"]])
+        case "/root/api/v2/profiles/family/verify-pin":
+            return try json(["valid": true, "profile_token": "fixture-proof"])
+        default:
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer access")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Profile-Id"), "family")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Profile-Token"), "fixture-proof")
+            XCTAssertNil(url.query())
+        }
+        switch url.path {
+        case "/root/api/v2/requests/status":
+            XCTAssertEqual(request.httpMethod, "GET")
+            return try json(["requests_enabled": true, "allowed": true])
+        case "/root/api/v2/requests/detail/series/949":
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-cache")
+            detailReads += 1
+            let fifth = mode == .staleSeason && detailReads > 1 ? "available" : "missing"
+            let seasons = [season(0, "missing"), season(1, "available"), season(2, "missing"),
+                           season(3, "missing", requested: true), season(4, "partial"), season(5, fifth),
+                           season(7, "future_state"), season(8, "missing")]
+            var info: [String: Any] = ["requestable": true]
+            if !latestRequest.isEmpty {
+                info.merge(["request_id": requestID, "requested_by_viewer": true, "state": "pending",
+                            "seasons": latestRequest]) { _, new in new }
+            }
+            return try json(["media_type": "series", "tmdb_id": 949, "title": "Verified Series", "tvdb_id": 371980,
+                             "year": 2022, "seasons": seasons, "request": info, "library_content_id": "series-owned-in-part"])
+        case "/root/api/v2/requests":
+            XCTAssertEqual(request.httpMethod, "POST")
+            let data = try XCTUnwrap(request.httpBody)
+            let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let requested = try XCTUnwrap(payload["seasons"] as? [Int])
+            XCTAssertEqual(payload as NSDictionary, ["media_type": "series", "tmdb_id": 949, "title": "Verified Series",
+                "tvdb_id": 371980, "year": 2022, "seasons": requested] as NSDictionary)
+            selections.append(requested)
+            latestRequest = mode == .lostSubset ? Array(requested.prefix(1)) : requested
+            covered.formUnion(latestRequest)
+            if mode == .lostComplete || mode == .lostSubset { throw URLError(.networkConnectionLost) }
+            return try json(["id": requestID, "media_type": "series", "tmdb_id": 949,
+                             "state": "pending", "seasons": latestRequest], status: 201)
+        default:
+            XCTFail("Unexpected Silo series request path \(url.path)")
+            throw URLError(.unsupportedURL)
+        }
+    }
+
+    private var requestID: String { "73900123456789012\(34 + selections.count)" }
+
+    private func season(_ number: Int, _ availability: String, requested: Bool = false) -> [String: Any] {
+        ["season_number": number, "availability": availability, "requested": requested || covered.contains(number)]
+    }
+
+    private func json(_ value: [String: Any], status: Int = 200) throws -> (Data, Int) {
+        (try JSONSerialization.data(withJSONObject: value), status)
+    }
 }

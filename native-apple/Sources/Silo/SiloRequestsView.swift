@@ -150,6 +150,11 @@ private struct SiloRequestsSearch: View {
 }
 
 private struct SiloRequestsDetail: View {
+    private enum Action {
+        case submit(SiloRequestSelection)
+        case checkStatus
+    }
+
     let client: SiloClient
     let selected: SiloRequestTitle
     let profile: SiloClient.ProfileIdentity
@@ -161,10 +166,19 @@ private struct SiloRequestsDetail: View {
     @State private var errorMessage: String?
     @State private var attempt = UUID()
     @State private var confirmsMovieRequest = false
-    @State private var movieRequest: SiloMovieRequestReceipt?
+    @State private var choosesSeasons = false
+    @State private var latestReceipt: SiloRequestReceipt?
+    @State private var confirmedSeasons: [Int: SiloRequestTitle.Status] = [:]
     @State private var submission: Task<Void, Never>?
     @State private var submissionError: String?
-    @State private var checksMovieStatus = false
+    @State private var checksRequestStatus = false
+
+    private var eligibleSeasons: Set<Int> {
+        guard let title, title.canRequestSeries else { return [] }
+        return title.eligibleSeasonNumbers.subtracting(confirmedSeasons.keys)
+    }
+
+    private var requestErrorTitle: LocalizedStringKey { selected.id.kind == .movie ? "Movie Request" : "Series Request" }
 
     var body: some View {
         Group {
@@ -172,22 +186,14 @@ private struct SiloRequestsDetail: View {
                 List {
                     LabeledContent("Type") { Text(title.id.kind.label) }
                     if let year = title.year { LabeledContent("Year") { Text(verbatim: String(year)) } }
-                    if let status = movieRequest?.status ?? title.requestStatus {
+                    if let status = latestReceipt?.status ?? title.requestStatus {
                         LabeledContent("Status") { Text(status.label) }
                             .accessibilityIdentifier("silo.requests.detail.status")
                     }
                     if let overview = title.overview, !overview.isEmpty { Text(overview) }
-                    if movieRequest == nil {
-                        if checksMovieStatus {
-                            Button("Check Request Status", systemImage: "arrow.clockwise") { updateMovieRequest(checkOnly: true) }
-                                .disabled(submission != nil)
-                        } else if title.canRequestMovie {
-                            Button("Request Movie", systemImage: "plus") { confirmsMovieRequest = true }
-                                .disabled(submission != nil)
-                                .accessibilityIdentifier("silo.requests.movie.submit")
-                        }
-                    }
+                    requestAction(for: title)
                     if submission != nil { ProgressView() }
+                    if !title.seasons.isEmpty { seasonStatuses(title.seasons) }
                 }
             } else if unavailable {
                 ContentUnavailableView("Requests Unavailable", systemImage: "tray")
@@ -206,13 +212,21 @@ private struct SiloRequestsDetail: View {
         .navigationTitle(title?.title ?? selected.title)
         .task(id: attempt) { await load() }
         .onDisappear { submission?.cancel() }
+        .sheet(isPresented: $choosesSeasons) {
+            if let title {
+                SiloSeasonRequestPicker(seasons: title.seasons, eligible: eligibleSeasons, confirmed: confirmedSeasons) { numbers in
+                    choosesSeasons = false
+                    updateRequest(.submit(.series(numbers)))
+                }
+            }
+        }
         .alert("Request Movie?", isPresented: $confirmsMovieRequest) {
             Button("Cancel", role: .cancel) {}
-            Button("Request Movie") { updateMovieRequest(checkOnly: false) }
+            Button("Request Movie") { updateRequest(.submit(.movie)) }
         } message: {
             Text("Send a request for \(title?.title ?? selected.title)?")
         }
-        .alert("Movie Request", isPresented: Binding(
+        .alert(requestErrorTitle, isPresented: Binding(
             get: { submissionError != nil }, set: { if !$0 { submissionError = nil } }
         )) {
             Button("OK", role: .cancel) { submissionError = nil }
@@ -221,14 +235,45 @@ private struct SiloRequestsDetail: View {
         }
     }
 
+    @ViewBuilder
+    private func requestAction(for title: SiloRequestTitle) -> some View {
+        if checksRequestStatus {
+            Button("Check Request Status", systemImage: "arrow.clockwise") { updateRequest(.checkStatus) }
+                .disabled(submission != nil)
+        } else if title.canRequestMovie, latestReceipt == nil {
+            Button("Request Movie", systemImage: "plus") { confirmsMovieRequest = true }
+                .disabled(submission != nil)
+                .accessibilityIdentifier("silo.requests.movie.submit")
+        } else if !eligibleSeasons.isEmpty {
+            Button("Request Seasons", systemImage: "plus") { choosesSeasons = true }
+                .disabled(submission != nil)
+                .accessibilityIdentifier("silo.requests.series.choose")
+        }
+    }
+
+    private func seasonStatuses(_ seasons: [SiloRequestSeason]) -> some View {
+        Section("Seasons") {
+            ForEach(seasons) { season in
+                LabeledContent("Season \(season.number)") {
+                    Text(season.state.label(confirmed: confirmedSeasons[season.number]))
+                }
+                .accessibilityIdentifier("silo.requests.series.season.\(season.number)")
+            }
+        }
+    }
+
     private func load() async {
         errorMessage = nil
         do {
             let details = try await client.requestTitle(selected.id, forProfile: profile)
-            let needsStatus = await client.needsMovieRequestStatusCheck(selected.id, forProfile: profile)
+            let pending = await client.pendingRequestStatus(selected.id, forProfile: profile)
             guard !Task.isCancelled, await client.activeProfile == profile else { return }
             title = details
-            checksMovieStatus = needsStatus && details.viewerMovieRequest == nil
+            if let pending, let verified = details.viewerRequest(matching: pending) {
+                record(verified)
+            } else {
+                checksRequestStatus = pending != nil
+            }
         } catch is CancellationError {
             return
         } catch SiloClientError.http(403) {
@@ -241,26 +286,41 @@ private struct SiloRequestsDetail: View {
         }
     }
 
-    private func updateMovieRequest(checkOnly: Bool) {
-        guard submission == nil, let title, movieRequest == nil,
-              checkOnly ? checksMovieStatus : title.canRequestMovie else { return }
+    private func record(_ receipt: SiloRequestReceipt) {
+        latestReceipt = receipt
+        for season in receipt.seasons { confirmedSeasons[season] = receipt.status }
+        checksRequestStatus = false
+    }
+
+    private func updateRequest(_ action: Action) {
+        guard submission == nil, let title else { return }
+        switch action {
+        case .submit(.movie): guard title.canRequestMovie, latestReceipt == nil, !checksRequestStatus else { return }
+        case .submit(.series(let seasons)):
+            guard !seasons.isEmpty, seasons.isSubset(of: eligibleSeasons), !checksRequestStatus else { return }
+        case .checkStatus: guard checksRequestStatus else { return }
+        }
         submission = Task {
             defer { submission = nil }
             do {
-                let receipt: SiloMovieRequestReceipt
-                if checkOnly {
-                    let latest = try await client.requestTitle(title.id, forProfile: profile)
-                    guard let verified = latest.viewerMovieRequest else { throw SiloMovieRequestError.unconfirmed("") }
-                    receipt = verified
-                } else {
+                let receipt: SiloRequestReceipt
+                switch action {
+                case .submit(.movie):
                     receipt = try await client.submitMovieRequest(title.id, forProfile: profile)
+                case .submit(.series(let seasons)):
+                    receipt = try await client.submitSeriesRequest(title.id, seasons: seasons, forProfile: profile)
+                case .checkStatus:
+                    guard let verified = try await client.checkRequestStatus(title.id, forProfile: profile) else {
+                        throw SiloRequestSubmissionError.unconfirmed("")
+                    }
+                    receipt = verified
                 }
                 guard !Task.isCancelled, await client.activeProfile == profile else { return }
-                movieRequest = receipt
+                record(receipt)
             } catch is CancellationError {
                 return
             } catch {
-                let needsStatus = await client.needsMovieRequestStatusCheck(title.id, forProfile: profile)
+                let pending = await client.pendingRequestStatus(title.id, forProfile: profile)
                 let active = await client.activeProfile
                 guard !Task.isCancelled else { return }
                 if active == nil {
@@ -268,9 +328,78 @@ private struct SiloRequestsDetail: View {
                     return
                 }
                 guard active == profile, !onSessionError(error) else { return }
-                checksMovieStatus = needsStatus
+                checksRequestStatus = pending != nil
                 submissionError = error.localizedDescription
             }
+        }
+    }
+}
+
+private struct SiloSeasonRequestPicker: View {
+    let seasons: [SiloRequestSeason]
+    let eligible: Set<Int>
+    let confirmed: [Int: SiloRequestTitle.Status]
+    let onConfirm: (Set<Int>) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var selected: Set<Int> = []
+
+    var body: some View {
+        NavigationStack {
+            List(seasons) { season in
+                let isSelected = selected.contains(season.number)
+                Button {
+                    if isSelected { selected.remove(season.number) }
+                    else { selected.insert(season.number) }
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Season \(season.number)")
+                            Text(season.state.label(confirmed: confirmed[season.number])).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if eligible.contains(season.number) {
+                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!eligible.contains(season.number))
+                .accessibilityIdentifier("silo.requests.season.pick.\(season.number)")
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+            .navigationTitle("Select Seasons")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                        .accessibilityIdentifier("silo.requests.series.cancel")
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Request Selected Seasons") { onConfirm(selected) }
+                        .disabled(selected.isEmpty)
+                        .accessibilityIdentifier("silo.requests.series.confirm")
+                }
+            }
+        }
+    }
+}
+
+private extension SiloRequestSeason.State {
+    func label(confirmed: SiloRequestTitle.Status?) -> LocalizedStringKey {
+        switch self {
+        case .requestable:
+            switch confirmed {
+            case .pending, .approved, .processing: "Requested"
+            case .available, .partiallyAvailable, .declined, .cancelled, .failed: confirmed?.label ?? "Unavailable"
+            case nil: "Available to Request"
+            }
+        case .requested: "Requested"
+        case .owned: "Available"
+        case .partlyOwned: "Partially Available"
+        case .unavailable: "Unavailable"
         }
     }
 }

@@ -1913,12 +1913,77 @@ final class SiloPlaybackUITests: XCTestCase {
         XCTAssertEqual(completed.rejections, 0)
     }
 
+    @MainActor
+    func testSiloSeriesRequestsOnlyTheConfirmedEligibleSeasonsAndReconcilesResponse() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_SERIES_REQUEST_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Silo series request fixture.")
+        }
+        continueAfterFailure = false
+        func receipt() async throws -> SiloRequestsReceipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/requests"))
+            return try JSONDecoder().decode(SiloRequestsReceipt.self, from: data)
+        }
+        let app = signIntoCredentialFixture(at: address)
+        tap(app.buttons["silo.requests.open"])
+        let search = app.searchFields["Search Requests"].firstMatch
+        tap(search)
+        search.typeText("Heat & Smoke\n")
+        tap(app.buttons["silo.requests.result.series.949"])
+        let chooseSeasons = app.buttons["silo.requests.series.choose"]
+        tap(chooseSeasons)
+
+        let confirm = app.buttons["silo.requests.series.confirm"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(confirm.isEnabled)
+        for season in [1, 3, 4, 7] {
+            let option = app.buttons["silo.requests.season.pick.\(season)"]
+            XCTAssertTrue(option.exists, app.debugDescription)
+            XCTAssertFalse(option.isEnabled, option.debugDescription)
+        }
+        let second = app.buttons["silo.requests.season.pick.2"]
+        let fifth = app.buttons["silo.requests.season.pick.5"]
+        tap(second)
+        XCTAssertTrue(second.wait(for: \.isSelected, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertTrue(confirm.isEnabled)
+        tap(app.buttons["silo.requests.series.cancel"])
+        let cancelled = try await receipt()
+        XCTAssertEqual(cancelled.writes, 0)
+
+        tap(chooseSeasons)
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8))
+        XCTAssertFalse(confirm.isEnabled, "Reopening the picker should start with no selected seasons.")
+        tap(fifth)
+        tap(second)
+        XCTAssertTrue(fifth.isSelected)
+        XCTAssertTrue(second.isSelected)
+        let selections = XCTAttachment(screenshot: app.screenshot())
+        selections.name = "Silo series season selection"
+        selections.lifetime = .keepAlways
+        add(selections)
+        let beforeConfirmation = try await receipt()
+        XCTAssertEqual(beforeConfirmation.writes, 0)
+        tap(confirm)
+
+        let status = app.descendants(matching: .any)["silo.requests.detail.status"].firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 12), app.debugDescription)
+        let pending = status.label.contains("Pending") || (status.value as? String)?.contains("Pending") == true
+            || status.staticTexts["Pending"].exists
+        XCTAssertTrue(pending, status.debugDescription)
+        let completed = try await receipt()
+        XCTAssertEqual(completed.requestedSeasons, [2, 5])
+        XCTAssertEqual(completed.writes, 1)
+        XCTAssertEqual(completed.details, ["series:949", "series:949", "series:949"])
+        XCTAssertEqual(completed.rejections, 0)
+    }
+
     private struct SiloRequestsReceipt: Decodable {
         let statusChecks: Int
         let searchPages: [Int]
         let details: [String]
         let rejections: Int
         let writes: Int
+        let requestedSeasons: [Int]?
     }
 
     private struct SiloPeopleReceipt: Decodable {
