@@ -40,6 +40,8 @@ final class AchievementFriendsUITests: XCTestCase {
         var cardMediaReads: [String]
         var cardFinished: Bool
         var friendRemovals: [String]
+        var privacyReads: [String]
+        var privacyPosts: [String]
         var writes: [String]
     }
 
@@ -83,6 +85,62 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertEqual(updated.friendAccepts, ["POST /Plugins/AchievementBadges/users/viewer/friends/margaret/accept"])
         XCTAssertEqual(updated.friendReads, Array(repeating: "GET /Plugins/AchievementBadges/users/viewer/friends", count: 2))
         XCTAssertTrue(updated.writes.isEmpty)
+    }
+
+    // The Flutter Friends privacy screen reads and edits the profile's
+    // presence and viewing visibility rules independently.
+    func testFriendsPrivacySavesOnlySelectedFlagsAndReadsBackAfterEachEdit() async throws {
+        let root = try fixture("PRIVACY")
+        let app = openAchievements(at: root.absoluteString)
+        try openFriends(in: app)
+        try openPrivacy(in: app)
+        let offline = privacySwitch("AppearOffline", in: app)
+        let nowPlaying = privacySwitch("HideNowPlaying", in: app)
+        let lastWatched = privacySwitch("HideLastWatched", in: app)
+        XCTAssertTrue(offline.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(offline.value as? String, "0")
+        XCTAssertEqual(nowPlaying.value as? String, "0")
+        XCTAssertEqual(lastWatched.value as? String, "1")
+        let opened = try await receipt(at: root)
+        XCTAssertEqual(opened.privacyReads, ["GET /Plugins/AchievementBadges/users/viewer/preferences"])
+        XCTAssertTrue(opened.privacyPosts.isEmpty)
+
+        await changePrivacySwitch(offline, to: "1", in: app)
+        XCTAssertEqual(nowPlaying.value as? String, "0")
+        XCTAssertEqual(lastWatched.value as? String, "1")
+        await changePrivacySwitch(nowPlaying, to: "1", in: app)
+        XCTAssertEqual(lastWatched.value as? String, "1")
+        await changePrivacySwitch(lastWatched, to: "0", in: app)
+        back("Friends", in: app)
+        try openPrivacy(in: app)
+        XCTAssertTrue(offline.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(offline.value as? String, "1")
+        XCTAssertEqual(nowPlaying.value as? String, "1")
+        XCTAssertEqual(lastWatched.value as? String, "0")
+
+        let saved = try await receipt(at: root)
+        XCTAssertEqual(saved.privacyPosts, ["AppearOffline", "HideNowPlaying", "HideLastWatched"])
+        XCTAssertGreaterThanOrEqual(saved.privacyReads.count, 7)
+        XCTAssertTrue(saved.privacyReads.allSatisfy { $0 == "GET /Plugins/AchievementBadges/users/viewer/preferences" })
+        XCTAssertTrue(saved.friendRemovals.isEmpty)
+        XCTAssertTrue(saved.friendSends.isEmpty)
+        XCTAssertTrue(saved.friendAccepts.isEmpty)
+        XCTAssertTrue(saved.writes.isEmpty)
+    }
+
+    func testMissingFriendsPrivacyRouteNeverOffersDefaultTogglesOrWrites() async throws {
+        let root = try fixture("PRIVACY404")
+        let app = openAchievements(at: root.absoluteString)
+        try openFriends(in: app)
+        try openPrivacy(in: app)
+        XCTAssertTrue(app.staticTexts["Friends Privacy Unavailable"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(privacySwitch("AppearOffline", in: app).exists)
+        XCTAssertFalse(privacySwitch("HideNowPlaying", in: app).exists)
+        XCTAssertFalse(privacySwitch("HideLastWatched", in: app).exists)
+        let result = try await receipt(at: root)
+        XCTAssertEqual(result.privacyReads, ["GET /Plugins/AchievementBadges/users/viewer/preferences"])
+        XCTAssertTrue(result.privacyPosts.isEmpty)
+        XCTAssertTrue(result.writes.isEmpty)
     }
 
     // Flutter's Requests screen declines incoming and cancels outgoing;
@@ -351,6 +409,29 @@ final class AchievementFriendsUITests: XCTestCase {
         reveal(link, in: app)
         try XCTUnwrap(link.isHittable ? link : nil, "Missing Friends link", file: file, line: line).tap()
         XCTAssertTrue(app.navigationBars["Friends"].waitForExistence(timeout: 8), file: file, line: line)
+    }
+
+    private func openPrivacy(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) throws {
+        let link = app.buttons["achievements.friends.privacy"].firstMatch
+        reveal(link, in: app)
+        try XCTUnwrap(link.isHittable ? link : nil, "Missing Friends Privacy link", file: file, line: line).tap()
+        XCTAssertTrue(app.navigationBars["Privacy"].waitForExistence(timeout: 8), file: file, line: line)
+    }
+
+    private func privacySwitch(_ option: String, in app: XCUIApplication) -> XCUIElement {
+        app.switches["achievements.friends.privacy." + option].firstMatch
+    }
+
+    private func changePrivacySwitch(_ row: XCUIElement, to value: String, in app: XCUIApplication) async {
+        XCTAssertTrue(row.waitForExistence(timeout: 8), app.debugDescription)
+        let control = row.switches.firstMatch
+        if control.exists {
+            control.tap()
+        } else {
+            row.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        }
+        let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@ AND enabled == YES", value), object: row)
+        await fulfillment(of: [saved], timeout: 8)
     }
 
     private func openCard(_ name: String, id: String, in app: XCUIApplication,

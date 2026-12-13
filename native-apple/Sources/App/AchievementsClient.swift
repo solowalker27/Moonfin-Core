@@ -29,6 +29,7 @@ struct AchievementsClient: Sendable {
     enum Endpoint {
         case publicConfig, loginPing, summary, rank, badges, quests, completion, leaderboard, records, watchClock, serverStats
         case chase(String), recap(AchievementRecapPeriod), rerollQuests(AchievementQuestPeriod)
+        case friendPrivacy, saveFriendPrivacy(Data)
         case friends, acceptFriend(String), friendDirectory, sendFriend(String), friendCard(String), removeFriend(String)
         case shopCatalog, powerUpInventory, purchasePowerUp(String), activatePowerUp(AchievementPowerUp)
     }
@@ -71,6 +72,11 @@ struct AchievementsClient: Sendable {
         case .watchClock: path = user + ["watch-clock"]
         case .serverStats: path = root + ["server", "stats"]
         case .friends: path = user + ["friends"]
+        case .friendPrivacy: path = user + ["preferences"]
+        case .saveFriendPrivacy(let document):
+            path = user + ["preferences"]
+            method = "POST"
+            body = document
         case .friendDirectory: path = user + ["directory"]
         case .friendCard(let id):
             guard AchievementDirectoryPerson.isValid(id),
@@ -147,6 +153,14 @@ struct AchievementsClient: Sendable {
               AchievementFriendRequest.key(for: item.id) == AchievementFriendRequest.key(for: id) else { return nil }
         return item
     }
+
+    func friendPrivacy() async -> AchievementFriendPrivacy? {
+        guard !Task.isCancelled, let request = try? request(.friendPrivacy),
+              let data = try? await transport(request), !Task.isCancelled else { return nil }
+        return try? AchievementFriendPrivacy(data: data)
+    }
+
+    func saveFriendPrivacy(_ document: Data) async -> Bool { await friendWrite(.saveFriendPrivacy(document)) }
 
     func friendDirectory() async -> AchievementFriendDirectory? {
         await read(.friendDirectory, as: AchievementFriendDirectory.self)

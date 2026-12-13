@@ -3,6 +3,7 @@ import SwiftUI
 @MainActor
 @Observable
 final class AchievementFriendsState {
+    let privacy = AchievementFriendPrivacyState()
     private(set) var list: AchievementFriendsList?
     private enum Mutation { case accepting, sending, removing }
     private var mutation: Mutation?
@@ -239,6 +240,13 @@ struct AchievementFriendsView: View {
                 }
             }
             Section {
+                NavigationLink {
+                    AchievementFriendPrivacyView(client: client, configuration: configuration,
+                                                 profileScope: profileScope, state: state.privacy)
+                } label: {
+                    Label("Privacy", systemImage: "lock.shield")
+                }
+                .accessibilityIdentifier("achievements.friends.privacy")
                 Toggle("Show Friends Button", isOn: showsShortcut)
                     .accessibilityIdentifier("achievements.friends.showShortcut")
             }

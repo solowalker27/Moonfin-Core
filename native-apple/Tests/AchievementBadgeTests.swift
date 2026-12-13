@@ -453,6 +453,93 @@ final class AchievementBadgeTests: XCTestCase {
         XCTAssertThrowsError(try client(.plex).request(.removeFriend("target")))
     }
 
+    @MainActor
+    func testFriendsPrivacyEditsOneFreshKeyAndPublishesConfirmedReadback() async throws {
+        let configuration = try decode(AchievementConfiguration.self, "{}")
+        let fixture = PrivacyTransport()
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { try await fixture.reply(to: $0) }
+        let state = AchievementFriendPrivacyState()
+        await state.load(client: jellyfin, configuration: configuration, whileCurrent: { true })
+        XCTAssertEqual(state.privacy?[.appearOffline], false)
+        XCTAssertEqual(state.privacy?[.hideNowPlaying], false)
+        XCTAssertEqual(state.privacy?[.hideLastWatched], true)
+        await state.set(.appearOffline, to: true, client: jellyfin, configuration: configuration, whileCurrent: { true })
+        XCTAssertEqual(state.privacy?[.appearOffline], true)
+        XCTAssertEqual(state.privacy?[.hideNowPlaying], false)
+        XCTAssertEqual(state.privacy?[.hideLastWatched], true)
+        XCTAssertFalse(state.needsRefresh)
+        let methods = await fixture.methods
+        XCTAssertEqual(methods, ["GET", "GET", "POST", "GET"])
+        XCTAssertThrowsError(try client(.jellyfin, token: "").request(.friendPrivacy))
+        XCTAssertThrowsError(try client(.emby).request(.friendPrivacy))
+        XCTAssertThrowsError(try client(.plex).request(.saveFriendPrivacy(Data())))
+    }
+
+    @MainActor
+    func testFriendsPrivacyPreservesPriorStateOnRefusalOrUnverifiedReadback() async throws {
+        let configuration = try decode(AchievementConfiguration.self, "{}")
+        for mode in [PrivacyTransport.Mode.refused, .unchanged] {
+            let fixture = PrivacyTransport(mode: mode)
+            var jellyfin = client(.jellyfin)
+            jellyfin.transport = { try await fixture.reply(to: $0) }
+            let state = AchievementFriendPrivacyState()
+            await state.load(client: jellyfin, configuration: configuration, whileCurrent: { true })
+            await state.set(.appearOffline, to: true, client: jellyfin, configuration: configuration, whileCurrent: { true })
+            XCTAssertEqual(state.privacy?[.appearOffline], false)
+            XCTAssertTrue(state.needsRefresh)
+            await state.set(.appearOffline, to: true, client: jellyfin, configuration: configuration, whileCurrent: { true })
+            let methods = await fixture.methods
+            XCTAssertEqual(methods.filter { $0 == "POST" }.count, 1)
+            await state.load(client: jellyfin, configuration: configuration, whileCurrent: { true })
+            XCTAssertFalse(state.needsRefresh)
+            XCTAssertEqual(state.privacy?[.appearOffline], false)
+        }
+        let partial = try AchievementFriendPrivacy(data: Data(#"{"HideNowPlaying":true,"AppearOffline":1}"#.utf8))
+        XCTAssertEqual(partial[.hideNowPlaying], true)
+        XCTAssertNil(partial[.appearOffline])
+        XCTAssertNil(partial[.hideLastWatched])
+        XCTAssertThrowsError(try AchievementFriendPrivacy(data: Data(#"{"Legacy":true}"#.utf8)))
+    }
+
+    @MainActor
+    func testFriendsPrivacyBlocksConcurrentEditsAndRetiredProfileBeforeWriting() async throws {
+        let config = try decode(AchievementConfiguration.self, "{}")
+        let restricted = try decode(AchievementConfiguration.self, #"{"FriendsDisabledForMe":true}"#)
+        let initial = Data(#"{"AppearOffline":false,"HideNowPlaying":false,"HideLastWatched":true}"#.utf8)
+        let state = AchievementFriendPrivacyState()
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { _ in Data(#"{"AppearOffline":false,"HideNowPlaying":false,"HideLastWatched":true}"#.utf8) }
+        await state.load(client: jellyfin, configuration: config, whileCurrent: { true })
+        let observed = StatsReads()
+        let began = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Data>.makeStream()
+        jellyfin.transport = { request in
+            await observed.record(request)
+            XCTAssertEqual(request.httpMethod, "GET")
+            began.continuation.yield(())
+            return await release.stream.first { _ in true } ?? Data()
+        }
+        let current = jellyfin
+        await state.load(client: current, configuration: restricted, whileCurrent: { true })
+        var active = true
+        let pending = Task {
+            await state.set(.appearOffline, to: true, client: current, configuration: config, whileCurrent: { active })
+        }
+        for await _ in began.stream { break }
+        XCTAssertTrue(state.isSaving)
+        await state.set(.hideNowPlaying, to: true, client: current, configuration: config, whileCurrent: { true })
+        active = false
+        release.continuation.yield(initial)
+        release.continuation.finish()
+        began.continuation.finish()
+        await pending.value
+        XCTAssertEqual(state.privacy?[.appearOffline], false)
+        XCTAssertFalse(state.isSaving)
+        let paths = await observed.drain()
+        XCTAssertEqual(paths, ["/media/Plugins/AchievementBadges/users/user1/preferences"])
+    }
+
     fileprivate static let removalListJSON = """
         {"Friends":[{"UserId":"grace","UserName":"Grace","Online":true},
                     {"UserId":"unrelated","UserName":"Unrelated","Online":false}],
@@ -1396,5 +1483,41 @@ private actor RemovalTransport {
             }
         }
         return try JSONSerialization.data(withJSONObject: relationships)
+    }
+}
+
+private actor PrivacyTransport {
+    enum Mode { case saved, refused, unchanged }
+    let mode: Mode
+    private(set) var methods: [String] = []
+    private var preferences: [String: Any] = [
+        "AppearOffline": false, "HideNowPlaying": false, "HideLastWatched": true,
+        "MessageNotifications": false, "HideFromLeaderboard": true, "RankLayout": ["Initial", NSNull()],
+    ]
+
+    init(mode: Mode = .saved) { self.mode = mode }
+
+    func reply(to request: URLRequest) throws -> Data {
+        let method = try XCTUnwrap(request.httpMethod)
+        methods.append(method)
+        XCTAssertEqual(request.url?.path, "/media/Plugins/AchievementBadges/users/user1/preferences")
+        XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+        XCTAssertNil(request.url?.query)
+        if method == "POST" {
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+            let submitted = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
+            var expected = preferences
+            expected["AppearOffline"] = true
+            XCTAssertEqual(NSDictionary(dictionary: submitted), NSDictionary(dictionary: expected))
+            if mode == .saved { preferences = submitted }
+            return Data((mode == .refused ? #"{"Success":false}"# : #"{"Success":true}"#).utf8)
+        }
+        XCTAssertEqual(method, "GET")
+        XCTAssertNil(request.httpBody)
+        if methods == ["GET", "GET"] {
+            preferences["MessageNotifications"] = true
+            preferences["RankLayout"] = ["Refreshed", NSNull()]
+        }
+        return try JSONSerialization.data(withJSONObject: preferences)
     }
 }

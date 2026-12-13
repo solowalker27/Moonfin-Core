@@ -11,6 +11,13 @@ from urllib.parse import parse_qs, urlsplit
 
 USER_PATH = "/Plugins/AchievementBadges/users/viewer"
 FRIENDS_PATH = USER_PATH + "/friends"
+PRIVACY_PATH = USER_PATH + "/preferences"
+VISIBILITY_FIELDS = ("AppearOffline", "HideNowPlaying", "HideLastWatched")
+PRIVACY_PREFS = {
+    "AppearOffline": False, "HideNowPlaying": False, "HideLastWatched": True,
+    "MessageNotifications": False, "HideFromLeaderboard": True, "Language": "en",
+    "ServerOnlyLayout": {"Visible": ["progress", None], "Rank": 2},
+}
 ACCEPT_PATH = FRIENDS_PATH + "/margaret/accept"
 DIRECTORY_PATH = USER_PATH + "/directory"
 CARD_ROOT = "/Plugins/AchievementBadges/profiles/"
@@ -128,6 +135,8 @@ class Fixture(BaseHTTPRequestHandler):
     card_reads = []
     friend_removals = []
     removed_friends = set()
+    privacy_reads = []
+    privacy_posts = []
     card_media_reads = []
     card_release = Event()
     card_finished = Event()
@@ -168,6 +177,8 @@ class Fixture(BaseHTTPRequestHandler):
             self.accept_friend(route.query)
         elif path == SEND_PATH and self.server.friends_mode == "directory":
             self.send_friend(route.query)
+        elif path == PRIVACY_PATH and self.server.friends_mode == "privacy":
+            self.save_privacy(route.query)
         else:
             self.record_write()
 
@@ -202,7 +213,8 @@ class Fixture(BaseHTTPRequestHandler):
                             "friendAccepts": self.friend_accepts, "directoryReads": self.directory_reads,
                             "friendSends": self.friend_sends, "genericUserReads": self.generic_user_reads,
                             "cardReads": self.card_reads, "cardMediaReads": self.card_media_reads,
-                            "cardFinished": self.card_finished.is_set(), "friendRemovals": self.friend_removals})
+                            "cardFinished": self.card_finished.is_set(), "friendRemovals": self.friend_removals,
+                            "privacyReads": self.privacy_reads, "privacyPosts": self.privacy_posts})
         elif url.path == "/fixture/release-card":
             self.card_release.set()
             self.reply({})
@@ -246,6 +258,8 @@ class Fixture(BaseHTTPRequestHandler):
             self.stats(STAT_PATHS[url.path], url.query)
         elif url.path == FRIENDS_PATH:
             self.friends(url.query)
+        elif url.path == PRIVACY_PATH:
+            self.privacy(url.query)
         elif url.path == DIRECTORY_PATH:
             self.directory(url.query)
         elif self.server.friends_mode in ("cards", "manage") and url.path in CARD_PATHS:
@@ -270,7 +284,7 @@ class Fixture(BaseHTTPRequestHandler):
     def friends(self, query):
         with self.lock:
             self.friend_reads.append(f"GET {FRIENDS_PATH}")
-            if query or self.server.friends_mode not in ("ready", "simple", "directory", "directory404", "cards", "manage"):
+            if query or self.server.friends_mode not in ("ready", "simple", "directory", "directory404", "cards", "manage", "privacy", "privacy404"):
                 return self.reply({}, 404)
             payload = {**FRIENDS, "SimpleMode": self.server.friends_mode == "simple"}
             if self.friend_accepts:
@@ -292,6 +306,32 @@ class Fixture(BaseHTTPRequestHandler):
             if self.friend_sends:
                 payload["Outgoing"].append({"UserId": BARBARA, "UserName": "Barbara"})
             self.reply(payload)
+
+    def privacy(self, query):
+        with self.lock:
+            self.privacy_reads.append(f"GET {PRIVACY_PATH}")
+            if query or self.server.friends_mode != "privacy":
+                return self.reply({}, 404)
+            if len(self.privacy_reads) == 2:
+                # Another client changed these after the UI first loaded.
+                self.server.privacy_prefs["MessageNotifications"] = True
+                self.server.privacy_prefs["ServerOnlyLayout"] = {"Visible": ["streaks", None], "Rank": 9}
+            self.reply(self.server.privacy_prefs)
+
+    def save_privacy(self, query):
+        if (query or not self.authorized() or not self.headers.get("Content-Type", "").startswith("application/json")):
+            return self.record_write()
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+        with self.lock:
+            current = self.server.privacy_prefs
+            keys_match = isinstance(body, dict) and body.keys() == current.keys()
+            changed = [field for field in current if keys_match and body[field] != current[field]]
+            if not keys_match or len(changed) != 1 or changed[0] not in VISIBILITY_FIELDS or type(body[changed[0]]) is not bool:
+                self.writes.append(f"POST {PRIVACY_PATH} unexpected preferences payload")
+                return self.reply({"Success": False}, 400)
+            self.privacy_posts.append(changed[0])
+            self.server.privacy_prefs = body
+            self.reply({"Success": True})
 
     def card(self, name, query):
         with self.lock:
@@ -494,13 +534,14 @@ if __name__ == "__main__":
     scenario.add_argument("--quests", choices=("ready", "held", "disabled", "reroll", "reroll404"))
     scenario.add_argument("--stats", choices=("ready", "held", "privacy", "empty"))
     scenario.add_argument("--shop", choices=("ready", "missing", "activation"))
-    scenario.add_argument("--friends", choices=("ready", "simple", "restricted", "off", "directory", "directory404", "cards", "manage"))
+    scenario.add_argument("--friends", choices=("ready", "simple", "restricted", "off", "directory", "directory404", "cards", "manage", "privacy", "privacy404"))
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         server.quests_mode = args.quests
         server.stats_mode = args.stats
         server.shop_mode = args.shop
         server.friends_mode = args.friends
+        server.privacy_prefs = dict(PRIVACY_PREFS)
         server.activation_stock = {"XpBoost": 2, "DoubleCredit": 2, "StreakFreeze": 1}
         server.xp_boost_until = None
         server.double_credit_pending = False
