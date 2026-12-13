@@ -93,11 +93,7 @@ extension SiloClient {
             throw SiloClientError.playbackUnavailable
         }
         let roomReanchor = watchTogether && capabilities.canReanchorSeek
-        #if os(iOS)
         let ordinaryReanchor = !watchTogether && !chromecast && source.catalogTitleID != nil && capabilities.canReanchorSeek
-        #else
-        let ordinaryReanchor = false
-        #endif
         let pinsEdition = (source.selectedEdition || chromecast || tracks != nil || watchTogether) && capabilities.canPinFile
         let fixedFileID = pinsEdition || chromecast || source.catalogTitleID == nil ? source.fileID : nil
         let body = try SiloPlaybackRequest.body(installationID: capabilities.installationID, fileID: source.fileID,

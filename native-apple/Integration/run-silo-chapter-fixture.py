@@ -255,6 +255,16 @@ class LocalReanchorFixture(ChapterFixture):
         if route.path.startswith(ROOT + "/"):
             query = parse_qs(route.query)
             revision = route.path.removeprefix(ROOT + "/").split("/")[0]
+            if self.server.tv_local_reanchor:
+                with self.server.state_lock:
+                    marker_enabled = self.server.local_hls_markers
+                    active_revision = str(self.server.chapter_revision)
+                marker = f"local-{revision}" if marker_enabled else None
+                if query.pop("silo_transport", None) != ([marker] if marker else None):
+                    return self.json({"code": "unscoped_hls"}, 422)
+                if marker and revision != active_revision:
+                    return self.json({"code": "playback_transport_superseded"}, 404)
+                return self.video(route.path, query, transport_marker=marker)
             if route.path.endswith("main.m3u8") and query.pop("silo_transport", None) != [f"local-{revision}"]:
                 return self.json({"code": "unscoped_hls"}, 422)
             return self.video(route.path, query)
@@ -275,8 +285,15 @@ class LocalReanchorFixture(ChapterFixture):
                                                      "paused": body.get("is_paused")})
                 return self.response(204)
             if path.endswith("/start"):
-                features = body.get("client_playback_context", {}).get("deliveries", {}).get("hls", {}).get("features")
-                if body.get("file_id") != self.file_id or features != ["hls_transport_marker_v1"]:
+                context = body.get("client_playback_context", {})
+                features = context.get("deliveries", {}).get("hls", {}).get("features", [])
+                marked = features == ["hls_transport_marker_v1"]
+                if self.server.tv_local_reanchor:
+                    if (context.get("form_factor") != "tv" or context.get("device", {}).get("platform") != "tvos"
+                            or (features and not marked)):
+                        return self.json({"code": "wrong_apple_tv_playback_context"}, 422)
+                    self.server.local_hls_markers = marked
+                if body.get("file_id") != self.file_id or (not self.server.tv_local_reanchor and not marked):
                     return self.json({"code": "wrong_file_or_marker"}, 422)
                 self.server.opened_files.append(body["file_id"])
                 self.server.media_revisions.clear()
@@ -297,6 +314,9 @@ class LocalReanchorFixture(ChapterFixture):
                     or body.get("selected_tracks") != {"audio": self.audio, "subtitle": self.subtitle}):
                 return self.json({"code": "wrong_plan_or_tracks"}, 422)
             self.server.local_reanchors.append(position)
+            if self.server.tv_local_reanchor and sequence == 1:
+                # A rejected replan leaves the current transport and its authorization valid.
+                return self.json({"code": "anchor_unavailable"}, 422)
             revision = sequence + 1
             if revision == 1:
                 self.server.chapter_revision = 1
@@ -313,6 +333,9 @@ class LocalReanchorFixture(ChapterFixture):
         return self.response(204)
 
     def local_plan(self, revision, offset, start, status):
+        query = f"st=fixture-{revision}"
+        if not self.server.tv_local_reanchor or self.server.local_hls_markers:
+            query += f"&silo_transport=local-{revision}"
         subtitle = {"track_id": self.subtitle["id"], "combined_index": self.subtitle["index"],
                     "source": "embedded", "codec": "subrip", "label": "Fixture English", "language": "en",
                     "delivery": "sidecar", "url": f"{self.captions}?file_id={self.file_id}&embedded_stream_index=10"}
@@ -322,7 +345,7 @@ class LocalReanchorFixture(ChapterFixture):
             "selected_tracks": {"audio": self.audio, "subtitle": self.subtitle},
             "subtitle": {"mode": "render", "track_id": self.subtitle["id"], "inventory": [subtitle]},
             "source": {"duration_seconds": 180},
-            "stream": {"url": f"{ROOT}/{revision}/main.m3u8?st=fixture-{revision}&silo_transport=local-{revision}",
+            "stream": {"url": f"{ROOT}/{revision}/main.m3u8?{query}",
                        "container": "mpegts", "protocol": "hls"},
             "timeline": {"player_start_seconds": start, "timeline_offset_seconds": offset, "can_seek_anywhere": False},
         }}, status)
@@ -343,6 +366,7 @@ def main():
     mode.add_argument("--storyboards", action="store_true")
     mode.add_argument("--local-reanchor", action="store_true")
     mode.add_argument("--apple-tv", action="store_true")
+    mode.add_argument("--tv-local-reanchor", action="store_true")
     parser.add_argument("--filmstrip", action="store_true", help="Use distinct adjacent tiles across two sheets per edition")
     parser.add_argument("--capture-device", help="Simulator to capture during a held inline storyboard drag")
     parser.add_argument("--capture-without-artwork", action="store_true", help="Capture on an explicit test cue without a sprite request")
@@ -368,7 +392,7 @@ def main():
             "-c:a", "aac", "-f", "hls", "-hls_time", "4", "-hls_playlist_type", "vod",
             "-hls_segment_filename", str(hls / "segment%03d.ts"), str(hls / "main.m3u8"),
         ], check=True)
-        handler = LocalReanchorFixture if arguments.local_reanchor else ChapterFixture
+        handler = LocalReanchorFixture if arguments.local_reanchor or arguments.tv_local_reanchor else ChapterFixture
         with ThreadingHTTPServer(("127.0.0.1", arguments.port), handler) as fixture:
             fixture.hls = hls
             fixture.state_lock = Lock()
@@ -384,7 +408,9 @@ def main():
             fixture.local_subtitle_reads = []
             fixture.local_stops = []
             fixture.local_broken_reads = 0
-            fixture.apple_tv = arguments.apple_tv
+            fixture.tv_local_reanchor = arguments.tv_local_reanchor
+            fixture.local_hls_markers = False
+            fixture.apple_tv = arguments.apple_tv or arguments.tv_local_reanchor
             fixture.storyboards = arguments.storyboards
             fixture.filmstrip = arguments.filmstrip
             fixture.storyboard_reads = []
@@ -423,6 +449,8 @@ def main():
                 variable = "MOONFIN_SILO_STORYBOARD_FIXTURE_URL"
             if arguments.local_reanchor:
                 variable = "MOONFIN_SILO_LOCAL_REANCHOR_FIXTURE_URL"
+            if arguments.tv_local_reanchor:
+                variable = "MOONFIN_SILO_TV_REANCHOR_FIXTURE_URL"
             print(f"{variable}=http://127.0.0.1:{fixture.server_port}", flush=True)
             fixture.serve_forever()
 

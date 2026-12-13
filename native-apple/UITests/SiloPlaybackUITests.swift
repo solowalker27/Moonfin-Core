@@ -6925,22 +6925,7 @@ final class SiloPlaybackUITests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         let remote = XCUIRemote.shared
-        func hasRemoteFocus(_ element: XCUIElement) -> Bool {
-            if element.hasFocus { return true }
-            let identifier = element.identifier
-            guard !identifier.isEmpty else { return false }
-            return app.cells.containing(.button, identifier: identifier).allElementsBoundByIndex.contains(where: \.hasFocus)
-        }
-        func select(_ element: XCUIElement, along direction: XCUIRemote.Button, limit: Int = 8) {
-            XCTAssertTrue(element.waitForExistence(timeout: 12), app.debugDescription)
-            for _ in 0..<limit where !hasRemoteFocus(element) { remote.press(direction) }
-            XCTAssertTrue(hasRemoteFocus(element), app.debugDescription)
-            remote.press(.select)
-        }
-
-        select(app.cells["Movies"].firstMatch, along: .down)
-        select(app.descendants(matching: .any)["silo.title.movie-fixture"].firstMatch, along: .down)
-        select(app.buttons["silo.play"], along: .down)
+        openChapterFixtureTitle(in: app)
         let close = app.buttons["silo.playback.close"]
         XCTAssertTrue(close.waitForExistence(timeout: 10))
         var playing = try await receipt()
@@ -6953,19 +6938,12 @@ final class SiloPlaybackUITests: XCTestCase {
         XCTAssertTrue(playing.progress.contains { !$0.paused && (85..<100).contains($0.position) })
         remote.press(.playPause)
 
-        func openChapters() {
-            let chapterAction = app.cells["Chapters"].firstMatch
-            if !chapterAction.waitForExistence(timeout: 3) { remote.press(.up) }
-            XCTAssertTrue(chapterAction.waitForExistence(timeout: 8), "The native transport must expose Chapters for a current film with chapters.")
-            if !chapterAction.hasFocus { remote.press(.up) }
-            select(chapterAction, along: .right, limit: 6)
-        }
         let unavailable = app.descendants(matching: .any)["silo.playback.chapter.0"].firstMatch
         let current = app.descendants(matching: .any)["silo.playback.chapter.1"].firstMatch
         let next = app.descendants(matching: .any)["silo.playback.chapter.2"].firstMatch
-        openChapters()
+        openChapters(in: app)
         XCTAssertTrue(current.waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertTrue(hasRemoteFocus(current), app.debugDescription)
+        XCTAssertTrue(hasRemoteFocus(current, in: app), app.debugDescription)
         XCTAssertTrue(current.label.contains("Alternate opening"), current.debugDescription)
         XCTAssertTrue(unavailable.exists)
         XCTAssertFalse(unavailable.isEnabled)
@@ -6976,10 +6954,10 @@ final class SiloPlaybackUITests: XCTestCase {
         let cancelled = try await receipt()
         XCTAssertFalse(cancelled.progress.contains { $0.position >= 120 }, "Back must leave the source position unchanged.")
 
-        openChapters()
+        openChapters(in: app)
         XCTAssertTrue(current.waitForExistence(timeout: 8))
-        XCTAssertTrue(hasRemoteFocus(current))
-        select(next, along: .down, limit: 2)
+        XCTAssertTrue(hasRemoteFocus(current, in: app))
+        select(next, in: app, along: .down, limit: 2)
         XCTAssertTrue(current.waitForNonExistence(timeout: 8))
         var jumped = try await receipt()
         for _ in 0..<32 where !jumped.progress.contains(where: { abs($0.position - 126.5) < 0.1 }) {
@@ -6992,6 +6970,143 @@ final class SiloPlaybackUITests: XCTestCase {
         let landing = try XCTUnwrap(jumped.progress.first { abs($0.position - 126.5) < 0.1 })
         XCTAssertEqual(landing.revision, 1)
         XCTAssertTrue(landing.paused, "Choosing a chapter must preserve the viewer’s pause.")
+    }
+
+    func testAppleTVChapterReanchorsAnAuthorizedHLSWindowAndKeepsItAfterRejection() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_TV_REANCHOR_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run the local Silo chapter fixture with --tv-local-reanchor and seed the simulator profile.")
+        }
+        continueAfterFailure = false
+        struct Receipt: Decodable {
+            struct Progress: Decodable { let revision: Int; let position: Double; let paused: Bool }
+            let starts: [String]
+            let mediaRevisions: [Int]
+            let reanchors: [Double]
+            let subtitleRevisions: [Int]
+            let progress: [Progress]
+        }
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appending(path: "fixture/local-reanchor"))
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func waitForProgress(_ matches: (Receipt.Progress) -> Bool) async throws -> Receipt {
+            for _ in 0..<60 {
+                let result = try await receipt()
+                if result.progress.contains(where: matches) { return result }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            let result = try await receipt()
+            XCTAssertTrue(result.progress.contains(where: matches), "The active HLS rendition must report the expected source clock and play intent.")
+            return result
+        }
+
+        let previousStarts = try await receipt().starts.count
+        let app = XCUIApplication()
+        app.launch()
+        openChapterFixtureTitle(in: app)
+        let remote = XCUIRemote.shared
+        let caption = app.staticTexts["Selected source caption"]
+        XCTAssertTrue(caption.waitForExistence(timeout: 12), app.debugDescription)
+        let playing = try await waitForProgress { $0.revision == 0 && (81..<100).contains($0.position) && !$0.paused }
+        XCTAssertEqual(Array(playing.starts.dropFirst(previousStarts)), ["fixture-file"])
+        XCTAssertEqual(playing.mediaRevisions, [0])
+        var paused = try await receipt()
+        for _ in 0..<3 where paused.progress.last?.paused != true {
+            remote.press(.playPause)
+            for _ in 0..<6 where paused.progress.last?.paused != true {
+                try await Task.sleep(for: .milliseconds(250))
+                paused = try await receipt()
+            }
+        }
+        XCTAssertTrue(paused.progress.last?.paused == true, app.debugDescription)
+        XCTAssertLessThan(try XCTUnwrap(paused.progress.last?.position), 105)
+
+        let earlier = app.descendants(matching: .any)["silo.playback.chapter.0"].firstMatch
+        let sameWindow = app.descendants(matching: .any)["silo.playback.chapter.1"].firstMatch
+        let rejected = app.descendants(matching: .any)["silo.playback.chapter.2"].firstMatch
+        openChapters(in: app)
+        XCTAssertTrue(earlier.waitForExistence(timeout: 8))
+        XCTAssertTrue(earlier.isEnabled, "The capable Silo plan can reach this chapter outside the current HLS window.")
+        XCTAssertTrue(hasRemoteFocus(earlier, in: app))
+        remote.press(.menu)
+        XCTAssertTrue(earlier.waitForNonExistence(timeout: 8))
+        let cancelled = try await receipt()
+        XCTAssertTrue(cancelled.reanchors.isEmpty)
+        XCTAssertEqual(cancelled.mediaRevisions, [0])
+        XCTAssertTrue(caption.exists)
+
+        openChapters(in: app)
+        XCTAssertTrue(earlier.waitForExistence(timeout: 8) && hasRemoteFocus(earlier, in: app))
+        remote.press(.select)
+        let anchored = try await waitForProgress { $0.revision == 1 && abs($0.position - 70) < 0.2 && $0.paused }
+        XCTAssertTrue(caption.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(anchored.mediaRevisions, [0, 1])
+        XCTAssertEqual(anchored.reanchors, [70])
+        XCTAssertEqual(Set(anchored.subtitleRevisions), Set([0, 1]))
+
+        openChapters(in: app)
+        select(rejected, in: app, along: .down, limit: 3)
+        let error = app.alerts["Couldn’t Seek"].firstMatch
+        XCTAssertTrue(error.waitForExistence(timeout: 10), app.debugDescription)
+        let dismissAlert = error.buttons.matching(identifier: "OK")
+        if !dismissAlert.allElementsBoundByIndex.contains(where: \.hasFocus) { remote.press(.down) }
+        XCTAssertTrue(dismissAlert.allElementsBoundByIndex.contains(where: \.hasFocus), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(error.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(caption.waitForExistence(timeout: 8), app.debugDescription)
+
+        openChapters(in: app)
+        select(sameWindow, in: app, along: .down, limit: 2)
+        let recovered = try await waitForProgress { $0.revision == 1 && abs($0.position - 105) < 0.2 && $0.paused }
+        XCTAssertEqual(recovered.starts, playing.starts)
+        XCTAssertEqual(recovered.mediaRevisions, [0, 1])
+        XCTAssertEqual(recovered.reanchors, [70, 155])
+    }
+
+    private func openChapterFixtureTitle(in app: XCUIApplication) {
+        select(app.cells["Movies"].firstMatch, in: app, along: .down)
+        select(app.descendants(matching: .any)["silo.title.movie-fixture"].firstMatch, in: app, along: .down)
+        select(app.buttons["silo.play"], in: app, along: .down)
+    }
+
+    private func hasRemoteFocus(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
+        if element.hasFocus { return true }
+        let identifier = element.identifier
+        guard !identifier.isEmpty else { return false }
+        return app.cells.containing(.button, identifier: identifier).allElementsBoundByIndex.contains(where: \.hasFocus)
+    }
+
+    private func select(_ element: XCUIElement, in app: XCUIApplication, along direction: XCUIRemote.Button, limit: Int = 8) {
+        XCTAssertTrue(element.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<limit where !hasRemoteFocus(element, in: app) { XCUIRemote.shared.press(direction) }
+        XCTAssertTrue(hasRemoteFocus(element, in: app), app.debugDescription)
+        XCUIRemote.shared.press(.select)
+    }
+
+    private func openChapters(in app: XCUIApplication) {
+        focusChapterAction(in: app)
+        XCUIRemote.shared.press(.select)
+    }
+
+    private func focusChapterAction(in app: XCUIApplication) {
+        let chapterAction = app.cells["Chapters"].firstMatch
+        let speed = app.cells["Playback Speed"].firstMatch
+        let close = app.buttons["silo.playback.close"]
+        let quality = app.buttons["silo.playback.quality"]
+        for _ in 0..<8 {
+            if chapterAction.exists, chapterAction.hasFocus { return }
+            let direction: XCUIRemote.Button
+            if speed.exists, speed.hasFocus {
+                direction = .left
+            } else if (close.exists && close.hasFocus) || (quality.exists && quality.hasFocus) {
+                direction = .down
+            } else {
+                direction = .up
+            }
+            XCUIRemote.shared.press(direction)
+        }
+        XCTAssertTrue(chapterAction.exists && chapterAction.hasFocus, app.debugDescription)
     }
 }
 #endif

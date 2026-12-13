@@ -8,7 +8,8 @@ final class SiloTVChapterFixtureTests: XCTestCase {
     func testSeedAppleTVSiloChapterAccount() throws {
         let environment = ProcessInfo.processInfo.environment
         guard environment["MOONFIN_SILO_TV_CHAPTER_SEED"] == "1",
-              let endpoint = environment["MOONFIN_SILO_TV_CHAPTER_FIXTURE_URL"].flatMap(URL.init(string:)),
+              let endpoint = (environment["MOONFIN_SILO_TV_CHAPTER_FIXTURE_URL"]
+                  ?? environment["MOONFIN_SILO_TV_REANCHOR_FIXTURE_URL"]).flatMap(URL.init(string:)),
               endpoint.host == "127.0.0.1" else {
             throw XCTSkip("Seed only the disposable Apple TV Silo chapter fixture.")
         }

@@ -117,7 +117,7 @@ class EmbeddedFixture(BASE["Fixture"]):
             "timeline": {"player_start_seconds": position - OFFSET, "timeline_offset_seconds": OFFSET},
         }}, status)
 
-    def video(self, path, query):
+    def video(self, path, query, *, transport_marker=None):
         match = re.fullmatch(re.escape(ROOT) + r"/([0-3])/(main\.m3u8|segment[0-9]+\.ts)", path)
         if not match:
             self.json({"code": "not_found"}, 404)
@@ -132,9 +132,11 @@ class EmbeddedFixture(BASE["Fixture"]):
             return
         if name.endswith(".m3u8"):
             lines = file.read_text().splitlines()
+            segment_query = f"st=fixture-{revision}&token=fixture-access"
+            if transport_marker is not None:
+                segment_query += f"&silo_transport={transport_marker}"
             manifest = "\n".join(
-                line if line.startswith("#") or not line else f"{line}?st=fixture-{revision}&token=fixture-access"
-                for line in lines
+                line if line.startswith("#") or not line else f"{line}?{segment_query}" for line in lines
             ) + "\n"
             self.response(200, manifest.encode(), "application/vnd.apple.mpegURL")
             return

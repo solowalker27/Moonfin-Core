@@ -69,6 +69,7 @@ struct SiloTimelineScrubHold {
         return true
     }
 }
+#endif
 
 @MainActor
 private final class SiloLocalSeekPreparation {
@@ -126,6 +127,7 @@ private final class SiloLocalSeekPreparation {
     }
 }
 
+#if os(iOS)
 private struct SiloPlaybackChapterList: View {
     @Environment(\.dismiss) private var dismiss
     let chapters: [PlaybackChapter]
@@ -376,12 +378,12 @@ private struct SiloPlayerView: View {
     @State private var timelineScrub: (intent: SiloTimelineScrubHold, item: AVPlayerItem, isHolding: Bool)?
     @State private var fullStoryboardFrame: VideoTimelineFullStoryboardFrame?
     @AppStorage(VideoPlaybackTimePreferences.storageKey) private var videoTimelinePreferences = Data()
-    @State private var localSeekError: String?
     @State private var castChooser: CastSelection?
     @State private var casting: CastSelection?
     #endif
     @State private var chapterChoices: (planID: UUID, chapters: [PlaybackChapter])?
     @State private var chapterSelection: ChapterSelection?
+    @State private var localSeekError: String?
     @AppStorage(CaptionAppearance.storageKey) private var captionAppearanceData = Data()
     @Environment(Accounts.self) private var accounts: Accounts?
     @State private var automationScope: String?
@@ -809,6 +811,14 @@ private struct SiloPlayerView: View {
         }
         .task(id: activePlan?.subtitleRevision) { await loadChapterChoices() }
         .onChange(of: activePlan?.subtitleRevision) { _, _ in chapterSelection = nil }
+        .alert("Couldn’t Seek", isPresented: Binding(
+            get: { localSeekError != nil },
+            set: { if !$0 { localSeekError = nil } }
+        )) {
+            Button("OK", role: .cancel) { localSeekError = nil }
+        } message: {
+            Text(localSeekError ?? "")
+        }
         #if os(iOS)
         .overlay { videoTimelineOverlay }
         .overlay(alignment: .top) { primarySubtitleDelayPanel }
@@ -820,14 +830,6 @@ private struct SiloPlayerView: View {
                 chapterSelection = nil
                 Task { await seekInVideoTimeline(position, for: selection.id) }
             }
-        }
-        .alert("Couldn’t Seek", isPresented: Binding(
-            get: { localSeekError != nil },
-            set: { if !$0 { localSeekError = nil } }
-        )) {
-            Button("OK", role: .cancel) { localSeekError = nil }
-        } message: {
-            Text(localSeekError ?? "")
         }
         .onChange(of: activePlan?.subtitleRevision) { _, current in
             if let timelineScrub, timelineScrub.intent.planID != current { self.timelineScrub = nil }
@@ -1209,12 +1211,10 @@ private struct SiloPlayerView: View {
         #endif
         guard let clock = videoTimelineSample(includingReanchor: false),
               let position = plan.videoTimelineSeek(sourceSeconds, in: clock) else {
-            #if os(iOS)
             if let duration = plan.ordinaryReanchorDuration, sourceSeconds.isFinite,
                sourceSeconds >= 0, sourceSeconds < duration {
                 await reanchorVideo(to: sourceSeconds, for: plan, item: item, playback: playback, scrubID: scrubID)
             }
-            #endif
             return
         }
         let sought = await player.seek(to: CMTime(seconds: position, preferredTimescale: 1_000),
@@ -1240,7 +1240,6 @@ private struct SiloPlayerView: View {
         await reportProgress(playback, playerSeconds: position, paused: paused)
     }
 
-    #if os(iOS)
     private func reanchorVideo(to position: Double, for original: SiloPlaybackPlan, item: AVPlayerItem,
                                playback: SiloPlaybackSession, scrubID: UUID?) async {
         let preparation = SiloLocalSeekPreparation()
@@ -1254,11 +1253,13 @@ private struct SiloPlayerView: View {
                 guard !Task.isCancelled, !didClose, activePlan?.subtitleRevision == original.subtitleRevision,
                       player.currentItem === item, let replacement = preparation.player else { return }
                 let autoPlay = player.timeControlStatus != .paused
+                #if os(iOS)
                 if let scrubID, var scrub = timelineScrub, let nextItem = replacement.currentItem,
                    scrub.intent.adopt(plan.subtitleRevision, replacing: original.subtitleRevision, id: scrubID) {
                     scrub.item = nextItem
                     timelineScrub = scrub
                 }
+                #endif
                 await install(plan, autoPlay: autoPlay, subtitle: preferredSubtitle(for: plan), preparedPlayer: replacement)
                 guard !Task.isCancelled, !didClose, activePlan?.subtitleRevision == plan.subtitleRevision,
                       player === replacement else { return }
@@ -1277,7 +1278,6 @@ private struct SiloPlayerView: View {
         localReanchorOperation = operation
         await operation.value
     }
-    #endif
 
     private func open() async {
         // Let a start receipt arrive even if the viewer dismisses the player during negotiation.
