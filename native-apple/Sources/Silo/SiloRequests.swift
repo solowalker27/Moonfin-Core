@@ -5,11 +5,28 @@ struct SiloRequestTitle: Decodable, Identifiable, Sendable {
         case movie, series
     }
 
-    struct ID: Hashable, Sendable {
+    struct ID: Decodable, Hashable, Sendable {
         let kind: Kind
         let tmdbID: Int
 
         var accessibilityKey: String { "\(kind.rawValue).\(tmdbID)" }
+
+        private enum CodingKeys: String, CodingKey { case kind = "media_type", tmdbID = "tmdb_id" }
+
+        init(kind: Kind, tmdbID: Int) {
+            self.kind = kind
+            self.tmdbID = tmdbID
+        }
+
+        init(from decoder: any Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            kind = try fields.decode(Kind.self, forKey: .kind)
+            let number = try fields.identifier(forKey: .tmdbID)
+            guard number.utf8.allSatisfy({ (48...57).contains($0) }), let tmdbID = Int(number), tmdbID > 0 else {
+                throw DecodingError.dataCorruptedError(forKey: .tmdbID, in: fields, debugDescription: "Missing valid Silo request title ID.")
+            }
+            self.tmdbID = tmdbID
+        }
     }
 
     enum Status: String, Decodable, Sendable {
@@ -19,6 +36,21 @@ struct SiloRequestTitle: Decodable, Identifiable, Sendable {
 
     private struct Request: Decodable {
         let state: Status?
+        let requestable: Bool
+        let requestedByViewer: Bool
+        let requestID: String?
+
+        enum CodingKeys: String, CodingKey {
+            case state, requestable, requestedByViewer = "requested_by_viewer", requestID = "request_id"
+        }
+
+        init(from decoder: any Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            state = try? fields.decode(Status.self, forKey: .state)
+            requestable = (try? fields.decode(Bool.self, forKey: .requestable)) == true
+            requestedByViewer = (try? fields.decode(Bool.self, forKey: .requestedByViewer)) == true
+            requestID = (try? fields.identifier(forKey: .requestID)).flatMap(validatedSiloRequestID)
+        }
     }
 
     let id: ID
@@ -27,20 +59,59 @@ struct SiloRequestTitle: Decodable, Identifiable, Sendable {
     let year: Int?
     let requestStatus: Status?
     let isInLibrary: Bool
+    private let request: Request?
+    private let imdbID: String?
+    private let tvdbID: Int?
+    private let posterPath: String?
+    private let backdropPath: String?
 
     enum CodingKeys: String, CodingKey {
-        case kind = "media_type", tmdbID = "tmdb_id", libraryContentID = "library_content_id"
+        case libraryContentID = "library_content_id"
         case title, overview, year, request, availability
+        case imdbID = "imdb_id", tvdbID = "tvdb_id", posterPath = "poster_path", backdropPath = "backdrop_path"
+    }
+
+    var canRequestMovie: Bool {
+        guard id.kind == .movie, !isInLibrary, request?.requestable == true,
+              viewerMovieRequest == nil else { return false }
+        switch requestStatus {
+        case .pending, .approved, .processing, .available, .partiallyAvailable: return false
+        case .declined, .cancelled, .failed, nil: return true
+        }
+    }
+
+    var viewerMovieRequest: SiloMovieRequestReceipt? {
+        guard id.kind == .movie, let request, request.requestedByViewer,
+              let requestID = request.requestID, let status = request.state else { return nil }
+        return SiloMovieRequestReceipt(titleID: id, requestID: requestID, status: status)
+    }
+
+    func movieRequestBody() throws -> Data {
+        guard canRequestMovie else { throw SiloMovieRequestError.unavailable }
+        struct Payload: Encodable {
+            let mediaType = "movie"
+            let tmdbID: Int
+            let tvdbID: Int?
+            let imdbID: String?
+            let title: String
+            let year: Int?
+            let overview: String?
+            let posterPath: String?
+            let backdropPath: String?
+
+            enum CodingKeys: String, CodingKey {
+                case mediaType = "media_type", tmdbID = "tmdb_id", tvdbID = "tvdb_id", imdbID = "imdb_id"
+                case title, year, overview, posterPath = "poster_path", backdropPath = "backdrop_path"
+            }
+        }
+        return try JSONEncoder().encode(Payload(tmdbID: id.tmdbID, tvdbID: tvdbID, imdbID: imdbID,
+            title: title, year: year.flatMap { $0 > 0 ? $0 : nil }, overview: overview,
+            posterPath: posterPath, backdropPath: backdropPath))
     }
 
     init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
-        let kind = try fields.decode(Kind.self, forKey: .kind)
-        let number = try fields.identifier(forKey: .tmdbID)
-        guard number.utf8.allSatisfy({ (48...57).contains($0) }), let tmdbID = Int(number), tmdbID > 0 else {
-            throw DecodingError.dataCorruptedError(forKey: .tmdbID, in: fields, debugDescription: "Missing valid Silo request title ID.")
-        }
-        id = ID(kind: kind, tmdbID: tmdbID)
+        id = try ID(from: decoder)
         let name = try fields.decode(String.self, forKey: .title).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else {
             throw DecodingError.dataCorruptedError(forKey: .title, in: fields, debugDescription: "Missing Silo request title name.")
@@ -48,13 +119,59 @@ struct SiloRequestTitle: Decodable, Identifiable, Sendable {
         title = name
         overview = try? fields.decode(String.self, forKey: .overview)
         year = try? fields.decode(Int.self, forKey: .year)
+        imdbID = (try? fields.decode(String.self, forKey: .imdbID)).flatMap { $0.isEmpty ? nil : $0 }
+        tvdbID = (try? fields.identifier(forKey: .tvdbID)).flatMap { Int($0) }.flatMap { $0 > 0 ? $0 : nil }
+        posterPath = try? fields.decode(String.self, forKey: .posterPath)
+        backdropPath = try? fields.decode(String.self, forKey: .backdropPath)
+        request = try? fields.decode(Request.self, forKey: .request)
         isInLibrary = fields.contains(.libraryContentID) && (try? fields.decodeNil(forKey: .libraryContentID)) == false
         if (try? fields.decode(Status.self, forKey: .availability)) == .available {
             requestStatus = .available
         } else {
-            requestStatus = (try? fields.decode(Request.self, forKey: .request))?.state
+            requestStatus = request?.state
         }
     }
+}
+
+struct SiloMovieRequestReceipt: Decodable, Equatable, Sendable {
+    let titleID: SiloRequestTitle.ID
+    let requestID: String
+    let status: SiloRequestTitle.Status
+
+    private enum CodingKeys: String, CodingKey { case id, state }
+
+    init(titleID: SiloRequestTitle.ID, requestID: String, status: SiloRequestTitle.Status) {
+        self.titleID = titleID
+        self.requestID = requestID
+        self.status = status
+    }
+
+    init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        titleID = try SiloRequestTitle.ID(from: decoder)
+        guard titleID.kind == .movie, let requestID = validatedSiloRequestID(try fields.identifier(forKey: .id)) else {
+            throw SiloClientError.invalidResponse
+        }
+        self.requestID = requestID
+        status = try fields.decode(SiloRequestTitle.Status.self, forKey: .state)
+    }
+}
+
+enum SiloMovieRequestError: LocalizedError {
+    case unavailable, inProgress, unconfirmed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .unavailable: "This movie is unavailable to request through Silo."
+        case .inProgress: "A request for this movie is already in progress."
+        case .unconfirmed(let reason): "Moonfin couldn’t confirm whether Silo received the request. \(reason)"
+        }
+    }
+}
+
+private func validatedSiloRequestID(_ value: String) -> String? {
+    guard value.utf8.allSatisfy({ (48...57).contains($0) }), (UInt64(value) ?? 0) > 0 else { return nil }
+    return value
 }
 
 struct SiloRequestsPage: Decodable, Sendable {

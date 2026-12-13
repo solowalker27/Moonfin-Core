@@ -1766,6 +1766,48 @@ final class SiloPlaybackUITests: XCTestCase {
         XCTAssertEqual(receipt.writes, 0)
     }
 
+    @MainActor
+    func testSiloMovieRequestConfirmsExplicitlyAndReconcilesTheLostResponse() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_MOVIE_REQUEST_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Silo movie request fixture.")
+        }
+        continueAfterFailure = false
+        func receipt() async throws -> SiloRequestsReceipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/requests"))
+            return try JSONDecoder().decode(SiloRequestsReceipt.self, from: data)
+        }
+        let app = signIntoCredentialFixture(at: address)
+        tap(app.buttons["silo.requests.open"])
+        let search = app.searchFields["Search Requests"].firstMatch
+        tap(search)
+        search.typeText("Heat & Smoke\n")
+        tap(app.buttons["silo.requests.result.movie.949"])
+        XCTAssertTrue(app.staticTexts["Verified movie synopsis."].waitForExistence(timeout: 8))
+        let submit = app.buttons["silo.requests.movie.submit"]
+        let dialog = app.alerts["Request Movie?"]
+        tap(submit)
+        XCTAssertTrue(dialog.waitForExistence(timeout: 8))
+        let awaitingConfirmation = try await receipt()
+        XCTAssertEqual(awaitingConfirmation.writes, 0)
+        tap(dialog.buttons["Cancel"])
+        let cancelled = try await receipt()
+        XCTAssertEqual(cancelled.writes, 0)
+
+        tap(submit)
+        tap(dialog.buttons["Request Movie"])
+        let status = app.descendants(matching: .any)["silo.requests.detail.status"].firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 12), app.debugDescription)
+        let pending = status.label.contains("Pending") || (status.value as? String)?.contains("Pending") == true
+            || status.staticTexts["Pending"].exists
+        XCTAssertTrue(pending, status.debugDescription)
+        XCTAssertFalse(submit.exists)
+        let completed = try await receipt()
+        XCTAssertEqual(completed.writes, 1)
+        XCTAssertEqual(completed.details, ["movie:949", "movie:949", "movie:949"])
+        XCTAssertEqual(completed.rejections, 0)
+    }
+
     private struct SiloRequestsReceipt: Decodable {
         let statusChecks: Int
         let searchPages: [Int]

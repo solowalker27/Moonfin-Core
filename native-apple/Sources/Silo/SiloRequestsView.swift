@@ -160,6 +160,11 @@ private struct SiloRequestsDetail: View {
     @State private var unavailable = false
     @State private var errorMessage: String?
     @State private var attempt = UUID()
+    @State private var confirmsMovieRequest = false
+    @State private var movieRequest: SiloMovieRequestReceipt?
+    @State private var submission: Task<Void, Never>?
+    @State private var submissionError: String?
+    @State private var checksMovieStatus = false
 
     var body: some View {
         Group {
@@ -167,11 +172,22 @@ private struct SiloRequestsDetail: View {
                 List {
                     LabeledContent("Type") { Text(title.id.kind.label) }
                     if let year = title.year { LabeledContent("Year") { Text(verbatim: String(year)) } }
-                    if let status = title.requestStatus {
+                    if let status = movieRequest?.status ?? title.requestStatus {
                         LabeledContent("Status") { Text(status.label) }
                             .accessibilityIdentifier("silo.requests.detail.status")
                     }
                     if let overview = title.overview, !overview.isEmpty { Text(overview) }
+                    if movieRequest == nil {
+                        if checksMovieStatus {
+                            Button("Check Request Status", systemImage: "arrow.clockwise") { updateMovieRequest(checkOnly: true) }
+                                .disabled(submission != nil)
+                        } else if title.canRequestMovie {
+                            Button("Request Movie", systemImage: "plus") { confirmsMovieRequest = true }
+                                .disabled(submission != nil)
+                                .accessibilityIdentifier("silo.requests.movie.submit")
+                        }
+                    }
+                    if submission != nil { ProgressView() }
                 }
             } else if unavailable {
                 ContentUnavailableView("Requests Unavailable", systemImage: "tray")
@@ -189,14 +205,30 @@ private struct SiloRequestsDetail: View {
         }
         .navigationTitle(title?.title ?? selected.title)
         .task(id: attempt) { await load() }
+        .onDisappear { submission?.cancel() }
+        .alert("Request Movie?", isPresented: $confirmsMovieRequest) {
+            Button("Cancel", role: .cancel) {}
+            Button("Request Movie") { updateMovieRequest(checkOnly: false) }
+        } message: {
+            Text("Send a request for \(title?.title ?? selected.title)?")
+        }
+        .alert("Movie Request", isPresented: Binding(
+            get: { submissionError != nil }, set: { if !$0 { submissionError = nil } }
+        )) {
+            Button("OK", role: .cancel) { submissionError = nil }
+        } message: {
+            Text(submissionError ?? "")
+        }
     }
 
     private func load() async {
         errorMessage = nil
         do {
             let details = try await client.requestTitle(selected.id, forProfile: profile)
+            let needsStatus = await client.needsMovieRequestStatusCheck(selected.id, forProfile: profile)
             guard !Task.isCancelled, await client.activeProfile == profile else { return }
             title = details
+            checksMovieStatus = needsStatus && details.viewerMovieRequest == nil
         } catch is CancellationError {
             return
         } catch SiloClientError.http(403) {
@@ -206,6 +238,39 @@ private struct SiloRequestsDetail: View {
         } catch {
             guard !Task.isCancelled, await client.activeProfile == profile, !onSessionError(error) else { return }
             errorMessage = error.localizedDescription
+        }
+    }
+
+    private func updateMovieRequest(checkOnly: Bool) {
+        guard submission == nil, let title, movieRequest == nil,
+              checkOnly ? checksMovieStatus : title.canRequestMovie else { return }
+        submission = Task {
+            defer { submission = nil }
+            do {
+                let receipt: SiloMovieRequestReceipt
+                if checkOnly {
+                    let latest = try await client.requestTitle(title.id, forProfile: profile)
+                    guard let verified = latest.viewerMovieRequest else { throw SiloMovieRequestError.unconfirmed("") }
+                    receipt = verified
+                } else {
+                    receipt = try await client.submitMovieRequest(title.id, forProfile: profile)
+                }
+                guard !Task.isCancelled, await client.activeProfile == profile else { return }
+                movieRequest = receipt
+            } catch is CancellationError {
+                return
+            } catch {
+                let needsStatus = await client.needsMovieRequestStatusCheck(title.id, forProfile: profile)
+                let active = await client.activeProfile
+                guard !Task.isCancelled else { return }
+                if active == nil {
+                    _ = onSessionError(error)
+                    return
+                }
+                guard active == profile, !onSessionError(error) else { return }
+                checksMovieStatus = needsStatus
+                submissionError = error.localizedDescription
+            }
         }
     }
 }

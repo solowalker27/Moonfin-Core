@@ -2,7 +2,9 @@
 """Serve the authenticated, read-only Silo Requests search and detail contract."""
 
 import argparse
+import json
 import runpy
+import socket
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock
@@ -14,6 +16,11 @@ MOVIE = {"media_type": "movie", "tmdb_id": 949, "title": "Heat", "year": 1995}
 SERIES = {"media_type": "series", "tmdb_id": 949, "title": "Heat: The Series",
           "request": {"state": "pending"}, "overview": "Details of the exact series."}
 OWNED = {"media_type": "movie", "tmdb_id": 312, "title": "Owned Heat", "library_content_id": "movie-owned"}
+MOVIE_PAYLOAD = {
+    **MOVIE, "imdb_id": "tt0113277", "tvdb_id": 819, "overview": "Verified movie synopsis.",
+    "poster_path": "/heat.jpg", "backdrop_path": "/heat-backdrop.jpg",
+}
+MOVIE_REQUEST_ID = "7390012345678901234"
 
 
 class RequestsFixture(BASE["Fixture"]):
@@ -51,6 +58,12 @@ class RequestsFixture(BASE["Fixture"]):
         if route.path == "/api/v2/requests/detail/series/949" and not query:
             state["details"].append("series:949")
             return self.json(SERIES)
+        if route.path == "/api/v2/requests/detail/movie/949" and not query and self.server.movie_submission:
+            state["details"].append("movie:949")
+            request = {"requestable": not self.server.movie_requested}
+            if self.server.movie_requested:
+                request.update(request_id=MOVIE_REQUEST_ID, state="pending", requested_by_viewer=True)
+            return self.json({**MOVIE_PAYLOAD, "request": request})
         state["rejections"] += 1
         return self.json({"code": "unexpected_requests_call"}, 422)
 
@@ -60,20 +73,55 @@ class RequestsFixture(BASE["Fixture"]):
             with self.server.requests_lock:
                 self.server.requests_allowed = False
                 return self.response(204, b"", "text/plain")
-        if path.startswith("/api/v2/requests/"):
+        if path == "/api/v2/requests" and self.server.movie_submission:
+            return self.submit_movie()
+        if path == "/api/v2/requests" or path.startswith("/api/v2/requests/"):
             with self.server.requests_lock:
                 self.server.requests_state["writes"] += 1
             return self.json({"code": "unexpected_requests_write"}, 422)
         return super().do_POST()
 
+    def submit_movie(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+        state = self.server.requests_state
+        with self.server.requests_lock:
+            state["writes"] += 1
+            if not self.has_profile() or self.headers.get("X-Profile-Id") != "fixture-family" or not self.server.requests_allowed:
+                state["rejections"] += 1
+                return self.json({"code": "permission_denied"}, 403)
+            if body != MOVIE_PAYLOAD or state["details"].count("movie:949") < 2:
+                state["rejections"] += 1
+                return self.json({"code": "unverified_movie_detail"}, 422)
+            if self.server.movie_requested:
+                state["rejections"] += 1
+                return self.json({"code": "conflict"}, 409)
+            self.server.movie_requested = True
+        if self.server.lose_response:
+            # Store the request, then interrupt a response whose headers already arrived.
+            self.send_response(201)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", "160")
+            self.end_headers()
+            self.wfile.write(b"{")
+            self.wfile.flush()
+            self.close_connection = True
+            self.connection.shutdown(socket.SHUT_RDWR)
+            return
+        return self.json({**MOVIE, "id": MOVIE_REQUEST_ID, "state": "pending"}, 201)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--movie-submission", action="store_true")
+    parser.add_argument("--lose-response", action="store_true")
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", args.port), RequestsFixture) as server:
         server.requests_lock = Lock()
         server.requests_allowed = True
+        server.movie_submission = args.movie_submission
+        server.movie_requested = False
+        server.lose_response = args.lose_response
         server.requests_state = dict(statusChecks=0, searchPages=[], details=[], rejections=0, writes=0)
         server.enable_subtitles = False
         server.enable_remote_subtitles = False
