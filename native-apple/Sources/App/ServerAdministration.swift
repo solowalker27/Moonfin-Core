@@ -26,7 +26,7 @@ struct ServerAdministrationClient: Sendable {
     func administrationRequest(
         path: [String], query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil,
         accept: String = "application/json", contentType: String? = nil, isCurrent: CurrentScope? = nil,
-        notFoundError: (any Error)? = nil
+        notFoundError: (any Error)? = nil, timeout: TimeInterval? = nil
     ) async throws -> Data {
         try await checkScope(isCurrent)
         let authorized: Bool
@@ -40,6 +40,7 @@ struct ServerAdministrationClient: Sendable {
         guard authorized else { throw MediaServerError.http(403) }
         var request = try server.request(path: path, query: query, method: method, body: body)
         request.cachePolicy = .reloadIgnoringLocalCacheData
+        if let timeout { request.timeoutInterval = timeout }
         request.setValue(accept, forHTTPHeaderField: "Accept")
         if let contentType { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
         let data: Data

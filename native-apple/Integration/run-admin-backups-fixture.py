@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Serve stock Jellyfin backup inventory and manifest reads with synthetic accounts."""
+"""Serve stock Jellyfin backup inventory, manifests, and opt-in synthetic creation."""
 
+import argparse
 import json
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Event, Lock
 from urllib.parse import parse_qs, urlsplit
@@ -11,6 +13,7 @@ PROFILES = {"admin": ("Fixture Administrator", True), "viewer": ("Fixture Viewer
 CURRENT_PATH = r"C:\Moonfin backups\jellyfin + October.zip"
 OLDER_PATH = "/config/data/backups/older.zip"
 UNDATED_PATH = "/config/data/backups/undated.zip"
+CREATED_PATH = "/config/data/backups/created-by-moonfin.zip"
 ARCHIVES = [
     {"Path": OLDER_PATH, "DateCreated": "2026-09-01T10:00:00Z"},
     {"Path": UNDATED_PATH, "DateCreated": "0001-01-01T00:00:00Z"},
@@ -29,6 +32,12 @@ class Fixture(BaseHTTPRequestHandler):
     manifest_held = Event()
     manifest_released = Event()
     manifest_finished = Event()
+    create_enabled = False
+    tasks_running = Event()
+    fail_create = Event()
+    hold_create = Event()
+    attempts = []
+    created_archives = []
 
     def reply(self, payload, status=200):
         body = b"" if status == 204 else json.dumps(payload).encode()
@@ -48,7 +57,11 @@ class Fixture(BaseHTTPRequestHandler):
     do_PUT = record_write
 
     def do_POST(self):
-        if urlsplit(self.path).path != "/Users/AuthenticateByName":
+        url = urlsplit(self.path)
+        if self.create_enabled and url.path == "/Backup/Create" and not url.query:
+            self.create_archive()
+            return
+        if url.path != "/Users/AuthenticateByName":
             self.record_write()
             return
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
@@ -57,6 +70,35 @@ class Fixture(BaseHTTPRequestHandler):
             self.reply({}, 401)
             return
         self.reply({"User": {"Id": profile, "Name": PROFILES[profile][0]}, "AccessToken": f"fixture-{profile}"})
+
+    def create_archive(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+        admin = 'Token="fixture-admin"' in self.headers.get("Authorization", "")
+        valid = (self.headers.get("Content-Type") == "application/json" and isinstance(body, dict)
+                 and body.keys() == {"Database", "Metadata", "Subtitles", "Trickplay"}
+                 and all(isinstance(value, bool) for value in body.values()) and body["Database"])
+        with self.lock:
+            profile = "admin" if admin else "unauthorized"
+            if not admin:
+                status = 403
+            elif not valid:
+                status = 422
+            elif self.fail_create.is_set():
+                self.fail_create.clear()
+                status = 503
+            else:
+                status = 200
+            self.attempts.append({"profile": profile, "options": body, "status": status})
+            archive = {"Path": CREATED_PATH, "DateCreated": "2026-12-01T10:00:00Z", "Options": body}
+            hold = status == 200 and self.hold_create.is_set()
+            if hold:
+                self.hold_create.clear()
+        if hold:
+            time.sleep(28)
+        if status == 200:
+            with self.lock:
+                self.created_archives.append(archive)
+        self.reply(archive if status == 200 else {}, status)
 
     def do_GET(self):
         url = urlsplit(self.path)
@@ -81,6 +123,16 @@ class Fixture(BaseHTTPRequestHandler):
             self.reply({"ServerName": "Backup Inventory Fixture", "Version": "12.2.0"})
         elif url.path == "/Items/Counts":
             self.reply(COUNTS)
+        elif url.path == "/ScheduledTasks" and self.create_enabled:
+            if not administrator:
+                self.reply({}, 403)
+            elif parse_qs(url.query) != {"isHidden": ["false"]}:
+                self.reply({}, 422)
+            elif self.tasks_running.is_set():
+                self.reply([{"Id": "scan", "Name": "Scan Media Library", "State": "Running"},
+                            {"Id": "cache", "Name": "Clean Cache Directory", "State": "Idle"}])
+            else:
+                self.reply([])
         elif url.path in ("/Users", "/Library/VirtualFolders", "/Sessions", "/ScheduledTasks"):
             self.reply([])
         elif url.path.startswith((f"/Users/{profile}/Items", f"/Users/{profile}/Views",
@@ -95,7 +147,12 @@ class Fixture(BaseHTTPRequestHandler):
         if not administrator:
             self.reply({}, 403)
         elif route == "/Backup" and not query:
-            self.reply({}, 404) if self.list_disabled.is_set() else self.reply(ARCHIVES)
+            if self.list_disabled.is_set():
+                self.reply({}, 404)
+            else:
+                with self.lock:
+                    archives = ARCHIVES + self.created_archives
+                self.reply(archives)
         elif route == "/Backup/Manifest" and query == {"path": [CURRENT_PATH]}:
             self.serve_manifest()
         elif route == "/Backup/Manifest" and query == {"path": [OLDER_PATH]}:
@@ -132,8 +189,19 @@ class Fixture(BaseHTTPRequestHandler):
         if operation == "state":
             with self.lock:
                 self.reply({"reads": self.reads, "writes": self.writes, "held": self.manifest_held.is_set(),
-                            "finished": self.manifest_finished.is_set()})
+                            "finished": self.manifest_finished.is_set(), "attempts": self.attempts})
             return
+        if self.create_enabled:
+            if operation == "idle-tasks":
+                self.tasks_running.clear()
+                self.reply({})
+                return
+            creation_controls = {"running-tasks": self.tasks_running, "fail-create": self.fail_create,
+                                 "hold-create": self.hold_create}
+            if operation in creation_controls:
+                creation_controls[operation].set()
+                self.reply({})
+                return
         controls = {"disable-list": self.list_disabled, "hold-manifest": self.hold_manifest,
                     "release-manifest": self.manifest_released}
         if operation in controls:
@@ -144,6 +212,9 @@ class Fixture(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--create", action="store_true", help="Allow creation of synthetic archive receipts")
+    Fixture.create_enabled = parser.parse_args().create
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         print(f"MOONFIN_ADMIN_BACKUPS_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

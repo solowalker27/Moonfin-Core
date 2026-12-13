@@ -5,6 +5,86 @@ final class AdministrationBackupsUITests: XCTestCase {
     private static let currentPath = #"C:\Moonfin backups\jellyfin + October.zip"#
     private static let olderPath = "/config/data/backups/older.zip"
     private static let undatedPath = "/config/data/backups/undated.zip"
+    private static let createdPath = "/config/data/backups/created-by-moonfin.zip"
+
+    // Flutter admin_backups_screen_test.dart exercises an always-on database, optional
+    // contents, and a second confirmation when scheduled tasks are still busy.
+    @MainActor
+    func testCreateBackupConfirmsTheExactContentsAndRefreshesAfterAnExplicitRetry() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_ADMIN_BACKUP_CREATE"] == "1" else {
+            throw XCTSkip("Run with the isolated administrator backup creation fixture.")
+        }
+        let fixture = try fixtureURL()
+        let app = launch()
+        connect("admin", fixture: fixture, in: app)
+        openBackups(in: app)
+        XCTAssertTrue(row(Self.currentPath, in: app).waitForExistence(timeout: 10))
+        let create = app.buttons["admin.backups.create"].firstMatch
+        XCTAssertTrue(create.waitForExistence(timeout: 8), "The stock Jellyfin Backups view needs a Create Backup action.")
+        tap(create, in: app)
+
+        let database = element("admin.backups.create.database", in: app)
+        let metadata = app.switches["admin.backups.create.metadata"]
+        let subtitles = app.switches["admin.backups.create.subtitles"]
+        let trickplay = app.switches["admin.backups.create.trickplay"]
+        XCTAssertTrue(database.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(database.value as? String, "Always included")
+        for option in [metadata, subtitles, trickplay] {
+            XCTAssertEqual(option.value as? String, "0")
+        }
+        tap(app.buttons["admin.backups.create.cancel"].firstMatch, in: app)
+        let canceled = try await receipt(fixture) { _ in true }
+        XCTAssertEqual(canceled.attempts ?? [], [])
+
+        try await control("running-tasks", fixture: fixture)
+        let submit = app.buttons["admin.backups.create.submit"].firstMatch
+        let warning = app.alerts["Scheduled Tasks Are Running"]
+        tap(create, in: app)
+        tap(submit, in: app)
+        XCTAssertTrue(warning.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(warning.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Scan Media Library")).firstMatch.exists)
+        XCTAssertFalse(warning.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Clean Cache Directory")).firstMatch.exists)
+        tap(warning.buttons["Cancel"], in: app)
+        let declined = try await receipt(fixture) { _ in true }
+        XCTAssertEqual(declined.attempts ?? [], [])
+
+        let inner = subtitles.switches.firstMatch
+        if inner.exists {
+            tap(inner, in: app)
+        } else {
+            subtitles.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        }
+        XCTAssertEqual(subtitles.value as? String, "1")
+        try await control("fail-create", fixture: fixture)
+        tap(submit, in: app)
+        tap(warning.buttons["Create Backup"], in: app)
+        let failed = app.alerts["Couldn’t Create Backup"]
+        XCTAssertTrue(failed.waitForExistence(timeout: 12), app.debugDescription)
+        let attempt = try await receipt(fixture) { $0.attempts?.count == 1 }
+        let options = ["Database": true, "Metadata": false, "Subtitles": true, "Trickplay": false]
+        XCTAssertEqual(attempt.attempts, [Receipt.Attempt(profile: "admin", options: options, status: 503)])
+        XCTAssertTrue(attempt.writes.isEmpty)
+        tap(failed.buttons["OK"], in: app)
+        XCTAssertEqual(subtitles.value as? String, "1")
+
+        try await control("idle-tasks", fixture: fixture)
+        try await control("hold-create", fixture: fixture)
+        tap(submit, in: app)
+        let progress = app.staticTexts["Creating Backup…"]
+        XCTAssertTrue(progress.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(submit.isEnabled)
+        _ = try await receipt(fixture) { $0.attempts?.count == 2 }
+        let created = row(Self.createdPath, in: app)
+        XCTAssertFalse(created.exists)
+        XCTAssertTrue(created.waitForExistence(timeout: 42), app.debugDescription)
+        XCTAssertLessThan(created.frame.minY, row(Self.currentPath, in: app).frame.minY)
+        let final = try await receipt(fixture) { $0.attempts?.count == 2 && $0.reads.count == 2 }
+        XCTAssertEqual(final.attempts, [
+            .init(profile: "admin", options: options, status: 503),
+            .init(profile: "admin", options: options, status: 200),
+        ])
+        XCTAssertTrue(final.writes.isEmpty)
+    }
 
     @MainActor
     func testBackupsLoadsTheExactSelectedManifestAndDistinguishesMissingResponses() async throws {
@@ -87,11 +167,17 @@ final class AdministrationBackupsUITests: XCTestCase {
             let path: String
             let query: [String: [String]]
         }
+        struct Attempt: Decodable, Equatable {
+            let profile: String
+            let options: [String: Bool]
+            let status: Int
+        }
 
         let reads: [Read]
         let writes: [String]
         let held: Bool
         let finished: Bool
+        let attempts: [Attempt]?
     }
 
     private func fixtureURL() throws -> URL {

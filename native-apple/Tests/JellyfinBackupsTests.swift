@@ -250,6 +250,84 @@ final class JellyfinBackupsTests: XCTestCase {
         }
     }
 
+    // packages/server_jellyfin/test/jellyfin_admin_backup_and_plugins_api_test.dart
+    func testBackupCreationUsesASeparateFreshAdminCheckAndTheStockLongRequest() async throws {
+        let trace = Trace()
+        let client = Self.client { request in
+            await trace.record(request)
+            switch request.url?.path {
+            case "/prefix/Users/Me": return Self.administrator
+            case "/prefix/ScheduledTasks":
+                return Data(#"""
+                    [{"Id":"busy","Name":"Scan Media Library","State":"Running"},
+                     {"Id":"idle","Name":"Clean Cache Directory","State":"Idle"},
+                     {"Id":"unset","Name":"Unknown State"},
+                     {"Id":"stopping","Name":"Clean Logs","State":"Cancelling"}]
+                    """#.utf8)
+            case "/prefix/Backup/Create":
+                return Data(#"{"Path":"/backup/created.zip","Options":{"Database":true}}"#.utf8)
+            default: throw MediaServerError.http(404)
+            }
+        }
+        let running = try await client.runningTasks(isCurrent: { true })
+        XCTAssertEqual(running, ["Scan Media Library", "Clean Logs"])
+        try await client.create(options: .init(subtitles: true), isCurrent: { true })
+        try await client.create(options: .init(metadata: true, trickplay: true), isCurrent: { true })
+        let receipts = await trace.requests
+        XCTAssertEqual(receipts.map(\.path), [
+            "/prefix/Users/Me", "/prefix/ScheduledTasks", "/prefix/Users/Me", "/prefix/Backup/Create",
+            "/prefix/Users/Me", "/prefix/Backup/Create",
+        ])
+        XCTAssertEqual(receipts[1].query, [.init(name: "isHidden", value: "false")])
+        let requests = receipts.filter { $0.method == "POST" }
+        let bodies = try requests.map { try JSONDecoder().decode([String: Bool].self, from: XCTUnwrap($0.body)) }
+        XCTAssertEqual(bodies, [
+            ["Database": true, "Metadata": false, "Subtitles": true, "Trickplay": false],
+            ["Database": true, "Metadata": true, "Subtitles": false, "Trickplay": true],
+        ])
+        XCTAssertTrue(requests.allSatisfy {
+            $0.query.isEmpty && $0.contentType == "application/json" && $0.timeout == 12 * 60 * 60
+                && $0.authorization?.contains(#"Token="fixture-token""#) == true
+        })
+    }
+
+    @MainActor
+    func testBackupCreationCannotWriteWithStaleOrRevokedAdministratorScope() async throws {
+        let scope = Scope()
+        let trace = Trace()
+        let stale = Self.client { request in
+            await trace.record(request)
+            await scope.retire()
+            return Self.administrator
+        }
+        do {
+            try await stale.create(options: .init(), isCurrent: { scope.current })
+            XCTFail("Retiring the scope during the fresh admin check must stop the write.")
+        } catch is CancellationError {}
+
+        let revoked = Self.client { request in
+            await trace.record(request)
+            return Data(#"{"Policy":{"IsAdministrator":true,"IsDisabled":true}}"#.utf8)
+        }
+        do {
+            try await revoked.create(options: .init(), isCurrent: { true })
+            XCTFail("A disabled administrator cannot create a backup.")
+        } catch MediaServerError.http(403) {}
+
+        let emby = Self.client(kind: .emby) { request in
+            await trace.record(request)
+            return Self.administrator
+        }
+        do {
+            try await emby.create(options: .init(), isCurrent: { true })
+            XCTFail("Jellyfin's stock backup creation route cannot run on Emby.")
+        } catch JellyfinBackupsError.unavailable {}
+
+        let requests = await trace.requests
+        XCTAssertEqual(requests.map(\.path), ["/prefix/Users/Me", "/prefix/Users/Me"])
+        XCTAssertTrue(requests.allSatisfy { $0.method == "GET" })
+    }
+
     private static func client(kind: ServerKind = .jellyfin, token: String = "fixture-token",
                                send: @escaping @Sendable (URLRequest) async throws -> Data) -> JellyfinBackupsClient {
         let session = ServerSession(baseURL: URL(string: "https://backups.example.invalid/prefix")!,
@@ -272,6 +350,9 @@ final class JellyfinBackupsTests: XCTestCase {
             let method: String?
             let authorization: String?
             let hasBody: Bool
+            let body: Data?
+            let contentType: String?
+            let timeout: TimeInterval
         }
 
         private(set) var requests: [Entry] = []
@@ -282,7 +363,9 @@ final class JellyfinBackupsTests: XCTestCase {
             requests.append(.init(path: request.url?.path, query: components?.queryItems ?? [],
                                   encodedQuery: components?.percentEncodedQuery, method: request.httpMethod,
                                   authorization: request.value(forHTTPHeaderField: "Authorization"),
-                                  hasBody: request.httpBody != nil))
+                                  hasBody: request.httpBody != nil, body: request.httpBody,
+                                  contentType: request.value(forHTTPHeaderField: "Content-Type"),
+                                  timeout: request.timeoutInterval))
             return requests.count
         }
     }

@@ -5,6 +5,17 @@ enum JellyfinBackupsError: Error, Equatable {
     case unavailable, archiveMissing, invalidSelection
 }
 
+struct JellyfinBackupOptions: Encodable, Sendable {
+    let database = true
+    var metadata = false
+    var subtitles = false
+    var trickplay = false
+
+    private enum CodingKeys: String, CodingKey {
+        case database = "Database", metadata = "Metadata", subtitles = "Subtitles", trickplay = "Trickplay"
+    }
+}
+
 struct JellyfinBackupInventory: Sendable {
     struct Archive: Decodable, Equatable, Sendable {
         let path: String?
@@ -58,6 +69,35 @@ struct JellyfinBackupsClient: Sendable {
         return JellyfinBackupInventory(archives: sorted, session: session)
     }
 
+    func runningTasks(isCurrent: @escaping ServerAdministrationClient.CurrentScope) async throws -> [String] {
+        guard session.kind == .jellyfin else { throw JellyfinBackupsError.unavailable }
+        do {
+            let data = try await administration.administrationRequest(
+                path: ["ScheduledTasks"], query: [URLQueryItem(name: "isHidden", value: "false")], isCurrent: isCurrent
+            )
+            return try JSONDecoder().decode([AdministrationTask].self, from: data).compactMap { task in
+                guard let state = task.state, state.caseInsensitiveCompare("Idle") != .orderedSame else { return nil }
+                return task.name
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch MediaServerError.http(let status) where status == 401 || status == 403 {
+            throw MediaServerError.http(status)
+        } catch {
+            // Older task endpoints may be unavailable. Creation still performs its own administrator check.
+            return []
+        }
+    }
+
+    func create(options: JellyfinBackupOptions, isCurrent: @escaping ServerAdministrationClient.CurrentScope) async throws {
+        guard session.kind == .jellyfin else { throw JellyfinBackupsError.unavailable }
+        // Stock Jellyfin responds after the archive is written, including on large libraries.
+        _ = try await administration.administrationRequest(
+            path: ["Backup", "Create"], method: "POST", body: JSONEncoder().encode(options), isCurrent: isCurrent,
+            notFoundError: JellyfinBackupsError.unavailable, timeout: 12 * 60 * 60
+        )
+    }
+
     func manifest(
         for archive: JellyfinBackupInventory.Archive,
         in inventory: JellyfinBackupInventory,
@@ -87,6 +127,7 @@ struct AdministrationBackupsView: View {
     let isCurrent: ServerAdministrationClient.CurrentScope
     @State private var state: BackupReadState<JellyfinBackupInventory> = .loading
     @State private var revision = 0
+    @State private var showsCreation = false
 
     var body: some View {
         List {
@@ -108,10 +149,19 @@ struct AdministrationBackupsView: View {
         }
         .navigationTitle("Backups")
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button("Refresh", systemImage: "arrow.clockwise") {
-                    state = .loading
-                    revision += 1
+            ToolbarItemGroup(placement: .primaryAction) {
+                if isCurrent(), case .loaded = state {
+                    Button("Create Backup", systemImage: "plus") { showsCreation = true }
+                        .accessibilityIdentifier("admin.backups.create")
+                }
+                Button("Refresh", systemImage: "arrow.clockwise", action: refresh)
+            }
+        }
+        .sheet(isPresented: $showsCreation) {
+            if isCurrent() {
+                AdministrationBackupCreationView(client: client, isCurrent: isCurrent) {
+                    showsCreation = false
+                    refresh()
                 }
             }
         }
@@ -126,6 +176,12 @@ struct AdministrationBackupsView: View {
                 state = .failed(error)
             }
         }
+    }
+
+    private func refresh() {
+        guard isCurrent() else { return }
+        state = .loading
+        revision += 1
     }
 
     @ViewBuilder
@@ -173,6 +229,118 @@ struct AdministrationBackupsView: View {
             .foregroundStyle(.secondary)
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+private struct AdministrationBackupCreationView: View {
+    let client: JellyfinBackupsClient
+    let isCurrent: ServerAdministrationClient.CurrentScope
+    let onCreated: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var options = JellyfinBackupOptions()
+    @State private var operation: Task<Void, Never>?
+    @State private var checkingTasks = false
+    @State private var taskNames: [String] = []
+    @State private var showsTaskWarning = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    LabeledContent("Database", value: "Always included")
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Database")
+                        .accessibilityValue("Always included")
+                        .accessibilityIdentifier("admin.backups.create.database")
+                    Toggle("Metadata", isOn: $options.metadata)
+                        .accessibilityIdentifier("admin.backups.create.metadata")
+                    Toggle("Subtitles", isOn: $options.subtitles)
+                        .accessibilityIdentifier("admin.backups.create.subtitles")
+                    Toggle("Trickplay", isOn: $options.trickplay)
+                        .accessibilityIdentifier("admin.backups.create.trickplay")
+                } footer: {
+                    Text("Creating a backup can take a long time and affect server performance.")
+                }
+                .disabled(operation != nil || !isCurrent())
+
+                if operation != nil {
+                    if checkingTasks {
+                        ProgressView("Checking Scheduled Tasks…")
+                    } else {
+                        ProgressView("Creating Backup…")
+                    }
+                }
+            }
+            .navigationTitle("Create Backup")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", role: .cancel) { dismiss() }
+                        .accessibilityIdentifier("admin.backups.create.cancel")
+                        .disabled(operation != nil)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Create Backup") { create(checkScheduledTasks: true) }
+                        .accessibilityIdentifier("admin.backups.create.submit")
+                        .disabled(operation != nil || !isCurrent())
+                }
+            }
+            .alert("Scheduled Tasks Are Running", isPresented: $showsTaskWarning) {
+                Button("Cancel", role: .cancel) {}
+                Button("Create Backup") { create(checkScheduledTasks: false) }
+            } message: {
+                Text("These scheduled tasks are still running.\n\n\(taskNames.joined(separator: "\n"))")
+            }
+            .alert("Couldn’t Create Backup", isPresented: Binding(
+                get: { errorMessage != nil },
+                set: { if !$0 { errorMessage = nil } }
+            )) {
+                Button("OK", role: .cancel) { errorMessage = nil }
+            } message: {
+                Text(errorMessage ?? "")
+            }
+        }
+        .interactiveDismissDisabled(operation != nil)
+        .onDisappear { operation?.cancel() }
+    }
+
+    private func create(checkScheduledTasks: Bool) {
+        guard operation == nil, isCurrent() else { return }
+        let selected = options
+        checkingTasks = checkScheduledTasks
+        operation = Task {
+            defer {
+                operation = nil
+                checkingTasks = false
+            }
+            do {
+                if checkScheduledTasks {
+                    let running = try await client.runningTasks(isCurrent: isCurrent)
+                    guard isCurrent(), !Task.isCancelled else { return }
+                    if !running.isEmpty {
+                        taskNames = running
+                        showsTaskWarning = true
+                        return
+                    }
+                }
+                checkingTasks = false
+                try await client.create(options: selected, isCurrent: isCurrent)
+                guard isCurrent(), !Task.isCancelled else { return }
+                onCreated()
+            } catch is CancellationError {
+                return
+            } catch {
+                guard isCurrent(), !Task.isCancelled else { return }
+                if (error as? JellyfinBackupsError) == .unavailable {
+                    errorMessage = String(localized: "This Jellyfin build does not support backup creation.")
+                } else if let network = error as? URLError, [.timedOut, .networkConnectionLost].contains(network.code) {
+                    errorMessage = String(localized: "The server may still be creating the backup. Check Backups before trying again.")
+                } else {
+                    errorMessage = error.localizedDescription
+                }
+            }
+        }
     }
 }
 
