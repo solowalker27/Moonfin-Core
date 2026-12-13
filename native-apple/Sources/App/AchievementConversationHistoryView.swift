@@ -7,6 +7,7 @@ struct AchievementHistoryRow: Identifiable, Sendable {
     let id: String
     let author: Author
     let content: Content
+    let photo: AchievementChatPhoto?
     let sentAt: Date?
 
     init(message: AchievementConversationMessage, viewer: String, thread: AchievementMessageThread,
@@ -23,10 +24,16 @@ struct AchievementHistoryRow: Identifiable, Sendable {
             author = .unknown
         }
         switch author {
-        case .blocked, .unknown: content = .hidden
+        case .blocked, .unknown:
+            content = .hidden
+            photo = nil
         case .you, .participant:
+            photo = message.attachmentID.map {
+                AchievementChatPhoto(messageID: message.id, conversationID: message.threadID,
+                                     senderID: message.senderID, attachmentID: $0)
+            }
             if !message.text.isEmpty { content = .text(message.text) }
-            else if message.hasPhoto { content = .photo }
+            else if photo != nil { content = .photo }
             else if message.hasRecommendation { content = .recommendation }
             else { content = .empty }
         }
@@ -110,6 +117,28 @@ final class AchievementConversationHistoryState {
                                           thread: thread, visibility: currentInbox))
     }
 
+    func photo(_ photo: AchievementChatPhoto, in thread: AchievementMessageThread, inboxID: UUID,
+               client: AchievementsClient, messages: AchievementMessagesState, whileCurrent: () -> Bool) async -> CGImage? {
+        func current() -> Bool {
+            whileCurrent() && !Task.isCancelled && rows.contains { $0.photo == photo }
+                && messages.inbox?.id == inboxID && messages.inbox?.stillContains(thread) == true
+                && messages.inbox?.canOpen(thread) == true
+        }
+        let userID = client.server.session.userID
+        let viewer = AchievementFriendRequest.key(for: userID)
+        guard photo.conversationID == thread.id, current(),
+              let conversation = await client.messageConversation(thread.id), current(),
+              conversation.matches(thread, viewer: userID) else { return nil }
+        async let blockedRequest = client.blockedUsers()
+        async let directoryRequest = client.friendDirectory()
+        let (blocked, directory) = await (blockedRequest, directoryRequest)
+        guard current(), let blocked, !blocked.contains(photo.senderID) else { return nil }
+        let names = AchievementMessagesInbox.names(from: directory, excluding: userID)
+        guard photo.senderID == viewer || (thread.participantIDs.contains(photo.senderID) && names[photo.senderID] != nil),
+              let image = await client.messageAttachment(photo.attachmentID), current() else { return nil }
+        return image
+    }
+
     private func invalidateHistory() {
         rows = []
         serverCount = 0
@@ -131,6 +160,7 @@ struct AchievementConversationHistoryView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var state = AchievementConversationHistoryState()
     @State private var open = true
+    @State private var selectedPhoto: AchievementChatPhoto?
     @State private var didBegin = false
     @State private var attemptedLimit = AchievementConversationHistoryState.initialLimit
     @State private var scrollTarget: String?
@@ -188,6 +218,15 @@ struct AchievementConversationHistoryView: View {
                 }
             }
         }
+        .sheet(item: $selectedPhoto) { photo in
+            NavigationStack {
+                AchievementChatPhotoView(isCurrent: { canViewPhoto(photo) }) { whileCurrent in
+                    await state.photo(photo, in: thread, inboxID: inboxID, client: client, messages: messages,
+                                      whileCurrent: whileCurrent)
+                }
+                .id(photo)
+            }
+        }
         .onAppear { open = true }
         .onDisappear { open = false }
         .task {
@@ -200,6 +239,10 @@ struct AchievementConversationHistoryView: View {
     private var allowsHistory: Bool {
         configuration.showsFriends && profileScope.allows(in: accounts) && messages.inbox?.id == inboxID
             && messages.inbox?.stillContains(thread) == true && messages.inbox?.canOpen(thread) == true
+    }
+
+    private func canViewPhoto(_ photo: AchievementChatPhoto) -> Bool {
+        allowsHistory && state.rows.contains { $0.photo == photo }
     }
 
     private func load(limit: Int) async {
@@ -241,10 +284,15 @@ struct AchievementConversationHistoryView: View {
             }
             switch row.content {
             case .text(let message): Text(message)
-            case .photo: Label("Photo", systemImage: "photo")
+            case .photo: EmptyView()
             case .recommendation: Label("Recommendation", systemImage: "film")
             case .hidden: Text("Message hidden").foregroundStyle(.secondary)
             case .empty: EmptyView()
+            }
+            if let photo = row.photo {
+                Button("View Photo", systemImage: "photo") { selectedPhoto = photo }
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("achievements.messages.photo.\(row.id)")
             }
         }
     }

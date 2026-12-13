@@ -61,6 +61,8 @@ final class AchievementFriendsUITests: XCTestCase {
         var groupAdds: [String]
         var groupRemovals: [String]
         var groupLeaves: [String]
+        var photoReads: [String]
+        var photoRedirectFollows: [Bool]
         var groupHistoryCount: Int
         var writes: [String]
     }
@@ -105,6 +107,52 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertEqual(updated.friendAccepts, ["POST /Plugins/AchievementBadges/users/viewer/friends/margaret/accept"])
         XCTAssertEqual(updated.friendReads, Array(repeating: "GET /Plugins/AchievementBadges/users/viewer/friends", count: 2))
         XCTAssertTrue(updated.writes.isEmpty)
+    }
+
+    func testOpensOnlyApprovedGroupPhotosWithAnAccessibleViewerAndRejectsUnsafeResponses() async throws {
+        let root = try fixture("PHOTOS")
+        let app = openAchievements(at: root.absoluteString)
+        try openFriends(in: app)
+        try openInbox(in: app)
+        let thread = app.buttons["achievements.messages.thread." + String(repeating: "2", count: 32)].firstMatch
+        try XCTUnwrap(thread.waitForExistence(timeout: 8) ? thread : nil, "Missing photo fixture conversation").tap()
+        try openHistory(in: app)
+        let photo = messagePhoto("1", in: app)
+        reveal(photo, in: app, upwards: false)
+        XCTAssertTrue(app.staticTexts["Photo from Grace"].exists)
+        XCTAssertFalse(messagePhoto("5", in: app).exists)
+        XCTAssertFalse(messagePhoto("6", in: app).exists)
+        let initial = try await receipt(at: root)
+        XCTAssertTrue(initial.photoReads.isEmpty)
+        try XCTUnwrap(photo.isHittable ? photo : nil, "Missing authorized View Photo action").tap()
+        let image = app.images["achievements.messages.photoImage"].firstMatch
+        XCTAssertTrue(image.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(image.label, "Chat Photo")
+        app.buttons["achievements.messages.closePhoto"].tap()
+        XCTAssertTrue(app.navigationBars["History"].waitForExistence(timeout: 8))
+
+        for id in ["2", "3", "4"] {
+            let unsafe = messagePhoto(id, in: app)
+            reveal(unsafe, in: app)
+            reveal(unsafe, in: app, upwards: false)
+            try XCTUnwrap(unsafe.isHittable ? unsafe : nil, "Missing fixture photo").tap()
+            XCTAssertTrue(app.staticTexts["Photo Unavailable"].waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(image.exists)
+            app.buttons["achievements.messages.closePhoto"].tap()
+        }
+        let observed = try await receipt(at: root)
+        XCTAssertEqual(observed.photoReads, ["good", "redirect", "oversized", "mismatch"].map {
+            "GET /Plugins/AchievementBadges/attachments/photo-" + $0
+        })
+        XCTAssertTrue(observed.photoRedirectFollows.isEmpty)
+        XCTAssertTrue(observed.genericUserReads.isEmpty)
+        XCTAssertEqual(observed.historyLimits, [200])
+        XCTAssertTrue(observed.messagePosts.isEmpty)
+        XCTAssertTrue(observed.writes.isEmpty)
+    }
+
+    private func messagePhoto(_ digit: String, in app: XCUIApplication) -> XCUIElement {
+        app.buttons["achievements.messages.photo." + String(repeating: digit, count: 32)].firstMatch
     }
 
     func testGroupOwnerConfirmsLeavingAndTheRemainingFixtureMemberKeepsTheRoom() async throws {

@@ -426,14 +426,8 @@ struct TitleArtworkClient: RemoteTitleArtworkSource {
 
     static func readPreviewData<Bytes: AsyncSequence>(_ bytes: Bytes, expectedLength: Int64, limit: Int) async throws -> Data
     where Bytes.Element == UInt8 {
-        guard expectedLength <= Int64(limit) else { throw TitleArtworkError.invalidImage }
-        var data = Data()
-        if expectedLength > 0 { data.reserveCapacity(Int(expectedLength)) }
-        for try await byte in bytes {
-            guard data.count < limit else { throw TitleArtworkError.invalidImage }
-            data.append(byte)
-        }
-        return data
+        try await MediaServer.readBoundedBody(bytes, expectedLength: expectedLength, limit: limit,
+                                              oversizedError: TitleArtworkError.invalidImage)
     }
 
     private func approvedURL(_ raw: String) -> URL? {

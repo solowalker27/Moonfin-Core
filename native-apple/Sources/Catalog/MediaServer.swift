@@ -256,10 +256,22 @@ struct MediaServer: Sendable {
         return (data, response)
     }
 
-    static func stream(for request: URLRequest) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
-        let (bytes, response) = try await transport(for: request).bytes(for: request)
+    static func stream(for request: URLRequest, allowsRedirects: Bool = true) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
+        let (bytes, response) = try await transport(for: request).bytes(for: request, allowsRedirects: allowsRedirects)
         guard let response = response as? HTTPURLResponse else { throw MediaServerError.invalidResponse }
         return (bytes, response)
+    }
+
+    static func readBoundedBody<Bytes: AsyncSequence>(_ bytes: Bytes, expectedLength: Int64, limit: Int,
+                                                       oversizedError: any Error) async throws -> Data where Bytes.Element == UInt8 {
+        guard expectedLength <= Int64(limit) else { throw oversizedError }
+        var data = Data()
+        if expectedLength > 0 { data.reserveCapacity(Int(expectedLength)) }
+        for try await byte in bytes {
+            guard data.count < limit else { throw oversizedError }
+            data.append(byte)
+        }
+        return data
     }
 
     func authorize(_ request: inout URLRequest) {

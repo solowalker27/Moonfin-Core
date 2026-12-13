@@ -1380,6 +1380,145 @@ final class AchievementBadgeTests: XCTestCase {
         }
     }
 
+    private static let photoPNG = Data(base64Encoded:
+        "iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAIAAAA7ljmRAAAAGElEQVR4nGPYIhcVsM9IKmrfrzsiDDg5ADwyEJlmVNqeAAAAAElFTkSuQmCC")!
+
+    func testFriendsPhotoUsesOnlyTheAuthenticatedPluginRouteAndValidMediaTypes() throws {
+        let jellyfin = client(.jellyfin)
+        let request = try jellyfin.request(.messageAttachment("photo-fixture"))
+        XCTAssertEqual(request.url?.path, "/media/Plugins/AchievementBadges/attachments/photo-fixture")
+        XCTAssertNil(request.url?.query)
+        XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertNil(request.httpBody)
+        XCTAssertFalse(request.httpShouldHandleCookies)
+        XCTAssertEqual(request.cachePolicy, .reloadIgnoringLocalCacheData)
+        XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+        XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
+        for invalid in ["../image", "https://example.invalid/photo", "photo%2Fother", "photo?api_key=x", String(repeating: "z", count: 65)] {
+            XCTAssertThrowsError(try jellyfin.request(.messageAttachment(invalid)))
+        }
+        XCTAssertThrowsError(try client(.emby).request(.messageAttachment("photo-fixture")))
+        let image = try AchievementPhotoReader.decode(Self.photoPNG, mime: "image/png")
+        XCTAssertEqual(image.width, 4)
+        XCTAssertEqual(image.height, 3)
+        XCTAssertThrowsError(try AchievementPhotoReader.decode(Self.photoPNG, mime: "image/jpeg"))
+        XCTAssertThrowsError(try AchievementPhotoReader.decode(Self.photoPNG, mime: "text/html"))
+        XCTAssertThrowsError(try AchievementPhotoReader.decode(Self.photoPNG.prefix(28), mime: "image/png"))
+    }
+
+    func testFriendsPhotoDecodesTheOtherPinnedAttachmentFormats() throws {
+        let previews = [
+            ("image/jpeg", 4, "/9j/4AAQSkZJRgABAgAAAQABAAD//gAPTGF2YzYzLjEuMTAxAP/bAEMACAQEBAQEBQUFBQUFBgYGBgYGBgYGBgYGBgcHBwgICAcHBwYGBwcICAgICQkJCAgICAkJCgoKDAwLCw4ODhERFP/EAEwAAQEAAAAAAAAAAAAAAAAAAAAHAQEBAAAAAAAAAAAAAAAAAAAFBxABAAAAAAAAAAAAAAAAAAAAABEBAAAAAAAAAAAAAAAAAAAAAP/AABEIAAQABAMBIgACEQADEQD/2gAMAwEAAhEDEQA/AI4Av4p//9k="),
+            ("image/gif", 4, "R0lGODlhBAAEAPcfMQAAACQAAEgAAGwAAJAAALQAANgAAPwAAAAkACQkAEgkAGwkAJAkALQkANgkAPwkAABIACRIAEhIAGxIAJBIALRIANhIAPxIAABsACRsAEhsAGxsAJBsALRsANhsAPxsAACQACSQAEiQAGyQAJCQALSQANiQAPyQAAC0ACS0AEi0AGy0AJC0ALS0ANi0APy0AADYACTYAEjYAGzYAJDYALTYANjYAPzYAAD8ACT8AEj8AGz8AJD8ALT8ANj8APz8AAAAVSQAVUgAVWwAVZAAVbQAVdgAVfwAVQAkVSQkVUgkVWwkVZAkVbQkVdgkVfwkVQBIVSRIVUhIVWxIVZBIVbRIVdhIVfxIVQBsVSRsVUhsVWxsVZBsVbRsVdhsVfxsVQCQVSSQVUiQVWyQVZCQVbSQVdiQVfyQVQC0VSS0VUi0VWy0VZC0VbS0Vdi0Vfy0VQDYVSTYVUjYVWzYVZDYVbTYVdjYVfzYVQD8VST8VUj8VWz8VZD8VbT8Vdj8Vfz8VQAAqiQAqkgAqmwAqpAAqrQAqtgAqvwAqgAkqiQkqkgkqmwkqpAkqrQkqtgkqvwkqgBIqiRIqkhIqmxIqpBIqrRIqthIqvxIqgBsqiRsqkhsqmxsqpBsqrRsqthsqvxsqgCQqiSQqkiQqmyQqpCQqrSQqtiQqvyQqgC0qiS0qki0qmy0qpC0qrS0qti0qvy0qgDYqiTYqkjYqmzYqpDYqrTYqtjYqvzYqgD8qiT8qkj8qmz8qpD8qrT8qtj8qvz8qgAA/yQA/0gA/2wA/5AA/7QA/9gA//wA/wAk/yQk/0gk/2wk/5Ak/7Qk/9gk//wk/wBI/yRI/0hI/2xI/5BI/7RI/9hI//xI/wBs/yRs/0hs/2xs/5Bs/7Rs/9hs//xs/wCQ/ySQ/0iQ/2yQ/5CQ/7SQ/9iQ//yQ/wC0/yS0/0i0/2y0/5C0/7S0/9i0//y0/wDY/yTY/0jY/2zY/5DY/7TY/9jY//zY/wD8/yT8/0j8/2z8/5D8/7T8/9j8//z8/yH/C05FVFNDQVBFMi4wAwEAAAAh+QQEBAAfACwAAAAABAAEAAAICwAPCBxIUKCBgQEBADs="),
+            ("image/webp", 1, "UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA=="),
+        ]
+        for (mime, size, payload) in previews {
+            let image = try AchievementPhotoReader.decode(XCTUnwrap(Data(base64Encoded: payload)), mime: mime)
+            XCTAssertEqual(image.width, size, mime)
+            XCTAssertEqual(image.height, size, mime)
+        }
+    }
+
+    func testBoundedPhotoStreamRejectsOverrunWithOrWithoutALengthHeader() async throws {
+        func makeBytes() -> AsyncStream<UInt8> {
+            AsyncStream { continuation in
+                for byte: UInt8 in [1, 2, 3, 4] { continuation.yield(byte) }
+                continuation.finish()
+            }
+        }
+        let valid = try await MediaServer.readBoundedBody(makeBytes(), expectedLength: 4, limit: 4,
+                                                           oversizedError: MediaServerError.invalidResponse)
+        XCTAssertEqual(valid, Data([1, 2, 3, 4]))
+        for length: Int64 in [4, -1] {
+            do {
+                _ = try await MediaServer.readBoundedBody(makeBytes(), expectedLength: length, limit: 3,
+                                                          oversizedError: MediaServerError.invalidResponse)
+                XCTFail("A bounded stream must reject an overrun.")
+            } catch MediaServerError.invalidResponse {}
+        }
+    }
+
+    @MainActor
+    func testPhotoSelectionKeepsCaptionsAndRequiresCurrentVisibleMembership() async throws {
+        let config = try decode(AchievementConfiguration.self, "{}")
+        let fixture = ConversationHistoryTransport()
+        let recorded = StatsReads()
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { try await fixture.reply(to: $0) }
+        jellyfin.attachmentTransport = { request in
+            await recorded.record(request)
+            return try AchievementPhotoReader.decode(Self.photoPNG, mime: "image/png")
+        }
+        let messages = AchievementMessagesState()
+        await messages.load(client: jellyfin, configuration: config, whileCurrent: { true })
+        let inbox = try XCTUnwrap(messages.inbox)
+        let thread = try XCTUnwrap(inbox.threads.first)
+        let history = AchievementConversationHistoryState()
+        await history.load(thread, inboxID: inbox.id, client: jellyfin, messages: messages, limit: 200, whileCurrent: { true })
+        XCTAssertEqual(history.rows.first?.content, .text("Visible"))
+        XCTAssertNil(history.rows[1].photo)
+        XCTAssertNil(history.rows[2].photo)
+        let photo = try XCTUnwrap(history.rows.first?.photo)
+        let image = await history.photo(photo, in: thread, inboxID: inbox.id, client: jellyfin, messages: messages, whileCurrent: { true })
+        XCTAssertNotNil(image)
+        let originalCalls = await recorded.drain()
+        XCTAssertEqual(originalCalls, ["/media/Plugins/AchievementBadges/attachments/photo-0"])
+        await fixture.blockGrace()
+        let blocked = await history.photo(photo, in: thread, inboxID: inbox.id, client: jellyfin, messages: messages,
+                                          whileCurrent: { true })
+        XCTAssertNil(blocked)
+        let later = await recorded.drain()
+        XCTAssertTrue(later.isEmpty)
+        let limits = await fixture.limits
+        XCTAssertEqual(limits, [200])
+    }
+
+    @MainActor
+    func testRetiredPhotoSelectionDoesNotPublishEitherAHeldPreflightOrImage() async throws {
+        let config = try decode(AchievementConfiguration.self, "{}")
+        let fixture = ConversationHistoryTransport()
+        let recorded = StatsReads()
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { try await fixture.reply(to: $0) }
+        let messages = AchievementMessagesState()
+        await messages.load(client: jellyfin, configuration: config, whileCurrent: { true })
+        let inbox = try XCTUnwrap(messages.inbox)
+        let thread = try XCTUnwrap(inbox.threads.first)
+        let history = AchievementConversationHistoryState()
+        await history.load(thread, inboxID: inbox.id, client: jellyfin, messages: messages, limit: 200, whileCurrent: { true })
+        let photo = try XCTUnwrap(history.rows.first?.photo)
+        let began = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        jellyfin.attachmentTransport = { request in
+            await recorded.record(request)
+            began.continuation.yield(())
+            for await _ in release.stream { break }
+            return try AchievementPhotoReader.decode(Self.photoPNG, mime: "image/png")
+        }
+        let activeClient = jellyfin
+        var selected = true
+        let pending = Task {
+            await history.photo(photo, in: thread, inboxID: inbox.id, client: activeClient, messages: messages,
+                                whileCurrent: { selected })
+        }
+        for await _ in began.stream { break }
+        selected = false
+        release.continuation.yield(())
+        release.continuation.finish()
+        began.continuation.finish()
+        let late = await pending.value
+        XCTAssertNil(late)
+        let original = await recorded.drain()
+        XCTAssertEqual(original.count, 1)
+
+        var checks = 0
+        let beforeRequest = await history.photo(photo, in: thread, inboxID: inbox.id, client: activeClient, messages: messages,
+                                                whileCurrent: { checks += 1; return checks < 2 })
+        XCTAssertNil(beforeRequest)
+        let rejected = await recorded.drain()
+        XCTAssertTrue(rejected.isEmpty)
+    }
+
     fileprivate static let messageThreadsJSON = """
         {"Threads":[{"conversationId":"11111111111111111111111111111111","type":"dm",
          "otherUserId":"dddddddddddddddddddddddddddddddd","otherUserName":"Untrusted Name",
@@ -2459,6 +2598,9 @@ private actor ConversationHistoryTransport {
     private let graceID = String(repeating: "d", count: 32)
     private let blockedID = String(repeating: "8", count: 32)
     private let hiddenID = String(repeating: "c", count: 32)
+    private var graceIsBlocked = false
+
+    func blockGrace() { graceIsBlocked = true }
 
     func reply(to request: URLRequest) throws -> Data {
         XCTAssertEqual(request.httpMethod, "GET")
@@ -2472,7 +2614,7 @@ private actor ConversationHistoryTransport {
             return try JSONSerialization.data(withJSONObject: ["Threads": [["conversationId": threadID, "type": "group",
                 "participants": [graceID, blockedID, hiddenID].map { ["userId": $0] }, "unreadCount": limits.isEmpty ? 4 : 1]]])
         case prefix + "/blocked":
-            return try JSONSerialization.data(withJSONObject: ["Blocked": [blockedID]])
+            return try JSONSerialization.data(withJSONObject: ["Blocked": graceIsBlocked ? [blockedID, graceID] : [blockedID]])
         case prefix + "/directory":
             return try JSONSerialization.data(withJSONObject: [["Id": graceID, "Name": "Grace"], ["Id": blockedID, "Name": "Blocked Name"]])
         case prefix + "/conversations/\(threadID)":
@@ -2485,7 +2627,7 @@ private actor ConversationHistoryTransport {
             let texts = ["Visible", "Blocked body", "Hidden body", "Own message", "Cross-thread body"]
             let messages = zip(people, texts).enumerated().map { index, pair in
                 ["id": String(repeating: String(index + 1), count: 32), "conversationId": index == 4 ? graceID : threadID,
-                 "fromUserId": pair.0, "fromUserName": "Untrusted Name", "text": pair.1]
+                 "fromUserId": pair.0, "fromUserName": "Untrusted Name", "text": pair.1, "attachmentId": "photo-\(index)"]
             }
             return try JSONSerialization.data(withJSONObject: ["Messages": messages])
         default:

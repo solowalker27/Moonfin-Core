@@ -374,7 +374,7 @@ struct AchievementConversationMessage: Decodable, Identifiable, Sendable {
     let senderID: String
     let text: String
     let sentAt: Date?
-    let hasPhoto: Bool
+    let attachmentID: String?
     let hasRecommendation: Bool
 
     private enum CodingKeys: String, CodingKey {
@@ -395,7 +395,9 @@ struct AchievementConversationMessage: Decodable, Identifiable, Sendable {
         } else {
             sentAt = nil
         }
-        hasPhoto = (try? values.decode(String.self, forKey: .attachmentId))?.isEmpty == false
+        attachmentID = (try? values.decode(String.self, forKey: .attachmentId)).flatMap {
+            AchievementChatPhoto.isValidAttachmentID($0) ? $0 : nil
+        }
         hasRecommendation = (try? values.decode(String.self, forKey: .itemId))?.isEmpty == false
     }
 }

@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 struct AchievementsOverview: Sendable {
@@ -31,7 +32,7 @@ struct AchievementsClient: Sendable {
         case chase(String), recap(AchievementRecapPeriod), rerollQuests(AchievementQuestPeriod)
         case friendPrivacy, saveFriendPrivacy(Data)
         case blockedUsers, blockUser(String), unblockUser(String)
-        case messageThreads, messageConversation(String), messageHistory(String, limit: Int)
+        case messageThreads, messageConversation(String), messageHistory(String, limit: Int), messageAttachment(String)
         case messageSend(String, text: String), startDirectConversation(String), createMessageGroup(AchievementGroupDraft)
         case renameMessageGroup(String, title: String), addMessageGroupMember(String, person: String)
         case removeMessageGroupMember(String, person: String), leaveMessageGroup(String)
@@ -51,6 +52,7 @@ struct AchievementsClient: Sendable {
 
     let server: MediaServer
     var transport: @Sendable (URLRequest) async throws -> Data = MediaServer.sendRequest
+    var attachmentTransport: @Sendable (URLRequest) async throws -> CGImage = AchievementPhotoReader.read
     var powerUpMutationTransport: @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse) = MediaServer.response(for:)
 
     func request(_ endpoint: Endpoint) throws -> URLRequest {
@@ -119,6 +121,9 @@ struct AchievementsClient: Sendable {
             }
             path = user + ["conversations", id, "members", session.userID]
             method = "DELETE"
+        case .messageAttachment(let id):
+            guard AchievementChatPhoto.isValidAttachmentID(id) else { throw MediaServerError.invalidURL }
+            path = root + ["attachments", id]
         case .messageSend(let id, let draft):
             guard AchievementDirectoryPerson.isValid(id), let text = AchievementPlainText.normalized(draft) else {
                 throw MediaServerError.invalidURL
@@ -193,6 +198,13 @@ struct AchievementsClient: Sendable {
         }
         var request = try server.request(path: path, query: query, method: method, body: body)
         request.timeoutInterval = endpoint.isProbe ? 8 : 15
+        if case .messageAttachment = endpoint {
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            request.httpShouldHandleCookies = false
+            request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+            request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+            request.setValue("image/png, image/jpeg, image/gif, image/webp", forHTTPHeaderField: "Accept")
+        }
         return request
     }
 
@@ -309,6 +321,11 @@ struct AchievementsClient: Sendable {
         if reply.success, let conversation = reply.conversation { return .available(conversation) }
         if !reply.success, reply.message == "Not found or not a participant." { return .notAccessible }
         return .unavailable
+    }
+
+    func messageAttachment(_ id: String) async -> CGImage? {
+        guard !Task.isCancelled, let request = try? request(.messageAttachment(id)) else { return nil }
+        return try? await attachmentTransport(request)
     }
 
     // This route marks the selected conversation's inbound messages read.
