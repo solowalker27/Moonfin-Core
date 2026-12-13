@@ -5887,7 +5887,8 @@ final class SiloPlaybackUITests: XCTestCase {
         func checkPicture(_ image: CGImage, color: SiloStoryboardPrimaryColor) throws {
             let window = app.frame
             // AVKit dims a paused picture under its native transport controls.
-            let picture = try siloStoryboardBounds(image, window: window, color: color, minimumIntensity: 100)
+            let picture = try siloStoryboardBounds(image, window: window, color: color, minimumIntensity: 100,
+                                                   requiresCenteredPicture: true)
             XCTAssertEqual(picture.minX, window.minX, accuracy: 5, "The preview should reach the left edge of the picture.")
             XCTAssertEqual(picture.maxX, window.maxX, accuracy: 5, "The preview should reach the right edge of the picture.")
             XCTAssertEqual(picture.height, window.width * 68 / 120, accuracy: 7, "Fit should preserve the actual sprite’s aspect ratio.")
@@ -5942,7 +5943,8 @@ final class SiloPlaybackUITests: XCTestCase {
 
     @MainActor
     private func siloStoryboardBounds(_ frame: CGImage, window: CGRect,
-                                      color: SiloStoryboardPrimaryColor = .green, minimumIntensity: UInt8 = 150) throws -> CGRect {
+                                      color: SiloStoryboardPrimaryColor = .green, minimumIntensity: UInt8 = 150,
+                                      requiresCenteredPicture: Bool = false) throws -> CGRect {
         let width = 160
         let height = max(1, Int(Double(width) * Double(frame.height) / Double(frame.width)))
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
@@ -5956,15 +5958,36 @@ final class SiloPlaybackUITests: XCTestCase {
             return true
         }
         XCTAssertTrue(drawn)
+        func matches(_ x: Int, _ y: Int) -> Bool {
+            let offset = (y * width + x) * 4
+            return pixels[offset + color.rawValue] > minimumIntensity && pixels[offset] < 80 &&
+                pixels[offset + 3 - color.rawValue] < 80
+        }
+        var rows = 0..<height
+        if requiresCenteredPicture {
+            // A solid full-screen sprite spans both sides in a continuous run through the
+            // center. Detached blue AVKit controls must not contribute to its bounds.
+            let sideWidth = width / 4
+            func spansPicture(_ y: Int) -> Bool {
+                let left = (0..<sideWidth).count { matches($0, y) }
+                let right = ((width - sideWidth)..<width).count { matches($0, y) }
+                return left >= sideWidth / 2 && right >= sideWidth / 2
+            }
+            var first = height / 2
+            var last = first
+            XCTAssertTrue(spansPicture(first), "The expected sprite did not cover the center of the video surface.")
+            while first > 0 && spansPicture(first - 1) { first -= 1 }
+            while last + 1 < height && spansPicture(last + 1) { last += 1 }
+            rows = first..<(last + 1)
+        }
         var minX = width, minY = height, maxX = -1, maxY = -1
-        for index in stride(from: 0, to: pixels.count, by: 4) where
-            pixels[index + color.rawValue] > minimumIntensity && pixels[index] < 80 && pixels[index + 3 - color.rawValue] < 80 {
-            let x = (index / 4) % width
-            let y = (index / 4) / width
-            minX = min(minX, x)
-            minY = min(minY, y)
-            maxX = max(maxX, x)
-            maxY = max(maxY, y)
+        for y in rows {
+            for x in 0..<width where matches(x, y) {
+                minX = min(minX, x)
+                minY = min(minY, y)
+                maxX = max(maxX, x)
+                maxY = max(maxY, y)
+            }
         }
         XCTAssertGreaterThan(maxX, minX, "The expected sprite was absent from the held-drag capture.")
         XCTAssertGreaterThan(maxY, minY, "The expected sprite was absent from the held-drag capture.")
