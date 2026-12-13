@@ -46,7 +46,7 @@ final class NativePlayerSession {
     var canUseCompatibilityPlayback: Bool {
         guard let stream, let base = request.serverURL, request.localURL == nil,
               PlaybackHTTP.sameOrigin(base, stream.url), !compatibilityAttempted, prompt != nil,
-              !hasExplicitPlexAudio else { return false }
+              !hasExplicitPlexAudio, !hasExplicitPlexEmbeddedSubtitle else { return false }
         let appleFormatErrors = [AVError.fileFormatNotRecognized.rawValue, AVError.decoderNotFound.rawValue,
                                  AVError.formatUnsupported.rawValue]
         let unsupported = compatibilityError.map {
@@ -1225,8 +1225,12 @@ final class NativePlayerSession {
         request.serverKind == .plex && request.trackSelection?.audioIndex != nil
     }
 
+    private var hasExplicitPlexEmbeddedSubtitle: Bool {
+        request.serverKind == .plex && request.trackSelection?.plexEmbeddedSubtitle != nil
+    }
+
     private var canTranscode: Bool {
-        !forceTranscoding && !(hasExplicitPlexAudio && request.maxStreamingBitrate != nil)
+        !hasExplicitPlexEmbeddedSubtitle && !forceTranscoding && !(hasExplicitPlexAudio && request.maxStreamingBitrate != nil)
             && request.serverURL != nil && request.localURL == nil
             && (stream?.method != "Transcode" || stream?.allowsLegacyVideoFallback == true)
     }
@@ -1284,14 +1288,24 @@ final class NativePlayerSession {
         }
         let prepared: PreparedItem
         let preplaySubtitleGroup: AVMediaSelectionGroup?
+        let preplayEmbeddedSubtitle: AVMediaSelectionOption?
         let preplayAudio: (group: AVMediaSelectionGroup, option: AVMediaSelectionOption)?
         do {
             if let preparedItem { prepared = preparedItem }
             else { prepared = try await prepareItem(for: stream) }
             preplaySubtitleGroup = stream.usesPlexPreplaySubtitle
                 ? try await prepared.playerItem.asset.loadMediaSelectionGroup(for: .legible) : nil
-            if preplaySubtitleGroup?.allowsEmptySelection == false {
-                throw PlaybackFailure("This Plex stream can’t turn off native subtitles.")
+            if let requested = stream.preferredPlexEmbeddedSubtitle {
+                guard let identity = requested.embeddedIdentity, let preplaySubtitleGroup,
+                      let option = preferredPlexEmbeddedSubtitle(identity, in: preplaySubtitleGroup) else {
+                    throw PlaybackFailure(Self.unavailablePlexEmbeddedSubtitle)
+                }
+                preplayEmbeddedSubtitle = option
+            } else {
+                if preplaySubtitleGroup?.allowsEmptySelection == false {
+                    throw PlaybackFailure("This Plex stream can’t turn off native subtitles.")
+                }
+                preplayEmbeddedSubtitle = nil
             }
             preplayAudio = try await preferredPlexAudio(stream.preferredPlexAudio, in: prepared.playerItem.asset)
         } catch {
@@ -1304,6 +1318,11 @@ final class NativePlayerSession {
         let item = prepared.playerItem
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: request.isAudio ? .default : .moviePlayback)
         replaceNativeItem(with: prepared)
+        if let preplayEmbeddedSubtitle, let preplaySubtitleGroup {
+            automaticMediaSelectionBeforePlexPreplay = player.appliesMediaSelectionCriteriaAutomatically
+            player.appliesMediaSelectionCriteriaAutomatically = false
+            item.select(preplayEmbeddedSubtitle, in: preplaySubtitleGroup)
+        }
         if allowsVideoPlaybackSpeed {
             player.defaultRate = videoSpeedSelection.speed.rawValue
         }
@@ -1326,11 +1345,11 @@ final class NativePlayerSession {
         guard prompt == nil else { return }
         if hasPreplayTracks {
             // Prevent automatic selection from undoing an explicit track choice when playback starts.
-            if preplaySubtitleGroup != nil || preplayAudio != nil {
+            if automaticMediaSelectionBeforePlexPreplay == nil, preplaySubtitleGroup != nil || preplayAudio != nil {
                 automaticMediaSelectionBeforePlexPreplay = player.appliesMediaSelectionCriteriaAutomatically
                 player.appliesMediaSelectionCriteriaAutomatically = false
             }
-            if let preplaySubtitleGroup { item.select(nil, in: preplaySubtitleGroup) }
+            if preplayEmbeddedSubtitle == nil, let preplaySubtitleGroup { item.select(nil, in: preplaySubtitleGroup) }
             if let preplayAudio {
                 item.select(preplayAudio.option, in: preplayAudio.group)
                 guard item.currentMediaSelection.selectedMediaOption(in: preplayAudio.group) == preplayAudio.option else {
@@ -1339,8 +1358,15 @@ final class NativePlayerSession {
                     prompt = .playback(Self.unavailablePlexAudio, canTranscode: canTranscode)
                     return
                 }
-                mediaTracks.synchronizeSelection(for: item)
             }
+            if let preplayEmbeddedSubtitle, let preplaySubtitleGroup,
+               item.currentMediaSelection.selectedMediaOption(in: preplaySubtitleGroup) != preplayEmbeddedSubtitle {
+                replaceNativeItem(with: nil)
+                isLoading = false
+                prompt = .playback(Self.unavailablePlexEmbeddedSubtitle, canTranscode: false)
+                return
+            }
+            mediaTracks.synchronizeSelection(for: item)
             if stream.usesPlexPreplaySubtitle, let preferred = stream.preferredExternalSubtitle { selectExternalSubtitle(preferred) }
             if shouldPlay { player.play() }
         }
@@ -1368,6 +1394,20 @@ final class NativePlayerSession {
             throw PlaybackFailure(Self.unavailablePlexAudio)
         }
         return (group, option)
+    }
+
+    private static let unavailablePlexEmbeddedSubtitle = "The native player couldn’t match the selected Plex embedded caption. Select Automatic subtitles and try again."
+
+    private func preferredPlexEmbeddedSubtitle(_ identity: PlaybackEpisodeTrackIdentity, in group: AVMediaSelectionGroup)
+        -> AVMediaSelectionOption? {
+        let matches = group.options.filter { option in
+            guard option.isPlayable else { return false }
+            let forced = option.hasMediaCharacteristic(.containsOnlyForcedSubtitles)
+                || PlaybackEpisodeTrackIdentity.namesForcedSubtitles(option.displayName)
+            let local = PlaybackEpisodeTrackIdentity(language: option.extendedLanguageTag ?? option.locale?.identifier, title: nil)
+            return local?.language == identity.language && forced == identity.isForced
+        }
+        return matches.count == 1 ? matches.first : nil
     }
 
     private var currentTime: Double {

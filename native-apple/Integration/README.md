@@ -62,6 +62,8 @@ Run `python3 native-apple/Integration/run-plex-preplay-caption-fixture.py` and a
 
 Run the same fixture with `--audio`, seed the disposable Plex profile as above, and set `TEST_RUNNER_MOONFIN_PLEX_PREPLAY_AUDIO=1`. `NativeMediaTrackUITests/testPlexPremiereAppliesTheSelectedEditionsActualAudioAndKeepsTheLocalCaption` and `PlexBurnedSubtitleSwitchTests/testPremierePlexStartsTheActualJapaneseAudioWithLocalCaptionAtOriginalResumeTime` verify the actual audio option on the original file, an independent text caption, and source-time resume. The `testPremierePlexHLS…` hosted cases verify an exact audio-only part update, same-file contention, read-only recovery, the verified encoder and cleanup after refusal.
 
+Use the same fixture with `--audio --embedded` and `TEST_RUNNER_MOONFIN_PLEX_PREPLAY_EMBEDDED=1` for `NativeMediaTrackUITests/testPlexPremiereRendersTheSelectedEmbeddedCaptionWithTheExactAudioAndResume`. The signed test recognizes the rendered French caption on the original video, confirms its selected Japanese audio and playback position, and checks that the fixture saw no sidecar or preference requests.
+
 ## Plex server-rendered subtitle switching
 
 Use a disposable Plex Movies library named `Moonfin Plex Subtitles` with a title named `Moonfin Subtitle Fixture`. Give its video embedded English and French subtitles. Run `LivePlexSubtitleTests/testPlexSwitchesEmbeddedSubtitlesAndKeepsPausedEditedPlaybackPosition` with `TEST_RUNNER_MOONFIN_LIVE_PLEX_SUBTITLES_URL` set to the loopback address and `TEST_RUNNER_MOONFIN_RUN_LIVE_PLEX_BURNED_SWITCH=1`.

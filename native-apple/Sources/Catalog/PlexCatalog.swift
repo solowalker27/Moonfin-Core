@@ -44,6 +44,11 @@ enum PlexCatalog {
         }
     }
 
+    static func supportsNativeTracks(in partKey: String) -> Bool {
+        guard let address = URLComponents(string: partKey) else { return false }
+        return ["mp4", "m4v", "mov"].contains((address.path as NSString).pathExtension.lowercased())
+    }
+
     enum PlaybackMetadataError: Error {
         case missingPartDurations([String])
     }
@@ -609,7 +614,8 @@ enum PlexCatalog {
                                                   runtimeTicks: ticks(source.duration))
                     if ["Movie", "Episode"].contains(itemType), media?.filter({ $0.id == id }).count == 1,
                        let parts = source.parts, parts.count == 1, let part = parts.first, let partID = part.id, partID > 0 {
-                        mapped.plexPreplayCaptions = PlexSubtitleStream.preplayCaptions(partID: partID, streams: part.subtitles)
+                        mapped.plexPreplayCaptions = PlexSubtitleStream.preplayCaptions(partID: partID, streams: part.subtitles,
+                                                                                     includesEmbedded: PlexCatalog.supportsNativeTracks(in: part.key))
                         mapped.plexPreplayAudio = part.preplayAudio
                     }
                     return mapped
@@ -698,8 +704,7 @@ enum PlexCatalog {
             subtitles = (try? fields.decode([PlexSubtitleStream].self, forKey: .streams)) ?? []
             let audioStreams = (try? fields.decode([PlexAudioStream].self, forKey: .streams)) ?? []
             selectedAudioID = PlexAudioStream.selectedID(in: audioStreams)
-            if let id, id > 0, let address = URLComponents(string: key),
-               ["mp4", "m4v", "mov"].contains((address.path as NSString).pathExtension.lowercased()) {
+            if let id, id > 0, PlexCatalog.supportsNativeTracks(in: key) {
                 preplayAudio = PlexAudioStream.preplayAudio(partID: id, streams: audioStreams)
             } else {
                 preplayAudio = nil

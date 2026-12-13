@@ -3,6 +3,7 @@
 
 import argparse
 import runpy
+import subprocess
 import tempfile
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -16,7 +17,7 @@ MOVIE = BASE["RESUME"]
 PREFIX = BASE["BASE"]
 
 
-def captions(include_audio=False):
+def captions(include_audio=False, include_embedded=False):
     def stream(identifier, index, title):
         return {"streamType": 3, "id": identifier, "index": index, "key": f"/library/streams/{identifier}",
                 "codec": "srt", "displayTitle": title}
@@ -31,9 +32,34 @@ def captions(include_audio=False):
 
     standard_audio = [audio(51, 1, "Primary English", "eng"), audio(52, 2, "English Commentary", "en")] if include_audio else []
     alternate_audio = [audio(61, 1, "Alternate English", "eng"), audio(62, 2, "Alternate Japanese", "jpn")] if include_audio else []
-    return [version(411, 410, "720", standard_audio + [stream(90, 4, "Standard English")]),
-            version(421, 420, "1080", alternate_audio + [stream(94, 7, "Alternate French"),
-                                                         {"streamType": 3, "id": 71, "index": 3, "codec": "mov_text", "selected": True}])]
+    def embedded(identifier, index, title, language, codec="mov_text"):
+        return {"streamType": 3, "id": identifier, "index": index, "codec": codec, "displayTitle": title,
+                "languageCode": language}
+
+    standard_text = ([embedded(73, 3, "Duplicate English A", "eng"), embedded(74, 4, "Duplicate English B", "en")]
+                     if include_embedded else [])
+    alternate_text = ([embedded(72, 4, "Embedded French", "fra"), embedded(75, 5, "Bitmap French", "fra", "pgssub")]
+                      if include_embedded else [])
+    saved = {"streamType": 3, "id": 71, "index": 3, "codec": "mov_text", "selected": True}
+    if include_embedded:
+        saved.update({"languageCode": "eng", "displayTitle": "Embedded English"})
+    return [version(411, 410, "720", standard_audio + [stream(90, 6 if include_embedded else 4, "Standard English")] + standard_text),
+            version(421, 420, "1080", alternate_audio + [stream(94, 7, "Alternate French"), saved] + alternate_text)]
+
+
+def original_movie(directory, include_embedded):
+    media = TRACKS["fixture_media"](directory)
+    if not include_embedded:
+        return media
+    # Use a fixed image so the signed screenshot can identify the native text cue on it.
+    fixed = directory / "embedded-original.mp4"
+    subprocess.run([
+        "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=c=navy:s=320x180:r=12:d=45",
+        "-i", str(directory / "tracks.mp4"), "-map", "0:v:0", "-map", "1:a", "-map", "1:s",
+        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "copy", "-c:s", "copy",
+        "-movflags", "+faststart", str(fixed),
+    ], check=True)
+    return fixed.read_bytes()
 
 
 class PreplayCaptions(BASE["PlexHomeActivity"]):
@@ -47,7 +73,7 @@ class PreplayCaptions(BASE["PlexHomeActivity"]):
         if route.path == PREFIX + "/library/metadata/41":
             if not self.authorized_plex():
                 return self.reply(401)
-            return self.container([{**MOVIE, "Media": captions(self.server.include_audio)}])
+            return self.container([{**MOVIE, "Media": captions(self.server.include_audio, self.server.include_embedded)}])
         if route.path in (PREFIX + "/library/streams/90", PREFIX + "/library/streams/94"):
             if not self.authorized_plex() or route.query:
                 return self.reply(401)
@@ -81,11 +107,13 @@ class PreplayCaptions(BASE["PlexHomeActivity"]):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--audio", action="store_true", help="Advertise exact pre-play audio rows for the generated original.")
+    parser.add_argument("--embedded", action="store_true", help="Advertise embedded text and unsupported caption rows.")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="plex-preplay-captions-") as directory:
         with ThreadingHTTPServer(("127.0.0.1", 0), PreplayCaptions) as server:
-            server.movie = TRACKS["fixture_media"](Path(directory))
+            server.movie = original_movie(Path(directory), args.embedded)
             server.include_audio = args.audio
+            server.include_embedded = args.embedded
             server.lock = Lock()
             server.activity = [MOVIE]
             server.playing = {}

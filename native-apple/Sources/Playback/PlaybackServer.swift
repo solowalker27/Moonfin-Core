@@ -12,6 +12,7 @@ struct PlaybackServer {
         var preferredExternalSubtitle: Int? = nil
         var usesPlexPreplaySubtitle = false
         var preferredPlexAudio: PlexPreplayAudio.Choice?
+        var preferredPlexEmbeddedSubtitle: PlexPreplayCaptions.Choice?
         var information: PlaybackInformation? = nil
         var plexMedia: PlexCatalog.Playable?
         var partIndex = 0

@@ -296,6 +296,49 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
         XCTAssertNil(playback.player.currentItem)
     }
 
+    func testPremiereMapsOnlyUnambiguousEmbeddedTextAlongsideExistingPlexSidecars() throws {
+        let original = try XCTUnwrap(PlexCatalog.decodePage(Self.embeddedPreplayMetadata(), endpoint: .detail("42")).items.first)
+        let first = try XCTUnwrap(original.mediaSources?.first?.plexPreplayCaptions)
+        XCTAssertEqual(first.choices.map(\.id), [73])
+        let selected = try XCTUnwrap(original.mediaSources?.last?.plexPreplayCaptions)
+        XCTAssertEqual(selected.partID, 102)
+        XCTAssertEqual(Set(selected.choices.map(\.id)), [71, 72, 94])
+        XCTAssertNil(selected.choices.first(where: { $0.id == 94 })?.embeddedIdentity)
+        XCTAssertEqual(selected.choices.first(where: { $0.id == 72 })?.embeddedIdentity?.language, "fr")
+    }
+
+    func testPremierePlexEmbeddedCaptionAndAudioUseTheExactOriginalWithoutAPreferenceWrite() async throws {
+        let metadata = Self.embeddedPreplayMetadata()
+        let fixture = PreplayFixture(metadata: metadata)
+        let client = makePreplayClient(fixture)
+        let original = try XCTUnwrap(PlexCatalog.decodePage(metadata, endpoint: .detail("42")).items.first)
+        let desired = try XCTUnwrap(original.mediaSources?.last?.plexPreplayCaptions?.choices.first { $0.id == 72 })
+        var request = preplayRequest(.track(72))
+        request.trackSelection?.plexEmbeddedSubtitle = desired
+        request.trackSelection?.audioIndex = 82
+        request.trackSelection?.plexAudioChoice = .init(id: 82, title: "Alternate Japanese", language: "ja")
+        let planned = try await client.resolve(request, forceTranscoding: false, initialTime: 12)
+        XCTAssertEqual(planned.method, "DirectPlay")
+        XCTAssertEqual(planned.plexPart?.id, 102)
+        XCTAssertEqual(planned.partOffset, 0)
+        XCTAssertEqual(planned.preferredPlexEmbeddedSubtitle, desired)
+        XCTAssertNil(planned.preferredExternalSubtitle)
+        XCTAssertEqual(planned.preferredPlexAudio?.id, 82)
+        XCTAssertTrue(planned.usesPlexPreplaySubtitle)
+
+        for (stale, forceHLS) in [(false, true), (true, false)] {
+            var checked = request
+            if stale { checked.trackSelection?.plexEmbeddedSubtitle = nil }
+            do {
+                _ = try await client.resolve(checked, forceTranscoding: forceHLS)
+                XCTFail("The embedded choice must not silently switch formats or open HLS.")
+            } catch is PlaybackFailure { }
+        }
+        let calls = await fixture.calls
+        XCTAssertEqual(calls.map(\.path), Array(repeating: "/plex/library/metadata/42", count: 3))
+        XCTAssertTrue(calls.allSatisfy { $0.method == "GET" && $0.authenticated })
+    }
+
     func testPremiereMapsOnlyUniqueAuthorizedLocalCaptionIDsForEachPlexEdition() throws {
         let item = try XCTUnwrap(PlexCatalog.decodePage(Self.preplayMetadata(), endpoint: .detail("42")).items.first)
         XCTAssertEqual(item.mediaSources?.first?.plexPreplayCaptions?.partID, 100)
@@ -472,17 +515,38 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
         }
     }
 
+    private static func embeddedPreplayMetadata() -> Data {
+        let original = String(decoding: preplayMetadata(), as: UTF8.self)
+        let alternate = original.replacingOccurrences(of: "\"id\":71,\"codec\":\"srt\",\"displayTitle\":\"Saved embedded\",\"selected\":true}",
+            with: """
+            "id":71,"codec":"mov_text","languageCode":"eng","displayTitle":"Embedded English","selected":true},
+            {"streamType":3,"id":72,"index":4,"codec":"mov_text","languageCode":"fra","displayTitle":"Embedded French"},
+            {"streamType":3,"id":75,"index":5,"codec":"pgssub","languageCode":"fra","displayTitle":"Bitmap French"}
+            """)
+        let both = alternate.replacingOccurrences(of: "\"id\":73,\"key\":\"/library/streams/73.srt\",\"codec\":\"srt\",\"displayTitle\":\"Standard\"}",
+            with: """
+            "id":73,"key":"/library/streams/73.srt","codec":"srt","displayTitle":"Standard"},
+            {"streamType":3,"id":77,"index":3,"codec":"mov_text","languageCode":"eng","displayTitle":"Duplicate English A"},
+            {"streamType":3,"id":78,"index":4,"codec":"tx3g","languageCode":"en","displayTitle":"Duplicate English B"}
+            """)
+        return Data(both.utf8)
+    }
+
     private actor PreplayFixture {
         let burned: Bool
+        let metadata: Data
         private(set) var calls: [Fixture.Call] = []
 
-        init(burned: Bool = false) { self.burned = burned }
+        init(burned: Bool = false, metadata: Data = PlexBurnedSubtitleSwitchTests.preplayMetadata()) {
+            self.burned = burned
+            self.metadata = metadata
+        }
 
         func send(_ request: URLRequest) throws -> Data {
             let url = try XCTUnwrap(request.url)
             calls.append(.init(path: url.path, method: request.httpMethod ?? "", query: PlexBurnedSubtitleSwitchTests.query(url),
                                authenticated: request.value(forHTTPHeaderField: "X-Plex-Token") == "fixture-token"))
-            if url.path.hasSuffix("/metadata/42") { return PlexBurnedSubtitleSwitchTests.preplayMetadata() }
+            if url.path.hasSuffix("/metadata/42") { return metadata }
             if url.path.hasSuffix("/stop") { return Data() }
             XCTAssertTrue(url.path.hasSuffix("/decision"))
             let streams: [[String: Any]] = burned ? [["id": "71", "streamType": 3, "decision": "burn"]] : []

@@ -2,6 +2,8 @@ import Foundation
 import XCTest
 
 #if os(iOS)
+import Vision
+
 final class NativeMediaTrackUITests: XCTestCase {
     @MainActor
     func testGoogleCastNegotiatesAndControlsTheExplicitReceiver() async throws {
@@ -220,6 +222,89 @@ final class NativeMediaTrackUITests: XCTestCase {
         let receipt = try JSONDecoder().decode(Receipt.self, from: data)
         XCTAssertGreaterThan(receipt.mediaReads, 0)
         XCTAssertEqual(receipt.sessionReads, 0)
+    }
+
+    @MainActor
+    func testPlexPremiereRendersTheSelectedEmbeddedCaptionWithTheExactAudioAndResume() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_PLEX_PREPLAY_EMBEDDED"] == "1",
+              let input = ProcessInfo.processInfo.environment["MOONFIN_PLEX_HOME_ACTIVITY_URL"],
+              let fixture = URL(string: input), fixture.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the authenticated Plex embedded caption fixture and seeded simulator profile.")
+        }
+        struct Receipt: Decodable {
+            let parts: [String]
+            let captions: [Int]
+            let writes: [String]
+            let playing: [String: Int]
+            let unauthorized: [String]
+        }
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: fixture.appendingPathComponent("fixture/preplay-captions"))
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let profile = "plex|\(fixture.absoluteString)|plex-activity-viewer"
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
+                               "-preferredStartupAccount", profile, "-alwaysAuthenticateSavedProfiles", "NO",
+                               "-mergeOpenServerLibraries", "NO", "-maximumBitrate", "0", "-resumePlayback", "YES"]
+        app.launch()
+        tap(destination("Settings", in: app), in: app)
+        tap(app.descendants(matching: .any)["settings.detailStyle"].firstMatch, in: app)
+        tap(app.buttons["settings.detailStyle.style.premiere"], in: app)
+        tap(destination("Home", in: app), in: app)
+        tap(app.buttons["catalog.item.41"].firstMatch, in: app)
+        let version = app.descendants(matching: .any)["detail.premiere.version"].firstMatch
+        let subtitles = app.descendants(matching: .any)["detail.premiere.subtitles"].firstMatch
+        let audio = app.descendants(matching: .any)["detail.premiere.audio"].firstMatch
+        choose("720", from: version, in: app)
+        tap(subtitles, in: app)
+        XCTAssertTrue(app.buttons["Standard English"].exists)
+        XCTAssertFalse(app.buttons["Duplicate English A"].exists)
+        XCTAssertFalse(app.buttons["Duplicate English B"].exists)
+        tap(app.buttons["Automatic"], in: app)
+        choose("1080", from: version, in: app)
+        tap(subtitles, in: app)
+        XCTAssertTrue(app.buttons["Alternate French"].exists)
+        XCTAssertTrue(app.buttons["Off"].exists)
+        XCTAssertFalse(app.buttons["Bitmap French"].exists)
+        let french = app.buttons["Embedded French"].firstMatch
+        try XCTUnwrap(french.waitForExistence(timeout: 8) ? french : nil, "Missing exact Plex embedded caption choice").tap()
+        choose("Alternate Japanese", from: audio, in: app)
+        let draft = try await receipt()
+        XCTAssertTrue(draft.parts.isEmpty)
+        XCTAssertTrue(draft.captions.isEmpty)
+        XCTAssertTrue(draft.writes.isEmpty)
+
+        let play = app.buttons["detail.play"]
+        for _ in 0..<8 where !play.isHittable { app.swipeDown() }
+        tap(play, in: app)
+        let playerAudio = app.buttons["playback.audioTracks"]
+        XCTAssertTrue(playerAudio.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(awaitSelection(on: playerAudio, containing: "Japanese"))
+        let active = try await receipt()
+        XCTAssertEqual(Double(try XCTUnwrap(active.playing["41"])), 17_000, accuracy: 2_500)
+        let deadline = ContinuousClock.now + .seconds(7)
+        var texts: [String] = []
+        while ContinuousClock.now < deadline {
+            let image = try XCTUnwrap(XCUIScreen.main.screenshot().image.cgImage)
+            let reader = VNRecognizeTextRequest()
+            reader.recognitionLanguages = ["en-US", "fr-FR"]
+            try VNImageRequestHandler(cgImage: image).perform([reader])
+            texts = (reader.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+            if texts.contains(where: { $0.localizedCaseInsensitiveContains("Bonjour") }) { break }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        XCTAssertTrue(texts.contains(where: { $0.localizedCaseInsensitiveContains("Bonjour") }), "Missing native rendered cue: \(texts)")
+        XCTAssertFalse(texts.contains(where: { $0.localizedCaseInsensitiveContains("English embedded caption") }))
+        let result = try await receipt()
+        XCTAssertEqual(Set(result.parts), ["420"])
+        XCTAssertTrue(result.captions.isEmpty)
+        XCTAssertTrue(result.writes.isEmpty)
+        XCTAssertTrue(result.unauthorized.isEmpty)
+        let close = app.buttons["playback-close"]
+        if !close.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.53, dy: 0.42)).tap() }
+        tap(close, in: app)
     }
 
     @MainActor

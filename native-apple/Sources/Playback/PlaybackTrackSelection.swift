@@ -18,6 +18,7 @@ struct PlaybackTrackSelection: Hashable, Sendable {
     private(set) var sourceID: String?
     var plexPartID: Int?
     var plexAudioChoice: PlexPreplayAudio.Choice?
+    var plexEmbeddedSubtitle: PlexPreplayCaptions.Choice?
     var audioIndex: Int?
     var subtitles = PlaybackSubtitleChoice.automatic
 
@@ -29,6 +30,7 @@ struct PlaybackTrackSelection: Hashable, Sendable {
         sourceID = next
         plexPartID = nil
         plexAudioChoice = nil
+        plexEmbeddedSubtitle = nil
         audioIndex = nil
         subtitles = .automatic
     }
@@ -43,6 +45,7 @@ struct PlaybackTrackSelection: Hashable, Sendable {
         if case .track(let index) = subtitles, index < 0 || !subtitleIndices.contains(index) {
             selection.subtitles = .automatic
         }
+        if selection.plexEmbeddedSubtitle?.id != selection.subtitles.serverIndex { selection.plexEmbeddedSubtitle = nil }
         return selection.isExplicit ? selection : nil
     }
 }

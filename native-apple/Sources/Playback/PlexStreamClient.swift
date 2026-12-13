@@ -72,6 +72,16 @@ struct PlexStreamClient {
                   address.query == nil, address.path.hasPrefix("/library/parts/\(partID)/") else {
                 throw PlaybackFailure("Plex did not return the selected media file.")
             }
+            let embeddedSubtitle = selection.plexEmbeddedSubtitle
+            if let embeddedSubtitle {
+                guard !transcode else {
+                    throw PlaybackFailure("This Plex embedded caption requires Direct Play. Select Automatic subtitles and try again.")
+                }
+                guard selection.subtitles == .track(embeddedSubtitle.id), PlexCatalog.supportsNativeTracks(in: part.key),
+                      PlexSubtitleStream.preplayEmbeddedChoice(id: embeddedSubtitle.id, streams: part.subtitles) == embeddedSubtitle else {
+                    throw PlaybackFailure("The selected embedded Plex caption is unavailable for this version. Select Automatic subtitles and try again.")
+                }
+            }
             let preferredAudio: PlexPreplayAudio.Choice?
             if let audioID = selection.audioIndex {
                 guard let requested = selection.plexAudioChoice, requested.id == audioID,
@@ -84,7 +94,8 @@ struct PlexStreamClient {
             }
             let localSubtitle = selection.subtitles == .automatic ? nil : selection.subtitles
             return try await resolvePart(0, of: media, playback: playback, logicalSessionID: session,
-                                         transcode: transcode, localSubtitleChoice: localSubtitle, preferredAudio: preferredAudio)
+                                         transcode: transcode, localSubtitleChoice: localSubtitle, preferredAudio: preferredAudio,
+                                         embeddedSubtitle: embeddedSubtitle)
         }
         let media = try await playbackMetadata(data, sourceID: playback.mediaSourceID)
         return try await resolvePart(media.partIndex(at: requestedPosition), of: media, playback: playback,
@@ -196,7 +207,8 @@ struct PlexStreamClient {
     func resolvePart(_ index: Int, of media: PlexCatalog.Playable, playback: PlaybackRequest,
                      logicalSessionID: String, transcode: Bool, replacementEncoderID: String? = nil,
                      localSubtitleChoice: PlaybackSubtitleChoice? = nil,
-                     preferredAudio: PlexPreplayAudio.Choice? = nil) async throws -> PlaybackServer.Stream {
+                     preferredAudio: PlexPreplayAudio.Choice? = nil,
+                     embeddedSubtitle: PlexPreplayCaptions.Choice? = nil) async throws -> PlaybackServer.Stream {
         guard media.parts.indices.contains(index) else {
             throw PlaybackFailure("Plex did not provide the selected media part.")
         }
@@ -205,7 +217,9 @@ struct PlexStreamClient {
         let activeSubtitle = playback.isAudio || localSubtitleChoice != nil ? nil : part.subtitles.first(where: \.selected)
         let externalSubtitles = playback.isAudio ? [] : PlexSubtitleStream.externalTracks(part.subtitles, baseURL: baseURL)
         let preferredSubtitle: Int?
-        if case .track(let id) = localSubtitleChoice {
+        if embeddedSubtitle != nil {
+            preferredSubtitle = nil
+        } else if case .track(let id) = localSubtitleChoice {
             guard let verified = PlexSubtitleStream.preplayTrack(id: id, streams: part.subtitles), externalSubtitles.contains(verified) else {
                 throw PlaybackFailure("The selected Plex text subtitle is unavailable for this version.")
             }
@@ -257,6 +271,7 @@ struct PlexStreamClient {
                                      externalSubtitles: externalSubtitles, preferredExternalSubtitle: preferredSubtitle,
                                      usesPlexPreplaySubtitle: localSubtitleChoice != nil,
                                      preferredPlexAudio: transcode ? nil : preferredAudio,
+                                     preferredPlexEmbeddedSubtitle: embeddedSubtitle,
                                      plexMedia: verifiedMedia, partIndex: index, encoderSessionID: encoderID)
     }
 
