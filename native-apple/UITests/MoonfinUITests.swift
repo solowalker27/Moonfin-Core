@@ -1548,6 +1548,111 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testContentAnalyticsYearWindowsAndRuntimeGroupsKeepTheirExactValues() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_LIBRARY_ANALYTICS_FIXTURE_URL"],
+              let fixture = URL(string: input), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated administrator release year and runtime fixture.")
+        }
+        let app = openFixtureAnalytics(fixture)
+        tap(app.buttons["admin.analytics.library.m1"], in: app)
+        XCTAssertTrue(app.navigationBars["Films"].waitForExistence(timeout: 10))
+        let yearHeader = app.staticTexts["Release Years"].firstMatch
+        for _ in 0..<5 where !yearHeader.exists { app.swipeUp() }
+        XCTAssertTrue(yearHeader.waitForExistence(timeout: 12))
+        let decade = app.buttons["admin.analytics.years.1901-1939"].firstMatch
+        XCTAssertTrue(decade.waitForExistence(timeout: 6), "The earliest observed decades should fold into a selectable release window.")
+        tap(decade, in: app)
+
+        struct YearRuntimeReceipt: Decodable {
+            struct Read: Decodable { let path: String; let query: [String: [String]] }
+            let reads: [Read]
+            let metadataReads: [String]
+            let writes: [Receipt.Write]
+            let rejected: [String]
+            var pages: [String] { reads.compactMap { $0.query["StartIndex"]?.first } }
+        }
+        func call(_ command: String) async throws -> Data {
+            let url = fixture.appendingPathComponent("codec-fixture/\(command)")
+            let (data, response) = try await URLSession.shared.data(from: url)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> YearRuntimeReceipt {
+            try JSONDecoder().decode(YearRuntimeReceipt.self, from: try await call("state"))
+        }
+        let early = app.buttons["admin.analytics.item.film-300"].firstMatch
+        let short = app.buttons["admin.analytics.item.film-0"].firstMatch
+        let editor = app.navigationBars["Edit Metadata"]
+        let title = app.textFields["metadata.field.Name"]
+        func rejectChangedItem(_ item: XCUIElement, offset: String) async throws {
+            let previous = try await state()
+            _ = try await call("change-codec")
+            tap(item, in: app)
+            let changed = app.alerts["Title No Longer Matches"]
+            XCTAssertTrue(changed.waitForExistence(timeout: 12))
+            tap(changed.buttons["OK"], in: app)
+            let current = try await state()
+            XCTAssertEqual(current.metadataReads, previous.metadataReads)
+            XCTAssertEqual(current.pages, previous.pages + [offset])
+            XCTAssertFalse(editor.exists)
+            _ = try await call("restore")
+        }
+        func openAndClose(_ row: XCUIElement, title expected: String, grouping: String, dimension: String) {
+            tap(row, in: app)
+            XCTAssertTrue(editor.waitForExistence(timeout: 12))
+            XCTAssertTrue(title.waitForExistence(timeout: 10))
+            XCTAssertEqual(title.value as? String, expected)
+            XCTAssertFalse(app.buttons["metadata.save"].isEnabled)
+            tap(editor.buttons["Cancel"], in: app)
+            XCTAssertTrue(app.navigationBars[grouping].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.staticTexts[dimension].exists)
+            XCTAssertTrue(row.exists)
+        }
+
+        let folded = app.navigationBars["1901-1939"]
+        XCTAssertTrue(folded.waitForExistence(timeout: 10))
+        XCTAssertTrue(early.waitForExistence(timeout: 10))
+        let yearItems = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "admin.analytics.item."))
+        XCTAssertEqual(yearItems.allElementsBoundByIndex.map(\.identifier),
+                       ["admin.analytics.item.film-300", "admin.analytics.item.film-0"])
+        let yearList = try await state()
+        XCTAssertEqual(yearList.pages, ["0", "300"])
+        try await rejectChangedItem(early, offset: "300")
+        openAndClose(early, title: "Early Film", grouping: "1901-1939", dimension: "Release Years")
+        let afterYear = try await state()
+        XCTAssertEqual(afterYear.pages, ["0", "300", "300", "300"])
+        XCTAssertEqual(afterYear.metadataReads, ["/Users/admin/Items/film-300", "/Items/film-300/MetadataEditor"])
+
+        tap(folded.buttons["BackButton"].firstMatch, in: app)
+        tap(app.buttons["admin.analytics.runtimes.<60m"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["<60m"].waitForExistence(timeout: 10))
+        XCTAssertTrue(short.waitForExistence(timeout: 10))
+        XCTAssertTrue(early.exists)
+        XCTAssertTrue(app.buttons["admin.analytics.item.film-2"].exists)
+        XCTAssertFalse(app.buttons["admin.analytics.item.film-1"].exists, "Exactly 60 minutes belongs to the next bucket.")
+        XCTAssertFalse(app.buttons["admin.analytics.item.film-3"].exists, "Missing runtime cannot match a runtime group.")
+        let runtimeList = try await state()
+        XCTAssertEqual(runtimeList.pages, afterYear.pages + ["0", "300"])
+        try await rejectChangedItem(short, offset: "0")
+        _ = try await call("revoke")
+        tap(short, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        XCTAssertFalse(short.exists)
+        let revoked = try await state()
+        XCTAssertEqual(revoked.pages, runtimeList.pages + ["0"])
+        XCTAssertEqual(revoked.metadataReads, afterYear.metadataReads)
+        _ = try await call("restore")
+        tap(app.buttons["Retry"], in: app)
+        openAndClose(short, title: "Short Film", grouping: "<60m", dimension: "Runtime")
+        let final = try await state()
+        XCTAssertEqual(final.pages, revoked.pages + ["0"])
+        XCTAssertEqual(final.metadataReads, afterYear.metadataReads + ["/Users/admin/Items/film-0", "/Items/film-0/MetadataEditor"])
+        XCTAssertTrue(final.reads.allSatisfy { $0.path == "/Items" && $0.query["ParentId"]?.count == 1 })
+        XCTAssertTrue(final.rejected.isEmpty)
+        XCTAssertTrue(final.writes.isEmpty)
+    }
+
+    @MainActor
     private func openFixtureAnalytics(_ fixture: URL) -> XCUIApplication {
         let app = launch()
         let address = app.textFields["login.address"]

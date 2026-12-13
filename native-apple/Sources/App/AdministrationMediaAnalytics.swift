@@ -61,9 +61,10 @@ struct AdministrationAnalyticsCategoryItem: Identifiable, Equatable, Sendable {
     let year: Int?
     let parentName: String?
     fileprivate let type: String
+    fileprivate let position: Int
     fileprivate var origins: [Origin]
 
-    fileprivate init?(item: AdministrationAnalyticsItem, origins: [Origin]) {
+    fileprivate init?(item: AdministrationAnalyticsItem, origins: [Origin], position: Int = 0) {
         guard let name = item.name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !item.id.isEmpty, item.id == item.id.trimmingCharacters(in: .whitespacesAndNewlines),
               !item.id.contains("/"), !item.id.contains("\\"), ![".", ".."].contains(item.id) else { return nil }
@@ -72,6 +73,7 @@ struct AdministrationAnalyticsCategoryItem: Identifiable, Equatable, Sendable {
         year = item.year
         parentName = item.seriesName ?? item.albumArtist
         type = item.type
+        self.position = position
         self.origins = origins
     }
 }
@@ -82,9 +84,15 @@ struct AdministrationAnalyticsCategory: Sendable {
         case allLibraries([AdministrationLibraryAnalytics])
     }
 
+    fileprivate enum Match: Sendable {
+        case values(Set<String>)
+        case allDated
+    }
+
     let dimension: AdministrationLibraryInsights.Dimension
     let key: String
     let items: [AdministrationAnalyticsCategoryItem]
+    fileprivate let match: Match
     fileprivate let scope: Scope
     fileprivate let accountID: String
 
@@ -92,6 +100,20 @@ struct AdministrationAnalyticsCategory: Sendable {
         let kind = dimension == .videoCodecs ? "codec" : dimension.rawValue
         return "admin.analytics.\(kind).\(key)"
     }
+
+    fileprivate func matches(_ values: [String]) -> Bool {
+        switch match {
+        case .values(let keys): values.contains { keys.contains(AdministrationLibraryInsights.categoryKey($0)) }
+        case .allDated: dimension == .years && !values.isEmpty
+        }
+    }
+}
+
+struct AdministrationAnalyticsGroup: Identifiable, Sendable {
+    let label: String
+    let count: Int
+    let category: AdministrationAnalyticsCategory?
+    var id: String { label }
 }
 
 enum AdministrationAnalyticsCategoryError: Error { case changed }
@@ -101,7 +123,7 @@ struct AdministrationLibraryInsights: Sendable {
         case genres, contributors, years, ratings, runtimes, containers, videoCodecs, audioCodecs
 
         fileprivate static let technical: [Self] = [.containers, .videoCodecs, .audioCodecs]
-        fileprivate static let libraryCategories: [Self] = [.genres, .ratings] + technical
+        fileprivate static let libraryCategories: [Self] = [.genres, .ratings, .years, .runtimes] + technical
         var id: Self { self }
         var title: LocalizedStringResource {
             switch self {
@@ -130,18 +152,78 @@ struct AdministrationLibraryInsights: Sendable {
 
     func category(_ dimension: Dimension, key: String) -> AdministrationAnalyticsCategory? {
         let normalized = Self.categoryKey(key)
-        guard let items = matchingItems[dimension]?[normalized], !items.isEmpty,
-              let label = spellings[dimension]?[normalized] else { return nil }
-        return AdministrationAnalyticsCategory(dimension: dimension, key: label, items: items,
+        guard let label = spellings[dimension]?[normalized] else { return nil }
+        return category(dimension, label: label, match: .values([normalized]))
+    }
+
+    fileprivate func category(_ dimension: Dimension, label: String,
+                              match: AdministrationAnalyticsCategory.Match) -> AdministrationAnalyticsCategory? {
+        guard let indexed = matchingItems[dimension] else { return nil }
+        let items: [AdministrationAnalyticsCategoryItem]
+        switch match {
+        case .values(let keys): items = keys.flatMap { indexed[$0] ?? [] }
+        case .allDated: items = dimension == .years ? indexed.values.flatMap { $0 } : []
+        }
+        guard !items.isEmpty else { return nil }
+        let ordered: [AdministrationAnalyticsCategoryItem]
+        if dimension == .years || dimension == .runtimes {
+            ordered = items.sorted { lhs, rhs in
+                if dimension == .years, lhs.year != rhs.year { return (lhs.year ?? 0) > (rhs.year ?? 0) }
+                let lhsGroup = lhs.parentName?.lowercased() ?? ""
+                let rhsGroup = rhs.parentName?.lowercased() ?? ""
+                return lhsGroup == rhsGroup ? lhs.position < rhs.position : lhsGroup < rhsGroup
+            }
+        } else {
+            ordered = items
+        }
+        return AdministrationAnalyticsCategory(dimension: dimension, key: label, items: ordered, match: match,
                                                scope: .library(library), accountID: accountID)
     }
 
-    fileprivate mutating func add(_ item: AdministrationAnalyticsItem, offset: Int) {
-        let kind = library.kind
-        if let year = item.year, year > 0 { add([String(year)], to: .years) }
-        if kind == "movies" || kind == "tvshows" {
-            if let ticks = item.ticks, ticks > 0 { add([Self.runtime(ticks)], to: .runtimes) }
+    var releaseYearGroups: [AdministrationAnalyticsGroup] {
+        guard let counts = details[.years] else { return [] }
+        let years = counts.keys.compactMap(Int.init).sorted()
+        guard let first = years.first, let last = years.last else { return [] }
+        let span = first == last ? String(first) : "\(first)-\(last)"
+        var groups = [AdministrationAnalyticsGroup(label: span, count: counts.values.reduce(0, +),
+                                                   category: category(.years, label: span, match: .allDated))]
+        let byDecade = Dictionary(grouping: years) { $0 / 10 * 10 }
+        let decades = byDecade.keys.sorted()
+        let maximumGroups = 6
+        let folded = decades.count > maximumGroups ? decades.count - maximumGroups + 1 : 0
+
+        if folded > 0 {
+            let oldest = decades.prefix(folded).flatMap { byDecade[$0] ?? [] }.map(String.init)
+            groups.append(group(.years, label: "\(first)-\(decades[folded] - 1)", keys: oldest, counts: counts))
         }
+        for decade in decades.dropFirst(folded) {
+            let keys = (byDecade[decade] ?? []).map(String.init)
+            groups.append(group(.years, label: "\(decade)s", keys: keys, counts: counts))
+        }
+        return groups
+    }
+
+    var runtimeGroups: [AdministrationAnalyticsGroup] {
+        guard let counts = details[.runtimes] else { return [] }
+        let belowHour = ["<15m", "15–29m", "30–44m", "45–59m"]
+        let ordered = belowHour + ["60–89m", "90–119m", "120m+"]
+        let present = belowHour.filter { counts[$0] != nil }
+        var groups: [AdministrationAnalyticsGroup] = []
+        if !present.isEmpty { groups.append(group(.runtimes, label: "<60m", keys: present, counts: counts)) }
+        for key in ordered where counts[key] != nil {
+            groups.append(group(.runtimes, label: key, keys: [key], counts: counts))
+        }
+        return groups
+    }
+
+    private func group(_ dimension: Dimension, label: String, keys: [String], counts: [String: Int]) -> AdministrationAnalyticsGroup {
+        let match = AdministrationAnalyticsCategory.Match.values(Set(keys.map(Self.categoryKey)))
+        return AdministrationAnalyticsGroup(label: label, count: keys.reduce(0) { $0 + (counts[$1] ?? 0) },
+                                           category: category(dimension, label: label, match: match))
+    }
+
+    fileprivate mutating func add(_ item: AdministrationAnalyticsItem, offset: Int, position: Int) {
+        let kind = library.kind
         if kind == "music" {
             add((item.artists ?? []) + (item.albumArtists ?? []).compactMap(\.name), to: .contributors, oncePerItem: true)
         } else if kind == "books" {
@@ -149,7 +231,8 @@ struct AdministrationLibraryInsights: Sendable {
             add(authors.compactMap(\.name), to: .contributors, oncePerItem: true)
         }
 
-        let row = AdministrationAnalyticsCategoryItem(item: item, origins: [.init(libraryID: library.id, offset: offset)])
+        let row = AdministrationAnalyticsCategoryItem(item: item, origins: [.init(libraryID: library.id, offset: offset)],
+                                                      position: position)
         for dimension in Dimension.libraryCategories {
             let values = item.categoryValues(in: dimension, libraryKind: kind)
             add(values, to: dimension, oncePerItem: dimension == .genres)
@@ -177,7 +260,7 @@ struct AdministrationLibraryInsights: Sendable {
         }
     }
 
-    private static func runtime(_ ticks: Int64) -> String {
+    fileprivate static func runtime(_ ticks: Int64) -> String {
         switch ticks / 600_000_000 {
         case ..<15: "<15m"
         case 15..<30: "15–29m"
@@ -238,6 +321,12 @@ private struct AdministrationAnalyticsItem: Decodable {
         case .ratings:
             guard libraryKind == "movies" || libraryKind == "tvshows", let rating else { return [] }
             return [rating.uppercased()]
+        case .years:
+            guard let year, year > 0 else { return [] }
+            return [String(year)]
+        case .runtimes:
+            guard libraryKind == "movies" || libraryKind == "tvshows", let ticks, ticks > 0 else { return [] }
+            return [AdministrationLibraryInsights.runtime(ticks)]
         default:
             return technicalValues(in: dimension, isBook: libraryKind == "books")
         }
@@ -323,8 +412,10 @@ extension ServerAdministrationClient {
                                   isCurrent: @escaping CurrentScope = { true }) async throws -> AdministrationLibraryInsights {
         let current = try await analyticsLibrary(library, isCurrent: isCurrent)
         var result = AdministrationLibraryInsights(library: current, accountID: currentAccountID)
+        var position = 0
         try await enumerateAnalyticsItems(in: current, isCurrent: isCurrent) { item, start in
-            result.add(item, offset: start)
+            result.add(item, offset: start, position: position)
+            position += 1
         }
         return result
     }
@@ -420,7 +511,7 @@ extension ServerAdministrationClient {
         switch category.scope {
         case .library(let library):
             let insights = try await libraryAnalyticsInsights(for: library, isCurrent: isCurrent)
-            return insights.category(category.dimension, key: category.key)
+            return insights.category(category.dimension, label: category.key, match: category.match)
         case .allLibraries(let libraries):
             let profile = try await allLibraryTechnicalProfile(for: libraries, isCurrent: isCurrent)
             return profile.category(category.dimension, key: category.key)
@@ -433,7 +524,6 @@ extension ServerAdministrationClient {
         guard category.items.contains(item), TitleMetadataDraft.canEdit(kind: providerKind, itemType: item.type, kidsMode: false)
         else { throw AdministrationAnalyticsCategoryError.changed }
 
-        let key = AdministrationLibraryInsights.categoryKey(category.key)
         let libraries = try await analyticsCategoryLibraries(category, isCurrent: isCurrent)
         for origin in item.origins {
             guard let library = libraries.first(where: { $0.id.utf8.elementsEqual(origin.libraryID.utf8) }) else {
@@ -451,7 +541,7 @@ extension ServerAdministrationClient {
                 throw AdministrationAnalyticsCategoryError.changed
             }
             let values = latest.categoryValues(in: category.dimension, libraryKind: library.kind)
-            guard values.contains(where: { AdministrationLibraryInsights.categoryKey($0) == key }) else {
+            guard category.matches(values) else {
                 throw AdministrationAnalyticsCategoryError.changed
             }
             return
@@ -526,6 +616,7 @@ struct AdministrationAllLibraryTechnicalProfile: Sendable {
     func category(_ dimension: AdministrationLibraryInsights.Dimension, key: String) -> AdministrationAnalyticsCategory? {
         guard let items = matchingItems[dimension]?[key], !items.isEmpty else { return nil }
         return AdministrationAnalyticsCategory(dimension: dimension, key: key, items: items,
+                                               match: .values([AdministrationLibraryInsights.categoryKey(key)]),
                                                scope: .allLibraries(libraries), accountID: accountID)
     }
 }
@@ -744,21 +835,21 @@ private struct AdministrationLibraryAnalyticsView: View {
                         ForEach(AdministrationLibraryInsights.Dimension.allCases) { dimension in
                             if let values = insights.details[dimension], !values.isEmpty {
                                 Section {
-                                    ForEach(values.keys.sorted { lhs, rhs in
-                                        if values[lhs] != values[rhs] { return (values[lhs] ?? 0) > (values[rhs] ?? 0) }
-                                        return lhs.localizedStandardCompare(rhs) == .orderedAscending
-                                    }, id: \.self) { key in
-                                        let count = (values[key] ?? 0).formatted()
-                                        if let category = insights.category(dimension, key: key) {
-                                            NavigationLink { [isCurrent] in
-                                                AdministrationAnalyticsCategoryView(client: client, selection: category,
-                                                                             isCurrent: { @MainActor @Sendable in isCurrent() })
-                                            } label: {
-                                                LabeledContent(key, value: count)
-                                            }
-                                            .accessibilityIdentifier(category.accessibilityID)
-                                        } else {
-                                            LabeledContent(key, value: count)
+                                    switch dimension {
+                                    case .years:
+                                        ForEach(insights.releaseYearGroups) { group in
+                                            insightRow(group.label, count: group.count, category: group.category)
+                                        }
+                                    case .runtimes:
+                                        ForEach(insights.runtimeGroups) { group in
+                                            insightRow(group.label, count: group.count, category: group.category)
+                                        }
+                                    default:
+                                        ForEach(values.keys.sorted { lhs, rhs in
+                                            if values[lhs] != values[rhs] { return (values[lhs] ?? 0) > (values[rhs] ?? 0) }
+                                            return lhs.localizedStandardCompare(rhs) == .orderedAscending
+                                        }, id: \.self) { key in
+                                            insightRow(key, count: values[key] ?? 0, category: insights.category(dimension, key: key))
                                         }
                                     }
                                 } header: {
@@ -774,6 +865,21 @@ private struct AdministrationLibraryAnalyticsView: View {
         }
         .navigationTitle(library.name)
         .task(id: revision) { await load(revision) }
+    }
+
+    @ViewBuilder
+    private func insightRow(_ label: String, count: Int, category: AdministrationAnalyticsCategory?) -> some View {
+        if let category {
+            NavigationLink { [isCurrent] in
+                AdministrationAnalyticsCategoryView(client: client, selection: category,
+                                                     isCurrent: { @MainActor @Sendable in isCurrent() })
+            } label: {
+                LabeledContent(label, value: count.formatted())
+            }
+            .accessibilityIdentifier(category.accessibilityID)
+        } else {
+            LabeledContent(label, value: count.formatted())
+        }
     }
 
     private func load(_ revision: Int) async {

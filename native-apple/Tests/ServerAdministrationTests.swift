@@ -907,6 +907,112 @@ final class ServerAdministrationTests: XCTestCase {
         return try JSONSerialization.data(withJSONObject: ["Items": rows, "TotalRecordCount": 301])
     }
 
+    func testContentAnalyticsFoldsObservedYearsAndKeepsTypedRuntimeGroups() async throws {
+        for kind in [ServerKind.jellyfin, .emby] {
+            let trace = MediaSummaryTrace()
+            let inventory = #"[{"ItemId":"m1","Name":"Films","CollectionType":"movies"}]"#
+            let client = makeClient(kind: kind) { request in
+                try Self.assertReadRequest(request)
+                await trace.record(request)
+                switch request.url?.path {
+                case kind == .emby ? "/media/Users/current" : "/media/Users/Me": return Self.adminPolicy
+                case kind == .emby ? "/media/Library/VirtualFolders/Query" : "/media/Library/VirtualFolders":
+                    return Data((kind == .emby ? "{\"Items\":\(inventory)}" : inventory).utf8)
+                case "/media/Items":
+                    let query = await trace.requests.last?.query ?? [:]
+                    guard let start = query["StartIndex"].flatMap(Int.init) else { return Data(#"{"TotalRecordCount":301}"#.utf8) }
+                    let reads = await trace.requests.filter { $0.query["StartIndex"] == String(start) }.count
+                    return try Self.yearRuntimeFixturePage(start: start, changed: reads == 2 || reads >= 4)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let libraries = try await client.libraryAnalyticsCounts()
+            let insights = try await client.libraryAnalyticsInsights(for: try XCTUnwrap(libraries.first))
+            XCTAssertEqual(insights.releaseYearGroups.map(\.label),
+                           ["1901-2025", "1901-1939", "1940s", "1960s", "1980s", "1990s", "2020s"])
+            XCTAssertEqual(insights.releaseYearGroups.map(\.count), [9, 2, 1, 1, 1, 1, 3])
+            let allDated = try XCTUnwrap(insights.releaseYearGroups.first?.category)
+            XCTAssertEqual(allDated.items.map(\.id), ["film-5", "film-6", "film-7", "film-4", "film-3", "film-2", "film-1", "film-300", "film-0"])
+            let oldest = try XCTUnwrap(insights.releaseYearGroups[1].category)
+            XCTAssertEqual(oldest.dimension, .years)
+            XCTAssertEqual(oldest.items.map(\.id), ["film-300", "film-0"])
+            let shortGroup = try XCTUnwrap(insights.runtimeGroups.first)
+            XCTAssertEqual(shortGroup.label, "<60m")
+            XCTAssertEqual(shortGroup.count, 5)
+            let short = try XCTUnwrap(shortGroup.category)
+            XCTAssertEqual(short.dimension, .runtimes)
+            XCTAssertEqual(short.items.map(\.id), ["film-0", "film-2", "film-3", "film-4", "film-300"])
+            XCTAssertEqual(insights.category(.runtimes, key: "60–89m")?.items.map(\.id), ["film-1"])
+            try await client.authorizeAnalyticsCategory(oldest)
+            try await client.authorizeAnalyticsCategory(short)
+            let initial = await trace.requests.compactMap { $0.query["StartIndex"] }
+            XCTAssertEqual(initial, ["0", "300"])
+
+            for (group, target) in [(oldest, "film-300"), (short, "film-0")] {
+                let item = try XCTUnwrap(group.items.first { $0.id == target })
+                do {
+                    try await client.verifyAnalyticsEditorItem(item, in: group)
+                    XCTFail("A title that changed to a different typed value cannot open the editor.")
+                } catch AdministrationAnalyticsCategoryError.changed {}
+                try await client.verifyAnalyticsEditorItem(item, in: group)
+            }
+            let pages = await trace.requests.filter { $0.query["StartIndex"] != nil }.map(\.query)
+            XCTAssertEqual(pages, [0, 300, 300, 300, 0, 0].map {
+                Self.analyticsQuery(parent: "m1", types: "Movie", start: $0, emby: kind == .emby)
+            })
+            let refreshed = try await client.refreshAnalyticsCategory(oldest)
+            XCTAssertEqual(refreshed?.key, "1901-1939")
+            XCTAssertEqual(refreshed?.items.map(\.id), ["film-0"], "Refresh retains the selected observed years.")
+            let datedItem = try XCTUnwrap(allDated.items.first { $0.id == "film-300" })
+            try await client.verifyAnalyticsEditorItem(datedItem, in: allDated)
+        }
+    }
+
+    func testContentAnalyticsRuntimeUsesExactTicksAtEveryCutoff() async throws {
+        let client = makeClient(kind: .jellyfin) { request in
+            try Self.assertReadRequest(request)
+            switch request.url?.path {
+            case "/media/Users/Me": return Self.adminPolicy
+            case "/media/Library/VirtualFolders":
+                return Data(#"[{"ItemId":"tv1","Name":"Shows","CollectionType":"tvshows"}]"#.utf8)
+            case "/media/Items":
+                let minute: Int64 = 600_000_000
+                let ticks: [Int64] = [-1, 0, 1, 15 * minute - 1, 15 * minute, 30 * minute - 1, 30 * minute,
+                                      45 * minute - 1, 45 * minute, 60 * minute - 1, 60 * minute,
+                                      90 * minute - 1, 90 * minute, 120 * minute - 1, 120 * minute]
+                let rows: [[String: Any]] = ticks.enumerated().map { index, tick in
+                    ["Id": "episode-\(index)", "Type": "Episode", "Name": "Episode \(index)", "RunTimeTicks": tick]
+                }
+                return try JSONSerialization.data(withJSONObject: ["Items": rows, "TotalRecordCount": rows.count])
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let libraries = try await client.libraryAnalyticsCounts()
+        let insights = try await client.libraryAnalyticsInsights(for: try XCTUnwrap(libraries.first))
+        let exact = ["<15m", "15–29m", "30–44m", "45–59m", "60–89m", "90–119m", "120m+"]
+        XCTAssertEqual(insights.runtimeGroups.map(\.label), ["<60m"] + exact)
+        XCTAssertEqual(insights.runtimeGroups.map(\.count), [8, 2, 2, 2, 2, 2, 2, 1])
+        for (key, indices) in zip(exact, [[2, 3], [4, 5], [6, 7], [8, 9], [10, 11], [12, 13], [14]]) {
+            let category = try XCTUnwrap(insights.category(.runtimes, key: key))
+            XCTAssertEqual(category.items.map(\.id), indices.map { "episode-\($0)" })
+        }
+    }
+
+    private static func yearRuntimeFixturePage(start: Int, changed: Bool) throws -> Data {
+        let minute: Int64 = 600_000_000
+        let years = [0: 1901, 1: 1943, 2: 1960, 3: 1981, 4: 1992, 5: 2025, 6: 2025, 7: 2020, 8: 0,
+                     300: changed ? 1913 : 1912]
+        let runtimes = [0: changed ? 60 * minute : 15 * minute - 1, 1: 60 * minute, 2: 15 * minute, 3: 30 * minute,
+                        4: 45 * minute, 5: 90 * minute, 6: 120 * minute, 7: 0, 8: -1, 300: 60 * minute - 1]
+        let rows: [[String: Any]] = (start..<min(start + 300, 301)).map { index in
+            var item: [String: Any] = ["Id": "film-\(index)", "Name": "Film \(index)", "Type": "Movie"]
+            item["ProductionYear"] = years[index]
+            item["RunTimeTicks"] = runtimes[index]
+            return item
+        }
+        return try JSONSerialization.data(withJSONObject: ["Items": rows, "TotalRecordCount": 301])
+    }
+
     private static let adminPolicy = Data(#"{"Policy":{"IsAdministrator":true,"IsDisabled":false}}"#.utf8)
     private static let bookCountQuery = [
         "IncludeItemTypes": "Book", "Recursive": "true", "Limit": "1", "EnableTotalRecordCount": "true",

@@ -291,6 +291,34 @@ class GenreRatingFixture(CodecFixture):
             return
 
 
+class YearRuntimeFixture(CodecFixture):
+    def editor_items(self):
+        return {} if self.changed.is_set() else {"film-0": "Short Film", "film-300": "Early Film"}
+
+    def insights_page(self, parent, start):
+        minute = 600_000_000
+        years = {0: 1901, 1: 1943, 2: 1960, 3: 1981, 4: 1992, 5: 2025, 300: 1912}
+        runtimes = {0: 15 * minute - 1, 1: 60 * minute, 2: 15 * minute, 3: 0,
+                    4: 90 * minute, 5: 120 * minute, 300: 60 * minute - 1}
+        if self.changed.is_set():
+            years[300] = 1913
+            runtimes[0] = 60 * minute
+        names = {0: "Short Film", 300: "Early Film"}
+        rows = []
+        for index in range(start, min(start + 300, 301)):
+            item_id = f"film-{index}"
+            row = {"Id": item_id, "Type": "Movie", "Name": names.get(index, item_id)}
+            if index in years:
+                row["ProductionYear"] = years[index]
+            if index in runtimes:
+                row["RunTimeTicks"] = runtimes[index]
+            rows.append(row)
+        try:
+            return self.reply({"Items": rows, "TotalRecordCount": 301})
+        except (BrokenPipeError, ConnectionResetError):
+            return
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group()
@@ -299,6 +327,7 @@ if __name__ == "__main__":
     mode.add_argument("--all-libraries", dest="handler", action="store_const", const=AggregateFixture)
     mode.add_argument("--aggregate-drilldown", dest="handler", action="store_const", const=AggregateDrilldownFixture)
     mode.add_argument("--genre-rating-drilldown", dest="handler", action="store_const", const=GenreRatingFixture)
+    mode.add_argument("--year-runtime-drilldown", dest="handler", action="store_const", const=YearRuntimeFixture)
     parser.set_defaults(handler=Fixture)
     options = parser.parse_args()
     with BASE["ThreadingHTTPServer"](("127.0.0.1", 0), options.handler) as server:
