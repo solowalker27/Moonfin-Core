@@ -4,13 +4,17 @@ import SwiftUI
 @MainActor @Observable
 private final class RemoteControlModel {
     let client: RemoteControlClient
+    let profileRevision: UUID
     var devices: [RemoteDevice]?
     var listError: String?
     var commandError: String?
     var sending = false
     private var fetching = false
 
-    init(session: ServerSession) { client = RemoteControlClient(server: MediaServer(session: session)) }
+    init(session: ServerSession, profileRevision: UUID) {
+        client = RemoteControlClient(server: MediaServer(session: session))
+        self.profileRevision = profileRevision
+    }
 
     func monitor() async {
         while !Task.isCancelled {
@@ -54,17 +58,18 @@ private final class RemoteControlModel {
 
 struct RemoteControlView: View {
     let accounts: Accounts
-    let session: ServerSession
     @Environment(\.scenePhase) private var scenePhase
     @State private var model: RemoteControlModel
 
     init(accounts: Accounts, session: ServerSession) {
         self.accounts = accounts
-        self.session = session
-        _model = State(initialValue: RemoteControlModel(session: session))
+        _model = State(initialValue: RemoteControlModel(session: session, profileRevision: accounts.activeProfileRevision))
     }
 
-    private var allowed: Bool { !accounts.kidsMode.isEnabled && accounts.active == session }
+    private var allowed: Bool {
+        !accounts.kidsMode.isEnabled && accounts.active == model.client.server.session
+            && accounts.activeProfileRevision == model.profileRevision
+    }
 
     var body: some View {
         Group {
@@ -116,6 +121,9 @@ private struct RemoteDeviceControls: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var seekPreview: Double?
     @State private var volumePreview: Double?
+    #if os(iOS)
+    @State private var remoteSearch: RemoteSearchSelection?
+    #endif
     #if os(tvOS)
     private var playbackSkips = PlaybackSkipPreferences()
     #endif
@@ -153,6 +161,18 @@ private struct RemoteDeviceControls: View {
                             direction(.home, title: "Home", symbol: "house", device: device)
                         }
                     }
+                    #if os(iOS)
+                    if let mode = device.searchMode {
+                        Section {
+                            Button("Search on Device", systemImage: "magnifyingglass") {
+                                guard allowed, !model.sending else { return }
+                                remoteSearch = .init(id: device.id, name: device.name, mode: mode)
+                            }
+                            .disabled(!allowed || model.sending)
+                            .accessibilityIdentifier("remote.search.open")
+                        }
+                    }
+                    #endif
                     if [.volume(0), .volumeDown, .volumeUp, .mute, .unmute].contains(where: device.supports) {
                         volume(device)
                     }
@@ -166,6 +186,13 @@ private struct RemoteDeviceControls: View {
         }
         .navigationTitle(name)
         .task(id: allowed) { if allowed { await model.monitor() } }
+        #if os(iOS)
+        .sheet(item: $remoteSearch) { target in
+            RemoteSearchSheet(target: target, client: model.client) {
+                allowed && model.devices?.contains(where: { $0.id == target.id && $0.searchMode == target.mode }) == true
+            }
+        }
+        #endif
     }
 
     private func playback(_ device: RemoteDevice, playing: RemoteDevice.NowPlaying) -> some View {
@@ -260,6 +287,152 @@ private struct RemoteDeviceControls: View {
         Task { _ = await model.send(command, id: id, allowed: { allowed }) }
     }
 }
+
+#if os(iOS)
+private struct RemoteSearchSelection: Identifiable {
+    let id: RemoteDevice.ID
+    let name: String
+    let mode: RemoteSearchMode
+}
+
+private struct RemoteSearchSheet: View {
+    let target: RemoteSearchSelection
+    let client: RemoteControlClient
+    let permitted: () -> Bool
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @FocusState private var focused: Bool
+    @State private var text = ""
+    @State private var sender: RemoteSearchSender?
+    @State private var debounce: Task<Void, Never>?
+    @State private var finishing = false
+    @State private var retryFinishes = false
+    @State private var failed = false
+    @State private var unavailable = false
+
+    private var connected: Bool { scenePhase == .active && permitted() }
+    private var canFinish: Bool {
+        connected && !finishing && sender?.attemptedExplicitText != true
+            && (target.mode == .replacement || !text.isEmpty)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    HStack {
+                        TextField("Search", text: $text)
+                            .focused($focused)
+                            .textInputAutocapitalization(.never)
+                            .submitLabel(.search)
+                            .onSubmit { begin(finish: true) }
+                            .accessibilityIdentifier("remote.search.text")
+                        if !text.isEmpty {
+                            Button("Clear", systemImage: "xmark.circle.fill") { text = "" }
+                                .labelStyle(.iconOnly)
+                                .buttonStyle(.borderless)
+                                .accessibilityIdentifier("remote.search.clear")
+                        }
+                    }
+                    .disabled(!connected || finishing || sender?.attemptedExplicitText == true)
+                } header: {
+                    Label(target.name, systemImage: "tv")
+                }
+                if !connected || unavailable {
+                    Text("Device Disconnected").foregroundStyle(.secondary)
+                } else if failed {
+                    Section {
+                        Text("Couldn’t send search text.").foregroundStyle(.secondary)
+                        if sender?.attemptedExplicitText != true {
+                            Button("Retry") { begin(finish: retryFinishes) }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Search on Device")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(target.mode == .replacement ? "Done" : "Send") { begin(finish: true) }
+                        .disabled(!canFinish)
+                        .accessibilityIdentifier("remote.search.finish")
+                }
+            }
+        }
+        .task {
+            guard connected else { return }
+            connect()
+            await Task.yield()
+            guard !Task.isCancelled, connected else { return }
+            focused = true
+            begin()
+        }
+        .onChange(of: connected) { _, current in
+            reset()
+            if current { connect() }
+        }
+        .onChange(of: text) { _, current in
+            guard connected, target.mode == .replacement, let sender else { return }
+            sender.setText(current)
+            debounce?.cancel()
+            guard !failed, !unavailable, !finishing else { return }
+            debounce = Task {
+                do { try await Task.sleep(for: .milliseconds(200)) }
+                catch { return }
+                begin()
+            }
+        }
+        .onDisappear { reset() }
+    }
+
+    private func connect() {
+        sender = RemoteSearchSender(mode: target.mode) { command in
+            try await client.sendSearch(command, to: target.id, mode: target.mode, allowed: { connected })
+        }
+    }
+
+    private func reset() {
+        debounce?.cancel()
+        debounce = nil
+        sender?.close()
+        sender = nil
+        finishing = false
+        retryFinishes = false
+        failed = false
+        unavailable = false
+    }
+
+    private func begin(finish: Bool = false) {
+        guard connected, !finishing, let sender, !finish || canFinish else { return }
+        debounce?.cancel()
+        debounce = nil
+        if finish {
+            finishing = true
+            focused = false
+        }
+        failed = false
+        unavailable = false
+        Task {
+            if finish { await Task.yield() }
+            guard connected, self.sender === sender else { return }
+            do {
+                if finish { try await sender.finish(text: text) }
+                else { try await sender.flush() }
+                guard connected, self.sender === sender, !Task.isCancelled else { return }
+                retryFinishes = false
+                if finish { dismiss() }
+            } catch where connected && self.sender === sender && !(error is CancellationError) {
+                unavailable = error is RemoteSearchError
+                failed = !unavailable
+                retryFinishes = retryFinishes || finish
+                if finish { finishing = false }
+            } catch {}
+        }
+    }
+}
+#endif
 
 private struct RemoteTitleSearch: View {
     let server: MediaServer

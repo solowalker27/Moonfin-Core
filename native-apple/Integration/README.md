@@ -44,6 +44,10 @@ Set `MOONFIN_LIVE_PLEX_URL` to that fixture's loopback address in the Xcode test
 
 The direct-play and universal HLS tests passed on an iPhone 18 Pro simulator against unclaimed ARM64 Plex Media Server 1.43.6.11212.
 
+## Remote playback device Search
+
+Run `python3 native-apple/Integration/run-remote-control-fixture.py --search` and set `TEST_RUNNER_MOONFIN_REMOTE_SEARCH_FIXTURE_URL` to the printed loopback address for `RemoteControlUITests/testRemoteSearchUsesTheKeyboardAndTargetsOnlyTheExplicitlySelectedDevice`. The fixture offers a Moonfin receiver for live replacements, a standard receiver for explicit Send, and a receiver with only one required capability.
+
 ## Remote subtitle download
 
 Run `python3 native-apple/Integration/run-remote-subtitle-fixture.py jellyfin` for Jellyfin, or substitute `emby` for Emby. Pass the printed loopback address to `RemoteSubtitleDownloadUITests` as `TEST_RUNNER_MOONFIN_REMOTE_SUBTITLE_FIXTURE_URL`. For Emby, set `TEST_RUNNER_MOONFIN_REMOTE_SUBTITLE_FIXTURE_PROVIDER=emby`. Pass `--deny` to the fixture and set `TEST_RUNNER_MOONFIN_REMOTE_SUBTITLE_FIXTURE_DENIED=1` to check the denied policy. The signed iPhone test selects a version, downloads through the authenticated provider route, waits for the subtitle on that version, and renders the cue during the existing playback session. The Jellyfin fixture also requires the selected version’s edit list.
