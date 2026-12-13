@@ -309,6 +309,8 @@ final class SiloWatchTogetherLobby {
             return departed("Silo could no longer find this room.")
         case "error" where requestedReadiness != nil:
             readinessFailed()
+        case "error":
+            playback?.rejectTransport()
         default:
             break
         }
@@ -343,6 +345,10 @@ final class SiloWatchTogetherLobby {
                   self.connection == .connected, await self.client.isCurrent(),
                   self.socketID == socketID, self.room.flatMap(SiloWatchTogetherPlayback.Epoch.init) == epoch,
                   !Task.isCancelled else { throw CancellationError() }
+            if case .transport(let action, let position, _) = frame,
+               self.playback?.maySendTransport(action, at: position) != true {
+                throw CancellationError()
+            }
             try await socket.sendPlayback(frame)
         }
         playback = player

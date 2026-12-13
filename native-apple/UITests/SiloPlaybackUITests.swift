@@ -13,12 +13,10 @@ final class SiloPlaybackUITests: XCTestCase {
             throw XCTSkip("Run with the local HLS Silo Watch Together playback fixture.")
         }
         continueAfterFailure = false
-        let app = signIntoCredentialFixture(at: address)
+        let app = openSiloRoomPlayer(at: address)
         let open = app.buttons["silo.watchTogether.open"]
         let start = app.buttons["silo.watchTogether.start"]
         let room = app.navigationBars["Watch Together"]
-        let title = app.navigationBars["Fixture Movie"]
-        let library = app.navigationBars["Movies"]
         struct Receipt: Decodable {
             struct Start: Decodable, Equatable { let file: String; let profile: String; let position: Double }
             struct Sample: Decodable {
@@ -47,25 +45,7 @@ final class SiloPlaybackUITests: XCTestCase {
             return try JSONDecoder().decode(Receipt.self, from: data)
         }
 
-        tap(open)
-        tap(app.buttons["silo.watchTogether.create"])
-        XCTAssertTrue(app.staticTexts["Remote Guest"].waitForExistence(timeout: 15))
-        tap(room.buttons["Done"])
-        tap(app.buttons["silo.library.1"])
-        tap(app.buttons["silo.title.movie-fixture"])
-        tap(app.buttons["silo.watchTogether.stage"])
-        tap(app.buttons["silo.watchTogether.stage.edition"])
-        tap(app.buttons["Premiere"])
-        tap(app.buttons["silo.watchTogether.stage.confirm"])
-        XCTAssertTrue(title.waitForExistence(timeout: 12))
-        tap(title.buttons.firstMatch)
-        if library.exists { tap(library.buttons.firstMatch) }
-        tap(open)
-        XCTAssertTrue(start.waitForExistence(timeout: 15), "The connected host needs an explicit room Start after staging.")
-        tap(start)
-        tap(app.alerts["Start Room Playback?"].buttons["Start"])
         let closePlayer = app.buttons["silo.watchTogether.player.close"]
-        XCTAssertTrue(closePlayer.waitForExistence(timeout: 20), app.debugDescription)
 
         var playing = try await receipt()
         for _ in 0..<54 where playing.progressSample == nil {
@@ -87,6 +67,7 @@ final class SiloPlaybackUITests: XCTestCase {
         XCTAssertFalse(playing.media.isEmpty)
         XCTAssertTrue(playing.rejected.isEmpty)
 
+        if !closePlayer.exists { app.windows.firstMatch.tap() }
         tap(closePlayer)
         var stopped = try await receipt()
         for _ in 0..<28 where stopped.stopSamples.isEmpty {
@@ -109,6 +90,112 @@ final class SiloPlaybackUITests: XCTestCase {
         XCTAssertEqual(guest.roomStarts, [guest.hostID])
         XCTAssertEqual(guest.playbackStarts.count, 1)
         XCTAssertTrue(guest.rejected.isEmpty)
+    }
+
+    @MainActor
+    func testSiloWatchTogetherHostPausesSeeksAndResumesTheRoomPlayer() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_ROOM_TRANSPORT_FIXTURE_URL"],
+              let address = URL(string: input), address.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the local Silo Watch Together transport fixture.")
+        }
+        continueAfterFailure = false
+        let app = openSiloRoomPlayer(at: address)
+        let status = app.staticTexts["silo.watchTogether.player.status"]
+        let transport = app.buttons["silo.watchTogether.player.transport"]
+        let position = app.sliders["silo.watchTogether.player.position"]
+        struct Receipt: Decodable {
+            struct Request: Decodable {
+                let action: String
+                let position: Double
+                let paused: Bool
+                enum CodingKeys: String, CodingKey {
+                    case action, position = "position_seconds", paused = "is_paused"
+                }
+            }
+            let transportRequests: [Request]
+            let appliedRequests: [String]
+            let rejected: [String]
+        }
+        func readReceipt() async throws -> Receipt {
+            let path = address.appendingPathComponent("fixture/watch-together-playback")
+            let (data, _) = try await URLSession.shared.data(from: path)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        XCTAssertTrue(transport.waitForExistence(timeout: 15), "An attached host must be able to pause room playback.")
+        XCTAssertTrue(transport.wait(for: \.isEnabled, toEqual: true, timeout: 15))
+        XCTAssertEqual(transport.label, "Pause")
+
+        tap(transport)
+        XCTAssertTrue(status.wait(for: \.label, toEqual: "Room Paused", timeout: 12))
+        XCTAssertTrue(position.waitForExistence(timeout: 5))
+        XCTAssertTrue(position.isEnabled)
+        position.adjust(toNormalizedSliderPosition: 0.47)
+        let jump = app.buttons["silo.watchTogether.player.jump"]
+        XCTAssertTrue(jump.wait(for: \.isEnabled, toEqual: true, timeout: 6))
+        let previewPosition = try XCTUnwrap(position.value as? String)
+        let preview = try await readReceipt()
+        XCTAssertEqual(preview.transportRequests.map(\.action), ["pause"], "Previewing a position must not seek the room.")
+        tap(jump)
+        var sought = try await readReceipt()
+        for _ in 0..<30 where !sought.appliedRequests.contains("room-seek") {
+            try await Task.sleep(for: .milliseconds(200))
+            sought = try await readReceipt()
+        }
+        XCTAssertEqual(sought.transportRequests.map(\.action), ["pause", "seek"])
+        XCTAssertTrue(sought.appliedRequests.contains("room-seek"))
+        XCTAssertTrue(transport.wait(for: \.isEnabled, toEqual: true, timeout: 12))
+        XCTAssertEqual(transport.label, "Play")
+        tap(transport)
+        XCTAssertTrue(status.wait(for: \.label, toEqual: "Room Playback", timeout: 12))
+
+        var receipt = try await readReceipt()
+        for _ in 0..<30 where receipt.appliedRequests.count != 3 {
+            try await Task.sleep(for: .milliseconds(200))
+            receipt = try await readReceipt()
+        }
+        XCTAssertEqual(receipt.transportRequests.map(\.action), ["pause", "seek", "play"])
+        XCTAssertEqual(receipt.transportRequests.map(\.paused), [false, true, true])
+        let seek = try XCTUnwrap(receipt.transportRequests.first { $0.action == "seek" })
+        let play = try XCTUnwrap(receipt.transportRequests.first { $0.action == "play" })
+        XCTAssertGreaterThan(seek.position, 40)
+        XCTAssertLessThan(seek.position, 65)
+        XCTAssertEqual(previewPosition, Duration.seconds(seek.position).formatted(.time(pattern: .hourMinuteSecond)))
+        XCTAssertEqual(play.position, seek.position, accuracy: 0.01)
+        XCTAssertEqual(receipt.appliedRequests, ["room-pause", "room-seek", "room-play"])
+        XCTAssertTrue(receipt.rejected.isEmpty)
+        let close = app.buttons["silo.watchTogether.player.close"]
+        if !close.exists { app.windows.firstMatch.tap() }
+        tap(close)
+    }
+
+    @MainActor
+    private func openSiloRoomPlayer(at address: URL) -> XCUIApplication {
+        let app = signIntoCredentialFixture(at: address)
+        let open = app.buttons["silo.watchTogether.open"]
+        let start = app.buttons["silo.watchTogether.start"]
+        let room = app.navigationBars["Watch Together"]
+        let title = app.navigationBars["Fixture Movie"]
+        let library = app.navigationBars["Movies"]
+        tap(open)
+        tap(app.buttons["silo.watchTogether.create"])
+        XCTAssertTrue(app.staticTexts["Remote Guest"].waitForExistence(timeout: 15))
+        tap(room.buttons["Done"])
+        tap(app.buttons["silo.library.1"])
+        tap(app.buttons["silo.title.movie-fixture"])
+        tap(app.buttons["silo.watchTogether.stage"])
+        tap(app.buttons["silo.watchTogether.stage.edition"])
+        tap(app.buttons["Premiere"])
+        tap(app.buttons["silo.watchTogether.stage.confirm"])
+        XCTAssertTrue(title.waitForExistence(timeout: 12))
+        tap(title.buttons.firstMatch)
+        if library.exists { tap(library.buttons.firstMatch) }
+        tap(open)
+        XCTAssertTrue(start.waitForExistence(timeout: 15), "The connected host needs an explicit room Start after staging.")
+        tap(start)
+        tap(app.alerts["Start Room Playback?"].buttons["Start"])
+        let closePlayer = app.buttons["silo.watchTogether.player.close"]
+        XCTAssertTrue(closePlayer.waitForExistence(timeout: 20), app.debugDescription)
+        return app
     }
 
     @MainActor

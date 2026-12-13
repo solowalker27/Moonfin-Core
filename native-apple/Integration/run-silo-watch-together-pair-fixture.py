@@ -26,7 +26,8 @@ OFFSETS = {"host": 40, "guest": 38}
 STATE = {"room": None, "selected": False, "phase": "lobby", "playback": "idle", "generation": 1, "revision": 11,
          "position": 0, "anchor": None, "tickets": {}, "channels": {}, "roomStarts": [], "opened": {},
          "attached": {}, "readiness": {}, "progress": {}, "paused": {}, "media": {}, "released": {},
-         "rejected": [], "foreign": []}
+         "rejected": [], "foreign": [], "requests": [], "acknowledged": {},
+         "guestControls": False, "pending": None, "command": None}
 
 
 def server_time(delay=0):
@@ -57,16 +58,26 @@ class PairFixture(LOBBY["Fixture"]):
         path = target.path
         if path == "/fixture/watch-together-pair":
             with LOCK:
-                keys = ("roomStarts", "opened", "attached", "readiness", "progress", "paused", "released", "rejected", "foreign")
+                keys = ("roomStarts", "opened", "attached", "readiness", "progress", "paused", "released", "rejected", "foreign",
+                        "requests", "acknowledged")
                 media = {role: sorted(files) for role, files in STATE["media"].items()}
                 return self.json({**{key: STATE[key] for key in keys}, "media": media})
-        if path == "/fixture/watch-together-pause":
+        if path == "/fixture/watch-together-guest-controls":
             with LOCK:
-                if len(STATE["progress"]) != 2:
-                    return self.reject_pair("Pause was requested before both players advanced")
-                STATE.update({"playback": "paused", "position": PAUSE_POSITION, "anchor": server_time(0.20),
-                              "generation": STATE["generation"] + 1})
-                events = self.transport_events("pause-together", "pause", PAUSE_POSITION)
+                STATE["guestControls"] = True
+                STATE["generation"] += 1
+                events = self.snapshot_events()
+            self.emit(events)
+            return self.response(204)
+        if path == "/fixture/watch-together-transport":
+            with LOCK:
+                request = STATE["pending"]
+                if request is None:
+                    return self.reject_pair("No pending transport request")
+                action, position, playback, command_id = request
+                STATE.update({"playback": playback, "position": position, "anchor": server_time(0.20),
+                              "generation": STATE["generation"] + 1, "pending": None, "command": request})
+                events = self.transport_events(command_id, action, position)
             self.emit(events)
             return self.response(204)
         if path == "/api/v2/profiles" and (role := self.account()):
@@ -208,7 +219,9 @@ class PairFixture(LOBBY["Fixture"]):
                       "selection_revision": STATE["revision"], "generation": STATE["generation"],
                       "is_paused": STATE["playback"] != "playing", "anchor_position_seconds": STATE["position"],
                       "anchor_updated_at": STATE["anchor"] or server_time(), "host_connected": "host" in STATE["channels"],
-                      "attached_session_id": STATE["attached"].get(viewer)})
+                      "attached_session_id": STATE["attached"].get(viewer),
+                      "guest_control_policy": "guest_play_pause" if STATE["guestControls"] else "host_only",
+                      "self_can_control_transport": host or STATE["guestControls"]})
         if STATE["selected"]:
             value.update({"selected_content_id": TITLE, "selected_file_id": FILE})
         value["members"] = [dict(LOBBY["member"](profile_id, role.title(), role == "host", role == viewer),
@@ -227,6 +240,9 @@ class PairFixture(LOBBY["Fixture"]):
                               "server_received_at": server_time(), "server_sent_at": server_time()})])
             return
         with LOCK:
+            if kind == "transport_request":
+                self.record_transport(message, room_id, role, session)
+                return
             if kind == "attach_session":
                 if room_id != STATE["room"] or role not in STATE["opened"] or message.get("session_id") != session:
                     STATE["rejected"].append("Foreign attachment")
@@ -255,14 +271,43 @@ class PairFixture(LOBBY["Fixture"]):
                     if (message.get("command_id") == "shared-play" and message.get("is_paused") is False
                             and message.get("position_seconds", 0) > POSITION + 0.4):
                         STATE["progress"][role] = message
-                    if (message.get("command_id") == "pause-together" and message.get("is_paused") is True
-                            and abs(message.get("position_seconds", 0) - PAUSE_POSITION) < 0.4):
-                        STATE["paused"][role] = message
+                    if STATE["command"]:
+                        _, position, playback, command_id = STATE["command"]
+                        actual = message.get("position_seconds", 0)
+                        playing = playback == "playing"
+                        reached = actual > position + 0.15 if playing else abs(actual - position) < 0.4
+                        if message.get("command_id") == command_id and message.get("is_paused") is (not playing) and reached:
+                            seen = STATE["acknowledged"].setdefault(command_id, [])
+                            if role not in seen:
+                                seen.append(role)
+                            if command_id == "host-pause":
+                                STATE["paused"][role] = message
                     return
             else:
                 STATE["rejected"].append("Unexpected socket message " + str(kind))
                 return
         self.emit(events)
+
+    def record_transport(self, message, room_id, role, session):
+        expected = [("host", "pause", False, "paused", PAUSE_POSITION), ("host", "seek", True, "paused", 51),
+                    ("host", "play", True, "playing", 51), ("guest", "pause", False, "paused", 53)]
+        count = len(STATE["requests"])
+        if (room_id != STATE["room"] or STATE["channels"].get(role) is not self
+                or STATE["attached"].get(role) != session or role not in STATE["readiness"]
+                or STATE["pending"] is not None or count >= len(expected)):
+            STATE["rejected"].append("Retired or duplicate transport request")
+            return
+        requester, action, was_paused, playback, position = expected[count]
+        requested = message.get("position_seconds")
+        if (set(message) != {"type", "action", "position_seconds", "is_paused"}
+                or role != requester or message.get("action") != action or message.get("is_paused") is not was_paused
+                or (role == "guest" and not STATE["guestControls"])
+                or type(requested) not in (float, int) or not 45 <= requested < 60
+                or (action in {"seek", "play"} and abs(requested - position) >= 0.01)):
+            STATE["rejected"].append("Unauthorized transport or incorrect source position")
+            return
+        STATE["requests"].append({**message, "role": role})
+        STATE["pending"] = (action, position, playback, role + "-" + action)
 
     def send_frame(self, opcode, payload):
         with self.frame_lock:
@@ -317,7 +362,7 @@ if __name__ == "__main__":
         source = MEDIA / "source.mp4"
         command = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error"]
         subprocess.run(command + ["-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24", "-f", "lavfi",
-                        "-i", "sine=frequency=440:sample_rate=48000", "-t", "56", "-c:v", "libx264",
+                        "-i", "sine=frequency=440:sample_rate=48000", "-t", "68", "-c:v", "libx264",
                         "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "24", "-sc_threshold", "0",
                         "-c:a", "aac", str(source)], check=True)
         for role, offset in OFFSETS.items():

@@ -158,6 +158,15 @@ final class SiloPlaybackTests: XCTestCase {
                     case session = "session_id", clock = "position_seconds", command = "command_id"
                 }
             }
+            struct Request: Decodable, Equatable {
+                let role: String
+                let action: String
+                let position: Double
+                let paused: Bool
+                enum CodingKeys: String, CodingKey {
+                    case role, action, position = "position_seconds", paused = "is_paused"
+                }
+            }
             let roomStarts: [String]
             let opened: [String: Session]
             let attached: [String: String]
@@ -168,6 +177,8 @@ final class SiloPlaybackTests: XCTestCase {
             let media: [String: [String]]
             let rejected: [String]
             let foreign: [String]
+            let requests: [Request]
+            let acknowledged: [String: [String]]
         }
 
         func receipt() async throws -> Receipt {
@@ -263,21 +274,70 @@ final class SiloPlaybackTests: XCTestCase {
             XCTAssertEqual(playing.progress[role]?.command, "shared-play")
         }
 
-        let pauseURL = address.appendingPathComponent("fixture/watch-together-pause")
-        let (_, pause) = try await URLSession.shared.data(from: pauseURL)
-        XCTAssertEqual((pause as? HTTPURLResponse)?.statusCode, 204)
-        try await waitFor("Both players must pause on the authoritative source position.") {
+        func fixtureStep(_ endpoint: String) async throws {
+            let url = address.appendingPathComponent("fixture/watch-together-" + endpoint)
+            let (_, answer) = try await URLSession.shared.data(from: url)
+            XCTAssertEqual((answer as? HTTPURLResponse)?.statusCode, 204)
+        }
+
+        func waitForReceipt(_ description: String, until done: (Receipt) -> Bool) async throws -> Receipt {
+            for _ in 0..<45 {
+                let current = try await receipt()
+                if done(current) { return current }
+                try await Task.sleep(for: .milliseconds(150))
+            }
+            throw NSError(domain: "SiloRoomPair", code: 2, userInfo: [NSLocalizedDescriptionKey: description])
+        }
+
+        func bothPaused(at source: Double) -> Bool {
             hostPlayback.player.timeControlStatus == .paused && guestPlayback.player.timeControlStatus == .paused
-                && abs(hostPlayback.player.currentTime().seconds + 40 - 47) < 0.4
-                && abs(guestPlayback.player.currentTime().seconds + 38 - 47) < 0.4
+                && abs(hostPlayback.player.currentTime().seconds + 40 - source) < 0.4
+                && abs(guestPlayback.player.currentTime().seconds + 38 - source) < 0.4
         }
-        var paused = try await receipt()
-        for _ in 0..<30 where paused.paused.count != 2 {
-            try await Task.sleep(for: .milliseconds(150))
-            paused = try await receipt()
-        }
-        XCTAssertEqual(Set(paused.paused.keys), roles)
-        XCTAssertTrue(paused.paused.values.allSatisfy { $0.command == "pause-together" })
+
+        XCTAssertFalse(guestPlayback.allowsTransport(.pause))
+        guestPlayback.requestTransport(.pause)
+        hostPlayback.requestTransport(.seek, to: 2)
+        hostPlayback.requestTransport(.pause)
+        hostPlayback.requestTransport(.pause)
+        let pauseRequested = try await waitForReceipt("The authorized host must send one pause request.") { $0.requests.count == 1 }
+        XCTAssertEqual(pauseRequested.requests.map(\.role), ["host"])
+        XCTAssertEqual(pauseRequested.requests.map(\.action), ["pause"])
+        XCTAssertEqual(hostPlayback.player.timeControlStatus, .playing, "A request must wait for the server's command.")
+        XCTAssertEqual(guestPlayback.player.timeControlStatus, .playing)
+        try await fixtureStep("transport")
+        try await waitFor("Both players must apply the authoritative pause at source 47.") { bothPaused(at: 47) }
+        let paused = try await waitForReceipt("Both viewers must acknowledge the pause.") { $0.paused.count == 2 }
+        XCTAssertTrue(paused.paused.values.allSatisfy { $0.command == "host-pause" })
+
+        hostPlayback.requestTransport(.seek, to: 51)
+        let seek = try await waitForReceipt("The host must send a seek on the source clock.") { $0.requests.count == 2 }
+        XCTAssertEqual(seek.requests.last, .init(role: "host", action: "seek", position: 51, paused: true))
+        XCTAssertTrue(bothPaused(at: 47), "Seeking must also wait for the room command.")
+        try await fixtureStep("transport")
+        try await waitFor("Both players must seek to 51 and stay paused.") { bothPaused(at: 51) }
+        _ = try await waitForReceipt("Both viewers must acknowledge the seek.") { $0.acknowledged["host-seek"]?.count == 2 }
+
+        hostPlayback.requestTransport(.play)
+        let resume = try await waitForReceipt("Resume must use the last authoritative paused anchor.") { $0.requests.count == 3 }
+        XCTAssertEqual(resume.requests.last, .init(role: "host", action: "play", position: 51, paused: true))
+        XCTAssertTrue(bothPaused(at: 51))
+        try await fixtureStep("transport")
+        _ = try await waitForReceipt("Both players must advance from the same resumed anchor.") { $0.acknowledged["host-play"]?.count == 2 }
+
+        try await fixtureStep("guest-controls")
+        try await waitFor("The room granted the guest play/pause.") { guestPlayback.allowsTransport(.pause) }
+        XCTAssertFalse(guestPlayback.allowsTransport(.seek))
+        guestPlayback.requestTransport(.seek, to: 54)
+        guestPlayback.requestTransport(.pause)
+        let guestRequest = try await waitForReceipt("A permitted guest must be able to pause but never seek.") { $0.requests.count == 4 }
+        XCTAssertEqual(guestRequest.requests.last?.role, "guest")
+        XCTAssertEqual(guestRequest.requests.last?.action, "pause")
+        XCTAssertEqual(guestPlayback.player.timeControlStatus, .playing)
+        XCTAssertEqual(hostPlayback.player.timeControlStatus, .playing)
+        try await fixtureStep("transport")
+        try await waitFor("Both players must apply the command from the guest’s permitted pause.") { bothPaused(at: 53) }
+        _ = try await waitForReceipt("Both viewers must acknowledge the guest pause.") { $0.acknowledged["guest-pause"]?.count == 2 }
 
         guest.leave()
         host.dismissPlayback(hostPlayback.id)

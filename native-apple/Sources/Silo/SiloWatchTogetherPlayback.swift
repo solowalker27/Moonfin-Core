@@ -25,20 +25,28 @@ final class SiloWatchTogetherPlayback: Identifiable {
     private(set) var title = String(localized: "Watch Together")
     private(set) var status = String(localized: "Preparing Room Playback")
     private(set) var failure: String?
+    private(set) var transportFailure: String?
 
     @ObservationIgnored private let client: SiloWatchTogetherClient
     @ObservationIgnored private let send: @MainActor (SiloRoomPlaybackFrame) async throws -> Void
-    @ObservationIgnored private var room: SiloWatchTogetherRoom
+    private var room: SiloWatchTogetherRoom
     @ObservationIgnored private var opening: Task<Void, Never>?
     @ObservationIgnored private var commanding: Task<Void, Never>?
     @ObservationIgnored private var reporting: Task<Void, Never>?
     @ObservationIgnored private var session: SiloPlaybackSession?
     @ObservationIgnored private var sessionID: String?
     @ObservationIgnored private var requestedCommand: String?
-    @ObservationIgnored private var applied: SiloRoomTransportCommand?
+    private var applied: SiloRoomTransportCommand?
+    private var pendingTransport: PendingTransport?
+    @ObservationIgnored private var requesting: Task<Void, Never>?
     @ObservationIgnored private var lastReport = Date.distantPast
     @ObservationIgnored private var lastSessionReport = Date.distantPast
     @ObservationIgnored private var stopped = false
+
+    private struct PendingTransport {
+        let id = UUID()
+        let action: SiloRoomTransportCommand.Action
+    }
 
     init(epoch: Epoch, room: SiloWatchTogetherRoom, client: SiloWatchTogetherClient,
          send: @escaping @MainActor (SiloRoomPlaybackFrame) async throws -> Void) {
@@ -52,6 +60,7 @@ final class SiloWatchTogetherPlayback: Identifiable {
         opening?.cancel()
         commanding?.cancel()
         reporting?.cancel()
+        requesting?.cancel()
         if let session {
             Task { try? await session.stop(playerSeconds: nil) }
         }
@@ -93,10 +102,107 @@ final class SiloWatchTogetherPlayback: Identifiable {
         room = snapshot
     }
 
+    var isPlaying: Bool { applied?.playbackState == .playing }
+    var isRequestingTransport: Bool { pendingTransport != nil }
+    var showsTransport: Bool { room.canControlTransport == true }
+    var transportToggle: SiloRoomTransportCommand.Action { room.playback == .playing ? .pause : .play }
+
+    var sourcePosition: Double? {
+        guard let session else { return nil }
+        let elapsed = player.currentTime().seconds
+        return elapsed.isFinite ? session.plan.sourcePosition(elapsed) : nil
+    }
+
+    var sourceSeekRange: ClosedRange<Double>? {
+        guard room.role == .host, showsTransport, let session, let item = player.currentItem,
+              item.status == .readyToPlay else { return nil }
+        let ranges: [ClosedRange<Double>] = item.seekableTimeRanges.compactMap { value in
+            let range = value.timeRangeValue
+            let start = range.start.seconds
+            let end = range.end.seconds
+            guard start.isFinite, end.isFinite, start < end else { return nil }
+            return start...end
+        }
+        guard let timeline = session.plan.videoTimeline(playerSeconds: player.currentTime().seconds,
+                                                        playerDuration: item.duration.seconds,
+                                                        seekableRanges: ranges, rate: Double(player.rate)) else { return nil }
+        let end = min(timeline.seekRange.upperBound, timeline.duration - 1.0 / 600)
+        guard end > timeline.seekRange.lowerBound else { return nil }
+        return timeline.seekRange.lowerBound...end
+    }
+
+    func allowsTransport(_ action: SiloRoomTransportCommand.Action) -> Bool {
+        pendingTransport == nil && authorizesTransport(action)
+    }
+
+    func maySendTransport(_ action: SiloRoomTransportCommand.Action, at position: Double) -> Bool {
+        guard pendingTransport?.action == action, authorizesTransport(action) else { return false }
+        return action != .seek || sourceSeekRange?.contains(position) == true
+    }
+
+    func requestTransport(_ action: SiloRoomTransportCommand.Action, to target: Double? = nil) {
+        guard allowsTransport(action) else { return }
+        let position: Double?
+        switch action {
+        case .play: position = room.anchorPosition ?? sourcePosition
+        case .pause: position = sourcePosition
+        case .seek:
+            guard let target, let sourceSeekRange, sourceSeekRange.contains(target) else { return }
+            position = target
+        }
+        guard let position, position.isFinite, position >= 0 else { return }
+        let request = PendingTransport(action: action)
+        let wasPaused = room.playback == .paused
+        transportFailure = nil
+        pendingTransport = request
+        requesting = Task { [weak self] in
+            do {
+                guard let self, await self.client.isCurrent(), !Task.isCancelled,
+                      self.pendingTransport?.id == request.id, self.authorizesTransport(action) else { throw CancellationError() }
+                try await self.send(.transport(action, position: position, paused: wasPaused))
+                try await Task.sleep(for: .seconds(8))
+                guard !Task.isCancelled, self.pendingTransport?.id == request.id else { return }
+                self.rejectTransport()
+            } catch is CancellationError {
+                if self?.pendingTransport?.id == request.id { self?.clearTransportRequest() }
+            } catch {
+                if self?.pendingTransport?.id == request.id { self?.rejectTransport() }
+            }
+        }
+    }
+
+    func rejectTransport() {
+        guard pendingTransport != nil else { return }
+        clearTransportRequest()
+        transportFailure = String(localized: "Silo couldn’t confirm that room command.")
+    }
+
+    private func authorizesTransport(_ action: SiloRoomTransportCommand.Action) -> Bool {
+        guard !stopped, showsTransport, let sessionID, room.attachedSessionID == sessionID,
+              let applied, applied.id == requestedCommand, applied.playbackState == room.playback,
+              player.currentItem?.status == .readyToPlay else { return false }
+        switch action {
+        case .play: return room.playback == .paused
+        case .pause: return room.playback == .playing
+        case .seek:
+            return (room.playback == .paused || room.playback == .playing) && sourceSeekRange != nil
+        }
+    }
+
+    private func clearTransportRequest() {
+        pendingTransport = nil
+        requesting?.cancel()
+        requesting = nil
+    }
+
     func receive(_ command: SiloRoomTransportCommand, clockOffset: TimeInterval) {
         guard !stopped, let sessionID, room.attachedSessionID == sessionID, command.selectionRevision == epoch.revision,
               command.sessionID == nil || command.sessionID == sessionID, command.id != requestedCommand,
               !command.id.isEmpty, command.position.isFinite, command.position >= 0, let executeAt = command.date else { return }
+        if pendingTransport?.action == command.action {
+            clearTransportRequest()
+            transportFailure = nil
+        }
         requestedCommand = command.id
         applied = nil
         commanding?.cancel()
@@ -119,6 +225,7 @@ final class SiloWatchTogetherPlayback: Identifiable {
     func stop() {
         guard !stopped else { return }
         stopped = true
+        clearTransportRequest()
         opening?.cancel()
         commanding?.cancel()
         reporting?.cancel()
@@ -223,8 +330,24 @@ final class SiloWatchTogetherPlayback: Identifiable {
 struct SiloWatchTogetherPlaybackView: View {
     let playback: SiloWatchTogetherPlayback
     let close: () -> Void
+    #if os(iOS)
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    @State private var chrome = PlaybackChromeVisibility()
+    @State private var seekDraft: Double?
+    @State private var isScrubbing = false
+    #endif
 
     var body: some View {
+        #if os(iOS)
+        surface
+            .playbackChromeAutoHide($chrome, while: playback.isPlaying && !keepsControlsVisible)
+            .onChange(of: playback.isPlaying) { _, _ in chrome.reveal() }
+        #else
+        surface.onPlayPauseCommand { playback.requestTransport(playback.transportToggle) }
+        #endif
+    }
+
+    private var surface: some View {
         ZStack {
             Color.black.ignoresSafeArea()
             VideoPlayer(player: playback.player)
@@ -232,29 +355,138 @@ struct SiloWatchTogetherPlaybackView: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
                 .ignoresSafeArea()
+            #if os(iOS)
+            Color.clear.contentShape(Rectangle())
+                .onTapGesture {
+                    if keepsControlsVisible { chrome.reveal() }
+                    else { chrome.toggle() }
+                }
+                .accessibilityHidden(true)
+            #endif
             if let failure = playback.failure {
                 ContentUnavailableView("Couldn’t Play the Room", systemImage: "exclamationmark.circle",
                                        description: Text(failure))
                     .environment(\.colorScheme, .dark)
             }
         }
-        .safeAreaInset(edge: .top) {
-            HStack(spacing: 14) {
-                Button("Close Player", systemImage: "xmark", action: close)
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.bordered)
-                    .controlSize(.large)
-                    .accessibilityIdentifier("silo.watchTogether.player.close")
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(playback.title).font(.headline).accessibilityAddTraits(.isHeader)
-                    Text(playback.status).font(.caption)
-                        .accessibilityIdentifier("silo.watchTogether.player.status")
-                }
-                Spacer()
+        .safeAreaInset(edge: .top) { roomChrome(header) }
+        .safeAreaInset(edge: .bottom) {
+            if playback.showsTransport, playback.failure == nil {
+                roomChrome(transportControls)
             }
-            .foregroundStyle(.white)
-            .padding()
-            .background(.black.opacity(0.72))
         }
     }
+
+    private var header: some View {
+        HStack(spacing: 14) {
+            Button("Close Player", systemImage: "xmark", action: close)
+                .labelStyle(.iconOnly)
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .accessibilityIdentifier("silo.watchTogether.player.close")
+            VStack(alignment: .leading, spacing: 2) {
+                Text(playback.title).font(.headline).accessibilityAddTraits(.isHeader)
+                Text(playback.status).font(.caption)
+                    .accessibilityIdentifier("silo.watchTogether.player.status")
+            }
+            Spacer()
+        }
+        .foregroundStyle(.white)
+        .padding()
+        .background(.black.opacity(0.72))
+    }
+
+    private var transportControls: some View {
+        let toggle = playback.transportToggle
+        return VStack(spacing: 8) {
+            if let failure = playback.transportFailure {
+                Text(failure).font(.caption)
+            }
+            HStack(spacing: 18) {
+                Button(toggle == .pause ? LocalizedStringKey("Pause") : LocalizedStringKey("Play"),
+                       systemImage: toggle == .pause ? "pause.fill" : "play.fill") {
+                    playback.requestTransport(toggle)
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .disabled(!playback.allowsTransport(toggle))
+                .accessibilityIdentifier("silo.watchTogether.player.transport")
+                if let range = playback.sourceSeekRange {
+                    #if os(iOS)
+                    scrubber(in: range)
+                    #else
+                    seekButtons(in: range)
+                    #endif
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .foregroundStyle(.white)
+        .padding()
+        .background(.black.opacity(0.72))
+    }
+
+    private func roomChrome<Content: View>(_ content: Content) -> some View {
+        #if os(iOS)
+        content.playbackChromeVisibility(keepsControlsVisible || chrome.isVisible)
+            .simultaneousGesture(TapGesture().onEnded { chrome.reveal() })
+        #else
+        content
+        #endif
+    }
+
+    #if os(iOS)
+    private var keepsControlsVisible: Bool {
+        voiceOverEnabled || !playback.isPlaying || playback.isRequestingTransport || isScrubbing
+            || seekDraft != nil || playback.failure != nil || playback.transportFailure != nil
+    }
+
+    private func scrubber(in range: ClosedRange<Double>) -> some View {
+        HStack(spacing: 12) {
+            TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                let position = min(range.upperBound, max(range.lowerBound, seekDraft ?? playback.sourcePosition ?? range.lowerBound))
+                Slider(value: Binding(get: { position }, set: { seekDraft = $0 }), in: range, onEditingChanged: { editing in
+                    isScrubbing = editing
+                    chrome.reveal()
+                }) { Text("Playback Position") }
+                    .disabled(!playback.allowsTransport(.seek))
+                    .accessibilityValue(Duration.seconds(position).formatted(.time(pattern: .hourMinuteSecond)))
+                    .accessibilityIdentifier("silo.watchTogether.player.position")
+            }
+            Button("Jump to Position", systemImage: "location") {
+                guard let seekDraft else { return }
+                self.seekDraft = nil
+                isScrubbing = false
+                chrome.reveal()
+                playback.requestTransport(.seek, to: seekDraft)
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .disabled(seekDraft == nil || !playback.allowsTransport(.seek))
+            .accessibilityIdentifier("silo.watchTogether.player.jump")
+        }
+        .onDisappear {
+            seekDraft = nil
+            isScrubbing = false
+        }
+    }
+    #else
+    private func seekButtons(in range: ClosedRange<Double>) -> some View {
+        let skips = PlaybackSkipPreferences()
+        return HStack {
+            Button(skips.backward.title(for: .backward), systemImage: skips.backward.symbol(for: .backward)) {
+                guard let position = playback.sourcePosition else { return }
+                playback.requestTransport(.seek, to: max(range.lowerBound, position + skips.offset(for: .backward)))
+            }
+            Button(skips.forward.title(for: .forward), systemImage: skips.forward.symbol(for: .forward)) {
+                guard let position = playback.sourcePosition else { return }
+                playback.requestTransport(.seek, to: min(range.upperBound, position + skips.offset(for: .forward)))
+            }
+        }
+        .buttonStyle(.bordered)
+        .disabled(!playback.allowsTransport(.seek))
+    }
+    #endif
 }

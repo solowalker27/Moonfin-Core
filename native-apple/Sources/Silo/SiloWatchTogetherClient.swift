@@ -76,6 +76,7 @@ struct SiloWatchTogetherRoom: Decodable, Sendable {
     let playback: Playback
     let role: Role
     let canEnd: Bool
+    let canControlTransport: Bool?
     let generation: Int
     let selectionMode: SelectionMode
     let selectionRevision: Int
@@ -88,6 +89,7 @@ struct SiloWatchTogetherRoom: Decodable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id = "room_id", playback = "playback_state", role = "self_role", canEnd = "self_can_manage_room"
+        case canControlTransport = "self_can_control_transport"
         case invitePath = "invite_path", selectionMode = "selection_mode", selectionRevision = "selection_revision"
         case selectedContentID = "selected_content_id", selectedFileID = "selected_file_id"
         case attachedSessionID = "attached_session_id", anchorPosition = "anchor_position_seconds"
@@ -447,10 +449,11 @@ struct SiloRoomClock {
 enum SiloRoomPlaybackFrame: Encodable, Sendable {
     case ping(String)
     case attach(String)
+    case transport(SiloRoomTransportCommand.Action, position: Double, paused: Bool)
     case report(session: String, command: String, position: Double, paused: Bool, ready: Bool)
 
     private enum Keys: String, CodingKey {
-        case type, clientSent = "client_sent_at", session = "session_id", command = "command_id"
+        case type, action, clientSent = "client_sent_at", session = "session_id", command = "command_id"
         case position = "position_seconds", paused = "is_paused", ready = "is_ready"
     }
 
@@ -463,6 +466,11 @@ enum SiloRoomPlaybackFrame: Encodable, Sendable {
         case .attach(let session):
             try values.encode("attach_session", forKey: .type)
             try values.encode(session, forKey: .session)
+        case .transport(let action, let position, let paused):
+            try values.encode("transport_request", forKey: .type)
+            try values.encode(action.rawValue, forKey: .action)
+            try values.encode(position, forKey: .position)
+            try values.encode(paused, forKey: .paused)
         case .report(let session, let command, let position, let paused, let ready):
             try values.encode("state_report", forKey: .type)
             try values.encode(session, forKey: .session)

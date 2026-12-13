@@ -22,7 +22,8 @@ SOURCE_OFFSET = 40
 TARGET = 45
 CLOCK_OFFSET = timedelta(seconds=0.4)
 STATE.update({"roomStarts": [], "playbackStarts": [], "attached": [], "readySample": None, "progressSample": None,
-              "stopSamples": [], "media": set(), "foreignCommand": False, "clockSamples": 0})
+              "stopSamples": [], "media": set(), "foreignCommand": False, "clockSamples": 0,
+              "transportRequests": [], "appliedRequests": [], "transport": None})
 
 
 def server_time(extra=0):
@@ -35,7 +36,8 @@ class PlaybackFixture(STAGE["StageFixture"]):
         if target.path == "/fixture/watch-together-playback":
             with LOCK:
                 receipt = {name: STATE[name] for name in ("hostID", "roomStarts", "playbackStarts", "attached", "readySample",
-                            "progressSample", "stopSamples", "rejected", "foreignCommand", "clockSamples")}
+                            "progressSample", "stopSamples", "rejected", "foreignCommand", "clockSamples",
+                            "transportRequests", "appliedRequests")}
                 return self.json({**receipt, "media": sorted(STATE["media"])})
         if target.path == "/api/v2/playback/capabilities" and self.primary():
             return self.json({"allowed": True, "protocol_versions": [3], "installation_id": "fixture-install",
@@ -93,6 +95,11 @@ class PlaybackFixture(STAGE["StageFixture"]):
             value.update({"phase": "playing", "playback_state": "playing" if now_playing else "waiting",
                           "is_paused": not now_playing, "selection_revision": 12, "generation": 4 if now_playing else 3,
                           "anchor_position_seconds": TARGET if now_playing else 0, "anchor_updated_at": server_time()})
+            if STATE["transport"]:
+                command = STATE["transport"]
+                value.update({"playback_state": command["state"], "is_paused": command["state"] != "playing",
+                              "generation": 4 + len(STATE["transportRequests"]),
+                              "anchor_position_seconds": command["position"]})
             if STATE["attached"]:
                 value["attached_session_id"] = SESSION
             for member in value["members"]:
@@ -125,6 +132,8 @@ class PlaybackFixture(STAGE["StageFixture"]):
             self.transport("other-profile-session", "foreign-command", "seek", 50, "waiting")
             self.transport(SESSION, "initial-seek", "seek", TARGET, "waiting")
             return
+        if kind == "transport_request":
+            return self.transport_request(room_id, host, received)
         if kind not in {"state_report", "ready"}:
             with LOCK:
                 STATE["rejected"].append("unknown room playback event")
@@ -148,9 +157,38 @@ class PlaybackFixture(STAGE["StageFixture"]):
                         and received.get("is_paused") is False and received.get("position_seconds", 0) > TARGET + 0.35
                         and STATE["progressSample"] is None):
                     STATE["progressSample"] = received
+                command = STATE["transport"]
+                if command and received.get("command_id") == command["id"]:
+                    position = received.get("position_seconds", 0)
+                    playing = command["state"] == "playing"
+                    reached = position > command["position"] + 0.15 if playing else abs(position - command["position"]) < 0.4
+                    if reached and received.get("is_paused") is (not playing) and command["id"] not in STATE["appliedRequests"]:
+                        STATE["appliedRequests"].append(command["id"])
                 return
         self.event({"type": "snapshot", "room": snapshot})
         self.transport(SESSION, "authoritative-play", "play", TARGET, "playing")
+
+    def transport_request(self, room_id, host, message):
+        with LOCK:
+            requests = STATE["transportRequests"]
+            states = [("pause", "paused", False), ("seek", "paused", True), ("play", "playing", True)]
+            if not host or room_id != STATE["hostID"] or not STATE["attached"] or len(requests) >= len(states):
+                STATE["rejected"].append("unscoped room transport request")
+                return
+            action, state, was_paused = states[len(requests)]
+            position = message.get("position_seconds")
+            if (set(message) != {"type", "action", "position_seconds", "is_paused"}
+                    or message.get("action") != action or message.get("is_paused") is not was_paused
+                    or type(position) not in (float, int) or not 43 <= position <= 62
+                    or (action == "play" and abs(position - requests[-1]["position_seconds"]) >= 0.01)):
+                STATE["rejected"].append(f"incorrect room transport for {action}: {message}")
+                return
+            requests.append(message)
+            command = {"id": "room-" + action, "state": state, "position": position}
+            STATE["transport"] = command
+            snapshot = self.room_snapshot(room_id, host, True)
+        self.event({"type": "snapshot", "room": snapshot})
+        self.transport(SESSION, command["id"], action, position, state)
 
     def event(self, value):
         self.send_frame(1, json.dumps(value).encode())
@@ -182,7 +220,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="silo-room-hls-") as directory:
         MEDIA = Path(directory)
         subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24",
-                        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "18", "-c:v", "libx264",
+                        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "25", "-c:v", "libx264",
                         "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "24", "-sc_threshold", "0", "-c:a", "aac",
                         "-hls_time", "1", "-hls_list_size", "0", "-hls_flags", "independent_segments",
                         "-hls_segment_filename", str(MEDIA / "segment%03d.ts"), str(MEDIA / "main.m3u8")], check=True)
