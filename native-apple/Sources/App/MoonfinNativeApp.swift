@@ -54,6 +54,11 @@ private struct MoonfinRootView: View {
     @AppStorage(OfflineDownloadQuality.smartDefaultKey) private var smartDefaultQuality = OfflineDownloadQuality.original.rawValue
     @State private var hasEnteredForeground = false
 
+    private var recoveredDownloadNoticeOwner: String? {
+        guard !demo, hasEnteredForeground, !accounts.isRestoring, !accounts.kidsMode.isEnabled else { return nil }
+        return accounts.active?.accountID
+    }
+
     private struct BackgroundDownloadContext: Equatable {
         let canConfigure: Bool
         let candidate: ServerSession?
@@ -133,6 +138,10 @@ private struct MoonfinRootView: View {
             await accounts.restoreStartupAccount()
         }
         #if os(iOS)
+        .task(id: recoveredDownloadNoticeOwner) {
+            guard let owner = recoveredDownloadNoticeOwner else { return }
+            await downloads.deliverRecoveredDownloadNotices(for: owner)
+        }
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active { hasEnteredForeground = true }
             if phase == .background, hasEnteredForeground, !demo {

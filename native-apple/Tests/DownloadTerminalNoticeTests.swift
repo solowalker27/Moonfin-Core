@@ -187,6 +187,173 @@ final class DownloadTerminalNoticeTests: XCTestCase {
         XCTAssertEqual(fixture.requests.first?.content.body, "Fixture: 2 episodes")
     }
 
+    // Flutter reconciles the persisted offline row with the native task before
+    // finalizing an unattended transfer (download_service.dart:4155).
+    func testRecoveredStandaloneOriginalOnlyNotifiesAfterTheBackgroundCallbackSavesIt() async throws {
+        let folder = recoveryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let startingProfile = Fixture(owner: "owner")
+        let attempt = try queueForRecovery(in: folder, fixture: startingProfile)
+        XCTAssertTrue(startingProfile.requests.isEmpty)
+
+        let reopenedProfile = Fixture(owner: "owner")
+        let system = CapturingBackground(recovered: [attempt])
+        let recovered = DownloadLibrary(folder: folder, background: system, terminalNotices: reopenedProfile.notices)
+        let temporary = folder.appending(path: "session-delivered.mp4")
+        try Data(repeating: 9, count: 50).write(to: temporary)
+        reopenedProfile.onSubmit = { _ in
+            let index = folder.appending(path: "index.json")
+            let saved = try? JSONDecoder().decode([DownloadedMedia].self, from: Data(contentsOf: index))
+            XCTAssertEqual(saved?.map(\.itemID), ["recovered"])
+            XCTAssertEqual(recovered.items(for: "owner").count, 1)
+        }
+
+        system.emit(.completed(attempt, temporary, suggestedName: "fixture.mp4"))
+        await until { reopenedProfile.requests.count == 1 }
+        let notice = try XCTUnwrap(reopenedProfile.requests.first)
+        XCTAssertEqual(notice.content.body, "Recovered Film saved for offline")
+        XCTAssertTrue(DownloadTerminalNoticeRequest.matches(notice.identifier, accountID: "owner"))
+        system.emit(.completed(attempt, temporary, suggestedName: "fixture.mp4"))
+        let reopened = DownloadLibrary(folder: folder, background: CapturingBackground(), terminalNotices: reopenedProfile.notices)
+        XCTAssertEqual(reopened.items(for: "owner").count, 1)
+        for _ in 0..<18 { await Task.yield() }
+        XCTAssertEqual(reopenedProfile.requests.count, 1)
+    }
+
+    func testRecoveredStagedOriginalCanNotifyWithoutALiveSessionTask() async throws {
+        let folder = recoveryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let startingProfile = Fixture(owner: "owner")
+        let attempt = try queueForRecovery(in: folder, fixture: startingProfile)
+        let file = "\(attempt.uuidString).mp4"
+        try stageFileNamed(file, in: folder)
+
+        let reopenedProfile = Fixture(owner: "owner")
+        let reopened = DownloadLibrary(folder: folder, background: CapturingBackground(), terminalNotices: reopenedProfile.notices)
+        XCTAssertEqual(reopened.items(for: "owner").map(\.fileName), [file])
+        await until { reopenedProfile.requests.count == 1 }
+        XCTAssertEqual(reopenedProfile.requests.first?.content.title, "Download complete")
+    }
+
+    func testRecoveredNoticeWaitsForItsAuthenticatedOwnerAndSurvivesASecondRelaunch() async throws {
+        let folder = recoveryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let startingProfile = Fixture(owner: "owner")
+        let attempt = try queueForRecovery(in: folder, fixture: startingProfile)
+        let locked = Fixture(owner: nil)
+        let system = CapturingBackground(recovered: [attempt])
+        let backgroundLibrary = DownloadLibrary(folder: folder, background: system, terminalNotices: locked.notices)
+        let temporary = folder.appending(path: "received.mp4")
+        try Data(repeating: 9, count: 50).write(to: temporary)
+        system.emit(.completed(attempt, temporary, suggestedName: "fixture.mp4"))
+        XCTAssertEqual(backgroundLibrary.items(for: "owner").count, 1)
+        await backgroundLibrary.deliverRecoveredDownloadNotices(for: "owner")
+        XCTAssertEqual(locked.authorizationChecks, 0)
+
+        let restored = Fixture(owner: "other")
+        let library = DownloadLibrary(folder: folder, background: CapturingBackground(), terminalNotices: restored.notices)
+        await library.deliverRecoveredDownloadNotices(for: "other")
+        await library.deliverRecoveredDownloadNotices(for: "owner")
+        XCTAssertEqual(restored.authorizationChecks, 0)
+        XCTAssertTrue(restored.requests.isEmpty)
+
+        restored.owner = "owner"
+        restored.holdSubmission = true
+        let delivery = Task { await library.deliverRecoveredDownloadNotices(for: "owner") }
+        await until { restored.waiting != nil }
+        await library.deliverRecoveredDownloadNotices(for: "owner")
+        let reopened = DownloadLibrary(folder: folder, background: CapturingBackground(), terminalNotices: restored.notices)
+        await reopened.deliverRecoveredDownloadNotices(for: "owner")
+        restored.release()
+        await delivery.value
+        XCTAssertEqual(restored.requests.map(\.content.body), ["Recovered Film saved for offline"])
+        XCTAssertEqual(restored.authorizationChecks, 1)
+    }
+
+    func testRecoveredNoticeHonorsDeniedOrUnrequestedPermission() async throws {
+        for status in [UNAuthorizationStatus.notDetermined, .denied] {
+            let folder = recoveryFolder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let startingProfile = Fixture(owner: "owner")
+            let attempt = try queueForRecovery(in: folder, fixture: startingProfile)
+            try stageFileNamed("\(attempt.uuidString).mp4", in: folder)
+
+            let restored = Fixture(owner: "owner")
+            restored.status = status
+            let library = DownloadLibrary(folder: folder, background: CapturingBackground(), terminalNotices: restored.notices)
+            await library.deliverRecoveredDownloadNotices(for: "owner")
+            XCTAssertEqual(library.items(for: "owner").count, 1)
+            XCTAssertEqual(restored.authorizationChecks, 1)
+            XCTAssertTrue(restored.requests.isEmpty)
+
+            restored.status = .authorized
+            let reopened = DownloadLibrary(folder: folder, background: CapturingBackground(), terminalNotices: restored.notices)
+            await reopened.deliverRecoveredDownloadNotices(for: "owner")
+            XCTAssertEqual(restored.authorizationChecks, 1)
+            XCTAssertTrue(restored.requests.isEmpty)
+        }
+    }
+
+    func testRecoveryLeavesLegacyUnenrolledAutomaticAndGroupedTransfersSilent() async throws {
+        for mode in ["legacy", "unenrolled", "automatic", "grouped"] {
+            let folder = recoveryFolder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let starting = Fixture(owner: mode == "unenrolled" ? nil : "owner")
+            let batch = mode == "grouped" ? starting.notices.begin(accountID: "owner", items: [item("recovered"), item("other")]) : nil
+            let attempt = try queueForRecovery(in: folder, fixture: starting, automatic: mode == "automatic", batch: batch)
+            try stageFileNamed("\(attempt.uuidString).mp4", in: folder, removeNoticeEligibility: mode == "legacy")
+            let restored = Fixture(owner: "owner")
+            let library = DownloadLibrary(folder: folder, background: CapturingBackground(), terminalNotices: restored.notices)
+            await library.deliverRecoveredDownloadNotices(for: "owner")
+            XCTAssertEqual(library.items(for: "owner").map(\.itemID), ["recovered"], mode)
+            XCTAssertEqual(restored.authorizationChecks, 0, mode)
+            XCTAssertTrue(restored.requests.isEmpty, mode)
+        }
+    }
+
+    func testRecoveredFailuresAndCanceledTransfersDoNotNotify() async throws {
+        for canceled in [false, true] {
+            let folder = recoveryFolder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let starting = Fixture(owner: "owner")
+            let attempt = try queueForRecovery(in: folder, fixture: starting)
+            let restored = Fixture(owner: "owner")
+            let system = CapturingBackground(recovered: [attempt])
+            let library = DownloadLibrary(folder: folder, background: system, terminalNotices: restored.notices)
+            if canceled { library.cancel("owner|recovered", for: "owner") }
+            system.emit(.failed(attempt, URLError(canceled ? .cancelled : .networkConnectionLost)))
+            await library.deliverRecoveredDownloadNotices(for: "owner")
+            XCTAssertTrue(library.items(for: "owner").isEmpty)
+            XCTAssertEqual(library.failed(for: "owner").count, canceled ? 0 : 1)
+            XCTAssertEqual(restored.authorizationChecks, 0)
+            XCTAssertTrue(restored.requests.isEmpty)
+        }
+    }
+
+    private func recoveryFolder() -> URL {
+        FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    }
+
+    private func queueForRecovery(in folder: URL, fixture: Fixture, automatic: Bool = false,
+                                  batch: UUID? = nil) throws -> UUID {
+        let transport = CapturingBackground()
+        let opening = DownloadLibrary(folder: folder, background: transport, terminalNotices: fixture.notices)
+        let request = URLRequest(url: URL(string: "http://127.0.0.1:49220/Items/recovered/Download")!)
+        opening.download(itemID: "recovered", title: "Recovered Film", accountID: "owner", request: request,
+                         runtimeTicks: nil, mediaType: "Movie", automatic: automatic, terminalBatch: batch)
+        return try XCTUnwrap(transport.started.first)
+    }
+
+    private func stageFileNamed(_ file: String, in folder: URL, removeNoticeEligibility: Bool = false) throws {
+        let pending = folder.appending(path: "pending-downloads.json")
+        var rows = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: pending)) as? [[String: Any]])
+        XCTAssertEqual(rows.count, 1)
+        rows[0]["fileName"] = file
+        if removeNoticeEligibility { rows[0]["recoverableNotice"] = nil }
+        try JSONSerialization.data(withJSONObject: rows).write(to: pending, options: .atomic)
+        try Data(repeating: 9, count: 50).write(to: folder.appending(path: file))
+    }
+
     private func item(_ id: String, series: String? = nil, number: Int? = nil) -> DownloadTerminalNoticeItem {
         .init(id: id, title: id.capitalized, episode: series.map { .init(seriesName: $0, season: 1, episode: number) })
     }
@@ -219,7 +386,7 @@ final class DownloadTerminalNoticeTests: XCTestCase {
             remove: { [unowned self] ids in removals.append(ids) }
         )
 
-        init(owner: String) { self.owner = owner }
+        init(owner: String?) { self.owner = owner }
 
         func release() {
             let continuation = waiting
@@ -230,10 +397,12 @@ final class DownloadTerminalNoticeTests: XCTestCase {
 
     private final class CapturingBackground: BackgroundDownloadTransport {
         var started: [UUID] = []
+        let recovered: Set<UUID>
         private var receive: ((BackgroundDownloadEvent) -> Void)?
+        init(recovered: Set<UUID> = []) { self.recovered = recovered }
         func connect(receive: @escaping (BackgroundDownloadEvent) -> Void) {
             self.receive = receive
-            receive(.recovered([]))
+            receive(.recovered(recovered))
         }
         func start(_ request: URLRequest, id: UUID) { started.append(id) }
         func cancel(_ id: UUID) {}
