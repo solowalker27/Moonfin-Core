@@ -737,6 +737,9 @@ private struct SiloRequestsDetail: View {
     @State private var submission: Task<Void, Never>?
     @State private var submissionError: String?
     @State private var checksRequestStatus = false
+    @State private var libraryOpening: SiloRequestLibraryOpening?
+    @State private var libraryWork: Task<Void, Never>?
+    @State private var libraryError: String?
 
     private var eligibleSeasons: Set<Int> {
         guard let title, title.canRequestSeries else { return [] }
@@ -756,6 +759,11 @@ private struct SiloRequestsDetail: View {
                             .accessibilityIdentifier("silo.requests.detail.status")
                     }
                     if let overview = title.overview, !overview.isEmpty { Text(overview) }
+                    if let contentID = title.libraryContentID {
+                        Button("Open in Library", systemImage: "play.circle") { openLibrary(contentID) }
+                            .accessibilityIdentifier("silo.requests.library.open")
+                            .disabled(libraryWork != nil)
+                    }
                     if allowsSubmission {
                         requestAction(for: title)
                         if let included = title.isOnWatchlist {
@@ -783,7 +791,18 @@ private struct SiloRequestsDetail: View {
         }
         .navigationTitle(title?.title ?? selectedTitle)
         .task(id: attempt) { await load() }
-        .onDisappear { submission?.cancel() }
+        .onDisappear {
+            submission?.cancel()
+            libraryWork?.cancel()
+        }
+        .navigationDestination(isPresented: Binding(
+            get: { libraryOpening != nil }, set: { if !$0 { libraryOpening = nil } }
+        )) {
+            if let libraryOpening {
+                SiloTitleView(client: client, summary: libraryOpening.title, onSessionError: onSessionError,
+                              requestOpening: libraryOpening)
+            }
+        }
         .sheet(isPresented: $choosesSeasons) {
             if let title {
                 SiloSeasonRequestPicker(seasons: title.seasons, eligible: eligibleSeasons, confirmed: confirmedSeasons) { numbers in
@@ -791,6 +810,13 @@ private struct SiloRequestsDetail: View {
                     updateRequest(.submit(.series(numbers)))
                 }
             }
+        }
+        .alert("Open in Library", isPresented: Binding(
+            get: { libraryError != nil }, set: { if !$0 { libraryError = nil } }
+        )) {
+            Button("OK", role: .cancel) { libraryError = nil }
+        } message: {
+            Text(libraryError ?? "")
         }
         .alert("Request Movie?", isPresented: $confirmsMovieRequest) {
             Button("Cancel", role: .cancel) {}
@@ -830,6 +856,29 @@ private struct SiloRequestsDetail: View {
                     Text(season.state.label(confirmed: confirmedSeasons[season.number]))
                 }
                 .accessibilityIdentifier("silo.requests.series.season.\(season.number)")
+            }
+        }
+    }
+
+    private func openLibrary(_ contentID: String) {
+        guard libraryWork == nil else { return }
+        libraryWork = Task {
+            defer { libraryWork = nil }
+            do {
+                let opening = try await client.openRequestLibraryTitle(selectedID, contentID: contentID, forProfile: profile)
+                let active = await client.activeProfile
+                guard !Task.isCancelled, active == profile else { return }
+                libraryOpening = opening
+            } catch is CancellationError {
+                return
+            } catch SiloClientError.http(403) {
+                let active = await client.activeProfile
+                guard !Task.isCancelled, active == profile else { return }
+                loseAccess()
+            } catch {
+                let active = await client.activeProfile
+                guard !Task.isCancelled, active == nil || active == profile, !onSessionError(error) else { return }
+                libraryError = error.localizedDescription
             }
         }
     }

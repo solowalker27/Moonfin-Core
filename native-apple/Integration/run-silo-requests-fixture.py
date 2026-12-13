@@ -30,6 +30,14 @@ HISTORY_CURSOR = "next/+== ?cursor&"
 
 
 class RequestsFixture(BASE["Fixture"]):
+    def profile_title(self):
+        title = super().profile_title()
+        if not self.server.library_handoff:
+            return title
+        return {**title, "title": "Linked Library Movie", "overview": "Exact playable title from the Silo library.",
+                "versions": [{"file_id": "fixture-file", "file_name": "Library Fixture Original.mp4", "resolution": "720p"},
+                             {"file_id": "fixture-alternate", "file_name": "Library Fixture Alternate.mp4", "resolution": "480p"}]}
+
     def do_GET(self):
         route = urlsplit(self.path)
         if route.path == "/fixture/requests":
@@ -37,6 +45,15 @@ class RequestsFixture(BASE["Fixture"]):
                 return self.json(self.server.requests_state)
         if self.server.watchlist and route.path == "/api/v2/watchlist/titles":
             return self.watchlist_page(parse_qs(route.query))
+        if self.server.library_handoff and route.path.startswith("/api/v2/catalog/items/"):
+            with self.server.requests_lock:
+                state = self.server.requests_state
+                exact = route.path == "/api/v2/catalog/items/movie-fixture" and parse_qs(route.query) == {"image_size": ["large"]}
+                if not exact or not self.has_profile() or self.headers.get("X-Profile-Id") != "fixture-family":
+                    state["rejections"] += 1
+                    return self.json({"code": "wrong_linked_library_item"}, 403)
+                state["libraryReads"].append("movie-fixture")
+                return self.json(self.profile_title())
         if self.server.cancel_request and route.path == "/api/v2/account/me" and not route.query:
             with self.server.requests_lock:
                 if not self.has_profile() or self.headers.get("X-Profile-Id") != "fixture-family":
@@ -86,6 +103,10 @@ class RequestsFixture(BASE["Fixture"]):
             if self.server.series_submission or self.server.history:
                 return self.series_detail()
             return self.json(SERIES)
+        if route.path == "/api/v2/requests/detail/movie/949" and not query and self.server.library_handoff:
+            state["details"].append("movie:949")
+            return self.json({**MOVIE, "title": "Linked Request Movie", "availability": "available",
+                              "library_content_id": "movie-fixture"})
         if route.path == "/api/v2/requests/detail/movie/949" and not query and self.server.movie_submission:
             state["details"].append("movie:949")
             request = {"requestable": not self.server.movie_requested}
@@ -309,6 +330,7 @@ def main():
     parser.add_argument("--series-submission", action="store_true")
     parser.add_argument("--history", action="store_true")
     parser.add_argument("--discover", action="store_true")
+    parser.add_argument("--library-handoff", action="store_true")
     parser.add_argument("--watchlist", action="store_true")
     parser.add_argument("--watchlist-edit", action="store_true")
     parser.add_argument("--cancel-request", action="store_true")
@@ -322,7 +344,8 @@ def main():
         server.series_submission = args.series_submission
         server.requested_seasons = []
         server.history = args.history or args.cancel_request
-        server.discover = args.discover
+        server.discover = args.discover or args.library_handoff
+        server.library_handoff = args.library_handoff
         server.watchlist = args.watchlist or args.watchlist_edit
         server.watchlist_edit = args.watchlist_edit
         server.watchlist_revision = 0
@@ -336,6 +359,24 @@ def main():
             server.requests_state["historyCursors"] = []
         if server.discover:
             server.requests_state["discoverPages"] = {}
+        if server.library_handoff:
+            server.requests_state["libraryReads"] = []
+            server.media = (Path(__file__).resolve().parents[1] / "Resources" / "Demo.mp4").read_bytes()
+            server.state_lock = Lock()
+            server.start_files = []
+            server.timeline_offset = 0
+            server.media_requests = 0
+            server.replanned_media_requests = 0
+            server.position = None
+            server.quality_cap = None
+            server.replan_position = None
+            server.subtitle_requests = []
+            server.rejected_subtitle_requests = 0
+            server.remote_searches = 0
+            server.remote_downloads = 0
+            server.remote_listings = 0
+            server.remote_replans = 0
+            server.remote_replan_position = None
         if server.watchlist:
             server.requests_state["watchlistReads"] = []
         if server.watchlist_edit:

@@ -1286,3 +1286,103 @@ private actor SiloWatchlistEditTransport {
         }
     }
 }
+
+extension SiloRequestsTests {
+    func testRequestLibraryOpeningUsesExactTypedIdentityAndSelectedProfile() async throws {
+        for kind in [SiloRequestTitle.Kind.movie, .series] {
+            let transport = SiloRequestLibraryTransport(kind: kind)
+            let (client, profile) = try await requestLibrarySession(transport)
+            let id = SiloRequestTitle.ID(kind: kind, tmdbID: 949)
+            let opening = try await client.openRequestLibraryTitle(id, contentID: kind.rawValue + "-linked", forProfile: profile)
+            XCTAssertEqual(opening.title.id, kind.rawValue + "-linked")
+            XCTAssertEqual(opening.title.kind.rawValue, kind.rawValue)
+            XCTAssertTrue(opening.matches(opening.title, forProfile: profile))
+            try await client.selectProfile(.init(id: "other", name: "Other", hasPIN: false, isPrimary: false, isChild: false), pin: nil)
+            let active = await client.activeProfile
+            XCTAssertFalse(opening.matches(opening.title, forProfile: try XCTUnwrap(active)))
+            let calls = await transport.calls
+            XCTAssertEqual(calls, ["status", "request:" + kind.rawValue, "library:" + kind.rawValue + "-linked"])
+        }
+    }
+
+    func testRequestLibraryOpeningRefusesRevokedChangedOrMismatchedLinksWithoutPlayback() async throws {
+        for (mode, authorizedCatalogRead) in [
+            (SiloRequestLibraryTransport.Mode.revoked, false), (.wrongRequestKind, false), (.missingLink, false),
+            (.changedLink, false), (.wrongCatalogID, true), (.wrongCatalogKind, true),
+        ] {
+            let transport = SiloRequestLibraryTransport(kind: .movie, mode: mode)
+            let (client, profile) = try await requestLibrarySession(transport)
+            do {
+                _ = try await client.openRequestLibraryTitle(.init(kind: .movie, tmdbID: 949), contentID: "movie-linked", forProfile: profile)
+                XCTFail("A revoked, changed or mismatched link must never authorize a title opening.")
+            } catch {}
+            let calls = await transport.calls
+            XCTAssertEqual(calls.contains("library:movie-linked"), authorizedCatalogRead)
+            XCTAssertFalse(calls.contains { $0.hasPrefix("playback:") })
+        }
+    }
+
+    private func requestLibrarySession(_ transport: SiloRequestLibraryTransport) async throws -> (SiloClient, SiloClient.ProfileIdentity) {
+        let client = SiloClient(baseURL: try XCTUnwrap(URL(string: "https://silo.example/root")), deviceID: "fixture") {
+            try await transport.answer($0)
+        }
+        _ = try await client.signIn(username: "fixture", password: "fixture")
+        try await client.selectProfile(.init(id: "family", name: "Family", hasPIN: true, isPrimary: true, isChild: false), pin: "1234")
+        let active = await client.activeProfile
+        return (client, try XCTUnwrap(active))
+    }
+}
+
+private actor SiloRequestLibraryTransport {
+    enum Mode: Equatable { case linked, revoked, wrongRequestKind, missingLink, changedLink, wrongCatalogID, wrongCatalogKind }
+
+    private let kind: SiloRequestTitle.Kind
+    private let mode: Mode
+    private(set) var calls: [String] = []
+
+    init(kind: SiloRequestTitle.Kind, mode: Mode = .linked) {
+        self.kind = kind
+        self.mode = mode
+    }
+
+    func answer(_ request: URLRequest) throws -> (Data, Int) {
+        let url = try XCTUnwrap(request.url)
+        switch url.path {
+        case "/root/api/v2/auth/login":
+            return (Data(#"{"access_token":"access","refresh_token":"refresh","expires_in":3600,"user":{"id":"7","username":"fixture"}}"#.utf8), 200)
+        case "/root/api/v2/profiles/family/verify-pin":
+            return (Data(#"{"valid":true,"profile_token":"fixture-proof"}"#.utf8), 200)
+        default:
+            break
+        }
+        XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer access")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Profile-Id"), "family")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Profile-Token"), "fixture-proof")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-cache")
+        let linkedID = kind.rawValue + "-linked"
+        let oppositeKind = kind == .movie ? "series" : "movie"
+        let payload: [String: Any]
+        switch url.path {
+        case "/root/api/v2/requests/status":
+            calls.append("status")
+            payload = ["requests_enabled": true, "allowed": mode != .revoked]
+        case "/root/api/v2/requests/detail/" + kind.rawValue + "/949":
+            calls.append("request:" + kind.rawValue)
+            var details: [String: Any] = ["tmdb_id": 949, "media_type": mode == .wrongRequestKind ? oppositeKind : kind.rawValue,
+                                          "title": "Linked Request", "availability": "available"]
+            if mode != .missingLink { details["library_content_id"] = mode == .changedLink ? "changed-library-id" : linkedID }
+            payload = details
+        case "/root/api/v2/catalog/items/" + linkedID:
+            calls.append("library:" + linkedID)
+            XCTAssertEqual(url.query(), "image_size=large")
+            payload = ["content_id": mode == .wrongCatalogID ? "different-library-id" : linkedID,
+                       "title": "Linked Catalog Title", "type": mode == .wrongCatalogKind ? oppositeKind : kind.rawValue]
+        default:
+            calls.append("playback:" + url.path)
+            XCTFail("Unexpected request-library handoff endpoint \(url.path)")
+            throw URLError(.unsupportedURL)
+        }
+        return (try JSONSerialization.data(withJSONObject: payload), 200)
+    }
+}

@@ -1051,19 +1051,7 @@ final class SiloPlaybackUITests: XCTestCase {
             throw XCTSkip("Run this opt-in test with the local Silo fixture server.")
         }
         continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
-        app.launch()
-
-        if app.buttons["setup.continue"].exists { tap(app.buttons["setup.continue"]) }
-        tap(app.descendants(matching: .any)["login.silo"].firstMatch)
-        type(address.absoluteString, into: app.textFields["silo.address"])
-        type("viewer", into: app.textFields["silo.username"])
-        type("fixture-password", into: app.secureTextFields["silo.password"])
-        tap(app.buttons["silo.signIn"])
-        tap(app.buttons["silo.profile.fixture-family"])
-        type("1234", into: app.secureTextFields["silo.pin"])
-        tap(app.buttons["silo.unlock"])
+        let app = signIntoCredentialFixture(at: address)
         tap(app.buttons["silo.library.1"])
         tap(app.buttons["silo.title.movie-fixture"])
         XCTAssertTrue(app.staticTexts["A short native playback fixture."].waitForExistence(timeout: 10))
@@ -2619,6 +2607,83 @@ final class SiloPlaybackUITests: XCTestCase {
         XCTAssertEqual(completed.writes, 2)
     }
 
+    @MainActor
+    func testSiloRequestsOpensAndPlaysTheExactLinkedLibraryMovie() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_REQUESTS_LIBRARY_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the local Silo Requests linked-library fixture.")
+        }
+        continueAfterFailure = false
+        func requestsReceipt() async throws -> SiloRequestsReceipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/requests"))
+            return try JSONDecoder().decode(SiloRequestsReceipt.self, from: data)
+        }
+        struct Playback: Decodable { let mediaRequests: Int; let startFiles: [String]; let position: Double? }
+        func playbackReceipt() async throws -> Playback {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/playback"))
+            return try JSONDecoder().decode(Playback.self, from: data)
+        }
+        let app = signIntoCredentialFixture(at: address)
+        tap(app.buttons["silo.requests.open"])
+        tap(app.buttons["silo.requests.discover.open"])
+        tap(app.buttons["silo.requests.discover.trending_movies.movie.949"])
+        let open = app.buttons["silo.requests.library.open"]
+        XCTAssertTrue(open.waitForExistence(timeout: 8), app.debugDescription)
+        let visible = try await requestsReceipt()
+        XCTAssertEqual(visible.libraryReads, [])
+        tap(open)
+        XCTAssertTrue(app.staticTexts["Exact playable title from the Silo library."].waitForExistence(timeout: 8), app.debugDescription)
+
+        let versions = app.descendants(matching: .any)["silo.versions"].firstMatch
+        tap(versions)
+        let original = app.buttons["silo.version.fixture-file"]
+        XCTAssertTrue(original.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(original.label.contains("Library Fixture Original"))
+        tap(original)
+        let beforePlay = try await playbackReceipt()
+        XCTAssertEqual(beforePlay.startFiles, [])
+        XCTAssertEqual(beforePlay.mediaRequests, 0)
+        tap(app.buttons["silo.play"])
+        let close = app.buttons["silo.playback.close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 12), app.debugDescription)
+        var playback = try await playbackReceipt()
+        for _ in 0..<30 where playback.mediaRequests == 0 {
+            try await Task.sleep(for: .milliseconds(150))
+            playback = try await playbackReceipt()
+        }
+        XCTAssertEqual(playback.startFiles, ["fixture-file"])
+        XCTAssertGreaterThan(playback.mediaRequests, 0)
+        try await Task.sleep(for: .seconds(2))
+        if !close.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.42)).tap() }
+        tap(close)
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<30 where (playback.position ?? 0) <= 0 {
+            try await Task.sleep(for: .milliseconds(150))
+            playback = try await playbackReceipt()
+        }
+        XCTAssertGreaterThan(playback.position ?? 0, 0)
+        tap(app.navigationBars["Linked Library Movie"].buttons["BackButton"])
+        XCTAssertTrue(open.waitForExistence(timeout: 8))
+        let authorized = try await requestsReceipt()
+        let confirmedLibraryReads = try XCTUnwrap(authorized.libraryReads)
+        XCTAssertGreaterThanOrEqual(confirmedLibraryReads.count, 2)
+        XCTAssertEqual(Set(confirmedLibraryReads), ["movie-fixture"])
+
+        var revoke = URLRequest(url: address.appendingPathComponent("fixture/deny-requests"))
+        revoke.httpMethod = "POST"
+        let (_, response) = try await URLSession.shared.data(for: revoke)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        tap(open)
+        XCTAssertTrue(app.staticTexts["Requests Unavailable"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.buttons["silo.play"].exists)
+        let rejected = try await requestsReceipt()
+        XCTAssertEqual(rejected.libraryReads, authorized.libraryReads)
+        XCTAssertEqual(rejected.rejections, 0)
+        XCTAssertEqual(rejected.writes, 0)
+        let finalPlayback = try await playbackReceipt()
+        XCTAssertEqual(finalPlayback.startFiles, ["fixture-file"])
+    }
+
     private struct SiloRequestsReceipt: Decodable {
         let statusChecks: Int
         let searchPages: [Int]
@@ -2629,6 +2694,7 @@ final class SiloPlaybackUITests: XCTestCase {
         let historyCursors: [String?]?
         let discoverPages: [String: [Int]]?
         let watchlistReads: [Int]?
+        let libraryReads: [String]?
         let watchlistOperations: [String]?
         let watchlistMembershipReads: [Bool]?
         let cancelledRequestID: String?

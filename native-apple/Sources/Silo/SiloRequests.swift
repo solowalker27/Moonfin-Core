@@ -114,6 +114,7 @@ struct SiloRequestTitle: Decodable, Identifiable, Sendable {
     let isOnWatchlist: Bool?
     let requestStatus: Status?
     let isInLibrary: Bool
+    let libraryContentID: String?
     let seasons: [SiloRequestSeason]
     private let isFullyAvailable: Bool
     private let request: Request?
@@ -209,6 +210,7 @@ struct SiloRequestTitle: Decodable, Identifiable, Sendable {
         isOnWatchlist = try? fields.decode(Bool.self, forKey: .isOnWatchlist)
         request = try? fields.decode(Request.self, forKey: .request)
         isInLibrary = fields.contains(.libraryContentID) && (try? fields.decodeNil(forKey: .libraryContentID)) == false
+        libraryContentID = (try? fields.decode(String.self, forKey: .libraryContentID)).flatMap(validSiloLibraryContentID)
         isFullyAvailable = (try? fields.decode(Status.self, forKey: .availability)) == .available
         requestStatus = isFullyAvailable ? .available : request?.state
         let reported = (try? fields.decode([SeasonEntry].self, forKey: .seasons)) ?? []
@@ -289,6 +291,31 @@ enum SiloWatchlistChangeError: LocalizedError {
         case .unconfirmed(let reason): "Moonfin couldn’t confirm the Watchlist change. \(reason)"
         }
     }
+}
+
+struct SiloRequestLibraryOpening: Sendable {
+    let title: SiloTitle
+    let profile: SiloClient.ProfileIdentity
+
+    func matches(_ authorized: SiloTitle, forProfile profile: SiloClient.ProfileIdentity) -> Bool {
+        self.profile == profile && title.id == authorized.id && title.kind == authorized.kind
+    }
+}
+
+enum SiloRequestLibraryError: LocalizedError {
+    case unavailable
+
+    var errorDescription: String? {
+        "This title is no longer available in the Silo library."
+    }
+}
+
+private func validSiloLibraryContentID(_ value: String) -> String? {
+    let pathDelimiters = CharacterSet(charactersIn: "#%/?\\")
+    guard (1...512).contains(value.utf8.count), value != ".", value != "..",
+          value.utf8.allSatisfy({ (33...126).contains($0) }),
+          value.rangeOfCharacter(from: pathDelimiters) == nil else { return nil }
+    return value
 }
 
 private func validatedSiloRequestID(_ value: String) -> String? {
@@ -538,6 +565,21 @@ extension SiloClient {
                                                        fresh: true, forProfile: profile)
         guard result.id == id else { throw SiloClientError.invalidResponse }
         return result
+    }
+
+    func openRequestLibraryTitle(_ id: SiloRequestTitle.ID, contentID: String, forProfile profile: ProfileIdentity) async throws -> SiloRequestLibraryOpening {
+        guard validSiloLibraryContentID(contentID) != nil else { throw SiloClientError.invalidItem }
+        let request = try await requestTitle(id, forProfile: profile)
+        guard request.libraryContentID == contentID else { throw SiloRequestLibraryError.unavailable }
+
+        let linked: SiloTitle
+        do {
+            linked = try await detail(id: contentID, fresh: true, forProfile: profile)
+        } catch SiloClientError.http(403), SiloClientError.http(404) {
+            throw SiloRequestLibraryError.unavailable
+        }
+        guard linked.id == contentID, linked.kind.rawValue == id.kind.rawValue else { throw SiloClientError.invalidResponse }
+        return SiloRequestLibraryOpening(title: linked, profile: profile)
     }
 
     func verifiedCancellationRecord(_ entry: SiloRequestHistoryEntry, forProfile profile: ProfileIdentity) async throws -> SiloRequestHistoryEntry {

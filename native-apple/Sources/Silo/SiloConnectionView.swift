@@ -1615,13 +1615,15 @@ struct SiloTitleView: View {
     let onSessionError: (any Error) -> Bool
     var seasonContext: SiloSeasonScope? = nil
     var homeOpening: SiloHomeActivityOpening? = nil
+    var requestOpening: SiloRequestLibraryOpening? = nil
     @State private var replacement: VerifiedReplacement?
 
     var body: some View {
         SiloTitleDetailsView(client: client, summary: replacement?.title ?? summary, onSessionError: onSessionError,
                              seasonContext: replacement == nil ? seasonContext : nil,
                              homeOpening: replacement == nil ? homeOpening : nil,
-                             requiredProfile: replacement?.profile) { title, profile in
+                             requiredProfile: replacement?.profile ?? requestOpening?.profile,
+                             requestOpening: replacement == nil ? requestOpening : nil) { title, profile in
             replacement = VerifiedReplacement(title: title, profile: profile)
         }
         .id(replacement?.revision)
@@ -1646,6 +1648,7 @@ private struct SiloTitleDetailsView: View {
     var seasonContext: SiloSeasonScope? = nil
     var homeOpening: SiloHomeActivityOpening? = nil
     let requiredProfile: SiloClient.ProfileIdentity?
+    let requestOpening: SiloRequestLibraryOpening?
     let onVerifiedReplacement: (SiloTitle, SiloClient.ProfileIdentity) -> Void
     @Environment(\.siloWatchTogetherLobby) private var watchTogether
     @State private var stagingContext: SiloWatchTogetherLobby.StageContext?
@@ -2208,9 +2211,12 @@ private struct SiloTitleDetailsView: View {
             }
             if let homeOpening, !homeOpening.permits(profile) { throw CancellationError() }
             if summary.kind != .season {
-                let authorized = try await client.detail(summary, forProfile: profile)
+                let authorized = try await client.detail(id: summary.id, fresh: requestOpening != nil, forProfile: profile)
                 guard await client.activeProfile == profile, !Task.isCancelled else { throw CancellationError() }
                 if let homeOpening, !homeOpening.matches(authorized, profile: profile) {
+                    throw SiloClientError.invalidItem
+                }
+                if let requestOpening, !requestOpening.matches(authorized, forProfile: profile) {
                     throw SiloClientError.invalidItem
                 }
                 detail = authorized
