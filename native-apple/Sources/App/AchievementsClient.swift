@@ -15,7 +15,7 @@ enum AchievementQuestRerollResult: Sendable {
 
 struct AchievementsClient: Sendable {
     enum Endpoint {
-        case publicConfig, loginPing, summary, rank, badges, quests, completion, leaderboard
+        case publicConfig, loginPing, summary, rank, badges, quests, completion, leaderboard, records, watchClock, serverStats
         case chase(String), recap(AchievementRecapPeriod), rerollQuests(AchievementQuestPeriod)
     }
 
@@ -41,6 +41,9 @@ struct AchievementsClient: Sendable {
         case .rank: path = user + ["rank"]
         case .badges: path = user
         case .quests: path = user + ["quests"]
+        case .records: path = user + ["records"]
+        case .watchClock: path = user + ["watch-clock"]
+        case .serverStats: path = root + ["server", "stats"]
         case .rerollQuests(let period):
             path = user + ["quests", period.rawValue, "reroll"]
             method = "POST"
@@ -95,6 +98,13 @@ struct AchievementsClient: Sendable {
         await read(.recap(period), as: AchievementRecap.self)
     }
 
+    func stats(configuration: AchievementConfiguration) async -> AchievementStats {
+        async let records = read(.records, as: AchievementStatCounters.self)
+        async let watchClock = read(.watchClock, as: AchievementStatCounters.self)
+        async let server = configuration.showsServerStats ? read(.serverStats, as: AchievementServerStats.self) : nil
+        return await AchievementStats(records: records, watchClock: watchClock, server: server)
+    }
+
     func rerollQuests(for period: AchievementQuestPeriod) async -> AchievementQuestRerollResult {
         guard !Task.isCancelled else { return .failed }
         do {
@@ -110,7 +120,7 @@ struct AchievementsClient: Sendable {
     }
 
     private func read<Value: Decodable & Sendable>(_ endpoint: Endpoint, as type: Value.Type) async -> Value? {
-        guard let request = try? request(endpoint), let data = try? await server.send(request) else { return nil }
+        guard !Task.isCancelled, let request = try? request(endpoint), let data = try? await transport(request) else { return nil }
         return try? JSONDecoder().decode(type, from: data)
     }
 }

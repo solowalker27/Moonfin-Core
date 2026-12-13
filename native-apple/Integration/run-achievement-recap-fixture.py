@@ -41,6 +41,22 @@ REROLL_PATHS = {
     USER_PATH + "/quests/daily/reroll": "daily",
     USER_PATH + "/quests/weekly/reroll": "weekly",
 }
+STAT_PATHS = {
+    USER_PATH + "/records": "records",
+    USER_PATH + "/watch-clock": "watch-clock",
+    "/Plugins/AchievementBadges/server/stats": "server/stats",
+}
+RECORDS = {
+    "TotalItemsWatched": 412, "MoviesWatched": 88, "TotalHoursWatched": 433,
+    "TotalMinutesWatched": 25980, "BestWatchStreak": 21, "LongestItemMinutes": 201,
+    "WeekendSessions": 96, "UniqueLanguagesWatched": 5, "ReservedCounter": 9999,
+}
+WATCH_CLOCK = {"0": 1, "6": 3, "21": 40, "25": 999, "note": "fixture"}
+SERVER_STATS = {
+    "TotalUsers": 6, "TotalBadgesUnlocked": 143, "TotalItemsWatched": 2100,
+    "TotalMoviesWatched": 300, "TotalSeriesCompleted": 41,
+    "MostCommonBadge": "First Contact", "TotalAchievementScore": 5400,
+}
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -52,8 +68,11 @@ class Fixture(BaseHTTPRequestHandler):
     reroll_release = Event()
     daily_used = Event()
     weekly_used = Event()
+    stats_release = Event()
+    stats_finished = Event()
     reads = []
     quest_reads = []
+    stats_reads = []
     writes = []
 
     def reply(self, payload, status=200):
@@ -100,7 +119,8 @@ class Fixture(BaseHTTPRequestHandler):
         if url.path == "/fixture/state":
             with self.lock:
                 self.reply({"reads": self.reads, "writes": self.writes, "weekFinished": self.week_finished.is_set(),
-                            "questReads": self.quest_reads, "questFinished": self.quest_finished.is_set()})
+                            "questReads": self.quest_reads, "questFinished": self.quest_finished.is_set(),
+                            "statsReads": self.stats_reads, "statsFinished": self.stats_finished.is_set()})
         elif url.path == "/fixture/release-week":
             self.week_release.set()
             self.reply({})
@@ -110,12 +130,15 @@ class Fixture(BaseHTTPRequestHandler):
         elif url.path == "/fixture/release-reroll":
             self.reroll_release.set()
             self.reply({})
+        elif url.path == "/fixture/release-stats":
+            self.stats_release.set()
+            self.reply({})
         elif url.path == "/System/Info/Public":
             self.reply({"ServerName": "Achievement Recap Fixture", "Version": "12.4.0"})
         elif not self.authorized():
             self.reply({}, 401)
         elif url.path == "/Plugins/AchievementBadges/public-config":
-            self.reply({"LeaderboardEnabled": False, "ForcePrivacyMode": True,
+            self.reply({"LeaderboardEnabled": False, "ForcePrivacyMode": self.server.stats_mode not in ("ready", "held", "empty"),
                         "QuestsEnabled": self.server.quests_mode != "disabled"})
         elif url.path == USER_PATH + "/summary":
             self.reply({"Score": 12, "Unlocked": 1, "Total": 5})
@@ -125,6 +148,8 @@ class Fixture(BaseHTTPRequestHandler):
             self.recap(parse_qs(url.query))
         elif url.path == USER_PATH + "/quests":
             self.quests(url.query)
+        elif url.path in STAT_PATHS:
+            self.stats(STAT_PATHS[url.path], url.query)
         elif url.path == "/Users/Me":
             self.reply({"Id": "viewer", "Name": "Fixture Viewer", "Policy": {"IsAdministrator": False}})
         elif url.path.startswith(("/Users/viewer/Items", "/Users/viewer/Views", "/UserItems/Resume", "/Items", "/Shows")):
@@ -186,13 +211,42 @@ class Fixture(BaseHTTPRequestHandler):
         else:
             self.reply({}, 503)
 
+    def stats(self, route, query):
+        if query:
+            self.reply({}, 422)
+            return
+        mode = self.server.stats_mode
+        with self.lock:
+            held = mode == "held" and route == "records" and not any(r["route"] == route for r in self.stats_reads)
+            self.stats_reads.append({"profile": "viewer", "route": route, "method": self.command})
+        if held:
+            self.stats_release.wait(timeout=20)
+            self.reply({"BestWatchStreak": 777})
+            self.stats_finished.set()
+        elif mode == "empty":
+            if route == "watch-clock":
+                self.reply({"0": 0, "15": 0})
+            else:
+                self.reply({}, 404)
+        elif mode == "privacy" and route == "watch-clock":
+            self.reply({}, 404)
+        elif mode:
+            self.reply({"records": RECORDS, "watch-clock": WATCH_CLOCK, "server/stats": SERVER_STATS}[route])
+        else:
+            self.reply({}, 404)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--quests", choices=("ready", "held", "disabled", "reroll", "reroll404"))
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument("--quests", choices=("ready", "held", "disabled", "reroll", "reroll404"))
+    scenario.add_argument("--stats", choices=("ready", "held", "privacy", "empty"))
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         server.quests_mode = args.quests
+        server.stats_mode = args.stats
         suffix = f"QUESTS_{args.quests.upper()}" if args.quests else "RECAP"
+        if args.stats:
+            suffix = f"STATS_{args.stats.upper()}"
         print(f"MOONFIN_ACHIEVEMENT_{suffix}_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

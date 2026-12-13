@@ -12,6 +12,98 @@ struct AchievementConfiguration: Decodable, Sendable {
 
     var showsLeaderboard: Bool { leaderboardEnabled != false && forcePrivacyMode != true }
     var showsQuests: Bool { questsEnabled != false }
+    var showsServerStats: Bool { forcePrivacyMode != true }
+}
+
+struct AchievementStatCounters: Decodable, Sendable {
+    let values: [String: Int]
+
+    private struct Key: CodingKey {
+        let stringValue: String
+        var intValue: Int? { nil }
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { return nil }
+    }
+
+    init(from decoder: Decoder) throws {
+        let data = try decoder.container(keyedBy: Key.self)
+        values = Dictionary(uniqueKeysWithValues: data.allKeys.compactMap { key in
+            let decimal = try? data.decode(Double.self, forKey: key)
+            let count = (try? data.decode(Int.self, forKey: key)) ?? decimal.flatMap { Int(exactly: $0.rounded()) }
+            guard let count, count >= 0 else { return nil }
+            return (key.stringValue, count)
+        })
+    }
+}
+
+struct AchievementServerStats: Decodable, Sendable {
+    let users: Int?
+    let badgesUnlocked: Int?
+    let itemsWatched: Int?
+    let moviesWatched: Int?
+    let seriesCompleted: Int?
+    let score: Int?
+    let mostCommonBadge: String
+
+    enum CodingKeys: String, CodingKey {
+        case users = "TotalUsers", badgesUnlocked = "TotalBadgesUnlocked", itemsWatched = "TotalItemsWatched"
+        case moviesWatched = "TotalMoviesWatched", seriesCompleted = "TotalSeriesCompleted"
+        case score = "TotalAchievementScore", mostCommonBadge = "MostCommonBadge"
+    }
+
+    init(from decoder: Decoder) throws {
+        let data = try decoder.container(keyedBy: CodingKeys.self)
+        users = data.optionalCount(.users)
+        badgesUnlocked = data.optionalCount(.badgesUnlocked)
+        itemsWatched = data.optionalCount(.itemsWatched)
+        moviesWatched = data.optionalCount(.moviesWatched)
+        seriesCompleted = data.optionalCount(.seriesCompleted)
+        score = data.optionalCount(.score)
+        mostCommonBadge = data.text(.mostCommonBadge).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var isEmpty: Bool {
+        mostCommonBadge.isEmpty && [users, badgesUnlocked, itemsWatched, moviesWatched, seriesCompleted, score].allSatisfy { $0 == nil }
+    }
+}
+
+struct AchievementStats: Sendable {
+    enum Record: String, CaseIterable, Sendable {
+        case totalItemsWatched = "TotalItemsWatched", moviesWatched = "MoviesWatched", seriesCompleted = "SeriesCompleted"
+        case totalHoursWatched = "TotalHoursWatched", daysWatched = "DaysWatched", rewatchCount = "RewatchCount"
+        case bestWatchStreak = "BestWatchStreak", bestLoginStreak = "BestLoginStreak"
+        case maxEpisodesInSingleDay = "MaxEpisodesInSingleDay", maxMoviesInSingleDay = "MaxMoviesInSingleDay"
+        case longestItemMinutes = "LongestItemMinutes", bestComboCount = "BestComboCount"
+        case lateNightSessions = "LateNightSessions", earlyMorningSessions = "EarlyMorningSessions"
+        case weekendSessions = "WeekendSessions", daysLoggedIn = "DaysLoggedIn"
+        case uniqueLibrariesVisited = "UniqueLibrariesVisited", uniqueGenresWatched = "UniqueGenresWatched"
+        case uniqueDecadesWatched = "UniqueDecadesWatched", uniqueCountriesWatched = "UniqueCountriesWatched"
+        case uniqueLanguagesWatched = "UniqueLanguagesWatched"
+    }
+
+    struct Hour: Identifiable {
+        let hour: Int
+        let activity: Int
+        var id: Int { hour }
+    }
+
+    let records: [Record: Int]
+    let watchClock: [Int: Int]
+    let server: AchievementServerStats?
+
+    init(records: AchievementStatCounters? = nil, watchClock: AchievementStatCounters? = nil, server: AchievementServerStats? = nil) {
+        self.records = Dictionary(uniqueKeysWithValues: Record.allCases.compactMap { key in
+            records?.values[key.rawValue].map { (key, $0) }
+        })
+        self.watchClock = Dictionary(uniqueKeysWithValues: (0..<24).compactMap { hour in
+            watchClock?.values[String(hour)].map { (hour, $0) }
+        })
+        self.server = server?.isEmpty == false ? server : nil
+    }
+
+    var hours: [Hour] { (0..<24).map { Hour(hour: $0, activity: watchClock[$0] ?? 0) } }
+    var showsWatchClock: Bool { watchClock.values.contains { $0 > 0 } }
+    var isEmpty: Bool { records.isEmpty && !showsWatchClock && server == nil }
 }
 
 struct AchievementQuest: Decodable, Identifiable, Sendable {
@@ -451,8 +543,10 @@ private extension KeyedDecodingContainer {
         ((try? decode([AchievementRecap.Count].self, forKey: key)) ?? []).filter { !$0.name.isEmpty }
     }
 
-    func count(_ key: Key) -> Int {
+    func count(_ key: Key) -> Int { optionalCount(key) ?? 0 }
+
+    func optionalCount(_ key: Key) -> Int? {
         if let value = try? decode(Int.self, forKey: key) { return max(0, value) }
-        return max(0, number(key).flatMap { Int(exactly: $0.rounded()) } ?? 0)
+        return number(key).flatMap { Int(exactly: $0.rounded()) }.map { max(0, $0) }
     }
 }

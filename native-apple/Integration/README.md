@@ -425,6 +425,8 @@ The live Jellyfin runner also tests moving to HLS while paused in an EDL mute an
 
 Run `python3 native-apple/Integration/run-achievement-recap-fixture.py` and pass its printed URL as `TEST_RUNNER_MOONFIN_ACHIEVEMENT_RECAP_FIXTURE_URL` to `MoonfinNativeUITests/AchievementRecapUITests`. The signed iPhone test checks the authorized month, week and year reads, their statistics and top lists, and ignores a late Week response after the Year result.
 
+For `MoonfinNativeUITests/AchievementStatsUITests`, start independent fixtures with `--stats ready`, `--stats privacy`, `--stats empty`, and `--stats held`. Pass the printed variables with the `TEST_RUNNER_` prefix. The tests check the individual records, hourly chart, permitted aggregates, optional and missing routes, and reopening while a previous record response is held.
+
 For `MoonfinNativeUITests/AchievementQuestUITests`, start three independent fixtures with `--quests ready`, `--quests held`, and `--quests disabled`. Pass their printed variables to Xcode with the `TEST_RUNNER_` prefix. The tests check the daily and weekly rows, delayed responses after reopening Achievements, and the absence of quest requests when the server disables them.
 
 For the confirmed Quest reroll UI tests, start disposable fixtures with `--quests reroll` and `--quests reroll404`. Neither mode reaches a real server. The first fixture holds the daily POST for assertions, returns a replacement daily list, and refuses a weekly POST with HTTP 429. The second returns HTTP 404 while preserving the loaded quests.

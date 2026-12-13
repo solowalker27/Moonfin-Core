@@ -3,6 +3,123 @@ import XCTest
 @testable import MoonfinNative
 
 final class AchievementBadgeTests: XCTestCase {
+    // test/data/services/achievements_service_test.dart validates independent
+    // records, watch-clock and server routes and prevents the private read.
+    func testStatsReadsExactActiveProfileRoutesAndEnforcesPrivacyBeforeSending() async throws {
+        let receipts = StatsReads()
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { request in
+            await receipts.record(request)
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertNil(request.url?.query)
+            XCTAssertNil(request.httpBody)
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+            switch request.url?.lastPathComponent {
+            case "records": return Data(#"{"BestWatchStreak":21,"LongestItemMinutes":201}"#.utf8)
+            case "watch-clock": return Data(#"{"21":40}"#.utf8)
+            case "stats": return Data(#"{"TotalUsers":6,"MostCommonBadge":"First Contact"}"#.utf8)
+            default: throw MediaServerError.invalidURL
+            }
+        }
+        let enabled = try decode(AchievementConfiguration.self, "{}")
+        let full = await jellyfin.stats(configuration: enabled)
+        XCTAssertEqual(full.records[.bestWatchStreak], 21)
+        XCTAssertEqual(full.records[.longestItemMinutes], 201)
+        XCTAssertEqual(full.watchClock[21], 40)
+        XCTAssertEqual(full.server?.users, 6)
+        XCTAssertEqual(full.server?.mostCommonBadge, "First Contact")
+        let root = "/media/Plugins/AchievementBadges"
+        let personal = ["\(root)/users/user1/records", "\(root)/users/user1/watch-clock"]
+        let fullPaths = await receipts.drain()
+        XCTAssertEqual(fullPaths.sorted(), (personal + ["\(root)/server/stats"]).sorted())
+
+        let privacy = try decode(AchievementConfiguration.self, #"{"ForcePrivacyMode":true}"#)
+        let privateStats = await jellyfin.stats(configuration: privacy)
+        XCTAssertNil(privateStats.server)
+        XCTAssertEqual(privateStats.records[.bestWatchStreak], 21)
+        let privatePaths = await receipts.drain()
+        XCTAssertEqual(privatePaths.sorted(), personal.sorted())
+        for endpoint in [AchievementsClient.Endpoint.records, .watchClock, .serverStats] {
+            XCTAssertThrowsError(try client(.emby).request(endpoint))
+            XCTAssertThrowsError(try client(.plex).request(endpoint))
+            XCTAssertThrowsError(try client(.jellyfin, userID: "").request(endpoint))
+            XCTAssertThrowsError(try client(.jellyfin, token: "").request(endpoint))
+        }
+    }
+
+    func testSparseStatsKeepKnownZeroValuesAndIgnoreUnsupportedOrInvalidCounters() async throws {
+        let records = try decode(AchievementStatCounters.self, """
+            {"TotalItemsWatched":0,"BestWatchStreak":21.4,"LongestItemMinutes":"201",
+             "MoviesWatched":true,"TotalMinutesWatched":99,"ReservedCounter":999}
+            """)
+        let clock = try decode(AchievementStatCounters.self, #"{"0":0,"21":40,"24":999,"-1":1,"note":"fixture"}"#)
+        let server = try decode(AchievementServerStats.self, #"{"TotalUsers":0,"TotalBadgesUnlocked":"143"}"#)
+        let stats = AchievementStats(records: records, watchClock: clock, server: server)
+        XCTAssertEqual(stats.records, [.totalItemsWatched: 0, .bestWatchStreak: 21])
+        XCTAssertEqual(stats.watchClock, [0: 0, 21: 40])
+        XCTAssertEqual(stats.hours.count, 24)
+        XCTAssertEqual(stats.hours[21].activity, 40)
+        XCTAssertEqual(stats.server?.users, 0)
+        XCTAssertEqual(stats.server?.badgesUnlocked, 143)
+        XCTAssertNil(stats.server?.itemsWatched)
+        XCTAssertFalse(stats.isEmpty)
+
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { request in
+            if request.url?.lastPathComponent == "watch-clock" { return Data(#"{"0":0}"#.utf8) }
+            if request.url?.lastPathComponent == "stats" { return Data("{}".utf8) }
+            throw MediaServerError.http(404)
+        }
+        let empty = await jellyfin.stats(configuration: try decode(AchievementConfiguration.self, "{}"))
+        XCTAssertTrue(empty.isEmpty)
+        XCTAssertNil(empty.server)
+    }
+
+    @MainActor
+    func testStatsDoesNotPublishAnOldReadOrAClosedProfile() async throws {
+        let stale = AchievementStats(records: try decode(AchievementStatCounters.self, #"{"BestWatchStreak":777}"#))
+        let fresh = AchievementStats(records: try decode(AchievementStatCounters.self, #"{"BestWatchStreak":21}"#))
+        let state = AchievementStatsState()
+        let receipts = AsyncStream<Void>.makeStream()
+        let reply = AsyncStream<AchievementStats>.makeStream()
+        let pending = Task {
+            await state.load(isCurrent: { true }) {
+                receipts.continuation.yield(())
+                return await reply.stream.first(where: { _ in true }) ?? stale
+            }
+        }
+        for await _ in receipts.stream { break }
+        await state.load(isCurrent: { true }) { fresh }
+        reply.continuation.yield(stale)
+        reply.continuation.finish()
+        receipts.continuation.finish()
+        await pending.value
+        XCTAssertEqual(state.stats?.records[.bestWatchStreak], 21)
+
+        var isCurrent = true
+        await state.load(isCurrent: { isCurrent }) {
+            isCurrent = false
+            return stale
+        }
+        await state.load(isCurrent: { isCurrent }) {
+            XCTFail("A closed profile cannot fetch stats.")
+            return stale
+        }
+        XCTAssertEqual(state.stats?.records[.bestWatchStreak], 21)
+    }
+
+    private actor StatsReads {
+        private var paths: [String] = []
+
+        func record(_ request: URLRequest) { paths.append(request.url?.path ?? "") }
+
+        func drain() -> [String] {
+            let result = paths
+            paths = []
+            return result
+        }
+    }
+
     // test/support/achievement_plugin_fake.dart and test/data/services/achievements_service_test.dart
     func testUsesTheSignedInJellyfinUserForPluginRoutes() throws {
         let client = client(.jellyfin)

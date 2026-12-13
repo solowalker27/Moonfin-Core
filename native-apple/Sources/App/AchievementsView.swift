@@ -1,3 +1,4 @@
+import Charts
 import SwiftUI
 
 struct AchievementProfileScope {
@@ -106,6 +107,13 @@ struct AchievementsView: View {
                     Label("Recap", systemImage: "chart.bar.xaxis")
                 }
                 .accessibilityIdentifier("achievements.recap")
+
+                NavigationLink {
+                    AchievementStatsView(client: client, configuration: configuration, profileScope: profileScope)
+                } label: {
+                    Label("Stats", systemImage: "chart.bar")
+                }
+                .accessibilityIdentifier("achievements.stats")
 
                 if !overview.completion.isEmpty {
                     NavigationLink {
@@ -476,6 +484,156 @@ private struct AchievementBadgeDetailView: View {
             chase = result
             loading = false
         }
+    }
+}
+
+@MainActor @Observable
+final class AchievementStatsState {
+    private(set) var stats: AchievementStats?
+    @ObservationIgnored private var requestID: UUID?
+
+    func load(isCurrent: () -> Bool, read: () async -> AchievementStats) async {
+        guard isCurrent(), !Task.isCancelled else { return }
+        let request = UUID()
+        requestID = request
+        let updated = await read()
+        guard requestID == request, isCurrent(), !Task.isCancelled else { return }
+        stats = updated
+    }
+}
+
+private struct AchievementStatsView: View {
+    private struct Row: Identifiable {
+        let id: String
+        let title: Text
+        let value: String
+    }
+
+    let client: AchievementsClient
+    let configuration: AchievementConfiguration
+    let profileScope: AchievementProfileScope
+    @Environment(Accounts.self) private var accounts
+    @State private var state = AchievementStatsState()
+
+    private var isCurrent: Bool { profileScope.allows(in: accounts) }
+
+    var body: some View {
+        Group {
+            if !isCurrent {
+                ContentUnavailableView("Achievements Unavailable", systemImage: "trophy")
+            } else if let stats = state.stats {
+                if stats.isEmpty {
+                    ContentUnavailableView("Nothing here yet.", systemImage: "chart.bar")
+                } else {
+                    results(stats)
+                        .refreshable { await load() }
+                }
+            } else {
+                ProgressView("Loading Stats")
+            }
+        }
+        .navigationTitle("Stats")
+        .task(id: isCurrent) { await load() }
+    }
+
+    private func results(_ stats: AchievementStats) -> some View {
+        List {
+            records(Text("Watched"), stats: stats, fields: [
+                (.totalItemsWatched, Text("Items watched")),
+                (.moviesWatched, Text("Films watched")),
+                (.seriesCompleted, Text("Series finished")),
+                (.totalHoursWatched, Text("Hours watched")),
+                (.daysWatched, Text("Days watched")),
+                (.rewatchCount, Text("Rewatches")),
+            ])
+            records(Text("Bests"), stats: stats, fields: [
+                (.bestWatchStreak, Text("Best watch streak")),
+                (.bestLoginStreak, Text("Best login streak")),
+                (.maxEpisodesInSingleDay, Text("Most episodes in a day")),
+                (.maxMoviesInSingleDay, Text("Most films in a day")),
+                (.longestItemMinutes, Text("Longest single item")),
+                (.bestComboCount, Text("Best combo")),
+            ])
+            records(Text("Habits"), stats: stats, fields: [
+                (.lateNightSessions, Text("Late night sessions")),
+                (.earlyMorningSessions, Text("Early morning sessions")),
+                (.weekendSessions, Text("Weekend sessions")),
+                (.daysLoggedIn, Text("Days signed in")),
+            ])
+            records(Text("Variety"), stats: stats, fields: [
+                (.uniqueLibrariesVisited, Text("Libraries visited")),
+                (.uniqueGenresWatched, Text("Genres watched")),
+                (.uniqueDecadesWatched, Text("Decades watched")),
+                (.uniqueCountriesWatched, Text("Countries watched")),
+                (.uniqueLanguagesWatched, Text("Languages watched")),
+            ])
+            if stats.showsWatchClock {
+                Section("When you watch") {
+                    Chart(stats.hours) { bin in
+                        BarMark(x: .value("Hour", Double(bin.hour)), y: .value("Activity", bin.activity))
+                            .foregroundStyle(Color.accentColor.gradient)
+                    }
+                    .chartXScale(domain: -0.5...23.5)
+                    .chartXAxis {
+                        AxisMarks(values: [0.0, 6.0, 12.0, 18.0, 23.0]) { AxisValueLabel() }
+                    }
+                    .chartYAxis(.hidden)
+                    .frame(height: 128)
+                    .accessibilityLabel("When you watch")
+                    .accessibilityIdentifier("achievements.stats.watch-clock")
+                }
+            }
+            if let server = stats.server {
+                let counts: [(String, Text, Int?)] = [
+                    ("TotalUsers", Text("Users"), server.users),
+                    ("TotalBadgesUnlocked", Text("Badges unlocked"), server.badgesUnlocked),
+                    ("TotalItemsWatched", Text("Items watched"), server.itemsWatched),
+                    ("TotalMoviesWatched", Text("Films watched"), server.moviesWatched),
+                    ("TotalSeriesCompleted", Text("Series finished"), server.seriesCompleted),
+                    ("TotalAchievementScore", Text("Score earned"), server.score),
+                ]
+                let rows = counts.compactMap { id, title, count in
+                    count.map { Row(id: "server.\(id)", title: title, value: $0.formatted()) }
+                }
+                let badge = server.mostCommonBadge.isEmpty ? [] : [
+                    Row(id: "server.MostCommonBadge", title: Text("Most common badge"), value: server.mostCommonBadge)
+                ]
+                section(Text("This server"), rows: rows + badge)
+            }
+        }
+    }
+
+    private func records(_ title: Text, stats: AchievementStats, fields: [(AchievementStats.Record, Text)]) -> some View {
+        let rows = fields.compactMap { key, label -> Row? in
+            guard let count = stats.records[key] else { return nil }
+            let value = key == .longestItemMinutes
+                ? Measurement(value: Double(count), unit: UnitDuration.minutes).formatted(.measurement(width: .abbreviated, usage: .asProvided))
+                : count.formatted()
+            return Row(id: "record.\(key.rawValue)", title: label, value: value)
+        }
+        return section(title, rows: rows)
+    }
+
+    @ViewBuilder
+    private func section(_ title: Text, rows: [Row]) -> some View {
+        if !rows.isEmpty {
+            Section {
+                ForEach(rows) { row in
+                    LabeledContent {
+                        Text(row.value).monospacedDigit()
+                    } label: {
+                        row.title
+                    }
+                    .accessibilityIdentifier("achievements.stats.\(row.id)")
+                }
+            } header: {
+                title
+            }
+        }
+    }
+
+    private func load() async {
+        await state.load(isCurrent: { isCurrent }) { await client.stats(configuration: configuration) }
     }
 }
 

@@ -29,6 +29,142 @@ private func openAchievements(at address: String) -> XCUIApplication {
 }
 
 @MainActor
+final class AchievementStatsUITests: XCTestCase {
+    // test/ui/screens/settings/achievements_panel_test.dart groups records
+    // and shows server figures on a screen separate from Recap.
+    func testStatsShowsTheRecordsWatchClockAndServerTotals() async throws {
+        let root = try fixture("READY")
+        continueAfterFailure = false
+        let app = openAchievements(at: root.absoluteString)
+        openStats(in: app)
+        let streak = stat("record.BestWatchStreak", in: app)
+        XCTAssertTrue(streak.waitForExistence(timeout: 8), app.debugDescription)
+        assertValue("21", on: streak)
+        assertValue("201 min", on: stat("record.LongestItemMinutes", in: app))
+        XCTAssertFalse(stat("record.TotalMinutesWatched", in: app).exists)
+        XCTAssertFalse(stat("record.ReservedCounter", in: app).exists)
+        reveal(app.staticTexts["When you watch"], in: app)
+        XCTAssertTrue(app.staticTexts["When you watch"].exists)
+        XCTAssertTrue(stat("watch-clock", in: app).exists)
+        let aggregate = stat("server.TotalUsers", in: app)
+        reveal(aggregate, in: app)
+        assertValue("6", on: aggregate)
+        let badge = stat("server.MostCommonBadge", in: app)
+        reveal(badge, in: app)
+        assertValue("First Contact", on: badge)
+        let receipt = try await waitForReads(3, at: root)
+        assertAuthenticatedReads(receipt, routes: ["records", "server/stats", "watch-clock"])
+    }
+
+    func testPrivateStatsLeaveTheAggregateUnrequestedAndKeepAvailableRecords() async throws {
+        let root = try fixture("PRIVACY")
+        continueAfterFailure = false
+        let app = openAchievements(at: root.absoluteString)
+        openStats(in: app)
+        let streak = stat("record.BestWatchStreak", in: app)
+        XCTAssertTrue(streak.waitForExistence(timeout: 8), app.debugDescription)
+        assertValue("21", on: streak)
+        let variety = stat("record.UniqueLanguagesWatched", in: app)
+        reveal(variety, in: app)
+        assertValue("5", on: variety)
+        XCTAssertFalse(app.staticTexts["This server"].exists)
+        XCTAssertFalse(stat("watch-clock", in: app).exists)
+        let receipt = try await waitForReads(2, at: root)
+        assertAuthenticatedReads(receipt, routes: ["records", "watch-clock"])
+    }
+
+    func testEmptyStatsShowTheNativeEmptyStateWhenOlderRoutesAreMissing() async throws {
+        let root = try fixture("EMPTY")
+        continueAfterFailure = false
+        let app = openAchievements(at: root.absoluteString)
+        openStats(in: app)
+        XCTAssertTrue(app.staticTexts["Nothing here yet."].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(stat("watch-clock", in: app).exists)
+        let receipt = try await waitForReads(3, at: root)
+        assertAuthenticatedReads(receipt, routes: ["records", "server/stats", "watch-clock"])
+    }
+
+    func testReopeningStatsKeepsFreshRecordsWhenAnOldRequestFinishes() async throws {
+        let root = try fixture("HELD")
+        continueAfterFailure = false
+        let app = openAchievements(at: root.absoluteString)
+        openStats(in: app)
+        _ = try await waitForReads(3, at: root)
+        let back = app.navigationBars["Stats"].buttons.firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 5), app.debugDescription)
+        back.tap()
+        openStats(in: app)
+        let streak = stat("record.BestWatchStreak", in: app)
+        XCTAssertTrue(streak.waitForExistence(timeout: 8), app.debugDescription)
+        assertValue("21", on: streak)
+        let (_, response) = try await URLSession.shared.data(from: root.appending(path: "fixture/release-stats"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let receipt = try await waitForReads(6, at: root, released: true)
+        assertAuthenticatedReads(receipt, routes: ["records", "records", "server/stats", "server/stats", "watch-clock", "watch-clock"])
+        assertValue("21", on: streak)
+        XCTAssertFalse(app.staticTexts["777"].exists)
+    }
+
+    private struct Receipt: Decodable {
+        struct Read: Decodable {
+            let profile: String
+            let route: String
+            let method: String
+        }
+
+        let statsReads: [Read]
+        let writes: [String]
+        let statsFinished: Bool
+    }
+
+    private func fixture(_ mode: String) throws -> URL {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_ACHIEVEMENT_STATS_\(mode)_FIXTURE_URL"],
+              let root = URL(string: address), root.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Achievement Stats fixture.")
+        }
+        return root
+    }
+
+    private func openStats(in app: XCUIApplication) {
+        let action = app.buttons["achievements.stats"].firstMatch
+        XCTAssertTrue(action.waitForExistence(timeout: 8), "Stats should open separately from Recap.")
+        action.tap()
+        XCTAssertTrue(app.navigationBars["Stats"].waitForExistence(timeout: 5), app.debugDescription)
+    }
+
+    private func stat(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)["achievements.stats.\(identifier)"].firstMatch
+    }
+
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
+        for _ in 0..<5 where !element.isHittable { app.swipeUp() }
+    }
+
+    private func assertValue(_ value: String, on row: XCUIElement) {
+        XCTAssertTrue(row.exists, row.debugDescription)
+        XCTAssertTrue(row.value as? String == value || row.label.contains(value) || row.staticTexts[value].exists,
+                      row.debugDescription)
+    }
+
+    private func assertAuthenticatedReads(_ receipt: Receipt, routes: [String]) {
+        XCTAssertEqual(receipt.statsReads.map(\.route).sorted(), routes.sorted())
+        XCTAssertTrue(receipt.statsReads.allSatisfy { $0.profile == "viewer" && $0.method == "GET" })
+        XCTAssertTrue(receipt.writes.isEmpty)
+    }
+
+    private func waitForReads(_ count: Int, at root: URL, released: Bool = false) async throws -> Receipt {
+        let deadline = ContinuousClock.now + .seconds(8)
+        repeat {
+            let (data, _) = try await URLSession.shared.data(from: root.appending(path: "fixture/state"))
+            let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+            if receipt.statsReads.count == count && (!released || receipt.statsFinished) { return receipt }
+            try await Task.sleep(for: .milliseconds(100))
+        } while ContinuousClock.now < deadline
+        throw URLError(.timedOut)
+    }
+}
+
+@MainActor
 final class AchievementQuestUITests: XCTestCase {
     // Open the row and validate the daily/weekly list described by the Flutter
     // achievements panel test and the Achievement Badges contract fake.
