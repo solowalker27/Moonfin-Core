@@ -56,7 +56,7 @@ struct VideoPlaybackTimeLayout: Equatable {
 }
 
 enum VideoTimelineStoryboardMode: String, CaseIterable, Identifiable {
-    case single, strip
+    case single, strip, full
 
     var id: Self { self }
 
@@ -64,6 +64,7 @@ enum VideoTimelineStoryboardMode: String, CaseIterable, Identifiable {
         switch self {
         case .single: LocalizedStringResource("Single Thumbnail")
         case .strip: LocalizedStringResource("Filmstrip")
+        case .full: LocalizedStringResource("Full Screen")
         }
     }
 }
@@ -97,6 +98,17 @@ struct VideoTimelineStoryboardStripSlot: Identifiable {
 enum VideoTimelineStoryboardGeometry {
     static let stripOverflow: CGFloat = 16
     static let maxStripNeighborsPerSide = 4
+
+    static func fullPictureFrame(in bounds: CGRect, pictureSize: CGSize) -> CGRect? {
+        guard bounds.minX.isFinite, bounds.minY.isFinite, bounds.width.isFinite, bounds.height.isFinite,
+              bounds.width > 0, bounds.height > 0, pictureSize.width.isFinite, pictureSize.height.isFinite,
+              pictureSize.width > 0, pictureSize.height > 0 else { return nil }
+        let scale = min(bounds.width / pictureSize.width, bounds.height / pictureSize.height)
+        let width = pictureSize.width * scale
+        let height = pictureSize.height * scale
+        guard width.isFinite, height.isFinite, width > 0, height > 0 else { return nil }
+        return CGRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2, width: width, height: height)
+    }
 
     static func frame(trackWidth: CGFloat, availableHeight: CGFloat, imageAspect: CGFloat,
                       seekFraction: Double, preferences: VideoTimelineStoryboardPreferences) -> CGRect? {

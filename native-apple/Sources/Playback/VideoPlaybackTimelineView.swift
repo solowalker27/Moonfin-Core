@@ -23,6 +23,37 @@ struct VideoTimelineStoryboardSource {
     let filmstrip: ([Double]) async -> [Double: CGImage]
 }
 
+struct VideoTimelineFullStoryboardFrame {
+    let scope: UUID
+    let image: CGImage
+    let scrubID: UUID?
+
+    func canPresent(on scope: UUID?, whileDragging: Bool) -> Bool { whileDragging && self.scope == scope }
+}
+
+struct VideoTimelineFullStoryboardCover: View {
+    let image: CGImage
+    let onVisible: () -> Void
+
+    var body: some View {
+        GeometryReader { geometry in
+            if let picture = VideoTimelineStoryboardGeometry.fullPictureFrame(
+                in: CGRect(origin: .zero, size: geometry.size),
+                pictureSize: CGSize(width: image.width, height: image.height)
+            ) {
+                Color.black.accessibilityHidden(true)
+                Image(image, scale: 1, label: Text("Seek Preview"))
+                    .resizable()
+                    .frame(width: picture.width, height: picture.height)
+                    .position(x: picture.midX, y: picture.midY)
+                    .accessibilityIdentifier("playback.videoTimeline.storyboard.full")
+                    .onAppear(perform: onVisible)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
 struct VideoTimelineScrubActions {
     let begin: () -> UUID?
     let previewReady: (UUID) -> Void
@@ -38,6 +69,7 @@ struct VideoPlaybackTimelineOverlay: View {
     let seek: (Double) async -> Void
     var storyboard: VideoTimelineStoryboardSource? = nil
     var scrubActions: VideoTimelineScrubActions? = nil
+    var fullStoryboard: Binding<VideoTimelineFullStoryboardFrame?>? = nil
     let onInteraction: (PlaybackSurfaceInteraction) -> Void
 
     var body: some View {
@@ -52,6 +84,7 @@ struct VideoPlaybackTimelineOverlay: View {
                 let width = isWide ? max(144, sideLane - 16) : geometry.size.width - 32
                 VideoPlaybackTimelineView(layout: layout, sample: sample, seek: seek, storyboard: storyboard,
                                           scrubActions: layout.pauseWhileScrubbing ? scrubActions : nil,
+                                          fullStoryboard: fullStoryboard,
                                           previewAreaHeight: geometry.size.height - topInset - bottomReserve,
                                           onInteraction: onInteraction)
                     .frame(width: max(1, min(width, 460)))
@@ -64,6 +97,11 @@ struct VideoPlaybackTimelineOverlay: View {
 }
 
 private struct VideoPlaybackTimelineView: View {
+    private struct StoryboardLoad: Hashable {
+        let request: VideoTimelineStoryboardRequest?
+        let fullScreen: Bool
+    }
+
     private static let trackInset: CGFloat = 16
     @Environment(\.locale) private var locale
     @Environment(\.layoutDirection) private var layoutDirection
@@ -79,6 +117,7 @@ private struct VideoPlaybackTimelineView: View {
     let seek: (Double) async -> Void
     let storyboard: VideoTimelineStoryboardSource?
     let scrubActions: VideoTimelineScrubActions?
+    let fullStoryboard: Binding<VideoTimelineFullStoryboardFrame?>?
     let previewAreaHeight: CGFloat
     let onInteraction: (PlaybackSurfaceInteraction) -> Void
 
@@ -87,20 +126,31 @@ private struct VideoPlaybackTimelineView: View {
             if let current = sample() {
                 let request = VideoTimelineStoryboardRequest(scope: storyboard?.scope, isEditing: isEditing,
                                                              position: target, range: current.seekRange)
+                let fullScreen = layout.storyboard.mode == .full && fullStoryboard != nil
                 card(current, at: context.date)
-                    .overlay { storyboardPreview(for: request, timeline: current) }
-                    .task(id: request) {
+                    .overlay {
+                        if !fullScreen { storyboardPreview(for: request, timeline: current) }
+                    }
+                    .task(id: StoryboardLoad(request: request, fullScreen: fullScreen)) {
                         guard let request, let storyboard else {
-                            storyboardFrame = nil
+                            clearStoryboard()
                             return
                         }
+                        if fullScreen { storyboardFrame = nil }
+                        else if fullStoryboard?.wrappedValue != nil { fullStoryboard?.wrappedValue = nil }
                         do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
                         let image = await storyboard.thumbnail(request.position)
                         guard !Task.isCancelled, isEditing else { return }
-                        storyboardFrame = image.map { (request, $0) }
+                        if fullScreen {
+                            fullStoryboard?.wrappedValue = image.map {
+                                VideoTimelineFullStoryboardFrame(scope: request.scope, image: $0, scrubID: scrubID)
+                            }
+                        } else {
+                            storyboardFrame = image.map { (request, $0) }
+                        }
                     }
                     .onDisappear {
-                        storyboardFrame = nil
+                        clearStoryboard()
                         if isEditing {
                             isEditing = false
                             target = nil
@@ -216,10 +266,15 @@ private struct VideoPlaybackTimelineView: View {
         if active {
             scrubID = scrubActions?.begin()
         } else {
-            storyboardFrame = nil
+            clearStoryboard()
             if target == nil { cancelScrub() }
             else { seekToTarget() }
         }
+    }
+
+    private func clearStoryboard() {
+        storyboardFrame = nil
+        if fullStoryboard?.wrappedValue != nil { fullStoryboard?.wrappedValue = nil }
     }
 
     private func cancelScrub() {
@@ -338,14 +393,16 @@ struct VideoPlaybackTimeSettingsView: View {
             }
             .pickerStyle(.menu)
             .accessibilityIdentifier("settings.videoTimeline.storyboard.mode")
-            storyboardPercentage(LocalizedStringResource("Preview Size"), value: selection(\.storyboard.sizePercent),
-                                 range: VideoTimelineStoryboardPreferences.sizeRange,
-                                 identifier: "settings.videoTimeline.storyboard.size")
-            storyboardPercentage(LocalizedStringResource("Distance From Seekbar"), value: selection(\.storyboard.distancePercent),
-                                 range: VideoTimelineStoryboardPreferences.distanceRange,
-                                 identifier: "settings.videoTimeline.storyboard.distance")
-            Toggle("Follow Scrub Position", isOn: selection(\.storyboard.followsPosition))
-                .accessibilityIdentifier("settings.videoTimeline.storyboard.follow")
+            if selection(\.storyboard.mode).wrappedValue != .full {
+                storyboardPercentage(LocalizedStringResource("Preview Size"), value: selection(\.storyboard.sizePercent),
+                                     range: VideoTimelineStoryboardPreferences.sizeRange,
+                                     identifier: "settings.videoTimeline.storyboard.size")
+                storyboardPercentage(LocalizedStringResource("Distance From Seekbar"), value: selection(\.storyboard.distancePercent),
+                                     range: VideoTimelineStoryboardPreferences.distanceRange,
+                                     identifier: "settings.videoTimeline.storyboard.distance")
+                Toggle("Follow Scrub Position", isOn: selection(\.storyboard.followsPosition))
+                    .accessibilityIdentifier("settings.videoTimeline.storyboard.follow")
+            }
         }
     }
 

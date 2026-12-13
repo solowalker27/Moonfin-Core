@@ -5535,7 +5535,7 @@ final class SiloPlaybackUITests: XCTestCase {
             XCTAssertGreaterThan(try storyboardPreviewColors(frame, in: initialRegion, window: app.frame).green, 150,
                                  "Both snapshots must show the actual green sprite during the held scrub.")
         }
-        XCTAssertGreaterThan(try greenSiloStoryboardBounds(original.early, window: app.frame).midX, app.frame.midX + 15,
+        XCTAssertGreaterThan(try siloStoryboardBounds(original.early, window: app.frame).midX, app.frame.midX + 15,
                              "The default preview should follow the thumb to the right.")
         XCTAssertLessThanOrEqual(abs(try videoFrameBrightness(original.early) - videoFrameBrightness(original.late)), 2,
                                  "The continuously changing HLS picture must freeze during the held preview.")
@@ -5718,14 +5718,14 @@ final class SiloPlaybackUITests: XCTestCase {
         XCTAssertTrue(slider.waitForExistence(timeout: 12), app.debugDescription)
         let track = slider.frame
         let hold = try await holdSiloInlineStoryboard(in: app, at: address, file: "fixture-file", startOfWindow: 81, target: 0.79)
-        let tile = try greenSiloStoryboardBounds(hold.early, window: app.frame)
+        let tile = try siloStoryboardBounds(hold.early, window: app.frame)
         XCTAssertEqual(tile.midX, track.midX, accuracy: 7, "The tile should be centered even while the scrub thumb is far right.")
         let expectedWidth = track.width * (0.5 + CGFloat(selectedSize - 10) / 90 * 1.5) / 2
         XCTAssertEqual(tile.width, expectedWidth, accuracy: 12, "The chosen larger size should visibly enlarge the tile.")
         XCTAssertLessThanOrEqual(tile.width, track.width + 5, "The tile must fit the seek track.")
         XCTAssertGreaterThan(tile.minY, track.maxY + 55, "The tile should move farther from the seekbar.")
         XCTAssertLessThanOrEqual(tile.maxY, app.frame.maxY)
-        let laterTile = try greenSiloStoryboardBounds(hold.late, window: app.frame)
+        let laterTile = try siloStoryboardBounds(hold.late, window: app.frame)
         XCTAssertEqual(laterTile.midX, tile.midX, accuracy: 4)
         XCTAssertLessThanOrEqual(abs(try videoFrameBrightness(hold.early, sampleX: 0.08)
                                       - videoFrameBrightness(hold.late, sampleX: 0.08)), 2)
@@ -5843,7 +5843,106 @@ final class SiloPlaybackUITests: XCTestCase {
     }
 
     @MainActor
-    private func greenSiloStoryboardBounds(_ frame: CGImage, window: CGRect) throws -> CGRect {
+    func testSiloStoryboardFullScreenUsesThePictureBoundsAndClearsOnReleaseAndEditionChange() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_STORYBOARD_FULL_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run the chapter fixture with --storyboards --capture-device.")
+        }
+        continueAfterFailure = false
+        let app = signIntoCredentialFixture(at: address)
+        tap(app.descendants(matching: .any)["silo.accountMenu"].firstMatch)
+        tap(app.buttons["silo.playback.settings"])
+        let settings = app.buttons["settings.playback.videoTimeline"]
+        for _ in 0..<5 where !settings.isHittable { app.swipeUp() }
+        tap(settings)
+        let enable = app.switches["settings.videoTimeline.enabled"]
+        XCTAssertTrue(enable.waitForExistence(timeout: 8))
+        if enable.value as? String != "1" {
+            let control = enable.switches.firstMatch
+            if control.exists && control.isHittable { control.tap() }
+            else { enable.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap() }
+        }
+        let expectedEnabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "1"), object: enable)
+        let enabled = await XCTWaiter.fulfillment(of: [expectedEnabled], timeout: 5)
+        XCTAssertEqual(enabled, .completed)
+        tap(app.buttons["settings.videoTimeline.storyboard.mode"])
+        let fullScreen = app.buttons["Full Screen"]
+        XCTAssertTrue(fullScreen.waitForExistence(timeout: 6), "The Silo timeline needs the Full Screen storyboard mode.")
+        tap(fullScreen)
+        XCTAssertEqual(app.switches["settings.videoTimeline.pauseWhileScrubbing"].value as? String, "1")
+        XCTAssertFalse(app.sliders["settings.videoTimeline.storyboard.size"].exists)
+        XCTAssertFalse(app.switches["settings.videoTimeline.storyboard.follow"].exists)
+        tap(app.navigationBars["Video Timeline"].buttons.firstMatch)
+        tap(app.navigationBars["Playback Settings"].buttons["Done"])
+
+        struct Receipt: Decodable {
+            struct Progress: Decodable { let paused: Bool }
+            let manifests: [String]
+            let progress: [Progress]
+        }
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appending(path: "fixture/storyboards"))
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func checkPicture(_ image: CGImage, color: SiloStoryboardPrimaryColor) throws {
+            let window = app.frame
+            // AVKit dims a paused picture under its native transport controls.
+            let picture = try siloStoryboardBounds(image, window: window, color: color, minimumIntensity: 100)
+            XCTAssertEqual(picture.minX, window.minX, accuracy: 5, "The preview should reach the left edge of the picture.")
+            XCTAssertEqual(picture.maxX, window.maxX, accuracy: 5, "The preview should reach the right edge of the picture.")
+            XCTAssertEqual(picture.height, window.width * 68 / 120, accuracy: 7, "Fit should preserve the actual sprite’s aspect ratio.")
+            XCTAssertEqual(picture.midY, window.midY, accuracy: 6, "The preview should be centered on the full video surface.")
+        }
+        func checkReleased() throws {
+            XCTAssertTrue(app.images["playback.videoTimeline.storyboard.full"].waitForNonExistence(timeout: 6))
+            let screenshot = try XCTUnwrap(XCUIScreen.main.screenshot().image.cgImage)
+            let colors = try storyboardPreviewColors(screenshot, in: app.frame, window: app.frame, minimumIntensity: 100)
+            XCTAssertLessThan(colors.green, 25, "Release must remove the full picture cover.")
+            XCTAssertLessThan(colors.blue, 25, "Release must not leave an old edition cover.")
+        }
+
+        tap(app.buttons["silo.library.1"])
+        tap(app.buttons["silo.title.movie-fixture"])
+        tap(app.buttons["silo.play"])
+        let slider = app.sliders["playback.videoTimeline.slider"]
+        XCTAssertTrue(slider.waitForExistence(timeout: 12), app.debugDescription)
+        let nativePause = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", "Play/Pause", "Pause")).firstMatch
+        if !nativePause.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.6)).tap() }
+        XCTAssertTrue(nativePause.waitForExistence(timeout: 6) && nativePause.isHittable)
+        let before = try await receipt()
+        let original = try await holdSiloInlineStoryboard(in: app, at: address, file: "fixture-file", startOfWindow: 81, target: 0.62)
+        try checkPicture(original.early, color: .green)
+        try checkPicture(original.late, color: .green)
+        try checkReleased()
+        let after = try await receipt()
+        XCTAssertFalse(after.progress.dropFirst(before.progress.count).contains(where: \.paused))
+        if !nativePause.exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.6)).tap() }
+        XCTAssertTrue(nativePause.waitForExistence(timeout: 5) && nativePause.isHittable)
+        nativePause.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+
+        tap(app.buttons["silo.playback.quality"])
+        tap(app.buttons["4 Mbps"])
+        XCTAssertTrue(slider.wait(for: \.isEnabled, toEqual: true, timeout: 15))
+        XCTAssertFalse(app.images["playback.videoTimeline.storyboard.full"].exists)
+        let replacement = try await holdSiloInlineStoryboard(in: app, at: address, file: "chapter-alternate", startOfWindow: 85, target: 0.88)
+        try checkPicture(replacement.early, color: .blue)
+        try checkPicture(replacement.late, color: .blue)
+        XCTAssertLessThan(try storyboardPreviewColors(replacement.late, in: app.frame, window: app.frame,
+                                                      minimumIntensity: 100).green, 25)
+        try checkReleased()
+        let result = try await receipt()
+        XCTAssertTrue(result.manifests.contains("fixture-file"))
+        XCTAssertEqual(result.manifests.last, "chapter-alternate")
+        let nativePlay = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", "Play/Pause", "Play")).firstMatch
+        if !nativePlay.exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.6)).tap() }
+        XCTAssertTrue(nativePlay.waitForExistence(timeout: 5), "The native player should remain paused after releasing the alternate preview.")
+    }
+
+    private enum SiloStoryboardPrimaryColor: Int { case green = 1, blue = 2 }
+
+    @MainActor
+    private func siloStoryboardBounds(_ frame: CGImage, window: CGRect,
+                                      color: SiloStoryboardPrimaryColor = .green, minimumIntensity: UInt8 = 150) throws -> CGRect {
         let width = 160
         let height = max(1, Int(Double(width) * Double(frame.height) / Double(frame.width)))
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
@@ -5859,7 +5958,7 @@ final class SiloPlaybackUITests: XCTestCase {
         XCTAssertTrue(drawn)
         var minX = width, minY = height, maxX = -1, maxY = -1
         for index in stride(from: 0, to: pixels.count, by: 4) where
-            pixels[index + 1] > 150 && pixels[index] < 80 && pixels[index + 2] < 80 {
+            pixels[index + color.rawValue] > minimumIntensity && pixels[index] < 80 && pixels[index + 3 - color.rawValue] < 80 {
             let x = (index / 4) % width
             let y = (index / 4) / width
             minX = min(minX, x)
@@ -5867,8 +5966,8 @@ final class SiloPlaybackUITests: XCTestCase {
             maxX = max(maxX, x)
             maxY = max(maxY, y)
         }
-        XCTAssertGreaterThan(maxX, minX, "No green tile was captured during the held drag.")
-        XCTAssertGreaterThan(maxY, minY, "No green tile was captured during the held drag.")
+        XCTAssertGreaterThan(maxX, minX, "The expected sprite was absent from the held-drag capture.")
+        XCTAssertGreaterThan(maxY, minY, "The expected sprite was absent from the held-drag capture.")
         let xScale = window.width / CGFloat(width)
         let yScale = window.height / CGFloat(height)
         return CGRect(x: window.minX + CGFloat(minX) * xScale, y: window.minY + CGFloat(minY) * yScale,
@@ -5945,7 +6044,8 @@ final class SiloPlaybackUITests: XCTestCase {
     }
 
     @MainActor
-    private func storyboardPreviewColors(_ frame: CGImage, in region: CGRect, window: CGRect) throws -> (green: Int, blue: Int) {
+    private func storyboardPreviewColors(_ frame: CGImage, in region: CGRect, window: CGRect,
+                                        minimumIntensity: UInt8 = 150) throws -> (green: Int, blue: Int) {
         let scaleX = Double(frame.width) / window.width
         let scaleY = Double(frame.height) / window.height
         let crop = try XCTUnwrap(frame.cropping(to: CGRect(
@@ -5969,8 +6069,8 @@ final class SiloPlaybackUITests: XCTestCase {
             let red = pixels[index]
             let green = pixels[index + 1]
             let blue = pixels[index + 2]
-            if green > 150, red < 80, blue < 80 { result.green += 1 }
-            if blue > 150, red < 80, green < 80 { result.blue += 1 }
+            if green > minimumIntensity, red < 80, blue < 80 { result.green += 1 }
+            if blue > minimumIntensity, red < 80, green < 80 { result.blue += 1 }
         }
         return result
     }

@@ -428,7 +428,7 @@ final class PlaybackNavigationTests: XCTestCase {
     func testStoryboardFilmstripIsProfileLocalAndSingleIsTheLegacyDefault() {
         let saved = Data("""
         {"family":{"enabled":"true","pauseWhileScrubbing":"false","storyboardSizePercent":"60", "storyboardDistancePercent":"25", "storyboardFollowsPosition":"false"},
-         "guest":{"enabled":"true","storyboardMode":"full"}}
+         "guest":{"enabled":"true","storyboardMode":"future"}}
         """.utf8)
         var preferences = VideoPlaybackTimePreferences(data: saved)
         let previous = preferences.layout(for: "family")
@@ -444,6 +444,62 @@ final class PlaybackNavigationTests: XCTestCase {
         XCTAssertEqual(restored.layout(for: "family").storyboard.sizePercent, 60)
         XCTAssertFalse(restored.layout(for: "family").storyboard.followsPosition)
         XCTAssertFalse(restored.layout(for: "family").pauseWhileScrubbing)
+    }
+
+
+    func testFullStoryboardPreservesPictureAspectAtPortraitAndLandscapeEdges() throws {
+        let portrait = CGRect(x: 13, y: 24, width: 390, height: 844)
+        let tile = CGSize(width: 120, height: 68)
+        let fitted = try XCTUnwrap(VideoTimelineStoryboardGeometry.fullPictureFrame(in: portrait, pictureSize: tile))
+        XCTAssertEqual(fitted.minX, portrait.minX, accuracy: 0.01)
+        XCTAssertEqual(fitted.maxX, portrait.maxX, accuracy: 0.01)
+        XCTAssertEqual(fitted.midY, portrait.midY, accuracy: 0.01)
+        XCTAssertEqual(fitted.height, 221, accuracy: 0.01)
+
+        let landscape = CGRect(x: 30, y: 12, width: 844, height: 390)
+        let wide = try XCTUnwrap(VideoTimelineStoryboardGeometry.fullPictureFrame(in: landscape, pictureSize: tile))
+        XCTAssertEqual(wide.minY, landscape.minY, accuracy: 0.01)
+        XCTAssertEqual(wide.maxY, landscape.maxY, accuracy: 0.01)
+        XCTAssertEqual(wide.midX, landscape.midX, accuracy: 0.01)
+        XCTAssertEqual(wide.width / wide.height, 120 / 68, accuracy: 0.001)
+        XCTAssertNil(VideoTimelineStoryboardGeometry.fullPictureFrame(in: .zero, pictureSize: tile))
+        XCTAssertNil(VideoTimelineStoryboardGeometry.fullPictureFrame(in: portrait, pictureSize: .zero))
+    }
+
+    func testFullStoryboardCoverRejectsReleasedOrRetiredScope() throws {
+        let scope = UUID()
+        let token = UUID()
+        let context = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+                                              bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let frame = VideoTimelineFullStoryboardFrame(scope: scope, image: try XCTUnwrap(context.makeImage()), scrubID: token)
+        XCTAssertTrue(frame.canPresent(on: scope, whileDragging: true))
+        XCTAssertEqual(frame.scrubID, token)
+        XCTAssertFalse(frame.canPresent(on: scope, whileDragging: false))
+        XCTAssertFalse(frame.canPresent(on: UUID(), whileDragging: true))
+        XCTAssertFalse(frame.canPresent(on: nil, whileDragging: true))
+    }
+
+    func testFullStoryboardModeStaysLocalAndKeepsCompactLayoutChoices() {
+        let legacy = Data("""
+        {"family":{"enabled":"true","pauseWhileScrubbing":"false","storyboardMode":"strip",
+                   "storyboardSizePercent":"70","storyboardDistancePercent":"25","storyboardFollowsPosition":"false"},
+         "guest":{"enabled":"true"}}
+        """.utf8)
+        var preferences = VideoPlaybackTimePreferences(data: legacy)
+        let original = preferences.layout(for: "family")
+        var full = original
+        full.storyboard.mode = .full
+        XCTAssertEqual(MoonbaseVideoTimeChoices(layout: full), MoonbaseVideoTimeChoices(layout: original))
+        preferences.set(full, for: "family")
+        var restored = VideoPlaybackTimePreferences(data: preferences.data)
+        var compact = restored.layout(for: "family")
+        XCTAssertEqual(compact, full)
+        XCTAssertEqual(restored.layout(for: "guest").storyboard.mode, .single)
+        XCTAssertTrue(restored.layout(for: "guest").pauseWhileScrubbing)
+        compact.storyboard.mode = .strip
+        restored.set(compact, for: "family")
+        XCTAssertEqual(VideoPlaybackTimePreferences(data: restored.data).layout(for: "family"), original)
     }
 
 }

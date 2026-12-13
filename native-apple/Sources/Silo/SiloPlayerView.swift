@@ -311,6 +311,7 @@ private struct SiloPlayerView: View {
     @State private var transportStatus: AVPlayer.TimeControlStatus = .paused
     @State private var isTimelineDragging = false
     @State private var timelineScrub: (intent: SiloTimelineScrubHold, item: AVPlayerItem, isHolding: Bool)?
+    @State private var fullStoryboardFrame: VideoTimelineFullStoryboardFrame?
     @State private var chapterChoices: (planID: UUID, chapters: [PlaybackChapter])?
     @State private var chapterSelection: ChapterSelection?
     @State private var localSeekError: String?
@@ -765,6 +766,7 @@ private struct SiloPlayerView: View {
         .onChange(of: activePlan?.subtitleRevision) { _, current in
             chapterSelection = nil
             if let timelineScrub, timelineScrub.intent.planID != current { self.timelineScrub = nil }
+            if let fullStoryboardFrame, fullStoryboardFrame.scope != current { self.fullStoryboardFrame = nil }
         }
         .onChange(of: canAdjustPrimarySubtitleDelay) { _, available in
             if !available { showsPrimarySubtitleDelay = false }
@@ -927,11 +929,18 @@ private struct SiloPlayerView: View {
         TVVideoPlaybackSurface(player: player, speeds: offersVideoSpeed ? videoSpeedOptions : [],
                                selectedSpeed: videoSpeed, onSelectSpeed: selectVideoSpeed)
         #else
-        VideoPlayer(player: player)
-            .simultaneousGesture(TapGesture().onEnded {
-                if keepsPlayerActionsVisible { actionChrome.reveal() }
-                else { actionChrome.toggle() }
-            })
+        VideoPlayer(player: player) {
+            if let fullStoryboardFrame,
+               fullStoryboardFrame.canPresent(on: activePlan?.subtitleRevision, whileDragging: isTimelineDragging && canUseVideoTimeline) {
+                VideoTimelineFullStoryboardCover(image: fullStoryboardFrame.image) {
+                    if let scrubID = fullStoryboardFrame.scrubID { holdTimelineScrub(scrubID) }
+                }
+            }
+        }
+        .simultaneousGesture(TapGesture().onEnded {
+            if keepsPlayerActionsVisible { actionChrome.reveal() }
+            else { actionChrome.toggle() }
+        })
         #endif
     }
 
@@ -1010,7 +1019,8 @@ private struct SiloPlayerView: View {
         VideoPlaybackTimelineOverlay(accountID: automationScope,
                                      isVisible: showsPlayerActions && canUseVideoTimeline && !showsPrimarySubtitleDelay,
                                      sample: { videoTimelineSample() }, seek: seekFromVideoTimeline,
-                                     storyboard: inlineStoryboardSource, scrubActions: timelineScrubActions) { interaction in
+                                     storyboard: inlineStoryboardSource, scrubActions: timelineScrubActions,
+                                     fullStoryboard: $fullStoryboardFrame) { interaction in
             if case .drag(let active) = interaction { isTimelineDragging = active }
             actionChrome.reveal()
         }
