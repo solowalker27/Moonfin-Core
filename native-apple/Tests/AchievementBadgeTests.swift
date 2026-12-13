@@ -3,6 +3,152 @@ import XCTest
 @testable import MoonfinNative
 
 final class AchievementBadgeTests: XCTestCase {
+    func testShopUsesOnlyTheCatalogAndExactActiveProfilesPowerUps() async throws {
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertNil(request.url?.query)
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+            switch request.url?.path {
+            case "/media/Plugins/AchievementBadges/shop/catalog":
+                return Data(Self.shopCatalogJSON.utf8)
+            case "/media/Plugins/AchievementBadges/users/user1/powerups":
+                return Data(Self.shopInventoryJSON.utf8)
+            default:
+                XCTFail("Unexpected achievement shop read.")
+                throw MediaServerError.invalidURL
+            }
+        }
+        let snapshot = await jellyfin.shop(includesCatalog: true)
+        XCTAssertEqual(snapshot.catalog?.items.map(\.id), ["pack", "xp", "freeze"])
+        XCTAssertEqual(snapshot.catalog?.items.first?.type, .xpBoost)
+        XCTAssertEqual(snapshot.catalog?.items.first?.bundleSize, 3)
+        XCTAssertEqual(snapshot.inventory?.balance, 160)
+        XCTAssertEqual(snapshot.inventory?.slots.first?.count, 2)
+        XCTAssertThrowsError(try client(.emby).request(.shopCatalog))
+        XCTAssertThrowsError(try client(.plex).request(.powerUpInventory))
+        XCTAssertThrowsError(try client(.jellyfin, token: "").request(.shopCatalog))
+        XCTAssertThrowsError(try client(.jellyfin, userID: "").request(.powerUpInventory))
+    }
+
+    func testPurchaseSendsTheExactItemAndUsesOnlyAnAuthoritativeReceipt() async throws {
+        var jellyfin = client(.jellyfin)
+        jellyfin.shopPurchaseTransport = { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.path, "/media/Plugins/AchievementBadges/users/user1/shop/purchase")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+            XCTAssertNil(request.url?.query)
+            let payload = try JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: String]
+            XCTAssertEqual(payload, ["ItemId": "pack"])
+            let response = try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(request.url), statusCode: 200,
+                                                       httpVersion: nil, headerFields: nil))
+            return (Data(Self.shopPurchaseJSON.utf8), response)
+        }
+        let result = await jellyfin.purchasePowerUp("pack")
+        guard case .purchased(let receipt) = result else { return XCTFail("Missing successful purchase receipt.") }
+        XCTAssertEqual(receipt.balance, 30)
+        XCTAssertEqual(receipt.inventoryAfter, 5)
+        XCTAssertThrowsError(try jellyfin.request(.purchasePowerUp("")))
+        XCTAssertThrowsError(try client(.emby).request(.purchasePowerUp("pack")))
+        XCTAssertThrowsError(try client(.jellyfin, token: "").request(.purchasePowerUp("pack")))
+
+        for status in [400, 404, 200] {
+            jellyfin.shopPurchaseTransport = { request in
+                let response = try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(request.url), statusCode: status,
+                                                           httpVersion: nil, headerFields: nil))
+                return (Data(#"{"Message":"Not enough score."}"#.utf8), response)
+            }
+            switch (status, await jellyfin.purchasePowerUp("pack")) {
+            case (400, .refused("Not enough score.")), (404, .unavailable), (200, .failed): break
+            default: XCTFail("Unexpected result for HTTP \(status).")
+            }
+        }
+    }
+
+    @MainActor
+    func testShopChecksAllowanceAndRejectsDuplicatesAndRetiredResults() async throws {
+        let snapshot = try shopSnapshot()
+        let state = AchievementShopState()
+        await state.load(includesCatalog: true, isCurrent: { true }) { snapshot }
+        let pack = try XCTUnwrap(state.catalog?.items.first)
+        let freeze = try XCTUnwrap(state.catalog?.items.last)
+        XCTAssertEqual(state.availability(for: pack), .available)
+        XCTAssertEqual(state.availability(for: freeze), .inventoryFull)
+        await state.buy(freeze, isCurrent: { true }) { _ in
+            XCTFail("Full stock cannot start a purchase.")
+            return .failed
+        }
+        let receipt = try decode(AchievementShopPurchaseReceipt.self, Self.shopPurchaseJSON)
+        let started = AsyncStream<Void>.makeStream()
+        let reply = AsyncStream<AchievementShopPurchaseResult>.makeStream()
+        var isCurrent = true
+        let outstanding = Task {
+            await state.buy(pack, isCurrent: { isCurrent }) { _ in
+                started.continuation.yield(())
+                return await reply.stream.first(where: { _ in true }) ?? .failed
+            }
+        }
+        for await _ in started.stream { break }
+        XCTAssertEqual(state.pendingItemID, pack.id)
+        await state.buy(pack, isCurrent: { true }) { _ in
+            XCTFail("A duplicate cannot start while the first purchase is outstanding.")
+            return .failed
+        }
+        isCurrent = false
+        reply.continuation.yield(.purchased(receipt))
+        reply.continuation.finish()
+        started.continuation.finish()
+        await outstanding.value
+        XCTAssertEqual(state.inventory?.balance, 160)
+        isCurrent = true
+        await state.buy(pack, isCurrent: { isCurrent }) { _ in .purchased(receipt) }
+        XCTAssertEqual(state.inventory?.balance, 30)
+        XCTAssertEqual(state.inventory?.slots.first?.count, 5)
+        XCTAssertEqual(state.availability(for: pack), .insufficientScore)
+    }
+
+    @MainActor
+    func testUnconfirmedPurchaseNeedsAFreshInventoryBeforeRetrying() async throws {
+        let snapshot = try shopSnapshot()
+        let state = AchievementShopState()
+        await state.load(includesCatalog: true, isCurrent: { true }) { snapshot }
+        let pack = try XCTUnwrap(state.catalog?.items.first)
+        await state.buy(pack, isCurrent: { true }) { _ in .failed }
+        XCTAssertEqual(state.inventory?.balance, 160)
+        XCTAssertEqual(state.availability(for: pack), .unavailable)
+        await state.buy(pack, isCurrent: { true }) { _ in
+            XCTFail("An uncertain response requires an inventory reload before another purchase.")
+            return .failed
+        }
+        await state.load(includesCatalog: true, isCurrent: { true }) { snapshot }
+        await state.buy(pack, isCurrent: { true }) { _ in .refused("Not enough score.") }
+        XCTAssertEqual(state.inventory?.balance, 160)
+        XCTAssertEqual(state.issue, .refused("Not enough score."))
+    }
+
+    private static let shopCatalogJSON = """
+        {"PowerUps":[
+          {"Id":"pack","Type":"XpBoost","BundleSize":3,"PriceScore":130},
+          {"Id":"xp","Type":0,"BundleSize":1,"PriceScore":50},
+          {"Id":"freeze","Type":"StreakFreeze","BundleSize":1,"PriceScore":100},
+          {"Id":"invalid","Type":"Unknown","BundleSize":1,"PriceScore":10},
+          {"Id":"pack","Type":"XpBoost","BundleSize":3,"PriceScore":130} ],
+         "Cosmetics":[{"Id":"avatar-crown","Kind":"Avatar","PriceScore":80}]}
+        """
+    private static let shopInventoryJSON = """
+        {"ScoreBank":160,"Inventory":[
+          {"Type":"XpBoost","Count":2,"Active":false},
+          {"Type":"DoubleCredit","Count":20,"Active":false},
+          {"Type":"StreakFreeze","Count":1,"Active":true}]}
+        """
+    private static let shopPurchaseJSON = #"{"Success":true,"ScoreBalanceAfter":30,"PowerUpInventoryAfter":5}"#
+
+    private func shopSnapshot() throws -> AchievementShopSnapshot {
+        AchievementShopSnapshot(inventory: try decode(AchievementPowerUpInventory.self, Self.shopInventoryJSON),
+                                catalog: try decode(AchievementShopCatalog.self, Self.shopCatalogJSON))
+    }
+
     // test/data/services/achievements_service_test.dart validates independent
     // records, watch-clock and server routes and prevents the private read.
     func testStatsReadsExactActiveProfileRoutesAndEnforcesPrivacyBeforeSending() async throws {

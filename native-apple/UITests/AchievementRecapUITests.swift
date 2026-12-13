@@ -29,6 +29,131 @@ private func openAchievements(at address: String) -> XCUIApplication {
 }
 
 @MainActor
+final class AchievementShopUITests: XCTestCase {
+    // test/ui/screens/settings/achievements_panel_test.dart buys a pack from
+    // the Loadout shop and shows the authoritative score bank afterwards.
+    func testShopShowsStockAndConfirmsOneVirtualPointPurchase() async throws {
+        let root = try fixture("READY")
+        continueAfterFailure = false
+        let app = openAchievements(at: root.absoluteString)
+        openLoadout(in: app)
+        assertValue("160 points", on: row("loadout.balance", in: app))
+        assertValue("2 held", on: row("loadout.stock.XpBoost", in: app))
+        openShop(in: app)
+        let pack = app.buttons["achievements.shop.buy.pu-xp-boost-3"].firstMatch
+        XCTAssertTrue(pack.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(pack.label.contains("XP Boost ×3"), pack.debugDescription)
+        XCTAssertTrue(pack.label.contains("130 points"), pack.debugDescription)
+        XCTAssertTrue(pack.isEnabled)
+        XCTAssertFalse(app.buttons["achievements.shop.buy.pu-double-credit-1"].firstMatch.isEnabled)
+        XCTAssertFalse(app.buttons["achievements.shop.buy.pu-streak-freeze-1"].firstMatch.isEnabled)
+        XCTAssertFalse(app.staticTexts["Fixture Crown"].exists)
+
+        pack.tap()
+        XCTAssertTrue(app.staticTexts["Buy this?"].waitForExistence(timeout: 5), app.debugDescription)
+        app.buttons["Cancel"].firstMatch.tap()
+        let cancelled = try await waitForPurchases(0, at: root)
+        XCTAssertTrue(cancelled.writes.isEmpty)
+        assertValue("160 points", on: row("shop.balance", in: app))
+
+        pack.tap()
+        let confirm = app.buttons["Confirm"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5), app.debugDescription)
+        confirm.tap()
+        _ = try await waitForPurchases(1, at: root)
+        XCTAssertFalse(pack.isEnabled, "An in-flight redemption blocks duplicate taps.")
+        let (_, response) = try await URLSession.shared.data(from: root.appending(path: "fixture/release-shop"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertTrue(app.staticTexts["30 points"].waitForExistence(timeout: 7), app.debugDescription)
+        assertValue("30 points", on: row("shop.balance", in: app))
+        XCTAssertFalse(app.buttons["achievements.shop.buy.pu-xp-boost-1"].firstMatch.isEnabled)
+        let purchased = try await waitForPurchases(1, at: root)
+        XCTAssertEqual(purchased.shopPurchases, [Purchase(itemID: "pu-xp-boost-3")])
+        XCTAssertEqual(purchased.writes, ["POST /Plugins/AchievementBadges/users/viewer/shop/purchase"])
+        XCTAssertEqual(purchased.shopReads.map(\.route).sorted(), ["catalog", "powerups", "powerups"])
+        XCTAssertTrue(purchased.shopReads.allSatisfy { $0.profile == "viewer" && $0.method == "GET" })
+        app.navigationBars["Shop"].buttons.firstMatch.tap()
+        let inventory = row("loadout.stock.XpBoost", in: app)
+        XCTAssertTrue(inventory.waitForExistence(timeout: 7), app.debugDescription)
+        assertValue("5 held", on: inventory)
+    }
+
+    func testMissingShopCatalogKeepsReadOnlyLoadoutAvailable() async throws {
+        let root = try fixture("MISSING")
+        continueAfterFailure = false
+        let app = openAchievements(at: root.absoluteString)
+        openLoadout(in: app)
+        assertValue("2 held", on: row("loadout.stock.XpBoost", in: app))
+        openShop(in: app)
+        XCTAssertTrue(app.staticTexts["Nothing for sale right now."].waitForExistence(timeout: 8), app.debugDescription)
+        let receipt = try await waitForPurchases(0, at: root)
+        XCTAssertTrue(receipt.writes.isEmpty)
+        XCTAssertEqual(receipt.shopReads.map(\.route).sorted(), ["catalog", "powerups", "powerups"])
+    }
+
+    private struct Purchase: Decodable, Equatable {
+        let itemID: String
+        enum CodingKeys: String, CodingKey { case itemID = "ItemId" }
+    }
+
+    private struct Receipt: Decodable {
+        struct Read: Decodable {
+            let profile: String
+            let route: String
+            let method: String
+        }
+
+        let shopReads: [Read]
+        let shopPurchases: [Purchase]
+        let writes: [String]
+    }
+
+    private func fixture(_ mode: String) throws -> URL {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_ACHIEVEMENT_SHOP_\(mode)_FIXTURE_URL"],
+              let root = URL(string: address), root.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Achievement Shop fixture.")
+        }
+        return root
+    }
+
+    private func openLoadout(in app: XCUIApplication) {
+        let action = app.buttons["achievements.loadout"].firstMatch
+        XCTAssertTrue(action.waitForExistence(timeout: 8), "Loadout should open from Achievements.")
+        action.tap()
+        XCTAssertTrue(row("loadout.balance", in: app).waitForExistence(timeout: 8), app.debugDescription)
+    }
+
+    private func openShop(in app: XCUIApplication) {
+        let action = app.buttons["achievements.loadout.shop"].firstMatch
+        for _ in 0..<4 where !action.isHittable { app.swipeUp() }
+        XCTAssertTrue(action.waitForExistence(timeout: 8), app.debugDescription)
+        action.tap()
+        XCTAssertTrue(row("shop.balance", in: app).waitForExistence(timeout: 8), app.debugDescription)
+    }
+
+    private func row(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)["achievements.\(identifier)"].firstMatch
+    }
+
+    private func assertValue(_ value: String, on row: XCUIElement) {
+        XCTAssertTrue(row.exists, row.debugDescription)
+        XCTAssertTrue(row.value as? String == value || row.label.contains(value) || row.staticTexts[value].exists,
+                      row.debugDescription)
+    }
+
+    private func waitForPurchases(_ count: Int, at root: URL) async throws -> Receipt {
+        let deadline = ContinuousClock.now + .seconds(8)
+        repeat {
+            let (data, _) = try await URLSession.shared.data(from: root.appending(path: "fixture/state"))
+            let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+            if receipt.shopPurchases.count == count { return receipt }
+            try await Task.sleep(for: .milliseconds(100))
+        } while ContinuousClock.now < deadline
+        throw URLError(.timedOut)
+    }
+}
+
+@MainActor
 final class AchievementStatsUITests: XCTestCase {
     // test/ui/screens/settings/achievements_panel_test.dart groups records
     // and shows server figures on a screen separate from Recap.

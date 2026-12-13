@@ -57,6 +57,16 @@ SERVER_STATS = {
     "TotalMoviesWatched": 300, "TotalSeriesCompleted": 41,
     "MostCommonBadge": "First Contact", "TotalAchievementScore": 5400,
 }
+SHOP_PATHS = {"/Plugins/AchievementBadges/shop/catalog": "catalog", USER_PATH + "/powerups": "powerups"}
+SHOP_CATALOG = {
+    "PowerUps": [
+        {"Id": "pu-xp-boost-1", "Type": "XpBoost", "BundleSize": 1, "PriceScore": 50},
+        {"Id": "pu-xp-boost-3", "Type": "XpBoost", "BundleSize": 3, "PriceScore": 130},
+        {"Id": "pu-double-credit-1", "Type": "DoubleCredit", "BundleSize": 1, "PriceScore": 75},
+        {"Id": "pu-streak-freeze-1", "Type": "StreakFreeze", "BundleSize": 1, "PriceScore": 100},
+    ],
+    "Cosmetics": [{"Id": "avatar-crown", "Kind": "Avatar", "DisplayName": "Fixture Crown", "PriceScore": 80}],
+}
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -70,9 +80,13 @@ class Fixture(BaseHTTPRequestHandler):
     weekly_used = Event()
     stats_release = Event()
     stats_finished = Event()
+    shop_release = Event()
+    shop_purchased = Event()
     reads = []
     quest_reads = []
     stats_reads = []
+    shop_reads = []
+    shop_purchases = []
     writes = []
 
     def reply(self, payload, status=200):
@@ -102,6 +116,8 @@ class Fixture(BaseHTTPRequestHandler):
             self.reply({})
         elif path in REROLL_PATHS and self.server.quests_mode in ("reroll", "reroll404"):
             self.reroll(path, route.query)
+        elif path == USER_PATH + "/shop/purchase" and self.server.shop_mode:
+            self.purchase(path, route.query)
         else:
             self.record_write()
 
@@ -120,7 +136,8 @@ class Fixture(BaseHTTPRequestHandler):
             with self.lock:
                 self.reply({"reads": self.reads, "writes": self.writes, "weekFinished": self.week_finished.is_set(),
                             "questReads": self.quest_reads, "questFinished": self.quest_finished.is_set(),
-                            "statsReads": self.stats_reads, "statsFinished": self.stats_finished.is_set()})
+                            "statsReads": self.stats_reads, "statsFinished": self.stats_finished.is_set(),
+                            "shopReads": self.shop_reads, "shopPurchases": self.shop_purchases})
         elif url.path == "/fixture/release-week":
             self.week_release.set()
             self.reply({})
@@ -132,6 +149,9 @@ class Fixture(BaseHTTPRequestHandler):
             self.reply({})
         elif url.path == "/fixture/release-stats":
             self.stats_release.set()
+            self.reply({})
+        elif url.path == "/fixture/release-shop":
+            self.shop_release.set()
             self.reply({})
         elif url.path == "/System/Info/Public":
             self.reply({"ServerName": "Achievement Recap Fixture", "Version": "12.4.0"})
@@ -150,6 +170,8 @@ class Fixture(BaseHTTPRequestHandler):
             self.quests(url.query)
         elif url.path in STAT_PATHS:
             self.stats(STAT_PATHS[url.path], url.query)
+        elif url.path in SHOP_PATHS:
+            self.shop(SHOP_PATHS[url.path], url.query)
         elif url.path == "/Users/Me":
             self.reply({"Id": "viewer", "Name": "Fixture Viewer", "Policy": {"IsAdministrator": False}})
         elif url.path.startswith(("/Users/viewer/Items", "/Users/viewer/Views", "/UserItems/Resume", "/Items", "/Shows")):
@@ -235,18 +257,58 @@ class Fixture(BaseHTTPRequestHandler):
         else:
             self.reply({}, 404)
 
+    def shop(self, route, query):
+        if query:
+            self.reply({}, 422)
+            return
+        with self.lock:
+            self.shop_reads.append({"profile": "viewer", "route": route, "method": self.command})
+        if route == "catalog" and self.server.shop_mode == "ready":
+            self.reply(SHOP_CATALOG)
+        elif route == "powerups" and self.server.shop_mode:
+            bought = self.shop_purchased.is_set()
+            self.reply({"ScoreBank": 30 if bought else 160, "Inventory": [
+                {"Type": "XpBoost", "Icon": "bolt", "Count": 5 if bought else 2, "Active": False},
+                {"Type": "DoubleCredit", "Icon": "filter_2", "Count": 20, "Active": False},
+                {"Type": "StreakFreeze", "Icon": "ac_unit", "Count": 1, "Active": True},
+            ]})
+        else:
+            self.reply({}, 404)
+
+    def purchase(self, path, query):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}")
+        with self.lock:
+            self.writes.append(f"{self.command} {path}")
+            self.shop_purchases.append(body)
+            count = len(self.shop_purchases)
+        if not self.authorized() or query or self.headers.get("Content-Type") != "application/json":
+            self.reply({}, 403)
+        elif self.server.shop_mode != "ready":
+            self.reply({}, 404)
+        elif body != {"ItemId": "pu-xp-boost-3"} or count != 1:
+            self.reply({"Message": "Not enough score."}, 400)
+        elif self.shop_release.wait(timeout=13):
+            self.shop_purchased.set()
+            self.reply({"Success": True, "ScoreBalanceAfter": 30, "PowerUpInventoryAfter": 5})
+        else:
+            self.reply({}, 503)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument("--quests", choices=("ready", "held", "disabled", "reroll", "reroll404"))
     scenario.add_argument("--stats", choices=("ready", "held", "privacy", "empty"))
+    scenario.add_argument("--shop", choices=("ready", "missing"))
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         server.quests_mode = args.quests
         server.stats_mode = args.stats
+        server.shop_mode = args.shop
         suffix = f"QUESTS_{args.quests.upper()}" if args.quests else "RECAP"
         if args.stats:
             suffix = f"STATS_{args.stats.upper()}"
+        if args.shop:
+            suffix = f"SHOP_{args.shop.upper()}"
         print(f"MOONFIN_ACHIEVEMENT_{suffix}_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

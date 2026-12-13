@@ -15,6 +15,118 @@ struct AchievementConfiguration: Decodable, Sendable {
     var showsServerStats: Bool { forcePrivacyMode != true }
 }
 
+enum AchievementPowerUp: String, CaseIterable, Decodable, Sendable {
+    case xpBoost = "XpBoost", doubleCredit = "DoubleCredit", streakFreeze = "StreakFreeze"
+
+    // PowerUpDefinitions and ShopService enforce these limits server-side.
+    var capacity: Int { self == .streakFreeze ? 1 : 20 }
+
+    init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        if let name = try? value.decode(String.self),
+           let type = Self.allCases.first(where: { $0.rawValue.caseInsensitiveCompare(name) == .orderedSame }) {
+            self = type
+        } else if let ordinal = try? value.decode(Int.self), Self.allCases.indices.contains(ordinal) {
+            self = Self.allCases[ordinal]
+        } else {
+            throw DecodingError.dataCorruptedError(in: value, debugDescription: "Unknown achievement power-up type.")
+        }
+    }
+}
+
+struct AchievementShopItem: Decodable, Equatable, Identifiable, Sendable {
+    let id: String
+    let type: AchievementPowerUp
+    let bundleSize: Int
+    let price: Int
+
+    enum CodingKeys: String, CodingKey { case id = "Id", type = "Type", bundleSize = "BundleSize", price = "PriceScore" }
+}
+
+struct AchievementShopCatalog: Decodable, Sendable {
+    let items: [AchievementShopItem]
+
+    enum CodingKeys: String, CodingKey { case items = "PowerUps" }
+
+    init(from decoder: Decoder) throws {
+        let data = try decoder.container(keyedBy: CodingKeys.self)
+        let entries = (try? data.decode([AchievementDecodedRow<AchievementShopItem>].self, forKey: .items)) ?? []
+        var seen = Set<String>()
+        items = entries.compactMap(\.value).filter {
+            !$0.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.bundleSize > 0 && $0.price >= 0
+                && seen.insert($0.id).inserted
+        }
+    }
+}
+
+struct AchievementPowerUpInventory: Decodable, Sendable {
+    struct Slot: Decodable, Identifiable, Sendable {
+        let type: AchievementPowerUp
+        var count: Int
+        let active: Bool
+        let activeUntil: Date?
+        var id: AchievementPowerUp { type }
+
+        enum CodingKeys: String, CodingKey { case type = "Type", count = "Count", active = "Active", activeUntil = "ActiveUntil" }
+
+        init(from decoder: Decoder) throws {
+            let data = try decoder.container(keyedBy: CodingKeys.self)
+            type = try data.decode(AchievementPowerUp.self, forKey: .type)
+            count = try data.decode(Int.self, forKey: .count)
+            active = (try? data.decode(Bool.self, forKey: .active)) ?? false
+            let timestamp = data.text(.activeUntil)
+            activeUntil = try? Date.ISO8601FormatStyle(includingFractionalSeconds: timestamp.contains(".")).parse(timestamp)
+        }
+    }
+
+    private(set) var balance: Int
+    private(set) var slots: [Slot]
+
+    enum CodingKeys: String, CodingKey { case balance = "ScoreBank", slots = "Inventory" }
+
+    init(from decoder: Decoder) throws {
+        let data = try decoder.container(keyedBy: CodingKeys.self)
+        balance = try data.decode(Int.self, forKey: .balance)
+        guard balance >= 0 else {
+            throw DecodingError.dataCorruptedError(forKey: .balance, in: data, debugDescription: "Invalid score bank.")
+        }
+        let entries = (try? data.decode([AchievementDecodedRow<Slot>].self, forKey: .slots)) ?? []
+        var seen = Set<AchievementPowerUp>()
+        slots = entries.compactMap(\.value).filter { $0.count >= 0 && seen.insert($0.type).inserted }
+    }
+
+    func held(_ type: AchievementPowerUp) -> Int? { slots.first { $0.type == type }?.count }
+
+    mutating func accept(_ receipt: AchievementShopPurchaseReceipt, for type: AchievementPowerUp) {
+        balance = receipt.balance
+        if let index = slots.firstIndex(where: { $0.type == type }) { slots[index].count = receipt.inventoryAfter }
+    }
+}
+
+struct AchievementShopPurchaseReceipt: Decodable, Sendable {
+    let balance: Int
+    let inventoryAfter: Int
+
+    enum CodingKeys: String, CodingKey {
+        case success = "Success", balance = "ScoreBalanceAfter", inventoryAfter = "PowerUpInventoryAfter"
+    }
+
+    init(from decoder: Decoder) throws {
+        let data = try decoder.container(keyedBy: CodingKeys.self)
+        balance = try data.decode(Int.self, forKey: .balance)
+        inventoryAfter = try data.decode(Int.self, forKey: .inventoryAfter)
+        guard try data.decode(Bool.self, forKey: .success), balance >= 0, inventoryAfter >= 0 else {
+            throw DecodingError.dataCorruptedError(forKey: .success, in: data, debugDescription: "Unconfirmed shop purchase.")
+        }
+    }
+}
+
+private struct AchievementDecodedRow<Value: Decodable>: Decodable {
+    let value: Value?
+
+    init(from decoder: Decoder) { value = try? Value(from: decoder) }
+}
+
 struct AchievementStatCounters: Decodable, Sendable {
     let values: [String: Int]
 
@@ -208,18 +320,10 @@ struct AchievementQuestRerollReply: Decodable, Sendable {
 private struct AchievementQuestRows: Decodable {
     let quests: [AchievementQuest]
 
-    private struct Entry: Decodable {
-        let quest: AchievementQuest?
-
-        init(from decoder: Decoder) {
-            quest = try? AchievementQuest(from: decoder)
-        }
-    }
-
     init(from decoder: Decoder) throws {
-        let entries = try [Entry](from: decoder)
+        let entries = try [AchievementDecodedRow<AchievementQuest>](from: decoder)
         var seen = Set<String>()
-        quests = entries.compactMap(\.quest).filter { !$0.id.isEmpty && !$0.title.isEmpty && seen.insert($0.id).inserted }
+        quests = entries.compactMap(\.value).filter { !$0.id.isEmpty && !$0.title.isEmpty && seen.insert($0.id).inserted }
         if !entries.isEmpty, quests.isEmpty {
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "No valid quest rows."))
         }

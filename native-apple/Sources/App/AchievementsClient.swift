@@ -13,14 +13,35 @@ enum AchievementQuestRerollResult: Sendable {
     case rerolled(AchievementQuestRerollReply), alreadyUsed, unavailable, failed
 }
 
+struct AchievementShopSnapshot: Sendable {
+    let inventory: AchievementPowerUpInventory?
+    let catalog: AchievementShopCatalog?
+}
+
+enum AchievementShopPurchaseResult: Sendable {
+    case purchased(AchievementShopPurchaseReceipt), refused(String?), unavailable, failed
+}
+
 struct AchievementsClient: Sendable {
     enum Endpoint {
         case publicConfig, loginPing, summary, rank, badges, quests, completion, leaderboard, records, watchClock, serverStats
         case chase(String), recap(AchievementRecapPeriod), rerollQuests(AchievementQuestPeriod)
+        case shopCatalog, powerUpInventory, purchasePowerUp(String)
+    }
+
+    private struct ShopOrder: Encodable {
+        let itemID: String
+        enum CodingKeys: String, CodingKey { case itemID = "ItemId" }
+    }
+
+    private struct ShopRefusal: Decodable {
+        let message: String?
+        enum CodingKeys: String, CodingKey { case message = "Message" }
     }
 
     let server: MediaServer
     var transport: @Sendable (URLRequest) async throws -> Data = MediaServer.sendRequest
+    var shopPurchaseTransport: @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse) = MediaServer.response(for:)
 
     func request(_ endpoint: Endpoint) throws -> URLRequest {
         let session = server.session
@@ -32,6 +53,7 @@ struct AchievementsClient: Sendable {
         let path: [String]
         var method = "GET"
         var query: [URLQueryItem] = []
+        var body: Data?
         switch endpoint {
         case .publicConfig: path = root + ["public-config"]
         case .loginPing:
@@ -44,6 +66,13 @@ struct AchievementsClient: Sendable {
         case .records: path = user + ["records"]
         case .watchClock: path = user + ["watch-clock"]
         case .serverStats: path = root + ["server", "stats"]
+        case .shopCatalog: path = root + ["shop", "catalog"]
+        case .powerUpInventory: path = user + ["powerups"]
+        case .purchasePowerUp(let id):
+            guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw MediaServerError.invalidURL }
+            path = user + ["shop", "purchase"]
+            method = "POST"
+            body = try JSONEncoder().encode(ShopOrder(itemID: id))
         case .rerollQuests(let period):
             path = user + ["quests", period.rawValue, "reroll"]
             method = "POST"
@@ -59,7 +88,7 @@ struct AchievementsClient: Sendable {
             path = user + ["chase", id]
             query = [URLQueryItem(name: "limit", value: "10")]
         }
-        var request = try server.request(path: path, query: query, method: method)
+        var request = try server.request(path: path, query: query, method: method, body: body)
         request.timeoutInterval = endpoint.isProbe ? 8 : 15
         return request
     }
@@ -103,6 +132,27 @@ struct AchievementsClient: Sendable {
         async let watchClock = read(.watchClock, as: AchievementStatCounters.self)
         async let server = configuration.showsServerStats ? read(.serverStats, as: AchievementServerStats.self) : nil
         return await AchievementStats(records: records, watchClock: watchClock, server: server)
+    }
+
+    func shop(includesCatalog: Bool) async -> AchievementShopSnapshot {
+        async let inventory = read(.powerUpInventory, as: AchievementPowerUpInventory.self)
+        async let catalog = includesCatalog ? read(.shopCatalog, as: AchievementShopCatalog.self) : nil
+        return await AchievementShopSnapshot(inventory: inventory, catalog: catalog)
+    }
+
+    func purchasePowerUp(_ itemID: String) async -> AchievementShopPurchaseResult {
+        guard !Task.isCancelled else { return .failed }
+        do {
+            let (data, response) = try await shopPurchaseTransport(request(.purchasePowerUp(itemID)))
+            switch response.statusCode {
+            case 200..<300: return .purchased(try JSONDecoder().decode(AchievementShopPurchaseReceipt.self, from: data))
+            case 400: return .refused((try? JSONDecoder().decode(ShopRefusal.self, from: data))?.message)
+            case 404: return .unavailable
+            default: return .failed
+            }
+        } catch {
+            return .failed
+        }
     }
 
     func rerollQuests(for period: AchievementQuestPeriod) async -> AchievementQuestRerollResult {
