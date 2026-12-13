@@ -263,6 +263,83 @@ final class SiloPlaybackUITests: XCTestCase {
     }
 
     @MainActor
+    func testSiloWatchTogetherHostSuggestsOneCanonicalMovieAndGuestReceivesRoomUpdates() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_ROOM_SUGGESTIONS_FIXTURE_URL"],
+              let address = URL(string: input), address.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated stock Silo vote-lobby suggestion fixture.")
+        }
+        continueAfterFailure = false
+        func joinVoteRoom(_ app: XCUIApplication) {
+            tap(app.buttons["silo.watchTogether.open"])
+            type("VOTE1234", into: app.textFields["silo.watchTogether.code"])
+            tap(app.buttons["silo.watchTogether.join"])
+            XCTAssertTrue(app.staticTexts["Guest"].waitForExistence(timeout: 15))
+        }
+
+        let host = signIntoCredentialFixture(at: address)
+        joinVoteRoom(host)
+        let suggest = host.buttons["silo.watchTogether.suggest"]
+        if !suggest.exists { host.swipeUp() }
+        XCTAssertTrue(suggest.waitForExistence(timeout: 12), "A host reopening a vote lobby needs a native movie suggestion action.")
+        XCTAssertTrue(host.staticTexts["Second Page Movie"].waitForExistence(timeout: 8))
+        tap(suggest)
+        let search = host.searchFields["Search Movies"]
+        type("Long", into: search)
+        let movie = host.buttons["silo.watchTogether.suggest.movie.901"]
+        XCTAssertTrue(movie.waitForExistence(timeout: 12))
+        XCTAssertFalse(host.staticTexts["Long Series"].exists)
+        tap(movie)
+        let confirm = host.buttons["silo.watchTogether.suggest.confirm"]
+        tap(confirm)
+        tap(host.alerts["Couldn’t Suggest Movie"].buttons["OK"])
+        tap(confirm)
+        XCTAssertTrue(host.staticTexts["The Long Way Home"].waitForExistence(timeout: 14))
+        XCTAssertFalse(confirm.exists, "The picker closes after the authoritative list confirms the proposal.")
+        host.terminate()
+
+        let guest = signIntoCredentialFixture(at: address, username: "guest", profileID: "fixture-guest", pin: "2468")
+        joinVoteRoom(guest)
+        XCTAssertTrue(guest.staticTexts["The Long Way Home"].waitForExistence(timeout: 12))
+        XCTAssertTrue(guest.staticTexts["Second Page Movie"].exists)
+        XCTAssertFalse(guest.buttons["silo.watchTogether.suggest"].exists)
+        let update = address.appendingPathComponent("fixture/watch-together-peer-suggestion")
+        let (_, response) = try await URLSession.shared.data(from: update)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        XCTAssertTrue(guest.staticTexts["Suggested from Another Client"].waitForExistence(timeout: 12))
+
+        struct Receipt: Decodable {
+            struct Read: Decodable { let role: String; let cursor: String? }
+            struct Submission: Decodable, Equatable {
+                let id: UUID
+                let contentID: String
+                let kind: String
+                let title: String
+                let subtitle: String
+                enum CodingKeys: String, CodingKey {
+                    case id = "suggestion_id", contentID = "content_id", kind = "content_type", title, subtitle
+                }
+            }
+            let reads: [Read]
+            let submissions: [Submission]
+            let acknowledged: [UUID]
+            let rejected: [String]
+        }
+        let endpoint = address.appendingPathComponent("fixture/watch-together-suggestions")
+        let (data, _) = try await URLSession.shared.data(from: endpoint)
+        let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+        XCTAssertEqual(receipt.submissions.count, 2)
+        let draft = try XCTUnwrap(receipt.submissions.first)
+        XCTAssertEqual(receipt.submissions.last, draft)
+        XCTAssertEqual(draft.contentID, "901")
+        XCTAssertEqual(draft.kind, "movie")
+        XCTAssertEqual(draft.title, "The Long Way Home")
+        XCTAssertEqual(draft.subtitle, "2026")
+        XCTAssertEqual(receipt.acknowledged, [draft.id])
+        XCTAssertEqual(Set(receipt.reads.filter { $0.cursor == "vote-page-two" }.map(\.role)), ["host", "guest"])
+        XCTAssertTrue(receipt.rejected.isEmpty)
+    }
+
+    @MainActor
     private func openSiloRoomPlayer(at address: URL) -> XCUIApplication {
         let app = signIntoCredentialFixture(at: address)
         let open = app.buttons["silo.watchTogether.open"]
@@ -4662,7 +4739,8 @@ final class SiloPlaybackUITests: XCTestCase {
     }
 
     @MainActor
-    private func signIntoCredentialFixture(at address: URL, additionalArguments: [String] = [], castFixture: URL? = nil) -> XCUIApplication {
+    private func signIntoCredentialFixture(at address: URL, additionalArguments: [String] = [], castFixture: URL? = nil,
+                                           username: String = "viewer", profileID: String = "fixture-family", pin: String = "1234") -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"] + additionalArguments
         if let castFixture { app.launchEnvironment["MOONFIN_CHROMECAST_FIXTURE_URL"] = castFixture.absoluteString }
@@ -4674,13 +4752,13 @@ final class SiloPlaybackUITests: XCTestCase {
         }
         tap(connect)
         type(address.absoluteString, into: app.textFields["silo.address"])
-        type("viewer", into: app.textFields["silo.username"])
+        type(username, into: app.textFields["silo.username"])
         type("fixture-password", into: app.secureTextFields["silo.password"])
         tap(app.buttons["silo.signIn"])
         let save = app.sheets["Save Password?"].buttons["Not Now"]
         if save.exists { save.tap() }
-        tap(app.buttons["silo.profile.fixture-family"])
-        type("1234", into: app.secureTextFields["silo.pin"])
+        tap(app.buttons["silo.profile.\(profileID)"])
+        type(pin, into: app.secureTextFields["silo.pin"])
         tap(app.buttons["silo.unlock"])
         return app
     }

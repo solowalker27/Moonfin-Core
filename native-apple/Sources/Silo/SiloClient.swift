@@ -652,22 +652,56 @@ actor SiloClient {
         })
     }
 
-    func watchTogetherRoomRequest(_ room: UUID, proof: String, issueTicket: Bool,
+    enum WatchTogetherRoomOperation: Sendable {
+        case room
+        case socketTicket
+        case suggestions(cursor: String?)
+        case createSuggestion(Data)
+    }
+
+    func watchTogetherRoomRequest(_ room: UUID, proof: String, operation: WatchTogetherRoomOperation,
                                   forProfile expected: ProfileIdentity) async throws -> Data {
         guard (1...8_192).contains(proof.utf8.count), proof.utf8.allSatisfy({ (33...126).contains($0) }) else {
             throw SiloClientError.invalidResponse
         }
-        var path = ["watch-together", "rooms", room.uuidString.lowercased()]
-        if issueTicket { path.append("ws-ticket") }
-        return try await send(scope: .profile, retryUnauthorized: !issueTicket, expectingStatus: 200,
+        let root = ["watch-together", "rooms", room.uuidString.lowercased()]
+        let path: [String]
+        let method: String
+        let query: [URLQueryItem]
+        let body: Data?
+        let status: Int
+        switch operation {
+        case .room:
+            (path, method, query, body, status) = (root, "GET", [], nil, 200)
+        case .socketTicket:
+            (path, method, query, body, status) = (root + ["ws-ticket"], "POST", [], nil, 200)
+        case .suggestions(let cursor):
+            var parameters = [URLQueryItem(name: "limit", value: "100")]
+            if let cursor { parameters.append(URLQueryItem(name: "cursor", value: cursor)) }
+            (path, method, query, body, status) = (root + ["suggestions"], "GET", parameters, nil, 200)
+        case .createSuggestion(let draft):
+            (path, method, query, body, status) = (root + ["suggestions"], "POST", [], draft, 201)
+        }
+        return try await send(scope: .profile, retryUnauthorized: method == "GET", expectingStatus: status,
                               forProfile: expected) { access, profile in
-            var request = try request(path, query: [], method: issueTicket ? "POST" : "GET",
-                                      body: nil, access: access, profile: profile)
+            var request = try request(path, query: query, method: method, body: body, access: access, profile: profile)
             request.setValue(proof, forHTTPHeaderField: "X-Room-Token")
             request.cachePolicy = .reloadIgnoringLocalCacheData
             request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
             return request
         }
+    }
+
+    func searchWatchTogetherMovies(_ search: String, forProfile expected: ProfileIdentity) async throws -> [SiloTitle] {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return [] }
+        let capabilities = try await catalogSearchCapabilities(forProfile: expected)
+        guard capabilities.allowed != false else { throw SiloClientError.searchUnavailable }
+        let page: SiloCatalogPage = try await decoded(["catalog"], query: [
+            URLQueryItem(name: "q", value: query), URLQueryItem(name: "type", value: "movie"),
+            URLQueryItem(name: "limit", value: "20"), URLQueryItem(name: "image_size", value: "medium"),
+        ], forProfile: expected)
+        return page.items.filter { $0.kind == .movie }
     }
 
     func persistSeriesSubtitlePreference(_ preference: SiloSeriesSubtitlePreference, seriesID: String,

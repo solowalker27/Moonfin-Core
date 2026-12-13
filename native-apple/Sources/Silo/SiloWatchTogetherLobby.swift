@@ -20,6 +20,13 @@ final class SiloWatchTogetherLobby {
         var id: UUID { socket }
     }
 
+    struct SuggestionContext: Equatable, Identifiable {
+        let room: UUID
+        let socket: UUID
+        let role: SiloWatchTogetherRoom.Role
+        var id: UUID { socket }
+    }
+
     struct Notice {
         let title: String
         let message: String
@@ -33,6 +40,11 @@ final class SiloWatchTogetherLobby {
     private(set) var busy = false
     private(set) var requestedReadiness: Bool?
     var notice: Notice?
+    private(set) var suggestions: [SiloRoomSuggestion]?
+    private(set) var suggestionFailure: String?
+    @ObservationIgnored private var suggestionScope: SuggestionContext?
+    @ObservationIgnored private var suggestionReadID: UUID?
+    @ObservationIgnored private var suggestionRead: Task<Void, Never>?
     private var releasingPlayback = false
     private var playbackReleaseFailed = false
 
@@ -73,6 +85,16 @@ final class SiloWatchTogetherLobby {
         connection == .connected && room?.mayEnd == true && room?.phase != .ended && guestsMayPlayPause != nil
     }
 
+    var suggestionContext: SuggestionContext? {
+        guard connection == .connected, let room, room.phase == .lobby, room.selectionMode == .vote,
+              room.id == access?.room.id, let socketID else { return nil }
+        return SuggestionContext(room: room.id, socket: socketID, role: room.role)
+    }
+
+    var maySuggestMovie: Bool {
+        suggestionContext?.role == .host && room?.mayEnd == true && suggestions != nil
+    }
+
     var ownReadiness: Bool? {
         guard features.lobbyReady, connection == .connected, let room, room.phase == .lobby else { return nil }
         return ownMember(in: room)?.isLobbyReady
@@ -80,6 +102,7 @@ final class SiloWatchTogetherLobby {
 
     deinit {
         readinessTimeout?.cancel()
+        suggestionRead?.cancel()
         socket?.close()
         reading?.cancel()
         operation?.cancel()
@@ -161,7 +184,7 @@ final class SiloWatchTogetherLobby {
                       active.selectionRevision > room.selectionRevision else {
                     throw SiloWatchTogetherError.selectionChanged
                 }
-                self.followRoomPlayback(active)
+                self.followRoom(active)
             } catch {
                 if self?.socketID == context.socket, self?.room?.phase != .playing { self?.hostStart = nil }
                 throw error
@@ -184,8 +207,33 @@ final class SiloWatchTogetherLobby {
             self.access = result
             if result.room.generation > observed.generation {
                 self.room = result.room
-                self.followRoomPlayback(result.room)
+                self.followRoom(result.room)
             }
+        }
+    }
+
+    func refreshSuggestions() {
+        guard let context = suggestionContext else { return }
+        suggestionRead?.cancel()
+        suggestionRead = Task { [weak self] in
+            _ = try? await self?.loadSuggestions(in: context)
+        }
+    }
+
+    func suggestMovie(_ draft: SiloWatchTogetherClient.SuggestionDraft, in context: SuggestionContext) async throws {
+        guard suggestionContext == context, maySuggestMovie, let room, let access, let suggestions else {
+            throw CancellationError()
+        }
+        if let existing = suggestions.first(where: { $0.contentID.utf8.elementsEqual(draft.movie.id.utf8) }) {
+            guard existing.id == draft.id else { throw SiloWatchTogetherError.suggestionChanged }
+            return
+        }
+        try await client.suggest(draft, in: room, access: access, isCurrent: { [weak self] in
+            self?.suggestionContext == context && self?.maySuggestMovie == true
+        })
+        let confirmed = try await loadSuggestions(in: context)
+        guard confirmed.contains(where: { $0.id == draft.id && $0.contentID.utf8.elementsEqual(draft.movie.id.utf8) }) else {
+            throw SiloWatchTogetherError.suggestionChanged
         }
     }
 
@@ -206,7 +254,7 @@ final class SiloWatchTogetherLobby {
                         self.hostStart = nil
                         self.clearReadiness()
                     }
-                    self.followRoomPlayback(result.room)
+                    self.followRoom(result.room)
                 }
             }
             guard let actual = self.room, actual.phase == .lobby, actual.selectionRevision > room.selectionRevision else {
@@ -352,7 +400,9 @@ final class SiloWatchTogetherLobby {
                snapshot.generation != room.generation || snapshot.phase != .lobby || own?.isLobbyReady == waiting {
                 clearReadiness()
             }
-            followRoomPlayback(snapshot)
+            followRoom(snapshot)
+        case "suggestions_update":
+            refreshSuggestions()
         case "transport_command":
             if let command = event.command { playback?.receive(command, clockOffset: clock.offset) }
         case "pong":
@@ -373,6 +423,47 @@ final class SiloWatchTogetherLobby {
             break
         }
         return true
+    }
+
+    private func followRoom(_ room: SiloWatchTogetherRoom) {
+        let scope = suggestionContext
+        if scope != suggestionScope {
+            clearSuggestions()
+            suggestionScope = scope
+            if scope != nil { refreshSuggestions() }
+        }
+        followRoomPlayback(room)
+    }
+
+    private func loadSuggestions(in context: SuggestionContext) async throws -> [SiloRoomSuggestion] {
+        guard let room, let access, suggestionContext == context, !Task.isCancelled else { throw CancellationError() }
+        let read = UUID()
+        suggestionReadID = read
+        suggestionFailure = nil
+        do {
+            let result = try await client.suggestions(in: room, access: access, isCurrent: { [weak self] in
+                self?.suggestionContext == context
+            })
+            guard await client.isCurrent(), suggestionContext == context, !Task.isCancelled else { throw CancellationError() }
+            if suggestionReadID == read { suggestions = result }
+            return result
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if suggestionReadID == read, suggestionContext == context, !Task.isCancelled {
+                suggestionFailure = error.localizedDescription
+            }
+            throw error
+        }
+    }
+
+    private func clearSuggestions() {
+        suggestionRead?.cancel()
+        suggestionRead = nil
+        suggestionReadID = nil
+        suggestionScope = nil
+        suggestions = nil
+        suggestionFailure = nil
     }
 
     private func followRoomPlayback(_ room: SiloWatchTogetherRoom) {
@@ -434,7 +525,7 @@ final class SiloWatchTogetherLobby {
                 }
                 return
             }
-            if let room = self.room { self.followRoomPlayback(room) }
+            if let room = self.room { self.followRoom(room) }
         }
     }
 
@@ -489,6 +580,7 @@ final class SiloWatchTogetherLobby {
 
     private func stopSocket() {
         clearReadiness()
+        clearSuggestions()
         stopPlayback()
         clock = SiloRoomClock()
         socketID = nil
@@ -506,6 +598,7 @@ struct SiloWatchTogetherLobbyView: View {
     @State private var invitation = ""
     @State private var confirmsEnd = false
     @State private var confirmsPlayback = false
+    @State private var proposingIn: SiloWatchTogetherLobby.SuggestionContext?
     @State private var stagedLabel: (selection: SiloWatchTogetherRoom.Selection, title: String)?
     @FocusState private var editingInvitation: Bool
 
@@ -536,6 +629,9 @@ struct SiloWatchTogetherLobbyView: View {
                 if lobby.busy { ProgressView() }
             }
             .navigationTitle("Watch Together")
+            .sheet(item: $proposingIn) { context in
+                SiloWatchTogetherSuggestMovieView(lobby: lobby, context: context)
+            }
             .task(id: lobby.room?.selection) {
                 guard let selection = lobby.room?.selection else { return }
                 let label = try? await lobby.client.selectionLabel(selection)
@@ -618,6 +714,40 @@ struct SiloWatchTogetherLobbyView: View {
                     } label: {
                         Text(member.name)
                     }
+                }
+            }
+        }
+
+        if let context = lobby.suggestionContext {
+            Section("Suggestions") {
+                if lobby.maySuggestMovie {
+                    Button("Suggest Movie", systemImage: "plus") { proposingIn = context }
+                        .accessibilityIdentifier("silo.watchTogether.suggest")
+                }
+                if let suggestions = lobby.suggestions {
+                    if suggestions.isEmpty { Text("No movies suggested yet").foregroundStyle(.secondary) }
+                    ForEach(suggestions) { suggestion in
+                        HStack {
+                            VStack(alignment: .leading) {
+                                Text(suggestion.title)
+                                if let subtitle = suggestion.subtitle, !subtitle.isEmpty {
+                                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            if suggestion.votedByMe {
+                                Image(systemName: "checkmark.circle").accessibilityLabel("You voted")
+                            }
+                            if suggestion.voteCount == 1 { Text("1 vote").foregroundStyle(.secondary) }
+                            else if suggestion.voteCount > 1 { Text("\(suggestion.voteCount) votes").foregroundStyle(.secondary) }
+                        }
+                    }
+                } else if lobby.suggestionFailure == nil {
+                    ProgressView()
+                }
+                if let failure = lobby.suggestionFailure {
+                    Text(failure).foregroundStyle(.secondary)
+                    Button("Retry", action: lobby.refreshSuggestions)
                 }
             }
         }
@@ -725,6 +855,106 @@ struct SiloWatchTogetherStageView: View {
             } catch is CancellationError {
             } catch {
                 if !Task.isCancelled && isCurrent() { failure = error.localizedDescription }
+            }
+        }
+    }
+}
+
+struct SiloWatchTogetherSuggestMovieView: View {
+    let lobby: SiloWatchTogetherLobby
+    let context: SiloWatchTogetherLobby.SuggestionContext
+    @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
+    @State private var titles: [SiloTitle] = []
+    @State private var draft: SiloWatchTogetherClient.SuggestionDraft?
+    @State private var searching = false
+    @State private var searchFailure: String?
+    @State private var submission: Task<Void, Never>?
+    @State private var failure: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if searching { ProgressView() }
+                if let searchFailure { Text(searchFailure).foregroundStyle(.secondary) }
+                ForEach(titles.filter { !alreadySuggested.contains($0.id) }) { movie in
+                    Button {
+                        draft = .init(movie: movie)
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading) {
+                                Text(movie.title)
+                                if let year = movie.year { Text(String(year)).font(.caption).foregroundStyle(.secondary) }
+                            }
+                            Spacer()
+                            if draft?.movie.id == movie.id {
+                                Image(systemName: "checkmark").accessibilityLabel("Selected")
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("silo.watchTogether.suggest.movie.\(movie.id)")
+                    .disabled(submission != nil)
+                }
+                if draft != nil {
+                    Section {
+                        Button("Suggest", action: submit)
+                            .accessibilityIdentifier("silo.watchTogether.suggest.confirm")
+                            .disabled(submission != nil || !isCurrent)
+                    }
+                }
+            }
+            .navigationTitle("Suggest Movie")
+            .searchable(text: $search, prompt: "Search Movies")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(submission != nil)
+                }
+            }
+            .task(id: term) { await findMovies(term) }
+            .alert("Couldn’t Suggest Movie", isPresented: Binding(
+                get: { failure != nil }, set: { if !$0 { failure = nil } }
+            )) {
+                Button("OK", role: .cancel) { failure = nil }
+            } message: { Text(failure ?? "") }
+        }
+        .interactiveDismissDisabled(submission != nil)
+        .onChange(of: lobby.suggestionContext) { _, active in if active != context { dismiss() } }
+        .onDisappear { submission?.cancel() }
+    }
+
+    private var alreadySuggested: Set<String> { Set((lobby.suggestions ?? []).map(\.contentID)) }
+    private var term: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var isCurrent: Bool { lobby.suggestionContext == context && lobby.maySuggestMovie }
+
+    private func findMovies(_ text: String) async {
+        guard isCurrent else { return }
+        titles = []
+        draft = nil
+        searchFailure = nil
+        searching = !text.isEmpty
+        defer { if term == text { searching = false } }
+        guard !text.isEmpty else { return }
+        do {
+            try await Task.sleep(for: .milliseconds(250))
+            let results = try await lobby.client.silo.searchWatchTogetherMovies(text, forProfile: lobby.client.profile)
+            guard !Task.isCancelled, isCurrent, term == text else { return }
+            titles = results
+        } catch is CancellationError {
+        } catch {
+            if !Task.isCancelled, isCurrent, term == text { searchFailure = error.localizedDescription }
+        }
+    }
+
+    private func submit() {
+        guard submission == nil, let draft, isCurrent else { return }
+        submission = Task {
+            defer { submission = nil }
+            do {
+                try await lobby.suggestMovie(draft, in: context)
+                if !Task.isCancelled && isCurrent { dismiss() }
+            } catch is CancellationError {
+            } catch {
+                if !Task.isCancelled && isCurrent { failure = error.localizedDescription }
             }
         }
     }

@@ -6,6 +6,7 @@ enum SiloWatchTogetherError: LocalizedError {
     case selectionChanged
     case readinessUnavailable
     case stopUnconfirmed
+    case suggestionChanged
 
     var errorDescription: String? {
         switch self {
@@ -14,6 +15,7 @@ enum SiloWatchTogetherError: LocalizedError {
         case .selectionChanged: "The room or selected edition changed. Review the lobby and try again."
         case .readinessUnavailable: "Silo couldn’t confirm your readiness. Check the lobby and try again."
         case .stopUnconfirmed: "Silo couldn’t confirm that playback returned to the lobby."
+        case .suggestionChanged: String(localized: "Silo couldn’t confirm this movie suggestion.")
         }
     }
 }
@@ -123,6 +125,42 @@ struct SiloWatchTogetherRoom: Decodable, Sendable {
     }
 }
 
+struct SiloRoomSuggestion: Decodable, Identifiable, Sendable {
+    let id: UUID
+    let contentID: String
+    let title: String
+    let subtitle: String?
+    let voteCount: Int
+    let votedByMe: Bool
+    let createdAt: Date
+
+    enum CodingKeys: String, CodingKey {
+        case id, contentID = "content_id", title, subtitle, voteCount = "vote_count", votedByMe = "voted_by_me"
+        case createdAt = "created_at"
+    }
+
+    init(from decoder: Decoder) throws {
+        let row = try decoder.container(keyedBy: CodingKeys.self)
+        id = try row.decode(UUID.self, forKey: .id)
+        contentID = try row.identifier(forKey: .contentID)
+        title = try row.decode(String.self, forKey: .title)
+        subtitle = try row.decodeIfPresent(String.self, forKey: .subtitle)
+        voteCount = try row.decode(Int.self, forKey: .voteCount)
+        votedByMe = try row.decode(Bool.self, forKey: .votedByMe)
+        let instant = try row.decode(String.self, forKey: .createdAt)
+        guard !title.isEmpty, voteCount >= 0, let date = SiloRoomClock.parse(instant) else {
+            throw SiloClientError.invalidResponse
+        }
+        createdAt = date
+    }
+
+    static func ordered(_ lhs: Self, _ rhs: Self) -> Bool {
+        if lhs.voteCount != rhs.voteCount { return lhs.voteCount > rhs.voteCount }
+        if lhs.createdAt != rhs.createdAt { return lhs.createdAt < rhs.createdAt }
+        return lhs.id.uuidString < rhs.id.uuidString
+    }
+}
+
 struct SiloWatchTogetherClient: Sendable {
     struct Access: Decodable, Sendable {
         let room: SiloWatchTogetherRoom
@@ -148,6 +186,26 @@ struct SiloWatchTogetherClient: Sendable {
             case state, allowed, protocolName = "socket_protocol"
             case stagedSelection = "staged_selection", lobbyReady = "lobby_ready", stopPlayback = "stop_playback"
         }
+    }
+
+    struct SuggestionDraft: Sendable {
+        let id = UUID()
+        let movie: SiloTitle
+    }
+
+    private struct SuggestionPage: Decodable {
+        struct Cursor: Decodable {
+            let hasMore: Bool
+            let next: String?
+            enum CodingKeys: String, CodingKey { case hasMore = "has_more", next = "next_cursor" }
+        }
+        let items: [SiloRoomSuggestion]
+        let page: Cursor
+    }
+
+    private struct SuggestionReceipt: Decodable {
+        let id: UUID
+        enum CodingKeys: String, CodingKey { case id = "suggestion_id" }
     }
 
     private struct Ticket: Decodable {
@@ -186,7 +244,7 @@ struct SiloWatchTogetherClient: Sendable {
     }
 
     func renew(_ access: Access) async throws -> Access {
-        let response = try await silo.watchTogetherRoomRequest(access.room.id, proof: access.proof, issueTicket: false,
+        let response = try await silo.watchTogetherRoomRequest(access.room.id, proof: access.proof, operation: .room,
                                                              forProfile: profile)
         let renewed = try decodeAccess(response)
         guard renewed.room.id == access.room.id, renewed.room.role == access.room.role else {
@@ -279,6 +337,52 @@ struct SiloWatchTogetherClient: Sendable {
         return result
     }
 
+    func suggestions(in room: SiloWatchTogetherRoom, access: Access,
+                     isCurrent: @escaping ServerAdministrationClient.CurrentScope) async throws -> [SiloRoomSuggestion] {
+        guard room.id == access.room.id, room.role == access.room.role, room.selectionMode == .vote, room.phase == .lobby else {
+            throw CancellationError()
+        }
+        var suggestions: [UUID: SiloRoomSuggestion] = [:]
+        var cursors = Set<String>()
+        var cursor: String?
+        for _ in 0..<5 {
+            guard await isCurrent(), !Task.isCancelled else { throw CancellationError() }
+            let reply = try await silo.watchTogetherRoomRequest(room.id, proof: access.proof, operation: .suggestions(cursor: cursor),
+                                                               forProfile: profile)
+            let result = try JSONDecoder().decode(SuggestionPage.self, from: reply)
+            for item in result.items { suggestions[item.id] = item }
+            guard suggestions.count <= 200 else { throw SiloClientError.invalidResponse }
+            if !result.page.hasMore { return suggestions.values.sorted(by: SiloRoomSuggestion.ordered) }
+            guard let next = result.page.next, !next.isEmpty, cursors.insert(next).inserted else {
+                throw SiloClientError.invalidResponse
+            }
+            cursor = next
+        }
+        throw SiloClientError.invalidResponse
+    }
+
+    func suggest(_ draft: SuggestionDraft, in room: SiloWatchTogetherRoom, access: Access,
+                 isCurrent: @escaping ServerAdministrationClient.CurrentScope) async throws {
+        guard room.id == access.room.id, room.role == access.room.role, room.mayEnd,
+              room.selectionMode == .vote, room.phase == .lobby, draft.movie.kind == .movie,
+              await isCurrent(), !Task.isCancelled else { throw CancellationError() }
+        let movie = try await silo.detail(id: draft.movie.id, fresh: true, forProfile: profile)
+        guard movie.id.utf8.elementsEqual(draft.movie.id.utf8), movie.kind == .movie,
+              !movie.title.isEmpty, movie.title == draft.movie.title, movie.year == draft.movie.year else {
+            throw SiloWatchTogetherError.suggestionChanged
+        }
+        guard await self.isCurrent(), await isCurrent(), !Task.isCancelled else { throw CancellationError() }
+        var proposal = ["suggestion_id": draft.id.uuidString.lowercased(), "content_id": movie.id,
+                        "content_type": "movie", "title": movie.title]
+        if let year = movie.year { proposal["subtitle"] = String(year) }
+        let body = try JSONEncoder().encode(proposal)
+        let reply = try await silo.watchTogetherRoomRequest(room.id, proof: access.proof, operation: .createSuggestion(body),
+                                                           forProfile: profile)
+        guard try JSONDecoder().decode(SuggestionReceipt.self, from: reply).id == draft.id else {
+            throw SiloWatchTogetherError.suggestionChanged
+        }
+    }
+
     func selectionLabel(_ selection: SiloWatchTogetherRoom.Selection) async throws -> String {
         let detail = try await silo.detail(id: selection.contentID, forProfile: profile)
         guard detail.id.utf8.elementsEqual(selection.contentID.utf8),
@@ -291,7 +395,7 @@ struct SiloWatchTogetherClient: Sendable {
     }
 
     func connect(_ access: Access) async throws -> SiloWatchTogetherSocket {
-        let response = try await silo.watchTogetherRoomRequest(access.room.id, proof: access.proof, issueTicket: true,
+        let response = try await silo.watchTogetherRoomRequest(access.room.id, proof: access.proof, operation: .socketTicket,
                                                              forProfile: profile)
         guard let ticket = try? JSONDecoder().decode(Ticket.self, from: response),
               ticket.protocolName == Self.socketProtocol, (1...30).contains(ticket.expires),
