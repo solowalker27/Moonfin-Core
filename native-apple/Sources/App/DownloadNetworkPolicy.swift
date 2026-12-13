@@ -52,6 +52,13 @@ struct DownloadSettingsView: View {
         })
     }
 
+    private var allowsBackgroundRefresh: Bool {
+        if autoDownloadsEnabled { return true }
+        guard let session = accounts.active, GlobalSmartDownloadClient.supports(session.kind) else { return false }
+        return downloads.hasBackgroundAutomaticDownloadWork(for: session.accountID, followEnabled: false,
+                                                            smartQuality: qualitySelection.wrappedValue)
+    }
+
     private var concurrencySelection: Binding<Int> {
         Binding(get: { DownloadQueuePolicy.effectiveLimit(maximumConcurrent) }, set: { limit in
             maximumConcurrent = limit
@@ -115,7 +122,7 @@ struct DownloadSettingsView: View {
                 Toggle("Auto-download New Episodes", isOn: $autoDownloadsEnabled)
                     .accessibilityIdentifier("settings.downloads.auto.enabled")
                 Toggle("Background App Refresh", isOn: $backgroundRefreshEnabled)
-                    .disabled(!autoDownloadsEnabled)
+                    .disabled(!allowsBackgroundRefresh)
                     .accessibilityIdentifier("settings.downloads.auto.background")
                 Picker("Unwatched Episodes to Keep", selection: $keepUnwatched) {
                     ForEach(AutoDownloadPreferences.keepUnwatchedChoices, id: \.self) { count in
@@ -132,7 +139,7 @@ struct DownloadSettingsView: View {
                 .pickerStyle(.menu)
                 .accessibilityIdentifier("settings.downloads.auto.removeWatched")
             } footer: {
-                Text("Pausing keeps your followed series and saved episodes. Background checks require an Original-quality series and a saved profile that opens without a PIN. iOS chooses when to check.")
+                Text("Pausing keeps your followed series and saved episodes. Background checks use Original quality and require a saved profile that opens without a PIN. iOS chooses when to check.")
             }
         }
         .navigationTitle("Download Settings")

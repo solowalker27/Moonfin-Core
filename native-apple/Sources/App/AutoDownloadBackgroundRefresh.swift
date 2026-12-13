@@ -30,13 +30,23 @@ final class AutoDownloadBackgroundRefresh {
         protectedDataAvailable: { UIApplication.shared.isProtectedDataAvailable },
         enabled: {
             let defaults = UserDefaults.standard
-            return defaults.bool(forKey: enabledKey)
-                && (defaults.object(forKey: AutoDownloadPreferences.enabledKey) as? Bool ?? true)
+            guard defaults.bool(forKey: enabledKey), let owner = eligibleStartupAccount(in: defaults) else { return false }
+            // Check protected data before initializing the download index on a cold wake.
+            // The task's authorization check defers work until the device is available.
+            guard UIApplication.shared.isProtectedDataAvailable else { return true }
+            return DownloadLibrary.production.hasBackgroundAutomaticDownloadWork(
+                for: owner, followEnabled: defaults.object(forKey: AutoDownloadPreferences.enabledKey) as? Bool ?? true,
+                smartQuality: OfflineDownloadQuality.smartDefault(defaults.string(forKey: OfflineDownloadQuality.smartDefaultKey))
+            )
         },
         loadSession: { try await previouslyAuthorizedSession(for: $0) },
-        networkAllowed: { await DownloadLibrary.production.canCheckFollowedEpisodesInBackground() },
+        networkAllowed: { await DownloadLibrary.production.canCheckAutomaticEpisodesInBackground() },
         perform: { session, canContinue in
-            await DownloadLibrary.production.refreshFollowedEpisodes(session: session, mode: .background) {
+            let library = DownloadLibrary.production
+            await library.refreshGlobalSmartDownloads(session: session, mode: .background) {
+                canContinue() && permitsLocalProfile(session)
+            }
+            await library.refreshFollowedEpisodes(session: session, mode: .background) {
                 canContinue() && permitsLocalProfile(session)
             }
             return !Task.isCancelled

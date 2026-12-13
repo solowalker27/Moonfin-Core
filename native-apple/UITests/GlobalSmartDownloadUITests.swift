@@ -149,6 +149,25 @@ final class GlobalSmartDownloadUITests: XCTestCase {
     }
 
     @MainActor
+    func testBackgroundRefreshIsAvailableForOriginalSmartWithFollowPaused() throws {
+        let (app, _, _) = try openFixture(settings: ["-autoDownloadEnabled", "NO", "-autoDownloadBackgroundRefresh", "NO"])
+        openSettings(in: app)
+
+        let global = app.switches["settings.downloads.smart.enabled"].firstMatch
+        let follow = app.switches["settings.downloads.auto.enabled"].firstMatch
+        let refresh = app.switches["settings.downloads.auto.background"].firstMatch
+        set(global, enabled: true, in: app)
+        for _ in 0..<7 where !refresh.isHittable { app.swipeUp() }
+
+        XCTAssertTrue(refresh.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(follow.value as? String, "0")
+        XCTAssertEqual(refresh.value as? String, "0")
+        XCTAssertTrue(refresh.isEnabled)
+        for _ in 0..<7 where !global.isHittable { app.swipeDown() }
+        set(global, enabled: false, in: app)
+    }
+
+    @MainActor
     private func showSavedEpisodes(_ ids: [String], in app: XCUIApplication) {
         selectTab("Downloads", in: app)
         let series = app.buttons["downloads.series.fresh"].firstMatch
@@ -160,7 +179,7 @@ final class GlobalSmartDownloadUITests: XCTestCase {
     }
 
     @MainActor
-    private func openFixture() throws -> (XCUIApplication, URL, [String]) {
+    private func openFixture(settings: [String] = []) throws -> (XCUIApplication, URL, [String]) {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_GLOBAL_SMART_FIXTURE_URL"],
               let url = URL(string: address), url.host() == "127.0.0.1" else {
             throw XCTSkip("Run with the disposable global Smart Downloads fixture.")
@@ -169,7 +188,7 @@ final class GlobalSmartDownloadUITests: XCTestCase {
         let app = XCUIApplication()
         let base = ["-finishedWelcome", "YES", "-downloadWiFiOnly", "NO", "-downloadStorageLimitMB", "0",
                     "-defaultDownloadQuality", "original", "-receiveMediaServerRemoteControl", "NO"]
-        app.launchArguments = base + ["-startupAccountBehavior", "chooseEveryTime"]
+        app.launchArguments = base + settings + ["-startupAccountBehavior", "chooseEveryTime"]
         app.launch()
         let serverAddress = app.textFields["login.address"]
         revealLoginControl(serverAddress, in: app)

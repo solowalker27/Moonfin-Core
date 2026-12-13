@@ -120,7 +120,7 @@ final class DownloadLibrary {
         let requiresBackgroundTransfer: Bool
     }
 
-    enum FollowedEpisodeCheck: Equatable {
+    enum AutomaticEpisodeCheck: Equatable {
         case foreground, background
     }
 
@@ -1023,7 +1023,13 @@ final class DownloadLibrary {
         return true
     }
 
-    func canCheckFollowedEpisodesInBackground() async -> Bool {
+    func hasBackgroundAutomaticDownloadWork(for accountID: String, followEnabled: Bool,
+                                            smartQuality: OfflineDownloadQuality) -> Bool {
+        (followEnabled && autoDownloadSubscriptions(for: accountID).contains { $0.quality == .original })
+            || (smartQuality == .original && globalSmartSettings(for: accountID).isEnabled)
+    }
+
+    func canCheckAutomaticEpisodesInBackground() async -> Bool {
         let interface = wifiOnlyEnabled ? NWInterface.InterfaceType.wifi : nil
         var path = OfflineDownloadConnection.changes(requiredInterface: interface).makeAsyncIterator()
         guard await path.next() == true, !Task.isCancelled else { return false }
@@ -1033,13 +1039,13 @@ final class DownloadLibrary {
         return networkPolicy.rejection == nil
     }
 
-    private var availableBackgroundFollowSlots: Int {
+    private var availableBackgroundSlots: Int {
         guard background != nil, !drainingDownloads else { return 0 }
         return max(0, DownloadQueuePolicy.effectiveLimit(maximumConcurrent()) - transferDetails.count)
     }
 
     func refreshFollowedEpisodes(session: ServerSession, onlySeriesID: String? = nil,
-                                 mode: FollowedEpisodeCheck = .foreground, canContinue: () -> Bool) async {
+                                 mode: AutomaticEpisodeCheck = .foreground, canContinue: () -> Bool) async {
         guard session.kind == .jellyfin || session.kind == .emby, autoDownloadsEnabled, !Task.isCancelled, canContinue() else { return }
         let accountID = session.accountID
         let client = SmartDownloadClient(server: MediaServer(session: session))
@@ -1055,7 +1061,7 @@ final class DownloadLibrary {
             if mode == .background {
                 guard networkPolicy.rejection == nil,
                       canUseBackgroundTransfer(for: URLRequest(url: session.baseURL)) else { return }
-                if availableBackgroundFollowSlots == 0 {
+                if availableBackgroundSlots == 0 {
                     guard followRemovalDelay() != .never,
                           items(for: accountID).contains(where: { ownsRemovableFollowedFile($0, for: identity) }) else { continue }
                 }
@@ -1203,26 +1209,31 @@ final class DownloadLibrary {
         _ = saveGlobalSmartSettings(settings, for: accountID)
     }
 
-    func refreshGlobalSmartDownloads(session: ServerSession, isAuthorized: () -> Bool) async {
+    func refreshGlobalSmartDownloads(session: ServerSession, mode: AutomaticEpisodeCheck = .foreground,
+                                     isAuthorized: () -> Bool) async {
         let server = MediaServer(session: session)
         let watches = GlobalSmartDownloadClient(server: server)
         let episodes = SmartDownloadClient(server: server)
-        await refreshGlobalSmartDownloads(session: session, isAuthorized: isAuthorized, history: { offset, limit in
+        await refreshGlobalSmartDownloads(session: session, mode: mode, isAuthorized: isAuthorized, history: { offset, limit in
             try await watches.history(offset: offset, limit: limit, policy: self.networkPolicy)
         }, episodes: { id in
             try await episodes.episodes(for: id, wifiOnly: self.wifiOnlyEnabled)
         })
     }
 
-    func refreshGlobalSmartDownloads(session: ServerSession, isAuthorized: () -> Bool,
-                                     history: GlobalSmartWatchHistory.Fetch,
+    func refreshGlobalSmartDownloads(session: ServerSession, mode: AutomaticEpisodeCheck = .foreground,
+                                     isAuthorized: () -> Bool, history: GlobalSmartWatchHistory.Fetch,
                                      episodes: (String) async throws -> [SmartDownloadEpisode]) async {
         let accountID = session.accountID
         guard GlobalSmartDownloadClient.supports(session.kind), !session.token.isEmpty,
               globalSmartSettings(for: accountID).isEnabled, isAuthorized(),
               !Task.isCancelled, networkPolicy.rejection == nil else { return }
+        if mode == .background {
+            guard smartDownloadQuality() == .original, availableBackgroundSlots > 0,
+                  canUseBackgroundTransfer(for: URLRequest(url: session.baseURL)) else { return }
+        }
         guard globalSmartScanning.insert(accountID).inserted else {
-            globalSmartRescan.insert(accountID)
+            if mode == .foreground { globalSmartRescan.insert(accountID) }
             return
         }
         defer {
@@ -1236,7 +1247,8 @@ final class DownloadLibrary {
             let settings = globalSmartSettings(for: accountID)
             guard let enabledAt = settings.enabledAt else { return }
             func canContinue() -> Bool {
-                guard !Task.isCancelled, isAuthorized(), networkPolicy.rejection == nil else { return false }
+                guard !Task.isCancelled, isAuthorized(), networkPolicy.rejection == nil,
+                      mode == .foreground || smartDownloadQuality() == .original else { return false }
                 let current = globalSmartSettings(for: accountID)
                 return current.enabledAt == enabledAt && current.keepReady == settings.keepReady
             }
@@ -1263,6 +1275,7 @@ final class DownloadLibrary {
                 var handled: Set<String> = []
                 for seriesID in seriesIDs where attempted.insert(seriesID).inserted {
                     guard canContinue() else { return }
+                    if mode == .background, availableBackgroundSlots == 0 { break }
                     if smartSubscription(seriesID: seriesID, accountID: accountID) != nil {
                         // Keep an explicit native per-series rule in charge of its own queue.
                         handled.insert(seriesID)
@@ -1282,7 +1295,7 @@ final class DownloadLibrary {
                         let title = recent.first?.seriesTitle ?? replacementBatch?.title ?? String(localized: "Series")
                         if await queueGlobalSmartEpisodes(show, seriesID: seriesID, seriesTitle: title, settings: settings,
                                                           enabledAt: enabledAt, finished: finished, client: client,
-                                                          canContinue: canContinue) {
+                                                          mode: mode, canContinue: canContinue) {
                             handled.insert(seriesID)
                         }
                     } catch where Task.isCancelled {
@@ -1338,7 +1351,7 @@ final class DownloadLibrary {
     private func queueGlobalSmartEpisodes(_ episodes: [SmartDownloadEpisode], seriesID: String, seriesTitle: String,
                                           settings: GlobalSmartDownloadSettings, enabledAt: Date,
                                           finished: [String: Date], client: SmartDownloadClient,
-                                          canContinue: () -> Bool) async -> Bool {
+                                          mode: AutomaticEpisodeCheck, canContinue: () -> Bool) async -> Bool {
         let accountID = client.server.session.accountID
         let episodesByID = Dictionary(grouping: episodes, by: \.id)
         let watchedFiles = items(for: accountID).compactMap { file -> (DownloadedMedia, GlobalSmartWatch)? in
@@ -1351,7 +1364,8 @@ final class DownloadLibrary {
         }
 
         if !watchedFiles.isEmpty { await Task.yield() }
-        guard canContinue(), smartSubscription(seriesID: seriesID, accountID: accountID) == nil else { return false }
+        guard canContinue(), smartSubscription(seriesID: seriesID, accountID: accountID) == nil,
+              mode == .foreground || availableBackgroundSlots > 0 else { return false }
         let removable = watchedFiles.compactMap { file, watch -> (DownloadedMedia, GlobalSmartWatch)? in
             guard let index = currentDownload(matching: file) else { return nil }
             let current = items[index]
@@ -1407,7 +1421,8 @@ final class DownloadLibrary {
         let queue = (plan.toQueue + retries).sorted(by: SmartDownloadPlanner.airedBefore)
         setAutomaticError(nil, kind: .globalSmart, seriesID: seriesID, accountID: accountID)
         let admitted = enqueueAutomaticEpisodes(queue, seriesID: seriesID, seriesTitle: seriesTitle,
-                                                quality: smartDownloadQuality(), kind: .globalSmart, client: client)
+                                                quality: smartDownloadQuality(), kind: .globalSmart, client: client,
+                                                requiresBackgroundTransfer: mode == .background)
 
         // A waiting job can still encounter a lower cap at slot admission.
         let waitingForSlot = waitingDownloads.contains { waiting in
@@ -1656,7 +1671,7 @@ final class DownloadLibrary {
         setStorageHold(hold, kind: kind, seriesID: seriesID, accountID: accountID)
         guard ready > 0 else { return 0 }
 
-        let count = requiresBackgroundTransfer ? min(ready, availableBackgroundFollowSlots) : ready
+        let count = requiresBackgroundTransfer ? min(ready, availableBackgroundSlots) : ready
         let scheduled = candidates.prefix(count)
         let noticeItems = scheduled.map { episode, _ in
             DownloadTerminalNoticeItem(id: episode.id, title: episode.title,

@@ -183,6 +183,112 @@ final class GlobalSmartReadyTopUpTests: XCTestCase {
         XCTAssertTrue(background.started.isEmpty)
     }
 
+    // Flutter auto_download_background_binding.dart schedules Global Smart
+    // independently of the Follow setting. Background work requires Original.
+    func testOriginalGlobalSmartAloneCanScheduleTheAuthorizedAccount() {
+        let owner = session("owner")
+        let foreign = session("foreign")
+        let folder = folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let library = DownloadLibrary(folder: folder)
+        func eligible(_ account: ServerSession, follow: Bool = false, quality: OfflineDownloadQuality = .original) -> Bool {
+            library.hasBackgroundAutomaticDownloadWork(for: account.accountID, followEnabled: follow, smartQuality: quality)
+        }
+
+        XCTAssertFalse(eligible(owner))
+        XCTAssertTrue(library.configureGlobalSmartDownloads(enabled: true, keepReady: 1, accountID: owner.accountID, now: activation))
+        XCTAssertTrue(eligible(owner))
+        XCTAssertFalse(eligible(foreign))
+        XCTAssertFalse(eligible(owner, quality: .mobile360p))
+        XCTAssertTrue(library.followNewEpisodes(seriesID: "series", title: "Followed", accountID: owner.accountID, quality: .original))
+        XCTAssertTrue(eligible(owner, follow: true, quality: .mobile360p))
+        XCTAssertFalse(eligible(owner, quality: .mobile360p))
+        XCTAssertTrue(library.configureGlobalSmartDownloads(enabled: false, keepReady: 1, accountID: owner.accountID))
+        XCTAssertFalse(eligible(owner))
+    }
+
+    func testBackgroundGlobalSmartHandsOffOnlyAvailableSlotsAndRetriesUnadmittedWatch() async throws {
+        let owner = session("owner")
+        let folder = folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let background = CapturingBackground()
+        let library = DownloadLibrary(folder: folder, background: background, maximumConcurrent: { 1 },
+                                      followDownloadsEnabled: { false })
+        XCTAssertTrue(library.configureGlobalSmartDownloads(enabled: true, keepReady: 2, accountID: owner.accountID, now: activation))
+        let mark = watch("one", series: "series", seconds: 10)
+        let show = try [episode("one", 1), episode("two", 2), episode("three", 3)]
+        var reads = 0
+        let history: GlobalSmartWatchHistory.Fetch = { _, _ in
+            reads += 1
+            return .init(watches: [mark], receivedCount: 1)
+        }
+
+        await library.refreshGlobalSmartDownloads(session: owner, mode: .background, isAuthorized: { true }, history: history) { _ in show }
+        XCTAssertEqual(background.started.map { $0.url?.path }, ["/Items/two/Download"])
+        XCTAssertEqual(library.transferIDs(for: owner.accountID), ["\(owner.accountID)|two"])
+        XCTAssertEqual(library.globalSmartSettings(for: owner.accountID).processedThrough, activation)
+
+        await library.refreshGlobalSmartDownloads(session: owner, mode: .background, isAuthorized: { true }, history: history) { _ in show }
+        XCTAssertEqual(reads, 1, "A full wake should leave the watch for the next run.")
+        XCTAssertEqual(background.started.count, 1)
+        let saved = folder.appending(path: "completion.mp4")
+        try Data(repeating: 0x12, count: 120).write(to: saved)
+        background.complete(try XCTUnwrap(background.attempts.first), from: saved)
+        XCTAssertEqual(library.items(for: owner.accountID).map(\.itemID), ["two"])
+
+        await library.refreshGlobalSmartDownloads(session: owner, mode: .background, isAuthorized: { true }, history: history) { _ in show }
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(background.started.map { $0.url?.path }, ["/Items/two/Download", "/Items/three/Download"])
+        XCTAssertEqual(library.globalSmartSettings(for: owner.accountID).processedThrough, mark.playedAt)
+    }
+
+    func testBackgroundGlobalSmartSkipsTranscodingAndDiscardsAResponseAfterQualityChanges() async throws {
+        let owner = session("owner")
+        let folder = folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let background = CapturingBackground()
+        var quality = OfflineDownloadQuality.mobile360p
+        let library = DownloadLibrary(folder: folder, background: background, smartDownloadQuality: { quality })
+        XCTAssertTrue(library.configureGlobalSmartDownloads(enabled: true, keepReady: 1, accountID: owner.accountID, now: activation))
+        let mark = watch("one", series: "series", seconds: 10)
+        let show = try [episode("one", 1), episode("two", 2)]
+        var reads = 0
+        let history: GlobalSmartWatchHistory.Fetch = { _, _ in
+            reads += 1
+            return .init(watches: [mark], receivedCount: 1)
+        }
+
+        await library.refreshGlobalSmartDownloads(session: owner, mode: .background, isAuthorized: { true }, history: history) { _ in [] }
+        XCTAssertEqual(reads, 0)
+
+        quality = .original
+        await library.refreshGlobalSmartDownloads(session: owner, mode: .background, isAuthorized: { true }, history: history) { _ in
+            quality = .mobile360p
+            return show
+        }
+        XCTAssertEqual(reads, 1)
+        XCTAssertTrue(background.started.isEmpty)
+        XCTAssertTrue(library.transferIDs(for: owner.accountID).isEmpty)
+        XCTAssertEqual(library.globalSmartSettings(for: owner.accountID).processedThrough, activation)
+    }
+
+    func testBackgroundGlobalSmartDoesNotFetchWithoutNativeHandoffOrAuthorization() async {
+        let owner = session("owner")
+        let folder = folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let noBackgroundTransport = DownloadLibrary(folder: folder)
+        let background = CapturingBackground()
+        let unauthorized = DownloadLibrary(folder: folder.appending(path: "unauthorized"), background: background)
+        for (library, isAuthorized) in [(noBackgroundTransport, true), (unauthorized, false)] {
+            XCTAssertTrue(library.configureGlobalSmartDownloads(enabled: true, keepReady: 1, accountID: owner.accountID, now: activation))
+            await library.refreshGlobalSmartDownloads(session: owner, mode: .background, isAuthorized: { isAuthorized }, history: { _, _ in
+                XCTFail("A wake must not read watch activity without an authorized native handoff.")
+                return .init(watches: [], receivedCount: 0)
+            }) { _ in [] }
+        }
+        XCTAssertTrue(background.started.isEmpty)
+    }
+
     private func watch(_ id: String, series: String, seconds: TimeInterval) -> GlobalSmartWatch {
         .init(itemID: id, seriesID: series, seriesTitle: series, playedAt: activation.addingTimeInterval(seconds))
     }
@@ -216,8 +322,18 @@ final class GlobalSmartReadyTopUpTests: XCTestCase {
 
     private final class CapturingBackground: BackgroundDownloadTransport {
         var started: [URLRequest] = []
-        func connect(receive: @escaping (BackgroundDownloadEvent) -> Void) { receive(.recovered([])) }
-        func start(_ request: URLRequest, id: UUID) { started.append(request) }
+        var attempts: [UUID] = []
+        private var receive: ((BackgroundDownloadEvent) -> Void)?
+
+        func connect(receive: @escaping (BackgroundDownloadEvent) -> Void) {
+            self.receive = receive
+            receive(.recovered([]))
+        }
+        func start(_ request: URLRequest, id: UUID) {
+            started.append(request)
+            attempts.append(id)
+        }
+        func complete(_ id: UUID, from file: URL) { receive?(.completed(id, file, suggestedName: "episode.mp4")) }
         func cancel(_ id: UUID) {}
     }
 }

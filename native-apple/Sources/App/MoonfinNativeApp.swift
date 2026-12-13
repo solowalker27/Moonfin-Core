@@ -49,28 +49,32 @@ private struct MoonfinRootView: View {
     #if os(iOS)
     @Environment(\.scenePhase) private var scenePhase
     @Environment(DownloadLibrary.self) private var downloads
-    @AppStorage(AutoDownloadBackgroundRefresh.enabledKey) private var backgroundFollowEnabled = false
+    @AppStorage(AutoDownloadBackgroundRefresh.enabledKey) private var backgroundDownloadEnabled = false
     @AppStorage(AutoDownloadPreferences.enabledKey) private var followEnabled = true
+    @AppStorage(OfflineDownloadQuality.smartDefaultKey) private var smartDefaultQuality = OfflineDownloadQuality.original.rawValue
     @State private var hasEnteredForeground = false
 
-    private struct BackgroundFollowContext: Equatable {
+    private struct BackgroundDownloadContext: Equatable {
         let canConfigure: Bool
         let candidate: ServerSession?
         let pinPolicyRevision: Int
     }
 
-    private var backgroundFollowContext: BackgroundFollowContext {
+    private var backgroundDownloadContext: BackgroundDownloadContext {
         let candidate = accounts.active.flatMap { session in
             let eligibleStartup = accounts.startupBehavior == .lastUsed || accounts.usesActiveProfileAtStartup
-            let hasOriginal = downloads.autoDownloadSubscriptions(for: session.accountID).contains { $0.quality == .original }
-            return backgroundFollowEnabled && followEnabled && eligibleStartup && hasOriginal
+            let hasWork = downloads.hasBackgroundAutomaticDownloadWork(
+                for: session.accountID, followEnabled: followEnabled,
+                smartQuality: OfflineDownloadQuality.smartDefault(smartDefaultQuality)
+            )
+            return backgroundDownloadEnabled && eligibleStartup && hasWork
                 && !accounts.alwaysAuthenticate && !accounts.kidsMode.isEnabled ? session : nil
         }
-        return BackgroundFollowContext(canConfigure: !demo && scenePhase == .active && !accounts.isRestoring,
+        return BackgroundDownloadContext(canConfigure: !demo && scenePhase == .active && !accounts.isRestoring,
                                        candidate: candidate, pinPolicyRevision: accounts.profilePINPolicyRevision)
     }
 
-    private func configureBackgroundFollow(_ context: BackgroundFollowContext) {
+    private func configureBackgroundDownload(_ context: BackgroundDownloadContext) {
         guard context.canConfigure, UIApplication.shared.isProtectedDataAvailable else { return }
         let owner = context.candidate.flatMap { candidate -> String? in
             guard AutoDownloadBackgroundRefresh.eligibleStartupAccount(in: .standard) == candidate.accountID,
@@ -135,11 +139,11 @@ private struct MoonfinRootView: View {
                 AutoDownloadBackgroundRefresh.shared.rescheduleWhenBackgrounded()
             }
         }
-        .onChange(of: backgroundFollowContext, initial: true) { _, context in
-            configureBackgroundFollow(context)
+        .onChange(of: backgroundDownloadContext, initial: true) { _, context in
+            configureBackgroundDownload(context)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
-            configureBackgroundFollow(backgroundFollowContext)
+            configureBackgroundDownload(backgroundDownloadContext)
         }
         #endif
         .onChange(of: accounts.active?.accountID, initial: true) { previous, id in
