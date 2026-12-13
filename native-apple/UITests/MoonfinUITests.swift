@@ -2024,7 +2024,8 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
             if !named.exists {
                 let browse = app.buttons["Browse"].firstMatch
                 if browse.waitForExistence(timeout: 5) { browse.tap() }
-                let local = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "On My iPhone")).firstMatch
+                let localStorage = NSPredicate(format: "label == %@ OR label == %@", "On My iPhone", "On My iPad")
+                let local = app.descendants(matching: .any).matching(localStorage).firstMatch
                 if local.waitForExistence(timeout: 5) { local.tap() }
                 let folder = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Moonfin Test Attachments")).firstMatch
                 if folder.waitForExistence(timeout: 5) { folder.tap() }
@@ -2297,12 +2298,26 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
 
     @MainActor
     private func connect(_ username: String, fixture: URL, in app: XCUIApplication) {
+        func tapLoginControl(_ control: XCUIElement) {
+            let keyboard = app.keyboards.firstMatch
+            let lowerForm = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.52))
+            let upperForm = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.21))
+            for _ in 0..<8 where keyboard.exists {
+                if control.exists {
+                    let frame = control.frame
+                    if !frame.isEmpty, app.frame.contains(frame), !keyboard.frame.intersects(frame) { break }
+                }
+                lowerForm.press(forDuration: 0.05, thenDragTo: upperForm)
+            }
+            tap(control, in: app)
+        }
+
         for (field, value) in [(app.textFields["login.address"], fixture.absoluteString),
                                (app.textFields["login.username"], username)] {
-            tap(field, in: app)
+            tapLoginControl(field)
             field.typeText(value)
         }
-        tap(app.buttons["login.signIn"], in: app)
+        tapLoginControl(app.buttons["login.signIn"])
     }
 
     @MainActor

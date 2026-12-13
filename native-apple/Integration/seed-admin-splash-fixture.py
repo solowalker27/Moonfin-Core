@@ -33,7 +33,7 @@ def main():
     else:
         with target.open("xb") as output:
             output.write(data)
-    print("On My iPhone / Moonfin Test Attachments / MoonfinSplashFixture.png")
+    print("Local Files / Moonfin Test Attachments / MoonfinSplashFixture.png")
 
 
 if __name__ == "__main__":
