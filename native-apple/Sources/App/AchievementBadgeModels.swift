@@ -154,6 +154,11 @@ struct AchievementFriendsList: Decodable, Sendable {
         ambiguousUserIDs = accepted.intersection(received.union(sent)).union(received.intersection(sent))
     }
 
+    var groupCandidates: [AchievementFriendRequest] {
+        guard hasCompleteRelationships else { return [] }
+        return friends.map(\.person).filter { !ambiguousUserIDs.contains($0.id) }
+    }
+
     func confirms(_ removal: AchievementFriendRemoval) -> Bool {
         guard hasCompleteRelationships, !simpleMode, !ambiguousUserIDs.contains(removal.person.id) else { return false }
         switch removal {
@@ -226,6 +231,7 @@ struct AchievementPublicFriendProfile: Decodable, Sendable {
 
 struct AchievementMessageThreadList: Decodable, Sendable {
     let threads: [AchievementMessageThread]
+    let isComplete: Bool
     let canLocateDirects: Bool
 
     private enum CodingKeys: String, CodingKey { case threads = "Threads" }
@@ -235,7 +241,8 @@ struct AchievementMessageThreadList: Decodable, Sendable {
         let entries = try values.decode([AchievementDecodedRow<AchievementMessageThread>].self, forKey: .threads)
         var seen = Set<String>()
         threads = entries.compactMap(\.value).filter { seen.insert($0.id).inserted }
-        canLocateDirects = threads.count == entries.count && threads.allSatisfy { $0.kind != .dm || $0.directPartnerID != nil }
+        isComplete = threads.count == entries.count
+        canLocateDirects = isComplete && threads.allSatisfy { $0.kind != .dm || $0.directPartnerID != nil }
     }
 }
 
@@ -311,6 +318,7 @@ struct AchievementMessageConversation: Decodable, Sendable {
     let type: AchievementMessageThread.Kind
     let title: String?
     let participantIds: [String]
+    let createdByUserId: String?
 
     func matches(_ thread: AchievementMessageThread, viewer: String) -> Bool {
         let viewer = AchievementFriendRequest.key(for: viewer)

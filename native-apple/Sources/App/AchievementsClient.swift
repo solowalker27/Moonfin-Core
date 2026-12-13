@@ -32,7 +32,7 @@ struct AchievementsClient: Sendable {
         case friendPrivacy, saveFriendPrivacy(Data)
         case blockedUsers, blockUser(String), unblockUser(String)
         case messageThreads, messageConversation(String), messageHistory(String, limit: Int)
-        case messageSend(String, text: String), startDirectConversation(String)
+        case messageSend(String, text: String), startDirectConversation(String), createMessageGroup(AchievementGroupDraft)
         case friends, acceptFriend(String), friendDirectory, sendFriend(String), friendCard(String), removeFriend(String)
         case shopCatalog, powerUpInventory, purchasePowerUp(String), activatePowerUp(AchievementPowerUp)
     }
@@ -90,6 +90,13 @@ struct AchievementsClient: Sendable {
             guard AchievementDirectoryPerson.isValid(id), (1...500).contains(limit) else { throw MediaServerError.invalidURL }
             path = user + ["conversations", id, "messages"]
             query = [URLQueryItem(name: "limit", value: String(limit))]
+        case .createMessageGroup(let draft):
+            guard !draft.members.contains(AchievementFriendRequest.key(for: session.userID)) else {
+                throw MediaServerError.invalidURL
+            }
+            path = user + ["conversations"]
+            method = "POST"
+            body = try JSONEncoder().encode(draft)
         case .messageSend(let id, let draft):
             guard AchievementDirectoryPerson.isValid(id), let text = AchievementPlainText.normalized(draft) else {
                 throw MediaServerError.invalidURL
@@ -202,6 +209,26 @@ struct AchievementsClient: Sendable {
         guard let reply = await read(.startDirectConversation(partner), as: StartedDirectConversation.self),
               AchievementDirectoryPerson.isValid(reply.id) else { return nil }
         return reply
+    }
+
+    func createMessageGroup(_ draft: AchievementGroupDraft) async -> AchievementGroupCreationReceipt {
+        struct Reply: Decodable {
+            let success: Bool
+            let conversation: AchievementMessageConversation?
+            enum CodingKeys: String, CodingKey { case success = "Success", conversation = "Conversation" }
+        }
+        guard !Task.isCancelled, let request = try? request(.createMessageGroup(draft)) else { return .declined }
+        do {
+            let body = try await transport(request)
+            let reply = try JSONDecoder().decode(Reply.self, from: body)
+            guard reply.success else { return .declined }
+            guard let conversation = reply.conversation else { return .uncertain }
+            return .created(conversation)
+        } catch MediaServerError.http(404), MediaServerError.http(429) {
+            return .declined
+        } catch {
+            return .uncertain
+        }
     }
 
     func messageThreads() async -> AchievementMessageThreadList? {

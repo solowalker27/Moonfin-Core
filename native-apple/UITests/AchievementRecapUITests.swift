@@ -31,6 +31,11 @@ private func openAchievements(at address: String) -> XCUIApplication {
 @MainActor
 final class AchievementFriendsUITests: XCTestCase {
     private struct Receipt: Decodable {
+        struct GroupPost: Decodable, Equatable {
+            var Title: String?
+            var ParticipantIds: [String]
+        }
+
         var friendReads: [String]
         var friendAccepts: [String]
         var directoryReads: [String]
@@ -51,6 +56,7 @@ final class AchievementFriendsUITests: XCTestCase {
         var historyLimits: [Int]
         var messagePosts: [String]
         var directRequests: [String]
+        var groupPosts: [GroupPost]
         var writes: [String]
     }
 
@@ -94,6 +100,79 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertEqual(updated.friendAccepts, ["POST /Plugins/AchievementBadges/users/viewer/friends/margaret/accept"])
         XCTAssertEqual(updated.friendReads, Array(repeating: "GET /Plugins/AchievementBadges/users/viewer/friends", count: 2))
         XCTAssertTrue(updated.writes.isEmpty)
+    }
+
+    func testCreatesNewGroupOnlyAfterSelectingTwoAcceptedFriendsAndConfirming() async throws {
+        let root = try fixture("GROUPNEW")
+        let app = openAchievements(at: root.absoluteString)
+        try openFriends(in: app)
+        try openInbox(in: app)
+        let create = try prepareNewGroup(in: app)
+        create.tap()
+        let alert = app.alerts["Create Group?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 8), app.debugDescription)
+        alert.buttons["Cancel"].tap()
+        let cancelled = try await receipt(at: root)
+        XCTAssertTrue(cancelled.groupPosts.isEmpty)
+        create.tap()
+        alert.buttons["Create Group"].tap()
+        let history = app.buttons["achievements.messages.openHistory"].firstMatch
+        XCTAssertTrue(history.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.navigationBars["Movie Crew"].exists)
+        let verified = try await receipt(at: root)
+        XCTAssertEqual(verified.groupPosts, [expectedGroupPost])
+        XCTAssertTrue(verified.threadReads.contains("GET /Plugins/AchievementBadges/users/viewer/conversations/" + String(repeating: "6", count: 32)))
+        XCTAssertTrue(verified.historyLimits.isEmpty)
+        XCTAssertTrue(verified.messagePosts.isEmpty)
+        XCTAssertTrue(verified.writes.isEmpty)
+    }
+
+    func testUncertainGroupCreationChecksInboxAndDoesNotCreateADuplicate() async throws {
+        let root = try fixture("GROUPLOST")
+        let app = openAchievements(at: root.absoluteString)
+        try openFriends(in: app)
+        try openInbox(in: app)
+        let create = try prepareNewGroup(in: app)
+        create.tap()
+        let alert = app.alerts["Create Group?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 8), app.debugDescription)
+        alert.buttons["Create Group"].tap()
+        XCTAssertTrue(app.staticTexts["Group Creation Unconfirmed"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(create.isEnabled)
+        let before = try await receipt(at: root)
+        XCTAssertEqual(before.groupPosts, [expectedGroupPost])
+        app.buttons["achievements.messages.groupCheck"].tap()
+        XCTAssertTrue(app.buttons["achievements.messages.openHistory"].waitForExistence(timeout: 8), app.debugDescription)
+        let after = try await receipt(at: root)
+        XCTAssertEqual(after.groupPosts, before.groupPosts)
+        XCTAssertTrue(after.historyLimits.isEmpty)
+        XCTAssertTrue(after.messagePosts.isEmpty)
+        XCTAssertTrue(after.writes.isEmpty)
+    }
+
+    private var expectedGroupPost: Receipt.GroupPost {
+        .init(Title: "Movie Crew", ParticipantIds: ["a", "d"].map { String(repeating: $0, count: 32) })
+    }
+
+    private func prepareNewGroup(in app: XCUIApplication) throws -> XCUIElement {
+        let new = app.buttons["achievements.messages.newGroup"].firstMatch
+        try XCTUnwrap(new.waitForExistence(timeout: 8) ? new : nil, "Missing native New Group action").tap()
+        let title = app.textFields["achievements.messages.groupTitle"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 8))
+        title.tap()
+        title.typeText("Movie Crew")
+        let create = app.buttons["achievements.messages.groupCreate"].firstMatch
+        XCTAssertFalse(create.isEnabled)
+        let grace = app.buttons["achievements.messages.groupFriend." + String(repeating: "d", count: 32)]
+        let ada = app.buttons["achievements.messages.groupFriend." + String(repeating: "a", count: 32)]
+        XCTAssertTrue(grace.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(ada.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts["Blocked Identity"].exists)
+        grace.tap()
+        XCTAssertFalse(create.isEnabled)
+        ada.tap()
+        XCTAssertTrue(create.isEnabled)
+        return create
     }
 
     func testFriendCardExistingDirectConversationOpensReadOnly() async throws {

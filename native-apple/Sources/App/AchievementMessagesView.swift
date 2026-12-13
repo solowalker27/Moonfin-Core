@@ -75,6 +75,12 @@ final class AchievementMessagesState {
         hasLoaded = true
     }
 
+    func installGroupInbox(_ inbox: AchievementMessagesInbox) {
+        requestID = nil
+        self.inbox = inbox
+        hasLoaded = true
+    }
+
     func installDirectInbox(_ inbox: AchievementMessagesInbox, unlisted: AchievementMessageThread?) {
         requestID = nil
         self.inbox = inbox
@@ -126,8 +132,10 @@ struct AchievementMessagesView: View {
     let configuration: AchievementConfiguration
     let profileScope: AchievementProfileScope
     let delivery: AchievementMessageDeliveryState
+    let groupCreation: AchievementGroupCreationState
     @Environment(Accounts.self) private var accounts
     @State private var state = AchievementMessagesState()
+    @State private var opensNewGroup = false
 
     var body: some View {
         Group {
@@ -164,6 +172,18 @@ struct AchievementMessagesView: View {
             }
         }
         .navigationTitle("Messages")
+        .toolbar {
+            if allowsProfile, state.inbox != nil {
+                ToolbarItem {
+                    Button("New Group", systemImage: "person.2.badge.plus") { opensNewGroup = true }
+                        .accessibilityIdentifier("achievements.messages.newGroup")
+                }
+            }
+        }
+        .navigationDestination(isPresented: $opensNewGroup) {
+            AchievementNewGroupView(client: client, configuration: configuration, profileScope: profileScope,
+                                    creation: groupCreation, messages: state, delivery: delivery)
+        }
         .task { if !state.hasLoaded { await load() } }
     }
 

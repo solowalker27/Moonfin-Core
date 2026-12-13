@@ -14,7 +14,11 @@ LITERALS = re.compile(
     r'navigationTitle|alert|confirmationDialog|accessibilityLabel|accessibilityHint)\s*'
     r'\(\s*(?:title:\s*)?("(?:[^"\\\r\n]|\\.)*")'
 )
-TRANSLATION_KEYS = {"Start Fresh": "startOver"}
+TRANSLATION_KEYS = {
+    "Create Group": "chatCreate",
+    "New Group": "chatNewGroup",
+    "Start Fresh": "startOver",
+}
 INTERPOLATED_TRANSLATION_KEYS = {
     "Ends at %@": ("endsAt", "{time}"),
     "Watching %@": ("friendsWatching", "{title}"),

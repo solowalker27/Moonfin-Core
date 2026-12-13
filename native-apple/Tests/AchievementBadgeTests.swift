@@ -979,6 +979,74 @@ final class AchievementBadgeTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testNewGroupUsesExactOwnedPayloadAndVerifiesTheReturnedMembership() async throws {
+        let fixture = GroupCreationTransport(mode: .created)
+        let configuration = try decode(AchievementConfiguration.self, "{}")
+        let draft = try XCTUnwrap(AchievementGroupDraft(title: "  Movie Crew  ", members: Set(GroupCreationTransport.members)))
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { try await fixture.reply(to: $0) }
+        let state = AchievementGroupCreationState()
+        let created = await state.create(draft, client: jellyfin, configuration: configuration, whileCurrent: { true })
+        XCTAssertEqual(created?.thread.id, GroupCreationTransport.id)
+        XCTAssertEqual(created?.thread.title, "Movie Crew")
+        let writes = await fixture.posts
+        XCTAssertEqual(writes, 1)
+        XCTAssertFalse(state.isUnconfirmed)
+        let emptyName = try XCTUnwrap(AchievementGroupDraft(title: "  ", members: Set(GroupCreationTransport.members)))
+        let request = try jellyfin.request(.createMessageGroup(emptyName))
+        let body = try XCTUnwrap(request.httpBody)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertTrue(json["Title"] is NSNull)
+        XCTAssertNil(AchievementGroupDraft(title: String(repeating: "a", count: 101), members: Set(GroupCreationTransport.members)))
+        XCTAssertNil(AchievementGroupDraft(title: "", members: [GroupCreationTransport.members[0]]))
+        XCTAssertThrowsError(try client(.plex).request(.createMessageGroup(draft)))
+        XCTAssertThrowsError(try client(.jellyfin, userID: GroupCreationTransport.members[0]).request(.createMessageGroup(draft)))
+    }
+
+    @MainActor
+    func testUncertainGroupNeverRepeatsThePostAndOnlyReopensAnExactNewGroup() async throws {
+        let configuration = try decode(AchievementConfiguration.self, "{}")
+        let draft = try XCTUnwrap(AchievementGroupDraft(title: "Movie Crew", members: Set(GroupCreationTransport.members)))
+        for mode in [GroupCreationTransport.Mode.uncertain, .wrongOwner] {
+            let fixture = GroupCreationTransport(mode: mode)
+            var jellyfin = client(.jellyfin)
+            jellyfin.transport = { try await fixture.reply(to: $0) }
+            let state = AchievementGroupCreationState()
+            let result = await state.create(draft, client: jellyfin, configuration: configuration, whileCurrent: { true })
+            XCTAssertNil(result)
+            XCTAssertTrue(state.isUnconfirmed)
+            let retry = await state.create(draft, client: jellyfin, configuration: configuration, whileCurrent: { true })
+            XCTAssertNil(retry)
+            let recovered = await state.check(client: jellyfin, configuration: configuration, whileCurrent: { true })
+            XCTAssertEqual(recovered?.thread.id, mode == .uncertain ? GroupCreationTransport.id : nil)
+            XCTAssertEqual(state.isUnconfirmed, mode == .wrongOwner)
+            let writes = await fixture.posts
+            XCTAssertEqual(writes, 1)
+        }
+    }
+
+    @MainActor
+    func testNewGroupRejectsBlockedOrRetiredPreflightWithoutPosting() async throws {
+        let configuration = try decode(AchievementConfiguration.self, "{}")
+        let draft = try XCTUnwrap(AchievementGroupDraft(title: "Movie Crew", members: Set(GroupCreationTransport.members)))
+        for mode in [GroupCreationTransport.Mode.blocked, .created] {
+            let fixture = GroupCreationTransport(mode: mode)
+            var jellyfin = client(.jellyfin)
+            jellyfin.transport = { try await fixture.reply(to: $0) }
+            let state = AchievementGroupCreationState()
+            var scopeChecks = 0
+            let result = await state.create(draft, client: jellyfin, configuration: configuration, whileCurrent: {
+                scopeChecks += 1
+                return mode == .blocked || scopeChecks < 3
+            })
+            XCTAssertNil(result)
+            XCTAssertFalse(state.isUnconfirmed)
+            let writes = await fixture.posts
+            XCTAssertEqual(writes, 0)
+        }
+    }
+
     fileprivate static let messageThreadsJSON = """
         {"Threads":[{"conversationId":"11111111111111111111111111111111","type":"dm",
          "otherUserId":"dddddddddddddddddddddddddddddddd","otherUserName":"Untrusted Name",
@@ -2199,5 +2267,64 @@ private actor DirectChatTransport {
             XCTFail("Unexpected route: \(path)")
             throw MediaServerError.http(404)
         }
+    }
+}
+
+
+private actor GroupCreationTransport {
+    enum Mode { case created, uncertain, wrongOwner, blocked }
+
+    static let members = ["a", "d"].map { String(repeating: $0, count: 32) }
+    static let id = String(repeating: "6", count: 32)
+    private let existing = String(repeating: "7", count: 32)
+    private let prefix = "/media/Plugins/AchievementBadges/users/user1"
+    private let mode: Mode
+    private(set) var posts = 0
+
+    init(mode: Mode) { self.mode = mode }
+
+    func reply(to request: URLRequest) throws -> Data {
+        XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+        XCTAssertNil(request.url?.query)
+        let path = try XCTUnwrap(request.url?.path)
+        let members = Self.members
+        let people = zip(members, ["Ada", "Grace"])
+        if path != prefix + "/conversations" { XCTAssertEqual(request.httpMethod, "GET") }
+        switch path {
+        case prefix + "/friends":
+            return try JSONSerialization.data(withJSONObject: ["Friends": people.map { ["UserId": $0.0, "UserName": $0.1] },
+                                                                 "Incoming": [], "Outgoing": []])
+        case prefix + "/blocked":
+            return try JSONSerialization.data(withJSONObject: ["Blocked": mode == .blocked ? [members[0]] : []])
+        case prefix + "/directory":
+            return try JSONSerialization.data(withJSONObject: people.map { ["Id": $0.0, "Name": $0.1] })
+        case prefix + "/messages/threads":
+            let ids = posts == 0 ? [existing] : [existing, Self.id]
+            let summaries: [[String: Any]] = ids.map { ["conversationId": $0, "type": "group", "title": "Movie Crew",
+                                                        "participants": members.map { ["userId": $0] }] }
+            return try JSONSerialization.data(withJSONObject: ["Threads": summaries])
+        case prefix + "/conversations":
+            XCTAssertEqual(request.httpMethod, "POST")
+            let bytes = try XCTUnwrap(request.httpBody)
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+            XCTAssertEqual(Set(body.keys), Set(["Title", "ParticipantIds"]))
+            XCTAssertEqual(body["Title"] as? String, "Movie Crew")
+            XCTAssertEqual(body["ParticipantIds"] as? [String], members)
+            posts += 1
+            if mode != .created { throw MediaServerError.http(503) }
+            return try metadata()
+        case prefix + "/conversations/" + Self.id:
+            return try metadata()
+        default:
+            XCTFail("Unexpected route: (path)")
+            throw MediaServerError.http(404)
+        }
+    }
+
+    private func metadata() throws -> Data {
+        let conversation: [String: Any] = ["id": Self.id, "type": "group", "title": "Movie Crew",
+                                            "participantIds": ["user1"] + Self.members,
+                                            "createdByUserId": mode == .wrongOwner ? Self.members[0] : "user1"]
+        return try JSONSerialization.data(withJSONObject: ["Success": true, "Conversation": conversation])
     }
 }
