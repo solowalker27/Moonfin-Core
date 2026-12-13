@@ -1221,12 +1221,13 @@ final class NativePlayerSession {
         _ = await reportTask?.value
     }
 
-    private var hasExplicitPlexAudio: Bool {
+    var hasExplicitPlexAudio: Bool {
         request.serverKind == .plex && request.trackSelection?.audioIndex != nil
     }
 
     private var canTranscode: Bool {
-        !hasExplicitPlexAudio && !forceTranscoding && request.serverURL != nil && request.localURL == nil
+        !forceTranscoding && !(hasExplicitPlexAudio && request.maxStreamingBitrate != nil)
+            && request.serverURL != nil && request.localURL == nil
             && (stream?.method != "Transcode" || stream?.allowsLegacyVideoFallback == true)
     }
 
@@ -1335,7 +1336,7 @@ final class NativePlayerSession {
                 guard item.currentMediaSelection.selectedMediaOption(in: preplayAudio.group) == preplayAudio.option else {
                     replaceNativeItem(with: nil)
                     isLoading = false
-                    prompt = .playback(Self.unavailablePlexAudio, canTranscode: false)
+                    prompt = .playback(Self.unavailablePlexAudio, canTranscode: canTranscode)
                     return
                 }
                 mediaTracks.synchronizeSelection(for: item)

@@ -27,6 +27,7 @@ enum PlexCatalog {
             let offset: Double
             var subtitles: [PlexSubtitleStream] = []
             var preplayAudio: PlexPreplayAudio?
+            var selectedAudioID: Int?
             var id: Int?
             var size: Int64?
         }
@@ -376,7 +377,7 @@ enum PlexCatalog {
         if parts.count == 1 {
             let runtime = (source.duration ?? item.duration ?? first.duration).map { Double($0) / 1_000 }
             let part = Playable.Part(key: first.key, offset: 0, subtitles: first.subtitles, preplayAudio: first.preplayAudio,
-                                     id: first.id, size: first.size)
+                                     selectedAudioID: first.selectedAudioID, id: first.id, size: first.size)
             return Playable(sourceID: source.id.map(String.init), parts: [part], runtime: runtime, mediaIndex: index)
         }
 
@@ -679,6 +680,7 @@ enum PlexCatalog {
         let size: Int64?
         let subtitles: [PlexSubtitleStream]
         let preplayAudio: PlexPreplayAudio?
+        let selectedAudioID: Int?
 
         enum CodingKeys: String, CodingKey {
             case id, key, duration, size
@@ -694,10 +696,11 @@ enum PlexCatalog {
                 ?? (try? fields.decode(String.self, forKey: .size)).flatMap(Int64.init)
             size = bytes.flatMap { $0 > 0 ? $0 : nil }
             subtitles = (try? fields.decode([PlexSubtitleStream].self, forKey: .streams)) ?? []
+            let audioStreams = (try? fields.decode([PlexAudioStream].self, forKey: .streams)) ?? []
+            selectedAudioID = PlexAudioStream.selectedID(in: audioStreams)
             if let id, id > 0, let address = URLComponents(string: key),
-               ["mp4", "m4v", "mov"].contains((address.path as NSString).pathExtension.lowercased()),
-               let streams = try? fields.decode([PlexAudioStream].self, forKey: .streams) {
-                preplayAudio = PlexAudioStream.preplayAudio(partID: id, streams: streams)
+               ["mp4", "m4v", "mov"].contains((address.path as NSString).pathExtension.lowercased()) {
+                preplayAudio = PlexAudioStream.preplayAudio(partID: id, streams: audioStreams)
             } else {
                 preplayAudio = nil
             }
@@ -729,12 +732,13 @@ struct PlexPreplayAudio: Hashable, Sendable {
 
 private struct PlexAudioStream: Decodable {
     private let isAudio: Bool
+    private let isSelected: Bool
     private let id: Int?
     private let language: String?
     private let title: String?
 
     private enum CodingKeys: String, CodingKey {
-        case streamType, id, languageTag, languageCode, displayTitle, title, language, key, embeddedInVideo
+        case streamType, id, selected, languageTag, languageCode, displayTitle, title, language, key, embeddedInVideo
     }
 
     init(from decoder: Decoder) throws {
@@ -749,11 +753,17 @@ private struct PlexAudioStream: Decodable {
             return value
         }
         isAudio = integer(.streamType) == 2 && fields?.contains(.key) == false && fields?.contains(.embeddedInVideo) == false
+        isSelected = (try? fields?.decode(Bool.self, forKey: .selected)) == true || integer(.selected) == 1
         id = integer(.id).flatMap { $0 > 0 ? $0 : nil }
         language = [string(.languageTag), string(.languageCode)].lazy.compactMap {
             PlaybackEpisodeTrackIdentity(language: $0, title: nil)?.language
         }.first
         title = string(.displayTitle) ?? string(.title) ?? string(.language)
+    }
+
+    static func selectedID(in streams: [Self]) -> Int? {
+        let selected = streams.filter { $0.isAudio && $0.isSelected }
+        return selected.count == 1 ? selected.first?.id : nil
     }
 
     static func preplayAudio(partID: Int, streams: [Self]) -> PlexPreplayAudio? {

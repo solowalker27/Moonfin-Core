@@ -607,14 +607,24 @@ struct NativePlayerView: View {
                 if session.request.isLive {
                     Button("Retry") { Task { await session.start() } }
                 } else if canTranscode {
-                    Button("Try Server Transcoding") {
+                    Button {
                         Task { await session.start(transcode: true) }
+                    } label: {
+                        if session.hasExplicitPlexAudio {
+                            Text("Try Plex Transcoding")
+                        } else {
+                            Text("Try Server Transcoding")
+                        }
                     }
                 }
             }
             Button("Close Player", role: .cancel) { close() }
         } message: { prompt in
-            Text(prompt.message)
+            if session.hasExplicitPlexAudio, case .playback(_, true) = prompt {
+                Text("\(prompt.message)\n\nPlex saves the selected audio for this file when transcoding.")
+            } else {
+                Text(prompt.message)
+            }
         }
     }
 

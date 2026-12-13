@@ -33,10 +33,32 @@ struct PlexStreamClient {
         }
     }
 
+    private static let audioPreferences = PlexHLSAudioPreferenceGate()
+
     func resolve(_ playback: PlaybackRequest, forceTranscoding: Bool, initialTime: Double? = nil) async throws -> PlaybackServer.Stream {
+        let transcode = forceTranscoding || playback.maxStreamingBitrate != nil
+        guard transcode, let selection = playback.trackSelection, selection.audioIndex != nil,
+              let partID = selection.plexPartID, partID > 0 else {
+            return try await resolve(playback, transcode: transcode, initialTime: initialTime)
+        }
+        let key = PlexHLSAudioPreferenceGate.Key(server: baseURL, partID: partID)
+        guard await Self.audioPreferences.claim(key) else {
+            throw PlaybackFailure("Plex is already verifying audio for this file. Try again after the first attempt finishes.")
+        }
+        do {
+            let stream = try await resolve(playback, transcode: true, initialTime: initialTime)
+            await Self.audioPreferences.release(key)
+            return stream
+        } catch {
+            await Self.audioPreferences.release(key)
+            throw error
+        }
+    }
+
+    private func resolve(_ playback: PlaybackRequest, transcode: Bool, initialTime: Double?) async throws -> PlaybackServer.Stream {
+        try Task.checkCancellation()
         let data = try await send(PlexCatalog.route(for: .detail(playback.itemID)))
         let requestedPosition = initialTime ?? Double(playback.resumeTicks) / 10_000_000
-        let transcode = forceTranscoding || playback.maxStreamingBitrate != nil
         let session = UUID().uuidString
         if let selection = playback.trackSelection, selection.isExplicit {
             guard !playback.isAudio, !playback.isLive, let source = selection.sourceID,
@@ -52,9 +74,6 @@ struct PlexStreamClient {
             }
             let preferredAudio: PlexPreplayAudio.Choice?
             if let audioID = selection.audioIndex {
-                guard !transcode else {
-                    throw PlaybackFailure("This Plex audio choice requires Direct Play. Select Automatic audio and try again.")
-                }
                 guard let requested = selection.plexAudioChoice, requested.id == audioID,
                       part.preplayAudio?.choices.contains(requested) == true else {
                     throw PlaybackFailure("The selected Plex audio is unavailable for this version. Select Automatic audio and try again.")
@@ -119,7 +138,7 @@ struct PlexStreamClient {
                 throw PlaybackFailure("Plex did not confirm the Chromecast encoder.")
             }
             if let burned = subtitle?.burnedTrack {
-                try verifySubtitleDecision(response, partID: partID, subtitleID: burned.id)
+                try verifyTranscodingDecision(response, partID: partID, subtitleID: burned.id)
             }
             let url = try PlexCatalog.url(base: baseURL, path: prefix + "/start.m3u8", query: encoderQuery, token: token)
             return PlaybackServer.Stream(url: url, sourceID: selectedFile, sessionID: sessionID, liveStreamID: nil,
@@ -130,7 +149,8 @@ struct PlexStreamClient {
         }
     }
 
-    private static func receiverDecision(_ response: Data, itemID: String, version: String?, partID: Int) throws -> String {
+    private static func receiverDecision(_ response: Data, itemID: String, version: String?, partID: Int,
+                                         failure: String = "Plex couldn’t prepare this version for Chromecast.") throws -> String {
         func matches(_ field: Any?, _ expected: String?) -> Bool {
             guard let field else { return true }
             let id = (field as? String) ?? (field as? Int).map(String.init)
@@ -146,7 +166,7 @@ struct PlexStreamClient {
               let media = single(item["Media"]), matches(media["id"], version),
               let part = single(media["Part"]), matches(part["id"], String(partID)),
               let decision = part["decision"] as? String, ["directplay", "transcode"].contains(decision) else {
-            throw PlaybackFailure("Plex couldn’t prepare this version for Chromecast.")
+            throw PlaybackFailure(failure)
         }
         return decision
     }
@@ -193,33 +213,51 @@ struct PlexStreamClient {
         } else {
             preferredSubtitle = externalSubtitles.first(where: { $0 == activeSubtitle?.track })?.id
         }
+        let verifiedMedia: PlexCatalog.Playable
+        if transcode, let preferredAudio {
+            verifiedMedia = try await verifyHLSAudio(preferredAudio, media: media, part: part,
+                                                    itemID: playback.itemID, localSubtitle: localSubtitleChoice)
+        } else {
+            verifiedMedia = media
+        }
         // Each transcoder can stop independently while Plex keeps one movie timeline.
         let encoderID = replacementEncoderID ?? (transcode && multipart ? UUID().uuidString : nil)
         let url: URL
         if transcode {
             let prefix = Self.transcoder(isAudio: playback.isAudio)
-            let query = transcodeQuery(itemID: playback.itemID, mediaIndex: media.mediaIndex, partIndex: index,
+            let query = transcodeQuery(itemID: playback.itemID, mediaIndex: verifiedMedia.mediaIndex, partIndex: index,
                                        isAudio: playback.isAudio, sessionID: encoderID ?? logicalSessionID,
                                        bitrate: playback.maxStreamingBitrate, burnSubtitle: activeSubtitle?.canBurn == true)
             do {
                 let decision = try await send(PlexCatalog.Route(path: prefix + "/decision", query: query))
-                if replacementEncoderID != nil || localSubtitleChoice != nil, let partID = part.id {
-                    try verifySubtitleDecision(decision, partID: partID, subtitleID: activeSubtitle?.burnedTrack?.id)
+                if replacementEncoderID != nil || localSubtitleChoice != nil || preferredAudio != nil, let partID = part.id {
+                    if preferredAudio != nil {
+                        let failure = "Plex did not confirm the encoder for this file."
+                        guard try Self.receiverDecision(decision, itemID: playback.itemID, version: verifiedMedia.sourceID,
+                                                        partID: partID, failure: failure) == "transcode" else {
+                            throw PlaybackFailure(failure)
+                        }
+                    }
+                    try verifyTranscodingDecision(decision, partID: partID, subtitleID: activeSubtitle?.burnedTrack?.id,
+                                                  audioID: preferredAudio?.id)
                 }
                 url = try PlexCatalog.url(base: baseURL, path: prefix + "/start.m3u8", query: query, token: token)
             } catch {
-                if localSubtitleChoice != nil { await stopEncoder(encoderID ?? logicalSessionID, isAudio: false) }
+                if localSubtitleChoice != nil || preferredAudio != nil {
+                    await stopEncoder(encoderID ?? logicalSessionID, isAudio: false)
+                }
                 throw error
             }
         } else {
             url = try PlexCatalog.url(base: baseURL, path: part.key, query: identity, token: token)
         }
-        let runtime = media.runtime ?? playback.runtimeTicks.map { Double($0) / 10_000_000 }
-        return PlaybackServer.Stream(url: url, sourceID: media.sourceID, sessionID: logicalSessionID, liveStreamID: nil,
+        let runtime = verifiedMedia.runtime ?? playback.runtimeTicks.map { Double($0) / 10_000_000 }
+        return PlaybackServer.Stream(url: url, sourceID: verifiedMedia.sourceID, sessionID: logicalSessionID, liveStreamID: nil,
                                      runtime: runtime, method: transcode ? "Transcode" : "DirectPlay",
                                      externalSubtitles: externalSubtitles, preferredExternalSubtitle: preferredSubtitle,
-                                     usesPlexPreplaySubtitle: localSubtitleChoice != nil, preferredPlexAudio: preferredAudio,
-                                     plexMedia: media, partIndex: index, encoderSessionID: encoderID)
+                                     usesPlexPreplaySubtitle: localSubtitleChoice != nil,
+                                     preferredPlexAudio: transcode ? nil : preferredAudio,
+                                     plexMedia: verifiedMedia, partIndex: index, encoderSessionID: encoderID)
     }
 
     func replacingBurnedSubtitle(_ id: Int?, in stream: PlaybackServer.Stream,
@@ -251,6 +289,39 @@ struct PlexStreamClient {
         try? await setSubtitle(part.subtitles.first(where: \.selected)?.serverID, partID: partID)
     }
 
+    private func verifyHLSAudio(_ audio: PlexPreplayAudio.Choice, media: PlexCatalog.Playable, part: PlexCatalog.Playable.Part,
+                                itemID: String, localSubtitle: PlaybackSubtitleChoice?) async throws -> PlexCatalog.Playable {
+        let failure = PlaybackFailure("Plex could not verify the audio choice for this file. Select Automatic audio and try again.")
+        guard media.parts.count == 1, let sourceID = media.sourceID, let partID = part.id, partID > 0,
+              let previouslySelected = part.selectedAudioID else { throw failure }
+        if previouslySelected == audio.id { return media }
+        let savedCaptions = part.subtitles.filter(\.selected).map(\.serverID)
+        guard savedCaptions.count <= 1, !savedCaptions.contains(nil) else { throw failure }
+
+        try Task.checkCancellation()
+        // A lost response can still mean that Plex committed the choice. Read it back without resending the PUT.
+        _ = try? await send(PlexCatalog.Route(path: "/library/parts/\(partID)", query: [
+            URLQueryItem(name: "audioStreamID", value: String(audio.id)),
+            URLQueryItem(name: "allParts", value: "0")
+        ], method: "PUT"))
+        try Task.checkCancellation()
+        let route = try PlexCatalog.route(for: .detail(itemID))
+        guard let data = try? await send(route) else {
+            try Task.checkCancellation()
+            throw failure
+        }
+        try Task.checkCancellation()
+        guard let confirmed = try? PlexCatalog.decodePlayback(data, preferredID: sourceID, preplayItemID: itemID),
+              let updated = confirmed.parts.first, updated.id == partID, updated.key == part.key,
+              updated.selectedAudioID == audio.id, updated.preplayAudio?.choices.contains(audio) == true,
+              updated.subtitles.filter(\.selected).map(\.serverID) == savedCaptions else { throw failure }
+        if case .track(let subtitleID) = localSubtitle {
+            guard PlexSubtitleStream.preplayTrack(id: subtitleID, streams: updated.subtitles)
+                    == PlexSubtitleStream.preplayTrack(id: subtitleID, streams: part.subtitles) else { throw failure }
+        }
+        return confirmed
+    }
+
     private func setSubtitle(_ id: Int?, partID: Int) async throws {
         _ = try await send(PlexCatalog.Route(path: "/library/parts/\(partID)", query: [
             URLQueryItem(name: "subtitleStreamID", value: String(id ?? 0)),
@@ -258,7 +329,7 @@ struct PlexStreamClient {
         ], method: "PUT"))
     }
 
-    private func verifySubtitleDecision(_ data: Data, partID: Int, subtitleID: Int?) throws {
+    private func verifyTranscodingDecision(_ data: Data, partID: Int, subtitleID: Int?, audioID: Int? = nil) throws {
         func integer(_ value: Any?) -> Int? {
             (value as? Int) ?? (value as? String).flatMap(Int.init)
         }
@@ -268,9 +339,18 @@ struct PlexStreamClient {
               let media = (metadata["Media"] as? [[String: Any]])?.first,
               let part = (media["Part"] as? [[String: Any]])?.first(where: { integer($0["id"]) == partID }),
               let decision = part["decision"] as? String, ["transcode", "copy", "directstream"].contains(decision) else {
-            throw PlaybackFailure("Plex could not prepare the selected subtitle stream.")
+            throw PlaybackFailure(audioID == nil ? "Plex could not prepare the selected subtitle stream."
+                                               : "Plex could not verify the selected audio encoder.")
         }
         let streams = part["Stream"] as? [[String: Any]] ?? []
+        if let audioID {
+            let selectedAudio = streams.filter {
+                integer($0["streamType"]) == 2 && ($0["selected"] as? Bool == true || integer($0["selected"]) == 1)
+            }
+            guard selectedAudio.count == 1, integer(selectedAudio.first?["id"]) == audioID else {
+                throw PlaybackFailure("Plex did not confirm the selected audio in the HLS encoder.")
+            }
+        }
         let burned = streams.filter { integer($0["streamType"]) == 3 && $0["decision"] as? String == "burn" }
         if let subtitleID {
             guard burned.count == 1, integer(burned.first?["id"]) == subtitleID else {
@@ -337,4 +417,16 @@ struct PlexStreamClient {
         PlexLinkClient.configure(&request, deviceID: deviceID, token: token)
         return try await transport(request)
     }
+}
+
+private actor PlexHLSAudioPreferenceGate {
+    struct Key: Hashable {
+        let server: URL
+        let partID: Int
+    }
+
+    private var active: Set<Key> = []
+
+    func claim(_ key: Key) -> Bool { active.insert(key).inserted }
+    func release(_ key: Key) { active.remove(key) }
 }
