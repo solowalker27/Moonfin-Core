@@ -134,13 +134,22 @@ struct NativePremiereMediaSections<Version: View>: View {
 
     @ViewBuilder private var trackPickers: some View {
         if let trackSelection, let details, details.plexPreplayCaptions != nil || details.plexPreplayAudio != nil {
+            let captions = details.plexPreplayCaptions
+            let subtitles = captions?.choices ?? []
             NativePlaybackTrackPickers(audio: details.plexPreplayAudio?.choices.map { .init(id: $0.id, title: $0.title) } ?? [],
-                                       subtitles: details.plexPreplayCaptions?.choices.map { choice in
-                                           let title = choice.requiresTranscoding
-                                               ? String(localized: "\(choice.title) (Plex Transcoding)", locale: locale)
-                                               : choice.title
+                                       subtitles: subtitles.map { choice in
+                                           let title: String
+                                           if choice.requiresTranscoding {
+                                               title = String(localized: "\(choice.title) (Plex Transcoding)", locale: locale)
+                                           } else if captions?.files.isEmpty == false, choice.splitEncoding == .subRipSidecar,
+                                                     subtitles.contains(where: { $0.embeddedIdentity != nil && $0.title == choice.title }) {
+                                               let external = String(localized: LocalizedStringResource("External", locale: locale))
+                                               title = "\(choice.title) (\(external) SRT)"
+                                           } else {
+                                               title = choice.title
+                                           }
                                            return .init(id: choice.id, title: title)
-                                       } ?? [],
+                                       },
                                        selection: trackSelection, accessibilityPrefix: "detail.premiere",
                                        offersSubtitleOff: details.plexPreplayCaptions?.offersOff(withStreamingBitrate: maximumBitrate) ?? true)
         } else if let trackSelection, let details {

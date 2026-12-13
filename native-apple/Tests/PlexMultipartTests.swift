@@ -819,22 +819,20 @@ final class PlexMultipartTests: XCTestCase {
         }
     }
 
-    func testPremiereDirectSplitSidecarRejectsStaleRouteAndHLSWithoutAStreamRequest() async throws {
+    func testPremiereSplitSidecarRejectsForcedUncappedPlaybackAndAStaleDirectRoute() async throws {
         let base = try XCTUnwrap(URL(string: "https://plex.example.net/proxy"))
         let metadata = Self.sidecarPremierePayload()
         let fixture = SplitSidecarFixture(metadata)
-        var request = try Self.sidecarPremiereRequest(base, metadata: metadata, chooseAudio: false)
-        request.maxStreamingBitrate = 8_000_000
-        let capped = PlaybackServer(request: request, baseURL: base, plexTransport: { try await fixture.send($0) })
+        let request = try Self.sidecarPremiereRequest(base, metadata: metadata, chooseAudio: false)
+        let forced = PlaybackServer(request: request, baseURL: base, plexTransport: { try await fixture.send($0) })
         do {
-            _ = try await capped.resolve()
-            XCTFail("The split sidecar choice should require Direct Play.")
+            _ = try await forced.resolve(forceTranscoding: true)
+            XCTFail("The split sidecar choice should require a configured cap for HLS.")
         } catch let failure as PlaybackFailure {
-            XCTAssertTrue(failure.localizedDescription.contains("Direct Play"))
+            XCTAssertTrue(failure.localizedDescription.contains("Plex streaming quality limit"))
         }
         let preflight = await fixture.calls
         XCTAssertTrue(preflight.isEmpty)
-        request.maxStreamingBitrate = nil
         let direct = PlaybackServer(request: request, baseURL: base, plexTransport: { try await fixture.send($0) })
         let active = try await direct.resolve(initialTime: 0)
         await fixture.replace(with: Self.sidecarPremierePayload(secondFrenchPath: "/library/streams/999"))
@@ -846,6 +844,154 @@ final class PlexMultipartTests: XCTestCase {
         }
         let calls = await fixture.calls
         XCTAssertEqual(calls, ["/proxy/library/metadata/23070", "/proxy/library/metadata/23070"])
+    }
+
+    func testPremiereCappedSplitSidecarKeepsSavedTracksAndUsesTheReachedFilesCue() async throws {
+        let base = try XCTUnwrap(URL(string: "https://plex.example.net/proxy"))
+        let fixture = CappedSplitSidecarFixture(.applied)
+        var request = try Self.sidecarPremiereRequest(base, metadata: Self.cappedSidecarPremierePayload(), chooseAudio: false)
+        request.maxStreamingBitrate = 8_000_000
+        let server = PlaybackServer(request: request, baseURL: base, plexTransport: { try await fixture.send($0) })
+        let resumed = try await server.resolve()
+        XCTAssertEqual(resumed.method, "Transcode")
+        XCTAssertEqual(resumed.partOffset, 20)
+        XCTAssertEqual(resumed.plexPart?.id, 402)
+        XCTAssertEqual(resumed.plexPart?.selectedAudioID, 22)
+        XCTAssertEqual(resumed.plexPart?.subtitles.first(where: \.selected)?.serverID, 52)
+        XCTAssertTrue(resumed.usesPlexPreplaySubtitle)
+        XCTAssertNil(resumed.selectedBurnedSubtitleID)
+        XCTAssertEqual(Self.parameters(resumed.url)["subtitles"], "none")
+        let resumedSidecar = try XCTUnwrap(resumed.externalSubtitles.first { $0.id == resumed.preferredExternalSubtitle })
+        XCTAssertEqual(resumedSidecar.plexSource?.path, "/library/streams/41")
+        let first = try await server.resolvePart(0, of: resumed)
+        XCTAssertEqual(first.sessionID, resumed.sessionID)
+        XCTAssertNotEqual(first.encoderSessionID, resumed.encoderSessionID)
+        XCTAssertEqual(first.plexPart?.selectedAudioID, 11)
+        XCTAssertEqual(first.plexPart?.subtitles.first(where: \.selected)?.serverID, 51)
+        let firstSidecar = try XCTUnwrap(first.externalSubtitles.first { $0.id == first.preferredExternalSubtitle })
+        XCTAssertEqual(firstSidecar.plexSource?.path, "/library/streams/32")
+        XCTAssertEqual(firstSidecar.id, resumedSidecar.id)
+        let next = try await server.resolvePart(1, of: first)
+        XCTAssertEqual(next.sessionID, resumed.sessionID)
+        XCTAssertTrue(next.usesPlexPreplaySubtitle)
+        XCTAssertNil(next.selectedBurnedSubtitleID)
+        let calls = await fixture.calls
+        XCTAssertTrue(calls.allSatisfy { $0.method == "GET" })
+        XCTAssertEqual(calls.filter { $0.path.hasSuffix("/decision") }.map { $0.query["partIndex"] }, ["1", "0", "1"])
+    }
+
+    func testPremiereCappedSplitSidecarAppliesExplicitAudioOnlyAndRevalidatesTheChosenRoute() async throws {
+        let base = try XCTUnwrap(URL(string: "https://plex.example.net/proxy"))
+        for mode in [CappedSplitSidecarFixture.Mode.lostAudioReceipt, .staleSidecarAfterWrite] {
+            let fixture = CappedSplitSidecarFixture(mode)
+            var request = try Self.sidecarPremiereRequest(base, metadata: Self.cappedSidecarPremierePayload(), chooseAudio: true)
+            request.maxStreamingBitrate = 8_000_000
+            let server = PlaybackServer(request: request, baseURL: base, plexTransport: { try await fixture.send($0) })
+            if mode == .staleSidecarAfterWrite {
+                do {
+                    _ = try await server.resolve()
+                    XCTFail("The chosen sidecar vanished from the exact file readback.")
+                } catch is PlaybackFailure { }
+            } else {
+                let stream = try await server.resolve()
+                XCTAssertEqual(stream.plexPart?.selectedAudioID, 21)
+                XCTAssertEqual(stream.plexPart?.subtitles.first(where: \.selected)?.serverID, 52)
+                XCTAssertNil(stream.selectedBurnedSubtitleID)
+                XCTAssertTrue(stream.usesPlexPreplaySubtitle)
+                let sidecar = try XCTUnwrap(stream.externalSubtitles.first { $0.id == stream.preferredExternalSubtitle })
+                XCTAssertEqual(sidecar.plexSource?.path, "/library/streams/41")
+            }
+            let calls = await fixture.calls
+            let updates = calls.filter { $0.method == "PUT" }
+            XCTAssertEqual(updates.map(\.path), ["/proxy/library/parts/402"])
+            XCTAssertEqual(updates.map(\.query), [["allParts": "0", "audioStreamID": "21"]])
+            XCTAssertEqual(calls.filter { $0.path.hasSuffix("/decision") }.count, mode == .staleSidecarAfterWrite ? 0 : 1)
+        }
+    }
+
+    func testPremiereCappedSplitSidecarRefusesServerSubtitlesAndAnUnverifiedEncoder() async throws {
+        let base = try XCTUnwrap(URL(string: "https://plex.example.net/proxy"))
+        for mode in [CappedSplitSidecarFixture.Mode.burnedSubtitle, .deliveredSubtitle, .unknownSubtitleDecision,
+                     .wrongAudio, .wrongActiveFile] {
+            let fixture = CappedSplitSidecarFixture(mode)
+            var request = try Self.sidecarPremiereRequest(base, metadata: Self.cappedSidecarPremierePayload(), chooseAudio: false)
+            request.maxStreamingBitrate = 8_000_000
+            let server = PlaybackServer(request: request, baseURL: base, plexTransport: { try await fixture.send($0) })
+            do {
+                _ = try await server.resolve()
+                XCTFail("The active encoder did not verify audio, exact file and suppression for \(mode).")
+            } catch is PlaybackFailure { }
+            let calls = await fixture.calls
+            XCTAssertTrue(calls.allSatisfy { $0.method == "GET" })
+            let decision = calls.filter { $0.path.hasSuffix("/decision") }
+            let stopped = calls.filter { $0.path.hasSuffix("/stop") }
+            XCTAssertEqual(decision.count, 1)
+            XCTAssertEqual(stopped.count, 1)
+            XCTAssertEqual(stopped.first?.query["session"], decision.first?.query["session"])
+        }
+    }
+
+    private actor CappedSplitSidecarFixture {
+        enum Mode {
+            case applied, lostAudioReceipt, staleSidecarAfterWrite, burnedSubtitle, deliveredSubtitle
+            case unknownSubtitleDecision, wrongAudio, wrongActiveFile
+        }
+        struct Call {
+            let method: String
+            let path: String
+            let query: [String: String]
+        }
+        let mode: Mode
+        private var audio = [401: 11, 402: 22]
+        private var secondSidecar = "/library/streams/41"
+        private(set) var calls: [Call] = []
+
+        init(_ mode: Mode) { self.mode = mode }
+
+        func send(_ request: URLRequest) throws -> Data {
+            let url = try XCTUnwrap(request.url)
+            let method = try XCTUnwrap(request.httpMethod)
+            let query = PlexMultipartTests.parameters(url)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Plex-Token"), "split-sidecar-test-token")
+            calls.append(.init(method: method, path: url.path, query: query))
+            switch url.path {
+            case "/proxy/library/metadata/23070":
+                return PlexMultipartTests.cappedSidecarPremierePayload(secondSidecar: secondSidecar,
+                                                                      savedAudio: (audio[401]!, audio[402]!))
+            case "/proxy/library/parts/402" where method == "PUT":
+                XCTAssertEqual(query, ["allParts": "0", "audioStreamID": "21"])
+                audio[402] = 21
+                if mode == .staleSidecarAfterWrite { secondSidecar = "/library/streams/999" }
+                if mode == .lostAudioReceipt { throw URLError(.networkConnectionLost) }
+                return Data()
+            case "/proxy/video/:/transcode/universal/decision":
+                let index = try XCTUnwrap(query["partIndex"].flatMap(Int.init))
+                XCTAssertEqual(query["subtitles"], "none")
+                let active = mode == .wrongActiveFile ? 1 - index : index
+                let parts: [[String: Any]] = [401, 402].enumerated().map { file, id in
+                    var streams: [[String: Any]] = [
+                        ["id": "1", "streamType": 1, "decision": "copy"],
+                        ["id": String(mode == .wrongAudio ? 999 : audio[id]!), "streamType": 2, "selected": true, "decision": "copy"],
+                    ]
+                    var subtitle: [String: Any] = ["id": file == 0 ? "51" : "52", "streamType": 3, "selected": true]
+                    switch mode {
+                    case .burnedSubtitle: subtitle["decision"] = "burn"
+                    case .deliveredSubtitle: subtitle["decision"] = "copy"
+                    case .unknownSubtitleDecision: break
+                    default: subtitle["decision"] = "ignore"
+                    }
+                    streams.append(subtitle)
+                    var part: [String: Any] = ["id": id, "decision": "transcode", "Stream": streams]
+                    if file == active { part["selected"] = true }
+                    return part
+                }
+                return try JSONSerialization.data(withJSONObject: ["MediaContainer": ["Metadata": [
+                    ["ratingKey": "23070", "Media": [["id": "31042", "Part": parts]]],
+                ]]])
+            case "/proxy/video/:/transcode/universal/stop": return Data()
+            default: throw PlaybackFailure("Unexpected capped sidecar request \(url.path)")
+            }
+        }
     }
 
     private actor SplitSidecarFixture {
@@ -1079,8 +1225,10 @@ final class PlexMultipartTests: XCTestCase {
     private static func sidecarPremierePayload(ambiguousFrench: Bool = false,
                                                secondFrenchPath: String = "/library/streams/41",
                                                secondCodec: String = "srt",
-                                               secondFile: String = "/library/parts/402/second.mp4") -> Data {
-        let original = String(decoding: premierePayload(secondPath: secondFile, savedCaptions: (31, 42)), as: UTF8.self)
+                                               secondFile: String = "/library/parts/402/second.mp4",
+                                               savedAudio: (Int, Int) = (11, 22)) -> Data {
+        let original = String(decoding: premierePayload(secondPath: secondFile, savedAudio: savedAudio,
+                                                        savedCaptions: (31, 42)), as: UTF8.self)
         let first = original.replacingOccurrences(of: #""id":31,"streamType":3,"index":9,"codec":"mov_text","displayTitle":"Saved caption","selected":true"#, with: """
           "id":31,"streamType":3,"index":6,"codec":"srt","languageCode":"eng","displayTitle":"First English","key":"/library/streams/31"},
           {"id":32,"streamType":3,"index":7,"codec":"srt","languageCode":"fra","displayTitle":"First French","key":"/library/streams/32"},
@@ -1095,6 +1243,19 @@ final class PlexMultipartTests: XCTestCase {
           {"id":43,"streamType":3,"index":8,"codec":"srt","languageCode":"fra","displayTitle":"Second French Forced","forced":true,"key":"/library/streams/43"\(ambiguousFrench ? "}" : "")\(extra)
         """)
         return Data(both.utf8)
+    }
+
+    private static func cappedSidecarPremierePayload(secondSidecar: String = "/library/streams/41",
+                                                     savedAudio: (Int, Int) = (11, 22)) -> Data {
+        let original = String(decoding: sidecarPremierePayload(secondFrenchPath: secondSidecar, savedAudio: savedAudio), as: UTF8.self)
+        let mixed = original.replacingOccurrences(of: #""key":"/library/streams/33""#, with: """
+          "key":"/library/streams/33"},
+          {"id":51,"streamType":3,"index":12,"codec":"mov_text","displayTitle":"First saved embedded","selected":true
+        """).replacingOccurrences(of: #""key":"/library/streams/43""#, with: """
+          "key":"/library/streams/43"},
+          {"id":52,"streamType":3,"index":12,"codec":"mov_text","displayTitle":"Second saved embedded","selected":true
+        """)
+        return Data(mixed.utf8)
     }
 
     private static func premierePayload(secondPath: String = "/library/parts/402/second.mp4",
