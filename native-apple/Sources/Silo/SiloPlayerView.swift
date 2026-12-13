@@ -475,6 +475,9 @@ private struct SiloPlayerView: View {
             return .handled
         }
         #endif
+        #if os(tvOS)
+        .modifier(TVPlaybackIdleHandling(player: player))
+        #endif
         .task { await open() }
         .task(id: activePlan?.subtitleRevision) { await loadAudioChoices() }
         .task(id: markerPlanID) { await loadMarkers() }

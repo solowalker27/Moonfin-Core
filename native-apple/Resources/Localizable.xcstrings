@@ -7497,6 +7497,41 @@
         }
       }
     },
+    "After this long without a button press, hand the screen back to your Apple TV's own screensaver and sleep setting. Moonfin stays open, so you pick up right where you left off.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Després d'aquest temps sense prémer cap botó, torna la pantalla al salvapantalles i a la configuració de repòs de l'Apple TV. Moonfin es manté obert, de manera que continues just on ho havies deixat."
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kun näytöllä ei ole tapahtunut mitään pitkään aikaan, näyttö palaa Apple TV:n omaan näytönsäästäjään ja lepotilaan. Moonfin pysyy auki, joten voit jatkaa juuri siitä, mihin jäit."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Après ce délai sans appui sur une touche, rend la main à l'économiseur d'écran et au réglage de veille de votre Apple TV. Moonfin reste ouvert, vous reprenez donc exactement là où vous en étiez."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dopo questo tempo senza premere tasti, lascia lo schermo allo screensaver e all'impostazione di sospensione della tua Apple TV. Moonfin resta aperto, così riprendi esattamente da dove avevi lasciato."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu süre boyunca hiçbir tuşa basılmazsa ekran, Apple TV'nizin kendi ekran koruyucusuna ve uyku ayarına devredilir. Moonfin açık kalır, böylece kaldığınız yerden devam edersiniz."
+          }
+        }
+      }
+    },
     "Albums": {
       "extractionState": "manual",
       "localizations": {
@@ -58859,6 +58894,41 @@
           "stringUnit": {
             "state": "translated",
             "value": "Lider Tablosu"
+          }
+        }
+      }
+    },
+    "Let TV Sleep After": {
+      "extractionState": "manual",
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deixa que el televisor entri en repòs després de"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anna television sammua itsestään"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mise en veille du téléviseur après"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sospendi TV Dopo"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TV Uykuya Geçme Süresi"
           }
         }
       }

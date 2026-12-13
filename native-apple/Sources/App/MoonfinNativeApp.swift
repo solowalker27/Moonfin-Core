@@ -3,6 +3,9 @@ import SwiftUI
 @main
 struct MoonfinNativeApp: App {
     @State private var accounts: Accounts
+    #if os(tvOS)
+    @State private var tvIdleTimer = TVIdleTimerController()
+    #endif
     #if os(iOS)
     @UIApplicationDelegateAdaptor(MoonfinDownloadAppDelegate.self) private var downloadDelegate
     @State private var downloads: DownloadLibrary
@@ -28,6 +31,9 @@ struct MoonfinNativeApp: App {
         WindowGroup {
             MoonfinRootView(accounts: accounts, demo: demo, fresh: fresh)
                 .environment(accounts)
+                #if os(tvOS)
+                .environment(tvIdleTimer)
+                #endif
                 .preferredColorScheme(theme.map { $0.usesDarkAppearance ? .dark : .light } ?? appearance.colorScheme)
                 .modifier(NativeThemeStyle(builtInTheme: builtInTheme, communityTheme: theme))
                 #if os(iOS)

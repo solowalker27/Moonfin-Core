@@ -4,6 +4,23 @@ struct ScreensaverPreferences: DynamicProperty {
     @AppStorage("screensaver.enabled") var enabled = ScreensaverConfiguration().enabled
     @AppStorage(ScreensaverContext.audioPreferenceKey) var duringAudio = false
     @AppStorage("screensaver.delay") var delay = ScreensaverDelay.five
+    #if os(tvOS)
+    @AppStorage(TVSleepPreferences.storageKey) private var tvSleepData = Data()
+
+    func tvSleepDelay(for profile: String) -> TVSleepDelay {
+        TVSleepPreferences(data: tvSleepData).delay(for: profile)
+    }
+
+    func tvSleepSelection(for profile: String) -> Binding<TVSleepDelay> {
+        Binding {
+            tvSleepDelay(for: profile)
+        } set: { delay in
+            var settings = TVSleepPreferences(data: tvSleepData)
+            settings.setDelay(delay, for: profile)
+            tvSleepData = settings.data
+        }
+    }
+    #endif
     @AppStorage("screensaver.backdrop") var backdrop = ScreensaverBackdrop.library
     @AppStorage("screensaver.component") var component = ScreensaverComponent.logo
     @AppStorage("screensaver.movement") var movement = ScreensaverMovement.moderate
@@ -41,6 +58,20 @@ struct ScreensaverSettingsView: View {
                     .accessibilityIdentifier("screensaver.delay")
                 }
             }
+            #if os(tvOS)
+            Section {
+                let profile = server?.session.accountID ?? "demo"
+                let selection = preferences.tvSleepSelection(for: profile)
+                NavigationLink {
+                    TVSleepDelayOptions(delay: selection)
+                } label: {
+                    LabeledContent("Let TV Sleep After") { selection.wrappedValue.title }
+                }
+                .accessibilityIdentifier("screensaver.sleepAfterIdle")
+            } footer: {
+                Text("After this long without a button press, hand the screen back to your Apple TV's own screensaver and sleep setting. Moonfin stays open, so you pick up right where you left off.")
+            }
+            #endif
             Section("Appearance") {
                 Picker("Backdrop", selection: preferences.$backdrop) {
                     ForEach(ScreensaverBackdrop.allCases) { Text($0.rawValue).tag($0) }
@@ -85,6 +116,43 @@ struct ScreensaverSettingsView: View {
         .navigationTitle("Screensaver")
     }
 }
+
+#if os(tvOS)
+private extension TVSleepDelay {
+    var title: Text {
+        if let seconds {
+            Text(Duration.seconds(seconds).formatted(.units(allowed: [.minutes])))
+        } else {
+            Text("Off")
+        }
+    }
+}
+
+private struct TVSleepDelayOptions: View {
+    @Binding var delay: TVSleepDelay
+
+    var body: some View {
+        List {
+            ForEach(TVSleepDelay.allCases) { choice in
+                Button {
+                    delay = choice
+                } label: {
+                    HStack {
+                        choice.title
+                        Spacer()
+                        if choice == delay {
+                            Image(systemName: "checkmark").accessibilityHidden(true)
+                        }
+                    }
+                }
+                .accessibilityIdentifier("screensaver.sleepAfterIdle.\(choice.rawValue)")
+                .accessibilityAddTraits(choice == delay ? .isSelected : [])
+            }
+        }
+        .navigationTitle("Let TV Sleep After")
+    }
+}
+#endif
 
 private struct ScreensaverArtworkFilters: View {
     let server: MediaServer

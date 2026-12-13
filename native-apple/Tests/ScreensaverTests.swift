@@ -1,4 +1,8 @@
 import XCTest
+#if os(tvOS)
+import AVFoundation
+import UIKit
+#endif
 @testable import MoonfinNative
 
 final class ScreensaverTests: XCTestCase {
@@ -71,6 +75,116 @@ final class ScreensaverTests: XCTestCase {
         XCTAssertFalse(state.isShowing)
         XCTAssertNil(state.deadline)
     }
+
+    #if os(tvOS)
+    // test/ui/screensaver/screensaver_sleep_test.dart
+    func testTVHandoffReleasesAndRearmsTheSameScreenAtTheSelectedDelay() {
+        XCTAssertEqual(TVSleepDelay.allCases.map(\.rawValue), [0, 15, 30, 60, 120])
+        var handoff = TVIdleHandoff()
+        handoff.configure(ownsScreen: true, isPlaying: false, delay: .thirty, at: 0)
+        XCTAssertTrue(handoff.holdsScreen)
+        XCTAssertEqual(handoff.deadline, 1_800)
+        handoff.advance(to: 1_799)
+        XCTAssertTrue(handoff.holdsScreen)
+        handoff.advance(to: 1_800)
+        XCTAssertFalse(handoff.holdsScreen)
+        XCTAssertNil(handoff.deadline)
+
+        handoff.activity(at: 1_900)
+        XCTAssertTrue(handoff.holdsScreen)
+        XCTAssertEqual(handoff.deadline, 3_700)
+        handoff.activity(at: 3_000)
+        handoff.advance(to: 3_700)
+        XCTAssertTrue(handoff.holdsScreen)
+        XCTAssertEqual(handoff.deadline, 4_800)
+
+        handoff.advance(to: 4_800)
+        handoff.configure(ownsScreen: false, isPlaying: false, delay: .thirty, at: 4_810)
+        XCTAssertFalse(handoff.holdsScreen)
+        XCTAssertNil(handoff.deadline)
+        handoff.configure(ownsScreen: true, isPlaying: false, delay: .thirty, at: 4_900)
+        XCTAssertTrue(handoff.holdsScreen)
+        XCTAssertEqual(handoff.deadline, 6_700)
+    }
+
+    func testTVHandoffWaitsForPlaybackToPauseAndOffLeavesMoonfinInControl() {
+        var handoff = TVIdleHandoff()
+        handoff.configure(ownsScreen: true, isPlaying: true, delay: .fifteen, at: 0)
+        XCTAssertTrue(handoff.holdsScreen)
+        XCTAssertNil(handoff.deadline)
+        handoff.advance(to: 20_000)
+        XCTAssertTrue(handoff.holdsScreen)
+        handoff.configure(ownsScreen: true, isPlaying: false, delay: .fifteen, at: 20_001)
+        XCTAssertEqual(handoff.deadline, 20_901)
+
+        handoff.configure(ownsScreen: true, isPlaying: false, delay: .off, at: 20_090)
+        handoff.advance(to: 30_000)
+        XCTAssertNil(handoff.deadline)
+        XCTAssertTrue(handoff.holdsScreen)
+        handoff.configure(ownsScreen: false, isPlaying: false, delay: .oneHour, at: 30_001)
+        XCTAssertFalse(handoff.holdsScreen)
+        XCTAssertNil(handoff.deadline)
+    }
+
+    func testTVSleepDelayDefaultsOffAndPersistsIndependentlyForLibraryProfiles() {
+        let previous = Data(#"{"family":30,"unknown":4}"#.utf8)
+        var settings = TVSleepPreferences(data: previous)
+        XCTAssertEqual(settings.delay(for: "family"), .thirty)
+        XCTAssertEqual(settings.delay(for: "viewer"), .off)
+        XCTAssertEqual(settings.delay(for: "unknown"), .off)
+        settings.setDelay(.fifteen, for: "viewer")
+        settings.setDelay(.off, for: "family")
+        let restored = TVSleepPreferences(data: settings.data)
+        XCTAssertEqual(restored.delay(for: "family"), .off)
+        XCTAssertEqual(restored.delay(for: "viewer"), .fifteen)
+        XCTAssertEqual(TVSleepPreferences(data: Data([0xff])).delay(for: "viewer"), .off)
+    }
+
+    @MainActor
+    func testTVScreenClaimsDoNotReleaseAnotherScreensaverAndRestoreTheSystemSetting() {
+        let original = UIApplication.shared.isIdleTimerDisabled
+        defer { UIApplication.shared.isIdleTimerDisabled = original }
+        UIApplication.shared.isIdleTimerDisabled = false
+        let timer = TVIdleTimerController()
+        let browsing = UUID()
+        let audio = UUID()
+        timer.setScreenClaim(true, for: browsing)
+        XCTAssertTrue(UIApplication.shared.isIdleTimerDisabled)
+        timer.setScreenClaim(true, for: audio)
+        timer.setScreenClaim(false, for: browsing)
+        XCTAssertTrue(UIApplication.shared.isIdleTimerDisabled)
+        timer.setScreenClaim(false, for: audio)
+        XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled)
+
+        UIApplication.shared.isIdleTimerDisabled = true
+        timer.setScreenClaim(true, for: browsing)
+        timer.setScreenClaim(false, for: browsing)
+        XCTAssertTrue(UIApplication.shared.isIdleTimerDisabled)
+    }
+
+    @MainActor
+    func testTVPlayerReleasesDisplaySleepOnPauseAndRestoresItsPriorPolicy() {
+        let player = AVPlayer()
+        player.preventsDisplaySleepDuringVideoPlayback = true
+        let idle = TVAVPlayerIdleControl(player: player)
+        idle.update(status: .waitingToPlayAtSpecifiedRate)
+        XCTAssertTrue(player.preventsDisplaySleepDuringVideoPlayback)
+        idle.update(status: .paused)
+        XCTAssertFalse(player.preventsDisplaySleepDuringVideoPlayback)
+        idle.update(status: .playing)
+        XCTAssertTrue(player.preventsDisplaySleepDuringVideoPlayback)
+        idle.update(status: .paused)
+        idle.restore()
+        XCTAssertTrue(player.preventsDisplaySleepDuringVideoPlayback)
+
+        player.preventsDisplaySleepDuringVideoPlayback = false
+        let priorRelease = TVAVPlayerIdleControl(player: player)
+        priorRelease.update(status: .playing)
+        XCTAssertFalse(player.preventsDisplaySleepDuringVideoPlayback)
+        priorRelease.restore()
+        XCTAssertFalse(player.preventsDisplaySleepDuringVideoPlayback)
+    }
+    #endif
 
     func testBouncingComponentReflectsWithinTheUsableBounds() {
         XCTAssertEqual(ScreensaverMotion.reflectedPosition(0, extent: 100), 0)

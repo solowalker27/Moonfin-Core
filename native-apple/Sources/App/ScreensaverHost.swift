@@ -9,6 +9,11 @@ struct ScreensaverHost<Content: View>: View {
     @ViewBuilder let content: () -> Content
     @Environment(\.scenePhase) private var scenePhase
     @State private var idle = ScreensaverIdleState()
+    #if os(tvOS)
+    @Environment(TVIdleTimerController.self) private var tvIdleTimer: TVIdleTimerController?
+    @State private var tvHandoff = TVIdleHandoff()
+    @State private var tvClaim = UUID()
+    #endif
     private var preferences = ScreensaverPreferences()
 
     private struct Schedule: Equatable {
@@ -21,6 +26,20 @@ struct ScreensaverHost<Content: View>: View {
         Schedule(enabled: preferences.enabled, eligible: available && scenePhase == .active, delay: preferences.delay.seconds)
     }
 
+    #if os(tvOS)
+    private struct TVSchedule: Equatable {
+        let ownsScreen: Bool
+        let isPlaying: Bool
+        let delay: TVSleepDelay
+    }
+
+    private var tvSchedule: TVSchedule {
+        TVSchedule(ownsScreen: schedule.eligible && (schedule.enabled || idle.isShowing),
+                   isPlaying: tvIdleTimer?.isPlaying ?? false,
+                   delay: preferences.tvSleepDelay(for: catalog.server?.session.accountID ?? "demo"))
+    }
+    #endif
+
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     var body: some View {
@@ -29,15 +48,13 @@ struct ScreensaverHost<Content: View>: View {
                 .allowsHitTesting(!idle.isShowing)
                 .accessibilityHidden(idle.isShowing)
             if idle.isShowing {
-                ScreensaverCanvas(catalog: catalog, configuration: preferences.configuration) {
-                    idle.dismiss(at: now)
-                }
+                ScreensaverCanvas(catalog: catalog, configuration: preferences.configuration, dismiss: dismiss)
                 .zIndex(1)
             }
         }
         .background {
             if schedule.enabled && schedule.eligible {
-                ScreensaverInteraction { idle.activity(at: now) }
+                ScreensaverInteraction(activity: recordActivity)
                     .frame(width: 0, height: 0)
             }
         }
@@ -49,7 +66,8 @@ struct ScreensaverHost<Content: View>: View {
         }
         .onChange(of: remoteActivity) { _, activity in
             guard activity != nil else { return }
-            if !idle.dismiss(at: now) { idle.activity(at: now) }
+            if idle.isShowing { dismiss() }
+            else { recordActivity() }
         }
         .onChange(of: idle.isShowing, initial: true) { _, showing in onVisibilityChanged(showing) }
         .task(id: idle.deadline) {
@@ -60,6 +78,43 @@ struct ScreensaverHost<Content: View>: View {
                 idle.advance(to: now)
             } catch {}
         }
+        #if os(tvOS)
+        .onChange(of: tvSchedule, initial: true) { _, value in
+            tvHandoff.configure(ownsScreen: value.ownsScreen, isPlaying: value.isPlaying, delay: value.delay, at: now)
+        }
+        .onChange(of: tvHandoff.holdsScreen, initial: true) { _, claim in
+            tvIdleTimer?.setScreenClaim(claim, for: tvClaim)
+        }
+        .task(id: tvHandoff.deadline) {
+            guard let deadline = tvHandoff.deadline else { return }
+            do {
+                try await Task.sleep(for: .seconds(max(0, deadline - now)))
+                guard !Task.isCancelled, tvHandoff.deadline == deadline else { return }
+                tvHandoff.advance(to: now)
+            } catch {}
+        }
+        .onDisappear {
+            tvHandoff.configure(ownsScreen: false, isPlaying: false, delay: .off, at: now)
+            tvIdleTimer?.setScreenClaim(false, for: tvClaim)
+        }
+        #endif
+    }
+
+    private func dismiss() {
+        let timestamp = now
+        guard idle.dismiss(at: timestamp) else { return }
+        #if os(tvOS)
+        tvHandoff.activity(at: timestamp)
+        #endif
+    }
+
+    private func recordActivity() {
+        let timestamp = now
+        guard !idle.isShowing else { return }
+        idle.activity(at: timestamp)
+        #if os(tvOS)
+        tvHandoff.activity(at: timestamp)
+        #endif
     }
 }
 

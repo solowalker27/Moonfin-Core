@@ -139,6 +139,7 @@ targets:
     sources:
       - Tests/NativeGameControllerStartTests.swift
       - Tests/NativeGameControllerPresetTests.swift
+      - Tests/ScreensaverTests.swift
     dependencies:
       - target: MoonfinNativeTV
     settings:

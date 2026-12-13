@@ -135,6 +135,9 @@ struct NativePlayerView: View {
 
     var body: some View {
         playerBody
+            #if os(tvOS)
+            .modifier(TVPlaybackIdleHandling(player: session.player))
+            #endif
             .task(id: subtitleSource) {
                 guard let target = subtitleSource, let client = session.remoteSubtitleClient(for: target),
                       (try? await client.hasPermission()) == true, !Task.isCancelled, subtitleSource == target else { return }

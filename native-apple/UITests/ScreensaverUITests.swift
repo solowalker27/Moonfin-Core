@@ -112,25 +112,8 @@ final class ScreensaverUITests: XCTestCase {
                                "-screensaver.movement", "Stationary", "-screensaver.position", "Center"]
         app.launch()
 
+        openTVScreensaverSettings(in: app)
         let remote = XCUIRemote.shared
-        let home = element("Home", in: app)
-        let settings = element("Settings", in: app)
-        XCTAssertTrue(home.waitForExistence(timeout: 8), app.debugDescription)
-        for _ in 0..<5 where !hasFocus(home) && !hasFocus(settings) { remote.press(.up) }
-        for _ in 0..<4 where !hasFocus(settings) { remote.press(.right) }
-        XCTAssertTrue(hasFocus(settings), app.debugDescription)
-
-        let settingsContent = element("settings.quickConnect", in: app)
-        if !settingsContent.waitForExistence(timeout: 2) { remote.press(.select) }
-        let screensaver = element("settings.screensaver", in: app)
-        let screensaverRow = app.cells.containing(.button, identifier: "settings.screensaver").firstMatch
-        for _ in 0..<15 {
-            if hasFocus(screensaver, or: screensaverRow) { break }
-            remote.press(.down)
-        }
-        XCTAssertTrue(hasFocus(screensaver, or: screensaverRow), app.debugDescription)
-        remote.press(.select)
-
         let preview = element("screensaver.preview", in: app)
         XCTAssertTrue(preview.waitForExistence(timeout: 8), app.debugDescription)
         let previewRow = app.cells.containing(.button, identifier: "screensaver.preview").firstMatch
@@ -149,6 +132,64 @@ final class ScreensaverUITests: XCTestCase {
         remote.press(.menu)
         XCTAssertTrue(dismiss.waitForNonExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(preview.waitForExistence(timeout: 8), app.debugDescription)
+    }
+
+    func testSelectsTVSleepAfterWithTheSiriRemoteAndRetainsTheSetting() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo"]
+        app.launch()
+        openTVScreensaverSettings(in: app)
+        let picker = element("screensaver.sleepAfterIdle", in: app)
+        let row = app.cells.containing(.any, identifier: "screensaver.sleepAfterIdle").firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 8), app.debugDescription)
+        let remote = XCUIRemote.shared
+        for _ in 0..<10 where !hasFocus(picker, or: row) { remote.press(.down) }
+        XCTAssertTrue(hasFocus(picker, or: row), app.debugDescription)
+        remote.press(.select)
+        let off = element("screensaver.sleepAfterIdle.0", in: app)
+        let offRow = app.cells.containing(.button, identifier: "screensaver.sleepAfterIdle.0").firstMatch
+        let fifteen = element("screensaver.sleepAfterIdle.15", in: app)
+        let fifteenRow = app.cells.containing(.button, identifier: "screensaver.sleepAfterIdle.15").firstMatch
+        XCTAssertTrue(fifteen.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<5 where !hasFocus(fifteen, or: fifteenRow) { remote.press(.down) }
+        XCTAssertTrue(hasFocus(fifteen, or: fifteenRow), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(fifteen.isSelected || fifteenRow.isSelected, app.debugDescription)
+
+        app.terminate()
+        app.launch()
+        openTVScreensaverSettings(in: app)
+        for _ in 0..<10 where !hasFocus(picker, or: row) { remote.press(.down) }
+        XCTAssertTrue(hasFocus(picker, or: row), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(fifteen.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(fifteen.isSelected || fifteenRow.isSelected, app.debugDescription)
+        for _ in 0..<5 where !hasFocus(off, or: offRow) { remote.press(.up) }
+        XCTAssertTrue(hasFocus(off, or: offRow), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(off.isSelected || offRow.isSelected, app.debugDescription)
+    }
+
+    private func openTVScreensaverSettings(in app: XCUIApplication) {
+        let remote = XCUIRemote.shared
+        let home = element("Home", in: app)
+        let settings = element("Settings", in: app)
+        XCTAssertTrue(home.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<5 where !hasFocus(home) && !hasFocus(settings) { remote.press(.up) }
+        for _ in 0..<4 where !hasFocus(settings) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(settings), app.debugDescription)
+
+        let settingsContent = element("settings.quickConnect", in: app)
+        if !settingsContent.waitForExistence(timeout: 2) { remote.press(.select) }
+        let screensaver = element("settings.screensaver", in: app)
+        let screensaverRow = app.cells.containing(.button, identifier: "settings.screensaver").firstMatch
+        for _ in 0..<15 {
+            if hasFocus(screensaver, or: screensaverRow) { break }
+            remote.press(.down)
+        }
+        XCTAssertTrue(hasFocus(screensaver, or: screensaverRow), app.debugDescription)
+        remote.press(.select)
     }
 
     private func element(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
