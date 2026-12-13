@@ -17,16 +17,7 @@ struct AdministrationBrandingConfiguration: Sendable {
 
     fileprivate init(accountID: String, from configuration: [String: Any]) throws {
         self.accountID = accountID
-        fields = [:]
-        for field in [Field.disclaimer, .customCSS, .splash] {
-            if let value = configuration[field.rawValue] {
-                fields[field] = try Self.fragment(value)
-            }
-        }
-    }
-
-    fileprivate static func fragment(_ value: Any) throws -> Data {
-        try JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .sortedKeys])
+        fields = try AdministrationConfigurationDocument.fragments([Field.disclaimer, .customCSS, .splash], in: configuration)
     }
 
     private func value<T: Decodable>(_ field: Field) -> T? {
@@ -39,15 +30,15 @@ enum AdministrationBrandingEdits: Sendable {
     case website(disclaimer: String?, customCSS: String?)
     case splash(enabled: Bool)
 
-    fileprivate var changes: [AdministrationBrandingConfiguration.Field: Any] {
+    fileprivate var changes: [AdministrationBrandingConfiguration.Field: AdministrationConfigurationEdit] {
         switch self {
         case .website(let disclaimer, let customCSS):
-            var changes: [AdministrationBrandingConfiguration.Field: Any] = [:]
-            if let disclaimer { changes[.disclaimer] = disclaimer }
-            if let customCSS { changes[.customCSS] = customCSS }
+            var changes: [AdministrationBrandingConfiguration.Field: AdministrationConfigurationEdit] = [:]
+            if let disclaimer { changes[.disclaimer] = .string(disclaimer) }
+            if let customCSS { changes[.customCSS] = .string(customCSS) }
             return changes
         case .splash(let enabled):
-            return [.splash: enabled]
+            return [.splash: .bool(enabled)]
         }
     }
 }
@@ -75,30 +66,19 @@ extension ServerAdministrationClient {
         guard !changes.isEmpty else { return previous }
 
         var configuration = try await readBranding(isCurrent: isCurrent)
-        let fresh = try AdministrationBrandingConfiguration(accountID: currentAccountID, from: configuration)
-        var updated = fresh
-        for (field, proposed) in changes {
-            let value = try AdministrationBrandingConfiguration.fragment(proposed)
-            if fresh.fields[field] == value { continue }
-            guard fresh.fields[field] == previous.fields[field] else { throw AdministrationBrandingError.changed }
-            configuration[field.rawValue] = proposed
-            updated.fields[field] = value
+        do {
+            if try AdministrationConfigurationDocument.merge(changes, baseline: previous.fields, into: &configuration) {
+                try await postAdministrationConfiguration(configuration, to: Self.brandingPath, isCurrent: isCurrent)
+            }
+        } catch AdministrationConfigurationError.changed {
+            throw AdministrationBrandingError.changed
         }
-
-        guard updated.fields != fresh.fields else { return fresh }
-        let body = try JSONSerialization.data(withJSONObject: configuration, options: .sortedKeys)
-        _ = try await administrationRequest(path: Self.brandingPath, method: "POST", body: body,
-                                            contentType: "application/json", isCurrent: isCurrent)
-        return updated
+        return try AdministrationBrandingConfiguration(accountID: currentAccountID, from: configuration)
     }
 
     private func readBranding(isCurrent: @escaping CurrentScope) async throws -> [String: Any] {
         guard supportsBranding else { throw AdministrationBrandingError.unsupported }
-        let data = try await administrationRequest(path: Self.brandingPath, isCurrent: isCurrent)
-        guard let configuration = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw MediaServerError.invalidResponse
-        }
-        return configuration
+        return try await readAdministrationConfiguration(Self.brandingPath, isCurrent: isCurrent)
     }
 }
 

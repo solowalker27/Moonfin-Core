@@ -2,6 +2,50 @@ import Foundation
 import ImageIO
 import SwiftUI
 
+enum AdministrationConfigurationEdit: Sendable {
+    case string(String), bool(Bool), omit
+
+    fileprivate var value: Any? {
+        switch self {
+        case .string(let text): text
+        case .bool(let enabled): enabled
+        case .omit: nil
+        }
+    }
+}
+
+enum AdministrationConfigurationError: Error { case unsupported, changed }
+
+enum AdministrationConfigurationDocument {
+    static func fragments<Field: RawRepresentable & Hashable>(_ fields: [Field], in values: [String: Any]) throws -> [Field: Data]
+    where Field.RawValue == String {
+        var snapshot: [Field: Data] = [:]
+        for field in fields {
+            snapshot[field] = try values[field.rawValue].map(fragment)
+        }
+        return snapshot
+    }
+
+    static func merge<Field: RawRepresentable & Hashable>(_ edits: [Field: AdministrationConfigurationEdit],
+                                                          baseline: [Field: Data], into values: inout [String: Any]) throws -> Bool
+    where Field.RawValue == String {
+        var changed = false
+        for (field, edit) in edits {
+            let current = try values[field.rawValue].map(fragment)
+            let proposed = try edit.value.map(fragment)
+            if current == proposed { continue }
+            guard current == baseline[field] else { throw AdministrationConfigurationError.changed }
+            values[field.rawValue] = edit.value
+            changed = true
+        }
+        return changed
+    }
+
+    private static func fragment(_ value: Any) throws -> Data {
+        try JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .sortedKeys])
+    }
+}
+
 struct ServerAdministrationClient: Sendable {
     typealias CurrentScope = @MainActor @Sendable () -> Bool
 
@@ -59,6 +103,20 @@ struct ServerAdministrationClient: Sendable {
         }
         try await checkScope(isCurrent)
         return data
+    }
+
+    func readAdministrationConfiguration(_ path: [String], isCurrent: @escaping CurrentScope) async throws -> [String: Any] {
+        let data = try await administrationRequest(path: path, isCurrent: isCurrent)
+        guard let values = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw MediaServerError.invalidResponse
+        }
+        return values
+    }
+
+    func postAdministrationConfiguration(_ values: [String: Any], to path: [String], isCurrent: @escaping CurrentScope) async throws {
+        let body = try JSONSerialization.data(withJSONObject: values, options: .sortedKeys)
+        _ = try await administrationRequest(path: path, method: "POST", body: body,
+                                            contentType: "application/json", isCurrent: isCurrent)
     }
 
     func jellyfinSplashRequest(_ operation: JellyfinSplashOperation,
@@ -689,6 +747,14 @@ struct ServerAdministrationView: View {
                         .accessibilityIdentifier("admin.emby.backups")
                     }
                     let client = ServerAdministrationClient(session: session)
+                    if client.supportsGeneralSettings, isCurrent() {
+                        NavigationLink { [isCurrent] in
+                            AdministrationGeneralSettingsView(client: client, isCurrent: { @MainActor @Sendable in isCurrent() })
+                        } label: {
+                            Label("General Settings", systemImage: "gearshape")
+                        }
+                        .accessibilityIdentifier("admin.general.open")
+                    }
                     if client.supportsBranding, isCurrent() {
                         NavigationLink { [isCurrent] in
                             AdministrationBrandingView(client: client, isCurrent: { @MainActor @Sendable in isCurrent() })

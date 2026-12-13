@@ -1581,6 +1581,151 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testGeneralSettingsUsesProviderCapabilitiesAndMergesAuthorizedDirtyFields() async throws {
+        for kind in [ServerKind.jellyfin, .emby] {
+            let emby = kind == .emby
+            let trace = GeneralConfigurationTrace()
+            let client = makeClient(kind: kind) { request in
+                let path = try XCTUnwrap(request.url?.path)
+                if request.httpMethod == "GET" { try Self.assertReadRequest(request) }
+                XCTAssertNil(request.url?.query)
+                await trace.record(request)
+                switch path {
+                case emby ? "/media/Users/current" : "/media/Users/Me": return Self.adminPolicy
+                case "/media/System/Info":
+                    XCTAssertTrue(emby)
+                    return Data(#"{"Version":"4.10.0.4"}"#.utf8)
+                case "/media/System/Configuration":
+                    if request.httpMethod == "POST" { return Data() }
+                    let reads = await trace.reads
+                    let configuration: [String: Any] = [
+                        "ServerName": reads >= 3 ? "Renamed" : "Original",
+                        "QuickConnectAvailable": reads < 3 || emby,
+                        "UICulture": reads >= 3 ? "fr-FR" : "previous-region",
+                        "MinResumePct": reads == 1 ? 5 : 7,
+                        "BannerText": "Original banner",
+                        "MetadataCountryCode": NSNull(),
+                        "Unknown": ["items": [NSNull(), true, "future"], "generation": reads],
+                    ]
+                    return try JSONSerialization.data(withJSONObject: configuration)
+                case "/media/Localization/Options":
+                    return Data(#"[{"Value":"fr-FR","Name":"French"},{"Value":"fr-FR","Name":"Duplicate"},{"Value":"","Name":"Invalid"}]"#.utf8)
+                case "/media/Localization/Countries":
+                    return Data(#"[{"Name":"US","DisplayName":"United States"}]"#.utf8)
+                case "/media/Localization/Cultures":
+                    throw MediaServerError.http(404)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+
+            let current = try await client.generalSettings()
+            XCTAssertEqual(current.configuration.text(.serverName), "Original")
+            XCTAssertEqual(current.configuration.text(.displayLanguage), "previous-region")
+            XCTAssertEqual(current.configuration.fields.contains(.quickConnect), !emby)
+            XCTAssertEqual(current.configuration.fields.contains(.banner), emby)
+            XCTAssertEqual(current.options[.displayLanguage], [.init(code: "fr-FR", title: "French")])
+            XCTAssertEqual(current.options[.metadataCountry], [.init(code: "US", title: "United States")])
+            XCTAssertTrue(current.options[.metadataLanguage]?.isEmpty == true)
+
+            do {
+                _ = try await client.saveGeneralSettings(emby ? [.quickConnect: .bool(false)] : [.banner: .omit],
+                                                         from: current.configuration)
+                XCTFail("A field from the other provider cannot be edited even if its key exists.")
+            } catch AdministrationConfigurationError.unsupported {}
+            let initialReads = await trace.reads
+            XCTAssertEqual(initialReads, 1)
+            let currentPosts = await trace.posts
+            XCTAssertTrue(currentPosts.isEmpty)
+
+            var edits: [AdministrationGeneralField: AdministrationConfigurationEdit] = [
+                .serverName: .string("Renamed"), .displayLanguage: .string("fr-FR"),
+            ]
+            if emby { edits[.banner] = .omit }
+            else { edits[.quickConnect] = .bool(false) }
+            let saved = try await client.saveGeneralSettings(edits, from: current.configuration)
+            XCTAssertEqual(saved.text(.serverName), "Renamed")
+            XCTAssertEqual(saved.text(.displayLanguage), "fr-FR")
+            let posts = await trace.posts
+            let bytes = try XCTUnwrap(posts.first)
+            XCTAssertEqual(posts.count, 1)
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+            XCTAssertEqual(body["ServerName"] as? String, "Renamed")
+            XCTAssertEqual(body["UICulture"] as? String, "fr-FR")
+            XCTAssertEqual(body["QuickConnectAvailable"] as? Bool, emby)
+            XCTAssertEqual(body["BannerText"] as? String, emby ? nil : "Original banner")
+            XCTAssertNil(body["PreferredMetadataLanguage"])
+            XCTAssertTrue(body["MetadataCountryCode"] is NSNull)
+            XCTAssertEqual(body["MinResumePct"] as? Int, 7)
+            let unknown = try XCTUnwrap(body["Unknown"] as? [String: Any])
+            XCTAssertEqual(unknown["generation"] as? Int, 2)
+            XCTAssertEqual((unknown["items"] as? [Any])?.count, 3)
+        }
+    }
+
+    func testGeneralSettingsWithholdsPostsOnConflictRoleRetirementOrCapabilityChange() async throws {
+        for scenario in ["conflict", "role", "profile", "old-version", "downgrade"] {
+            let emby = scenario == "old-version" || scenario == "downgrade"
+            let trace = GeneralConfigurationTrace()
+            let scope = await MainActor.run { MediaSummaryScope() }
+            let client = makeClient(kind: emby ? .emby : .jellyfin) { request in
+                await trace.record(request)
+                let reads = await trace.reads
+                switch request.url?.path {
+                case emby ? "/media/Users/current" : "/media/Users/Me":
+                    if scenario == "role", reads == 2 { return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) }
+                    return Self.adminPolicy
+                case "/media/System/Info":
+                    let version = scenario == "old-version" || reads >= 2 ? "4.9.1.80" : "4.10.0.4"
+                    return Data("{\"Version\":\"\(version)\"}".utf8)
+                case "/media/System/Configuration":
+                    XCTAssertEqual(request.httpMethod, "GET")
+                    if scenario == "profile", reads == 2 { await scope.retire() }
+                    if scenario == "conflict", reads == 2 { return Data(#"{"ServerName":"concurrent"}"#.utf8) }
+                    return Data(#"{"ServerName":"original","BannerText":"before"}"#.utf8)
+                case "/media/Localization/Options", "/media/Localization/Cultures", "/media/Localization/Countries":
+                    return Data("[]".utf8)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let original = try await client.generalSettings(isCurrent: { scope.current }).configuration
+            XCTAssertEqual(original.fields.contains(.banner), scenario == "downgrade")
+            do {
+                let edits: [AdministrationGeneralField: AdministrationConfigurationEdit] =
+                    emby ? [.banner: .string("Banner")] : [.serverName: .string("My draft")]
+                _ = try await client.saveGeneralSettings(edits, from: original, isCurrent: { scope.current })
+                XCTFail("An unverified configuration must never be posted.")
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertTrue(scenario == "conflict" || scenario == "downgrade")
+            } catch AdministrationConfigurationError.unsupported {
+                XCTAssertEqual(scenario, "old-version")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "role")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "profile")
+            }
+            let posts = await trace.posts
+            XCTAssertTrue(posts.isEmpty)
+        }
+    }
+
+    private actor GeneralConfigurationTrace {
+        private(set) var reads = 0
+        private(set) var posts: [Data] = []
+
+        func record(_ request: URLRequest) {
+            guard request.url?.path == "/media/System/Configuration" else { return }
+            if request.httpMethod == "GET" {
+                reads += 1
+            } else {
+                XCTAssertEqual(request.httpMethod, "POST")
+                XCTAssertEqual(request.cachePolicy, .reloadIgnoringLocalCacheData)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("authenticated-token") == true)
+                if let data = request.httpBody { posts.append(data) }
+            }
+        }
+    }
+
     private static let adminPolicy = Data(#"{"Policy":{"IsAdministrator":true,"IsDisabled":false}}"#.utf8)
     private static let bookCountQuery = [
         "IncludeItemTypes": "Book", "Recursive": "true", "Limit": "1", "EnableTotalRecordCount": "true",

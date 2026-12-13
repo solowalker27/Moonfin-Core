@@ -2092,6 +2092,134 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testGeneralSettingsSavesOnlyAuthorizedProviderFieldsOverFreshConfiguration() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_GENERAL_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated Jellyfin or Emby General Settings fixture.")
+        }
+        let emby = fixture.path.hasSuffix("/emby")
+        struct GeneralReceipt: Decodable {
+            struct Configuration: Decodable {
+                struct Future: Decodable { let generation: Int }
+                let server: String
+                let display: String
+                let quickConnect: Bool
+                let banner: String?
+                let metadataLanguage: String?
+                let metadataCountry: String
+                let resume: Int
+                let future: Future
+
+                enum CodingKeys: String, CodingKey {
+                    case server = "ServerName", display = "UICulture", quickConnect = "QuickConnectAvailable", banner = "BannerText"
+                    case metadataLanguage = "PreferredMetadataLanguage", metadataCountry = "MetadataCountryCode"
+                    case resume = "MinResumePct", future = "Future"
+                }
+            }
+
+            let reads: Int
+            let posts: [Configuration]
+            let optionReads: [String]
+            let rejected: [String]
+            let otherWrites: [Receipt.Write]
+        }
+        func call(_ command: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("general-fixture/\(command)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> GeneralReceipt {
+            try JSONDecoder().decode(GeneralReceipt.self, from: try await call("state"))
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        if emby {
+            tap(app.buttons["login.type"], in: app)
+            tap(app.buttons["Emby"].firstMatch, in: app)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        let general = app.buttons["admin.general.open"].firstMatch
+        for _ in 0..<5 where !general.exists { app.swipeUp() }
+        XCTAssertTrue(general.waitForExistence(timeout: 6), "Server Administration should offer General Settings for Jellyfin and Emby.")
+        tap(general, in: app)
+        XCTAssertTrue(app.navigationBars["General Settings"].waitForExistence(timeout: 10))
+        let name = app.textFields["admin.general.field.ServerName"].firstMatch
+        let banner = app.textFields["admin.general.field.BannerText"].firstMatch
+        let quickConnect = app.switches["admin.general.field.QuickConnectAvailable"].firstMatch
+        let save = app.buttons["admin.general.save"].firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 10))
+        XCTAssertEqual(name.value as? String, "Original Server")
+        XCTAssertFalse(save.isEnabled)
+        XCTAssertEqual(quickConnect.exists, !emby)
+        XCTAssertEqual(banner.exists, emby)
+
+        let language = app.descendants(matching: .any)["admin.general.field.UICulture"].firstMatch
+        tap(language, in: app)
+        XCTAssertFalse(app.buttons["Duplicate French"].exists)
+        tap(app.buttons["Fixture French"].firstMatch, in: app)
+        XCTAssertTrue(app.textFields["admin.general.field.PreferredMetadataLanguage"].exists,
+                      "Unavailable culture options should leave the native text field available.")
+
+        if emby {
+            XCTAssertEqual(banner.value as? String, "A")
+            banner.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5)).tap()
+            banner.typeText(XCUIKeyboardKey.delete.rawValue)
+        } else {
+            XCTAssertEqual(quickConnect.value as? String, "1")
+            tap(quickConnect.switches.firstMatch, in: app)
+            XCTAssertEqual(quickConnect.value as? String, "0")
+        }
+        tap(name, in: app)
+        name.typeText(" Updated")
+        let draftName = try XCTUnwrap(name.value as? String)
+        XCTAssertTrue(draftName.contains("Updated"))
+        let edited = try await state()
+        XCTAssertEqual(edited.reads, 1)
+        XCTAssertTrue(edited.posts.isEmpty)
+        XCTAssertEqual(Set(edited.optionReads), ["/Localization/Options", "/Localization/Cultures", "/Localization/Countries"])
+
+        _ = try await call("concurrent")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["General Settings Saved"].waitForExistence(timeout: 10))
+        XCTAssertFalse(save.isEnabled)
+        let saved = try await state()
+        let payload = try XCTUnwrap(saved.posts.first)
+        XCTAssertEqual(saved.posts.count, 1)
+        XCTAssertEqual(saved.reads, 2)
+        XCTAssertEqual(payload.server, draftName)
+        XCTAssertEqual(payload.display, "fr-FR")
+        XCTAssertEqual(payload.quickConnect, emby)
+        XCTAssertEqual(payload.banner, emby ? nil : "A")
+        XCTAssertNil(payload.metadataLanguage)
+        XCTAssertEqual(payload.metadataCountry, "US")
+        XCTAssertEqual(payload.resume, 9)
+        XCTAssertEqual(payload.future.generation, 2)
+
+        tap(name, in: app)
+        name.typeText(" Revoked")
+        _ = try await call("revoke")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        XCTAssertFalse(name.exists)
+        let revoked = try await state()
+        XCTAssertEqual(revoked.reads, saved.reads)
+        XCTAssertEqual(revoked.posts.count, saved.posts.count)
+        XCTAssertTrue(revoked.rejected.isEmpty)
+        XCTAssertTrue(revoked.otherWrites.isEmpty)
+        _ = try await call("restore")
+        tap(app.buttons["Retry"].firstMatch, in: app)
+        XCTAssertTrue(name.waitForExistence(timeout: 10))
+        XCTAssertEqual(name.value as? String, draftName)
+        XCTAssertFalse(save.isEnabled)
+    }
+
+    @MainActor
     func testBrandingRequiresExplicitSavesAndPreservesFreshConfiguration() async throws {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_BRANDING_FIXTURE_URL"],
               let fixture = URL(string: input), fixture.host == "127.0.0.1" else {
@@ -2427,8 +2555,12 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
             let keyboard = app.keyboards.firstMatch
             let lowerForm = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.52))
             let upperForm = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.21))
+            if keyboard.exists {
+                // The keyboard can obscure a row even when its first XCTest hit test says it is visible.
+                lowerForm.press(forDuration: 0.05, thenDragTo: upperForm)
+            }
             for _ in 0..<8 where keyboard.exists {
-                if control.exists {
+                if control.exists && control.isHittable {
                     let frame = control.frame
                     if !frame.isEmpty, app.frame.contains(frame), !keyboard.frame.intersects(frame) { break }
                 }
