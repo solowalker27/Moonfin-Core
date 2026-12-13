@@ -3,6 +3,54 @@ import XCTest
 @testable import MoonfinNative
 
 final class SiloAccountHomeTests: XCTestCase {
+    // Flutter Home supplies the explicit server ID and consumes autoPlay on the
+    // selected, authorized title's detail route.
+    @MainActor
+    func testHomeActivityPlaybackIsOneShotAndRequiresTheExactTitleAndProfileSelection() throws {
+        let decoder = JSONDecoder()
+        let episode = try decoder.decode(SiloTitle.self, from: Data(#"""
+            {"content_id":"episode-imdb-tt921-2-2","type":"episode","title":"Selected Episode","series_id":"series-imdb-tt921"}
+            """#.utf8))
+        let sameIDWrongSeries = try decoder.decode(SiloTitle.self, from: Data(#"""
+            {"content_id":"episode-imdb-tt921-2-2","type":"episode","title":"Different Series","series_id":"series-imdb-tt999"}
+            """#.utf8))
+        let different = try decoder.decode(SiloTitle.self, from: Data(#"""
+            {"content_id":"episode-imdb-tt921-2-3","type":"episode","title":"Different Episode"}
+            """#.utf8))
+        let profile = SiloClient.ProfileIdentity(id: "family", selection: UUID())
+        var authorized = true
+        let selected = SiloHomeActivityOpening(title: episode, profile: profile, playsOnArrival: true, permitsAccess: { authorized })
+
+        XCTAssertFalse(selected.matches(sameIDWrongSeries, profile: profile))
+        XCTAssertFalse(selected.matches(different, profile: profile))
+        XCTAssertFalse(selected.matches(episode, profile: .init(id: profile.id, selection: UUID())))
+        authorized = false
+        XCTAssertFalse(selected.matches(episode, profile: profile))
+        authorized = true
+        XCTAssertTrue(selected.takePlayback(for: episode, profile: profile))
+        XCTAssertFalse(selected.takePlayback(for: episode, profile: profile))
+
+        let details = SiloHomeActivityOpening(title: episode, profile: profile, playsOnArrival: false, permitsAccess: { true })
+        XCTAssertFalse(details.takePlayback(for: episode, profile: profile))
+        let canceled = SiloHomeActivityOpening(title: episode, profile: profile, playsOnArrival: true, permitsAccess: { true })
+        canceled.cancelPlayback()
+        XCTAssertFalse(canceled.takePlayback(for: episode, profile: profile))
+    }
+
+    func testHomeActivityPreferenceSeparatesSiloServersAndProfiles() throws {
+        let primary = try XCTUnwrap(URL(string: "https://one.example.invalid/silo"))
+        let secondary = try XCTUnwrap(URL(string: "https://two.example.invalid/silo"))
+        let active = SiloHomeRows.scope(baseURL: primary, accountID: "viewer", profileID: "family")
+        let otherServer = SiloHomeRows.scope(baseURL: secondary, accountID: "viewer", profileID: "family")
+        let otherProfile = SiloHomeRows.scope(baseURL: primary, accountID: "viewer", profileID: "guest")
+        var layout = HomeLayout(data: Data())
+        layout.setActivityDefaultAction(.play, accountID: active)
+        let restored = HomeLayout(data: layout.data)
+        XCTAssertEqual(restored.activityDefaultAction(accountID: active), .play)
+        XCTAssertEqual(restored.activityDefaultAction(accountID: otherServer), .details)
+        XCTAssertEqual(restored.activityDefaultAction(accountID: otherProfile), .details)
+    }
+
     // Translates the Flutter restored Silo account/session and profile-token separation tests.
     func testRestoredAccountRotatesItsKeychainPairAndNeverRestoresProfileProof() async throws {
         let store = SiloCredentialStore(service: "org.moonfin.tests.silo.\(UUID().uuidString)")

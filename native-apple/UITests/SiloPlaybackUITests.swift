@@ -1507,6 +1507,104 @@ final class SiloPlaybackUITests: XCTestCase {
     }
 
     @MainActor
+    func testSiloHomeDefaultActionPlaysOnlyTheAuthorizedActivityEpisode() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_HOME_ACTIVITY_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run the local Silo Home activity playback fixture.")
+        }
+        continueAfterFailure = false
+        let app = signIntoCredentialFixture(at: address)
+        let resume = app.buttons["Saved Episode"]
+        let next = app.buttons["Currently Playing"]
+        let denied = app.buttons["Unavailable at Selection"]
+        let close = app.buttons["silo.playback.close"]
+        let manualPlay = app.buttons["silo.play"]
+        let edit = app.buttons["silo.editHome"]
+        let back = { (title: String) in app.navigationBars[title].buttons["BackButton"].firstMatch }
+
+        tap(resume)
+        XCTAssertTrue(manualPlay.waitForExistence(timeout: 8))
+        XCTAssertFalse(close.exists)
+        let initial = try await siloHomePlaybackReceipt(address)
+        XCTAssertTrue(initial.events.isEmpty)
+        tap(back("Saved Episode"))
+        for _ in 0..<4 where !edit.isHittable { app.swipeUp() }
+        tap(edit)
+        let action = app.descendants(matching: .any)["home.activity.default-action"].firstMatch
+        XCTAssertTrue(action.waitForExistence(timeout: 8), "Silo Edit Home needs a Default Action picker.")
+        tap(action)
+        tap(app.buttons["Play immediately"].firstMatch)
+        tap(app.buttons["Done"])
+
+        for _ in 0..<4 where !resume.isHittable { app.swipeDown() }
+        tap(resume)
+        XCTAssertTrue(close.waitForExistence(timeout: 12), app.debugDescription)
+        let resumed = try await siloHomePlaybackReceipt(address, untilStreaming: "browser-target")
+        let resumeStarts = resumed.events.filter { $0.kind == "start" }
+        XCTAssertEqual(resumeStarts.map(\.file), ["file-browser-target"])
+        XCTAssertEqual(resumeStarts.map(\.position), [9.5])
+        XCTAssertTrue(app.buttons["silo.playback.episodes"].waitForExistence(timeout: 8), app.debugDescription)
+        tap(close)
+        XCTAssertTrue(manualPlay.waitForExistence(timeout: 10))
+        tap(back("Saved Episode"))
+
+        for _ in 0..<4 where !resume.isHittable { app.swipeDown() }
+        resume.press(forDuration: 0.8)
+        tap(app.buttons["home.activity.open-details"])
+        XCTAssertTrue(manualPlay.waitForExistence(timeout: 8))
+        XCTAssertFalse(close.exists)
+        let details = try await siloHomePlaybackReceipt(address)
+        XCTAssertEqual(details.events.filter { $0.kind == "start" }.map(\.file), ["file-browser-target"])
+        tap(back("Saved Episode"))
+
+        tap(next)
+        XCTAssertTrue(close.waitForExistence(timeout: 12), app.debugDescription)
+        let started = try await siloHomePlaybackReceipt(address, untilStreaming: "browser-current")
+        let starts = started.events.filter { $0.kind == "start" }
+        XCTAssertEqual(starts.map(\.file), ["file-browser-target", "file-browser-current"])
+        XCTAssertEqual(starts.map(\.position), [9.5, 0])
+        tap(close)
+        tap(back("Currently Playing"))
+        tap(denied)
+        XCTAssertTrue(app.buttons["Try Again"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(close.exists)
+        let final = try await siloHomePlaybackReceipt(address)
+        XCTAssertEqual(final.events.filter { $0.kind == "start" }.map(\.file), starts.map(\.file))
+        XCTAssertTrue(final.lookups.contains(where: { $0.id == "episode-imdb-tt921-2-1" && $0.status == 403 }))
+        XCTAssertEqual(final.unexpected, 0)
+    }
+
+    private struct SiloHomeActivityReceipt: Decodable {
+        struct Event: Decodable {
+            let kind: String
+            let file: String?
+            let position: Double?
+        }
+
+        struct Lookup: Decodable {
+            let id: String
+            let status: Int
+        }
+
+        let events: [Event]
+        let media: [String: Int]
+        let lookups: [Lookup]
+        let unexpected: Int
+    }
+
+    private func siloHomePlaybackReceipt(_ fixture: URL, untilStreaming session: String? = nil) async throws -> SiloHomeActivityReceipt {
+        let deadline = ContinuousClock.now + .seconds(12)
+        repeat {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appending(path: "fixture/episode-browser"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            let receipt = try JSONDecoder().decode(SiloHomeActivityReceipt.self, from: data)
+            if session == nil || (session.flatMap { receipt.media[$0] } ?? 0) > 0 { return receipt }
+            try await Task.sleep(for: .milliseconds(200))
+        } while ContinuousClock.now < deadline
+        throw NSError(domain: "Silo Home activity playback fixture", code: 1)
+    }
+
+    @MainActor
     func testDismissesExactSiloHomeCardsAfterAStaleResponseAndPreservesOtherShelves() async throws {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_HOME_DISMISSALS_FIXTURE_URL"],
               let address = URL(string: input), address.host == "127.0.0.1" else {

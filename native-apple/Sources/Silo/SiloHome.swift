@@ -12,6 +12,47 @@ enum SiloHomeDismissal: String, Sendable {
     }
 }
 
+@MainActor
+final class SiloHomeActivityOpening: Hashable {
+    nonisolated let id = UUID()
+    let title: SiloTitle
+    let profile: SiloClient.ProfileIdentity
+    private let permitsAccess: @MainActor () -> Bool
+    private var pendingPlayback: Bool
+
+    init(title: SiloTitle, profile: SiloClient.ProfileIdentity, playsOnArrival: Bool,
+         permitsAccess: @escaping @MainActor () -> Bool) {
+        self.title = title
+        self.profile = profile
+        self.permitsAccess = permitsAccess
+        pendingPlayback = playsOnArrival
+    }
+
+    nonisolated static func == (lhs: SiloHomeActivityOpening, rhs: SiloHomeActivityOpening) -> Bool { lhs.id == rhs.id }
+
+    nonisolated func hash(into hasher: inout Hasher) { hasher.combine(id) }
+
+    func permits(_ profile: SiloClient.ProfileIdentity) -> Bool {
+        self.profile == profile && permitsAccess()
+    }
+
+    func matches(_ authorized: SiloTitle, profile: SiloClient.ProfileIdentity) -> Bool {
+        guard permits(profile), authorized.id == title.id, authorized.kind == title.kind,
+              [.movie, .episode].contains(title.kind) else { return false }
+        let series = title.seriesID ?? SiloClient.siloSeriesID(forEpisode: title.id)
+        if let series, let authorizedSeries = authorized.seriesID, series != authorizedSeries { return false }
+        return true
+    }
+
+    func takePlayback(for authorized: SiloTitle, profile: SiloClient.ProfileIdentity) -> Bool {
+        guard pendingPlayback, matches(authorized, profile: profile) else { return false }
+        pendingPlayback = false
+        return true
+    }
+
+    func cancelPlayback() { pendingPlayback = false }
+}
+
 struct SiloHomeRows: Sendable {
     struct Section: Identifiable, Decodable, Sendable {
         let id: String

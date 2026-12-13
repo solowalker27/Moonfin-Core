@@ -60,7 +60,8 @@ struct SiloConnectionView: View {
             if accounts.kidsMode.isEnabled {
                 ContentUnavailableView("Kids Mode Is On", systemImage: "lock")
             } else if let client, let scope = activeAutomationScope {
-                SiloBrowserView(client: client, accountScope: scope, onSessionError: handleSessionError)
+                SiloBrowserView(client: client, accountScope: scope, onSessionError: handleSessionError,
+                                permitsActivityAccess: { [accounts] in !accounts.kidsMode.isEnabled })
                     .id(scope)
             } else {
                 Form {
@@ -518,6 +519,7 @@ private struct SiloBrowserView: View {
     let client: SiloClient
     let accountScope: String
     let onSessionError: (any Error) -> Bool
+    let permitsActivityAccess: @MainActor () -> Bool
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
     @State private var libraries: [SiloLibrary]?
     @State private var libraryNavigationProfile: SiloClient.ProfileIdentity?
@@ -532,6 +534,7 @@ private struct SiloBrowserView: View {
     @State private var loadedCollections: (sources: HomeCollectionSources, cards: [SiloCollection])?
     @State private var revision = 0
     @State private var editingHome = false
+    @State private var activityOpening: SiloHomeActivityOpening?
     @State private var search = ""
     @State private var searchScope = SearchScope.titles
     @State private var error: String?
@@ -546,6 +549,10 @@ private struct SiloBrowserView: View {
 
     private var visibleRows: [String] {
         HomeLayout(data: layoutData).enabledRows(defaults: homeRows.map(\.id), accountID: accountScope)
+    }
+
+    private var playsActivityOnSelect: Bool {
+        HomeLayout(data: layoutData).activityDefaultAction(accountID: accountScope) == .play
     }
 
     private var curatedLoad: CuratedLoad {
@@ -663,7 +670,11 @@ private struct SiloBrowserView: View {
         }
         .onDisappear { dismissalWork?.cancel() }
         .sheet(isPresented: $editingHome) {
-            HomeLayoutEditor(accountID: accountScope, rows: homeRows, includesRecommendations: false)
+            HomeLayoutEditor(accountID: accountScope, rows: homeRows, includesRecommendations: false,
+                             includesActivityAction: permitsActivityAccess())
+        }
+        .navigationDestination(item: $activityOpening) { opening in
+            SiloTitleView(client: client, summary: opening.title, onSessionError: onSessionError, homeOpening: opening)
         }
         .task { await loadHome() }
         .task(id: curatedLoad) { await loadCurated(curatedLoad) }
@@ -704,22 +715,43 @@ private struct SiloBrowserView: View {
         if !titles.isEmpty {
             Section(heading) {
                 ForEach(titles) { title in
-                    NavigationLink {
-                        SiloTitleView(client: client, summary: title, onSessionError: onSessionError)
-                    } label: {
-                        Label(title.title, systemImage: title.kind.symbol)
-                    }
-                    .contextMenu {
-                        if let dismissal, let homeProfile {
+                    if let dismissal, let homeProfile {
+                        Button {
+                            openActivity(title, from: dismissal, profile: homeProfile, play: playsActivityOnSelect)
+                        } label: {
+                            Label(title.title, systemImage: title.kind.symbol)
+                        }
+                        .contextMenu {
+                            if playsActivityOnSelect {
+                                Button("Open Details", systemImage: "info.circle") {
+                                    openActivity(title, from: dismissal, profile: homeProfile, play: false)
+                                }
+                                .accessibilityIdentifier("home.activity.open-details")
+                            }
                             Button(dismissal.actionTitle, systemImage: "eye.slash") {
                                 hideHomeTitle(title, from: dismissal, forProfile: homeProfile)
                             }
                             .disabled(dismissalWork != nil)
                         }
+                    } else if dismissal == nil {
+                        NavigationLink {
+                            SiloTitleView(client: client, summary: title, onSessionError: onSessionError)
+                        } label: {
+                            Label(title.title, systemImage: title.kind.symbol)
+                        }
                     }
                 }
             }
         }
+    }
+
+    private func openActivity(_ title: SiloTitle, from row: SiloHomeDismissal, profile: SiloClient.ProfileIdentity,
+                              play: Bool) {
+        let cards = row == .continueWatching ? home?.resume : home?.nextUp
+        guard permitsActivityAccess(), homeProfile == profile,
+              let current = cards?.first(where: { $0.id == title.id && $0.kind == title.kind && $0.seriesID == title.seriesID }) else { return }
+        activityOpening = SiloHomeActivityOpening(title: current, profile: profile, playsOnArrival: play,
+                                                  permitsAccess: permitsActivityAccess)
     }
 
     private func hideHomeTitle(_ title: SiloTitle, from row: SiloHomeDismissal, forProfile profile: SiloClient.ProfileIdentity) {
@@ -1466,6 +1498,7 @@ struct SiloTitleView: View {
     let summary: SiloTitle
     let onSessionError: (any Error) -> Bool
     var seasonContext: SiloSeasonScope? = nil
+    var homeOpening: SiloHomeActivityOpening? = nil
     @State private var detail: SiloTitle?
     @State private var detailsProfile: SiloClient.ProfileIdentity?
     @State private var detailRevision = 0
@@ -1688,23 +1721,34 @@ struct SiloTitleView: View {
     }
 
     private func playButtons(for title: SiloTitle) -> some View {
-        let resume = title.isPlayed ? 0 : title.positionSeconds ?? summary.positionSeconds ?? 0
-        let episodeProfile = title.kind == .episode && detail?.id == title.id ? detailsProfile : nil
+        let resume = resumePosition(for: title)
         return HStack {
             Button(resume > 0 ? "Resume" : "Play", systemImage: "play.fill") {
-                presentation = .catalog(title, start: resume, selectedFileID: selectedFileID, forProfile: episodeProfile,
-                                        seasonContext: seasonContext)
+                playCatalogTitle(title, start: resume)
             }
             .buttonStyle(.borderedProminent)
             .accessibilityIdentifier("silo.play")
             if resume > 0 {
                 Button("Start Over", systemImage: "arrow.counterclockwise") {
-                    presentation = .catalog(title, start: 0, selectedFileID: selectedFileID, forProfile: episodeProfile,
-                                        seasonContext: seasonContext)
+                    playCatalogTitle(title, start: 0)
                 }
                 .buttonStyle(.bordered)
             }
         }
+        .disabled(homeOpening != nil && (detail == nil || error != nil))
+    }
+
+    private func resumePosition(for title: SiloTitle) -> Double {
+        title.isPlayed ? 0 : title.positionSeconds ?? summary.positionSeconds ?? 0
+    }
+
+    private func playCatalogTitle(_ title: SiloTitle, start: Double) {
+        let episodeProfile = title.kind == .episode && detail?.id == title.id ? detailsProfile : nil
+        if let homeOpening {
+            guard let detailsProfile, homeOpening.matches(title, profile: detailsProfile) else { return }
+        }
+        presentation = .catalog(title, start: start, selectedFileID: selectedFileID,
+                                forProfile: homeOpening?.profile ?? episodeProfile, seasonContext: seasonContext)
     }
 
     private var versionMenu: some View {
@@ -1900,17 +1944,28 @@ struct SiloTitleView: View {
         defer { loading = false }
         do {
             guard let profile = await client.activeProfile else { throw SiloClientError.profileRequired }
+            if let homeOpening, !homeOpening.permits(profile) { throw CancellationError() }
             if summary.kind != .season {
-                detail = try await client.detail(summary, forProfile: profile)
+                let authorized = try await client.detail(summary, forProfile: profile)
+                guard await client.activeProfile == profile, !Task.isCancelled else { throw CancellationError() }
+                if let homeOpening, !homeOpening.matches(authorized, profile: profile) {
+                    throw SiloClientError.invalidItem
+                }
+                detail = authorized
                 detailsProfile = profile
                 detailRevision += 1
+                if homeOpening?.takePlayback(for: authorized, profile: profile) == true {
+                    playCatalogTitle(authorized, start: resumePosition(for: authorized))
+                }
             }
             let title = detail ?? summary
             children = try await client.children(of: title, forProfile: profile)
             if [.movie, .episode].contains(title.kind) { await loadVersions(title, for: profile) }
         } catch is CancellationError {
+            homeOpening?.cancelPlayback()
             return
         } catch {
+            homeOpening?.cancelPlayback()
             if !onSessionError(error) { self.error = error.localizedDescription }
         }
     }

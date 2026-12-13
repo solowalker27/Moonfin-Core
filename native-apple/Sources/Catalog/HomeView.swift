@@ -1406,14 +1406,16 @@ struct HomeLayoutEditor: View {
         let customIDs = Set(layout.customRows(accountID: accountID).map(\.id))
         NavigationStack {
             List {
-                if includesActivityMerge {
+                if includesActivityMerge || includesActivityAction {
                     Section {
-                        Toggle("Merge Continue Watching and Next Up", isOn: Binding {
-                            layout.mergesContinueWatchingAndNextUp(accountID: accountID)
-                        } set: { enabled in
-                            update { $0.setMergesContinueWatchingAndNextUp(enabled, accountID: accountID) }
-                        })
-                        .accessibilityIdentifier("home.activity.merge")
+                        if includesActivityMerge {
+                            Toggle("Merge Continue Watching and Next Up", isOn: Binding {
+                                layout.mergesContinueWatchingAndNextUp(accountID: accountID)
+                            } set: { enabled in
+                                update { $0.setMergesContinueWatchingAndNextUp(enabled, accountID: accountID) }
+                            })
+                            .accessibilityIdentifier("home.activity.merge")
+                        }
                         if includesActivityAction {
                             Picker("Default Action", selection: Binding {
                                 layout.activityDefaultAction(accountID: accountID)
