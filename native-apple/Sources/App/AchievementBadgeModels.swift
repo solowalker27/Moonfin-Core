@@ -374,11 +374,15 @@ struct AchievementConversationMessage: Decodable, Identifiable, Sendable {
     let senderID: String
     let text: String
     let sentAt: Date?
+    let editedAt: Date?
     let attachmentID: String?
-    let hasRecommendation: Bool
+    private let receivedAttachmentID: String?
+    private let recommendedItemID: String?
+
+    var hasRecommendation: Bool { recommendedItemID?.isEmpty == false }
 
     private enum CodingKeys: String, CodingKey {
-        case id, threadID = "conversationId", senderID = "fromUserId", text, sentAt, attachmentId, itemId
+        case id, threadID = "conversationId", senderID = "fromUserId", text, sentAt, editedAt, attachmentId, itemId
     }
 
     init(from decoder: Decoder) throws {
@@ -390,15 +394,37 @@ struct AchievementConversationMessage: Decodable, Identifiable, Sendable {
         }
         senderID = AchievementFriendRequest.key(for: (try? values.decode(String.self, forKey: .senderID)) ?? "")
         text = (try? values.decode(String.self, forKey: .text)) ?? ""
-        if let timestamp = try? values.decode(String.self, forKey: .sentAt) {
-            sentAt = try? Date.ISO8601FormatStyle(includingFractionalSeconds: timestamp.contains(".")).parse(timestamp)
-        } else {
-            sentAt = nil
-        }
-        attachmentID = (try? values.decode(String.self, forKey: .attachmentId)).flatMap {
-            AchievementChatPhoto.isValidAttachmentID($0) ? $0 : nil
-        }
-        hasRecommendation = (try? values.decode(String.self, forKey: .itemId))?.isEmpty == false
+        sentAt = Self.timestamp(.sentAt, in: values)
+        editedAt = Self.timestamp(.editedAt, in: values)
+        let attachment = try? values.decode(String.self, forKey: .attachmentId)
+        receivedAttachmentID = attachment
+        attachmentID = attachment.flatMap { AchievementChatPhoto.isValidAttachmentID($0) ? $0 : nil }
+        recommendedItemID = try? values.decode(String.self, forKey: .itemId)
+    }
+
+    func canEdit(viewer: String, now: Date) -> Bool {
+        guard senderID == AchievementFriendRequest.key(for: viewer), !senderID.isEmpty, !text.isEmpty,
+              let sentAt, sentAt <= now else { return false }
+        return now.timeIntervalSince(sentAt) < 86_400
+    }
+
+    func matchesEditSnapshot(_ original: Self) -> Bool {
+        matchesEditIdentity(original) && text == original.text && editedAt == original.editedAt
+    }
+
+    func confirmsEdit(of original: Self, text expected: String) -> Bool {
+        guard matchesEditIdentity(original), text == expected, let editedAt, let sentAt, editedAt >= sentAt else { return false }
+        return original.editedAt.map { editedAt > $0 } ?? true
+    }
+
+    private func matchesEditIdentity(_ original: Self) -> Bool {
+        id == original.id && threadID == original.threadID && senderID == original.senderID && sentAt == original.sentAt
+            && receivedAttachmentID == original.receivedAttachmentID && recommendedItemID == original.recommendedItemID
+    }
+
+    private static func timestamp(_ key: CodingKeys, in values: KeyedDecodingContainer<CodingKeys>) -> Date? {
+        guard let timestamp = try? values.decode(String.self, forKey: key) else { return nil }
+        return try? Date.ISO8601FormatStyle(includingFractionalSeconds: timestamp.contains(".")).parse(timestamp)
     }
 }
 

@@ -22,11 +22,28 @@ enum AchievementTextDeliveryResult: Sendable {
     case sent(AchievementConversationMessage), refused, uncertain
 }
 
+enum AchievementMessageEditResult: Sendable {
+    case updated, refused, uncertain
+}
+
 @MainActor
 @Observable
 final class AchievementMessageDeliveryState {
     enum Issue { case unavailable, refused }
     enum PhotoIssue { case uploadRefused, uploadUnconfirmed, deliveryStopped, deliveryRefused, deliveryUnconfirmed }
+    enum EditIssue { case changed, refused, unconfirmed }
+
+    private struct EditVersion: Hashable {
+        let id: String
+        let text: String
+        let editedAt: Date?
+
+        init(_ message: AchievementConversationMessage) {
+            id = message.id
+            text = message.text
+            editedAt = message.editedAt
+        }
+    }
 
     private struct PhotoKey: Hashable {
         let threadID: String
@@ -40,6 +57,8 @@ final class AchievementMessageDeliveryState {
     private var drafts: [String: String] = [:]
     private var uncertainTexts: [String: Set<String>] = [:]
     private var issues: [String: Issue] = [:]
+    private var editIssues: [String: EditIssue] = [:]
+    private var unconfirmedEdits: Set<EditVersion> = []
     private var sendingThreadID: String?
 
     var isSending: Bool { sendingThreadID != nil }
@@ -147,8 +166,57 @@ final class AchievementMessageDeliveryState {
         }
     }
 
+    func editIssue(for original: AchievementConversationMessage) -> EditIssue? {
+        if unconfirmedEdits.contains(EditVersion(original)) { return .unconfirmed }
+        return editIssues[original.id]
+    }
+
+    func editMessage(_ original: AchievementConversationMessage, replacement: String, in thread: AchievementMessageThread,
+                     inboxID: UUID, limit: Int, client: AchievementsClient, messages: AchievementMessagesState,
+                     now: () -> Date = { .now }, whileCurrent: () -> Bool) async -> AchievementConversationMessage? {
+        let viewer = client.server.session.userID
+        let version = EditVersion(original)
+        guard !isSending, !unconfirmedEdits.contains(version), whileCurrent(), !Task.isCancelled,
+              original.threadID == thread.id, original.canEdit(viewer: viewer, now: now()),
+              let text = AchievementPlainText.normalized(replacement),
+              text != AchievementPlainText.normalized(original.text) else { return nil }
+        sendingThreadID = thread.id
+        editIssues[original.id] = nil
+        defer { sendingThreadID = nil }
+
+        guard await verifiedVisibility(thread, inboxID: inboxID, client: client, messages: messages,
+                                       requiresFriendship: false, whileCurrent: whileCurrent) != nil,
+              let before = await client.messageHistory(thread.id, limit: limit), whileCurrent(), !Task.isCancelled,
+              before.messages.contains(where: { $0.matchesEditSnapshot(original) }),
+              let membership = await client.messageConversation(thread.id), whileCurrent(), !Task.isCancelled,
+              membership.matches(thread, viewer: viewer), original.canEdit(viewer: viewer, now: now()) else {
+            editIssues[original.id] = .changed
+            return nil
+        }
+
+        if await client.editConversationMessage(original, text: text) == .refused {
+            editIssues[original.id] = .refused
+            return nil
+        }
+
+        // The edit endpoint identifies the message without a conversation ID. Only publish it
+        // after the original conversation independently confirms the same message and attachment.
+        unconfirmedEdits.insert(version)
+        guard let visibility = await verifiedVisibility(thread, inboxID: inboxID, client: client, messages: messages,
+                                                        requiresFriendship: false, whileCurrent: whileCurrent),
+              let after = await client.messageHistory(thread.id, limit: limit), whileCurrent(), !Task.isCancelled,
+              let updated = after.messages.first(where: { $0.confirmsEdit(of: original, text: text) }) else { return nil }
+        let latest = await client.messageThreads()
+        guard whileCurrent(), !Task.isCancelled else { return nil }
+        messages.updateSummaries(from: latest, for: inboxID, visibility: visibility)
+        guard whileCurrent() else { return nil }
+        unconfirmedEdits.remove(version)
+        return updated
+    }
+
     private func verifiedVisibility(_ thread: AchievementMessageThread, inboxID: UUID, client: AchievementsClient,
-                                    messages: AchievementMessagesState, whileCurrent: () -> Bool) async -> AchievementMessagesInbox? {
+                                    messages: AchievementMessagesState, requiresFriendship: Bool = true,
+                                    whileCurrent: () -> Bool) async -> AchievementMessagesInbox? {
         guard whileCurrent(), !Task.isCancelled, let inbox = messages.inbox, inbox.id == inboxID,
               inbox.stillContains(thread), inbox.canOpen(thread) else { return nil }
         let viewer = client.server.session.userID
@@ -158,7 +226,7 @@ final class AchievementMessageDeliveryState {
             issues[thread.id] = .unavailable
             return nil
         }
-        if thread.kind == .dm {
+        if requiresFriendship && thread.kind == .dm {
             let friends = await client.friends()
             guard whileCurrent(), !Task.isCancelled else { return nil }
             guard let partner = thread.directPartnerID, friends?.friends.contains(where: { $0.id == partner }) == true else {

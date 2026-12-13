@@ -510,6 +510,8 @@ python3 -c 'import pathlib,runpy,sys; pathlib.Path(sys.argv[2]).write_bytes(runp
 xcrun simctl addmedia "$DISPOSABLE_MOONFIN_SIMULATOR" /private/tmp/moonfin-compose.png
 ```
 
+Run the fixture with `--friends messageedit` and set `TEST_RUNNER_MOONFIN_ACHIEVEMENT_FRIENDS_MESSAGEEDIT_FIXTURE_URL` for `AchievementFriendsUITests/testEditsOnlyTheCurrentSendersRecentMessageAndKeepsItsAttachment`. It verifies the sender’s eligible message, zero writes on cancel, the exact edited caption, and retention of the original attachment.
+
 For `MoonfinNativeUITests/AchievementStatsUITests`, start independent fixtures with `--stats ready`, `--stats privacy`, `--stats empty`, and `--stats held`. Pass the printed variables with the `TEST_RUNNER_` prefix. The tests check the individual records, hourly chart, permitted aggregates, optional and missing routes, and reopening while a previous record response is held.
 
 For `MoonfinNativeUITests/AchievementShopUITests`, use separate `--shop ready` and `--shop missing` fixtures and prefix their printed variables with `TEST_RUNNER_`. The first serves a disposable score bank and holds one exact power-up purchase until released. The second proves that a missing catalog keeps the loadout available.

@@ -1547,7 +1547,7 @@ final class AchievementBadgeTests: XCTestCase {
         let fixture = PhotoCompositionTransport(mode: .sent)
         var jellyfin = client(.jellyfin)
         jellyfin.transport = { try await fixture.read($0) }
-        jellyfin.photoMutationTransport = { try await fixture.write($0) }
+        jellyfin.chatMutationTransport = { try await fixture.write($0) }
         let (messages, inbox, thread) = try await groupInfoFixture(jellyfin)
         let state = AchievementMessageDeliveryState()
         state.setDraft("  Fixture caption  ", for: thread.id)
@@ -1574,7 +1574,7 @@ final class AchievementBadgeTests: XCTestCase {
         let fixture = PhotoCompositionTransport(mode: .photoOnly)
         var jellyfin = client(.jellyfin)
         jellyfin.transport = { try await fixture.read($0) }
-        jellyfin.photoMutationTransport = { try await fixture.write($0) }
+        jellyfin.chatMutationTransport = { try await fixture.write($0) }
         let (messages, inbox, thread) = try await groupInfoFixture(jellyfin)
         let state = AchievementMessageDeliveryState()
         let confirmed = await state.sendPhoto(photo, caption: "", to: thread, inboxID: inbox.id, client: jellyfin,
@@ -1592,7 +1592,7 @@ final class AchievementBadgeTests: XCTestCase {
             let photo = try AchievementOutgoingPhoto.prepare(Self.photoPNG)
             var jellyfin = client(.jellyfin)
             jellyfin.transport = { try await fixture.read($0) }
-            jellyfin.photoMutationTransport = { try await fixture.write($0) }
+            jellyfin.chatMutationTransport = { try await fixture.write($0) }
             let (messages, inbox, thread) = try await groupInfoFixture(jellyfin)
             let state = AchievementMessageDeliveryState()
             let result = await state.sendPhoto(photo, caption: "", to: thread, inboxID: inbox.id, client: jellyfin,
@@ -1618,6 +1618,91 @@ final class AchievementBadgeTests: XCTestCase {
             let writes = await fixture.writes
             XCTAssertEqual(writes, [.lostSend, .wrongMessageAttachment].contains(mode) ? ["upload", "send"] : ["upload"])
             XCTAssertNil(state.completedPhotoID)
+        }
+    }
+
+    func testMessageEditRenormalizesOnlyChangedTextAndUsesTheSignedViewerRoute() throws {
+        let original = try MessageEditTransport.message()
+        let jellyfin = client(.jellyfin)
+        let request = try jellyfin.request(.messageEdit(original.id, text: "  Corrected caption  "))
+        XCTAssertEqual(request.httpMethod, "PATCH")
+        XCTAssertEqual(request.url?.path, "/media/Plugins/AchievementBadges/users/user1/messages/" + original.id)
+        XCTAssertNil(request.url?.query)
+        XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+        let body = try XCTUnwrap(request.httpBody)
+        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: body), ["Text": "Corrected caption"])
+        XCTAssertThrowsError(try jellyfin.request(.messageEdit(original.id, text: "   ")))
+        XCTAssertThrowsError(try client(.plex).request(.messageEdit(original.id, text: "New")))
+        XCTAssertFalse(original.canEdit(viewer: "other", now: MessageEditTransport.now))
+        XCTAssertFalse(original.canEdit(viewer: "user1", now: MessageEditTransport.now.addingTimeInterval(86_280)))
+        XCTAssertTrue(original.canEdit(viewer: "user1", now: MessageEditTransport.now))
+    }
+
+    @MainActor
+    func testMessageEditReconcilesAConfirmedOrLostReceiptAgainstOnlyTheSelectedHistory() async throws {
+        for mode in [MessageEditTransport.Mode.updated, .lostUpdated] {
+            let fixture = MessageEditTransport(mode: mode)
+            var jellyfin = client(.jellyfin)
+            jellyfin.transport = { try await fixture.read($0) }
+            jellyfin.chatMutationTransport = { try await fixture.write($0) }
+            let (messages, inbox, thread) = try await groupInfoFixture(jellyfin)
+            let original = try MessageEditTransport.message()
+            let state = AchievementMessageDeliveryState()
+            state.setDraft("Keep the separate composer draft", for: thread.id)
+            let result = await state.editMessage(original, replacement: "Corrected caption", in: thread,
+                inboxID: inbox.id, limit: 200, client: jellyfin, messages: messages,
+                now: { MessageEditTransport.now }, whileCurrent: { true })
+            XCTAssertEqual(result?.id, original.id)
+            XCTAssertEqual(result?.threadID, original.threadID)
+            XCTAssertEqual(result?.senderID, original.senderID)
+            XCTAssertEqual(result?.attachmentID, original.attachmentID)
+            XCTAssertEqual(result?.sentAt, original.sentAt)
+            XCTAssertEqual(result?.text, "Corrected caption")
+            XCTAssertEqual(result?.editedAt, MessageEditTransport.now)
+            XCTAssertEqual(state.draft(for: thread.id), "Keep the separate composer draft")
+            let writes = await fixture.writes
+            XCTAssertEqual(writes, ["Corrected caption"])
+            let scopedHistoryReads = await fixture.historyReads
+            XCTAssertEqual(scopedHistoryReads, 2)
+        }
+    }
+
+    @MainActor
+    func testMessageEditAllowsAnAuthorizedExistingDirectThreadWithoutStartingNewDelivery() async throws {
+        let fixture = MessageEditTransport(mode: .oldDirect)
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { try await fixture.read($0) }
+        jellyfin.chatMutationTransport = { try await fixture.write($0) }
+        let (messages, inbox, thread) = try await groupInfoFixture(jellyfin)
+        XCTAssertEqual(thread.kind, .dm)
+        let original = try MessageEditTransport.message()
+        let state = AchievementMessageDeliveryState()
+        let updated = await state.editMessage(original, replacement: "Corrected caption", in: thread,
+            inboxID: inbox.id, limit: 200, client: jellyfin, messages: messages,
+            now: { MessageEditTransport.now }, whileCurrent: { true })
+        XCTAssertEqual(updated?.text, "Corrected caption")
+        let writes = await fixture.writes
+        XCTAssertEqual(writes, ["Corrected caption"])
+    }
+
+    @MainActor
+    func testMessageEditRejectsStaleRowsAndNeverRepeatsAnUncertainWrite() async throws {
+        for mode in [MessageEditTransport.Mode.stale, .lostUnchanged, .changedAttachment, .noMembership] {
+            let fixture = MessageEditTransport(mode: mode)
+            var jellyfin = client(.jellyfin)
+            jellyfin.transport = { try await fixture.read($0) }
+            jellyfin.chatMutationTransport = { try await fixture.write($0) }
+            let (messages, inbox, thread) = try await groupInfoFixture(jellyfin)
+            let original = try MessageEditTransport.message()
+            let state = AchievementMessageDeliveryState()
+            for _ in 0..<2 {
+                let result = await state.editMessage(original, replacement: "Corrected caption", in: thread,
+                    inboxID: inbox.id, limit: 200, client: jellyfin, messages: messages,
+                    now: { MessageEditTransport.now }, whileCurrent: { true })
+                XCTAssertNil(result)
+            }
+            let writes = await fixture.writes
+            XCTAssertEqual(writes, [.stale, .noMembership].contains(mode) ? [] : ["Corrected caption"])
         }
     }
 
@@ -3187,5 +3272,79 @@ private actor PhotoCompositionTransport {
             XCTFail("Unexpected write: \(path)")
             throw MediaServerError.http(404)
         }
+    }
+}
+
+
+private actor MessageEditTransport {
+    enum Mode { case updated, oldDirect, lostUpdated, stale, lostUnchanged, changedAttachment, noMembership }
+
+    private let mode: Mode
+    private let prefix = "/media/Plugins/AchievementBadges/users/user1"
+    private let graceID = String(repeating: "d", count: 32)
+    private(set) var writes: [String] = []
+    private(set) var historyReads = 0
+
+    static let now = Date(timeIntervalSince1970: 1_792_000_000)
+    static let groupID = String(repeating: "2", count: 32)
+    static let messageID = String(repeating: "7", count: 32)
+    static let photoID = String(repeating: "e", count: 32)
+
+    init(mode: Mode) { self.mode = mode }
+
+    static func message() throws -> AchievementConversationMessage {
+        try JSONDecoder().decode(AchievementConversationMessage.self, from: JSONSerialization.data(withJSONObject: row()))
+    }
+
+    static func row(edited: Bool = false, attachment: String? = nil, text: String? = nil) -> [String: String] {
+        var values = ["id": messageID, "conversationId": groupID, "fromUserId": "user1",
+                      "sentAt": now.addingTimeInterval(-120).ISO8601Format(),
+                      "attachmentId": attachment ?? photoID, "text": text ?? (edited ? "Corrected caption" : "Original caption")]
+        if edited { values["editedAt"] = now.ISO8601Format() }
+        return values
+    }
+
+    func read(_ request: URLRequest) throws -> Data {
+        XCTAssertEqual(request.httpMethod, "GET")
+        let url = try XCTUnwrap(request.url)
+        switch url.path {
+        case prefix + "/messages/threads":
+            var thread: [String: Any] = ["conversationId": Self.groupID, "type": mode == .oldDirect ? "dm" : "group",
+                                         "participants": [["userId": graceID]]]
+            if mode == .oldDirect { thread["otherUserId"] = graceID }
+            return try JSONSerialization.data(withJSONObject: ["Threads": [thread]])
+        case prefix + "/conversations/" + Self.groupID:
+            return try JSONSerialization.data(withJSONObject: ["Success": true, "Conversation": ["id": Self.groupID,
+                "type": mode == .oldDirect ? "dm" : "group",
+                "participantIds": mode == .noMembership ? [graceID] : ["user1", graceID]]])
+        case prefix + "/conversations/" + Self.groupID + "/messages":
+            XCTAssertEqual(url.query, "limit=200")
+            historyReads += 1
+            let edited = !writes.isEmpty && mode != .lostUnchanged
+            let row = Self.row(edited: edited, attachment: edited && mode == .changedAttachment ? graceID : Self.photoID,
+                               text: mode == .stale ? "Changed by another client" : nil)
+            return try JSONSerialization.data(withJSONObject: ["Messages": [row]])
+        case prefix + "/directory":
+            return try JSONSerialization.data(withJSONObject: [["Id": graceID, "Name": "Grace"]])
+        case prefix + "/blocked":
+            return Data(#"{"Blocked":[]}"#.utf8)
+        default:
+            XCTFail("Unexpected edit read: \(url.path)")
+            throw MediaServerError.http(404)
+        }
+    }
+
+    func write(_ request: URLRequest) throws -> Data {
+        XCTAssertEqual(request.httpMethod, "PATCH")
+        XCTAssertEqual(request.url?.path, prefix + "/messages/" + Self.messageID)
+        XCTAssertNil(request.url?.query)
+        XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+        let body = try XCTUnwrap(request.httpBody)
+        let payload = try JSONDecoder().decode([String: String].self, from: body)
+        XCTAssertEqual(payload, ["Text": "Corrected caption"])
+        writes.append(payload["Text"] ?? "")
+        if mode == .lostUpdated || mode == .lostUnchanged { throw MediaServerError.http(503) }
+        return try JSONSerialization.data(withJSONObject: ["Success": true,
+            "Updated": Self.row(edited: true, attachment: mode == .changedAttachment ? graceID : Self.photoID)])
     }
 }

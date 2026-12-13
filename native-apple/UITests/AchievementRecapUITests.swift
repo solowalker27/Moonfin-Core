@@ -66,6 +66,7 @@ final class AchievementFriendsUITests: XCTestCase {
         var photoUploads: [PhotoUpload]
         var photoSends: [[String: String]]
         var photoWriteOrder: [String]
+        var messageEdits: [[String: String]]
 
         struct PhotoUpload: Decodable, Equatable {
             let field: String
@@ -116,6 +117,54 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertEqual(updated.friendAccepts, ["POST /Plugins/AchievementBadges/users/viewer/friends/margaret/accept"])
         XCTAssertEqual(updated.friendReads, Array(repeating: "GET /Plugins/AchievementBadges/users/viewer/friends", count: 2))
         XCTAssertTrue(updated.writes.isEmpty)
+    }
+
+    func testEditsOnlyTheCurrentSendersRecentMessageAndKeepsItsAttachment() async throws {
+        let root = try fixture("MESSAGEEDIT")
+        let app = openAchievements(at: root.absoluteString)
+        try openFriends(in: app)
+        try openInbox(in: app)
+        let thread = app.buttons["achievements.messages.thread." + String(repeating: "2", count: 32)].firstMatch
+        try XCTUnwrap(thread.waitForExistence(timeout: 8) ? thread : nil, "Missing edit fixture conversation").tap()
+        try openHistory(in: app)
+
+        let edit = app.buttons["achievements.messages.edit." + String(repeating: "7", count: 32)].firstMatch
+        try XCTUnwrap(edit.waitForExistence(timeout: 8) ? edit : nil, "Missing own recent message Edit action")
+        XCTAssertTrue(app.staticTexts["Expired own message"].exists)
+        XCTAssertTrue(app.staticTexts["Someone else's message"].exists)
+        for digit in ["8", "9"] {
+            XCTAssertFalse(app.buttons["achievements.messages.edit." + String(repeating: digit, count: 32)].exists)
+        }
+        XCTAssertTrue(messagePhoto("7", in: app).exists)
+        edit.tap()
+        let field = app.descendants(matching: .any).matching(identifier: "achievements.messages.editField").firstMatch
+        try XCTUnwrap(field.waitForExistence(timeout: 8) ? field : nil, "Missing native edit sheet").tap()
+        let save = app.buttons["achievements.messages.saveEdit"].firstMatch
+        XCTAssertFalse(save.isEnabled)
+        field.typeKey("a", modifierFlags: .command)
+        field.typeText("Updated fixture caption")
+        try XCTUnwrap(field.value as? String == "Updated fixture caption" ? true : nil,
+                      "The edit fixture must replace the existing caption before submitting.")
+        try XCTUnwrap(save.isEnabled ? save : nil, "Changed draft did not enable Save. \(app.debugDescription)").tap()
+        let confirmation = app.alerts["Save Changes?"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 8), app.debugDescription)
+        confirmation.buttons["Cancel"].tap()
+        let cancelled = try await receipt(at: root)
+        XCTAssertTrue(cancelled.messageEdits.isEmpty)
+
+        save.tap()
+        confirmation.buttons["Save Changes"].tap()
+        XCTAssertTrue(app.staticTexts["Updated fixture caption"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Edited"].exists)
+        XCTAssertTrue(messagePhoto("7", in: app).exists)
+        XCTAssertFalse(app.staticTexts["Original fixture caption"].exists)
+        let committed = try await receipt(at: root)
+        XCTAssertEqual(committed.messageEdits, [["path": "/Plugins/AchievementBadges/users/viewer/messages/" + String(repeating: "7", count: 32),
+                                                 "Text": "Updated fixture caption"]])
+        XCTAssertEqual(committed.historyLimits, [200, 200, 200])
+        XCTAssertTrue(committed.writes.isEmpty)
+        XCTAssertTrue(committed.photoWriteOrder.isEmpty)
+        XCTAssertTrue(committed.genericUserReads.isEmpty)
     }
 
     func testComposesOnlyTheConfirmedFixturePhotoAndPublishesTheExactCaptionReceipt() async throws {

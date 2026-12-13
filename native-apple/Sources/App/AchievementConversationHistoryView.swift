@@ -4,16 +4,16 @@ struct AchievementHistoryRow: Identifiable, Sendable {
     enum Author: Equatable, Sendable { case you, participant(String), blocked, unknown }
     enum Content: Equatable, Sendable { case text(String), photo, recommendation, hidden, empty }
 
-    let id: String
+    let message: AchievementConversationMessage
     let author: Author
     let content: Content
     let photo: AchievementChatPhoto?
-    let sentAt: Date?
+
+    var id: String { message.id }
 
     init(message: AchievementConversationMessage, viewer: String, thread: AchievementMessageThread,
          visibility: AchievementMessagesInbox) {
-        id = message.id
-        sentAt = message.sentAt
+        self.message = message
         if message.senderID == viewer {
             author = .you
         } else if visibility.blocked?.contains(message.senderID) == true {
@@ -46,6 +46,7 @@ final class AchievementConversationHistoryState {
     static let initialLimit = 200
     static let maximumLimit = 500
 
+    var editing: AchievementConversationMessage?
     private(set) var rows: [AchievementHistoryRow] = []
     private(set) var isLoading = false
     private(set) var hasLoaded = false
@@ -117,6 +118,14 @@ final class AchievementConversationHistoryState {
                                           thread: thread, visibility: currentInbox))
     }
 
+    func replaceEdited(_ updated: AchievementConversationMessage, original: AchievementConversationMessage,
+                       in thread: AchievementMessageThread, viewer: String, currentInbox: AchievementMessagesInbox) {
+        guard updated.text != original.text, updated.confirmsEdit(of: original, text: updated.text),
+              let index = rows.firstIndex(where: { $0.message.matchesEditSnapshot(original) }) else { return }
+        rows[index] = AchievementHistoryRow(message: updated, viewer: AchievementFriendRequest.key(for: viewer),
+                                            thread: thread, visibility: currentInbox)
+    }
+
     func photo(_ photo: AchievementChatPhoto, in thread: AchievementMessageThread, inboxID: UUID,
                client: AchievementsClient, messages: AchievementMessagesState, whileCurrent: () -> Bool) async -> CGImage? {
         func current() -> Bool {
@@ -167,6 +176,7 @@ struct AchievementConversationHistoryView: View {
     @State private var scrollAnchor: UnitPoint = .bottom
 
     var body: some View {
+        @Bindable var state = state
         Group {
             if !allowsHistory {
                 ContentUnavailableView("History Unavailable", systemImage: "text.bubble")
@@ -229,6 +239,16 @@ struct AchievementConversationHistoryView: View {
                 .id(photo)
             }
         }
+        .sheet(item: $state.editing) { message in
+            AchievementMessageEditSheet(message: message, delivery: delivery) {
+                state.editing?.id == message.id && canEdit(message)
+            } save: { text in
+                Task { await saveEdit(message, text: text) }
+            }
+        }
+        .onChange(of: allowsHistory) { _, allowed in
+            if !allowed { state.editing = nil }
+        }
         .onAppear { open = true }
         .onDisappear { open = false }
         .task {
@@ -285,15 +305,45 @@ struct AchievementConversationHistoryView: View {
         scrollTarget = entry.id
     }
 
+    private func showsOriginal(_ message: AchievementConversationMessage) -> Bool {
+        allowsHistory && !state.isLoading && state.rows.contains { $0.message.matchesEditSnapshot(message) }
+    }
+
+    private func canEdit(_ message: AchievementConversationMessage) -> Bool {
+        showsOriginal(message) && message.canEdit(viewer: profileScope.session.userID, now: .now)
+    }
+
+    private func saveEdit(_ original: AchievementConversationMessage, text: String) async {
+        func isCurrent() -> Bool {
+            state.editing?.id == original.id && showsOriginal(original) && scenePhase != .background
+        }
+        guard isCurrent(), canEdit(original) else { return }
+        let updated = await delivery.editMessage(original, replacement: text, in: thread, inboxID: inboxID,
+                                                 limit: state.loadedLimit, client: client, messages: messages, whileCurrent: isCurrent)
+        guard let updated, isCurrent(), !Task.isCancelled, let inbox = messages.inbox else { return }
+        state.replaceEdited(updated, original: original, in: thread, viewer: profileScope.session.userID, currentInbox: inbox)
+        state.editing = nil
+    }
+
     private func messageRow(_ row: AchievementHistoryRow) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
                 row.author.label.font(.subheadline.weight(.semibold))
                 Spacer()
-                if let date = row.sentAt {
+                if let date = row.message.sentAt {
                     Text(date, format: .dateTime.month(.abbreviated).day().hour().minute())
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                }
+                if row.author != .blocked, row.author != .unknown, row.message.editedAt != nil {
+                    Text("Edited").font(.caption).foregroundStyle(.secondary)
+                }
+                if row.author == .you, canEdit(row.message) {
+                    Button("Edit Message", systemImage: "pencil") { state.editing = row.message }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .disabled(delivery.isSending || scenePhase != .active)
+                        .accessibilityIdentifier("achievements.messages.edit.\(row.id)")
                 }
             }
             switch row.content {
@@ -320,5 +370,92 @@ private extension AchievementHistoryRow.Author {
         case .blocked: Text("Blocked account")
         case .unknown: Text("Unknown participant")
         }
+    }
+}
+
+
+private struct AchievementMessageEditSheet: View {
+    let message: AchievementConversationMessage
+    let delivery: AchievementMessageDeliveryState
+    let canEdit: () -> Bool
+    let save: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: String
+    @State private var selectedText: String?
+    @State private var confirmsEdit = false
+
+    init(message: AchievementConversationMessage, delivery: AchievementMessageDeliveryState,
+         canEdit: @escaping () -> Bool, save: @escaping (String) -> Void) {
+        self.message = message
+        self.delivery = delivery
+        self.canEdit = canEdit
+        self.save = save
+        _draft = State(initialValue: message.text)
+    }
+
+    private var replacement: String? {
+        guard canEdit(), !delivery.isSending, let text = AchievementPlainText.normalized(draft),
+              text != AchievementPlainText.normalized(message.text) else {
+            return nil
+        }
+        switch delivery.editIssue(for: message) {
+        case .changed, .unconfirmed: return nil
+        case .refused, nil: return text
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    #if os(iOS)
+                    TextField("Message", text: $draft, axis: .vertical).lineLimit(3...6)
+                        .accessibilityIdentifier("achievements.messages.editField")
+                    #else
+                    TextField("Message", text: $draft)
+                        .accessibilityIdentifier("achievements.messages.editField")
+                    #endif
+                } footer: {
+                    if let issue = delivery.editIssue(for: message) {
+                        switch issue {
+                        case .changed: Text("The message or conversation has changed.")
+                        case .refused: Text("Message Couldn’t Be Edited")
+                        case .unconfirmed: Text("Message Edit Unconfirmed")
+                        }
+                    } else if AchievementPlainText.caption(draft) == nil {
+                        Text("Messages can be up to 1,000 characters.")
+                    } else if delivery.isSending {
+                        ProgressView("Saving Changes")
+                    }
+                }
+                .disabled(delivery.isSending)
+            }
+            .navigationTitle("Edit Message")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(delivery.isSending)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        guard let replacement else { return }
+                        selectedText = replacement
+                        confirmsEdit = true
+                    }
+                    .disabled(replacement == nil)
+                    .accessibilityIdentifier("achievements.messages.saveEdit")
+                }
+            }
+            .alert("Save Changes?", isPresented: $confirmsEdit, presenting: selectedText) { text in
+                Button("Save Changes") {
+                    if replacement == text { save(text) }
+                    selectedText = nil
+                }
+                Button("Cancel", role: .cancel) { selectedText = nil }
+            } message: { _ in
+                Text("Update this message in the current conversation?")
+            }
+        }
+        .interactiveDismissDisabled(delivery.isSending)
     }
 }
