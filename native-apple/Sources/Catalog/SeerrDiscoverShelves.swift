@@ -5,11 +5,13 @@ enum SeerrDiscoverShelf: String, CaseIterable, Identifiable, Sendable {
     case recentRequests, watchlist, recentlyAdded, trending
     case popularMovies, upcomingMovies, popularSeries, upcomingSeries
     case movieGenres, studios, seriesGenres, networks
+    case shortcuts
 
     var id: Self { self }
 
     var title: LocalizedStringResource {
         switch self {
+        case .shortcuts: LocalizedStringResource("Seerr Browse")
         case .recentRequests: LocalizedStringResource("Recent Requests")
         case .watchlist: LocalizedStringResource("Your Watchlist")
         case .recentlyAdded: LocalizedStringResource("Recently Added")
@@ -58,7 +60,7 @@ enum SeerrDiscoverShelf: String, CaseIterable, Identifiable, Sendable {
         case .upcomingMovies: return .upcoming(kind: .movie, page: 1)
         case .popularSeries: return .popular(kind: .tv, page: 1)
         case .upcomingSeries: return .upcoming(kind: .tv, page: 1)
-        case .movieGenres, .studios, .seriesGenres, .networks: return nil
+        case .shortcuts, .movieGenres, .studios, .seriesGenres, .networks: return nil
         }
     }
 
@@ -81,6 +83,60 @@ enum SeerrDiscoverShelf: String, CaseIterable, Identifiable, Sendable {
             (kind == nil || title.kind == kind) && (!excludesAvailable || ![4, 5].contains(title.mediaInfo?.status ?? 0))
         }
         return Array(SeerrManagedShelf.displayTitles(visible).prefix(10))
+    }
+}
+
+enum SeerrDiscoverShortcut: String, CaseIterable, Identifiable {
+    case movies, series, requests, issues
+
+    var id: Self { self }
+
+    var title: LocalizedStringResource {
+        switch self {
+        case .movies: LocalizedStringResource("Movies")
+        case .series: LocalizedStringResource("Series")
+        case .requests: LocalizedStringResource("Requests")
+        case .issues: LocalizedStringResource("Issues")
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .movies: "film"
+        case .series: "tv"
+        case .requests: "list.bullet"
+        case .issues: "exclamationmark.bubble"
+        }
+    }
+
+    static func available(for user: SeerrIssueUser) -> [Self] {
+        guard user.id > 0 else { return [] }
+        return allCases.filter { $0 != .issues || user.canAccessIssues }
+    }
+
+    static func artwork(for shortcuts: [Self], in titles: [SeerrTitle], policy: SeerrDiscoverContentPolicy) -> [Self: URL] {
+        let eligible = policy.visible(titles).filter { ![4, 5].contains($0.mediaInfo?.status ?? 0) }
+        func backdrops(for kind: SeerrKind) -> [URL] {
+            eligible.compactMap { $0.kind == kind ? seerrArtworkURL($0.backdropPath, size: "w342") : nil }
+        }
+        let movies = backdrops(for: .movie)
+        let series = backdrops(for: .tv)
+        var used: Set<URL> = []
+        func take(_ preferred: [URL], fallback: [URL] = []) -> URL? {
+            preferred.first { used.insert($0).inserted } ?? fallback.first { used.insert($0).inserted }
+        }
+        var result: [Self: URL] = [:]
+        if shortcuts.contains(.movies) { result[.movies] = take(movies, fallback: series) }
+        if shortcuts.contains(.series) { result[.series] = take(series, fallback: movies) }
+        var mixed: [URL] = []
+        for index in 0..<max(series.count, movies.count) {
+            if series.indices.contains(index) { mixed.append(series[index]) }
+            if movies.indices.contains(index) { mixed.append(movies[index]) }
+        }
+        for shortcut in shortcuts where result[shortcut] == nil {
+            result[shortcut] = take(mixed)
+        }
+        return result
     }
 }
 
@@ -219,11 +275,17 @@ struct SeerrDiscoverShelfPreferences {
 
     func rows(for scope: SeerrDiscoverShelfScope) -> [Row] {
         var seen: Set<SeerrDiscoverShelf> = []
-        let saved = (records[scope] ?? []).compactMap { record -> Row? in
+        let stored = records[scope]
+        let saved = (stored ?? []).compactMap { record -> Row? in
             guard let shelf = SeerrDiscoverShelf(rawValue: record.id), seen.insert(shelf).inserted else { return nil }
             return Row(shelf: shelf, enabled: record.enabled)
         }
-        let missing = SeerrDiscoverShelf.allCases.filter { !seen.contains($0) }
+        var missing = SeerrDiscoverShelf.allCases.filter { !seen.contains($0) }
+        if stored == nil {
+            // Fresh profiles follow Discover's order; existing profiles keep their order on upgrade.
+            missing.removeAll { $0 == .shortcuts }
+            missing.insert(.shortcuts, at: 0)
+        }
         return saved + missing.map { Row(shelf: $0, enabled: true) }
     }
 

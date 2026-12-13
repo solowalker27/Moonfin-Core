@@ -6,6 +6,17 @@ enum SeerrInlineManagedShelvesPhase {
     case failed
 }
 
+enum SeerrDiscoverPreviewPhase {
+    case loading
+    case loaded([SeerrTitle])
+    case failed
+
+    var titles: [SeerrTitle]? {
+        if case .loaded(let titles) = self { return titles }
+        return nil
+    }
+}
+
 struct SeerrDiscoverShelvesView: View {
     let access: SeerrDiscoverShelfAccess
     let watchlist: SeerrWatchlistState
@@ -14,22 +25,27 @@ struct SeerrDiscoverShelvesView: View {
     let managedPhase: SeerrInlineManagedShelvesPhase
     let retryManagedShelves: () -> Void
 
-    @AppStorage(SeerrDiscoverShelfPreferences.storageKey) private var preferences = Data()
+    let rows: [SeerrDiscoverShelfPreferences.Row]
+    let trending: SeerrDiscoverPreviewPhase
+    let retryTrending: () -> Void
 
     var body: some View {
         if access.isCurrent(accountIsCurrent) {
-            let rows = SeerrDiscoverShelfPreferences(data: preferences).eligibleRows(for: access).filter(\.enabled)
             if rows.isEmpty, case .loaded(let shelves) = managedPhase, shelves.isEmpty {
                 ContentUnavailableView("No Shelves Selected", systemImage: "rectangle.stack")
             }
             ForEach(rows) { row in
-                if let source = row.shelf.categorySource {
+                if row.shelf == .shortcuts {
+                    SeerrDiscoverShortcutsView(access: access, watchlist: watchlist, accountIsCurrent: accountIsCurrent,
+                                               titles: trending.titles ?? [])
+                } else if let source = row.shelf.categorySource {
                     SeerrDiscoverCategoryShelfPreview(shelf: row.shelf, source: source, access: access,
                                                       watchlist: watchlist, accountIsCurrent: accountIsCurrent,
                                                       refresh: refresh)
                 } else {
                     SeerrDiscoverShelfPreview(shelf: row.shelf, access: access, watchlist: watchlist,
-                                              accountIsCurrent: accountIsCurrent, refresh: refresh)
+                                              accountIsCurrent: accountIsCurrent, refresh: refresh,
+                                              sharedSource: row.shelf == .trending ? (trending, retryTrending) : nil)
                 }
             }
             switch managedPhase {
@@ -77,6 +93,7 @@ private struct SeerrDiscoverShelfPreview: View {
     let watchlist: SeerrWatchlistState
     let accountIsCurrent: @MainActor @Sendable () -> Bool
     let refresh: Int
+    var sharedSource: (phase: SeerrDiscoverPreviewPhase, retry: () -> Void)? = nil
 
     private struct Load: Equatable {
         let access: SeerrDiscoverShelfAccess
@@ -102,15 +119,26 @@ private struct SeerrDiscoverShelfPreview: View {
 
     var body: some View {
         let request = load
-        let matching = result?.load == request ? result?.titles : nil
+        let local: SeerrDiscoverPreviewPhase = if let result, result.load == request {
+            .loaded(result.titles)
+        } else if failure == request {
+            .failed
+        } else {
+            .loading
+        }
+        let phase = sharedSource?.phase ?? local
+        let matching = phase.titles
         let source = (matching ?? []).filter { shelf != .watchlist || watchlist.contains($0, fallback: true) }
         let policy = SeerrDiscoveryPreferences(data: contentPreferences).contentPolicy(accountID: access.scope.account.accountID)
         let titles = shelf.preview(source, policy: policy)
         Section {
             if !titles.isEmpty {
                 SeerrDiscoverPreviewTitles(titles: titles, navigation: navigation, identifier: identifier)
-            } else if failure == request {
-                Button("Try Again", systemImage: "arrow.clockwise") { retry += 1 }
+            } else if case .failed = phase {
+                Button("Try Again", systemImage: "arrow.clockwise") {
+                    if let sharedSource { sharedSource.retry() }
+                    else { retry += 1 }
+                }
                     .accessibilityIdentifier("\(identifier).retry")
             } else if matching == nil {
                 ProgressView("Loading Titles")
@@ -131,7 +159,8 @@ private struct SeerrDiscoverShelfPreview: View {
             }
         }
         .task(id: request) {
-            guard result?.load != request, failure != request, access.isCurrent(accountIsCurrent) else { return }
+            guard sharedSource == nil, result?.load != request, failure != request,
+                  access.isCurrent(accountIsCurrent) else { return }
             do {
                 let titles = try await shelf.load(using: request.access)
                 guard !Task.isCancelled, request.access.isCurrent(accountIsCurrent), request == load else { return }

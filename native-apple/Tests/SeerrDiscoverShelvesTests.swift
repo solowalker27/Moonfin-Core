@@ -20,8 +20,8 @@ final class SeerrDiscoverShelvesTests: XCTestCase {
         ]])
         let prefs = SeerrDiscoverShelfPreferences(data: data)
         let rows = prefs.rows(for: owner)
-        XCTAssertEqual(rows.map(\.shelf), [.trending, .watchlist, .recentRequests, .recentlyAdded] + appendedShelves + categoryShelves)
-        XCTAssertEqual(rows.map(\.enabled), [true, false, true, true] + Array(repeating: true, count: 8))
+        XCTAssertEqual(rows.map(\.shelf), [.trending, .watchlist, .recentRequests, .recentlyAdded] + appendedShelves + categoryShelves + [.shortcuts])
+        XCTAssertEqual(rows.map(\.enabled), [true, false, true, true] + Array(repeating: true, count: 9))
     }
 
     func testReorderHideAndResetPersistOnlyForTheExactScope() throws {
@@ -36,19 +36,19 @@ final class SeerrDiscoverShelvesTests: XCTestCase {
         prefs.setEnabled(false, shelf: .watchlist, for: olderCompanion)
         prefs = SeerrDiscoverShelfPreferences(data: prefs.data)
         XCTAssertEqual(prefs.rows(for: owner).map(\.shelf),
-                       [.trending, .watchlist, .recentRequests] + appendedShelves + categoryShelves + [.recentlyAdded])
-        XCTAssertEqual(prefs.rows(for: owner).map(\.enabled), Array(repeating: true, count: 11) + [false])
+                       [.shortcuts, .trending, .watchlist, .recentRequests] + appendedShelves + categoryShelves + [.recentlyAdded])
+        XCTAssertEqual(prefs.rows(for: owner).map(\.enabled), Array(repeating: true, count: 12) + [false])
         XCTAssertEqual(prefs.rows(for: olderCompanion).last?.shelf, .watchlist)
         XCTAssertEqual(prefs.rows(for: olderCompanion).last?.enabled, false)
         for other in [anotherMediaProfile, anotherSeerrAccount, currentCompanion] {
             XCTAssertEqual(prefs.rows(for: other).map(\.shelf),
-                           [.recentRequests, .watchlist, .recentlyAdded, .trending] + appendedShelves + categoryShelves)
+                           [.shortcuts, .recentRequests, .watchlist, .recentlyAdded, .trending] + appendedShelves + categoryShelves)
             XCTAssertTrue(prefs.rows(for: other).allSatisfy(\.enabled))
         }
         prefs.reset(for: owner)
         XCTAssertTrue(prefs.rows(for: owner).allSatisfy(\.enabled))
         XCTAssertEqual(prefs.rows(for: owner).map(\.shelf),
-                       [.recentRequests, .watchlist, .recentlyAdded, .trending] + appendedShelves + categoryShelves)
+                       [.shortcuts, .recentRequests, .watchlist, .recentlyAdded, .trending] + appendedShelves + categoryShelves)
         XCTAssertEqual(prefs.rows(for: olderCompanion).last?.enabled, false)
     }
 
@@ -60,7 +60,7 @@ final class SeerrDiscoverShelvesTests: XCTestCase {
         XCTAssertEqual(SeerrDiscoverShelf.allCases.filter { $0.endpoint(for: reviewer) != nil },
                        [.recentRequests, .watchlist, .recentlyAdded, .trending] + appendedShelves)
         XCTAssertEqual(SeerrDiscoverShelf.allCases.filter { $0.isEligible(for: viewer) },
-                       [.recentRequests, .watchlist, .trending] + appendedShelves + categoryShelves)
+                       [.recentRequests, .watchlist, .trending] + appendedShelves + categoryShelves + [.shortcuts])
         XCTAssertEqual(SeerrDiscoverShelf.allCases.filter { $0.isEligible(for: reviewer) }, SeerrDiscoverShelf.allCases)
         XCTAssertFalse(SeerrDiscoverShelf.allCases.contains { $0.isEligible(for: unauthenticated) })
         let client = SeerrClient(server: MediaServer(session: session()))
@@ -129,6 +129,59 @@ final class SeerrDiscoverShelvesTests: XCTestCase {
         XCTAssertEqual(preferences.rows(for: owner).prefix(8).map(\.shelf),
                        [.watchlist, .trending, .recentRequests, .recentlyAdded] + appendedShelves)
         XCTAssertEqual(preferences.rows(for: owner).prefix(8).map(\.enabled), [true, false, true, false, true, true, true, true])
+    }
+
+    func testShortcutsStartFirstOnFreshProfilesAndKeepAnExistingProfileOrder() throws {
+        struct StoredRow: Encodable {
+            let id: String
+            let enabled: Bool
+        }
+        let owner = try scope()
+        let another = try scope(host: "another")
+        let previous = [SeerrDiscoverShelf.trending, .watchlist, .recentRequests, .recentlyAdded]
+            + appendedShelves + categoryShelves
+        let data = try JSONEncoder().encode([owner: previous.map {
+            StoredRow(id: $0.rawValue, enabled: $0 != .watchlist)
+        }])
+        var preferences = SeerrDiscoverShelfPreferences(data: data)
+        XCTAssertEqual(preferences.rows(for: owner).map(\.shelf), previous + [.shortcuts])
+        XCTAssertEqual(preferences.rows(for: owner).filter { !$0.enabled }.map(\.shelf), [.watchlist])
+        XCTAssertEqual(preferences.rows(for: another).first?.shelf, .shortcuts)
+
+        preferences.setEnabled(false, shelf: .shortcuts, for: owner)
+        preferences = SeerrDiscoverShelfPreferences(data: preferences.data)
+        XCTAssertEqual(preferences.rows(for: owner).last?.shelf, .shortcuts)
+        XCTAssertEqual(preferences.rows(for: owner).last?.enabled, false)
+        XCTAssertEqual(preferences.rows(for: another).first?.enabled, true)
+    }
+
+    func testShortcutsKeepTheFlutterOrderAndUseNativeIssueAuthorization() throws {
+        let viewer = try user(31, permissions: 32)
+        let issueReporter = try user(32, permissions: 4_194_304)
+        XCTAssertEqual(SeerrDiscoverShortcut.available(for: viewer), [.movies, .series, .requests])
+        XCTAssertEqual(SeerrDiscoverShortcut.available(for: issueReporter), [.movies, .series, .requests, .issues])
+        XCTAssertTrue(SeerrDiscoverShortcut.available(for: try user(0, permissions: 2)).isEmpty)
+    }
+
+    func testShortcutArtworkKeepsKindPriorityAndNeverUsesPolicyHiddenOrRepeatedStill() throws {
+        let titles = try JSONDecoder().decode([SeerrTitle].self, from: Data("""
+            [
+              {"id":1,"title":"Movie","backdropPath":"/movie.jpg"},
+              {"id":1,"name":"Series","backdropPath":"/series.jpg"},
+              {"id":2,"name":"Second Series","backdropPath":"/movie.jpg"},
+              {"id":3,"name":"Third Series","backdropPath":"/third.jpg"},
+              {"id":4,"title":"Adult","adult":true,"backdropPath":"/adult.jpg"},
+              {"id":5,"title":"Blocklisted","mediaInfo":{"status":6},"backdropPath":"/blocked.jpg"},
+              {"id":6,"name":"Available","mediaInfo":{"status":5},"backdropPath":"/available.jpg"},
+              {"id":7,"title":"Unexpected Origin","backdropPath":"https://example.test/elsewhere.jpg"}
+            ]
+            """.utf8))
+        let paths = SeerrDiscoverShortcut.artwork(for: [.movies, .series, .requests, .issues], in: titles,
+                                                  policy: .init(hidesAdultContent: true)).mapValues(\.lastPathComponent)
+        XCTAssertEqual(paths, [.movies: "movie.jpg", .series: "series.jpg", .requests: "third.jpg"])
+        let scarce = SeerrDiscoverShortcut.artwork(for: [.movies, .series, .requests], in: [titles[1]],
+                                                   policy: .init(hidesAdultContent: true))
+        XCTAssertEqual(scarce.keys.sorted(by: { $0.rawValue < $1.rawValue }), [.movies])
     }
 
     func testNewShelvesUseServerDefaultPopularityAndTypedUpcomingGETs() throws {

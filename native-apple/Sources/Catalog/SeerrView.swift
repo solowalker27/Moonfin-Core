@@ -160,10 +160,13 @@ private struct SeerrDiscoveryView: View {
     @Binding var submittedSearch: Bool
 
     @AppStorage(SeerrDiscoveryPreferences.storageKey) private var preferenceData = Data()
+    @AppStorage(SeerrDiscoverShelfPreferences.storageKey) private var shelfPreferenceData = Data()
     @State private var feed = Feed.trending
     @State private var shelvesRefresh = 0
     @State private var managedShelvesRetry = 0
     @State private var managedShelvesResult: (request: ManagedShelvesRequest, phase: SeerrInlineManagedShelvesPhase)?
+    @State private var trendingShelfRetry = 0
+    @State private var trendingShelfResult: (request: TrendingShelfRequest, phase: SeerrDiscoverPreviewPhase)?
     @State private var movies = SeerrBrowseOptions()
     @State private var series = SeerrBrowseOptions()
     @State private var showsFilters = false
@@ -236,6 +239,12 @@ private struct SeerrDiscoveryView: View {
         let retry: Int
     }
 
+    private struct TrendingShelfRequest: Equatable {
+        let access: SeerrDiscoverShelfAccess
+        let refresh: Int
+        let retry: Int
+    }
+
     private var availableFeeds: [Feed] {
         Feed.allCases.filter { source in
             switch source {
@@ -285,8 +294,20 @@ private struct SeerrDiscoveryView: View {
         return ManagedShelvesRequest(access: shelvesAccess, refresh: shelvesRefresh, retry: managedShelvesRetry)
     }
 
+    private var shelfRows: [SeerrDiscoverShelfPreferences.Row] {
+        guard let shelvesAccess else { return [] }
+        return SeerrDiscoverShelfPreferences(data: shelfPreferenceData).eligibleRows(for: shelvesAccess).filter(\.enabled)
+    }
+
+    private var trendingShelfRequest: TrendingShelfRequest? {
+        guard query.term.isEmpty, feed == .shelves, let shelvesAccess,
+              shelfRows.contains(where: { $0.shelf == .shortcuts || $0.shelf == .trending }) else { return nil }
+        return TrendingShelfRequest(access: shelvesAccess, refresh: shelvesRefresh, retry: trendingShelfRetry)
+    }
+
     var body: some View {
         let managedRequest = managedShelvesRequest
+        let trendingRequest = trendingShelfRequest
         List {
             if canSearchLibraries {
                 Section {
@@ -309,7 +330,11 @@ private struct SeerrDiscoveryView: View {
                                              accountIsCurrent: account.isCurrent, refresh: shelvesRefresh,
                                              managedPhase: managedShelvesResult?.request == managedRequest
                                                  ? managedShelvesResult?.phase ?? .loading : .loading,
-                                             retryManagedShelves: { managedShelvesRetry += 1 })
+                                             retryManagedShelves: { managedShelvesRetry += 1 },
+                                             rows: shelfRows,
+                                             trending: trendingShelfResult?.request == trendingRequest
+                                                 ? trendingShelfResult?.phase ?? .loading : .loading,
+                                             retryTrending: { trendingShelfRetry += 1 })
                         .id(shelvesAccess.scope)
                 }
             } else {
@@ -333,6 +358,7 @@ private struct SeerrDiscoveryView: View {
             await load(page: 1, current: current)
         }
         .task(id: managedRequest) { await loadManagedShelves(managedRequest) }
+        .task(id: trendingRequest) { await loadTrendingShelf(trendingRequest) }
         #if os(iOS)
         .refreshable {
             moreTask?.cancel()
@@ -371,6 +397,19 @@ private struct SeerrDiscoveryView: View {
         }
         guard !Task.isCancelled, request == managedShelvesRequest, request.access.isCurrent(account.isCurrent) else { return }
         managedShelvesResult = (request, phase)
+    }
+
+    private func loadTrendingShelf(_ request: TrendingShelfRequest?) async {
+        guard let request, request == trendingShelfRequest, trendingShelfResult?.request != request,
+              request.access.isCurrent(account.isCurrent) else { return }
+        let phase: SeerrDiscoverPreviewPhase
+        do {
+            phase = .loaded(try await SeerrDiscoverShelf.trending.load(using: request.access))
+        } catch {
+            phase = .failed
+        }
+        guard !Task.isCancelled, request == trendingShelfRequest, request.access.isCurrent(account.isCurrent) else { return }
+        trendingShelfResult = (request, phase)
     }
 
     @ViewBuilder private var feedTitles: some View {

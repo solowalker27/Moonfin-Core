@@ -67,6 +67,7 @@ REQUESTS = [
 
 class Fixture(BaseHTTPRequestHandler):
     discover_shelves = False
+    shortcuts = False
     expanded_shelves = False
     category_shelves = False
     inline_managed_shelves = False
@@ -172,7 +173,10 @@ class Fixture(BaseHTTPRequestHandler):
                               f"/Users/{username}/Items", f"/Users/{username}/Views")):
             self.respond({"Items": [], "TotalRecordCount": 0})
         elif path == ROOT + "/auth/me":
-            self.respond(USERS[username])
+            user = USERS[username]
+            if self.shortcuts and username == "reviewer":
+                user = dict(user, permissions=user["permissions"] | 2_097_152)
+            self.respond(user)
         elif self.inline_managed_shelves and path == ROOT + "/settings/discover":
             if url.query:
                 self.respond({}, 422)
@@ -208,6 +212,12 @@ class Fixture(BaseHTTPRequestHandler):
             self.respond({"id": 955, "title": "Exact Category Movie Details"})
         elif self.category_shelves and path == ROOT + "/tv/951":
             self.respond({"id": 951, "name": "Exact Category Series Details"})
+        elif self.shortcuts and path in (ROOT + "/discover/movies", ROOT + "/discover/tv"):
+            self.shortcut_browse(path.removeprefix(ROOT), parse_qs(url.query))
+        elif self.shortcuts and path == ROOT + "/genres/movie":
+            self.respond([{"id": 18, "name": "Drama"}])
+        elif self.shortcuts and path == ROOT + "/languages":
+            self.respond([{"iso_639_1": "en", "name": "English"}])
         elif self.expanded_shelves and path.removeprefix(ROOT) in EXPANDED_SHELVES:
             if parse_qs(url.query) != {"page": ["1"]}:
                 self.respond({}, 422)
@@ -219,6 +229,10 @@ class Fixture(BaseHTTPRequestHandler):
             self.respond({"id": 934, "name": "Exact Popular Series Details"})
         elif path == ROOT + "/discover/trending":
             entries = [TITLES[key] for key in ((4, 64, 65) if self.discover_shelves else (4,))]
+            if self.shortcuts:
+                entries = [dict(entries[0], backdropPath="/movie-shortcut.jpg"),
+                           {"id": 4, "name": "Trending Series", "mediaType": "tv", "backdropPath": "/series-shortcut.jpg"},
+                           *entries[1:]]
             self.respond({"page": 1, "totalPages": 1, "results": entries})
         elif self.discover_shelves and path == ROOT + "/discover/watchlist":
             if parse_qs(url.query) != {"page": ["1"]}:
@@ -254,10 +268,21 @@ class Fixture(BaseHTTPRequestHandler):
             expected = {"skip": ["0"], "take": ["15"]}
             if username == "viewer":
                 expected["requestedBy"] = ["31"]
-            if parse_qs(url.query) != expected:
+            query = parse_qs(url.query)
+            if self.shortcuts and query == {"filter": ["pending"], "sort": ["added"], "skip": ["0"], "take": ["25"]}:
+                self.respond({"results": REQUESTS} if username == "reviewer" else {}, 200 if username == "reviewer" else 403)
+                return
+            if query != expected:
                 self.respond({}, 403)
                 return
             self.respond({"results": REQUESTS})
+        elif self.shortcuts and path == ROOT + "/issue":
+            if username != "reviewer" or parse_qs(url.query) != {"filter": ["open"], "skip": ["0"], "take": ["20"]}:
+                self.respond({}, 403)
+                return
+            self.respond({"results": [{"id": 81, "issueType": 1, "status": 1, "media": {"title": "Fixture Issue"}}]})
+        elif self.shortcuts and path == ROOT + "/issue/count":
+            self.respond({"open": 1, "closed": 0} if username == "reviewer" else {}, 200 if username == "reviewer" else 403)
         elif path.startswith(ROOT + "/movie/") and path.rsplit("/", 1)[-1].isdigit():
             title = TITLES.get(int(path.rsplit("/", 1)[-1]))
             self.respond(title or {}, 200 if title else 404)
@@ -289,6 +314,23 @@ class Fixture(BaseHTTPRequestHandler):
                 return
             break
         self.respond({}, 422)
+
+    def shortcut_browse(self, path, query):
+        page = query.get("page")
+        if query == {"page": ["1"]}:
+            self.respond({"page": 1, "totalPages": 1, "results": []})
+        elif path.endswith("/movies") and query == {"page": ["1"], "sortBy": ["popularity.desc"], "genre": ["18"]}:
+            self.respond({"page": 1, "totalPages": 1, "results": [{"id": 204, "title": "Filtered Shortcut Movie"}]})
+        elif page in (["1"], ["2"]) and query == {"page": page, "sortBy": ["popularity.desc"]}:
+            if path.endswith("/movies"):
+                titles = [{"id": 201, "title": "Shortcut Movie"},
+                          {"id": 202, "name": "Wrong Browse Kind", "mediaType": "tv"}] if page == ["1"] else [
+                              {"id": 203, "title": "Second Shortcut Movie"}]
+                self.respond({"page": int(page[0]), "totalPages": 2, "results": titles})
+            else:
+                self.respond({"page": 1, "totalPages": 1, "results": [{"id": 202, "name": "Shortcut Series"}]})
+        else:
+            self.respond({}, 422)
 
     def managed_page(self, username, path, query):
         if path == "/discover/movies" and username == "reviewer" and query == {"keywords": ["2311"], "page": ["1"]}:
@@ -327,12 +369,14 @@ class Fixture(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--discover-shelves", action="store_true")
+    parser.add_argument("--discover-shortcuts", action="store_true")
     parser.add_argument("--popular-upcoming-shelves", action="store_true")
     parser.add_argument("--category-shelves", action="store_true")
     parser.add_argument("--inline-managed-shelves", action="store_true")
     args = parser.parse_args()
     Fixture.discover_shelves = (args.discover_shelves or args.popular_upcoming_shelves or args.category_shelves
-                                or args.inline_managed_shelves)
+                                or args.inline_managed_shelves or args.discover_shortcuts)
+    Fixture.shortcuts = args.discover_shortcuts
     Fixture.expanded_shelves = args.popular_upcoming_shelves or args.category_shelves or args.inline_managed_shelves
     Fixture.category_shelves = args.category_shelves
     Fixture.inline_managed_shelves = args.inline_managed_shelves

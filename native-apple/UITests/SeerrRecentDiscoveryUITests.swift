@@ -3,6 +3,95 @@ import XCTest
 #if os(iOS)
 final class SeerrRecentDiscoveryUITests: XCTestCase {
     @MainActor
+    func testDiscoverShortcutsOpenTheFourAuthorizedDestinations() async throws {
+        let fixture = try shortcutsFixture()
+        let app = try openDiscover(username: "reviewer")
+        let initial = try await shelfReceipt(fixture)
+        choose("Shelves", in: app)
+        let heading = app.staticTexts["seerr.discovery.shelf.shortcuts.heading"]
+        XCTAssertTrue(heading.waitForExistence(timeout: 8), "Discover Shelves should start with its inline Shortcuts.")
+        let movie = app.buttons["seerr.discovery.shortcut.movies"]
+        let series = app.buttons["seerr.discovery.shortcut.series"]
+        let requests = app.buttons["seerr.discovery.shortcut.requests"]
+        let issues = app.buttons["seerr.discovery.shortcut.issues"]
+        _ = try await shelfReceipt(fixture) {
+            $0.calls("/discover/trending", user: "reviewer") > initial.calls("/discover/trending", user: "reviewer")
+        }
+        func select(_ tile: XCUIElement) {
+            if !tile.isHittable { movie.swipeLeft() }
+            XCTAssertTrue(tile.isHittable, app.debugDescription)
+            tile.tap()
+        }
+
+        XCTAssertFalse(app.buttons["seerr.discovery.shortcut.discover"].exists)
+        select(movie)
+        XCTAssertTrue(app.navigationBars["Movies"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["seerr.related.item.movie:201"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["seerr.related.item.tv:202"].exists)
+        tapVisible(app.buttons["seerr.discovery.shortcut.more"], in: app)
+        XCTAssertTrue(app.buttons["seerr.related.item.movie:203"].waitForExistence(timeout: 8))
+        tapVisible(app.buttons["seerr.discovery.shortcut.filters"], in: app)
+        tapVisible(app.buttons["Genres"].firstMatch, in: app)
+        let drama = app.descendants(matching: .any)["seerr.genre.18"].firstMatch
+        XCTAssertTrue(drama.waitForExistence(timeout: 8), app.debugDescription)
+        drama.switches.firstMatch.tap()
+        tapVisible(app.buttons["seerr.discovery.filters.apply"], in: app)
+        XCTAssertTrue(app.buttons["seerr.related.item.movie:204"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["seerr.related.item.movie:203"].exists)
+        back(in: app)
+
+        select(series)
+        XCTAssertTrue(app.navigationBars["Series"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["seerr.related.item.tv:202"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["seerr.related.item.movie:201"].exists)
+        back(in: app)
+
+        select(requests)
+        XCTAssertTrue(app.navigationBars["Requests"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["seerr.requests.row.54"].waitForExistence(timeout: 8))
+        back(in: app)
+
+        select(issues)
+        XCTAssertTrue(app.navigationBars["Issues"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["seerr.issue.81"].waitForExistence(timeout: 8))
+        let receipt = try await shelfReceipt(fixture)
+        for path in ["/discover/movies", "/discover/tv", "/request", "/issue"] {
+            XCTAssertGreaterThan(receipt.calls(path, user: "reviewer"), 0)
+            XCTAssertEqual(receipt.calls(path, user: "viewer"), 0)
+        }
+        XCTAssertEqual(receipt.calls("/discover/trending", user: "reviewer"),
+                       initial.calls("/discover/trending", user: "reviewer") + 1)
+        XCTAssertTrue(receipt.mutations.isEmpty)
+    }
+
+    @MainActor
+    func testDiscoverShortcutsRespectIssueAccessAndCanBeHidden() async throws {
+        let fixture = try shortcutsFixture()
+        let app = try openDiscover(username: "viewer")
+        choose("Shelves", in: app)
+        let heading = app.staticTexts["seerr.discovery.shelf.shortcuts.heading"]
+        XCTAssertTrue(heading.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["seerr.discovery.shortcut.issues"].exists)
+        openShelfEditor(in: app)
+        setShelf("shortcuts", enabled: false, in: app)
+        closeShelfEditor(in: app)
+        XCTAssertTrue(heading.waitForNonExistence(timeout: 8))
+        choose("Trending", in: app)
+        choose("Shelves", in: app)
+        XCTAssertFalse(heading.exists)
+        let receipt = try await shelfReceipt(fixture)
+        XCTAssertEqual(receipt.calls("/issue", user: "viewer"), 0)
+        XCTAssertTrue(receipt.mutations.isEmpty)
+    }
+
+    private func shortcutsFixture() throws -> URL {
+        guard ProcessInfo.processInfo.environment["MOONFIN_SEERR_SHORTCUTS_FIXTURE"] == "1" else {
+            throw XCTSkip("Run with the opt-in Discover Shortcuts fixture.")
+        }
+        return try discoverShelvesFixture()
+    }
+
+    @MainActor
     func testReviewerCanBrowseRecentlyAddedAndOtherViewersRecentRequests() throws {
         let app = try openDiscover(username: "reviewer")
         choose("Recently Added", in: app)
@@ -433,6 +522,8 @@ final class SeerrRecentDiscoveryUITests: XCTestCase {
             } else {
                 toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
             }
+            // Toggling moves the row between enabled and disabled groups.
+            reveal(toggle, in: app)
         }
         let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: toggle)
         XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 5), .completed, app.debugDescription)

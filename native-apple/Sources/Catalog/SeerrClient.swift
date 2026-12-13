@@ -74,6 +74,7 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
     let releaseDate: String?
     let firstAirDate: String?
     let posterPath: String?
+    let backdropPath: String?
     let mediaInfo: MediaInfo?
     let seasons: [Season]?
     let numberOfSeasons: Int?
@@ -84,7 +85,7 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case tmdbID = "id", mediaType, title, seriesName = "name", overview, releaseDate
-        case firstAirDate, posterPath, mediaInfo, seasons, numberOfSeasons, onUserWatchlist, externalIds, adult
+        case firstAirDate, posterPath, backdropPath, mediaInfo, seasons, numberOfSeasons, onUserWatchlist, externalIds, adult
         case seriesState = "status"
         case watchlistTMDbID = "tmdbId", watchlistMedia = "media"
     }
@@ -99,6 +100,7 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
         releaseDate = nil
         firstAirDate = nil
         posterPath = nil
+        backdropPath = nil
         self.mediaInfo = mediaInfo
         seasons = nil
         numberOfSeasons = nil
@@ -117,6 +119,7 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
         releaseDate = media.releaseDate
         firstAirDate = media.firstAirDate
         posterPath = media.posterPath
+        backdropPath = nil
         mediaInfo = MediaInfo(id: media.id, status: media.status, status4k: media.status4k, jellyfinMediaId: nil,
                               tvdbId: media.tvdbId, seasons: nil, requests: nil, downloadStatus: nil, downloadStatus4k: nil)
         seasons = nil
@@ -147,6 +150,7 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
         releaseDate = try values.decodeIfPresent(String.self, forKey: .releaseDate)
         firstAirDate = try values.decodeIfPresent(String.self, forKey: .firstAirDate)
         posterPath = try values.decodeIfPresent(String.self, forKey: .posterPath)
+        backdropPath = try? values.decode(String.self, forKey: .backdropPath)
         externalTVDBID = (try? values.decodeIfPresent(ExternalIDs.self, forKey: .externalIds))?.tvdbId
         if let info = try values.decodeIfPresent(MediaInfo.self, forKey: .mediaInfo) {
             mediaInfo = info
