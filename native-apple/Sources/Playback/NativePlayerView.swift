@@ -488,12 +488,13 @@ struct NativePlayerView: View {
         }
         .sheet(isPresented: $showsLiveGuide, onDismiss: switchToSelectedLiveChannel) {
             if let liveTVSession {
-                LiveTVPlayerGuideView(client: LiveTVClient(session: liveTVSession), channelID: session.request.itemID) { channel in
-                    if channel.id != session.request.itemID { pendingLiveChannel = channel }
-                    showsLiveGuide = false
-                }
                 #if os(iOS)
-                .presentationDetents([.fraction(0.8), .large])
+                LiveTVPlayerGuideView(client: LiveTVClient(session: liveTVSession), channelID: session.request.itemID,
+                                      previewPlayer: session.player, selectChannel: selectLiveGuideChannel)
+                    .presentationDetents([.fraction(0.8), .large])
+                #else
+                LiveTVPlayerGuideView(client: LiveTVClient(session: liveTVSession), channelID: session.request.itemID,
+                                      selectChannel: selectLiveGuideChannel)
                 #endif
             }
         }
@@ -923,6 +924,11 @@ struct NativePlayerView: View {
         return .handled
     }
     #endif
+
+    private func selectLiveGuideChannel(_ channel: LiveTVItem) {
+        if channel.id != session.request.itemID { pendingLiveChannel = channel }
+        showsLiveGuide = false
+    }
 
     private func switchToSelectedLiveChannel() {
         let channel = pendingLiveChannel

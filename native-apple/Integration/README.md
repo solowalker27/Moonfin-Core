@@ -537,7 +537,7 @@ The fixtures serve rolling HLS and require authenticated favorite mutations. The
 
 ## In-player Live TV program guide
 
-Run `python3 native-apple/Integration/run-live-channel-picker-fixture.py jellyfin` and set `TEST_RUNNER_MOONFIN_LIVE_PLAYER_GUIDE_URL` to its printed address for `LiveTVChannelPickerUITests/testPlayerGuideShowsCurrentAndNextRejectsAChangedAiringAndRetunes`. The test shows current and upcoming programs over a rolling stream. The fixture changes the active program after the viewer opens its details and verifies that no old recording is submitted. It then checks the same acknowledged tuner handoff from a guide row.
+Run `python3 native-apple/Integration/run-live-channel-picker-fixture.py jellyfin` and set `TEST_RUNNER_MOONFIN_LIVE_PLAYER_GUIDE_URL` to its printed address for `LiveTVChannelPickerUITests/testPlayerGuideShowsCurrentAndNextRejectsAChangedAiringAndRetunes`. The test checks current and upcoming programs over a rolling stream and samples changing pixels in the in-player preview. It checks that activating the preview returns to the same tuner. The fixture changes the active program after the viewer opens its details and verifies that no old recording is submitted. It then checks the acknowledged tuner handoff and the replacement channel’s preview.
 
 ## Live TV bitrate
 

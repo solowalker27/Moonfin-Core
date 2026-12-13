@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import XCTest
 @testable import MoonfinNative
@@ -66,6 +67,41 @@ final class LiveTVPlayerGuideTests: XCTestCase {
         XCTAssertThrowsError(try LiveTVGuideRecording.validate(selected, against: [selected], at: now.addingTimeInterval(10), series: false))
         XCTAssertThrowsError(try LiveTVGuideRecording.validate(selected, against: [selected], at: now.addingTimeInterval(30), series: false))
     }
+
+    #if os(iOS)
+    @MainActor
+    func testLiveGuidePreviewFollowsOnlyTheAlreadyPlayingItemAndLeavesRenderingAttached() throws {
+        let player = AVPlayer()
+        let mirror = LiveTVGuideVideoMirror(player: player)
+        let movie = try XCTUnwrap(Bundle.main.url(forResource: "Demo", withExtension: "mp4"))
+        let first = AVPlayerItem(url: movie)
+        let second = AVPlayerItem(url: movie)
+        let retainedOutput = AVPlayerItemVideoOutput()
+        first.add(retainedOutput)
+        XCTAssertFalse(mirror.followCurrentItem())
+
+        player.replaceCurrentItem(with: first)
+        XCTAssertTrue(mirror.followCurrentItem())
+        let observer = first.outputs.first { $0 !== retainedOutput }
+        XCTAssertNotNil(observer)
+        XCTAssertEqual(observer?.suppressesPlayerRendering, false)
+        XCTAssertFalse(mirror.followCurrentItem())
+        XCTAssertEqual(first.outputs.count, 2)
+        XCTAssertTrue(player.currentItem === first)
+
+        player.replaceCurrentItem(with: second)
+        XCTAssertTrue(mirror.followCurrentItem())
+        XCTAssertTrue(first.outputs.first === retainedOutput)
+        XCTAssertEqual(first.outputs.count, 1)
+        XCTAssertEqual(second.outputs.count, 1)
+        XCTAssertTrue(player.currentItem === second)
+        mirror.stop()
+        mirror.stop()
+        XCTAssertTrue(second.outputs.isEmpty)
+        XCTAssertTrue(player.currentItem === second)
+        XCTAssertEqual(player.rate, 0)
+    }
+    #endif
 
     private func program(_ id: String, channel: String = "alpha", from: TimeInterval, to: TimeInterval,
                          timer: String? = nil) throws -> LiveTVProgram {

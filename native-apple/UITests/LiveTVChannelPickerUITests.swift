@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import XCTest
 
@@ -98,6 +99,27 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let beforeGuide = try await state(url)
         tapAvailableChannelPicker(guide)
 
+        let preview = app.buttons["playback.guide.preview"]
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Live video"), object: preview)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed, app.debugDescription)
+        let firstFrame = try livePreviewSample(preview)
+        XCTAssertGreaterThan(firstFrame.colored, 10)
+        var changedFrame = false
+        for _ in 0..<14 {
+            try await Task.sleep(for: .milliseconds(220))
+            let frame = try livePreviewSample(preview)
+            if zip(firstFrame.rgb, frame.rgb).contains(where: { abs(Int($0.0) - Int($0.1)) > 25 }) {
+                changedFrame = true
+                break
+            }
+        }
+        XCTAssertTrue(changedFrame, "The preview should show changing HLS frames from the existing tuner.")
+        let whilePreviewing = try await state(url)
+        XCTAssertEqual(whilePreviewing.lifecycle, ["prepare:alpha", "start:alpha"])
+        tap(preview)
+        XCTAssertTrue(app.navigationBars["Program Guide"].waitForNonExistence(timeout: 8))
+        tapAvailableChannelPicker(guide)
+
         let current = app.buttons["playback.guide.current"]
         let next = app.buttons["playback.guide.next"]
         XCTAssertTrue(current.waitForExistence(timeout: 12))
@@ -131,6 +153,9 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         tapAvailableChannelPicker(guide)
         XCTAssertTrue(current.waitForExistence(timeout: 12))
         XCTAssertTrue(current.label.contains("Beta Program"))
+        let tunedPreview = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Live video"), object: preview)
+        XCTAssertEqual(XCTWaiter.wait(for: [tunedPreview], timeout: 10), .completed, app.debugDescription)
+        XCTAssertGreaterThan(try livePreviewSample(preview).colored, 10)
         tap(app.buttons["playback.guide.close"])
         tap(app.buttons["playback-close"])
 
@@ -146,6 +171,27 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertGreaterThan(final.media["beta"] ?? 0, 0)
         XCTAssertEqual(final.recordingWrites, 0)
         XCTAssertEqual(final.invalidRequests, 0)
+    }
+
+    @MainActor
+    private func livePreviewSample(_ preview: XCUIElement) throws -> (rgb: [UInt8], colored: Int) {
+        let image = try XCTUnwrap(preview.screenshot().image.cgImage)
+        let clip = CGRect(x: CGFloat(image.width) * 0.18, y: CGFloat(image.height) * 0.18,
+                          width: CGFloat(image.width) * 0.64, height: CGFloat(image.height) * 0.64).integral
+        let picture = try XCTUnwrap(image.cropping(to: clip))
+        let width = 24
+        let height = 14
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        try bytes.withUnsafeMutableBytes { storage in
+            let context = try XCTUnwrap(CGContext(data: storage.baseAddress, width: width, height: height,
+                                                  bitsPerComponent: 8, bytesPerRow: width * 4,
+                                                  space: CGColorSpaceCreateDeviceRGB(),
+                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(picture, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        let samples = stride(from: 0, to: bytes.count, by: 4).map { Array(bytes[$0..<$0 + 3]) }
+        let colored = samples.filter { ($0.max() ?? 0) - ($0.min() ?? 0) > 24 }.count
+        return (samples.flatMap { $0 }, colored)
     }
 
     @MainActor

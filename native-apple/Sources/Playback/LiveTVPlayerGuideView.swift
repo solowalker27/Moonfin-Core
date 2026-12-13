@@ -1,4 +1,9 @@
 import SwiftUI
+#if os(iOS)
+import AVFoundation
+import CoreImage
+import QuartzCore
+#endif
 
 struct LiveTVOnNowSchedule {
     let current: LiveTVProgram?
@@ -25,6 +30,9 @@ struct LiveTVOnNowSchedule {
 struct LiveTVPlayerGuideView: View {
     let client: LiveTVClient
     let channelID: String
+    #if os(iOS)
+    var previewPlayer: AVPlayer? = nil
+    #endif
     let selectChannel: (LiveTVItem) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -33,21 +41,7 @@ struct LiveTVPlayerGuideView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                if let schedule {
-                    VStack(alignment: .leading, spacing: 10) {
-                        if let current = schedule.current {
-                            programLink(current, label: "On Now", icon: "play.circle", identifier: "playback.guide.current")
-                        }
-                        if let next = schedule.next {
-                            programLink(next, label: "Up Next", icon: "clock", identifier: "playback.guide.next")
-                        }
-                        if schedule.current == nil, schedule.next == nil {
-                            Text("No Program Information").foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.horizontal)
-                    .padding(.bottom, 8)
-                }
+                guideHeader
                 LiveTVGuideView(client: client, currentChannelID: channelID, tune: selectChannel)
             }
             .navigationTitle("Program Guide")
@@ -58,6 +52,40 @@ struct LiveTVPlayerGuideView: View {
                 }
             }
             .task(id: channelID) { await loadPrograms() }
+        }
+    }
+
+    @ViewBuilder private var guideHeader: some View {
+        #if os(iOS)
+        if let previewPlayer {
+            HStack(spacing: 14) {
+                LiveTVGuideMiniPlayer(player: previewPlayer) { dismiss() }
+                programSchedule
+            }
+            .padding(.horizontal)
+            .padding(.bottom, 8)
+        } else {
+            programSchedule.padding(.horizontal).padding(.bottom, 8)
+        }
+        #else
+        programSchedule.padding(.horizontal).padding(.bottom, 8)
+        #endif
+    }
+
+    @ViewBuilder private var programSchedule: some View {
+        if let schedule {
+            VStack(alignment: .leading, spacing: 10) {
+                if let current = schedule.current {
+                    programLink(current, label: "On Now", icon: "play.circle", identifier: "playback.guide.current")
+                }
+                if let next = schedule.next {
+                    programLink(next, label: "Up Next", icon: "clock", identifier: "playback.guide.next")
+                }
+                if schedule.current == nil, schedule.next == nil {
+                    Text("No Program Information").foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
         }
     }
 
@@ -107,3 +135,111 @@ struct LiveTVPlayerGuideView: View {
         }
     }
 }
+
+#if os(iOS)
+private struct LiveTVGuideMiniPlayer: View {
+    private struct Sampling: Equatable {
+        let scene: ScenePhase
+        let reduceMotion: Bool
+    }
+
+    let player: AVPlayer
+    let showLiveTV: () -> Void
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var frame: CGImage?
+
+    var body: some View {
+        Button(action: showLiveTV) {
+            Color.black
+                .aspectRatio(16.0 / 9, contentMode: .fit)
+                .overlay {
+                    if let frame {
+                        Image(decorative: frame, scale: 1)
+                            .resizable()
+                            .scaledToFit()
+                    } else {
+                        Image(systemName: "tv").foregroundStyle(.white.opacity(0.65))
+                    }
+                }
+                .clipShape(.rect(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
+        .frame(width: horizontalSizeClass == .regular ? 176 : 128)
+        .accessibilityLabel("Return to Live TV")
+        .accessibilityValue(previewStatus)
+        .accessibilityIdentifier("playback.guide.preview")
+        .task(id: Sampling(scene: scenePhase, reduceMotion: reduceMotion)) {
+            await captureFrames()
+        }
+    }
+
+    private var previewStatus: Text {
+        if frame == nil { return Text("Waiting for video") }
+        return reduceMotion ? Text("Current video frame") : Text("Live video")
+    }
+
+    private func captureFrames() async {
+        frame = nil
+        guard scenePhase == .active else { return }
+        let mirror = LiveTVGuideVideoMirror(player: player)
+        defer { mirror.stop() }
+        while !Task.isCancelled {
+            if mirror.followCurrentItem() { frame = nil }
+            if !reduceMotion || frame == nil, let image = mirror.frame(at: CACurrentMediaTime()) {
+                frame = image
+            }
+            do { try await Task.sleep(for: .milliseconds(reduceMotion ? 300 : 160)) } catch { return }
+        }
+    }
+}
+
+@MainActor
+final class LiveTVGuideVideoMirror {
+    private let player: AVPlayer
+    private weak var item: AVPlayerItem?
+    private var output: AVPlayerItemVideoOutput?
+    private lazy var context = CIContext(options: [.cacheIntermediates: false])
+
+    init(player: AVPlayer) { self.player = player }
+
+    @discardableResult
+    func followCurrentItem() -> Bool {
+        let current = player.currentItem
+        guard current !== item else { return false }
+        stop()
+        if let current {
+            let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+            ])
+            // The full-size AVKit surface stays attached, including its native PiP controls.
+            output.suppressesPlayerRendering = false
+            current.add(output)
+            item = current
+            self.output = output
+        }
+        return true
+    }
+
+    func frame(at hostTime: CFTimeInterval) -> CGImage? {
+        guard let item, item === player.currentItem, let output else { return nil }
+        let time = output.itemTime(forHostTime: hostTime)
+        guard time.isNumeric, output.hasNewPixelBuffer(forItemTime: time),
+              let buffer = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) else { return nil }
+        let image = CIImage(cvPixelBuffer: buffer)
+        let width = image.extent.width
+        let height = image.extent.height
+        guard width > 0, height > 0 else { return nil }
+        let scale = min(1, 320 / max(width, height))
+        let scaled = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        return context.createCGImage(scaled, from: scaled.extent.integral)
+    }
+
+    func stop() {
+        if let item, let output { item.remove(output) }
+        item = nil
+        output = nil
+    }
+}
+#endif
