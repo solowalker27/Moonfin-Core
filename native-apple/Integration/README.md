@@ -528,6 +528,12 @@ python3 -c 'import pathlib,runpy,sys; pathlib.Path(sys.argv[2]).write_bytes(runp
 xcrun simctl addmedia "$DISPOSABLE_MOONFIN_SIMULATOR" /private/tmp/moonfin-compose.png
 ```
 
+The Files picker uses the same `--friends photosend` fixture on a separate instance. Pass its address as `TEST_RUNNER_MOONFIN_ACHIEVEMENT_FRIENDS_PHOTOFILES_FIXTURE_URL` for `testSelectsOnlyTheNamedFilesImageAndKeepsItLocalUntilConfirmed`. On the disposable iPhone simulator, open Files once to initialize local storage. Before running the test, seed the named image.
+
+```sh
+python3 native-apple/Integration/seed-friends-files-fixture.py "$DISPOSABLE_MOONFIN_SIMULATOR" native-apple/Integration/run-achievement-recap-fixture.py
+```
+
 Run the fixture with `--friends messageedit` and set `TEST_RUNNER_MOONFIN_ACHIEVEMENT_FRIENDS_MESSAGEEDIT_FIXTURE_URL` for `AchievementFriendsUITests/testEditsOnlyTheCurrentSendersRecentMessageAndKeepsItsAttachment`. It verifies the sender’s eligible message, zero writes on cancel, the exact edited caption, and retention of the original attachment. Use `--friends messagedelete` with `TEST_RUNNER_MOONFIN_ACHIEVEMENT_FRIENDS_MESSAGEDELETE_FIXTURE_URL` for `testDeletesOnlyTheChosenOwnMessageAndItsPhotoAfterAConfirmedLostReceipt`. The fixture drops the response after deleting the exact selected own message, then verifies scoped history and no repeated write. Use `--friends messagereceipts` with `TEST_RUNNER_MOONFIN_ACHIEVEMENT_FRIENDS_MESSAGERECEIPTS_FIXTURE_URL` for `testShowsSentAndSeenOnlyForMyMessagesWithoutReadingHistoryAgain`. It verifies both receipt formats in the existing history response. Use `--friends messageclear` and `TEST_RUNNER_MOONFIN_ACHIEVEMENT_FRIENDS_MESSAGECLEAR_FIXTURE_URL` for `testClearsEveryoneMessagesAndPhotosOnlyFromOpenHistoryAfterConfirmation`. It confirms the consequence on a disposable room and verifies that clearing did not repeat after the fixture dropped its response.
 
 For `MoonfinNativeUITests/AchievementStatsUITests`, start independent fixtures with `--stats ready`, `--stats privacy`, `--stats empty`, and `--stats held`. Pass the printed variables with the `TEST_RUNNER_` prefix. The tests check the individual records, hourly chart, permitted aggregates, optional and missing routes, and reopening while a previous record response is held.

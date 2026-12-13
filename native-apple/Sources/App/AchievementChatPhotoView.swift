@@ -97,12 +97,34 @@ struct AchievementOutgoingPhoto: Identifiable, Sendable {
 extension AchievementOutgoingPhoto: Transferable {
     static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(importedContentType: .image) { file in
-            let limit = AchievementPhotoReader.maximumBytes
-            let handle = try FileHandle(forReadingFrom: file.file)
-            defer { try? handle.close() }
-            guard let bytes = try handle.read(upToCount: limit + 1) else { throw MediaServerError.invalidResponse }
-            return try prepare(bytes)
+            try readPhoto(at: file.file)
         }
+    }
+
+    static func prepareFile(_ url: URL) throws -> Self {
+        guard url.isFileURL else { throw MediaServerError.invalidURL }
+        let hasAccess = url.startAccessingSecurityScopedResource()
+        defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
+
+        var coordinationError: NSError?
+        var result: Result<Self, Error>?
+        NSFileCoordinator().coordinate(readingItemAt: url, options: .withoutChanges, error: &coordinationError) { readableURL in
+            result = Result { try readPhoto(at: readableURL) }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let result else { throw MediaServerError.invalidResponse }
+        return try result.get()
+    }
+
+    private static func readPhoto(at url: URL) throws -> Self {
+        guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+            throw MediaServerError.invalidResponse
+        }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let limit = AchievementPhotoReader.maximumBytes
+        guard let bytes = try handle.read(upToCount: limit + 1) else { throw MediaServerError.invalidResponse }
+        return try prepare(bytes)
     }
 }
 #endif

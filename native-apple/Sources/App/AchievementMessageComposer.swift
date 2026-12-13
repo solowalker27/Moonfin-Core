@@ -2,6 +2,7 @@ import CryptoKit
 import SwiftUI
 #if os(iOS)
 import PhotosUI
+import UniformTypeIdentifiers
 #endif
 
 enum AchievementPlainText {
@@ -372,7 +373,14 @@ struct AchievementMessageComposer: View {
     @State private var preparingPhoto = false
     @State private var invalidPhoto = false
     #if os(iOS)
+    private enum PhotoSelection: Equatable {
+        case library(PhotosPickerItem)
+        case file(URL, id: UUID)
+    }
+
     @State private var pickerSelection: PhotosPickerItem?
+    @State private var photoSelection: PhotoSelection?
+    @State private var choosesPhotoFile = false
     #endif
     @State private var confirmsRetry = false
 
@@ -408,6 +416,10 @@ struct AchievementMessageComposer: View {
                 }
                 .disabled(!canSend || delivery.isSending || preparingPhoto)
                 .accessibilityIdentifier("achievements.messages.choosePhoto")
+                Button("Choose Photo from Files", systemImage: "folder") { choosesPhotoFile = true }
+                    .labelStyle(.iconOnly)
+                    .disabled(!canSend || delivery.isSending || preparingPhoto)
+                    .accessibilityIdentifier("achievements.messages.choosePhotoFile")
                 #endif
                 field
                     .disabled(delivery.isSending)
@@ -428,8 +440,17 @@ struct AchievementMessageComposer: View {
         .background(.regularMaterial)
         #endif
         #if os(iOS)
-        .task(id: pickerSelection) {
-            guard let selection = pickerSelection else { return }
+        .onChange(of: pickerSelection) { _, item in
+            if let item { photoSelection = .library(item) }
+        }
+        .fileImporter(isPresented: $choosesPhotoFile, allowedContentTypes: [.png, .jpeg, .gif, .webP]) { result in
+            choosesPhotoFile = false
+            guard case .success(let url) = result else { return }
+            pickerSelection = nil
+            photoSelection = .file(url, id: UUID())
+        }
+        .task(id: photoSelection) {
+            guard let selection = photoSelection else { return }
             await preparePhoto(selection)
         }
         #endif
@@ -496,14 +517,23 @@ struct AchievementMessageComposer: View {
         }
     }
 
-    private func preparePhoto(_ selection: PhotosPickerItem) async {
+    private func preparePhoto(_ selection: PhotoSelection) async {
         guard !delivery.isSending else { return }
         photo = nil
         invalidPhoto = false
         preparingPhoto = true
-        defer { preparingPhoto = false }
-        let prepared = try? await selection.loadTransferable(type: AchievementOutgoingPhoto.self)
-        guard !Task.isCancelled, selection == pickerSelection else { return }
+        defer { if selection == photoSelection { preparingPhoto = false } }
+
+        let prepared: AchievementOutgoingPhoto?
+        switch selection {
+        case .library(let item):
+            prepared = try? await item.loadTransferable(type: AchievementOutgoingPhoto.self)
+        case .file(let url, _):
+            prepared = await Task.detached(priority: .userInitiated) {
+                try? AchievementOutgoingPhoto.prepareFile(url)
+            }.value
+        }
+        guard !Task.isCancelled, selection == photoSelection else { return }
         photo = prepared
         invalidPhoto = prepared == nil
     }
@@ -514,6 +544,7 @@ struct AchievementMessageComposer: View {
         invalidPhoto = false
         #if os(iOS)
         pickerSelection = nil
+        photoSelection = nil
         #endif
     }
 

@@ -1861,6 +1861,37 @@ final class AchievementBadgeTests: XCTestCase {
         }
     }
 
+    #if os(iOS)
+    func testPhotoFilesLoadExactBytesAndRejectInvalidOrOversizedContent() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let image = folder.appendingPathComponent("fixture.png")
+        try Self.photoPNG.write(to: image)
+        let prepared = try AchievementOutgoingPhoto.prepareFile(image)
+        let fromPhotos = try AchievementOutgoingPhoto.prepare(Self.photoPNG)
+        XCTAssertEqual(prepared.bytes, Self.photoPNG)
+        XCTAssertEqual(prepared.digest, fromPhotos.digest)
+        XCTAssertEqual(prepared.mime, "image/png")
+        XCTAssertEqual(prepared.width, 4)
+        XCTAssertEqual(prepared.height, 3)
+
+        let falseImage = folder.appendingPathComponent("invalid.png")
+        try Data("<html>Invalid fixture</html>".utf8).write(to: falseImage)
+        XCTAssertThrowsError(try AchievementOutgoingPhoto.prepareFile(falseImage))
+
+        let oversized = folder.appendingPathComponent("oversized.png")
+        try Self.photoPNG.write(to: oversized)
+        let handle = try FileHandle(forWritingTo: oversized)
+        try handle.truncate(atOffset: UInt64(AchievementPhotoReader.maximumBytes + 1))
+        try handle.close()
+        XCTAssertThrowsError(try AchievementOutgoingPhoto.prepareFile(oversized))
+        XCTAssertThrowsError(try AchievementOutgoingPhoto.prepareFile(folder))
+        XCTAssertThrowsError(try AchievementOutgoingPhoto.prepareFile(XCTUnwrap(URL(string: "https://invalid.test/photo.png"))))
+    }
+    #endif
+
     fileprivate static let messageThreadsJSON = """
         {"Threads":[{"conversationId":"11111111111111111111111111111111","type":"dm",
          "otherUserId":"dddddddddddddddddddddddddddddddd","otherUserName":"Untrusted Name",

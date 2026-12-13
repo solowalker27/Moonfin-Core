@@ -298,6 +298,65 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertTrue(committed.genericUserReads.isEmpty)
     }
 
+    func testSelectsOnlyTheNamedFilesImageAndKeepsItLocalUntilConfirmed() async throws {
+        let root = try fixture("PHOTOFILES")
+        let app = openAchievements(at: root.absoluteString)
+        try openFriends(in: app)
+        try openInbox(in: app)
+        let thread = app.buttons["achievements.messages.thread." + String(repeating: "2", count: 32)].firstMatch
+        try XCTUnwrap(thread.waitForExistence(timeout: 8) ? thread : nil, "Missing fixture conversation").tap()
+        try openHistory(in: app)
+
+        let importFile = app.buttons["achievements.messages.choosePhotoFile"].firstMatch
+        try XCTUnwrap(importFile.waitForExistence(timeout: 8) ? importFile : nil, "Missing native Photos from Files action").tap()
+        let namedFile = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label BEGINSWITH %@", "MoonfinChatFixture")
+        ).firstMatch
+        if !namedFile.exists {
+            let browse = app.buttons["Browse"].firstMatch
+            if browse.waitForExistence(timeout: 8) { browse.tap() }
+            let local = app.descendants(matching: .any).matching(
+                NSPredicate(format: "label == %@", "On My iPhone")
+            ).firstMatch
+            if local.waitForExistence(timeout: 8) { local.tap() }
+            let folder = app.descendants(matching: .any).matching(
+                NSPredicate(format: "label BEGINSWITH %@", "Moonfin Test Attachments")
+            ).firstMatch
+            if folder.waitForExistence(timeout: 8) { folder.tap() }
+        }
+        try XCTUnwrap(namedFile.waitForExistence(timeout: 8) ? namedFile : nil,
+                      "Missing the generated fixture in local Files. \(app.debugDescription)").tap()
+
+        let preview = app.images["achievements.messages.photoDraftPreview"].firstMatch
+        try XCTUnwrap(preview.waitForExistence(timeout: 8) ? preview : nil, "Files did not publish the selected image preview")
+        XCTAssertEqual(preview.value as? String, "64 by 47 pixels")
+        let staged = try await receipt(at: root)
+        XCTAssertTrue(staged.photoWriteOrder.isEmpty)
+
+        let picker = app.otherElements["Browse View (Picker)"].firstMatch
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 8))
+        importFile.tap()
+        try XCTUnwrap(picker.waitForExistence(timeout: 8) ? picker : nil,
+                      "Files did not reopen for cancellation. \(app.debugDescription)")
+        let cancel = app.buttons["Cancel"].firstMatch
+        let more = picker.buttons["TopOverflowBarButtonItem"].firstMatch
+        if !cancel.exists, more.waitForExistence(timeout: 4) { more.tap() }
+        try XCTUnwrap(cancel.waitForExistence(timeout: 8) ? cancel : nil,
+                      "Files did not offer cancellation. \(app.debugDescription)").tap()
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(preview.waitForExistence(timeout: 8))
+        XCTAssertEqual(preview.value as? String, "64 by 47 pixels")
+        let remove = app.buttons["achievements.messages.removeDraftPhoto"].firstMatch
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND hittable == true AND enabled == true"),
+                                              object: remove)
+        try XCTUnwrap(XCTWaiter.wait(for: [ready], timeout: 8) == .completed ? remove : nil,
+                      "The photo draft's Remove action is unavailable after dismissal. \(app.debugDescription)").tap()
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 8), app.debugDescription)
+        let finished = try await receipt(at: root)
+        XCTAssertTrue(finished.photoWriteOrder.isEmpty)
+        XCTAssertTrue(finished.writes.isEmpty)
+    }
+
     func testComposesOnlyTheConfirmedFixturePhotoAndPublishesTheExactCaptionReceipt() async throws {
         let root = try fixture("PHOTOSEND")
         let app = openAchievements(at: root.absoluteString)
