@@ -1858,6 +1858,117 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testContentAnalyticsAggregateCountsRetainExactOriginsAndDashboardRoutes() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_LIBRARY_ANALYTICS_FIXTURE_URL"],
+              let fixture = URL(string: input), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated administrator aggregate media type fixture.")
+        }
+        struct AggregateTypeReceipt: Decodable {
+            struct Read: Decodable { let query: [String: [String]] }
+            let reads: [Read]
+            let metadataReads: [String]
+            let writes: [Receipt.Write]
+            let rejected: [String]
+
+            var pages: [[String: [String]]] {
+                reads.map(\.query).filter { $0["StartIndex"] != nil }
+            }
+        }
+        func call(_ command: String) async throws -> Data {
+            let url = fixture.appendingPathComponent("codec-fixture/\(command)")
+            let (data, response) = try await URLSession.shared.data(from: url)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> AggregateTypeReceipt {
+            try JSONDecoder().decode(AggregateTypeReceipt.self, from: try await call("state"))
+        }
+        let app = openFixtureAnalytics(fixture)
+        let analytics = app.navigationBars["Content Analytics"]
+        let allLink = app.buttons["admin.analytics.all.open"].firstMatch
+        tap(allLink, in: app)
+        let all = app.navigationBars["All Libraries"]
+        XCTAssertTrue(all.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["admin.analytics.all.audioCodecs.FLAC"].waitForExistence(timeout: 12))
+        let songs = app.buttons["admin.analytics.all.mediaTypes.songs"].firstMatch
+        XCTAssertTrue(songs.waitForExistence(timeout: 6), "The All Libraries song total must open its typed list.")
+        XCTAssertEqual(songs.value as? String, "4", "Displayed totals sum the library counts independently of deduplicated rows.")
+        XCTAssertFalse(app.buttons["admin.analytics.all.mediaTypes.collections"].exists)
+        XCTAssertFalse(app.buttons["admin.analytics.all.mediaTypes.photos"].exists)
+        tap(songs, in: app)
+
+        let songList = app.navigationBars["Songs"]
+        let shared = app.buttons["admin.analytics.item.media-shared"]
+        let archive = app.buttons["admin.analytics.item.media-archive"]
+        XCTAssertTrue(songList.waitForExistence(timeout: 10))
+        XCTAssertTrue(archive.waitForExistence(timeout: 10))
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "admin.analytics.item."))
+        XCTAssertEqual(rows.count, 3)
+        XCTAssertEqual(Set(rows.allElementsBoundByIndex.map(\.identifier)),
+                       ["admin.analytics.item.media-shared", "admin.analytics.item.media-song", "admin.analytics.item.media-archive"])
+        XCTAssertFalse(app.buttons["admin.analytics.item.media-album"].exists, "An identically named album is a different type.")
+        let initial = try await state()
+        XCTAssertEqual(initial.pages.map { $0["ParentId"] }, [["music1"], ["mixed1"]])
+        XCTAssertEqual(initial.pages.map { $0["IncludeItemTypes"] }, [["Audio,MusicAlbum"], ["Audio"]])
+        XCTAssertNotNil(initial.pages[0]["Fields"])
+        XCTAssertNil(initial.pages[1]["Fields"])
+
+        _ = try await call("revoke")
+        tap(archive, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        let revoked = try await state()
+        XCTAssertEqual(revoked.pages, initial.pages)
+        XCTAssertTrue(revoked.metadataReads.isEmpty)
+        _ = try await call("restore")
+        tap(app.buttons["Retry"], in: app)
+        XCTAssertTrue(shared.waitForExistence(timeout: 10))
+        let recovered = try await state()
+        _ = try await call("move-title")
+        tap(shared, in: app)
+        let editor = app.navigationBars["Edit Metadata"]
+        let title = app.textFields["metadata.field.Name"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 12))
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        XCTAssertEqual(title.value as? String, "Same Title")
+        XCTAssertFalse(app.buttons["metadata.save"].isEnabled)
+        tap(editor.buttons["Cancel"], in: app)
+        XCTAssertTrue(songList.waitForExistence(timeout: 10))
+        XCTAssertEqual(rows.count, 3)
+        let final = try await state()
+        XCTAssertEqual(final.pages, recovered.pages + initial.pages, "Check both known origins and match their original paging shapes.")
+        XCTAssertEqual(final.metadataReads, ["/Users/admin/Items/media-shared", "/Items/media-shared/MetadataEditor"])
+        XCTAssertTrue(final.rejected.isEmpty)
+        XCTAssertTrue(final.writes.isEmpty)
+
+        tap(songList.buttons["BackButton"].firstMatch, in: app)
+        tap(all.buttons["BackButton"].firstMatch, in: app)
+        tap(analytics.buttons["BackButton"].firstMatch, in: app)
+        let dashboard = app.navigationBars["Server Administration"]
+        XCTAssertTrue(dashboard.waitForExistence(timeout: 10))
+        let globalSongs = app.buttons["admin.media-summary.songs"].firstMatch
+        for _ in 0..<5 where !globalSongs.exists || !globalSongs.isHittable { app.swipeDown() }
+        XCTAssertTrue(globalSongs.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(globalSongs.value as? String, "16", "The dashboard preserves the server-wide count.")
+        let globalAlbums = metric("albums", in: app)
+        XCTAssertTrue(globalAlbums.waitForExistence(timeout: 10))
+        XCTAssertEqual(globalAlbums.value as? String, "0")
+        XCTAssertFalse(app.buttons["admin.media-summary.albums"].exists)
+        let beforeDashboardLinks = try await state()
+        tap(globalSongs, in: app)
+        XCTAssertTrue(analytics.waitForExistence(timeout: 10), "Every positive dashboard count enters the same unfiltered Analytics landing.")
+        XCTAssertTrue(allLink.exists)
+        tap(analytics.buttons["BackButton"].firstMatch, in: app)
+        tap(app.buttons["admin.media-summary.collections"].firstMatch, in: app)
+        XCTAssertTrue(analytics.waitForExistence(timeout: 10))
+        XCTAssertTrue(allLink.exists)
+        let dashboardReceipt = try await state()
+        XCTAssertEqual(dashboardReceipt.pages, beforeDashboardLinks.pages, "These dashboard links open analytics without starting a category scan.")
+        XCTAssertEqual(dashboardReceipt.metadataReads, final.metadataReads)
+        XCTAssertTrue(dashboardReceipt.writes.isEmpty)
+        XCTAssertTrue(dashboardReceipt.rejected.isEmpty)
+    }
+
+    @MainActor
     private func openFixtureAnalytics(_ fixture: URL) -> XCUIApplication {
         let app = launch()
         let address = app.textFields["login.address"]

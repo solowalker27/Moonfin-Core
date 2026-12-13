@@ -400,6 +400,37 @@ class MediaTypeFixture(CodecFixture):
         return self.reply({"Items": rows, "TotalRecordCount": len(rows)})
 
 
+class AggregateMediaTypeFixture(MediaTypeFixture):
+    inventory = [MediaTypeFixture.inventory[0], {"ItemId": "mixed1", "Name": "Archive", "CollectionType": "mixed"},
+                 {"ItemId": "excluded", "Name": "Collections", "CollectionType": "boxsets"}]
+    counts = {("music1", "MusicAlbum"): 1, ("music1", "Audio"): 2,
+              **{("mixed1", kind): 2 if kind == "Audio" else 0 for kind in (
+                  "Movie", "Series", "Episode", "MusicAlbum", "Audio", "Book", "MusicVideo", "AudioBook", "Photo", "Video")}}
+    editor_types = {"media-shared": "Audio", "media-song": "Audio", "media-archive": "Audio", "media-album": "MusicAlbum"}
+
+    def editor_items(self):
+        return {title: "Same Title" for title in self.editor_types}
+
+    def accepts_insight_page(self, parent, start, query):
+        if parent != "mixed1":
+            return super().accepts_insight_page(parent, start, query)
+        expected = {**PAGE_QUERY, "ParentId": ["mixed1"], "StartIndex": ["0"]}
+        del expected["Fields"]
+        return start == "0" and any(query == {**expected, "IncludeItemTypes": [kind]} for kind in ("Audio", "MusicAlbum"))
+
+    def insights_page(self, parent, start):
+        if parent == "music1":
+            keys = ["media-song", "media-album"] if self.moved.is_set() else ["media-shared", "media-song", "media-album"]
+        elif parse_qs(urlsplit(self.path).query)["IncludeItemTypes"] == ["Audio"]:
+            keys = ["media-shared", "media-archive"]
+        else:
+            keys = []
+        rows = [{"Id": key, "Type": self.editor_types[key], "Name": "Same Title"} for key in keys]
+        if parent == "music1":
+            rows[0]["MediaSources"] = [{"Container": "flac", "MediaStreams": [{"Type": "Audio", "Codec": "flac"}]}]
+        return self.reply({"Items": rows, "TotalRecordCount": len(rows)})
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group()
@@ -411,6 +442,7 @@ if __name__ == "__main__":
     mode.add_argument("--year-runtime-drilldown", dest="handler", action="store_const", const=YearRuntimeFixture)
     mode.add_argument("--contributor-drilldown", dest="handler", action="store_const", const=ContributorFixture)
     mode.add_argument("--media-type-drilldown", dest="handler", action="store_const", const=MediaTypeFixture)
+    mode.add_argument("--aggregate-media-types", dest="handler", action="store_const", const=AggregateMediaTypeFixture)
     parser.set_defaults(handler=Fixture)
     options = parser.parse_args()
     with BASE["ThreadingHTTPServer"](("127.0.0.1", 0), options.handler) as server:

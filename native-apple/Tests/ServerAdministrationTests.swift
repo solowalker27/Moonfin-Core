@@ -1225,6 +1225,96 @@ final class ServerAdministrationTests: XCTestCase {
         })
     }
 
+    func testContentAnalyticsAggregateMediaTypesUseTypedRetainedAndDirectOrigins() async throws {
+        for kind in [ServerKind.jellyfin, .emby] {
+            let trace = MediaSummaryTrace()
+            let role = await MainActor.run { MediaSummaryScope() }
+            let inventory = #"[{"ItemId":"music","Name":"Music","CollectionType":"music"},{"ItemId":"archive","Name":"Archive","CollectionType":"mixed"},{"ItemId":"excluded","Name":"Collections","CollectionType":"boxsets"}]"#
+            let client = makeClient(kind: kind) { request in
+                try Self.assertReadRequest(request)
+                await trace.record(request)
+                switch request.url?.path {
+                case kind == .emby ? "/media/Users/current" : "/media/Users/Me":
+                    if await role.current { return Self.adminPolicy }
+                    return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8)
+                case kind == .emby ? "/media/Library/VirtualFolders/Query" : "/media/Library/VirtualFolders":
+                    return Data((kind == .emby ? "{\"Items\":\(inventory)}" : inventory).utf8)
+                case "/media/Items/Counts":
+                    return Data(#"{"MovieCount":0,"SeriesCount":0,"EpisodeCount":0,"AlbumCount":0,"SongCount":16,"BookCount":7,"BoxSetCount":6,"MusicVideoCount":0}"#.utf8)
+                case "/media/Items":
+                    let requests = await trace.requests
+                    let query = try XCTUnwrap(requests.last?.query)
+                    let parent = try XCTUnwrap(query["ParentId"])
+                    XCTAssertTrue(["music", "archive"].contains(parent))
+                    let type = try XCTUnwrap(query["IncludeItemTypes"])
+                    if query["StartIndex"] == nil {
+                        let count = ["MusicAlbum": parent == "music" ? 1 : 0, "Audio": 2, "Book": -1][type] ?? 0
+                        return Data("{\"TotalRecordCount\":\(count)}".utf8)
+                    }
+                    let reads = requests.filter { $0.query["ParentId"] == parent && $0.query["IncludeItemTypes"] == type &&
+                        $0.query["StartIndex"] != nil }.count
+                    var expected = Self.analyticsQuery(parent: parent, types: type, start: 0, emby: kind == .emby)
+                    if parent == "archive" { expected["Fields"] = nil }
+                    XCTAssertEqual(query, expected)
+                    var rows: [[String: String]]
+                    if parent == "music" {
+                        XCTAssertEqual(type, "Audio,MusicAlbum")
+                        rows = [["Id": "music-only", "Type": "Audio"], ["Id": "same-name-album", "Type": "MusicAlbum"]]
+                        if reads == 1 { rows.insert(["Id": "shared-song", "Type": "Audio"], at: 0) }
+                    } else if type == "Audio" {
+                        rows = [["Id": "shared-song", "Type": "Audio"], ["Id": "archive-only", "Type": "Audio"]]
+                        if reads == 3 { rows[0]["Type"] = "Folder" }
+                    } else {
+                        XCTAssertEqual(type, "MusicAlbum")
+                        rows = []
+                    }
+                    return try JSONSerialization.data(withJSONObject: ["TotalRecordCount": rows.count, "Items": rows.map {
+                        $0.merging(["Name": "Same Title"]) { name, _ in name }
+                    }])
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let global = try await client.mediaSummary()
+            XCTAssertEqual(global[.songs], 16)
+            XCTAssertEqual(global[.collections], 6)
+            XCTAssertEqual(global[.albums], 0)
+            let libraries = try await client.libraryAnalyticsCounts()
+            XCTAssertEqual(libraries.map(\.id), ["music", "archive"])
+            XCTAssertEqual(AdministrationLibraryAnalytics.allMediaTypeCounts(in: libraries), [.songs: 4, .albums: 1])
+            let profile = try await client.allLibraryTechnicalProfile(for: libraries)
+            let songs = client.allLibraryMediaTypeSelection(.songs, in: libraries, retaining: profile)
+            let loadedSongs = try await client.refreshAnalyticsCategory(songs, retainingPages: true)
+            let songList = try XCTUnwrap(loadedSongs)
+            XCTAssertEqual(songList.items.map(\.id), ["shared-song", "music-only", "archive-only"])
+            XCTAssertEqual(Set(songList.items.map(\.name)), ["Same Title"])
+            let albums = client.allLibraryMediaTypeSelection(.albums, in: libraries, retaining: profile)
+            let loadedAlbums = try await client.refreshAnalyticsCategory(albums, retainingPages: true)
+            XCTAssertEqual(loadedAlbums?.items.map(\.id), ["same-name-album"])
+            do {
+                try await client.verifyAnalyticsEditorItem(try XCTUnwrap(loadedAlbums?.items.first), in: songList)
+                XCTFail("An identically named album cannot authorize a song editor.")
+            } catch AdministrationAnalyticsCategoryError.changed {}
+            let matched = try XCTUnwrap(songList.items.first)
+            try await client.verifyAnalyticsEditorItem(matched, in: songList)
+            let beforeRevoke = await trace.requests.filter { $0.query["StartIndex"] != nil }.map(\.query)
+            XCTAssertEqual(beforeRevoke.compactMap { $0["ParentId"] }, ["music", "archive", "archive", "music", "archive"])
+            XCTAssertEqual(beforeRevoke.compactMap { $0["IncludeItemTypes"] },
+                           ["Audio,MusicAlbum", "Audio", "MusicAlbum", "Audio,MusicAlbum", "Audio"])
+            do {
+                _ = try await client.refreshAnalyticsCategory(songs)
+                XCTFail("An unexpected read-only folder cannot be presented as a song.")
+            } catch MediaServerError.invalidResponse {}
+            let beforeRetirement = await trace.requests.filter { $0.query["StartIndex"] != nil }.count
+            await role.retire()
+            do {
+                try await client.verifyAnalyticsEditorItem(matched, in: songList)
+                XCTFail("Retirement must prevent a scoped title read.")
+            } catch MediaServerError.http(403) {}
+            let afterRetirement = await trace.requests.filter { $0.query["StartIndex"] != nil }.count
+            XCTAssertEqual(afterRetirement, beforeRetirement)
+        }
+    }
+
     private static let adminPolicy = Data(#"{"Policy":{"IsAdministrator":true,"IsDisabled":false}}"#.utf8)
     private static let bookCountQuery = [
         "IncludeItemTypes": "Book", "Recursive": "true", "Limit": "1", "EnableTotalRecordCount": "true",

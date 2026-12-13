@@ -766,16 +766,18 @@ private struct AdministrationMediaOverview: View {
                 } else {
                     ForEach(AdministrationMediaMetric.dashboardMetrics) { metric in
                         let value = result.values[metric]?.formatted()
-                        LabeledContent {
-                            if let value {
-                                Text(value).monospacedDigit()
+                        Group {
+                            if (result.values[metric] ?? 0) > 0 {
+                                NavigationLink { [isCurrent] in
+                                    AdministrationMediaAnalyticsView(client: ServerAdministrationClient(session: session),
+                                                                     isCurrent: { @MainActor @Sendable in isCurrent() })
+                                } label: {
+                                    metricContent(metric, value: value)
+                                }
                             } else {
-                                Text("Unavailable").foregroundStyle(.secondary)
+                                metricContent(metric, value: value).accessibilityElement(children: .ignore)
                             }
-                        } label: {
-                            Text(metric.title)
                         }
-                        .accessibilityElement(children: .ignore)
                         .accessibilityLabel(Text(metric.title))
                         .accessibilityValue(value.map { Text($0) } ?? Text("Unavailable"))
                         .accessibilityIdentifier("admin.media-summary.\(metric.rawValue)")
@@ -787,6 +789,18 @@ private struct AdministrationMediaOverview: View {
             }
         }
         .task(id: revision) { await load(revision) }
+    }
+
+    private func metricContent(_ metric: AdministrationMediaMetric, value: String?) -> some View {
+        LabeledContent {
+            if let value {
+                Text(value).monospacedDigit()
+            } else {
+                Text("Unavailable").foregroundStyle(.secondary)
+            }
+        } label: {
+            Text(metric.title)
+        }
     }
 
     private func load(_ revision: Int) async {

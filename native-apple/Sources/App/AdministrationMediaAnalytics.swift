@@ -27,6 +27,21 @@ struct AdministrationLibraryAnalytics: Identifiable, Sendable {
         }
     }
 
+    static func allMediaTypeCounts(in libraries: [Self]) -> [AdministrationMediaMetric: Int] {
+        var totals: [AdministrationMediaMetric: Int] = [:]
+        for metric in AdministrationMediaMetric.allCases where metric != .collections {
+            let eligible = libraries.filter { $0.metrics.contains(metric) }
+            let known = eligible.compactMap { $0.counts[metric] }
+            guard known.count == eligible.count else { continue }
+            let total = known.reduce(0) { sum, count in
+                let next = sum.addingReportingOverflow(count)
+                return next.overflow ? Int.max : next.partialValue
+            }
+            if total > 0 { totals[metric] = total }
+        }
+        return totals
+    }
+
     fileprivate var insightTypes: [String] {
         switch kind {
         case "movies", "tvshows", "books": metrics.map(\.itemType)
@@ -63,6 +78,7 @@ struct AdministrationAnalyticsCategoryItem: Identifiable, Equatable, Sendable {
     fileprivate struct Origin: Equatable, Sendable {
         let libraryID: String
         let offset: Int
+        var pageMetric: AdministrationMediaMetric? = nil
     }
 
     let id: String
@@ -70,7 +86,7 @@ struct AdministrationAnalyticsCategoryItem: Identifiable, Equatable, Sendable {
     let year: Int?
     let parentName: String?
     fileprivate let type: String
-    fileprivate let position: Int
+    fileprivate var position: Int
     fileprivate var origins: [Origin]
 
     fileprivate init?(item: AdministrationAnalyticsItem, origins: [Origin], position: Int = 0) {
@@ -97,6 +113,14 @@ struct AdministrationAnalyticsCategory: Sendable {
     fileprivate enum Scope: Sendable {
         case library(AdministrationLibraryAnalytics)
         case allLibraries([AdministrationLibraryAnalytics])
+        case allMediaTypes([AdministrationLibraryAnalytics], retained: [String: [AdministrationAnalyticsCategoryItem]])
+
+        var isAggregate: Bool {
+            switch self {
+            case .library: false
+            case .allLibraries, .allMediaTypes: true
+            }
+        }
     }
 
     fileprivate enum Match: Sendable {
@@ -476,15 +500,21 @@ extension ServerAdministrationClient {
             var row: AdministrationAnalyticsCategoryItem?
         }
 
-        let libraries = try await matchedTechnicalLibraries(for: surfaced, isCurrent: isCurrent)
+        let libraries = try await matchedAnalyticsLibraries(for: surfaced, isCurrent: isCurrent)
         var totals: [AdministrationLibraryInsights.Dimension: [String: Int]] = [:]
         var entries: [String: Entry] = [:]
         var orderedIDs: [String] = []
+        var typesByLibrary: [String: [String: [AdministrationAnalyticsCategoryItem]]] = [:]
         for library in libraries {
+            var types: [String: [AdministrationAnalyticsCategoryItem]] = [:]
+            var position = 0
             try await enumerateAnalyticsItems(in: library, isCurrent: isCurrent) { item, offset in
+                let origin = AdministrationAnalyticsCategoryItem.Origin(libraryID: library.id, offset: offset)
+                let row = AdministrationAnalyticsCategoryItem(item: item, origins: [origin], position: position)
+                position += 1
+                if let row { types[item.type, default: []].append(row) }
                 let sample = AdministrationTechnicalSample(item: item, isBook: library.kind == "books")
-                let origins: [AdministrationAnalyticsCategoryItem.Origin] = sample.values.isEmpty ? [] : [.init(libraryID: library.id, offset: offset)]
-                let row = origins.isEmpty ? nil : AdministrationAnalyticsCategoryItem(item: item, origins: [])
+                let origins = sample.values.isEmpty ? [] : [origin]
                 if var previous = entries[item.id] {
                     // Overlapping folders can return the same item. A changing copy cannot certify a complete total.
                     guard previous.sample == sample else { throw MediaServerError.invalidResponse }
@@ -497,9 +527,10 @@ extension ServerAdministrationClient {
                 if !origins.isEmpty { orderedIDs.append(item.id) }
                 for value in sample.values { totals[value.dimension, default: [:]][value.key, default: 0] += 1 }
             }
+            typesByLibrary[library.id] = types
         }
         // A role or inventory change during the final page must also stop publication.
-        _ = try await matchedTechnicalLibraries(for: surfaced, isCurrent: isCurrent)
+        _ = try await matchedAnalyticsLibraries(for: surfaced, isCurrent: isCurrent)
         var matchingItems: [AdministrationLibraryInsights.Dimension: [String: [AdministrationAnalyticsCategoryItem]]] = [:]
         for id in orderedIDs {
             guard let entry = entries[id], var row = entry.row else { continue }
@@ -507,13 +538,18 @@ extension ServerAdministrationClient {
             for value in Set(entry.sample.values) { matchingItems[value.dimension, default: [:]][value.key, default: []].append(row) }
         }
         return AdministrationAllLibraryTechnicalProfile(counts: totals, matchingItems: matchingItems,
-                                                        libraries: libraries, accountID: currentAccountID)
+                                                        libraries: libraries, accountID: currentAccountID,
+                                                        typesByLibrary: typesByLibrary)
     }
 
-    private func matchedTechnicalLibraries(for surfaced: [AdministrationLibraryAnalytics],
+    private func matchedAnalyticsLibraries(for surfaced: [AdministrationLibraryAnalytics], metric: AdministrationMediaMetric? = nil,
                                            isCurrent: @escaping CurrentScope) async throws -> [AdministrationLibraryAnalytics] {
-        let expected = surfaced.filter { !$0.insightTypes.isEmpty }
-        let actual = try await analyticsInventory(isCurrent: isCurrent).filter { !$0.insightTypes.isEmpty }
+        func includes(_ library: AdministrationLibraryAnalytics) -> Bool {
+            if let metric { return library.metrics.contains(metric) }
+            return !library.insightTypes.isEmpty
+        }
+        let expected = surfaced.filter(includes)
+        let actual = try await analyticsInventory(isCurrent: isCurrent).filter(includes)
         let indexed = Dictionary(uniqueKeysWithValues: actual.map { ($0.id, $0) })
         let matches = expected.compactMap { library -> AdministrationLibraryAnalytics? in
             guard let fresh = indexed[library.id], fresh.id.utf8.elementsEqual(library.id.utf8), fresh.kind == library.kind else { return nil }
@@ -554,22 +590,72 @@ extension ServerAdministrationClient {
                                         accountID: currentAccountID)
     }
 
+    func allLibraryMediaTypeSelection(_ metric: AdministrationMediaMetric, in libraries: [AdministrationLibraryAnalytics],
+                                     retaining profile: AdministrationAllLibraryTechnicalProfile?) -> AdministrationAnalyticsCategory {
+        var retained: [String: [AdministrationAnalyticsCategoryItem]] = [:]
+        if let profile, profile.accountID == currentAccountID {
+            for library in libraries where profile.libraries.contains(where: { $0.kind == library.kind && $0.id.utf8.elementsEqual(library.id.utf8) }) {
+                retained[library.id] = profile.typesByLibrary[library.id]?[metric.itemType] ?? []
+            }
+        }
+        return AdministrationAnalyticsCategory(dimension: .mediaTypes, key: String(localized: metric.title), items: [],
+                                               match: .mediaType(metric, usesInsightPages: false),
+                                               scope: .allMediaTypes(libraries, retained: retained), accountID: currentAccountID)
+    }
+
     private func readMediaTypeCategory(_ metric: AdministrationMediaMetric, in library: AdministrationLibraryAnalytics,
                                        isCurrent: @escaping CurrentScope) async throws -> AdministrationAnalyticsCategory {
         let current = try await analyticsLibrary(library, metric: metric, isCurrent: isCurrent)
-        var items: [AdministrationAnalyticsCategoryItem] = []
-        var position = 0
-        try await enumerateAnalyticsItems(in: current, metric: metric, isCurrent: isCurrent) { item, offset in
-            if let row = AdministrationAnalyticsCategoryItem(item: item, origins: [.init(libraryID: current.id, offset: offset)],
-                                                            position: position) {
-                items.append(row)
-            }
-            position += 1
-        }
+        let items = try await readMediaTypeRows(metric, in: current, usesInsightPages: false, isCurrent: isCurrent)
         return AdministrationAnalyticsCategory(dimension: .mediaTypes, key: String(localized: metric.title),
                                                items: items.sorted(by: AdministrationAnalyticsCategoryItem.parentOrder),
                                                match: .mediaType(metric, usesInsightPages: false), scope: .library(current),
                                                accountID: currentAccountID)
+    }
+
+    private func readMediaTypeRows(_ metric: AdministrationMediaMetric, in library: AdministrationLibraryAnalytics,
+                                   usesInsightPages: Bool, isCurrent: @escaping CurrentScope) async throws -> [AdministrationAnalyticsCategoryItem] {
+        let pageMetric = usesInsightPages ? nil : metric
+        var items: [AdministrationAnalyticsCategoryItem] = []
+        var position = 0
+        try await enumerateAnalyticsItems(in: library, metric: pageMetric, isCurrent: isCurrent) { item, offset in
+            let origin = AdministrationAnalyticsCategoryItem.Origin(libraryID: library.id, offset: offset, pageMetric: pageMetric)
+            if item.type == metric.itemType,
+               let row = AdministrationAnalyticsCategoryItem(item: item, origins: [origin], position: position) {
+                items.append(row)
+            }
+            position += 1
+        }
+        return items
+    }
+
+    private func readAllMediaTypes(_ metric: AdministrationMediaMetric, in surfaced: [AdministrationLibraryAnalytics],
+                                   retained: [String: [AdministrationAnalyticsCategoryItem]], retainingPages: Bool,
+                                   isCurrent: @escaping CurrentScope) async throws -> [AdministrationAnalyticsCategoryItem] {
+        let libraries = try await matchedAnalyticsLibraries(for: surfaced, metric: metric, isCurrent: isCurrent)
+        var items: [AdministrationAnalyticsCategoryItem] = []
+        var positions: [Data: Int] = [:]
+        for library in libraries {
+            let cached = retained[library.id]
+            let rows: [AdministrationAnalyticsCategoryItem]
+            if retainingPages, let cached {
+                rows = cached
+            } else {
+                rows = try await readMediaTypeRows(metric, in: library, usesInsightPages: cached != nil, isCurrent: isCurrent)
+            }
+            for var row in rows {
+                let identity = Data(row.id.utf8)
+                if let position = positions[identity] {
+                    items[position].origins.append(contentsOf: row.origins)
+                } else {
+                    positions[identity] = items.count
+                    row.position = items.count
+                    items.append(row)
+                }
+            }
+        }
+        _ = try await matchedAnalyticsLibraries(for: surfaced, metric: metric, isCurrent: isCurrent)
+        return items.sorted(by: AdministrationAnalyticsCategoryItem.parentOrder)
     }
 
     func authorizeAnalyticsCategory(_ category: AdministrationAnalyticsCategory,
@@ -577,7 +663,7 @@ extension ServerAdministrationClient {
         _ = try await analyticsCategoryLibraries(category, isCurrent: isCurrent)
     }
 
-    func refreshAnalyticsCategory(_ category: AdministrationAnalyticsCategory,
+    func refreshAnalyticsCategory(_ category: AdministrationAnalyticsCategory, retainingPages: Bool = false,
                                   isCurrent: @escaping CurrentScope = { true }) async throws -> AdministrationAnalyticsCategory? {
         guard category.accountID == currentAccountID else { throw CancellationError() }
         switch category.scope {
@@ -591,6 +677,11 @@ extension ServerAdministrationClient {
         case .allLibraries(let libraries):
             let profile = try await allLibraryTechnicalProfile(for: libraries, isCurrent: isCurrent)
             return profile.category(category.dimension, key: category.key)
+        case .allMediaTypes(let libraries, let retained):
+            guard let metric = category.mediaMetric else { throw AdministrationAnalyticsCategoryError.changed }
+            let items = try await readAllMediaTypes(metric, in: libraries, retained: retained, retainingPages: retainingPages, isCurrent: isCurrent)
+            return AdministrationAnalyticsCategory(dimension: category.dimension, key: category.key, items: items,
+                                                   match: category.match, scope: category.scope, accountID: currentAccountID)
         }
     }
 
@@ -605,7 +696,7 @@ extension ServerAdministrationClient {
             guard let library = libraries.first(where: { $0.id.utf8.elementsEqual(origin.libraryID.utf8) }) else {
                 throw AdministrationAnalyticsCategoryError.changed
             }
-            let page = try await analyticsPage(for: library, startingAt: origin.offset, metric: category.pageMetric, isCurrent: isCurrent)
+            let page = try await analyticsPage(for: library, startingAt: origin.offset, metric: origin.pageMetric, isCurrent: isCurrent)
             // Only pages that actually supplied the title to this snapshot can confirm its category membership.
             if page.total < origin.offset { continue }
             guard page.items.count == min(AdministrationAnalyticsPage.size, page.total - origin.offset) else {
@@ -631,7 +722,10 @@ extension ServerAdministrationClient {
         case .library(let library):
             return [try await analyticsLibrary(library, metric: category.mediaMetric, isCurrent: isCurrent)]
         case .allLibraries(let libraries):
-            return try await matchedTechnicalLibraries(for: libraries, isCurrent: isCurrent)
+            return try await matchedAnalyticsLibraries(for: libraries, isCurrent: isCurrent)
+        case .allMediaTypes(let libraries, _):
+            guard let metric = category.mediaMetric else { throw AdministrationAnalyticsCategoryError.changed }
+            return try await matchedAnalyticsLibraries(for: libraries, metric: metric, isCurrent: isCurrent)
         }
     }
 
@@ -694,6 +788,7 @@ struct AdministrationAllLibraryTechnicalProfile: Sendable {
     fileprivate let matchingItems: [AdministrationLibraryInsights.Dimension: [String: [AdministrationAnalyticsCategoryItem]]]
     fileprivate let libraries: [AdministrationLibraryAnalytics]
     fileprivate let accountID: String
+    fileprivate let typesByLibrary: [String: [String: [AdministrationAnalyticsCategoryItem]]]
 
     func category(_ dimension: AdministrationLibraryInsights.Dimension, key: String) -> AdministrationAnalyticsCategory? {
         guard let items = matchingItems[dimension]?[key], !items.isEmpty else { return nil }
@@ -809,13 +904,35 @@ private struct AdministrationAllLibraryAnalyticsView: View {
     @State private var issue: AdministrationAnalyticsIssue?
     @State private var revision = 0
 
+    private var mediaTypes: [AdministrationMediaMetric: Int] {
+        AdministrationLibraryAnalytics.allMediaTypeCounts(in: libraries)
+    }
+
     var body: some View {
         List {
             if isCurrent() {
+                if (profile != nil || issue == .unavailable), !mediaTypes.isEmpty {
+                    Section("Library Counts") {
+                        ForEach(AdministrationMediaMetric.allCases) { metric in
+                            if let count = mediaTypes[metric]?.formatted() {
+                                NavigationLink { [isCurrent] in
+                                    let selection = client.allLibraryMediaTypeSelection(metric, in: libraries, retaining: profile)
+                                    AdministrationAnalyticsCategoryView(client: client, selection: selection,
+                                                                       isCurrent: { @MainActor @Sendable in isCurrent() })
+                                } label: {
+                                    LabeledContent { Text(count).monospacedDigit() } label: { Text(metric.title) }
+                                }
+                                .accessibilityLabel(Text(metric.title))
+                                .accessibilityValue(Text(count))
+                                .accessibilityIdentifier("admin.analytics.all.mediaTypes.\(metric.rawValue)")
+                            }
+                        }
+                    }
+                }
                 if let issue {
                     issue.content { revision += 1 }
                 } else if let profile {
-                    if profile.counts.isEmpty {
+                    if profile.counts.isEmpty, mediaTypes.isEmpty {
                         ContentUnavailableView("No Library Insights", systemImage: "chart.bar")
                     }
                     ForEach(AdministrationLibraryInsights.Dimension.technical) { dimension in
@@ -1082,7 +1199,7 @@ private struct AdministrationAnalyticsCategoryView: View {
         do {
             let result: AdministrationAnalyticsCategory?
             if refreshing || (category == nil && selection.pageMetric != nil) {
-                result = try await client.refreshAnalyticsCategory(selection, isCurrent: isCurrent)
+                result = try await client.refreshAnalyticsCategory(selection, retainingPages: !refreshing, isCurrent: isCurrent)
             } else {
                 let existing = category ?? selection
                 try await client.authorizeAnalyticsCategory(existing, isCurrent: isCurrent)
@@ -1097,7 +1214,7 @@ private struct AdministrationAnalyticsCategoryView: View {
             return
         } catch {
             guard !Task.isCancelled, isCurrent(), self.revision == revision else { return }
-            if case AdministrationAnalyticsCategoryError.changed = error, case .allLibraries = selection.scope {
+            if case AdministrationAnalyticsCategoryError.changed = error, selection.scope.isAggregate {
                 issue = .librariesChanged
             } else {
                 issue = AdministrationAnalyticsIssue(error)
