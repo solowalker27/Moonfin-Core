@@ -431,6 +431,78 @@ class AggregateMediaTypeFixture(MediaTypeFixture):
         return self.reply({"Items": rows, "TotalRecordCount": len(rows)})
 
 
+class ArtworkFixture(CodecFixture):
+    inventory = [{"ItemId": "tv1", "Name": "Television", "CollectionType": "tvshows"},
+                 {"ItemId": "music1", "Name": "Music", "CollectionType": "music"}]
+    counts = {("tv1", "Series"): 298, ("tv1", "Episode"): 3, ("music1", "MusicAlbum"): 0, ("music1", "Audio"): 1}
+    insight_pages = {"tv1": {"0", "300"}, "music1": {"0"}}
+    insight_parameters = {"tv1": {"IncludeItemTypes": ["Series,Episode"]},
+                          "music1": {"IncludeItemTypes": ["Audio,MusicAlbum"]}}
+    editor_prefixes = ("episode-",)
+    editor_types = {"episode-parent": "Episode"}
+    artwork_reads = []
+    parent_held = Event()
+    parent_released = Event()
+
+    def editor_items(self):
+        return {"episode-parent": "Later Episode"}
+
+    def insights_page(self, parent, start):
+        if parent == "music1":
+            rows = [{"Id": "audio-album", "Type": "Audio", "Name": "Album Track", "AlbumId": "exact-album",
+                     "AlbumPrimaryImageTag": "album-tag"}]
+            return self.reply({"Items": rows, "TotalRecordCount": 1})
+        if start == 0:
+            rows = [{"Id": "episode-own", "Type": "Episode", "Name": "Own Episode", "SeriesName": "Fixture Series",
+                     "ImageTags": {"Primary": "own-tag"}, "SeriesId": "wrong-own-parent", "SeriesPrimaryImageTag": "ignore"},
+                    {"Id": "episode-placeholder", "Type": "Episode", "Name": "No Image Episode", "SeriesName": "Fixture Series",
+                     "ImageTags": 37, "SeriesId": "https://untrusted.invalid/artwork", "SeriesPrimaryImageTag": "untrusted"}]
+            rows.extend({"Id": f"series-{index}", "Type": "Series", "Name": f"Series {index}"} for index in range(298))
+        else:
+            rows = [{"Id": "episode-parent", "Type": "Episode", "Name": "Later Episode", "SeriesName": "Fixture Series",
+                     "SeriesId": "exact-series", "SeriesPrimaryImageTag": "series+tag"}]
+        return self.reply({"Items": rows, "TotalRecordCount": 301})
+
+    def do_GET(self):
+        target = urlsplit(self.path)
+        if target.path == "/artwork-fixture/state":
+            with self.lock:
+                return self.reply({"reads": self.analytics, "metadataReads": self.metadata_reads, "artwork": self.artwork_reads,
+                                   "held": self.parent_held.is_set(), "writes": self.writes, "rejected": self.rejected})
+        if target.path == "/artwork-fixture/revoke-and-release":
+            self.revoked.set()
+            self.parent_released.set()
+            return self.reply({})
+        if not (target.path.startswith("/Items/") and target.path.endswith("/Images/Primary")):
+            return super().do_GET()
+
+        owner = target.path.split("/")[2]
+        expected = {"episode-own": ("own-tag", "135", 80, 45, b"\x30\x75\xB2"),
+                    "exact-series": ("series+tag", "135", 48, 72, b"\x8B\x42\x5A"),
+                    "exact-album": ("album-tag", "168", 56, 56, b"\x3F\x82\x65")}
+        with self.lock:
+            choice = expected.get(owner)
+            query = parse_qs(target.query)
+            if not choice or target.path != f"/Items/{owner}/Images/Primary" or self.revoked.is_set() \
+                    or 'Token="fixture-admin"' not in self.headers.get("Authorization", "") \
+                    or query != {"tag": [choice[0]], "maxHeight": [choice[1]], "quality": ["90"]}:
+                self.rejected.append(f"Unexpected artwork request: {target.path}")
+                return self.reply({}, 403)
+            self.artwork_reads.append(owner)
+        if owner == "exact-series" and not self.parent_held.is_set():
+            self.parent_held.set()
+            self.parent_released.wait(45)
+        image = runpy.run_path(str(Path(__file__).with_name("run-admin-splash-fixture.py")))["png"](*choice[2:])
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(image)))
+            self.end_headers()
+            self.wfile.write(image)
+        except (BrokenPipeError, ConnectionResetError):
+            return
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group()
@@ -443,6 +515,7 @@ if __name__ == "__main__":
     mode.add_argument("--contributor-drilldown", dest="handler", action="store_const", const=ContributorFixture)
     mode.add_argument("--media-type-drilldown", dest="handler", action="store_const", const=MediaTypeFixture)
     mode.add_argument("--aggregate-media-types", dest="handler", action="store_const", const=AggregateMediaTypeFixture)
+    mode.add_argument("--row-artwork", dest="handler", action="store_const", const=ArtworkFixture)
     parser.set_defaults(handler=Fixture)
     options = parser.parse_args()
     with BASE["ThreadingHTTPServer"](("127.0.0.1", 0), options.handler) as server:

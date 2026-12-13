@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import SwiftUI
 
 struct ServerAdministrationClient: Sendable {
@@ -100,6 +101,55 @@ struct ServerAdministrationClient: Sendable {
         }
         try await confirmAdministrator(isCurrent)
         return try JellyfinSplashPicture(data, declaredMIME: declaredMIME)
+    }
+
+    func prepareAnalyticsArtworkRequest(_ artwork: AdministrationAnalyticsArtwork, layout: AdministrationAnalyticsArtworkLayout,
+                                        isCurrent: @escaping CurrentScope) async throws -> URLRequest {
+        guard providerKind == .jellyfin || providerKind == .emby else { throw MediaServerError.invalidResponse }
+        try await confirmAdministrator(isCurrent)
+        let query = [
+            URLQueryItem(name: "maxHeight", value: String(Int(layout.size.height * 3))),
+            URLQueryItem(name: "quality", value: "90"),
+            URLQueryItem(name: "tag", value: artwork.tag),
+        ]
+        var request = try server.request(path: ["Items", artwork.ownerID, "Images", "Primary"], query: query)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.httpShouldHandleCookies = false
+        request.timeoutInterval = 15
+        request.setValue("image/*", forHTTPHeaderField: "Accept")
+        return request
+    }
+
+    func analyticsArtwork(_ artwork: AdministrationAnalyticsArtwork, layout: AdministrationAnalyticsArtworkLayout,
+                          isCurrent: @escaping CurrentScope) async throws -> CGImage {
+        let request = try await prepareAnalyticsArtworkRequest(artwork, layout: layout, isCurrent: isCurrent)
+        try await checkScope(isCurrent)
+        let (bytes, response) = try await MediaServer.stream(for: request, allowsRedirects: false)
+        defer { bytes.task.cancel() }
+        try await checkScope(isCurrent)
+        if response.statusCode == 401 || response.statusCode == 403 {
+            try await confirmAdministrator(isCurrent)
+        }
+        guard response.statusCode == 200, response.url == request.url, response.mimeType?.hasPrefix("image/") == true
+        else { throw MediaServerError.invalidResponse }
+        let data = try await withTaskCancellationHandler {
+            try await MediaServer.readBoundedBody(bytes, expectedLength: response.expectedContentLength, limit: 4 * 1_048_576,
+                                                  oversizedError: MediaServerError.invalidResponse)
+        } onCancel: {
+            bytes.task.cancel()
+        }
+        try await confirmAdministrator(isCurrent)
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetStatus(source) == .statusComplete,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int, (1...16_384).contains(width),
+              let height = properties[kCGImagePropertyPixelHeight] as? Int, (1...min(16_384, 24_000_000 / width)).contains(height),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 288,
+              ] as CFDictionary) else { throw MediaServerError.invalidResponse }
+        try await checkScope(isCurrent)
+        return image
     }
 
     private func confirmAdministrator(_ isCurrent: CurrentScope?) async throws {

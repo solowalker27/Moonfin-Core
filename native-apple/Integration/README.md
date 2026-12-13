@@ -474,6 +474,8 @@ Pass `--media-type-drilldown` for `AdministrationMediaSummaryUITests/testContent
 
 Pass `--aggregate-media-types` for `AdministrationMediaSummaryUITests/testContentAnalyticsAggregateCountsRetainExactOriginsAndDashboardRoutes`. It verifies the All Libraries sum and unique typed titles across overlapping library folders. It checks retained Music and field-free Archive origins, administrator revocation, the existing metadata editor, and unfiltered dashboard links that preserve server-wide counts.
 
+Pass `--row-artwork` for `AdministrationMediaSummaryUITests/testAnalyticsRendersScopedOwnAndParentArtworkWithoutChangingEditorIdentity`. The fixture serves real PNGs for an episode’s own image, its series, and a song’s album. It holds the image for the episode from the second page across administrator revocation, checks the placeholder for malformed artwork fields, and verifies the existing metadata editor against the exact episode and page.
+
 ## Administrator Backups fixture
 
 Run `python3 native-apple/Integration/run-admin-branding-fixture.py` and set `TEST_RUNNER_MOONFIN_ADMIN_BRANDING_FIXTURE_URL` to the printed loopback URL for `AdministrationMediaSummaryUITests/testBrandingRequiresExplicitSavesAndPreservesFreshConfiguration`. Start a fresh fixture with `--emby` for the same case on Emby. The fixture verifies distinct saves for Jellyfin’s splash setting and web-client text, fresh server configuration, and a revoked administrator before the next write.

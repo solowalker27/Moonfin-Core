@@ -1,3 +1,4 @@
+import ImageIO
 import XCTest
 
 final class MoonfinUITests: XCTestCase {
@@ -2215,6 +2216,130 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
         XCTAssertTrue(disclaimer.waitForExistence(timeout: 10))
         XCTAssertEqual(disclaimer.value as? String, editedDisclaimer)
         XCTAssertFalse(save.isEnabled)
+    }
+
+    @MainActor
+    func testAnalyticsRendersScopedOwnAndParentArtworkWithoutChangingEditorIdentity() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_LIBRARY_ANALYTICS_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated analytics row artwork fixture.")
+        }
+        struct ArtworkReceipt: Decodable {
+            struct Read: Decodable { let query: [String: [String]] }
+            let reads: [Read]
+            let artwork: [String]
+            let held: Bool
+            let metadataReads: [String]
+            let rejected: [String]
+            let writes: [Receipt.Write]
+
+            var pages: [String] {
+                reads.compactMap { entry in
+                    guard let library = entry.query["ParentId"]?.first, let start = entry.query["StartIndex"]?.first else { return nil }
+                    return "\(library):\(start)"
+                }
+            }
+        }
+        func call(_ path: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent(path))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> ArtworkReceipt {
+            try JSONDecoder().decode(ArtworkReceipt.self, from: try await call("artwork-fixture/state"))
+        }
+
+        let app = openFixtureAnalytics(fixture)
+        func renderedColor(_ rowArtwork: XCUIElement, verticalOffset: CGFloat = 0) throws -> [UInt8] {
+            let data = app.screenshot().pngRepresentation
+            let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+            let bitmap = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            let screen = app.frame
+            let frame = rowArtwork.frame
+            let x = Int((frame.midX - screen.minX) * CGFloat(bitmap.width) / screen.width)
+            let y = Int((frame.midY + verticalOffset - screen.minY) * CGFloat(bitmap.height) / screen.height)
+            let sample = try XCTUnwrap(bitmap.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)))
+            var rgba = [UInt8](repeating: 0, count: 4)
+            try rgba.withUnsafeMutableBytes { bytes in
+                let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+                let context = try XCTUnwrap(CGContext(data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                                                      bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: info))
+                context.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            }
+            return Array(rgba.prefix(3))
+        }
+        func colorMatches(_ observed: [UInt8], _ expected: [UInt8]) -> Bool {
+            zip(observed, expected).allSatisfy { abs(Int($0.0) - Int($0.1)) < 18 }
+        }
+
+        tap(app.buttons["admin.analytics.library.tv1"], in: app)
+        tap(app.buttons["admin.analytics.metric.episodes"], in: app)
+        let episodes = app.navigationBars["Episodes"]
+        XCTAssertTrue(episodes.waitForExistence(timeout: 10))
+        let own = app.descendants(matching: .any)["admin.analytics.artwork.episode-own"].firstMatch
+        let series = app.descendants(matching: .any)["admin.analytics.artwork.episode-parent"].firstMatch
+        let missing = app.descendants(matching: .any)["admin.analytics.artwork.placeholder.episode-placeholder"].firstMatch
+        XCTAssertTrue(own.waitForExistence(timeout: 10), "The result must render the episode’s own Primary image.")
+        XCTAssertEqual(own.value as? String, "80 by 45 pixels")
+        XCTAssertEqual(own.frame.width / own.frame.height, 16 / 9, accuracy: 0.05)
+        XCTAssertTrue(colorMatches(try renderedColor(own), [0x30, 0x75, 0xB2]))
+        XCTAssertTrue(missing.exists, "Malformed optional image data must leave a usable result with a placeholder.")
+        XCTAssertEqual(missing.frame.width / missing.frame.height, 16 / 9, accuracy: 0.05)
+        for _ in 0..<30 {
+            if try await state().held { break }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        let held = try await state()
+        XCTAssertTrue(held.held)
+        XCTAssertFalse(series.exists)
+        XCTAssertEqual(held.pages, ["tv1:0", "tv1:300"])
+        XCTAssertEqual(Set(held.artwork), ["episode-own", "exact-series"])
+        _ = try await call("artwork-fixture/revoke-and-release")
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        XCTAssertFalse(own.exists)
+        XCTAssertFalse(series.exists)
+        let revoked = try await state()
+        XCTAssertEqual(revoked.artwork, held.artwork)
+        XCTAssertEqual(revoked.pages, held.pages)
+        XCTAssertTrue(revoked.metadataReads.isEmpty)
+
+        _ = try await call("codec-fixture/restore")
+        tap(app.buttons["Retry"].firstMatch, in: app)
+        XCTAssertTrue(series.waitForExistence(timeout: 10))
+        XCTAssertEqual(series.value as? String, "48 by 72 pixels")
+        let seriesColor: [UInt8] = [0x8B, 0x42, 0x5A]
+        XCTAssertTrue(colorMatches(try renderedColor(series), seriesColor))
+        XCTAssertFalse(colorMatches(try renderedColor(series, verticalOffset: -30), seriesColor),
+                       "The portrait server image must be clipped to the episode’s 45-point landscape frame.")
+        let recovered = try await state()
+        XCTAssertEqual(recovered.pages, revoked.pages)
+        let late = app.buttons["admin.analytics.item.episode-parent"].firstMatch
+        tap(late, in: app)
+        let editor = app.navigationBars["Edit Metadata"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        let title = app.textFields["metadata.field.Name"]
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        XCTAssertEqual(title.value as? String, "Later Episode")
+        tap(editor.buttons["Cancel"], in: app)
+        XCTAssertTrue(episodes.waitForExistence(timeout: 10))
+        let edited = try await state()
+        XCTAssertEqual(edited.pages, recovered.pages + ["tv1:300"])
+        XCTAssertEqual(edited.metadataReads, ["/Users/admin/Items/episode-parent", "/Items/episode-parent/MetadataEditor"])
+
+        tap(episodes.buttons["BackButton"].firstMatch, in: app)
+        tap(app.navigationBars["Television"].buttons["BackButton"].firstMatch, in: app)
+        tap(app.buttons["admin.analytics.library.music1"], in: app)
+        tap(app.buttons["admin.analytics.metric.songs"], in: app)
+        let album = app.descendants(matching: .any)["admin.analytics.artwork.audio-album"].firstMatch
+        XCTAssertTrue(album.waitForExistence(timeout: 10))
+        XCTAssertEqual(album.value as? String, "56 by 56 pixels")
+        XCTAssertEqual(album.frame.width / album.frame.height, 1, accuracy: 0.05)
+        XCTAssertTrue(colorMatches(try renderedColor(album), [0x3F, 0x82, 0x65]))
+        let final = try await state()
+        XCTAssertEqual(final.pages.last, "music1:0")
+        XCTAssertEqual(final.artwork.last, "exact-album")
+        XCTAssertTrue(final.rejected.isEmpty)
+        XCTAssertTrue(final.writes.isEmpty)
     }
 
     @MainActor

@@ -1,6 +1,35 @@
 import Foundation
 import SwiftUI
 
+enum AdministrationAnalyticsArtworkLayout: Equatable, Sendable {
+    case landscape, square, poster
+
+    var size: CGSize {
+        switch self {
+        case .landscape: CGSize(width: 80, height: 45)
+        case .square: CGSize(width: 56, height: 56)
+        case .poster: CGSize(width: 48, height: 72)
+        }
+    }
+}
+
+struct AdministrationAnalyticsArtwork: Equatable, Sendable {
+    let ownerID: String
+    let tag: String
+
+    fileprivate init?(ownerID: String?, tag: String?) {
+        guard let ownerID, !ownerID.isEmpty, ownerID.utf8.count <= 256,
+              ownerID == ownerID.trimmingCharacters(in: .whitespacesAndNewlines),
+              ownerID.rangeOfCharacter(from: .controlCharacters) == nil,
+              !ownerID.contains("/"), !ownerID.contains("\\"), ![".", ".."].contains(ownerID),
+              let tag, !tag.isEmpty, tag.utf8.count <= 512,
+              tag == tag.trimmingCharacters(in: .whitespacesAndNewlines),
+              tag.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        self.ownerID = ownerID
+        self.tag = tag
+    }
+}
+
 struct AdministrationLibraryAnalytics: Identifiable, Sendable {
     let id: String
     let name: String
@@ -85,9 +114,18 @@ struct AdministrationAnalyticsCategoryItem: Identifiable, Equatable, Sendable {
     let name: String
     let year: Int?
     let parentName: String?
+    let artwork: AdministrationAnalyticsArtwork?
     fileprivate let type: String
     fileprivate var position: Int
     fileprivate var origins: [Origin]
+
+    var artworkLayout: AdministrationAnalyticsArtworkLayout {
+        switch type {
+        case "Episode", "Video", "MusicVideo", "Photo": .landscape
+        case "Audio", "MusicAlbum", "AudioBook": .square
+        default: .poster
+        }
+    }
 
     fileprivate init?(item: AdministrationAnalyticsItem, origins: [Origin], position: Int = 0) {
         guard let name = item.name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -97,6 +135,7 @@ struct AdministrationAnalyticsCategoryItem: Identifiable, Equatable, Sendable {
         self.name = name
         year = item.year
         parentName = item.seriesName ?? item.albumArtist
+        artwork = item.artwork
         type = item.type
         self.position = position
         self.origins = origins
@@ -337,6 +376,11 @@ struct AdministrationLibraryInsights: Sendable {
 }
 
 private struct AdministrationAnalyticsItem: Decodable {
+    private struct ImageTags: Decodable {
+        let primary: String?
+        private enum CodingKeys: String, CodingKey { case primary = "Primary" }
+    }
+
     struct Person: Decodable {
         let name: String?
         let type: String?
@@ -376,6 +420,41 @@ private struct AdministrationAnalyticsItem: Decodable {
     let path: String?
     let container: String?
     let sources: [Source]?
+    let artwork: AdministrationAnalyticsArtwork?
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(String.self, forKey: .id)
+        type = try fields.decode(String.self, forKey: .type)
+        name = try fields.decodeIfPresent(String.self, forKey: .name)
+        seriesName = try fields.decodeIfPresent(String.self, forKey: .seriesName)
+        albumArtist = try fields.decodeIfPresent(String.self, forKey: .albumArtist)
+        year = try fields.decodeIfPresent(Int.self, forKey: .year)
+        rating = try fields.decodeIfPresent(String.self, forKey: .rating)
+        ticks = try fields.decodeIfPresent(Int64.self, forKey: .ticks)
+        genres = try fields.decodeIfPresent([String].self, forKey: .genres)
+        artists = try fields.decodeIfPresent([String].self, forKey: .artists)
+        albumArtists = try fields.decodeIfPresent([Person].self, forKey: .albumArtists)
+        people = try fields.decodeIfPresent([Person].self, forKey: .people)
+        path = try fields.decodeIfPresent(String.self, forKey: .path)
+        container = try fields.decodeIfPresent(String.self, forKey: .container)
+        sources = try fields.decodeIfPresent([Source].self, forKey: .sources)
+        let primary = (try? fields.decodeIfPresent(ImageTags.self, forKey: .imageTags))?.primary
+        if let own = AdministrationAnalyticsArtwork(ownerID: id, tag: primary) {
+            artwork = own
+        } else {
+            switch type {
+            case "Episode", "Season":
+                artwork = AdministrationAnalyticsArtwork(ownerID: try? fields.decodeIfPresent(String.self, forKey: .seriesID),
+                                                         tag: try? fields.decodeIfPresent(String.self, forKey: .seriesPrimaryTag))
+            case "Audio", "AudioBook":
+                artwork = AdministrationAnalyticsArtwork(ownerID: try? fields.decodeIfPresent(String.self, forKey: .albumID),
+                                                         tag: try? fields.decodeIfPresent(String.self, forKey: .albumPrimaryTag))
+            default:
+                artwork = nil
+            }
+        }
+    }
 
     func categoryValues(in dimension: AdministrationLibraryInsights.Dimension, libraryKind: String) -> [String] {
         switch dimension {
@@ -451,6 +530,8 @@ private struct AdministrationAnalyticsItem: Decodable {
         case year = "ProductionYear", rating = "OfficialRating", ticks = "RunTimeTicks"
         case genres = "Genres", artists = "Artists", albumArtists = "AlbumArtists", people = "People"
         case path = "Path", container = "Container", sources = "MediaSources"
+        case imageTags = "ImageTags", seriesID = "SeriesId", seriesPrimaryTag = "SeriesPrimaryImageTag"
+        case albumID = "AlbumId", albumPrimaryTag = "AlbumPrimaryImageTag"
     }
 }
 
@@ -1140,11 +1221,11 @@ private struct AdministrationAnalyticsCategoryView: View {
                             ForEach(category.items) { item in
                                 if TitleMetadataDraft.canEdit(kind: client.providerKind, itemType: item.type,
                                                               kidsMode: !kidsModePolicy.allows(.editLibrary)) {
-                                    Button { open(item, in: category) } label: { itemLabel(item) }
+                                    Button { open(item, in: category) } label: { itemLabel(item, in: category) }
                                         .disabled(authorization != nil)
                                         .accessibilityIdentifier("admin.analytics.item.\(item.id)")
                                 } else {
-                                    itemLabel(item).accessibilityIdentifier("admin.analytics.item.\(item.id)")
+                                    itemLabel(item, in: category).accessibilityIdentifier("admin.analytics.item.\(item.id)")
                                 }
                             }
                         } header: {
@@ -1179,11 +1260,20 @@ private struct AdministrationAnalyticsCategoryView: View {
         }
     }
 
-    private func itemLabel(_ item: AdministrationAnalyticsCategoryItem) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(item.name)
-            let subtitle = [item.parentName, item.year.map(String.init)].compactMap { $0 }.joined(separator: " · ")
-            if !subtitle.isEmpty { Text(subtitle).font(.subheadline).foregroundStyle(.secondary) }
+    private func itemLabel(_ item: AdministrationAnalyticsCategoryItem, in category: AdministrationAnalyticsCategory) -> some View {
+        let artworkRevision = revision
+        let artworkScope: ServerAdministrationClient.CurrentScope = {
+            isCurrent() && issue == nil && revision == artworkRevision && category.accountID == client.currentAccountID
+        }
+        return HStack(spacing: 12) {
+            AdministrationAnalyticsArtworkView(client: client, item: item, isCurrent: artworkScope) {
+                if artworkScope() { issue = .permission }
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(item.name)
+                let subtitle = [item.parentName, item.year.map(String.init)].compactMap { $0 }.joined(separator: " · ")
+                if !subtitle.isEmpty { Text(subtitle).font(.subheadline).foregroundStyle(.secondary) }
+            }
         }
     }
 
@@ -1242,6 +1332,52 @@ private struct AdministrationAnalyticsCategoryView: View {
                 issue = AdministrationAnalyticsIssue(error)
             }
         }
+    }
+}
+
+private struct AdministrationAnalyticsArtworkView: View {
+    let client: ServerAdministrationClient
+    let item: AdministrationAnalyticsCategoryItem
+    let isCurrent: ServerAdministrationClient.CurrentScope
+    let accessDenied: () -> Void
+    @State private var image: CGImage?
+
+    var body: some View {
+        let size = item.artworkLayout.size
+        Color.clear
+            .frame(width: size.width, height: size.height)
+            .overlay {
+                if let image {
+                    Image(decorative: image, scale: 1)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    Image(systemName: "photo")
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(.quaternary)
+                }
+            }
+            .clipShape(.rect(cornerRadius: 6))
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isImage)
+            .accessibilityLabel(image == nil ? Text("No Artwork") : Text("Artwork"))
+            .accessibilityIdentifier(image == nil ? "admin.analytics.artwork.placeholder.\(item.id)" : "admin.analytics.artwork.\(item.id)")
+            .accessibilityValue(image.map { Text("\($0.width) by \($0.height) pixels") } ?? Text(""))
+            .task(id: item.artwork) { await load() }
+    }
+
+    private func load() async {
+        image = nil
+        guard let artwork = item.artwork, isCurrent() else { return }
+        do {
+            let picture = try await client.analyticsArtwork(artwork, layout: item.artworkLayout, isCurrent: isCurrent)
+            guard !Task.isCancelled, isCurrent() else { return }
+            image = picture
+        } catch MediaServerError.http(let status) where status == 401 || status == 403 {
+            if !Task.isCancelled, isCurrent() { accessDenied() }
+        } catch {}
     }
 }
 

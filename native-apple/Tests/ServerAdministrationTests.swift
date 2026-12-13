@@ -1501,6 +1501,86 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testAnalyticsArtworkUsesTypedOwnSeriesAndAlbumReferencesWithinEachProvider() async throws {
+        for kind in [ServerKind.jellyfin, .emby] {
+            let trace = MediaSummaryTrace()
+            let client = makeClient(kind: kind) { request in
+                try Self.assertReadRequest(request)
+                await trace.record(request)
+                switch request.url?.path {
+                case kind == .emby ? "/media/Users/current" : "/media/Users/Me":
+                    return Self.adminPolicy
+                case kind == .emby ? "/media/Library/VirtualFolders/Query" : "/media/Library/VirtualFolders":
+                    let folders = #"[{"ItemId":"tv","Name":"TV","CollectionType":"tvshows"},{"ItemId":"music","Name":"Music","CollectionType":"music"}]"#
+                    return Data((kind == .emby ? "{\"Items\":\(folders)}" : folders).utf8)
+                case "/media/Items":
+                    let query = await trace.requests.last?.query ?? [:]
+                    guard query["StartIndex"] != nil else { return Data(#"{"TotalRecordCount":1}"#.utf8) }
+                    if query["ParentId"] == "tv" {
+                        XCTAssertEqual(query, Self.analyticsQuery(parent: "tv", types: "Series,Episode", start: 0, emby: kind == .emby))
+                        return Data(#"""
+                        {"TotalRecordCount":4,"Items":[
+                          {"Id":"own","Type":"Episode","Name":"Own","ImageTags":{"Primary":"own + exact","Backdrop":99},"SeriesId":"ignored","SeriesPrimaryImageTag":"ignored"},
+                          {"Id":"series-result","Type":"Episode","Name":"Series","ImageTags":{"Primary":41},"SeriesId":"series-owner","SeriesPrimaryImageTag":"series-key"},
+                          {"Id":"unsafe","Type":"Episode","Name":"Unsafe","ImageTags":true,"SeriesId":"https://untrusted.invalid/media","SeriesPrimaryImageTag":"unsafe"},
+                          {"Id":"poster","Type":"Series","Name":"Poster","ImageTags":{"Primary":"poster-key"}}
+                        ]}
+                        """#.utf8)
+                    }
+                    XCTAssertEqual(query, Self.analyticsQuery(parent: "music", types: "Audio,MusicAlbum", start: 0, emby: kind == .emby))
+                    return Data(#"""
+                    {"TotalRecordCount":2,"Items":[
+                      {"Id":"song","Type":"Audio","Name":"Song","AlbumId":"album-owner","AlbumPrimaryImageTag":"album-key"},
+                      {"Id":"unrelated","Type":"Audio","Name":"Unrelated","SeriesId":"wrong-media-type","SeriesPrimaryImageTag":"wrong"}
+                    ]}
+                    """#.utf8)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let libraries = try await client.libraryAnalyticsCounts()
+            let tv = try XCTUnwrap(libraries.first { $0.id == "tv" })
+            let music = try XCTUnwrap(libraries.first { $0.id == "music" })
+            let television = try await client.libraryAnalyticsInsights(for: tv)
+            let audio = try await client.libraryAnalyticsInsights(for: music)
+            let episodes = try XCTUnwrap(television.mediaTypeCategory(.episodes))
+            let songs = try XCTUnwrap(audio.mediaTypeCategory(.songs))
+            let poster = try XCTUnwrap(television.mediaTypeCategory(.series)?.items.first)
+            XCTAssertEqual(poster.artworkLayout, .poster)
+            let unsafe = try XCTUnwrap(episodes.items.first { $0.id == "unsafe" })
+            XCTAssertNil(unsafe.artwork)
+            XCTAssertNil(songs.items.first { $0.id == "unrelated" }?.artwork)
+            let samples: [(AdministrationAnalyticsCategoryItem, String, String, AdministrationAnalyticsArtworkLayout, String)] = [
+                (try XCTUnwrap(episodes.items.first { $0.id == "own" }), "own", "own + exact", .landscape, "135"),
+                (try XCTUnwrap(episodes.items.first { $0.id == "series-result" }), "series-owner", "series-key", .landscape, "135"),
+                (try XCTUnwrap(songs.items.first { $0.id == "song" }), "album-owner", "album-key", .square, "168"),
+                (poster, "poster", "poster-key", .poster, "216"),
+            ]
+            for (item, owner, tag, layout, height) in samples {
+                let artwork = try XCTUnwrap(item.artwork)
+                XCTAssertEqual(item.artworkLayout, layout)
+                let request = try await client.prepareAnalyticsArtworkRequest(artwork, layout: layout, isCurrent: { true })
+                try Self.assertReadRequest(request)
+                let url = try XCTUnwrap(request.url)
+                XCTAssertEqual(url.host, "example.test")
+                XCTAssertEqual(url.path, "/media/Items/\(owner)/Images/Primary")
+                XCTAssertEqual(request.cachePolicy, .reloadIgnoringLocalCacheData)
+                XCTAssertFalse(request.httpShouldHandleCookies)
+                let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+                XCTAssertEqual(Dictionary(uniqueKeysWithValues: query.compactMap { item in item.value.map { (item.name, $0) } }),
+                               ["tag": tag, "maxHeight": height, "quality": "90"])
+                if owner == "own" { XCTAssertTrue(url.absoluteString.contains("%2B")) }
+            }
+            let requests = await trace.requests.count
+            do {
+                let artwork = try XCTUnwrap(poster.artwork)
+                _ = try await client.prepareAnalyticsArtworkRequest(artwork, layout: .poster, isCurrent: { false })
+                XCTFail("A retired profile must not prepare artwork.")
+            } catch is CancellationError {}
+            let afterRetired = await trace.requests.count
+            XCTAssertEqual(afterRetired, requests)
+        }
+    }
+
     private static let adminPolicy = Data(#"{"Policy":{"IsAdministrator":true,"IsDisabled":false}}"#.utf8)
     private static let bookCountQuery = [
         "IncludeItemTypes": "Book", "Recursive": "true", "Limit": "1", "EnableTotalRecordCount": "true",
