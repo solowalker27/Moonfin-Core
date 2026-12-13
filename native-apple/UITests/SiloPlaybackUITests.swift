@@ -1581,6 +1581,14 @@ final class SiloPlaybackUITests: XCTestCase {
         let renderedBirthplace = birthplace.label.contains("Cedar Point") ||
             (birthplace.value as? String)?.contains("Cedar Point") == true || birthplace.staticTexts["Cedar Point"].exists
         XCTAssertTrue(renderedBirthplace, "The native birthplace row should expose the verified provider value.")
+        let imdb = app.descendants(matching: .any)["silo.person.link.imdb"].firstMatch
+        let tmdb = app.descendants(matching: .any)["silo.person.link.tmdb"].firstMatch
+        XCTAssertTrue(imdb.waitForExistence(timeout: 8))
+        XCTAssertTrue(tmdb.waitForExistence(timeout: 8))
+        XCTAssertTrue(imdb.isHittable)
+        XCTAssertTrue(tmdb.isHittable)
+        XCTAssertTrue(imdb.label.contains("IMDb"))
+        XCTAssertTrue(tmdb.label.contains("TMDB"))
         XCTAssertTrue(app.staticTexts["Filmography"].exists)
         let first = app.descendants(matching: .any)["silo.person.title.movie-crew-first"].firstMatch
         XCTAssertTrue(first.waitForExistence(timeout: 8))

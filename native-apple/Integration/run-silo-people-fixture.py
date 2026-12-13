@@ -57,6 +57,7 @@ class PeopleFixture(BASE["Fixture"]):
                 self.server.people_reads.append(PERSON)
             self.json({"id": int(PERSON), "name": "Alex Vale", "bio": "Captain Meridian led the second expedition.",
                        "birth_date": "1975-01-22", "birthplace": "Cedar Point",
+                       "imdb_id": "nm0085312", "tmdb_id": 70851,
                        "photo_url": "/api/v2/artwork/people/fixture.png?sig=portrait"})
         elif path == "/api/v2/catalog" and query.get("source") == ["person"]:
             self.filmography(query)

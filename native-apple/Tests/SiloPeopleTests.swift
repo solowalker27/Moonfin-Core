@@ -3,6 +3,39 @@ import XCTest
 @testable import MoonfinNative
 
 final class SiloPeopleTests: XCTestCase {
+    func testPersonLinksUseOnlyValidatedExplicitProviderIDsInDisplayOrder() throws {
+        let person = try decodePerson(imdb: "nm0085312", tmdb: 70851)
+        XCTAssertEqual(person.profileLinks.map(\.site), [.imdb, .tmdb])
+        XCTAssertEqual(person.profileLinks.map(\.url.absoluteString), [
+            "https://www.imdb.com/name/nm0085312/", "https://www.themoviedb.org/person/70851",
+        ])
+        XCTAssertEqual(try decodePerson(imdb: nil, tmdb: "12835").profileLinks.map(\.url.absoluteString), [
+            "https://www.themoviedb.org/person/12835",
+        ])
+        XCTAssertEqual(try decodePerson(imdb: "nm0004874", tmdb: nil).profileLinks.map(\.url.absoluteString), [
+            "https://www.imdb.com/name/nm0004874/",
+        ])
+    }
+
+    func testPersonLinksRejectMediaIDsAndValuesThatCouldChangeTheDestination() throws {
+        let malformed: [(Any, Any)] = [
+            ("tt0085312", "movie:70851"), ("nm1/../nm2", "7/8"), ("nm1?other=2", "70851?other=2"),
+            ("nm１", "１２"), ("nm0", 0), ("nm", -7), (true, ["70851"]), ("nm1\n", "70851\n"),
+        ]
+        for (imdb, tmdb) in malformed {
+            XCTAssertTrue(try decodePerson(imdb: imdb, tmdb: tmdb).profileLinks.isEmpty, "\(imdb), \(tmdb)")
+        }
+        XCTAssertTrue(try decodePerson(imdb: nil, tmdb: nil).profileLinks.isEmpty)
+    }
+
+    private func decodePerson(imdb: Any?, tmdb: Any?) throws -> SiloPerson {
+        var fields: [String: Any] = ["id": "70851", "name": "Silo fixture person", "tvdb_id": 70851]
+        fields["imdb_id"] = imdb
+        fields["tmdb_id"] = tmdb
+        let data = try JSONSerialization.data(withJSONObject: fields)
+        return try JSONDecoder().decode(SiloPerson.self, from: data)
+    }
+
     func testTitleCreditsPreserveBillingOrderRolesAndDistinctCrewKinds() throws {
         let data = Data("""
         {"content_id":"movie-fixture","type":"movie","title":"Fixture Film","cast":[

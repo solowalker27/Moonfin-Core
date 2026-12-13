@@ -87,6 +87,18 @@ struct SiloPersonCredit: Identifiable, Sendable {
 }
 
 struct SiloPerson: Decodable, Identifiable, Sendable {
+    struct ProfileLink: Identifiable, Sendable {
+        enum Site: String, Sendable {
+            case imdb, tmdb
+
+            var title: String { self == .imdb ? "IMDb" : "TMDB" }
+        }
+
+        let site: Site
+        let url: URL
+        var id: Site { site }
+    }
+
     let id: String
     let name: String
     let biography: String?
@@ -94,6 +106,7 @@ struct SiloPerson: Decodable, Identifiable, Sendable {
     let deathDate: Date?
     let birthplace: String?
     let photo: String?
+    let profileLinks: [ProfileLink]
 
     private enum CodingKeys: String, CodingKey {
         case id, name, birthplace
@@ -101,6 +114,7 @@ struct SiloPerson: Decodable, Identifiable, Sendable {
         case birthDate = "birth_date"
         case deathDate = "death_date"
         case photo = "photo_url"
+        case imdbID = "imdb_id", tmdbID = "tmdb_id"
     }
 
     init(from decoder: Decoder) throws {
@@ -116,6 +130,22 @@ struct SiloPerson: Decodable, Identifiable, Sendable {
         let format = Date.ISO8601FormatStyle(timeZone: .gmt).year().month().day().dateSeparator(.dash)
         birthDate = (try? fields.decode(String.self, forKey: .birthDate)).flatMap { try? format.parse($0) }
         deathDate = (try? fields.decode(String.self, forKey: .deathDate)).flatMap { try? format.parse($0) }
+
+        var links: [ProfileLink] = []
+        if let imdb = try? fields.decode(String.self, forKey: .imdbID), imdb.hasPrefix("nm"),
+           Self.isPositiveDecimal(imdb.dropFirst(2)),
+           let base = URL(string: "https://www.imdb.com/name") {
+            links.append(ProfileLink(site: .imdb, url: base.appendingPathComponent(imdb, isDirectory: true)))
+        }
+        if let tmdb = try? fields.identifier(forKey: .tmdbID), Self.isPositiveDecimal(tmdb[...]),
+           let base = URL(string: "https://www.themoviedb.org/person") {
+            links.append(ProfileLink(site: .tmdb, url: base.appendingPathComponent(tmdb)))
+        }
+        profileLinks = links
+    }
+
+    private static func isPositiveDecimal(_ text: Substring) -> Bool {
+        text.utf8.allSatisfy { (48...57).contains($0) } && (UInt64(text) ?? 0) > 0
     }
 }
 

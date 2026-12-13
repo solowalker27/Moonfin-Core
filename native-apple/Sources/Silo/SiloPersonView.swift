@@ -13,6 +13,9 @@ struct SiloPersonView: View {
     let profile: SiloClient.ProfileIdentity
     let onSessionError: (any Error) -> Bool
 
+    #if os(iOS)
+    @Environment(\.kidsModePolicy) private var kidsModePolicy
+    #endif
     @State private var person: SiloPerson?
     @State private var titles: [SiloTitle] = []
     @State private var consumedCursors = Set<String>()
@@ -28,7 +31,14 @@ struct SiloPersonView: View {
             LazyVStack(alignment: .leading, spacing: 16) {
                 SiloArtwork(url: client.artworkURL(person?.photo ?? photo), symbol: "person.crop.rectangle", aspect: 2 / 3)
                     .frame(width: 120)
-                if let person { personDetails(person) }
+                if let person {
+                    #if os(iOS)
+                    if kidsModePolicy.allows(.externalLinks), !person.profileLinks.isEmpty {
+                        personLinks(person.profileLinks)
+                    }
+                    #endif
+                    personDetails(person)
+                }
                 Text("Filmography").font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 ForEach(titles) { title in
                     NavigationLink {
@@ -58,6 +68,29 @@ struct SiloPersonView: View {
         .navigationTitle(person?.name ?? name)
         .task(id: request) { await load(request) }
     }
+
+    #if os(iOS)
+    private func personLinks(_ links: [SiloPerson.ProfileLink]) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack { profileLinks(links) }
+            VStack(alignment: .leading) { profileLinks(links) }
+        }
+        .buttonStyle(.bordered)
+    }
+
+    private func profileLinks(_ links: [SiloPerson.ProfileLink]) -> some View {
+        ForEach(links) { link in
+            Link(destination: link.url) {
+                Label {
+                    Text(verbatim: link.site.title)
+                } icon: {
+                    Image(systemName: "arrow.up.right")
+                }
+            }
+            .accessibilityIdentifier("silo.person.link.\(link.site.rawValue)")
+        }
+    }
+    #endif
 
     @ViewBuilder
     private func personDetails(_ person: SiloPerson) -> some View {
