@@ -1006,6 +1006,94 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
         XCTAssertTrue(state.writes.isEmpty)
     }
 
+    @MainActor
+    func testContentAnalyticsShowsCountsBeforeInsightsAndStopsOnRevokedAccess() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_LIBRARY_ANALYTICS_FIXTURE_URL"],
+              let fixture = URL(string: input), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated administrator library analytics fixture.")
+        }
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        let analytics = app.descendants(matching: .any)["admin.analytics.open"].firstMatch
+        for _ in 0..<5 {
+            if analytics.exists && analytics.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(analytics.waitForExistence(timeout: 10), "Server Administration needs Content Analytics. \(app.debugDescription)")
+        tap(analytics, in: app)
+        XCTAssertTrue(app.navigationBars["Content Analytics"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["admin.analytics.library.c1"].exists)
+        XCTAssertFalse(app.buttons["admin.analytics.library.p1"].exists)
+        XCTAssertFalse(app.buttons["admin.analytics.library.v1"].exists)
+        tap(app.buttons["admin.analytics.library.h1"], in: app)
+        XCTAssertEqual(analyticsMetric("videos", in: app).value as? String, "4")
+        XCTAssertEqual(analyticsMetric("photos", in: app).value as? String, "0")
+        tap(app.navigationBars["Camera Roll"].buttons["BackButton"].firstMatch, in: app)
+        tap(app.buttons["admin.analytics.library.m1"], in: app)
+        XCTAssertTrue(app.navigationBars["Films"].waitForExistence(timeout: 10))
+        let movies = analyticsMetric("movies", in: app)
+        XCTAssertTrue(movies.waitForExistence(timeout: 8))
+        XCTAssertEqual(movies.value as? String, "301")
+        XCTAssertTrue(app.staticTexts["Loading Library Insights…"].exists)
+        XCTAssertFalse(app.staticTexts["HEVC"].exists)
+
+        struct AnalyticsReceipt: Decodable {
+            struct Read: Decodable { let path: String; let query: [String: [String]] }
+            let reads: [Read]
+            let held: Bool
+            let writes: [Receipt.Write]
+            let rejected: [String]
+        }
+        func call(_ command: String) async throws -> Data {
+            let url = fixture.appendingPathComponent("analytics-fixture/\(command)")
+            let (data, response) = try await URLSession.shared.data(from: url)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> AnalyticsReceipt {
+            try JSONDecoder().decode(AnalyticsReceipt.self, from: try await call("state"))
+        }
+        for _ in 0..<40 {
+            if try await state().held { break }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        let held = try await state()
+        XCTAssertTrue(held.held)
+        let countReads = held.reads.filter { $0.query["Limit"] == ["1"] }
+        XCTAssertEqual(Set(countReads.compactMap { $0.query["IncludeItemTypes"]?.first }), ["Movie", "Photo", "Video"])
+        XCTAssertEqual(held.reads.count - countReads.count, 1)
+        _ = try await call("revoke-and-release")
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        XCTAssertFalse(movies.exists)
+        XCTAssertFalse(app.staticTexts["HEVC"].exists)
+        let revoked = try await state()
+        XCTAssertEqual(revoked.reads.count, held.reads.count, "A retired administrator cannot fetch the next page.")
+
+        _ = try await call("restore")
+        tap(app.buttons["Retry"], in: app)
+        let codec = app.staticTexts["HEVC"]
+        for _ in 0..<5 where !codec.exists { app.swipeUp() }
+        XCTAssertTrue(codec.waitForExistence(timeout: 15), app.debugDescription)
+        let final = try await state()
+        XCTAssertEqual(final.reads.filter { $0.query["Limit"] == ["1"] }.count, countReads.count)
+        XCTAssertEqual(final.reads.filter { $0.query["Fields"] != nil }.compactMap { $0.query["StartIndex"]?.first },
+                       ["0", "0", "300"])
+        XCTAssertTrue(final.reads.allSatisfy { $0.path == "/Items" && $0.query["ParentId"]?.count == 1 })
+        XCTAssertTrue(final.rejected.isEmpty)
+        XCTAssertTrue(final.writes.isEmpty)
+    }
+
+    @MainActor
+    private func analyticsMetric(_ name: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)["admin.analytics.metric.\(name)"].firstMatch
+    }
+
     private static let bookQuery = [
         "IncludeItemTypes": ["Book"], "Recursive": ["true"], "Limit": ["1"], "EnableTotalRecordCount": ["true"],
     ]

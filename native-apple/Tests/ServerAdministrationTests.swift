@@ -248,6 +248,142 @@ final class ServerAdministrationTests: XCTestCase {
         XCTAssertEqual(requests.map(\.path), ["/media/Users/Me"])
     }
 
+    // Translates the scoped counts and exact insight fields in admin_content_analytics_screen_test.dart.
+    func testContentAnalyticsUsesAuthorizedFoldersAndOnlyPerLibraryCounts() async throws {
+        for kind in [ServerKind.jellyfin, .emby] {
+            let trace = MediaSummaryTrace()
+            let folders = kind == .emby ? "/media/Library/VirtualFolders/Query" : "/media/Library/VirtualFolders"
+            let inventory = #"[{"ItemId":"h1","Name":"Camera Roll","CollectionType":"HomeVideos"},{"ItemId":"m1","Name":"Films","CollectionType":"movies"},{"ItemId":"c1","Name":"Collections","CollectionType":"boxsets"},{"ItemId":"v1","Name":"Broadcasts","CollectionType":"Live TV"},{"ItemId":"p1","Name":"Playlists","CollectionType":"playlists"},{"Name":"Missing ID","CollectionType":"movies"}]"#
+            let client = makeClient(kind: kind) { request in
+                try Self.assertReadRequest(request)
+                await trace.record(request)
+                switch request.url?.path {
+                case kind == .emby ? "/media/Users/current" : "/media/Users/Me": return Self.adminPolicy
+                case folders: return Data((kind == .emby ? "{\"Items\":\(inventory)}" : inventory).utf8)
+                case "/media/Items":
+                    let query = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems
+                    switch query?.first(where: { $0.name == "IncludeItemTypes" })?.value {
+                    case "Movie": return Data(#"{"TotalRecordCount":17,"Items":[{"Id":"one"}]}"#.utf8)
+                    case "Video": return Data(#"{"TotalRecordCount":0,"Items":[]}"#.utf8)
+                    case "Photo": return Data(#"{"TotalRecordCount":"unknown","Items":[{"Id":"only-one-page"}]}"#.utf8)
+                    default: throw MediaServerError.invalidResponse
+                    }
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let libraries = try await client.libraryAnalyticsCounts()
+            XCTAssertEqual(libraries.map(\.id), ["m1", "h1"])
+            XCTAssertEqual(libraries.first?.counts, [.movies: 17])
+            XCTAssertEqual(libraries.last?.counts, [.videos: 0], "A single partial item is not a total count.")
+            let requests = await trace.requests.filter { $0.path?.hasPrefix("/media/Users/") != true }
+            XCTAssertEqual(requests.first?.path, folders)
+            XCTAssertEqual(requests.dropFirst().compactMap(\.path), Array(repeating: "/media/Items", count: 3))
+            let expected: [(String, String)] = [("m1", "Movie"), ("h1", "Video"), ("h1", "Photo")]
+            let actual = requests.dropFirst().map(\.query)
+            for (parent, type) in expected {
+                XCTAssertTrue(actual.contains(Self.analyticsQuery(parent: parent, types: type)))
+            }
+        }
+    }
+
+    func testContentAnalyticsUsesOnlyTheProviderSpecificInsightFields() async throws {
+        for kind in [ServerKind.jellyfin, .emby] {
+            let trace = MediaSummaryTrace()
+            let inventory = #"[{"ItemId":"m1","Name":"Films","CollectionType":"movies"}]"#
+            let client = makeClient(kind: kind) { request in
+                try Self.assertReadRequest(request)
+                await trace.record(request)
+                switch request.url?.path {
+                case kind == .emby ? "/media/Users/current" : "/media/Users/Me": return Self.adminPolicy
+                case kind == .emby ? "/media/Library/VirtualFolders/Query" : "/media/Library/VirtualFolders":
+                    return Data((kind == .emby ? "{\"Items\":\(inventory)}" : inventory).utf8)
+                case "/media/Items":
+                    if request.url?.query()?.contains("Fields=") != true { return Data(#"{"TotalRecordCount":1}"#.utf8) }
+                    return Data(#"{"TotalRecordCount":1,"Items":[{"Id":"film1","Name":"Night Film","Type":"Movie","ProductionYear":2024,"OfficialRating":"pg","Genres":["Drama"],"MediaSources":[{"Container":"mkv","MediaStreams":[{"Type":"Video","Codec":"Hevc"},{"Type":"Audio","Codec":"AAC"},{"Type":"Subtitle","Codec":"srt"}]},{"Container":"mkv","MediaStreams":[{"Type":"Video","Codec":"HEVC"}]}]}]}"#.utf8)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let libraries = try await client.libraryAnalyticsCounts()
+            let insights = try await client.libraryAnalyticsInsights(for: try XCTUnwrap(libraries.first))
+            XCTAssertEqual(insights.details[.genres], ["Drama": 1])
+            XCTAssertEqual(insights.details[.years], ["2024": 1])
+            XCTAssertEqual(insights.details[.ratings], ["PG": 1])
+            XCTAssertEqual(insights.details[.containers], ["MKV": 2])
+            XCTAssertEqual(insights.details[.videoCodecs], ["HEVC": 2])
+            XCTAssertEqual(insights.details[.audioCodecs], ["AAC": 1])
+            let requests = await trace.requests
+            XCTAssertEqual(requests.last?.query, Self.analyticsQuery(parent: "m1", types: "Movie", start: 0, emby: kind == .emby))
+        }
+    }
+
+    func testContentAnalyticsDoesNotTreatAMalformedEmbyInventoryAsAnEmptyServer() async throws {
+        let trace = MediaSummaryTrace()
+        let client = makeClient(kind: .emby) { request in
+            try Self.assertReadRequest(request)
+            await trace.record(request)
+            switch request.url?.path {
+            case "/media/Users/current": return Self.adminPolicy
+            case "/media/Library/VirtualFolders/Query": return Data(#"{"Unexpected":[]}"#.utf8)
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        do {
+            _ = try await client.libraryAnalyticsCounts()
+            XCTFail("Emby must explicitly return its library inventory.")
+        } catch is DecodingError {}
+        let requests = await trace.requests
+        XCTAssertEqual(requests.map(\.path), ["/media/Users/current", "/media/Library/VirtualFolders/Query"])
+    }
+
+    @MainActor
+    func testContentAnalyticsDoesNotContinueAPartialOrRetiredInsightRead() async throws {
+        for retire in [false, true] {
+            let trace = MediaSummaryTrace()
+            let scope = MediaSummaryScope()
+            let client = makeClient(kind: .jellyfin) { request in
+                try Self.assertReadRequest(request)
+                await trace.record(request)
+                switch request.url?.path {
+                case "/media/Users/Me": return Self.adminPolicy
+                case "/media/Library/VirtualFolders": return Data(#"[{"ItemId":"m1","Name":"Films","CollectionType":"movies"}]"#.utf8)
+                case "/media/Items":
+                    if request.url?.query()?.contains("StartIndex=") != true { return Data(#"{"TotalRecordCount":800}"#.utf8) }
+                    if retire { await scope.retire() }
+                    return Data(#"{"TotalRecordCount":800,"Items":[{"Id":"film1","Type":"Movie"}]}"#.utf8)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let libraries = try await client.libraryAnalyticsCounts()
+            let library = try XCTUnwrap(libraries.first)
+            do {
+                _ = try await client.libraryAnalyticsInsights(for: library, isCurrent: { scope.current })
+                XCTFail("Malformed and retired data must not be published as library-wide insights.")
+            } catch is CancellationError {
+                XCTAssertTrue(retire)
+            } catch MediaServerError.invalidResponse {
+                XCTAssertFalse(retire)
+            }
+            let pages = await trace.requests.compactMap { $0.query["StartIndex"] }
+            XCTAssertEqual(pages, ["0"])
+        }
+    }
+
+    private static func analyticsQuery(parent: String, types: String, start: Int? = nil,
+                                       emby: Bool = false) -> [String: String] {
+        var query = ["ParentId": parent, "IncludeItemTypes": types, "Recursive": "true", "EnableTotalRecordCount": "true",
+                     "Limit": "1"]
+        if let start {
+            query["Fields"] = emby ? "Genres,MediaSources,ProductionYear,OfficialRating" : "Genres,MediaSources"
+            query["StartIndex"] = String(start)
+            query["Limit"] = "300"
+            query["SortBy"] = "SortName"
+            query["SortOrder"] = "Ascending"
+            query["EnableImageTypes"] = "Primary"
+            query["ImageTypeLimit"] = "1"
+        }
+        return query
+    }
+
     private static let adminPolicy = Data(#"{"Policy":{"IsAdministrator":true,"IsDisabled":false}}"#.utf8)
     private static let bookCountQuery = [
         "IncludeItemTypes": "Book", "Recursive": "true", "Limit": "1", "EnableTotalRecordCount": "true",

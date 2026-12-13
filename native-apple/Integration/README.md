@@ -424,6 +424,8 @@ Run `python3 native-apple/Integration/run-calendar-countdown-fixture.py` and set
 
 Run `python3 native-apple/Integration/run-admin-media-summary-fixture.py` and set `TEST_RUNNER_MOONFIN_ADMIN_MEDIA_SUMMARY_FIXTURE_URL` to the printed URL. The signed iPhone cases check a real zero, one missing count, a partial fallback failure, and a held response after switching to a regular viewer. Start a fresh fixture for each case to keep the recorded reads independent.
 
+Run `python3 native-apple/Integration/run-admin-library-analytics-fixture.py` and set `TEST_RUNNER_MOONFIN_ADMIN_LIBRARY_ANALYTICS_FIXTURE_URL` to the loopback address for `AdministrationMediaSummaryUITests/testContentAnalyticsShowsCountsBeforeInsightsAndStopsOnRevokedAccess`. The iPhone shows each library’s counts and then loads insights for the selected library. The fixture revokes administrator access while a page is in flight, verifies that no later page goes out, and then verifies a fresh retry. `ServerAdministrationTests` checks the Jellyfin and Emby inventory routes, exact fields and query scope, malformed counts, and incomplete or retired pages.
+
 ## Administrator Backups fixture
 
 Run `python3 native-apple/Integration/run-admin-backups-fixture.py` and set `TEST_RUNNER_MOONFIN_ADMIN_BACKUPS_FIXTURE_URL` to the printed URL for `MoonfinNativeUITests/AdministrationBackupsUITests`. Start with a clean iPhone simulator and a fresh fixture for each case. The fixture records authorized Jellyfin list and manifest reads, serves absent and deleted archives, and can hold a manifest while the app leaves the administrator profile.

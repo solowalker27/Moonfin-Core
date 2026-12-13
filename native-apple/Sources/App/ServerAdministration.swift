@@ -221,7 +221,9 @@ private struct AdministrationServerMessage: LocalizedError {
 }
 
 enum AdministrationMediaMetric: String, CaseIterable, Identifiable, Sendable {
-    case movies, series, episodes, albums, songs, books, collections, musicVideos
+    case movies, series, episodes, albums, songs, books, collections, musicVideos, audiobooks, photos, videos
+
+    fileprivate static let dashboardMetrics: [Self] = [.movies, .series, .episodes, .albums, .songs, .books, .collections, .musicVideos]
 
     var id: Self { self }
 
@@ -235,10 +237,15 @@ enum AdministrationMediaMetric: String, CaseIterable, Identifiable, Sendable {
         case .books: "Books"
         case .collections: "Collections"
         case .musicVideos: "Music Videos"
+        case .audiobooks: "Audiobooks"
+        case .photos: "Photos"
+        case .videos: "Videos"
         }
     }
 
-    fileprivate var fields: (count: String, itemType: String) {
+    var itemType: String { fields.itemType }
+
+    fileprivate var fields: (count: String?, itemType: String) {
         switch self {
         case .movies: ("MovieCount", "Movie")
         case .series: ("SeriesCount", "Series")
@@ -248,6 +255,9 @@ enum AdministrationMediaMetric: String, CaseIterable, Identifiable, Sendable {
         case .books: ("BookCount", "Book")
         case .collections: ("BoxSetCount", "BoxSet")
         case .musicVideos: ("MusicVideoCount", "MusicVideo")
+        case .audiobooks: (nil, "AudioBook")
+        case .photos: (nil, "Photo")
+        case .videos: (nil, "Video")
         }
     }
 }
@@ -266,15 +276,9 @@ extension ServerAdministrationClient {
             result = [:]
         }
 
-        for metric in AdministrationMediaMetric.allCases where result[metric] == nil {
+        for metric in AdministrationMediaMetric.dashboardMetrics where result[metric] == nil {
             do {
-                let data = try await administrationRequest(path: ["Items"], query: [
-                    URLQueryItem(name: "IncludeItemTypes", value: metric.fields.itemType),
-                    URLQueryItem(name: "Recursive", value: "true"),
-                    URLQueryItem(name: "Limit", value: "1"),
-                    URLQueryItem(name: "EnableTotalRecordCount", value: "true"),
-                ], isCurrent: isCurrent)
-                result[metric] = try JSONDecoder().decode(AdministrationMediaCountPage.self, from: data).count
+                result[metric] = try await mediaCount(metric, parent: nil, isCurrent: isCurrent)
             } catch MediaServerError.http(let status) where status == 401 || status == 403 {
                 throw MediaServerError.http(status)
             } catch is CancellationError {
@@ -285,6 +289,19 @@ extension ServerAdministrationClient {
         }
         try await checkScope(isCurrent)
         return result
+    }
+
+    func mediaCount(_ metric: AdministrationMediaMetric, parent: String?, isCurrent: @escaping CurrentScope) async throws -> Int? {
+        var query = [
+            URLQueryItem(name: "IncludeItemTypes", value: metric.itemType),
+            URLQueryItem(name: "Recursive", value: "true"),
+            URLQueryItem(name: "Limit", value: "1"),
+            URLQueryItem(name: "EnableTotalRecordCount", value: "true"),
+        ]
+        if let parent { query.append(URLQueryItem(name: "ParentId", value: parent)) }
+        let data = try await administrationRequest(path: ["Items"], query: query, isCurrent: isCurrent)
+        let page = try JSONDecoder().decode(AdministrationMediaCountPage.self, from: data)
+        return parent == nil ? page.count : page.total.flatMap { $0 >= 0 ? $0 : nil }
     }
 }
 
@@ -300,8 +317,9 @@ private struct AdministrationMediaCounts: Decodable {
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CountKey.self)
-        counts = Dictionary(uniqueKeysWithValues: AdministrationMediaMetric.allCases.compactMap { metric in
-            let raw = try? values.decode(Double.self, forKey: CountKey(stringValue: metric.fields.count))
+        counts = Dictionary(uniqueKeysWithValues: AdministrationMediaMetric.dashboardMetrics.compactMap { metric in
+            guard let countKey = metric.fields.count else { return nil }
+            let raw = try? values.decode(Double.self, forKey: CountKey(stringValue: countKey))
             return Self.validCount(raw).map { (metric, $0) }
         })
     }
@@ -314,6 +332,7 @@ private struct AdministrationMediaCounts: Decodable {
 
 private struct AdministrationMediaCountPage: Decodable {
     let count: Int?
+    let total: Int?
 
     private enum CodingKeys: String, CodingKey {
         case total = "TotalRecordCount"
@@ -323,6 +342,7 @@ private struct AdministrationMediaCountPage: Decodable {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let raw = try? values.decode(Double.self, forKey: .total)
+        total = try? values.decode(Int.self, forKey: .total)
         count = AdministrationMediaCounts.validCount(raw) ?? (try? values.nestedUnkeyedContainer(forKey: .items))?.count
     }
 }
@@ -573,6 +593,14 @@ struct ServerAdministrationView: View {
                         .accessibilityIdentifier("admin.emby.backups")
                     }
                     let client = ServerAdministrationClient(session: session)
+                    if isCurrent() {
+                        NavigationLink { [isCurrent] in
+                            AdministrationMediaAnalyticsView(client: client, isCurrent: { @MainActor @Sendable in isCurrent() })
+                        } label: {
+                            Label("Content Analytics", systemImage: "chart.bar")
+                        }
+                        .accessibilityIdentifier("admin.analytics.open")
+                    }
                     NavigationLink {
                         AdministrationActivityView(client: client, session: session)
                     } label: {
@@ -736,7 +764,7 @@ private struct AdministrationMediaOverview: View {
                 if result.values.isEmpty {
                     Text("Could not load server media totals.").foregroundStyle(.secondary)
                 } else {
-                    ForEach(AdministrationMediaMetric.allCases) { metric in
+                    ForEach(AdministrationMediaMetric.dashboardMetrics) { metric in
                         let value = result.values[metric]?.formatted()
                         LabeledContent {
                             if let value {
