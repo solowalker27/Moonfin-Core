@@ -464,6 +464,58 @@ final class AchievementFriendsUITests: XCTestCase {
                       "Send requires the generated simulator fixture photo.")
     }
 
+    func testPinchesAndPansTheAuthorizedPhotoWithoutRefetchingUntilForegroundReturn() async throws {
+        let root = try fixture("PHOTOZOOM")
+        let app = openAchievements(at: root.absoluteString)
+        try openFriends(in: app)
+        try openInbox(in: app)
+        let thread = app.buttons["achievements.messages.thread." + String(repeating: "2", count: 32)].firstMatch
+        try XCTUnwrap(thread.waitForExistence(timeout: 8) ? thread : nil, "Missing zoom fixture conversation").tap()
+        try openHistory(in: app)
+        let openPhoto = messagePhoto("1", in: app)
+        reveal(openPhoto, in: app, upwards: false)
+        try XCTUnwrap(openPhoto.isHittable ? openPhoto : nil, "Missing approved zoom fixture").tap()
+        let image = app.images["achievements.messages.photoImage"].firstMatch
+        try XCTUnwrap(image.waitForExistence(timeout: 8) ? image : nil, "Missing authorized photo image")
+        XCTAssertEqual(image.value as? String, "100%")
+
+        image.pinch(withScale: 2, velocity: 1.4)
+        let enlarged = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != nil AND value != %@ AND value != %@", "", "100%"),
+                                                 object: image)
+        try XCTUnwrap(XCTWaiter.wait(for: [enlarged], timeout: 5) == .completed ? true : nil,
+                      "Photo pinch did not zoom in")
+        let zoom = try XCTUnwrap(image.value as? String)
+        let percent = try XCTUnwrap(Double(zoom.trimmingCharacters(in: CharacterSet(charactersIn: "%"))))
+        XCTAssertGreaterThan(percent, 100)
+        XCTAssertLessThanOrEqual(percent, 250)
+        let beforePan = try screenshotCenterPixel(XCUIScreen.main.screenshot(), atVerticalFraction: 0.55)
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.66, dy: 0.55))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.55))
+        start.press(forDuration: 0.1, thenDragTo: end)
+        let afterPan = try screenshotCenterPixel(XCUIScreen.main.screenshot(), atVerticalFraction: 0.55)
+        XCTAssertNotEqual(afterPan, beforePan, "Dragging should move the visible image")
+        XCTAssertEqual(image.value as? String, zoom)
+        let whileZoomed = try await receipt(at: root)
+        let approvedRead = "GET /Plugins/AchievementBadges/attachments/photo-good"
+        XCTAssertEqual(whileZoomed.photoReads, [approvedRead])
+
+        XCUIDevice.shared.press(.home)
+        let enteredBackground = app.wait(for: .runningBackground, timeout: 6)
+        XCTAssertTrue(enteredBackground || app.state == .runningBackgroundSuspended)
+        app.activate()
+        let fitted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND value == %@", "100%"), object: image)
+        XCTAssertEqual(XCTWaiter.wait(for: [fitted], timeout: 8), .completed)
+        let resumed = try await receipt(at: root)
+        XCTAssertEqual(resumed.photoReads, [approvedRead, approvedRead])
+        app.buttons["achievements.messages.closePhoto"].tap()
+        XCTAssertTrue(image.waitForNonExistence(timeout: 8))
+        let finished = try await receipt(at: root)
+        XCTAssertEqual(finished.photoReads, [approvedRead, approvedRead])
+        XCTAssertTrue(finished.genericUserReads.isEmpty)
+        XCTAssertTrue(finished.photoWriteOrder.isEmpty)
+        XCTAssertTrue(finished.writes.isEmpty)
+    }
+
     func testAnimatesAuthorizedGIFAndWebPOnlyWhileTheViewerIsActive() async throws {
         let root = try fixture("PHOTOANIMATION")
         let app = openAchievements(at: root.absoluteString)
@@ -518,24 +570,29 @@ final class AchievementFriendsUITests: XCTestCase {
         var blue = false
         let deadline = Date().addingTimeInterval(8)
         repeat {
-            let screenshot = image.screenshot().pngRepresentation
-            let source = try XCTUnwrap(CGImageSourceCreateWithData(screenshot as CFData, nil))
-            let bitmap = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
-            let sample = try XCTUnwrap(bitmap.cropping(to: CGRect(x: bitmap.width / 2, y: bitmap.height / 2, width: 1, height: 1)))
-            var rgba = [UInt8](repeating: 0, count: 4)
-            try rgba.withUnsafeMutableBytes { channelBytes in
-                let colorSpace = CGColorSpaceCreateDeviceRGB()
-                let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-                let raster = try XCTUnwrap(CGContext(data: channelBytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
-                                                    bytesPerRow: 4, space: colorSpace, bitmapInfo: info))
-                raster.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-            }
+            let rgba = try screenshotCenterPixel(image.screenshot())
             red = red || (rgba[0] > 160 && rgba[2] < 80)
             blue = blue || (rgba[2] > 160 && rgba[0] < 80)
             if red && blue { return }
             try await Task.sleep(for: .milliseconds(170))
         } while Date() < deadline
         try XCTUnwrap(red && blue ? true : nil, "Missing a visibly different animation frame in the authorized viewer")
+    }
+
+    private func screenshotCenterPixel(_ screenshot: XCUIScreenshot, atVerticalFraction fraction: Double = 0.5) throws -> [UInt8] {
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(screenshot.pngRepresentation as CFData, nil))
+        let bitmap = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let originY = Int(Double(bitmap.height) * fraction)
+        let sample = try XCTUnwrap(bitmap.cropping(to: CGRect(x: bitmap.width / 2, y: originY, width: 1, height: 1)))
+        var rgba = [UInt8](repeating: 0, count: 4)
+        try rgba.withUnsafeMutableBytes { channelBytes in
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+            let raster = try XCTUnwrap(CGContext(data: channelBytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                                                bytesPerRow: 4, space: colorSpace, bitmapInfo: info))
+            raster.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        return rgba
     }
 
     func testOpensOnlyApprovedGroupPhotosWithAnAccessibleViewerAndRejectsUnsafeResponses() async throws {

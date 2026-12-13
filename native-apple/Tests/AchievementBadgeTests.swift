@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import SwiftUI
 import UniformTypeIdentifiers
 import XCTest
 @testable import MoonfinNative
@@ -2059,6 +2060,47 @@ final class AchievementBadgeTests: XCTestCase {
             let reads = await remoteReads.drain()
             XCTAssertEqual(reads.count, interruption == .preflightProfile ? 0 : 1)
         }
+    }
+
+    func testChatPhotoZoomFollowsThePinchAnchorAndClampsAtStockLimits() {
+        let viewport = CGSize(width: 400, height: 400)
+        let fitted = AchievementPhotoViewportTransform.fit(CGSize(width: 2_000, height: 2_000), in: viewport)
+        let zoomed = AchievementPhotoViewportTransform.identity.applying(
+            magnification: 2, anchor: .init(x: 0.75, y: 0.25), translation: .zero,
+            viewport: viewport, fitted: fitted
+        )
+        XCTAssertEqual(fitted, viewport)
+        XCTAssertEqual(zoomed.scale, 2)
+        XCTAssertEqual(zoomed.offset, CGSize(width: -100, height: 100))
+
+        let maxZoom = zoomed.applying(magnification: 9, anchor: .center, translation: .zero,
+                                     viewport: viewport, fitted: fitted)
+        XCTAssertEqual(maxZoom.scale, 2.5)
+        let restored = maxZoom.applying(magnification: 0.01, anchor: .center, translation: .zero,
+                                        viewport: viewport, fitted: fitted)
+        XCTAssertEqual(restored, .identity)
+    }
+
+    func testChatPhotoPanCannotExposeSpacePastTheFittedImage() {
+        let viewport = CGSize(width: 400, height: 800)
+        let fitted = AchievementPhotoViewportTransform.fit(CGSize(width: 4, height: 3), in: viewport)
+        XCTAssertEqual(fitted, CGSize(width: 400, height: 300))
+        let attemptedPan = CGSize(width: 9_000, height: -9_000)
+
+        let stillFitted = AchievementPhotoViewportTransform.identity.applying(
+            magnification: 1, anchor: .center, translation: attemptedPan, viewport: viewport, fitted: fitted
+        )
+        XCTAssertEqual(stillFitted, .identity)
+        let zoomed = AchievementPhotoViewportTransform.identity.applying(
+            magnification: 2.5, anchor: .center, translation: attemptedPan, viewport: viewport, fitted: fitted
+        )
+        XCTAssertEqual(zoomed.offset, CGSize(width: 300, height: 0))
+        let landscape = CGSize(width: 800, height: 400)
+        let landscapeFit = AchievementPhotoViewportTransform.fit(CGSize(width: 4, height: 3), in: landscape)
+        let rotated = zoomed.applying(magnification: 1, anchor: .center, translation: .zero,
+                                     viewport: landscape, fitted: landscapeFit)
+        XCTAssertEqual(rotated.offset.width, (landscapeFit.width * zoomed.scale - landscape.width) / 2, accuracy: 0.001)
+        XCTAssertEqual(rotated.offset.height, 0)
     }
 
     fileprivate static let messageThreadsJSON = """

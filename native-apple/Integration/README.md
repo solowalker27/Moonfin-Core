@@ -537,6 +537,8 @@ For group membership, run the same fixture with `--friends groupadd` and set `TE
 
 Run the same fixture with `--friends photos` and set `TEST_RUNNER_MOONFIN_ACHIEVEMENT_FRIENDS_PHOTOS_FIXTURE_URL` for `AchievementFriendsUITests/testOpensOnlyApprovedGroupPhotosWithAnAccessibleViewerAndRejectsUnsafeResponses`. It verifies an approved captioned photo and refusals for redirected, oversized, and incorrectly declared responses. Use `--friends photoanimation` and `TEST_RUNNER_MOONFIN_ACHIEVEMENT_FRIENDS_PHOTOANIMATION_FIXTURE_URL` for `testAnimatesAuthorizedGIFAndWebPOnlyWhileTheViewerIsActive`. That test observes GIF and WebP frames, background return, dismissal, and rejection of redirected or mismatched files.
 
+Use a fresh `--friends photos` fixture and `TEST_RUNNER_MOONFIN_ACHIEVEMENT_FRIENDS_PHOTOZOOM_FIXTURE_URL` for `AchievementFriendsUITests/testPinchesAndPansTheAuthorizedPhotoWithoutRefetchingUntilForegroundReturn`. On a signed iPhone simulator the test pinches and pans the already authorized image, then returns from the background and verifies that only the foreground authorization causes another photo request.
+
 For composition, run the fixture with `--friends photosend` and set `TEST_RUNNER_MOONFIN_ACHIEVEMENT_FRIENDS_PHOTOSEND_FIXTURE_URL` for `AchievementFriendsUITests/testComposesOnlyTheConfirmedFixturePhotoAndPublishesTheExactCaptionReceipt`. Before running, generate the fixture PNG and add it only to the disposable simulator used by the signed test.
 
 ```sh

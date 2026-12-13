@@ -235,6 +235,34 @@ extension AchievementOutgoingPhoto: Transferable {
 }
 #endif
 
+struct AchievementPhotoViewportTransform: Equatable {
+    static let identity = Self(scale: 1, offset: .zero)
+    private static let maximumScale: CGFloat = 2.5
+
+    let scale: CGFloat
+    let offset: CGSize
+
+    static func fit(_ image: CGSize, in viewport: CGSize) -> CGSize {
+        guard image.width > 0, image.height > 0, viewport.width > 0, viewport.height > 0 else { return .zero }
+        let factor = min(viewport.width / image.width, viewport.height / image.height)
+        return CGSize(width: image.width * factor, height: image.height * factor)
+    }
+
+    func applying(magnification: CGFloat, anchor: UnitPoint, translation: CGSize,
+                  viewport: CGSize, fitted: CGSize) -> Self {
+        let nextScale = min(max(scale * magnification, 1), Self.maximumScale)
+        let ratio = nextScale / scale
+        let focalX = (anchor.x - 0.5) * viewport.width
+        let focalY = (anchor.y - 0.5) * viewport.height
+        let x = offset.width * ratio + focalX * (1 - ratio) + translation.width
+        let y = offset.height * ratio + focalY * (1 - ratio) + translation.height
+        let limitX = max(0, (fitted.width * nextScale - viewport.width) / 2)
+        let limitY = max(0, (fitted.height * nextScale - viewport.height) / 2)
+        return Self(scale: nextScale, offset: CGSize(width: min(max(x, -limitX), limitX),
+                                                      height: min(max(y, -limitY), limitY)))
+    }
+}
+
 struct AchievementChatPhotoView: View {
     let isCurrent: () -> Bool
     let load: (() -> Bool) async -> AchievementChatPhotoPresentation?
@@ -245,20 +273,23 @@ struct AchievementChatPhotoView: View {
     @State private var photo: AchievementChatPhotoPresentation?
     @State private var animationStarted = Date.now
     @State private var loaded = false
+    #if os(iOS)
+    private typealias PhotoGesture = SimultaneousGesture<MagnifyGesture, DragGesture>
+
+    @GestureState private var liveGesture: PhotoGesture.Value? = nil
+    @State private var viewportTransform = AchievementPhotoViewportTransform.identity
+    #endif
 
     private var mayDisplay: Bool { scenePhase != .background && isCurrent() }
 
     var body: some View {
         ZStack {
             if mayDisplay, let photo {
-                if let animation = photo.animation, !reduceMotion, scenePhase == .active {
-                    TimelineView(.animation(minimumInterval: animation.minimumInterval)) { context in
-                        let elapsed = context.date.timeIntervalSince(animationStarted)
-                        image(photo.frame(at: elapsed, isActive: scenePhase == .active, reduceMotion: reduceMotion))
-                    }
-                } else {
-                    image(photo.still)
-                }
+                #if os(iOS)
+                zoomablePhoto(photo)
+                #else
+                renderedPhoto(photo).padding()
+                #endif
             } else if !mayDisplay || loaded {
                 ContentUnavailableView("Photo Unavailable", systemImage: "photo")
             } else {
@@ -275,6 +306,9 @@ struct AchievementChatPhotoView: View {
         .task(id: scenePhase == .background) {
             photo = nil
             loaded = false
+            #if os(iOS)
+            viewportTransform = .identity
+            #endif
             guard mayDisplay else { return }
             let fetched = await load { mayDisplay }
             guard mayDisplay, !Task.isCancelled else { return }
@@ -287,11 +321,76 @@ struct AchievementChatPhotoView: View {
         }
     }
 
+    #if os(iOS)
+    private func zoomablePhoto(_ photo: AchievementChatPhotoPresentation) -> some View {
+        GeometryReader { geometry in
+            let viewport = geometry.size
+            let fitted = AchievementPhotoViewportTransform.fit(
+                CGSize(width: photo.still.width, height: photo.still.height), in: viewport
+            )
+            let visible = adjustedViewport(for: liveGesture, viewport: viewport, fitted: fitted)
+            ZStack {
+                renderedPhoto(photo)
+                    .frame(width: fitted.width, height: fitted.height)
+                    .scaleEffect(visible.scale)
+                    .offset(visible.offset)
+                    .accessibilityValue(Text(Double(visible.scale), format: .percent.precision(.fractionLength(0))))
+                    .accessibilityAdjustableAction { direction in
+                        adjustZoom(direction, viewport: viewport, fitted: fitted)
+                    }
+            }
+            .frame(width: viewport.width, height: viewport.height)
+            .clipped()
+            .contentShape(Rectangle())
+            .gesture(
+                MagnifyGesture().simultaneously(with: DragGesture())
+                    .updating($liveGesture) { gesture, pending, _ in pending = gesture }
+                    .onEnded { gesture in
+                        viewportTransform = adjustedViewport(for: gesture, viewport: viewport, fitted: fitted)
+                    }
+            )
+        }
+        .padding()
+    }
+
+    private func adjustedViewport(for gesture: PhotoGesture.Value?, viewport: CGSize,
+                                  fitted: CGSize) -> AchievementPhotoViewportTransform {
+        viewportTransform.applying(magnification: gesture?.first?.magnification ?? 1,
+                                   anchor: gesture?.first?.startAnchor ?? .center,
+                                   translation: gesture?.second?.translation ?? .zero,
+                                   viewport: viewport, fitted: fitted)
+    }
+
+    private func adjustZoom(_ direction: AccessibilityAdjustmentDirection, viewport: CGSize, fitted: CGSize) {
+        let step: CGFloat
+        switch direction {
+        case .increment: step = 0.5
+        case .decrement: step = -0.5
+        @unknown default: return
+        }
+        viewportTransform = viewportTransform.applying(
+            magnification: (viewportTransform.scale + step) / viewportTransform.scale,
+            anchor: .center, translation: .zero, viewport: viewport, fitted: fitted
+        )
+    }
+    #endif
+
+    @ViewBuilder
+    private func renderedPhoto(_ photo: AchievementChatPhotoPresentation) -> some View {
+        if let animation = photo.animation, !reduceMotion, scenePhase == .active {
+            TimelineView(.animation(minimumInterval: animation.minimumInterval)) { context in
+                let elapsed = context.date.timeIntervalSince(animationStarted)
+                image(photo.frame(at: elapsed, isActive: scenePhase == .active, reduceMotion: reduceMotion))
+            }
+        } else {
+            image(photo.still)
+        }
+    }
+
     private func image(_ frame: CGImage) -> some View {
         Image(frame, scale: 1, label: Text("Chat Photo"))
             .resizable()
             .scaledToFit()
-            .padding()
             .accessibilityIdentifier("achievements.messages.photoImage")
     }
 }
