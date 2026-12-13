@@ -6,6 +6,10 @@ final class EmbyBackupsTests: XCTestCase {
     private static let administrator = Data(#"{"Policy":{"IsAdministrator":true,"IsDisabled":false}}"#.utf8)
     private static let policyPath = "/prefix/emby/Users/fixture-admin"
     private static let inventoryPath = "/prefix/emby/BackupRestore/BackupInfo"
+    private static let taskID = "emby-backup + α"
+    private static let tasksPath = "/prefix/emby/ScheduledTasks"
+    private static let taskPath = "\(tasksPath)/\(taskID)"
+    private static let startPath = "\(tasksPath)/Running/\(taskID)"
 
     // Flutter admin_emby_backups_screen_test.dart and the live Emby extras test.
     func testReadsFullAndNamedDatabaseBackupsUsingTheAdministratorAndProxyPrefix() async throws {
@@ -132,6 +136,102 @@ final class EmbyBackupsTests: XCTestCase {
         let requests = await trace.requests
         XCTAssertEqual(requests.map(\.path), [Self.policyPath, Self.policyPath, Self.policyPath, Self.inventoryPath])
         XCTAssertTrue(requests.allSatisfy { $0.method == "GET" })
+    }
+
+    func testCreationDiscoversTheExactHiddenTaskAndStartsItWithABodylessAuthorizedPost() async throws {
+        let trace = Trace()
+        let client = client { request in
+            await trace.record(request)
+            switch request.url?.path {
+            case Self.policyPath: return Self.administrator
+            case Self.tasksPath:
+                return Data(#"[{"Id":"scan","Key":"RefreshLibrary","Name":"Scan"},{"Id":"emby-backup + α","Key":"EmbyServerBackup","Name":"Serveur Emby","State":"Idle","IsHidden":true}]"#.utf8)
+            case Self.taskPath: return Self.taskResponse()
+            case Self.startPath: return Data()
+            default: throw MediaServerError.http(404)
+            }
+        }
+        let discovered = try await client.embyBackupTask(isCurrent: { true })
+        let selected = try XCTUnwrap(discovered)
+        XCTAssertEqual(selected.id, Self.taskID)
+        try await client.startEmbyBackup(taskID: selected.id, isCurrent: { true })
+        let observed = try await client.embyBackupTask(id: selected.id, isCurrent: { true })
+        XCTAssertEqual(observed.id, selected.id)
+        let sent = await trace.requests
+        XCTAssertEqual(sent.map(\.path), [Self.policyPath, Self.tasksPath, Self.policyPath, Self.taskPath,
+                                         Self.policyPath, Self.startPath, Self.policyPath, Self.taskPath])
+        XCTAssertEqual(sent.map(\.method), ["GET", "GET", "GET", "GET", "GET", "POST", "GET", "GET"])
+        XCTAssertTrue(sent.allSatisfy {
+            !$0.hasBody && $0.query == nil && $0.fresh && $0.authorization?.contains(#"Token="fixture-emby""#) == true
+        })
+    }
+
+    func testCreationRejectsAnActiveTaskOrOneWhoseKeysChanged() async throws {
+        let trace = Trace()
+        for (response, expected) in [
+            (Self.taskResponse(state: "Running"), EmbyBackupTaskError.alreadyRunning),
+            (Self.taskResponse(state: "Cancelling"), .alreadyRunning),
+            (Self.taskResponse(id: "wrong"), .taskChanged),
+            (Self.taskResponse(key: "RefreshLibrary"), .taskChanged),
+        ] {
+            let client = client { request in
+                await trace.record(request)
+                return request.url?.path == Self.policyPath ? Self.administrator : response
+            }
+            do {
+                try await client.startEmbyBackup(taskID: Self.taskID, isCurrent: { true })
+                XCTFail("Every attempt must recheck the exact idle backup task before executing.")
+            } catch let error as EmbyBackupTaskError {
+                XCTAssertEqual(error, expected)
+            }
+        }
+        let sent = await trace.requests
+        XCTAssertEqual(sent.map(\.path), Array(repeating: [Self.policyPath, Self.taskPath], count: 4).flatMap { $0 })
+        XCTAssertTrue(sent.allSatisfy { $0.method == "GET" })
+    }
+
+    @MainActor
+    func testCreationStopsBeforePostingWhenTheAdministratorOrProfileChanges() async throws {
+        for revokePermission in [true, false] {
+            let scope = Scope()
+            let trace = Trace()
+            let client = client { request in
+                await trace.record(request)
+                if request.url?.path != Self.policyPath { return Self.taskResponse() }
+                if (await trace.requests).count == 1 { return Self.administrator }
+                if revokePermission { return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) }
+                await scope.retire()
+                return Self.administrator
+            }
+            do {
+                try await client.startEmbyBackup(taskID: Self.taskID, isCurrent: { scope.current })
+                XCTFail("The POST must independently recheck profile lifetime and administrator permission.")
+            } catch MediaServerError.http(403) {
+                XCTAssertTrue(revokePermission)
+            } catch is CancellationError {
+                XCTAssertFalse(revokePermission)
+            }
+            let sent = await trace.requests
+            XCTAssertEqual(sent.map(\.path), [Self.policyPath, Self.taskPath, Self.policyPath])
+            XCTAssertTrue(sent.allSatisfy { $0.method == "GET" })
+        }
+    }
+
+    func testCreationKeepsTheActionUnavailableWithoutAnUnambiguousTask() async throws {
+        for list in [
+            #"[{"Id":"backup","Key":"RefreshLibrary","Name":"Emby Server Backup"}]"#,
+            #"[{"Id":"first","Key":"EmbyServerBackup","Name":"First"},{"Id":"second","Key":"EmbyServerBackup","Name":"Second"}]"#,
+        ] {
+            let client = client { request in
+                request.url?.path == Self.policyPath ? Self.administrator : Data(list.utf8)
+            }
+            let task = try await client.embyBackupTask(isCurrent: { true })
+            XCTAssertNil(task)
+        }
+    }
+
+    private static func taskResponse(id: String = EmbyBackupsTests.taskID, key: String = "EmbyServerBackup", state: String = "Idle") -> Data {
+        Data(#"{"Id":"\#(id)","Key":"\#(key)","Name":"Emby Server Backup","State":"\#(state)"}"#.utf8)
     }
 
     private func client(kind: ServerKind = .emby,

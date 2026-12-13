@@ -51,6 +51,53 @@ final class AdministrationBackupsUITests: XCTestCase {
     }
 
     @MainActor
+    func testEmbyConfirmsOneBackupTaskAndReportsThePluginResult() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_EMBY_BACKUP_CREATE"] == "1" else {
+            throw XCTSkip("Run with the isolated Emby backup creation fixture.")
+        }
+        let fixture = try embyFixtureURL()
+        let app = launch()
+        connect("admin", fixture: fixture, in: app, provider: "Emby")
+        openSettings(in: app)
+        tap(app.buttons["Server Administration"], in: app)
+        tap(app.buttons["admin.emby.backups"].firstMatch, in: app)
+        let backup = app.buttons["admin.emby.backups.create"].firstMatch
+        XCTAssertTrue(backup.waitForExistence(timeout: 10), "Emby needs a native action for the plugin’s scheduled backup task.")
+        let confirmation = app.alerts["Create Emby Backup?"]
+        tap(backup, in: app)
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 8), app.debugDescription)
+        tap(confirmation.buttons["Cancel"], in: app)
+        let cancelled = try await embyReceipt(fixture) { _ in true }
+        XCTAssertEqual(cancelled.backupStarts, [])
+        XCTAssertEqual(cancelled.taskDiscoveryProfiles, ["admin"])
+
+        tap(backup, in: app)
+        tap(confirmation.buttons["Back Up Now"], in: app)
+        let running = app.staticTexts["Backing Up…"]
+        XCTAssertTrue(running.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(backup.isEnabled)
+        let start = try await embyReceipt(fixture) { ($0.runningObservations ?? 0) > 0 }
+        let expectedStart = EmbyReceipt.BackupStart(profile: "admin", id: "emby-backup + α", bodyLength: 0, status: 204)
+        XCTAssertEqual(start.backupStarts, [expectedStart])
+        XCTAssertTrue(start.writes.isEmpty)
+
+        try await control("fail-backup", fixture: fixture)
+        let failure = app.staticTexts["Emby Premiere is required for this backup."]
+        XCTAssertTrue(failure.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(backup.isEnabled)
+        tap(backup, in: app)
+        tap(confirmation.buttons["Back Up Now"], in: app)
+        _ = try await embyReceipt(fixture) { ($0.backupStarts?.count ?? 0) == 2 && ($0.runningObservations ?? 0) > 0 }
+        try await control("complete-backup", fixture: fixture)
+        XCTAssertTrue(app.staticTexts["library.db-20261203"].waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertFalse(failure.exists)
+        let completed = try await embyReceipt(fixture) { $0.reads.count == 3 }
+        XCTAssertEqual(completed.backupStarts, [expectedStart, expectedStart])
+        XCTAssertEqual(completed.reads, Array(repeating: .init(profile: "admin", status: 200), count: 3))
+        XCTAssertTrue(completed.writes.isEmpty)
+    }
+
+    @MainActor
     func testHeldEmbyBackupInventoryDoesNotFollowTheViewerProfile() async throws {
         let fixture = try embyFixtureURL()
         let app = launch()
@@ -321,11 +368,20 @@ final class AdministrationBackupsUITests: XCTestCase {
             let profile: String
             let status: Int
         }
+        struct BackupStart: Decodable, Equatable {
+            let profile: String
+            let id: String
+            let bodyLength: Int
+            let status: Int
+        }
 
         let reads: [Read]
         let writes: [String]
         let held: Bool
         let finished: Bool
+        let backupStarts: [BackupStart]?
+        let taskDiscoveryProfiles: [String]?
+        let runningObservations: Int?
     }
 
     private func embyFixtureURL() throws -> URL {

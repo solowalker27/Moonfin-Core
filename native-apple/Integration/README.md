@@ -348,6 +348,8 @@ Pass `--restore` and set `TEST_RUNNER_MOONFIN_ADMIN_BACKUP_RESTORE=1` for the sy
 
 Run `python3 native-apple/Integration/run-emby-backups-fixture.py` and set `TEST_RUNNER_MOONFIN_EMBY_BACKUPS_FIXTURE_URL` to the printed proxy URL. Start a fresh fixture for each Emby case in `AdministrationBackupsUITests`. The read-only fixture checks the full and database backups, plugin availability, retry after a server error, and cancellation when the viewer replaces the administrator profile.
 
+For `testEmbyConfirmsOneBackupTaskAndReportsThePluginResult`, start the fixture with `--creation` and also set `TEST_RUNNER_MOONFIN_EMBY_BACKUP_CREATE=1`. The fixture exposes a synthetic backup task and returns its failure or success after the corresponding test control. It records the exact task ID, authenticated profile, and body length of each start request.
+
 ## Moonbase server messages fixture
 
 Run `python3 native-apple/Integration/run-server-messages-fixture.py` and set `TEST_RUNNER_MOONFIN_SERVER_MESSAGES_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/ServerMessagesUITests`. The fixture authenticates a Jellyfin profile, serves a popup and an inbox-only message, and sends a new broadcast over the settings event stream after the app relaunches.
@@ -478,12 +480,6 @@ Run `python3 native-apple/Integration/run-moonbase-incomplete-recordings-fixture
 ## Seasonal Home settings sync
 
 Run `python3 native-apple/Integration/run-seasonal-home-settings-fixture.py` and set `TEST_RUNNER_MOONFIN_SEASONAL_HOME_SYNC_URL` to the printed address for `MoonbaseHomeSettingsUITests/testSeasonalPreferencesOptInAndRetryWithoutOverwritingOtherFields`. The signed iPhone test opts in per profile, pulls the server settings, encounters a concurrent revision, retries a single-field edit, and syncs the enabled seasonal row without changing the other Home rows.
-
-## Moonbase custom Home row removal
-
-Run `python3 native-apple/Integration/run-home-row-removal-fixture.py` and set `TEST_RUNNER_MOONFIN_HOME_ROW_REMOVAL_URL` to the printed address for `MoonbaseHomeSettingsUITests/testPublishedRemovalPreservesConcurrentRowsAndRetriesWithoutASecondWrite`. The signed iPhone test queues removal after importing a writable profile row, preserves a concurrent row with the same display name, and confirms removal after a lost response while importing an inherited row.
-
-Moonbase's profile write accepts the Home section array without an expected revision. The app checks the stored array before sending, so a writer that updates the array between that check and the save can still have its changes overwritten.
 
 ## Settings search
 
