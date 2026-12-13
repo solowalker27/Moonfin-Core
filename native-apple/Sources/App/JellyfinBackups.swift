@@ -49,10 +49,14 @@ struct JellyfinBackupInventory: Sendable {
 struct JellyfinBackupsClient: Sendable {
     private let session: ServerSession
     private let administration: ServerAdministrationClient
+    private let send: @Sendable (URLRequest) async throws -> Data
 
     init(session: ServerSession, send: (@Sendable (URLRequest) async throws -> Data)? = nil) {
+        let server = MediaServer(session: session)
+        let transport: @Sendable (URLRequest) async throws -> Data = send ?? { try await server.send($0) }
         self.session = session
-        administration = ServerAdministrationClient(session: session, send: send)
+        self.send = transport
+        administration = ServerAdministrationClient(session: session, send: transport)
     }
 
     func inventory(isCurrent: @escaping ServerAdministrationClient.CurrentScope) async throws -> JellyfinBackupInventory {
@@ -96,6 +100,50 @@ struct JellyfinBackupsClient: Sendable {
             path: ["Backup", "Create"], method: "POST", body: JSONEncoder().encode(options), isCurrent: isCurrent,
             notFoundError: JellyfinBackupsError.unavailable, timeout: 12 * 60 * 60
         )
+    }
+
+    func restore(
+        archive: JellyfinBackupInventory.Archive,
+        in inventory: JellyfinBackupInventory,
+        isCurrent: @escaping ServerAdministrationClient.CurrentScope
+    ) async throws {
+        guard session.kind == .jellyfin else { throw JellyfinBackupsError.unavailable }
+        guard inventory.session == session, let selectedPath = archive.path, !selectedPath.isEmpty,
+              let path = inventory.archives.first(where: {
+                  $0.createdAt == archive.createdAt && $0.path?.utf8.elementsEqual(selectedPath.utf8) == true
+              })?.path else {
+            throw JellyfinBackupsError.invalidSelection
+        }
+        let body = try JSONEncoder().encode(["ArchiveFileName": path])
+        _ = try await administration.administrationRequest(
+            path: ["Backup", "Restore"], method: "POST", body: body, isCurrent: isCurrent,
+            notFoundError: JellyfinBackupsError.archiveMissing
+        )
+    }
+
+    func waitForServer(
+        isCurrent: @escaping ServerAdministrationClient.CurrentScope,
+        retryInterval: Duration = .seconds(10)
+    ) async throws {
+        guard session.kind == .jellyfin else { throw JellyfinBackupsError.unavailable }
+        struct PublicInfo: Decodable {
+            let version: String
+            enum CodingKeys: String, CodingKey { case version = "Version" }
+        }
+        var request = try MediaServer(session: session).request(path: ["System", "Info", "Public"])
+        request.setValue(nil, forHTTPHeaderField: "Authorization")
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        while true {
+            guard await isCurrent() else { throw CancellationError() }
+            try await Task.sleep(for: retryInterval)
+            guard await isCurrent() else { throw CancellationError() }
+            let response = try? await send(request)
+            try Task.checkCancellation()
+            guard await isCurrent() else { throw CancellationError() }
+            if let response, let info = try? JSONDecoder().decode(PublicInfo.self, from: response), !info.version.isEmpty {
+                return
+            }
+        }
     }
 
     func manifest(
@@ -195,7 +243,7 @@ struct AdministrationBackupsView: View {
                     NavigationLink { [isCurrent] in
                         AdministrationBackupManifestView(
                             client: client, inventory: inventory, archive: archive,
-                            isCurrent: { @MainActor @Sendable in isCurrent() }
+                            isCurrent: { @MainActor @Sendable in isCurrent() }, onRestoreFinished: refresh
                         )
                     } label: {
                         archiveLabel(archive)
@@ -349,7 +397,12 @@ private struct AdministrationBackupManifestView: View {
     let inventory: JellyfinBackupInventory
     let archive: JellyfinBackupInventory.Archive
     let isCurrent: ServerAdministrationClient.CurrentScope
+    let onRestoreFinished: () -> Void
+    @Environment(\.dismiss) private var dismiss
     @State private var state: BackupReadState<String?> = .loading
+    @State private var showsRestore = false
+    @State private var restoreAccepted = false
+    @State private var returnsToBackups = false
 
     var body: some View {
         ScrollView {
@@ -381,6 +434,30 @@ private struct AdministrationBackupManifestView: View {
         }
         .safeAreaPadding()
         .navigationTitle("Manifest")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                if isCurrent(), !restoreAccepted, case .loaded = state {
+                    Button("Restore Backup", systemImage: "clock.arrow.circlepath") { showsRestore = true }
+                        .accessibilityIdentifier("admin.backups.restore")
+                }
+            }
+        }
+        .sheet(isPresented: $showsRestore, onDismiss: {
+            if returnsToBackups {
+                dismiss()
+                onRestoreFinished()
+            }
+        }) {
+            if isCurrent() {
+                AdministrationBackupRestoreView(
+                    client: client, inventory: inventory, archive: archive, isCurrent: isCurrent,
+                    onAccepted: { restoreAccepted = true }, onDone: {
+                        returnsToBackups = true
+                        showsRestore = false
+                    }
+                )
+            }
+        }
         .task {
             do {
                 let document = try await client.manifest(for: archive, in: inventory, isCurrent: isCurrent)
@@ -389,6 +466,110 @@ private struct AdministrationBackupManifestView: View {
             } catch {
                 guard isCurrent(), !Task.isCancelled else { return }
                 state = .failed(error)
+            }
+        }
+    }
+}
+
+private struct AdministrationBackupRestoreView: View {
+    private enum Phase { case confirmation, requesting, waiting, serverAvailable }
+
+    let client: JellyfinBackupsClient
+    let inventory: JellyfinBackupInventory
+    let archive: JellyfinBackupInventory.Archive
+    let isCurrent: ServerAdministrationClient.CurrentScope
+    let onAccepted: () -> Void
+    let onDone: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var phase = Phase.confirmation
+    @State private var operation: Task<Void, Never>?
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if isCurrent() {
+                    switch phase {
+                    case .confirmation:
+                        Section("Backup Archive") {
+                            Text(archive.name ?? String(localized: "Unnamed Backup"))
+                            if let path = archive.path {
+                                Text(path).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        Section {
+                            Text("Restoring will replace the current Jellyfin data with this backup.")
+                            Text("Settings, users, and library data will be overwritten.")
+                            Text("Jellyfin will restart automatically and be unavailable during the restore.")
+                        }
+                    case .requesting:
+                        ProgressView("Requesting Restore…")
+                    case .waiting:
+                        ProgressView("Waiting for Jellyfin to restart…")
+                    case .serverAvailable:
+                        Label("Jellyfin is responding again", systemImage: "checkmark.circle")
+                    }
+                }
+            }
+            .navigationTitle("Restore Backup")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    if phase == .confirmation {
+                        Button("Cancel", role: .cancel) { dismiss() }
+                            .accessibilityIdentifier("admin.backups.restore.cancel")
+                    } else if phase == .waiting {
+                        Button("Close", role: .cancel) { dismiss() }
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if phase == .confirmation, isCurrent() {
+                        Button("Restore Backup", role: .destructive, action: restore)
+                            .accessibilityIdentifier("admin.backups.restore.confirm")
+                    } else if phase == .serverAvailable {
+                        Button("Done", action: onDone)
+                            .accessibilityIdentifier("admin.backups.restore.done")
+                    }
+                }
+            }
+            .alert("Couldn’t Restore Backup", isPresented: Binding(
+                get: { errorMessage != nil },
+                set: { if !$0 { errorMessage = nil } }
+            )) {
+                Button("OK", role: .cancel) { errorMessage = nil }
+            } message: {
+                Text(errorMessage ?? "")
+            }
+        }
+        .interactiveDismissDisabled(phase == .requesting || phase == .serverAvailable)
+        .onDisappear { operation?.cancel() }
+    }
+
+    private func restore() {
+        guard phase == .confirmation, operation == nil, isCurrent() else { return }
+        phase = .requesting
+        operation = Task {
+            defer { operation = nil }
+            do {
+                try await client.restore(archive: archive, in: inventory, isCurrent: isCurrent)
+                guard isCurrent(), !Task.isCancelled else { return }
+                onAccepted()
+                phase = .waiting
+                try await client.waitForServer(isCurrent: isCurrent)
+                guard isCurrent(), !Task.isCancelled else { return }
+                phase = .serverAvailable
+            } catch is CancellationError {
+                return
+            } catch {
+                guard isCurrent(), !Task.isCancelled else { return }
+                phase = .confirmation
+                if (error as? JellyfinBackupsError) == .archiveMissing {
+                    errorMessage = String(localized: "The server could not find this backup archive.")
+                } else if let network = error as? URLError, [.timedOut, .networkConnectionLost].contains(network.code) {
+                    errorMessage = String(localized: "Jellyfin may have received the restore request. Check the server before trying again.")
+                } else {
+                    errorMessage = error.localizedDescription
+                }
             }
         }
     }

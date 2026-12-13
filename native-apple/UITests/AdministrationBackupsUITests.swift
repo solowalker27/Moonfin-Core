@@ -7,6 +7,67 @@ final class AdministrationBackupsUITests: XCTestCase {
     private static let undatedPath = "/config/data/backups/undated.zip"
     private static let createdPath = "/config/data/backups/created-by-moonfin.zip"
 
+    // Flutter admin_backups_screen_test.dart checks the selected archive, 404,
+    // and waiting for the server to answer after the accepted restore.
+    @MainActor
+    func testRestoreConfirmsTheExactArchiveAndWaitsForJellyfinWithoutRestartingIt() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_ADMIN_BACKUP_RESTORE"] == "1" else {
+            throw XCTSkip("Run with the isolated synthetic backup restore fixture.")
+        }
+        let fixture = try fixtureURL()
+        let app = launch()
+        connect("admin", fixture: fixture, in: app)
+        openBackups(in: app)
+        tap(row(Self.currentPath, in: app), in: app)
+        XCTAssertTrue(element("admin.backups.manifest", in: app).waitForExistence(timeout: 10))
+        let restore = app.buttons["admin.backups.restore"].firstMatch
+        XCTAssertTrue(restore.waitForExistence(timeout: 8), "A listed backup needs a Restore Backup action.")
+        tap(restore, in: app)
+        XCTAssertTrue(app.staticTexts["jellyfin + October.zip"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "replace the current Jellyfin data")).firstMatch.exists)
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "restart automatically")).firstMatch.exists)
+        let cancel = app.buttons["admin.backups.restore.cancel"].firstMatch
+        let confirm = app.buttons["admin.backups.restore.confirm"].firstMatch
+        tap(cancel, in: app)
+        let canceled = try await receipt(fixture) { _ in true }
+        XCTAssertEqual(canceled.restoreAttempts ?? [], [])
+        XCTAssertEqual(canceled.restoreProbes ?? [], [])
+        XCTAssertTrue(canceled.writes.isEmpty)
+
+        try await control("missing-restore", fixture: fixture)
+        tap(restore, in: app)
+        tap(confirm, in: app)
+        let error = app.alerts["Couldn’t Restore Backup"]
+        XCTAssertTrue(error.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(error.staticTexts["The server could not find this backup archive."].exists)
+        let missing = try await receipt(fixture) { $0.restoreAttempts?.count == 1 }
+        XCTAssertEqual(missing.restoreAttempts, [.init(profile: "admin", path: Self.currentPath, status: 404)])
+        XCTAssertEqual(missing.restoreProbes ?? [], [])
+        XCTAssertTrue(missing.writes.isEmpty)
+        tap(error.buttons["OK"], in: app)
+
+        tap(confirm, in: app)
+        let waiting = app.staticTexts["Waiting for Jellyfin to restart…"]
+        let returned = app.staticTexts["Jellyfin is responding again"]
+        XCTAssertTrue(waiting.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(confirm.exists)
+        let restarting = try await receipt(fixture) { $0.restoreProbes?.contains(503) == true }
+        XCTAssertEqual(restarting.restoreAttempts, [
+            .init(profile: "admin", path: Self.currentPath, status: 404),
+            .init(profile: "admin", path: Self.currentPath, status: 204),
+        ])
+        XCTAssertFalse(returned.exists)
+        XCTAssertTrue(restarting.writes.isEmpty)
+
+        try await control("restore-ready", fixture: fixture)
+        XCTAssertTrue(returned.waitForExistence(timeout: 15), app.debugDescription)
+        let recovered = try await receipt(fixture) { $0.restoreProbes?.last == 200 }
+        XCTAssertEqual(recovered.restoreAttempts, restarting.restoreAttempts)
+        XCTAssertTrue(recovered.writes.isEmpty)
+        tap(app.buttons["admin.backups.restore.done"].firstMatch, in: app)
+        XCTAssertTrue(row(Self.currentPath, in: app).waitForExistence(timeout: 10), app.debugDescription)
+    }
+
     // Flutter admin_backups_screen_test.dart exercises an always-on database, optional
     // contents, and a second confirmation when scheduled tasks are still busy.
     @MainActor
@@ -172,12 +233,19 @@ final class AdministrationBackupsUITests: XCTestCase {
             let options: [String: Bool]
             let status: Int
         }
+        struct RestoreAttempt: Decodable, Equatable {
+            let profile: String
+            let path: String
+            let status: Int
+        }
 
         let reads: [Read]
         let writes: [String]
         let held: Bool
         let finished: Bool
         let attempts: [Attempt]?
+        let restoreAttempts: [RestoreAttempt]?
+        let restoreProbes: [Int]?
     }
 
     private func fixtureURL() throws -> URL {
@@ -195,7 +263,7 @@ final class AdministrationBackupsUITests: XCTestCase {
 
     private func receipt(_ fixture: URL, until condition: (Receipt) -> Bool) async throws -> Receipt {
         let url = fixture.appendingPathComponent("backup-fixture/state")
-        for _ in 0..<40 {
+        for _ in 0..<60 {
             let (data, response) = try await URLSession.shared.data(from: url)
             XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
             let state = try JSONDecoder().decode(Receipt.self, from: data)

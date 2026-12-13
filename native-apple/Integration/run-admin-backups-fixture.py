@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serve stock Jellyfin backup inventory, manifests, and opt-in synthetic creation."""
+"""Serve stock Jellyfin backup inventory, manifests, and opt-in synthetic mutations."""
 
 import argparse
 import json
@@ -38,6 +38,12 @@ class Fixture(BaseHTTPRequestHandler):
     hold_create = Event()
     attempts = []
     created_archives = []
+    restore_enabled = False
+    restore_missing = Event()
+    restore_accepted = Event()
+    restore_ready = Event()
+    restore_attempts = []
+    restore_probes = []
 
     def reply(self, payload, status=200):
         body = b"" if status == 204 else json.dumps(payload).encode()
@@ -61,6 +67,9 @@ class Fixture(BaseHTTPRequestHandler):
         if self.create_enabled and url.path == "/Backup/Create" and not url.query:
             self.create_archive()
             return
+        if self.restore_enabled and url.path == "/Backup/Restore" and not url.query:
+            self.restore_archive()
+            return
         if url.path != "/Users/AuthenticateByName":
             self.record_write()
             return
@@ -70,6 +79,26 @@ class Fixture(BaseHTTPRequestHandler):
             self.reply({}, 401)
             return
         self.reply({"User": {"Id": profile, "Name": PROFILES[profile][0]}, "AccessToken": f"fixture-{profile}"})
+
+    def restore_archive(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+        admin = 'Token="fixture-admin"' in self.headers.get("Authorization", "")
+        path = body.get("ArchiveFileName", "") if isinstance(body, dict) else ""
+        valid = self.headers.get("Content-Type") == "application/json" and body == {"ArchiveFileName": CURRENT_PATH}
+        with self.lock:
+            if not admin:
+                status = 403
+            elif not valid or self.restore_accepted.is_set():
+                status = 422
+            elif self.restore_missing.is_set():
+                self.restore_missing.clear()
+                status = 404
+            else:
+                self.restore_accepted.set()
+                status = 204
+            profile = "admin" if admin else "unauthorized"
+            self.restore_attempts.append({"profile": profile, "path": path, "status": status})
+        self.reply({}, status)
 
     def create_archive(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
@@ -106,7 +135,21 @@ class Fixture(BaseHTTPRequestHandler):
             self.control(url.path.rsplit("/", 1)[-1])
             return
         if url.path == "/System/Info/Public":
-            self.reply({"ServerName": "Backup Inventory Fixture", "Version": "12.2.0"})
+            if self.restore_enabled and self.restore_accepted.is_set():
+                if url.query or self.headers.get("Authorization") or self.headers.get("X-Emby-Token"):
+                    with self.lock:
+                        self.writes.append("Unexpected credential or query on public restore status")
+                    self.reply({}, 422)
+                elif self.restore_ready.is_set():
+                    with self.lock:
+                        self.restore_probes.append(200)
+                    self.reply({"ServerName": "Backup Inventory Fixture", "Version": "12.2.0"})
+                else:
+                    with self.lock:
+                        self.restore_probes.append(503)
+                    self.reply({}, 503)
+            else:
+                self.reply({"ServerName": "Backup Inventory Fixture", "Version": "12.2.0"})
             return
         auth = self.headers.get("Authorization", "")
         profile = next((p for p in PROFILES if f'Token="fixture-{p}"' in auth), None)
@@ -189,8 +232,15 @@ class Fixture(BaseHTTPRequestHandler):
         if operation == "state":
             with self.lock:
                 self.reply({"reads": self.reads, "writes": self.writes, "held": self.manifest_held.is_set(),
-                            "finished": self.manifest_finished.is_set(), "attempts": self.attempts})
+                            "finished": self.manifest_finished.is_set(), "attempts": self.attempts,
+                            "restoreAttempts": self.restore_attempts, "restoreProbes": self.restore_probes})
             return
+        if self.restore_enabled:
+            restore_controls = {"missing-restore": self.restore_missing, "restore-ready": self.restore_ready}
+            if operation in restore_controls:
+                restore_controls[operation].set()
+                self.reply({})
+                return
         if self.create_enabled:
             if operation == "idle-tasks":
                 self.tasks_running.clear()
@@ -214,7 +264,10 @@ class Fixture(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--create", action="store_true", help="Allow creation of synthetic archive receipts")
-    Fixture.create_enabled = parser.parse_args().create
+    parser.add_argument("--restore", action="store_true", help="Simulate restore acceptance and the server returning")
+    options = parser.parse_args()
+    Fixture.create_enabled = options.create
+    Fixture.restore_enabled = options.restore
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         print(f"MOONFIN_ADMIN_BACKUPS_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

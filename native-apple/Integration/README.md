@@ -340,6 +340,8 @@ Run `python3 native-apple/Integration/run-admin-backups-fixture.py` and set `TES
 
 Pass `--create` and set `TEST_RUNNER_MOONFIN_ADMIN_BACKUP_CREATE=1` for the backup creation test. The disposable fixture checks the mandatory database, optional contents, cancellation before submission, the scheduled task warning, a retry after a server refusal, and a delayed response followed by an updated inventory.
 
+Pass `--restore` and set `TEST_RUNNER_MOONFIN_ADMIN_BACKUP_RESTORE=1` for the synthetic restore test. The fixture checks cancellation, the exact server-listed archive path, a missing archive, and a 204 acceptance followed by a simulated offline and responding server. Recovery polls use the public status endpoint without an authorization token.
+
 ## Moonbase server messages fixture
 
 Run `python3 native-apple/Integration/run-server-messages-fixture.py` and set `TEST_RUNNER_MOONFIN_SERVER_MESSAGES_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/ServerMessagesUITests`. The fixture authenticates a Jellyfin profile, serves a popup and an inbox-only message, and sends a new broadcast over the settings event stream after the app relaunches.

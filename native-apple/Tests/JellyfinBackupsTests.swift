@@ -328,6 +328,93 @@ final class JellyfinBackupsTests: XCTestCase {
         XCTAssertTrue(requests.allSatisfy { $0.method == "GET" })
     }
 
+    // Flutter sends ArchiveFileName to the sole stock restore route and never
+    // tries a different endpoint after a 404.
+    func testRestoreUsesTheSelectedServerListedBytesAndKeeps404AsArchiveMissing() async throws {
+        let composed = "/backup/caf\u{00E9}.zip"
+        let decomposed = "/backup/cafe\u{0301}.zip"
+        let inventoryData = try JSONEncoder().encode([["Path": decomposed], ["Path": composed]])
+        let trace = Trace()
+        let client = Self.client { request in
+            await trace.record(request)
+            switch request.url?.path {
+            case "/prefix/Users/Me": return Self.administrator
+            case "/prefix/Backup": return inventoryData
+            case "/prefix/Backup/Restore": throw MediaServerError.http(404)
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let inventory = try await client.inventory(isCurrent: { true })
+        let chosen = try XCTUnwrap(inventory.archives.first(where: { $0.path?.utf8.elementsEqual(composed.utf8) == true }))
+        do {
+            try await client.restore(archive: chosen, in: inventory, isCurrent: { true })
+            XCTFail("A missing restore archive must surface as a missing archive.")
+        } catch let error as JellyfinBackupsError {
+            XCTAssertEqual(error, .archiveMissing)
+        }
+        let requests = await trace.requests
+        XCTAssertEqual(requests.map(\.path), ["/prefix/Users/Me", "/prefix/Backup", "/prefix/Users/Me", "/prefix/Backup/Restore"])
+        let write = try XCTUnwrap(requests.last)
+        let body = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(write.body))
+        XCTAssertEqual(Set(body.keys), ["ArchiveFileName"])
+        XCTAssertEqual(Array(try XCTUnwrap(body["ArchiveFileName"]).utf8), Array(composed.utf8))
+        XCTAssertEqual(write.method, "POST")
+        XCTAssertEqual(write.query, [])
+        XCTAssertEqual(write.contentType, "application/json")
+        XCTAssertTrue(write.authorization?.contains(#"Token="fixture-token""#) == true)
+    }
+
+    @MainActor
+    func testRestoreCannotWriteForAnotherProfileOrAnExpiredAuthorization() async throws {
+        let trace = Trace()
+        let state = Scope()
+        let origin = Self.client { request in
+            let count = await trace.record(request)
+            if request.url?.path == "/prefix/Backup" { return Data(Self.inventoryJSON.utf8) }
+            if count == 3 { await state.retire() }
+            return Self.administrator
+        }
+        let wrongProfile = Self.client(token: "another-admin-token") { request in
+            await trace.record(request)
+            return Self.administrator
+        }
+        let inventory = try await origin.inventory(isCurrent: { state.current })
+        let archive = try XCTUnwrap(inventory.archives.first)
+        let unlisted = try JSONDecoder().decode(JellyfinBackupInventory.Archive.self, from: Data(#"{"Path":"missing.zip"}"#.utf8))
+
+        for (client, candidate) in [(wrongProfile, archive), (origin, unlisted)] {
+            do {
+                try await client.restore(archive: candidate, in: inventory, isCurrent: { state.current })
+                XCTFail("Only a listed archive under the same active administrator may be restored.")
+            } catch let error as JellyfinBackupsError {
+                XCTAssertEqual(error, .invalidSelection)
+            }
+        }
+        do {
+            try await origin.restore(archive: archive, in: inventory, isCurrent: { state.current })
+            XCTFail("A profile that changed while checking administrator access must never submit a restore.")
+        } catch is CancellationError {}
+        let seen = await trace.requests
+        XCTAssertEqual(seen.map(\.path), ["/prefix/Users/Me", "/prefix/Backup", "/prefix/Users/Me"])
+        XCTAssertTrue(seen.allSatisfy { $0.method == "GET" })
+    }
+
+    func testRestoreRecoveryPollsOnlyPublicJellyfinInformation() async throws {
+        let trace = Trace()
+        let client = Self.client { request in
+            let count = await trace.record(request)
+            switch count {
+            case 1: throw MediaServerError.http(503)
+            case 2: return Data(#"{"unrelated":true}"#.utf8)
+            default: return Data(#"{"ServerName":"Jellyfin Fixture","Version":"12.4.0"}"#.utf8)
+            }
+        }
+        try await client.waitForServer(isCurrent: { true }, retryInterval: .milliseconds(1))
+        let probes = await trace.requests
+        XCTAssertEqual(probes.map(\.path), Array(repeating: "/prefix/System/Info/Public", count: 3))
+        XCTAssertTrue(probes.allSatisfy { $0.method == "GET" && $0.authorization == nil && !$0.hasBody && $0.query.isEmpty })
+    }
+
     private static func client(kind: ServerKind = .jellyfin, token: String = "fixture-token",
                                send: @escaping @Sendable (URLRequest) async throws -> Data) -> JellyfinBackupsClient {
         let session = ServerSession(baseURL: URL(string: "https://backups.example.invalid/prefix")!,
