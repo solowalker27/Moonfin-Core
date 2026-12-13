@@ -363,9 +363,28 @@ struct HomeLayout {
         accounts[accountID]?.pendingMoonbaseExternalRemovals = nil
     }
 
+    private func verifiedPeerPositions(in incoming: [MoonbaseHomeSections.ImportedRow], local: [ExternalHomeRow],
+                                       accountID: String, companionURL: URL?) -> [Int] {
+        let owned = linkedExternalRowOrder(accountID: accountID, companionURL: companionURL)
+        let explicitOrder = Set(accounts[accountID]?.order ?? [])
+        guard owned.count > 1, owned.allSatisfy({ !explicitOrder.contains($0.row.chart.homeRowID) }) else { return [] }
+
+        let bySection = Dictionary(grouping: incoming) { $0.row.moonbaseSectionID.lowercased() }
+        let ranked = owned.compactMap { entry -> (position: Int, rank: Int)? in
+            guard let matches = bySection[entry.row.moonbaseSectionID.lowercased()], matches.count == 1,
+                  let peer = matches.first, let proof = peer.receipt,
+                  let rank = MoonbaseHomeSections.reorderRank(proof, matching: peer.row),
+                  let position = local.firstIndex(where: { $0.id == entry.row.id }) else { return nil }
+            return (position, rank)
+        }
+        guard ranked.count == owned.count, Set(ranked.map(\.rank)).count == ranked.count else { return [] }
+        return ranked.sorted { $0.rank < $1.rank }.map(\.position)
+    }
+
     mutating func importMoonbaseRows(_ incoming: [MoonbaseHomeSections.ImportedRow], accountID: String,
                                      companionURL: URL? = nil) -> Int {
         var local = externalRows(accountID: accountID)
+        let peerPositions = verifiedPeerPositions(in: incoming, local: local, accountID: accountID, companionURL: companionURL)
         let hidden = accounts[accountID]?.hiddenMoonbaseExternalRows ?? []
         var receipts = accounts[accountID]?.moonbaseExternalRowReceipts ?? [:]
         var companions = accounts[accountID]?.moonbaseExternalRowCompanions ?? [:]
@@ -402,6 +421,10 @@ struct HomeLayout {
             }
         }
         if !local.isEmpty {
+            let rowsBeforeReordering = local
+            for (slot, source) in zip(peerPositions.sorted(), peerPositions) {
+                local[slot] = rowsBeforeReordering[source]
+            }
             accounts[accountID, default: AccountLayout()].externalRows = local
             accounts[accountID]?.moonbaseExternalRowReceipts = receipts.isEmpty ? nil : receipts
             accounts[accountID]?.moonbaseExternalRowCompanions = companions.isEmpty ? nil : companions

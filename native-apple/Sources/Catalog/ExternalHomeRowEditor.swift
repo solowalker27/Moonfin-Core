@@ -168,10 +168,16 @@ struct ExternalHomeRowsEditor: View {
                   layoutData == starting else { return }
             var layout = HomeLayout(data: layoutData)
             layout.confirmMoonbaseExternalRemovals(result.confirmedRemovals, accountID: accountID)
+            let previousOrder = layout.externalRows(accountID: accountID).map(\.id)
+            let previousIDs = Set(previousOrder)
             let imported = layout.importMoonbaseRows(result.incoming, accountID: accountID,
                                                      companionURL: feature.client.companion?.baseURL)
+            let currentOrder = layout.externalRows(accountID: accountID).map(\.id).filter(previousIDs.contains)
             layoutData = layout.data
             var messages: [String] = []
+            if currentOrder != previousOrder {
+                messages.append(String(localized: "Linked row order imported from Moonbase."))
+            }
             if imported > 0 {
                 messages.append(imported == 1 ? String(localized: "Imported 1 row.") : String(localized: "Imported \(imported) rows."))
             }

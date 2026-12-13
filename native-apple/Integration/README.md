@@ -715,6 +715,10 @@ Run `python3 native-apple/Integration/run-home-row-visibility-fixture.py` and pa
 
 Run `python3 native-apple/Integration/run-home-row-order-fixture.py` and set `TEST_RUNNER_MOONFIN_HOME_ROW_ORDER_URL` to its printed loopback address for `MoonbaseHomeSettingsUITests/testLinkedOrderRemainsLocalUntilConfirmedAndRecoversWithoutASecondPost`. The signed iPhone test moves an exact row locally, confirms the separate publication, and checks that only the participating rows change slots. It verifies recovery with one recorded write.
 
+## Moonbase peer order for linked Home rows
+
+Run `python3 native-apple/Integration/run-home-row-peer-order-fixture.py` and pass the printed address as `TEST_RUNNER_MOONFIN_HOME_ROW_PEER_ORDER_URL` to `MoonbaseHomeSettingsUITests/testSyncReceivesCompletePeerOrderAndPreservesTheLocalMove`. The signed iPhone test uses the existing Moonbase sync action to exercise partial and fully verified peer layouts, then checks that a local Move Up survives a later peer change. The fixture records zero writes.
+
 ## Settings search
 
 Run `SettingsSearchUITests` on a signed iPhone simulator. Set `TEST_RUNNER_MOONFIN_ADMIN_BACKUPS_FIXTURE_URL` to the address printed by `python3 native-apple/Integration/run-admin-backups-fixture.py` to exercise the administrator and viewer profiles. The demo walkthrough covers playback, Home rows, and offline download destinations.

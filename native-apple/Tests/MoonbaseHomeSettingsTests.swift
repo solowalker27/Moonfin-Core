@@ -952,6 +952,80 @@ final class MoonbaseHomeSettingsTests: XCTestCase {
         XCTAssertTrue(layout.linkedExternalRowOrder(accountID: "plex", companionURL: newCompanion).isEmpty)
     }
 
+    func testCompleteOwnedPeerOrderMovesOnlyUntouchedLinkedSlots() throws {
+        let newLayout = try peerOrderEnvelope()
+        let baseline = try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: orderEnvelope(), profile: .mobile).sections)
+        let server = try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: newLayout, profile: .mobile).sections)
+        let initial = try baseline.importedRows(owning: baseline)
+        let verified = try server.importedRows(owning: server)
+        let account = "receiving-home"
+        var local = HomeLayout()
+        local.move(row: HomeLayout.nextUp, aheadOf: HomeLayout.featured,
+                   defaults: [HomeLayout.featured, HomeLayout.nextUp], accountID: account)
+        XCTAssertEqual(local.importMoonbaseRows(Array(initial.prefix(1)), accountID: account), 1)
+        let onlyHere = try ExternalHomeRow.Draft(title: "Local list", reference: "34").row()
+        XCTAssertTrue(local.saveExternalRow(onlyHere, replacing: nil, accountID: account))
+        XCTAssertEqual(local.importMoonbaseRows(Array(initial.dropFirst()), accountID: account), 2)
+        let baselineRows = local.externalRows(accountID: account)
+        let first = baselineRows[0]
+        let second = baselineRows[2]
+        let disabled = baselineRows[3]
+        XCTAssertEqual(baselineRows.map(\.id), [first.id, onlyHere.id, second.id, disabled.id])
+
+        let partial = verified.filter { $0.row.moonbaseSectionID == first.moonbaseSectionID }
+        XCTAssertEqual(local.importMoonbaseRows(partial, accountID: account), 0)
+        XCTAssertEqual(local.externalRows(accountID: account), baselineRows)
+        XCTAssertEqual(local.importMoonbaseRows(try server.importedRows(), accountID: account), 0)
+        XCTAssertEqual(local.externalRows(accountID: account), baselineRows)
+        XCTAssertEqual(local.importMoonbaseRows(verified, accountID: account), 0)
+
+        let reopened = HomeLayout(data: local.data)
+        XCTAssertEqual(reopened.externalRows(accountID: account).map(\.id), [second.id, onlyHere.id, first.id, disabled.id])
+        let defaults = [HomeLayout.featured, HomeLayout.nextUp] + reopened.externalRows(accountID: account).map(\.chart.homeRowID)
+        XCTAssertEqual(reopened.rows(defaults: defaults, accountID: account), [HomeLayout.nextUp, HomeLayout.featured,
+                        second.chart.homeRowID, onlyHere.chart.homeRowID, first.chart.homeRowID, disabled.chart.homeRowID])
+        XCTAssertFalse(reopened.isEnabled(row: disabled.chart.homeRowID, accountID: account))
+    }
+
+    func testPeerOrderPreservesExplicitLocalPlacementAndForeignCompanionBaseline() throws {
+        let baseline = try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: orderEnvelope(), profile: .mobile).sections)
+        let server = try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: peerOrderEnvelope(), profile: .mobile).sections)
+        let initial = try baseline.importedRows(owning: baseline)
+        let verified = try server.importedRows(owning: server)
+        let oldCompanion = URL(string: "https://one.example.test/moonbase")!
+        let newCompanion = URL(string: "https://two.example.test/moonbase")!
+        var local = HomeLayout()
+        XCTAssertEqual(local.importMoonbaseRows(initial, accountID: "owner", companionURL: oldCompanion), 3)
+        let original = local.externalRows(accountID: "owner")
+        let defaults = [HomeLayout.featured] + original.map(\.chart.homeRowID)
+
+        var edited = local
+        edited.move(row: original[0].chart.homeRowID, aheadOf: HomeLayout.featured, defaults: defaults, accountID: "owner")
+        let deliberate = edited.rows(defaults: defaults, accountID: "owner")
+        XCTAssertEqual(edited.importMoonbaseRows(verified, accountID: "owner", companionURL: oldCompanion), 0)
+        XCTAssertEqual(edited.externalRows(accountID: "owner"), original)
+        XCTAssertEqual(edited.rows(defaults: defaults, accountID: "owner"), deliberate)
+
+        XCTAssertEqual(local.importMoonbaseRows(verified, accountID: "owner", companionURL: newCompanion), 0)
+        XCTAssertEqual(local.externalRows(accountID: "owner"), original)
+        XCTAssertTrue(local.externalRows(accountID: "other").isEmpty)
+    }
+
+    private func peerOrderEnvelope() throws -> Data {
+        var raw = try MoonbaseHomeJSON.object(orderEnvelope())
+        var profile = try XCTUnwrap(raw["mobile"] as? [String: Any])
+        var sections = try XCTUnwrap(profile["homeSections"] as? [[String: Any]])
+        let firstRank = sections[1]["order"]
+        let secondRank = sections[3]["order"]
+        sections.swapAt(1, 3)
+        sections[1]["order"] = firstRank
+        sections[3]["order"] = secondRank
+        profile["homeSections"] = sections
+        raw["mobile"] = profile
+        raw["lastUpdated"] = 81
+        return try JSONSerialization.data(withJSONObject: raw)
+    }
+
     private func orderEnvelope(addingDuplicateIdentity: Bool = false, tyingOpaqueOrder: Bool = false,
                                omittingSecond: Bool = false) throws -> Data {
         var raw = try MoonbaseHomeJSON.object(envelope(revision: 79))

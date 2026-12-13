@@ -900,6 +900,136 @@ final class MoonbaseHomeSettingsUITests: XCTestCase {
         XCTAssertTrue(confirmed.preserved)
     }
 
+    @MainActor
+    func testSyncReceivesCompletePeerOrderAndPreservesTheLocalMove() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_HOME_ROW_PEER_ORDER_URL"],
+              let base = URL(string: address), base.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the signed Moonbase receiving-order fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+        var homeForm: CGRect?
+
+        func scrollIntoView(_ element: XCUIElement, towardTop: Bool = false) {
+            let form: CGRect
+            if let homeForm {
+                form = homeForm
+            } else {
+                let collection = app.collectionViews.containing(.switch, identifier: "home.activity.merge").firstMatch
+                form = collection.exists ? collection.frame : app.frame
+                homeForm = form
+            }
+            let viewport = form.insetBy(dx: 12, dy: 28)
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            let x = form.minX + form.width * 0.6 - app.frame.minX
+            let upper = origin.withOffset(CGVector(dx: x, dy: form.minY + form.height * 0.36 - app.frame.minY))
+            let lower = origin.withOffset(CGVector(dx: x, dy: form.minY + form.height * 0.78 - app.frame.minY))
+            for _ in 0..<16 {
+                if element.exists, viewport.contains(CGPoint(x: element.frame.midX, y: element.frame.midY)) { break }
+                if towardTop { upper.press(forDuration: 0.08, thenDragTo: lower) }
+                else { lower.press(forDuration: 0.08, thenDragTo: upper) }
+            }
+        }
+
+        func tap(_ element: XCUIElement, scrolling: Bool = false, towardTop: Bool = false) {
+            if scrolling { scrollIntoView(element, towardTop: towardTop) }
+            XCTAssertTrue(element.waitForExistence(timeout: 10), app.debugDescription)
+            element.tap()
+        }
+
+        func changePeer(_ path: String) async throws {
+            let (_, response) = try await URLSession.shared.data(from: base.appending(path: "fixture/" + path))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        }
+
+        func expectRead(_ count: Int) async throws {
+            for _ in 0..<40 {
+                let (data, response) = try await URLSession.shared.data(from: base.appending(path: "fixture/state"))
+                XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+                let state = try JSONDecoder().decode([String: Int].self, from: data)
+                XCTAssertEqual(state["writes"], 0)
+                if let reads = state["reads"], reads >= count { return }
+                try await Task.sleep(for: .milliseconds(150))
+            }
+            XCTFail("The fixture did not receive the expected authorized resolved read.")
+        }
+
+        func saved(_ title: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
+        }
+
+        func assertOrder(_ elements: [XCUIElement]) {
+            for element in elements { XCTAssertTrue(element.exists, app.debugDescription) }
+            let positions = elements.map { $0.frame.minY }
+            XCTAssertEqual(positions, positions.sorted(), app.debugDescription)
+            XCTAssertEqual(Set(positions).count, elements.count, app.debugDescription)
+        }
+
+        signIn(to: address, in: app)
+        tap(app.buttons["home.options"])
+        tap(app.buttons["Edit Home"])
+        XCTAssertTrue(app.navigationBars["Edit Home"].waitForExistence(timeout: 8), app.debugDescription)
+        let manage = app.buttons["home.external-rows.manage"]
+        tap(manage, scrolling: true)
+        let sync = app.buttons["home.external-rows.sync"]
+        let inSync = app.staticTexts["External rows are up to date."]
+        tap(sync)
+        XCTAssertTrue(app.staticTexts["Imported 4 rows."].waitForExistence(timeout: 10), app.debugDescription)
+        let alpha = saved("Alpha Picks")
+        let beta = saved("Beta Picks")
+        let gamma = saved("Gamma Picks")
+        assertOrder([alpha, beta, gamma])
+        let originalAlpha = alpha.identifier
+        let originalBeta = beta.identifier
+        let originalGamma = gamma.identifier
+
+        try await changePeer("partial")
+        tap(sync)
+        try await expectRead(2)
+        XCTAssertTrue(inSync.waitForExistence(timeout: 8), app.debugDescription)
+        assertOrder([alpha, beta, gamma])
+
+        try await changePeer("verified")
+        tap(sync)
+        try await expectRead(3)
+        XCTAssertTrue(app.staticTexts["Linked row order imported from Moonbase."].waitForExistence(timeout: 8), app.debugDescription)
+        assertOrder([beta, alpha, gamma])
+        XCTAssertEqual(alpha.identifier, originalAlpha)
+        XCTAssertEqual(beta.identifier, originalBeta)
+        XCTAssertEqual(gamma.identifier, originalGamma)
+
+        let alphaID = try XCTUnwrap(originalAlpha.split(separator: ".").last)
+        let betaID = try XCTUnwrap(originalBeta.split(separator: ".").last)
+        let gammaID = try XCTUnwrap(originalGamma.split(separator: ".").last)
+        let alphaToggleID = "home.row.external-chart:custom:" + alphaID
+        let betaToggleID = "home.row.external-chart:custom:" + betaID
+        let gammaToggleID = "home.row.external-chart:custom:" + gammaID
+        let alphaToggle = app.switches[alphaToggleID]
+        let betaToggle = app.switches[betaToggleID]
+        let gammaToggle = app.switches[gammaToggleID]
+        let listBack = app.navigationBars["External Rows"].buttons.firstMatch
+        tap(listBack)
+        let alphaCell = app.cells.containing(.switch, identifier: alphaToggleID)
+        let move = alphaCell.buttons["Move Up"].firstMatch
+        let gammaMarker = app.cells.containing(.switch, identifier: gammaToggleID).buttons["Move Up"].firstMatch
+        tap(move, scrolling: true)
+        scrollIntoView(gammaMarker)
+        assertOrder([alphaToggle, betaToggle, gammaToggle])
+
+        try await changePeer("another")
+        tap(manage, scrolling: true, towardTop: true)
+        tap(sync)
+        try await expectRead(4)
+        XCTAssertTrue(inSync.waitForExistence(timeout: 8), app.debugDescription)
+        tap(listBack)
+        scrollIntoView(gammaMarker)
+        XCTAssertTrue(gammaMarker.exists, app.debugDescription)
+        assertOrder([alphaToggle, betaToggle, gammaToggle])
+    }
+
     private struct LinkedOrderState: Decodable {
         let writes: Int
         let linkedOrder: [String]
