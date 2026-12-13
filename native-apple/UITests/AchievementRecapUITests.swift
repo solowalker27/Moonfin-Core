@@ -63,6 +63,15 @@ final class AchievementFriendsUITests: XCTestCase {
         var groupLeaves: [String]
         var photoReads: [String]
         var photoRedirectFollows: [Bool]
+        var photoUploads: [PhotoUpload]
+        var photoSends: [[String: String]]
+        var photoWriteOrder: [String]
+
+        struct PhotoUpload: Decodable, Equatable {
+            let field: String
+            let mime: String
+            let bytes: Int
+        }
         var groupHistoryCount: Int
         var writes: [String]
     }
@@ -107,6 +116,60 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertEqual(updated.friendAccepts, ["POST /Plugins/AchievementBadges/users/viewer/friends/margaret/accept"])
         XCTAssertEqual(updated.friendReads, Array(repeating: "GET /Plugins/AchievementBadges/users/viewer/friends", count: 2))
         XCTAssertTrue(updated.writes.isEmpty)
+    }
+
+    func testComposesOnlyTheConfirmedFixturePhotoAndPublishesTheExactCaptionReceipt() async throws {
+        let root = try fixture("PHOTOSEND")
+        let app = openAchievements(at: root.absoluteString)
+        try openFriends(in: app)
+        try openInbox(in: app)
+        let thread = app.buttons["achievements.messages.thread." + String(repeating: "2", count: 32)].firstMatch
+        try XCTUnwrap(thread.waitForExistence(timeout: 8) ? thread : nil, "Missing photo-compose fixture conversation").tap()
+        try openHistory(in: app)
+
+        try chooseSyntheticPhoto(in: app)
+        let preview = app.images["achievements.messages.photoDraftPreview"].firstMatch
+        XCTAssertTrue(preview.exists)
+        app.buttons["achievements.messages.removeDraftPhoto"].tap()
+        XCTAssertFalse(preview.exists)
+        let removed = try await receipt(at: root)
+        XCTAssertTrue(removed.photoUploads.isEmpty)
+        XCTAssertTrue(removed.photoSends.isEmpty)
+
+        try chooseSyntheticPhoto(in: app)
+        let composer = app.descendants(matching: .any).matching(identifier: "achievements.messages.composer").firstMatch
+        composer.tap()
+        composer.typeText("Fixture caption")
+        let send = app.buttons["achievements.messages.send"].firstMatch
+        send.tap()
+        let confirmation = app.alerts["Send Photo?"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 8), app.debugDescription)
+        confirmation.buttons["Cancel"].tap()
+        XCTAssertTrue(preview.exists)
+        let cancelled = try await receipt(at: root)
+        XCTAssertTrue(cancelled.photoWriteOrder.isEmpty)
+        send.tap()
+        confirmation.buttons["Send Photo"].tap()
+        XCTAssertTrue(messagePhoto("7", in: app).waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Fixture caption"].firstMatch.exists)
+        XCTAssertFalse(preview.exists)
+
+        let sent = try await receipt(at: root)
+        XCTAssertEqual(sent.photoUploads, [.init(field: "file", mime: "image/png", bytes: 129)])
+        XCTAssertEqual(sent.photoSends, [["Text": "Fixture caption", "AttachmentId": String(repeating: "e", count: 32)]])
+        XCTAssertEqual(sent.photoWriteOrder, ["upload", "send"])
+        XCTAssertTrue(sent.writes.isEmpty)
+    }
+
+    private func chooseSyntheticPhoto(in app: XCUIApplication) throws {
+        let choose = app.buttons["achievements.messages.choosePhoto"].firstMatch
+        try XCTUnwrap(choose.waitForExistence(timeout: 8) ? choose : nil, "Missing native Choose Photo action").tap()
+        let candidate = app.images.matching(NSPredicate(format: "label BEGINSWITH[c] %@", "Photo, ")).firstMatch
+        try XCTUnwrap(candidate.waitForExistence(timeout: 8) ? candidate : nil, "Missing synthetic Photos picker asset. \(app.debugDescription)").tap()
+        let preview = app.images["achievements.messages.photoDraftPreview"].firstMatch
+        try XCTUnwrap(preview.waitForExistence(timeout: 8) ? preview : nil, "Missing selected photo preview")
+        try XCTUnwrap(preview.value as? String == "64 by 47 pixels" ? true : nil,
+                      "Send requires the generated simulator fixture photo.")
     }
 
     func testOpensOnlyApprovedGroupPhotosWithAnAccessibleViewerAndRejectsUnsafeResponses() async throws {

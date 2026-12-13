@@ -1,6 +1,10 @@
+import CryptoKit
 import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
+#if os(iOS)
+import CoreTransferable
+#endif
 
 struct AchievementChatPhoto: Hashable, Identifiable, Sendable {
     let messageID: String
@@ -16,7 +20,7 @@ struct AchievementChatPhoto: Hashable, Identifiable, Sendable {
 }
 
 enum AchievementPhotoReader {
-    private static let maximumBytes = 8 * 1_048_576
+    static let maximumBytes = 8 * 1_048_576
     private static let maximumPixels = 40_000_000
     private static let supportedMIMEs: Set<String> = ["image/png", "image/jpeg", "image/gif", "image/webp"]
 
@@ -42,10 +46,14 @@ enum AchievementPhotoReader {
     }
 
     static func decode(_ data: Data, mime: String) throws -> CGImage {
-        guard supportedMIMEs.contains(mime), !data.isEmpty, data.count <= maximumBytes,
-              let expected = UTType(mimeType: mime),
+        try inspect(data, declaredMIME: mime).preview
+    }
+
+    static func inspect(_ data: Data, declaredMIME: String? = nil) throws -> (mime: String, width: Int, height: Int, preview: CGImage) {
+        guard !data.isEmpty, data.count <= maximumBytes,
               let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetStatus(source) == .statusComplete,
-              let actual = CGImageSourceGetType(source), UTType(actual as String) == expected,
+              let actual = CGImageSourceGetType(source), let type = UTType(actual as String),
+              let mime = declaredMIME ?? type.preferredMIMEType, supportedMIMEs.contains(mime), UTType(mimeType: mime) == type,
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int, (1...16_384).contains(width),
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
@@ -55,9 +63,49 @@ enum AchievementPhotoReader {
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: 2_048,
               ] as CFDictionary) else { throw MediaServerError.invalidResponse }
-        return image
+        return (mime, width, height, image)
     }
 }
+
+struct AchievementOutgoingPhoto: Identifiable, Sendable {
+    let id = UUID()
+    let bytes: Data
+    let digest: SHA256.Digest
+    let mime: String
+    let width: Int
+    let height: Int
+    let preview: CGImage
+
+    var filename: String { "photo." + (UTType(mimeType: mime)?.preferredFilenameExtension ?? "img") }
+
+    private init(bytes: Data, mime: String, width: Int, height: Int, preview: CGImage) {
+        self.bytes = bytes
+        digest = SHA256.hash(data: bytes)
+        self.mime = mime
+        self.width = width
+        self.height = height
+        self.preview = preview
+    }
+
+    static func prepare(_ bytes: Data) throws -> Self {
+        let image = try AchievementPhotoReader.inspect(bytes)
+        return Self(bytes: bytes, mime: image.mime, width: image.width, height: image.height, preview: image.preview)
+    }
+}
+
+#if os(iOS)
+extension AchievementOutgoingPhoto: Transferable {
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .image) { file in
+            let limit = AchievementPhotoReader.maximumBytes
+            let handle = try FileHandle(forReadingFrom: file.file)
+            defer { try? handle.close() }
+            guard let bytes = try handle.read(upToCount: limit + 1) else { throw MediaServerError.invalidResponse }
+            return try prepare(bytes)
+        }
+    }
+}
+#endif
 
 struct AchievementChatPhotoView: View {
     let isCurrent: () -> Bool

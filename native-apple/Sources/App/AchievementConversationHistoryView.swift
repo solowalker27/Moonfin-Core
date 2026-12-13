@@ -215,6 +215,8 @@ struct AchievementConversationHistoryView: View {
                 AchievementMessageComposer(delivery: delivery, threadID: thread.id,
                                            canSend: !state.isLoading && scenePhase == .active) { text, confirmsRetry in
                     Task { await send(text, confirmsRetry: confirmsRetry) }
+                } sendPhoto: { photo, caption in
+                    Task { await sendPhoto(photo, caption: caption) }
                 }
             }
         }
@@ -265,6 +267,18 @@ struct AchievementConversationHistoryView: View {
         let entry = await delivery.send(thread, inboxID: inboxID, client: client, messages: messages,
                                         expectedText: text, allowingDuplicateRisk: confirmsRetry,
                                         whileCurrent: { allowsHistory && open && scenePhase == .active })
+        publishConfirmed(entry)
+    }
+
+    private func sendPhoto(_ photo: AchievementOutgoingPhoto, caption: String) async {
+        guard !state.isLoading else { return }
+        let entry = await delivery.sendPhoto(photo, caption: caption, to: thread, inboxID: inboxID,
+                                             client: client, messages: messages,
+                                             whileCurrent: { allowsHistory && open && scenePhase == .active })
+        publishConfirmed(entry)
+    }
+
+    private func publishConfirmed(_ entry: AchievementConversationMessage?) {
         guard let entry, allowsHistory, open, !Task.isCancelled, let inbox = messages.inbox else { return }
         state.appendConfirmed(entry, to: thread, viewer: profileScope.session.userID, currentInbox: inbox)
         scrollAnchor = .bottom

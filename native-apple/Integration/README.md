@@ -495,6 +495,13 @@ For group membership, run the same fixture with `--friends groupadd` and set `TE
 
 Run the same fixture with `--friends photos` and set `TEST_RUNNER_MOONFIN_ACHIEVEMENT_FRIENDS_PHOTOS_FIXTURE_URL` for `AchievementFriendsUITests/testOpensOnlyApprovedGroupPhotosWithAnAccessibleViewerAndRejectsUnsafeResponses`. It verifies an approved captioned photo and refusals for redirected, oversized, and incorrectly declared responses.
 
+For composition, run the fixture with `--friends photosend` and set `TEST_RUNNER_MOONFIN_ACHIEVEMENT_FRIENDS_PHOTOSEND_FIXTURE_URL` for `AchievementFriendsUITests/testComposesOnlyTheConfirmedFixturePhotoAndPublishesTheExactCaptionReceipt`. Before running, generate the fixture PNG and add it only to the disposable simulator used by the signed test.
+
+```sh
+python3 -c 'import pathlib,runpy,sys; pathlib.Path(sys.argv[2]).write_bytes(runpy.run_path(sys.argv[1])["PHOTO_COMPOSE_PNG"])' native-apple/Integration/run-achievement-recap-fixture.py /private/tmp/moonfin-compose.png
+xcrun simctl addmedia "$DISPOSABLE_MOONFIN_SIMULATOR" /private/tmp/moonfin-compose.png
+```
+
 For `MoonfinNativeUITests/AchievementStatsUITests`, start independent fixtures with `--stats ready`, `--stats privacy`, `--stats empty`, and `--stats held`. Pass the printed variables with the `TEST_RUNNER_` prefix. The tests check the individual records, hourly chart, permitted aggregates, optional and missing routes, and reopening while a previous record response is held.
 
 For `MoonfinNativeUITests/AchievementShopUITests`, use separate `--shop ready` and `--shop missing` fixtures and prefix their printed variables with `TEST_RUNNER_`. The first serves a disposable score bank and holds one exact power-up purchase until released. The second proves that a missing catalog keeps the loadout available.

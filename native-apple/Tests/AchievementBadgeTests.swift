@@ -1521,6 +1521,106 @@ final class AchievementBadgeTests: XCTestCase {
         XCTAssertTrue(rejected.isEmpty)
     }
 
+    func testPhotoComposerUsesThePinnedMultipartFieldAndNeverUsesADisplayURL() throws {
+        let expected = try AchievementOutgoingPhoto.prepare(Self.photoPNG)
+        let jellyfin = client(.jellyfin)
+        let request = try jellyfin.request(.uploadMessageAttachment(expected))
+        XCTAssertEqual(request.url?.path, "/media/Plugins/AchievementBadges/users/user1/attachments")
+        XCTAssertNil(request.url?.query)
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertFalse(request.httpShouldHandleCookies)
+        XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+        let contentType = try XCTUnwrap(request.value(forHTTPHeaderField: "Content-Type"))
+        XCTAssertTrue(contentType.hasPrefix("multipart/form-data; boundary="))
+        let body = try XCTUnwrap(request.httpBody)
+        XCTAssertNotNil(body.range(of: Data(#"Content-Disposition: form-data; name="file"; filename="photo.png""#.utf8)))
+        XCTAssertNotNil(body.range(of: Data("Content-Type: image/png".utf8)))
+        XCTAssertNotNil(body.range(of: Self.photoPNG))
+        XCTAssertThrowsError(try client(.plex).request(.uploadMessageAttachment(expected)))
+        XCTAssertThrowsError(try AchievementOutgoingPhoto.prepare(Data("<html>Not an image</html>".utf8)))
+        XCTAssertThrowsError(try AchievementOutgoingPhoto.prepare(Data(repeating: 1, count: 8 * 1_048_576 + 1)))
+    }
+
+    @MainActor
+    func testPhotoComposerSendsCaptionAndExactNewUploadReceiptOnlyOnce() async throws {
+        let photo = try AchievementOutgoingPhoto.prepare(Self.photoPNG)
+        let fixture = PhotoCompositionTransport(mode: .sent)
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { try await fixture.read($0) }
+        jellyfin.photoMutationTransport = { try await fixture.write($0) }
+        let (messages, inbox, thread) = try await groupInfoFixture(jellyfin)
+        let state = AchievementMessageDeliveryState()
+        state.setDraft("  Fixture caption  ", for: thread.id)
+        let confirmed = await state.sendPhoto(photo, caption: "Fixture caption", to: thread, inboxID: inbox.id, client: jellyfin,
+                                              messages: messages, whileCurrent: { true })
+        XCTAssertEqual(confirmed?.threadID, thread.id)
+        XCTAssertEqual(confirmed?.senderID, "user1")
+        XCTAssertEqual(confirmed?.text, "Fixture caption")
+        XCTAssertEqual(confirmed?.attachmentID, PhotoCompositionTransport.uploadID)
+        XCTAssertEqual(state.draft(for: thread.id), "")
+        XCTAssertEqual(state.completedPhotoID, photo.id)
+        let writes = await fixture.writes
+        XCTAssertEqual(writes, ["upload", "send"])
+        let repeated = await state.sendPhoto(photo, caption: "", to: thread, inboxID: inbox.id, client: jellyfin,
+                                             messages: messages, whileCurrent: { true })
+        XCTAssertNil(repeated)
+        let after = await fixture.writes
+        XCTAssertEqual(after, writes)
+    }
+
+    @MainActor
+    func testPhotoComposerCanSendAPhotoWithoutACaption() async throws {
+        let photo = try AchievementOutgoingPhoto.prepare(Self.photoPNG)
+        let fixture = PhotoCompositionTransport(mode: .photoOnly)
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { try await fixture.read($0) }
+        jellyfin.photoMutationTransport = { try await fixture.write($0) }
+        let (messages, inbox, thread) = try await groupInfoFixture(jellyfin)
+        let state = AchievementMessageDeliveryState()
+        let confirmed = await state.sendPhoto(photo, caption: "", to: thread, inboxID: inbox.id, client: jellyfin,
+                                              messages: messages, whileCurrent: { true })
+        XCTAssertEqual(confirmed?.text, "")
+        XCTAssertEqual(confirmed?.attachmentID, PhotoCompositionTransport.uploadID)
+        let writes = await fixture.writes
+        XCTAssertEqual(writes, ["upload", "send"])
+    }
+
+    @MainActor
+    func testLostPhotoUploadAndLostMessageNeverRepeatEitherWrite() async throws {
+        for mode in [PhotoCompositionTransport.Mode.lostUpload, .lostSend, .wrongUploadOwner, .invalidUploadID, .wrongMessageAttachment, .membershipChanged] {
+            let fixture = PhotoCompositionTransport(mode: mode)
+            let photo = try AchievementOutgoingPhoto.prepare(Self.photoPNG)
+            var jellyfin = client(.jellyfin)
+            jellyfin.transport = { try await fixture.read($0) }
+            jellyfin.photoMutationTransport = { try await fixture.write($0) }
+            let (messages, inbox, thread) = try await groupInfoFixture(jellyfin)
+            let state = AchievementMessageDeliveryState()
+            let result = await state.sendPhoto(photo, caption: "", to: thread, inboxID: inbox.id, client: jellyfin,
+                                               messages: messages, whileCurrent: { true })
+            XCTAssertNil(result)
+            switch mode {
+            case .lostUpload, .wrongUploadOwner, .invalidUploadID:
+                XCTAssertEqual(state.photoIssue(for: photo, threadID: thread.id), .uploadUnconfirmed)
+            case .lostSend, .wrongMessageAttachment:
+                XCTAssertEqual(state.photoIssue(for: photo, threadID: thread.id), .deliveryUnconfirmed)
+            case .membershipChanged:
+                XCTAssertEqual(state.photoIssue(for: photo, threadID: thread.id), .deliveryStopped)
+            case .sent, .photoOnly:
+                XCTFail("Unexpected fixture mode.")
+            }
+            let retry = await state.sendPhoto(photo, caption: "", to: thread, inboxID: inbox.id, client: jellyfin,
+                                              messages: messages, whileCurrent: { true })
+            XCTAssertNil(retry)
+            let reselected = try AchievementOutgoingPhoto.prepare(Self.photoPNG)
+            let duplicate = await state.sendPhoto(reselected, caption: "", to: thread, inboxID: inbox.id, client: jellyfin,
+                                                  messages: messages, whileCurrent: { true })
+            XCTAssertNil(duplicate)
+            let writes = await fixture.writes
+            XCTAssertEqual(writes, [.lostSend, .wrongMessageAttachment].contains(mode) ? ["upload", "send"] : ["upload"])
+            XCTAssertNil(state.completedPhotoID)
+        }
+    }
+
     fileprivate static let messageThreadsJSON = """
         {"Threads":[{"conversationId":"11111111111111111111111111111111","type":"dm",
          "otherUserId":"dddddddddddddddddddddddddddddddd","otherUserName":"Untrusted Name",
@@ -3018,6 +3118,73 @@ private actor GroupLeaveTransport {
             return Data(#"{"Success":true}"#.utf8)
         default:
             XCTFail("Unexpected route: \(path)")
+            throw MediaServerError.http(404)
+        }
+    }
+}
+
+
+private actor PhotoCompositionTransport {
+    enum Mode { case sent, photoOnly, lostUpload, lostSend, wrongUploadOwner, invalidUploadID, wrongMessageAttachment, membershipChanged }
+    static let uploadID = String(repeating: "e", count: 32)
+    private let mode: Mode
+    private let prefix = "/media/Plugins/AchievementBadges/users/user1"
+    private let groupID = String(repeating: "2", count: 32)
+    private let graceID = String(repeating: "d", count: 32)
+    private(set) var writes: [String] = []
+    private var uploadSize: Int?
+
+    init(mode: Mode) { self.mode = mode }
+
+    func read(_ request: URLRequest) throws -> Data {
+        XCTAssertEqual(request.httpMethod, "GET")
+        let path = try XCTUnwrap(request.url?.path)
+        switch path {
+        case prefix + "/messages/threads":
+            return try JSONSerialization.data(withJSONObject: ["Threads": [["conversationId": groupID, "type": "group",
+                "participants": [["userId": graceID]]]]])
+        case prefix + "/conversations/" + groupID:
+            let stillMember = mode != .membershipChanged || writes.isEmpty
+            return try JSONSerialization.data(withJSONObject: ["Success": true, "Conversation": ["id": groupID,
+                "type": "group", "participantIds": stillMember ? ["user1", graceID] : [graceID]]])
+        case prefix + "/directory":
+            return try JSONSerialization.data(withJSONObject: [["Id": graceID, "Name": "Grace"]])
+        case prefix + "/blocked":
+            return Data(#"{"Blocked":[]}"#.utf8)
+        default:
+            XCTFail("Unexpected read: \(path)")
+            throw MediaServerError.http(404)
+        }
+    }
+
+    func write(_ request: URLRequest) throws -> Data {
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+        XCTAssertNil(request.url?.query)
+        let path = try XCTUnwrap(request.url?.path)
+        let body = try XCTUnwrap(request.httpBody)
+        switch path {
+        case prefix + "/attachments":
+            writes.append("upload")
+            if mode == .lostUpload { throw MediaServerError.http(503) }
+            let payload = try XCTUnwrap(Data(base64Encoded:
+                "iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAIAAAA7ljmRAAAAGElEQVR4nGPYIhcVsM9IKmrfrzsiDDg5ADwyEJlmVNqeAAAAAElFTkSuQmCC"))
+            XCTAssertNotNil(body.range(of: payload))
+            uploadSize = payload.count
+            return try JSONSerialization.data(withJSONObject: ["Success": true, "Attachment": ["id": mode == .invalidUploadID ? "unrelated" : Self.uploadID,
+                "uploadedBy": mode == .wrongUploadOwner ? graceID : "user1", "mimeType": "image/png", "sizeBytes": payload.count]])
+        case prefix + "/conversations/" + groupID + "/messages":
+            writes.append("send")
+            XCTAssertNotNil(uploadSize)
+            let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: String])
+            let text = mode == .sent ? "Fixture caption" : ""
+            XCTAssertEqual(payload, ["Text": text, "AttachmentId": Self.uploadID])
+            if mode == .lostSend { throw MediaServerError.http(503) }
+            return try JSONSerialization.data(withJSONObject: ["Success": true, "Sent": ["id": String(repeating: "7", count: 32),
+                "conversationId": groupID, "fromUserId": "user1", "text": text,
+                "attachmentId": mode == .wrongMessageAttachment ? graceID : Self.uploadID]])
+        default:
+            XCTFail("Unexpected write: \(path)")
             throw MediaServerError.http(404)
         }
     }

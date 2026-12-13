@@ -33,7 +33,8 @@ struct AchievementsClient: Sendable {
         case friendPrivacy, saveFriendPrivacy(Data)
         case blockedUsers, blockUser(String), unblockUser(String)
         case messageThreads, messageConversation(String), messageHistory(String, limit: Int), messageAttachment(String)
-        case messageSend(String, text: String), startDirectConversation(String), createMessageGroup(AchievementGroupDraft)
+        case messageSend(String, text: String), messageSendPhoto(String, text: String, attachmentID: String)
+        case uploadMessageAttachment(AchievementOutgoingPhoto), startDirectConversation(String), createMessageGroup(AchievementGroupDraft)
         case renameMessageGroup(String, title: String), addMessageGroupMember(String, person: String)
         case removeMessageGroupMember(String, person: String), leaveMessageGroup(String)
         case friends, acceptFriend(String), friendDirectory, sendFriend(String), friendCard(String), removeFriend(String)
@@ -53,6 +54,7 @@ struct AchievementsClient: Sendable {
     let server: MediaServer
     var transport: @Sendable (URLRequest) async throws -> Data = MediaServer.sendRequest
     var attachmentTransport: @Sendable (URLRequest) async throws -> CGImage = AchievementPhotoReader.read
+    var photoMutationTransport: @Sendable (URLRequest) async throws -> Data = { try await AchievementsClient.photoMutationData($0) }
     var powerUpMutationTransport: @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse) = MediaServer.response(for:)
 
     func request(_ endpoint: Endpoint) throws -> URLRequest {
@@ -66,6 +68,7 @@ struct AchievementsClient: Sendable {
         var method = "GET"
         var query: [URLQueryItem] = []
         var body: Data?
+        var multipartType: String?
         switch endpoint {
         case .publicConfig: path = root + ["public-config"]
         case .loginPing:
@@ -124,6 +127,22 @@ struct AchievementsClient: Sendable {
         case .messageAttachment(let id):
             guard AchievementChatPhoto.isValidAttachmentID(id) else { throw MediaServerError.invalidURL }
             path = root + ["attachments", id]
+        case .uploadMessageAttachment(let photo):
+            let boundary = "Moonfin-" + UUID().uuidString
+            var form = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(photo.filename)\"\r\n".utf8)
+            form.append(Data("Content-Type: \(photo.mime)\r\n\r\n".utf8))
+            form.append(photo.bytes)
+            form.append(Data("\r\n--\(boundary)--\r\n".utf8))
+            path = user + ["attachments"]
+            method = "POST"
+            body = form
+            multipartType = "multipart/form-data; boundary=\(boundary)"
+        case .messageSendPhoto(let id, let caption, let attachmentID):
+            guard AchievementDirectoryPerson.isValid(id), AchievementDirectoryPerson.isValid(attachmentID),
+                  let text = AchievementPlainText.caption(caption) else { throw MediaServerError.invalidURL }
+            path = user + ["conversations", id, "messages"]
+            method = "POST"
+            body = try JSONEncoder().encode(["Text": text, "AttachmentId": attachmentID])
         case .messageSend(let id, let draft):
             guard AchievementDirectoryPerson.isValid(id), let text = AchievementPlainText.normalized(draft) else {
                 throw MediaServerError.invalidURL
@@ -198,6 +217,13 @@ struct AchievementsClient: Sendable {
         }
         var request = try server.request(path: path, query: query, method: method, body: body)
         request.timeoutInterval = endpoint.isProbe ? 8 : 15
+        if let multipartType { request.setValue(multipartType, forHTTPHeaderField: "Content-Type") }
+        switch endpoint {
+        case .uploadMessageAttachment, .messageSendPhoto:
+            request.httpShouldHandleCookies = false
+            request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        default: break
+        }
         if case .messageAttachment = endpoint {
             request.cachePolicy = .reloadIgnoringLocalCacheData
             request.httpShouldHandleCookies = false
@@ -331,6 +357,74 @@ struct AchievementsClient: Sendable {
     // This route marks the selected conversation's inbound messages read.
     func messageHistory(_ id: String, limit: Int) async -> AchievementConversationMessages? {
         await read(.messageHistory(id, limit: limit), as: AchievementConversationMessages.self)
+    }
+
+    enum AttachmentUploadResult: Sendable {
+        case uploaded(String), refused, uncertain
+    }
+
+    func uploadMessageAttachment(_ photo: AchievementOutgoingPhoto) async -> AttachmentUploadResult {
+        struct Receipt: Decodable {
+            let id: String
+            let uploadedBy: String
+            let mimeType: String
+            let sizeBytes: Int
+        }
+        struct Reply: Decodable {
+            let success: Bool
+            let attachment: Receipt?
+            enum CodingKeys: String, CodingKey { case success = "Success", attachment = "Attachment" }
+        }
+
+        guard !Task.isCancelled, let request = try? request(.uploadMessageAttachment(photo)) else { return .refused }
+        do {
+            let data = try await photoMutationTransport(request)
+            let reply = try JSONDecoder().decode(Reply.self, from: data)
+            guard reply.success else { return .refused }
+            guard let receipt = reply.attachment, AchievementDirectoryPerson.isValid(receipt.id),
+                  AchievementFriendRequest.key(for: receipt.uploadedBy) == AchievementFriendRequest.key(for: server.session.userID),
+                  receipt.mimeType == photo.mime, receipt.sizeBytes == photo.bytes.count else { return .uncertain }
+            return .uploaded(receipt.id)
+        } catch MediaServerError.http(let status) where [400, 401, 403, 404, 413, 415, 422, 429].contains(status) {
+            return .refused
+        } catch {
+            return .uncertain
+        }
+    }
+
+    func sendConversationPhoto(_ caption: String, attachmentID: String, to id: String) async -> AchievementTextDeliveryResult {
+        struct Reply: Decodable {
+            let success: Bool
+            let sent: AchievementConversationMessage?
+            enum CodingKeys: String, CodingKey { case success = "Success", sent = "Sent" }
+        }
+        guard !Task.isCancelled, let text = AchievementPlainText.caption(caption),
+              let request = try? request(.messageSendPhoto(id, text: text, attachmentID: attachmentID)) else { return .refused }
+        do {
+            let data = try await photoMutationTransport(request)
+            let reply = try JSONDecoder().decode(Reply.self, from: data)
+            guard reply.success else { return .refused }
+            guard let sent = reply.sent, sent.threadID == id, sent.text == text, sent.attachmentID == attachmentID,
+                  sent.senderID == AchievementFriendRequest.key(for: server.session.userID) else { return .uncertain }
+            return .sent(sent)
+        } catch MediaServerError.http(let status) where [400, 401, 403, 404, 413, 415, 422, 429].contains(status) {
+            return .refused
+        } catch {
+            return .uncertain
+        }
+    }
+
+    private static func photoMutationData(_ request: URLRequest) async throws -> Data {
+        let (body, response) = try await MediaServer.stream(for: request, allowsRedirects: false)
+        defer { body.task.cancel() }
+        guard response.url == request.url else { throw MediaServerError.invalidResponse }
+        guard response.statusCode == 200 else { throw MediaServerError.http(response.statusCode) }
+        return try await withTaskCancellationHandler {
+            try await MediaServer.readBoundedBody(body, expectedLength: response.expectedContentLength, limit: 65_536,
+                                                  oversizedError: MediaServerError.invalidResponse)
+        } onCancel: {
+            body.task.cancel()
+        }
     }
 
     func sendConversationText(_ draft: String, to id: String) async -> AchievementTextDeliveryResult {
