@@ -34,6 +34,11 @@ struct MoonbaseHomeLayoutSnapshot: Equatable {
     }
 }
 
+struct MoonbaseLinkedRowOrderEntry: Equatable {
+    let row: ExternalHomeRow
+    let receipt: Data
+}
+
 struct MoonbaseHomeSections: Equatable, Sendable {
     struct ImportedRow {
         let row: ExternalHomeRow
@@ -174,6 +179,58 @@ struct MoonbaseHomeSections: Equatable, Sendable {
         var sections = try items()
         sections[candidate.index] = amended
         return (try Self(sections), confirmed)
+    }
+
+    static func reorderRank(_ data: Data, matching row: ExternalHomeRow) -> Int? {
+        guard receipt(data, matches: row), let raw = try? MoonbaseHomeJSON.object(data) else { return nil }
+        let enabled = MoonbaseHomeJSON.value("enabled", in: raw)
+        guard enabled == nil || enabled is NSNull || MoonbaseHomeJSON.boolean("enabled", in: raw) == true else { return nil }
+        return MoonbaseHomeJSON.integer("order", in: raw)
+    }
+
+    fileprivate func reordering(_ proposed: [MoonbaseLinkedRowOrderEntry]) throws -> (layout: Self, receipt: [String: Data]) {
+        let ids = proposed.map { $0.row.moonbaseSectionID.lowercased() }
+        let ranks = proposed.compactMap { Self.reorderRank($0.receipt, matching: $0.row) }.sorted()
+        guard ids.count > 1, Set(ids).count == ids.count, ranks.count == ids.count, Set(ranks).count == ranks.count else {
+            throw MoonbaseHomeSyncError.linkedOrderChanged
+        }
+
+        let named = Dictionary(grouping: try namedItems(), by: \.id)
+        let slots = try ids.map { id -> (index: Int, rank: Int, receipt: Data) in
+            guard let matches = named[id], matches.count == 1, let entry = matches.first,
+                  let rank = MoonbaseHomeJSON.integer("order", in: entry.section) else {
+                throw MoonbaseHomeSyncError.linkedOrderChanged
+            }
+            return (entry.index, rank, try Self.receipt(for: entry.section))
+        }
+        let rankedSlots = slots.sorted { $0.rank < $1.rank }
+        guard rankedSlots.map(\.rank) == ranks else { throw MoonbaseHomeSyncError.linkedOrderChanged }
+
+        var sections = try items()
+        let indices = Set(slots.map(\.index))
+        for (index, section) in sections.enumerated() where !indices.contains(index) {
+            // Flutter defaults a missing order to zero, while native imports
+            // use its array offset. Protect either interpretation of a tie.
+            let order = MoonbaseHomeJSON.integer("order", in: section)
+            guard !ranks.contains(order ?? index), order != nil || !ranks.contains(0) else {
+                throw MoonbaseHomeSyncError.linkedOrderChanged
+            }
+        }
+
+        var updated: [String: Data] = [:]
+        for (entry, slot) in zip(proposed, rankedSlots) {
+            let id = entry.row.moonbaseSectionID.lowercased()
+            var section = try MoonbaseHomeJSON.object(entry.receipt)
+            try MoonbaseHomeJSON.set("order", to: slot.rank, in: &section)
+            sections[slot.index] = section
+            updated[id] = try Self.receipt(for: section)
+        }
+
+        let actual = Dictionary(uniqueKeysWithValues: zip(ids, slots.map(\.receipt)))
+        let previous = Dictionary(uniqueKeysWithValues: zip(ids, proposed.map(\.receipt)))
+        if actual == updated { return (self, updated) }
+        guard actual == previous else { throw MoonbaseHomeSyncError.linkedOrderChanged }
+        return (try Self(sections), updated)
     }
 
     static func receipt(_ data: Data, matches row: ExternalHomeRow) -> Bool {
@@ -600,9 +657,15 @@ struct MoonbaseHomeSettingsClient {
     }
 
     @MainActor
-    private func saveLinkedChange(profile: MoonbaseHomeDeviceProfile, canPublish: () -> Bool,
-                                  update: (MoonbaseHomeSections) throws -> (layout: MoonbaseHomeSections, receipt: Data))
-        async throws -> Data {
+    func saveLinkedRowOrder(_ proposed: [MoonbaseLinkedRowOrderEntry],
+                            profile: MoonbaseHomeDeviceProfile = .current, canPublish: () -> Bool) async throws -> [String: Data] {
+        try await saveLinkedChange(profile: profile, canPublish: canPublish) { try $0.reordering(proposed) }
+    }
+
+    @MainActor
+    private func saveLinkedChange<Receipt>(profile: MoonbaseHomeDeviceProfile, canPublish: () -> Bool,
+                                           update: (MoonbaseHomeSections) throws -> (layout: MoonbaseHomeSections, receipt: Receipt))
+        async throws -> Receipt {
         func checkScope() throws {
             try Task.checkCancellation()
             guard canPublish() else { throw CancellationError() }
@@ -666,13 +729,14 @@ private enum MoonbaseMusicTimeSyncError: LocalizedError {
 }
 
 private enum MoonbaseHomeSyncError: LocalizedError {
-    case changed, rowChanged, linkedRowChanged, unconfirmed, unconfirmedSeasonal
+    case changed, rowChanged, linkedRowChanged, linkedOrderChanged, unconfirmed, unconfirmedSeasonal
 
     var errorDescription: String? {
         switch self {
         case .changed: "The server’s Home layout changed during sync. Try again to use its latest layout."
         case .rowChanged: "The row changed on Moonbase. Cancel its pending removal to keep the server version."
         case .linkedRowChanged: "This row changed on Moonbase. Sync External Rows to review the current version."
+        case .linkedOrderChanged: "The linked rows or their order changed on Moonbase. Sync External Rows to review the current layout."
         case .unconfirmed: "Moonbase couldn’t confirm the changes. Sync again to check its current layout."
         case .unconfirmedSeasonal: "Moonbase couldn’t confirm the seasonal settings."
         }
@@ -701,6 +765,11 @@ enum MoonbaseHomeJSON {
         let keys = object.keys.filter { $0.caseInsensitiveCompare(key) == .orderedSame }
         guard keys.count < 2 else { throw MediaServerError.invalidResponse }
         object[keys.first ?? key] = value
+    }
+
+    fileprivate static func integer(_ key: String, in object: [String: Any]) -> Int? {
+        guard let number = value(key, in: object) as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        return number as? Int
     }
 
     static func positiveRevision(in object: [String: Any]) -> Int64? {

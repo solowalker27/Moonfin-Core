@@ -23,6 +23,8 @@ struct ExternalHomeRowsEditor: View {
     @State private var syncResult: String?
     @State private var syncError: String?
     @State private var confirmsCancelRemovals = false
+    @State private var orderConfirmation: [MoonbaseLinkedRowOrderEntry]?
+    @State private var orderError: String?
 
     private var layout: HomeLayout { HomeLayout(data: layoutData) }
     private var rows: [ExternalHomeRow] { layout.externalRows(accountID: accountID) }
@@ -46,6 +48,12 @@ struct ExternalHomeRowsEditor: View {
                             syncTask = Task { await synchronize(using: feature) }
                         }
                         .accessibilityIdentifier("home.external-rows.sync")
+                        if linkedOrder(using: feature).count > 1 {
+                            Button("Publish Linked Row Order", systemImage: "arrow.up.arrow.down.circle") {
+                                orderConfirmation = linkedOrder(using: feature)
+                            }
+                            .accessibilityIdentifier("home.external-rows.order.publish")
+                        }
                         if syncTask != nil {
                             ProgressView("Syncing External Rows")
                         } else if let syncResult {
@@ -84,6 +92,23 @@ struct ExternalHomeRowsEditor: View {
         } message: {
             Text(syncError ?? "")
         }
+        .alert("Publish Linked Row Order?", isPresented: Binding(get: { orderConfirmation != nil }, set: {
+            if !$0 { orderConfirmation = nil }
+        }), presenting: orderConfirmation) { proposed in
+            Button("Cancel", role: .cancel) {}
+            if let feature {
+                Button("Publish") { syncTask = Task { await publishOrder(proposed, using: feature) } }
+            }
+        } message: { proposed in
+            Text(proposed.map(\.row.title).joined(separator: "\n"))
+        }
+        .alert("Couldn’t Publish Linked Row Order", isPresented: Binding(get: { orderError != nil }, set: {
+            if !$0 { orderError = nil }
+        })) {
+            Button("OK", role: .cancel) { orderError = nil }
+        } message: {
+            Text(orderError ?? "")
+        }
         .confirmationDialog("Stop retrying Moonbase removals?", isPresented: $confirmsCancelRemovals, titleVisibility: .visible) {
             Button("Stop Retrying") {
                 guard accounts.active?.accountID == accountID, kidsModePolicy.allows(.requests) else { return }
@@ -94,6 +119,39 @@ struct ExternalHomeRowsEditor: View {
         } message: {
             Text("If confirmation was interrupted, Moonbase may have already removed a row.")
         }
+    }
+
+    private func linkedOrder(using feature: ExternalHomeRowsFeature) -> [MoonbaseLinkedRowOrderEntry] {
+        guard kidsModePolicy.allows(.requests), feature.supportsSettingsSync,
+              feature.isCurrent(in: accounts, accountID: accountID) else { return [] }
+        return layout.linkedExternalRowOrder(accountID: accountID, companionURL: feature.client.companion?.baseURL)
+    }
+
+    private func publishOrder(_ proposed: [MoonbaseLinkedRowOrderEntry], using feature: ExternalHomeRowsFeature) async {
+        defer { syncTask = nil }
+        guard proposed.count > 1, linkedOrder(using: feature) == proposed else { return }
+        let starting = layoutData
+        syncResult = nil
+        let client = MoonbaseHomeSettingsClient(server: feature.client.server, companion: feature.client.companion)
+        do {
+            let confirmed = try await client.saveLinkedRowOrder(proposed) {
+                kidsModePolicy.allows(.requests) && feature.isCurrent(in: accounts, accountID: accountID) && layoutData == starting
+            }
+            guard !Task.isCancelled, kidsModePolicy.allows(.requests), feature.isCurrent(in: accounts, accountID: accountID),
+                  layoutData == starting else { return }
+            var layout = HomeLayout(data: starting)
+            for entry in proposed {
+                guard let receipt = confirmed[entry.row.moonbaseSectionID.lowercased()],
+                      layout.confirmLinkedExternalRow(entry.row, replacing: entry.row, receipt: receipt, accountID: accountID,
+                                                      companionURL: feature.client.companion?.baseURL) else {
+                    throw ExternalHomeRow.ValidationError.modified
+                }
+            }
+            layoutData = layout.data
+            syncResult = String(localized: "Linked row order published to Moonbase.")
+        } catch where !Task.isCancelled && !(error is CancellationError) && feature.isCurrent(in: accounts, accountID: accountID) {
+            orderError = error.localizedDescription
+        } catch {}
     }
 
     private func synchronize(using feature: ExternalHomeRowsFeature) async {

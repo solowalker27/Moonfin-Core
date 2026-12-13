@@ -840,6 +840,146 @@ final class MoonbaseHomeSettingsTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testLinkedOrderUsesOnlyExactOwnedSlotsAndReconcilesWithoutAnotherPost() async throws {
+        let baseline = try orderEnvelope()
+        let snapshot = try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: baseline, profile: .mobile).sections)
+        let session = session(.jellyfin)
+        var layout = HomeLayout()
+        XCTAssertEqual(layout.importMoonbaseRows(try snapshot.importedRows(owning: snapshot), accountID: session.accountID), 3)
+        let linked = layout.externalRows(accountID: session.accountID)
+        let first = linked[0]
+        let second = linked[1]
+        let disabled = linked[2]
+        let local = try ExternalHomeRow.Draft(title: "Same Name", reference: "77").row()
+        XCTAssertTrue(layout.saveExternalRow(local, replacing: nil, accountID: session.accountID))
+        layout.move(row: second.chart.homeRowID, aheadOf: first.chart.homeRowID,
+                    defaults: [first, second, disabled, local].map { $0.chart.homeRowID }, accountID: session.accountID)
+        let entries = layout.linkedExternalRowOrder(accountID: session.accountID)
+        XCTAssertEqual(entries.map(\.row.id), [second.id, first.id])
+        XCTAssertTrue(layout.linkedExternalRowOrder(accountID: "other").isEmpty)
+
+        let envelope = try MoonbaseHomeJSON.object(baseline)
+        let profile = try XCTUnwrap(envelope["mobile"] as? [String: Any])
+        let old = try XCTUnwrap(profile["homeSections"] as? [[String: Any]])
+        var expected = old
+        expected[1] = old[3]
+        expected[1]["order"] = old[1]["order"]
+        expected[3] = old[1]
+        expected[3]["order"] = old[3]["order"]
+        var stored = baseline
+        var writes = 0
+        let client = MoonbaseHomeSettingsClient(server: MediaServer(session: session), transport: { request in
+            switch request.url?.lastPathComponent {
+            case "Ping":
+                return Data(#"{"installed":true,"settingsSyncEnabled":true}"#.utf8)
+            case "Settings":
+                return stored
+            case "mobile" where request.httpMethod == "POST":
+                writes += 1
+                let body = try MoonbaseHomeJSON.object(XCTUnwrap(request.httpBody))
+                let fields = try XCTUnwrap(body["profile"] as? [String: Any])
+                XCTAssertEqual(body["clientId"] as? String, "moonfin-native-apple")
+                XCTAssertEqual(Set(fields.keys), ["homeSections"])
+                XCTAssertEqual(fields["homeSections"] as? [NSDictionary], expected.map { $0 as NSDictionary })
+                stored = try JSONSerialization.data(withJSONObject: ["lastUpdated": 80, "mobile": fields])
+                return Data(#"{"success":true}"#.utf8)
+            default:
+                throw MediaServerError.invalidResponse
+            }
+        })
+
+        let written = try await client.saveLinkedRowOrder(entries) { true }
+        let repeated = try await client.saveLinkedRowOrder(entries) { true }
+        XCTAssertEqual(repeated, written)
+        XCTAssertEqual(writes, 1)
+        XCTAssertEqual(Set(written.keys), Set([first.moonbaseSectionID.lowercased(), second.moonbaseSectionID.lowercased()]))
+        for entry in entries {
+            let proof = try XCTUnwrap(written[entry.row.moonbaseSectionID.lowercased()])
+            XCTAssertTrue(layout.confirmLinkedExternalRow(entry.row, replacing: entry.row,
+                                                           receipt: proof, accountID: session.accountID))
+        }
+        XCTAssertEqual(layout.linkedExternalRowOrder(accountID: session.accountID).map(\.row.id), [second.id, first.id])
+        XCTAssertEqual(layout.externalRows(accountID: session.accountID).last, local)
+        XCTAssertFalse(layout.isEnabled(row: disabled.chart.homeRowID, accountID: session.accountID))
+    }
+
+    @MainActor
+    func testLinkedOrderDeclinesPartialOrAmbiguousLayoutsAndRetiredScopes() async throws {
+        let baseline = try orderEnvelope()
+        let original = try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: baseline, profile: .mobile).sections)
+        let session = session(.jellyfin)
+        var layout = HomeLayout()
+        let incoming = try original.importedRows(owning: original)
+        XCTAssertEqual(layout.importMoonbaseRows(incoming, accountID: session.accountID), 3)
+        let first = try XCTUnwrap(layout.linkedExternalRowOrder(accountID: session.accountID).first)
+        let second = try XCTUnwrap(layout.linkedExternalRowOrder(accountID: session.accountID).last)
+        let order = [second, first]
+        let duplicate = try orderEnvelope(addingDuplicateIdentity: true)
+        let rankTie = try orderEnvelope(tyingOpaqueOrder: true)
+        let missing = try orderEnvelope(omittingSecond: true)
+        for invalid in [duplicate, rankTie, missing] {
+            let client = MoonbaseHomeSettingsClient(server: MediaServer(session: session), transport: { request in
+                XCTAssertEqual(request.httpMethod, "GET")
+                return request.url?.lastPathComponent == "Ping"
+                    ? Data(#"{"installed":true,"settingsSyncEnabled":true}"#.utf8) : invalid
+            })
+            do {
+                _ = try await client.saveLinkedRowOrder(order) { true }
+                XCTFail("A missing or ambiguous layout reached publication.")
+            } catch { }
+        }
+
+        var reads = 0
+        var active = true
+        let client = MoonbaseHomeSettingsClient(server: MediaServer(session: session), transport: { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            if request.url?.lastPathComponent == "Ping" { return Data(#"{"installed":true,"settingsSyncEnabled":true}"#.utf8) }
+            reads += 1
+            if reads == 2 { active = false }
+            return baseline
+        })
+        do {
+            _ = try await client.saveLinkedRowOrder(order) { active }
+            XCTFail("A retired profile's linked order reached publication.")
+        } catch is CancellationError { }
+        XCTAssertEqual(reads, 2)
+
+        let oldCompanion = URL(string: "https://one.example.test/moonbase")!
+        let newCompanion = URL(string: "https://two.example.test/moonbase")!
+        XCTAssertEqual(layout.importMoonbaseRows(incoming, accountID: "plex", companionURL: oldCompanion), 3)
+        XCTAssertEqual(layout.linkedExternalRowOrder(accountID: "plex", companionURL: oldCompanion).count, 2)
+        XCTAssertTrue(layout.linkedExternalRowOrder(accountID: "plex", companionURL: newCompanion).isEmpty)
+    }
+
+    private func orderEnvelope(addingDuplicateIdentity: Bool = false, tyingOpaqueOrder: Bool = false,
+                               omittingSecond: Bool = false) throws -> Data {
+        var raw = try MoonbaseHomeJSON.object(envelope(revision: 79))
+        var mobile = try XCTUnwrap(raw["mobile"] as? [String: Any])
+        var rows = try XCTUnwrap(mobile["homeSections"] as? [[String: Any]])
+        rows[1]["pluginDisplayText"] = "Same Name"
+        rows[1]["enabled"] = true
+        rows[1]["opaque"] = ["still": [false, "there"]]
+        var second = rows[1]
+        second["pluginSection"] = "Custom_Row_171"
+        second["order"] = 19
+        second["opaque"] = ["different": [NSNull(), 3]]
+        rows.append(["type": "unknown", "pluginDisplayText": "Same Name", "order": tyingOpaqueOrder ? 19 : 13,
+                     "unrelated": ["kept", 12, NSNull()]])
+        if !omittingSecond { rows.append(second) }
+        var disabled = rows[1]
+        disabled["pluginSection"] = "Custom_Row_172"
+        disabled["order"] = 31
+        disabled["enabled"] = false
+        rows.append(disabled)
+        if addingDuplicateIdentity {
+            rows.append(["type": "unknown", "pluginSection": "CUSTOM_ROW_171", "pluginDisplayText": "Same Name", "order": 33])
+        }
+        mobile["homeSections"] = rows
+        raw["mobile"] = mobile
+        return try JSONSerialization.data(withJSONObject: raw)
+    }
+
     private func sectionsAfterAppendingDuplicate(to data: Data) throws -> MoonbaseHomeSections {
         try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: duplicateEnvelope(data), profile: .mobile).sections)
     }

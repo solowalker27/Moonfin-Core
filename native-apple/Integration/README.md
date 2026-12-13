@@ -707,6 +707,10 @@ Run `python3 native-apple/Integration/run-seasonal-home-settings-fixture.py` and
 
 Run `python3 native-apple/Integration/run-home-row-visibility-fixture.py` and pass its printed loopback address as `TEST_RUNNER_MOONFIN_HOME_ROW_VISIBILITY_URL` to `MoonbaseHomeSettingsUITests/testLinkedVisibilityIsLocalUntilExplicitlyPublishedAndCanRecoverReadback`. Pass `--legacy-null` to verify publishing a hidden row from the older default-visible value. Both variants check the exact row, preservation of unrelated settings, and read-only recovery after a lost write confirmation.
 
+## Moonbase linked Home row order
+
+Run `python3 native-apple/Integration/run-home-row-order-fixture.py` and set `TEST_RUNNER_MOONFIN_HOME_ROW_ORDER_URL` to its printed loopback address for `MoonbaseHomeSettingsUITests/testLinkedOrderRemainsLocalUntilConfirmedAndRecoversWithoutASecondPost`. The signed iPhone test moves an exact row locally, confirms the separate publication, and checks that only the participating rows change slots. It verifies recovery with one recorded write.
+
 ## Settings search
 
 Run `SettingsSearchUITests` on a signed iPhone simulator. Set `TEST_RUNNER_MOONFIN_ADMIN_BACKUPS_FIXTURE_URL` to the address printed by `python3 native-apple/Integration/run-admin-backups-fixture.py` to exercise the administrator and viewer profiles. The demo walkthrough covers playback, Home rows, and offline download destinations.

@@ -300,6 +300,19 @@ struct HomeLayout {
         ownedExternalRowReceipt(id, accountID: accountID) != nil
     }
 
+    func linkedExternalRowOrder(accountID: String, companionURL: URL? = nil) -> [MoonbaseLinkedRowOrderEntry] {
+        let local = externalRows(accountID: accountID)
+        let byID = Dictionary(grouping: local, by: \.chart.homeRowID)
+        return rows(defaults: local.map(\.chart.homeRowID), accountID: accountID).compactMap { id in
+            guard let matches = byID[id], matches.count == 1, let row = matches.first,
+                  isEnabled(row: id, accountID: accountID),
+                  accounts[accountID]?.moonbaseExternalRowCompanions?[row.moonbaseSectionID.lowercased()] == companionURL,
+                  let receipt = ownedExternalRowReceipt(row.id, accountID: accountID),
+                  MoonbaseHomeSections.reorderRank(receipt, matching: row) != nil else { return nil }
+            return MoonbaseLinkedRowOrderEntry(row: row, receipt: receipt)
+        }
+    }
+
     mutating func confirmLinkedExternalRow(_ row: ExternalHomeRow, replacing original: ExternalHomeRow,
                                            receipt: Data, accountID: String, companionURL: URL? = nil) -> Bool {
         var linked = row

@@ -779,6 +779,135 @@ final class MoonbaseHomeSettingsUITests: XCTestCase {
         XCTAssertEqual(unpublished.enabled, publishVisible)
     }
 
+    @MainActor
+    func testLinkedOrderRemainsLocalUntilConfirmedAndRecoversWithoutASecondPost() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_HOME_ROW_ORDER_URL"],
+              let base = URL(string: address), base.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the signed Moonbase linked row order fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+        var homeForm: CGRect?
+
+        func tap(_ element: XCUIElement, scrolling: Bool = false, towardTop: Bool = false) {
+            if scrolling {
+                let form: CGRect
+                if let homeForm {
+                    form = homeForm
+                } else {
+                    let collection = app.collectionViews.containing(.switch, identifier: "home.activity.merge").firstMatch
+                    form = collection.exists ? collection.frame : app.frame
+                    homeForm = form
+                }
+                let viewport = form.insetBy(dx: 12, dy: 28)
+                let origin = app.coordinate(withNormalizedOffset: .zero)
+                let x = form.minX + form.width * 0.6 - app.frame.minX
+                let upper = origin.withOffset(CGVector(dx: x, dy: form.minY + form.height * 0.36 - app.frame.minY))
+                let lower = origin.withOffset(CGVector(dx: x, dy: form.minY + form.height * 0.78 - app.frame.minY))
+                for _ in 0..<16 {
+                    if element.exists, viewport.contains(CGPoint(x: element.frame.midX, y: element.frame.midY)) { break }
+                    if towardTop { upper.press(forDuration: 0.08, thenDragTo: lower) }
+                    else { lower.press(forDuration: 0.08, thenDragTo: upper) }
+                }
+            }
+            XCTAssertTrue(element.waitForExistence(timeout: 10), app.debugDescription)
+            element.tap()
+        }
+
+        func arm(_ action: String) async throws {
+            let (_, response) = try await URLSession.shared.data(from: base.appending(path: "fixture/" + action))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        }
+
+        func state() async throws -> LinkedOrderState {
+            let (data, response) = try await URLSession.shared.data(from: base.appending(path: "fixture/state"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(LinkedOrderState.self, from: data)
+        }
+
+        func saved(_ title: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
+        }
+
+        signIn(to: address, in: app)
+        tap(app.buttons["home.options"])
+        tap(app.buttons["Edit Home"])
+        XCTAssertTrue(app.navigationBars["Edit Home"].waitForExistence(timeout: 8), app.debugDescription)
+        let manage = app.buttons["home.external-rows.manage"]
+        tap(manage, scrolling: true)
+        tap(app.buttons["home.external-rows.sync"])
+        XCTAssertTrue(app.staticTexts["Imported 3 rows."].waitForExistence(timeout: 10), app.debugDescription)
+        let alpha = saved("Alpha Picks")
+        let beta = saved("Beta Picks")
+        XCTAssertTrue(alpha.exists && beta.exists, app.debugDescription)
+        let alphaID = try XCTUnwrap(alpha.identifier.split(separator: ".").last)
+        let betaID = try XCTUnwrap(beta.identifier.split(separator: ".").last)
+        let alphaToggleID = "home.row.external-chart:custom:" + alphaID
+        let betaToggleID = "home.row.external-chart:custom:" + betaID
+
+        tap(app.navigationBars["External Rows"].buttons.firstMatch)
+        let moveUp = app.cells.containing(.switch, identifier: betaToggleID).buttons["Move Up"].firstMatch
+        tap(moveUp, scrolling: true)
+        let alphaToggle = app.switches[alphaToggleID]
+        let betaToggle = app.switches[betaToggleID]
+        XCTAssertTrue(alphaToggle.exists && betaToggle.exists, app.debugDescription)
+        XCTAssertLessThan(betaToggle.frame.minY, alphaToggle.frame.minY)
+        let local = try await state()
+        XCTAssertEqual(local.writes, 0)
+        XCTAssertEqual(local.linkedOrder, ["Custom_Row_170", "Custom_Row_171", "Custom_Row_172"])
+        tap(manage, scrolling: true, towardTop: true)
+
+        let publish = app.buttons["home.external-rows.order.publish"]
+        let confirm = app.alerts["Publish Linked Row Order?"]
+        let failed = app.alerts["Couldn’t Publish Linked Row Order"]
+        tap(publish)
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8), app.debugDescription)
+        let preview = confirm.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: "\n")
+        let previewBeta = try XCTUnwrap(preview.range(of: "Beta Picks"))
+        let previewAlpha = try XCTUnwrap(preview.range(of: "Alpha Picks"))
+        XCTAssertLessThan(previewBeta.lowerBound, previewAlpha.lowerBound)
+        XCTAssertFalse(preview.contains("Disabled Picks"))
+        let unconfirmed = try await state()
+        XCTAssertEqual(unconfirmed.writes, 0)
+        try await arm("race")
+        tap(confirm.buttons["Publish"])
+        XCTAssertTrue(failed.waitForExistence(timeout: 8), app.debugDescription)
+        let raced = try await state()
+        XCTAssertEqual(raced.writes, 0)
+        XCTAssertTrue(raced.raced)
+        tap(failed.buttons["OK"])
+
+        try await arm("restore")
+        try await arm("lose-receipt")
+        tap(publish)
+        tap(confirm.buttons["Publish"])
+        XCTAssertTrue(failed.waitForExistence(timeout: 8), app.debugDescription)
+        let interrupted = try await state()
+        XCTAssertEqual(interrupted.writes, 1)
+        XCTAssertTrue(interrupted.lostReceipt)
+        XCTAssertTrue(interrupted.preserved)
+        tap(failed.buttons["OK"])
+
+        tap(publish)
+        tap(confirm.buttons["Publish"])
+        XCTAssertTrue(app.staticTexts["Linked row order published to Moonbase."].waitForExistence(timeout: 8), app.debugDescription)
+        let confirmed = try await state()
+        XCTAssertEqual(confirmed.writes, 1)
+        XCTAssertEqual(confirmed.linkedOrder, ["Custom_Row_171", "Custom_Row_170", "Custom_Row_172"])
+        XCTAssertTrue(confirmed.preserved)
+    }
+
+    private struct LinkedOrderState: Decodable {
+        let writes: Int
+        let linkedOrder: [String]
+        let raced: Bool
+        let lostReceipt: Bool
+        let preserved: Bool
+    }
+
     private struct VisibilityState: Decodable {
         let title: String
         let enabled: Bool?
