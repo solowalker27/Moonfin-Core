@@ -533,3 +533,7 @@ Run `run-live-hls-fixture.py` and set `TEST_RUNNER_MOONFIN_LIVE_HLS_FIXTURE_URL`
 ## Chromecast sender fixture
 
 Run `python3 native-apple/Integration/run-chromecast-fixture.py` and set `TEST_RUNNER_MOONFIN_NATIVE_TRACK_FIXTURE_URL` to the printed URL and `TEST_RUNNER_MOONFIN_TEST_CHROMECAST=1`. Run `NativeMediaTrackUITests/testGoogleCastNegotiatesAndControlsTheExplicitReceiver` in a Debug build. The disposable Jellyfin fixture checks the Cast receiver profile, playable media address, receiver commands, and return to the same local playback session. It also verifies that Jellyfin playback reports belong to the local session. The app uses the loopback test adapter for this case.
+
+Run `python3 native-apple/Integration/run-silo-chromecast-fixture.py --media /path/to/synthetic.mp4` for `SiloPlaybackUITests/testSiloChromecastOwnsItsSourceClockAndPlaybackLease`. Use an MP4 of at least 60 seconds and set `TEST_RUNNER_MOONFIN_SILO_CHROMECAST_FIXTURE_URL` to the printed address. The fixture checks Silo PIN scope, the receiver's token-only media URL, local Stop before remote reports, and the receiver's source-time progress and Stop.
+
+Start a fresh fixture with `MOONFIN_SILO_FIXTURE_REFUSE_LOCAL_STOP=1` and set `TEST_RUNNER_MOONFIN_SILO_CHROMECAST_REFUSAL_FIXTURE_URL` for `SiloPlaybackUITests/testSiloChromecastAbortsOnRefusedLocalStopAndTheTitleCanPlayAgain`. This case verifies that a refused local Stop releases the candidate receiver session without a resume sample and permits starting the title again.

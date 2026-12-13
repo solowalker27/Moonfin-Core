@@ -50,6 +50,16 @@ struct SiloPlaybackCover: View {
 }
 
 private struct SiloPlayerView: View {
+    #if os(iOS)
+    private struct CastSelection: Identifiable {
+        let owner: GoogleCastCoordinator.Selection
+        let profile: SiloClient.ProfileIdentity
+        let fileID: String
+        let occurrence: UUID
+        var id: GoogleCastCoordinator.Selection { owner }
+    }
+    #endif
+
     private struct RemoteSubtitlePresentation: Identifiable {
         let playback: SiloPlaybackSession
         let plan: SiloPlaybackPlan
@@ -112,6 +122,8 @@ private struct SiloPlayerView: View {
     @State private var actionChrome = PlaybackChromeVisibility()
     @State private var transportStatus: AVPlayer.TimeControlStatus = .paused
     @State private var isTimelineDragging = false
+    @State private var castChooser: CastSelection?
+    @State private var casting: CastSelection?
     #endif
     @AppStorage(CaptionAppearance.storageKey) private var captionAppearanceData = Data()
     @Environment(Accounts.self) private var accounts: Accounts?
@@ -209,10 +221,67 @@ private struct SiloPlayerView: View {
         offersVideoSpeed && !voiceOverEnabled && !showEpisodes && remoteSubtitles == nil
             && qualityError == nil && audioError == nil && subtitleError == nil
     }
+
+    private var offersChromecast: Bool {
+        guard GoogleCastCoordinator.shared != nil, !didClose, !isPreparing, !isChangingPlaybackPlan,
+              !isHoldingFrame, errorMessage == nil, playback != nil, activePlan != nil,
+              !player.isExternalPlaybackActive, accounts?.kidsMode.isEnabled != true,
+              case .catalog(let title, _, _, _, _) = presentation else { return false }
+        return title.kind == .movie || title.kind == .episode
+    }
+
+    private var castReceiver: GoogleCastReceiver? {
+        guard let casting, holdsCastSelection(casting) else { return nil }
+        return GoogleCastCoordinator.shared?.receiver(for: casting.owner)
+    }
+
+    private func holdsCastSelection(_ selection: CastSelection) -> Bool {
+        selection.occurrence == occurrenceID && selection.owner.itemID == presentation.id
+            && (castChooser?.id == selection.id || casting?.id == selection.id)
+            && accounts?.kidsMode.isEnabled != true
+    }
+
+    private func selectChromecast() {
+        if let casting, castReceiver != nil {
+            castChooser = casting
+            return
+        }
+        guard offersChromecast, let playback, let plan = activePlan else { return }
+        Task {
+            let profile = await playback.receiverProfile()
+            guard await playback.authorizesReceiverPlayback(), offersChromecast,
+                  activePlan?.subtitleRevision == plan.subtitleRevision, castChooser == nil else { return }
+            let owner = GoogleCastCoordinator.Selection(accountID: client.baseURL.absoluteString + "#" + profile.id,
+                                                        itemID: presentation.id, revision: profile.selection)
+            castChooser = CastSelection(owner: owner, profile: profile, fileID: plan.fileID, occurrence: occurrenceID)
+        }
+    }
+
+    private func startCast(_ receiver: GoogleCastReceiver, selection: CastSelection,
+                           controller: GoogleCastCoordinator) async {
+        guard offersChromecast, holdsCastSelection(selection), let playback, let plan = activePlan,
+              plan.fileID == selection.fileID, case .catalog(let title, _, _, _, _) = presentation else { return }
+        let playerSeconds = player.currentTime().seconds
+        guard playerSeconds.isFinite else { return }
+        let started = await controller.startSilo(receiver, client: client, profile: selection.profile,
+                                                 title: title, fileID: selection.fileID,
+                                                 sourceSeconds: plan.sourcePosition(playerSeconds), owner: selection.owner,
+                                                 isCurrent: { holdsCastSelection(selection) }) {
+            guard holdsCastSelection(selection), self.playback === playback,
+                  activePlan?.subtitleRevision == plan.subtitleRevision,
+                  let stop = close(requireConfirmedStop: true) else { throw CancellationError() }
+            do {
+                try await stop.value
+            } catch where !Task.isCancelled {
+                throw PlaybackFailure("Silo couldn’t finish playback on this device. Open the title again to play here.")
+            }
+        }
+        if started { casting = selection }
+    }
     #endif
 
     var body: some View {
-        ZStack {
+        let localPlayer = ZStack {
             Color.black.ignoresSafeArea()
             videoSurface
                 .ignoresSafeArea()
@@ -434,6 +503,12 @@ private struct SiloPlayerView: View {
                     PlaybackVideoSpeedMenu(options: videoSpeedOptions, speed: videoSpeed, onSelect: selectVideoSpeed)
                         .accessibilityIdentifier("silo.playback.speed")
                 }
+                if offersChromecast {
+                    Button("Chromecast", systemImage: "tv", action: selectChromecast)
+                        .buttonStyle(.glass)
+                        .labelStyle(.iconOnly)
+                        .accessibilityIdentifier("silo.playback.googleCast")
+                }
                 #endif
                 Button("Close Player", systemImage: "xmark") {
                     advanceOperation?.cancel()
@@ -478,7 +553,37 @@ private struct SiloPlayerView: View {
         #if os(tvOS)
         .modifier(TVPlaybackIdleHandling(player: player))
         #endif
-        .task { await open() }
+        #if os(iOS)
+        let presentation = ZStack {
+            if let receiver = castReceiver {
+                GoogleCastPlaybackCover(receiver: receiver, title: self.presentation.title, showControls: selectChromecast)
+            } else {
+                localPlayer
+            }
+        }
+        .sheet(item: $castChooser, onDismiss: {
+            if didClose, casting == nil { dismiss() }
+        }) { selection in
+            if let controller = GoogleCastCoordinator.shared {
+                GoogleCastControls(controller: controller, owner: selection.owner,
+                                   isCurrent: { holdsCastSelection(selection) }, canConnect: { !didClose }) { receiver in
+                    await startCast(receiver, selection: selection, controller: controller)
+                }
+            }
+        }
+        .task(id: casting?.id) {
+            guard let casting, let controller = GoogleCastCoordinator.shared else { return }
+            await controller.observePlayback(for: casting.owner, isCurrent: { holdsCastSelection(casting) })
+            if !Task.isCancelled, self.casting?.id == casting.id {
+                self.casting = nil
+                castChooser = nil
+                dismiss()
+            }
+        }
+        #else
+        let presentation = localPlayer
+        #endif
+        return presentation.task { await open() }
         .task(id: activePlan?.subtitleRevision) { await loadAudioChoices() }
         .task(id: markerPlanID) { await loadMarkers() }
         .task(id: creditNextUpRequest) { await loadCreditNextUp() }
@@ -488,6 +593,11 @@ private struct SiloPlayerView: View {
             Button("Done", role: .cancel) { resolveStillWatching(continueWatching: false) }
         }
         .onDisappear {
+            #if os(iOS)
+            if let casting, let controller = GoogleCastCoordinator.shared {
+                Task { await controller.command(.stop, owner: casting.owner, isCurrent: { true }) }
+            }
+            #endif
             advanceOperation?.cancel()
             clearEpisodePreview()
             close()

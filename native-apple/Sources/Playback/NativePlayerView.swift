@@ -444,7 +444,9 @@ struct NativePlayerView: View {
             }
             .onKeyPress(phases: [.down, .repeat], action: handleKeyboard)
         let playerPresentation = ZStack {
-            if let castReceiver { castingCover(castReceiver) }
+            if let castReceiver {
+                GoogleCastPlaybackCover(receiver: castReceiver, title: session.request.title, showControls: chooseGoogleCastReceiver)
+            }
             else { localPlayerPresentation }
         }
             .onReceive(session.player.publisher(for: \.timeControlStatus).removeDuplicates().receive(on: RunLoop.main)) { status in
@@ -620,26 +622,6 @@ struct NativePlayerView: View {
     private var castReceiver: GoogleCastReceiver? {
         guard let owner = castingSelection, authorizesGoogleCast(owner) else { return nil }
         return GoogleCastCoordinator.shared?.receiver(for: owner)
-    }
-
-    private func castingCover(_ receiver: GoogleCastReceiver) -> some View {
-        VStack(spacing: 16) {
-            Image(systemName: "tv")
-                .font(.largeTitle)
-                .accessibilityHidden(true)
-            Text("Casting to \(receiver.name)")
-                .font(.title2.bold())
-                .accessibilityIdentifier("cast.cover.receiver")
-            Text(session.request.title).foregroundStyle(.secondary)
-            Button("Chromecast Controls", systemImage: "slider.horizontal.3", action: chooseGoogleCastReceiver)
-                .buttonStyle(.borderedProminent)
-                .accessibilityIdentifier("cast.cover.controls")
-        }
-        .multilineTextAlignment(.center)
-        .padding()
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.black.ignoresSafeArea())
-        .foregroundStyle(.white)
     }
 
     private var offersGoogleCast: Bool {

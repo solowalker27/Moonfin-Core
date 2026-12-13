@@ -10,9 +10,15 @@ extension SiloClient {
     }
 
     func startPlayback(_ item: SiloTitle, startSeconds: Double, selectedFileID: String? = nil,
-                       formFactor: String = "phone", forProfile expected: ProfileIdentity? = nil) async throws -> SiloPlaybackSession {
+                       formFactor: String = "phone", forProfile expected: ProfileIdentity? = nil,
+                       chromecast: Bool = false) async throws -> SiloPlaybackSession {
         guard let profile = expected ?? activeProfile else { throw SiloClientError.profileRequired }
         guard activeProfile == profile else { throw CancellationError() }
+        if chromecast {
+            guard item.kind == .movie || item.kind == .episode, selectedFileID != nil else {
+                throw SiloClientError.playbackUnavailable
+            }
+        }
         let versions = try await playbackVersions(item, forProfile: profile)
         guard let defaultVersion = versions.first else { throw SiloClientError.playbackUnavailable }
         let version: SiloFileVersion
@@ -28,7 +34,8 @@ extension SiloClient {
         let source = SiloPlaybackSource(fileID: version.id, catalogTitleID: item.id, seriesID: seriesID,
                                         creditTitleID: creditTitleID, versions: versions,
                                         selectedEdition: version.id != defaultVersion.id)
-        return try await beginPlayback(source, startSeconds: startSeconds, formFactor: formFactor, forProfile: profile)
+        return try await beginPlayback(source, startSeconds: startSeconds, formFactor: formFactor, forProfile: profile,
+                                       chromecast: chromecast)
     }
 
     func startExtraPlayback(_ extraID: String, parent: SiloTitle, forProfile profile: ProfileIdentity,
@@ -41,26 +48,27 @@ extension SiloClient {
     }
 
     private func beginPlayback(_ source: SiloPlaybackSource, startSeconds: Double, formFactor: String,
-                               forProfile profile: ProfileIdentity) async throws -> SiloPlaybackSession {
+                               forProfile profile: ProfileIdentity, chromecast: Bool = false) async throws -> SiloPlaybackSession {
         let capabilities: SiloPlaybackCapabilities = try await decoded(["playback", "capabilities"], forProfile: profile)
         guard capabilities.allowed, capabilities.protocols.contains(3), !capabilities.installationID.isEmpty else {
             throw SiloClientError.playbackUnavailable
         }
-        let pinsEdition = source.selectedEdition && capabilities.features?.contains("fixed_media_file_v1") == true
-        let fixedFileID = pinsEdition || source.catalogTitleID == nil ? source.fileID : nil
+        let pinsEdition = (source.selectedEdition || chromecast) && capabilities.features?.contains("fixed_media_file_v1") == true
+        let fixedFileID = pinsEdition || chromecast || source.catalogTitleID == nil ? source.fileID : nil
         let body = try SiloPlaybackRequest.body(installationID: capabilities.installationID, fileID: source.fileID,
                                                 profileID: profile.id, start: startSeconds, formFactor: formFactor,
-                                                fixedFile: pinsEdition)
+                                                fixedFile: pinsEdition, chromecast: chromecast)
         let response: SiloPlaybackDecision = try await decoded(["playback", "start"], method: "POST", body: body, forProfile: profile)
         guard response.outcome == "playable", let plan = response.plan, let id = response.id ?? plan.id, !id.isEmpty else {
             throw SiloClientError.playbackUnavailable
         }
 
         do {
+            if chromecast, plan.effectiveFileID != source.fileID { throw SiloClientError.playbackUnavailable }
             if let fixedFileID, let effective = plan.effectiveFileID, effective != fixedFileID {
                 throw SiloClientError.playbackUnavailable
             }
-            let media = try playerPlan(plan, sessionID: id, fallbackFileID: source.fileID, forProfile: profile)
+            let media = try playerPlan(plan, sessionID: id, fallbackFileID: source.fileID, forProfile: profile, chromecast: chromecast)
             return SiloPlaybackSession(client: self, plan: media, decision: plan, start: body, sessionID: id,
                                        installationID: capabilities.installationID, profile: profile,
                                        titleID: source.catalogTitleID, seriesID: source.seriesID, creditTitleID: source.creditTitleID,
@@ -77,11 +85,12 @@ extension SiloClient {
     }
 
     fileprivate func playerPlan(_ plan: SiloPlaybackDecision.Plan, sessionID: String, fallbackFileID: String,
-                                forProfile profile: ProfileIdentity) throws -> SiloPlaybackPlan {
-        guard plan.stream.headers?.isEmpty != false, plan.isCompatible else {
+                                forProfile profile: ProfileIdentity, chromecast: Bool = false) throws -> SiloPlaybackPlan {
+        guard plan.stream.headers?.isEmpty != false, chromecast ? plan.chromecastContentType != nil : plan.isCompatible else {
             throw SiloClientError.incompatibleStream
         }
         let url = try streamURL(plan.stream.url, forProfile: profile)
+        if chromecast { try verifyChromecastStream(url, sessionID: sessionID, isHLS: plan.delivery != "original_http") }
         let fileID = plan.effectiveFileID ?? fallbackFileID
         let subtitles = plan.subtitles?.mode == "burn_in" ? [] :
             plan.subtitles?.tracks(client: self, sessionID: sessionID, fileID: fileID) ?? []
@@ -97,6 +106,19 @@ extension SiloClient {
                                 canChangeQuality: canReplan, isHLS: isHLS, supportsServerAudioSelection: isHLS && canReplan,
                                 selectedAudioID: plan.selectedAudioID(for: fileID), subtitles: subtitles, selectedSubtitleID: subtitles.first { $0.id == selected }?.id,
                                 embeddedSubtitles: embedded)
+    }
+
+    private func verifyChromecastStream(_ url: URL, sessionID: String, isHLS: Bool) throws {
+        guard PlaybackHTTP.sameOrigin(url, baseURL), url.user == nil, url.password == nil,
+              let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+              query.filter({ $0.name == "token" && $0.value?.isEmpty == false }).count == 1,
+              query.filter({ $0.name == "token" }).count == 1 else { throw SiloClientError.incompatibleStream }
+        let path = url.path.split(separator: "/").map(String.init)
+        let base = baseURL.path.split(separator: "/").map(String.init) + ["api", "v2"]
+        let validPath = isHLS
+            ? path.starts(with: base + ["playback", "transcode", sessionID]) && url.pathExtension.lowercased() == "m3u8"
+            : path == base + ["stream", sessionID]
+        guard validPath else { throw SiloClientError.incompatibleStream }
     }
 }
 
@@ -198,6 +220,14 @@ actor SiloPlaybackSession {
     func automationScope() async -> String? {
         await client.playbackAutomationScope(for: profile)
     }
+
+    func receiverProfile() -> SiloClient.ProfileIdentity { profile }
+
+    func authorizesReceiverPlayback() async -> Bool {
+        await client.activeProfile == profile && stopping == nil
+    }
+
+    func receiverContentType() -> String? { decision.chromecastContentType }
 
     fileprivate init(client: SiloClient, plan: SiloPlaybackPlan, decision: SiloPlaybackDecision.Plan, start: Data,
                      sessionID: String, installationID: String, profile: SiloClient.ProfileIdentity,
@@ -605,6 +635,19 @@ fileprivate struct SiloPlaybackDecision: Decodable {
             default: return false
             }
         }
+
+        var chromecastContentType: String? {
+            switch delivery {
+            case "original_http":
+                switch stream.container?.lowercased() {
+                case "mp4", "m4v": return "video/mp4"
+                case "webm": return "video/webm"
+                default: return nil
+                }
+            case "server_remux_hls", "server_transcode_hls": return isCompatible ? "application/x-mpegURL" : nil
+            default: return nil
+            }
+        }
     }
 
     let id: String?
@@ -647,36 +690,38 @@ private enum SiloPlaybackRequest {
     }
 
     static func body(installationID: String, fileID: String, profileID: String, start: Double,
-                     formFactor: String, fixedFile: Bool) throws -> Data {
+                     formFactor: String, fixedFile: Bool, chromecast: Bool) throws -> Data {
         // Declare only AVPlayer's baseline support. A server can remux or transcode other sources to HLS.
-        let video = ["h264", "hevc"]
-        let audio = ["aac", "ac3", "eac3", "alac", "mp3"]
-        let direct = ["mp4", "mov", "m4v"]
-        func delivery(containers: [String], supported: Bool) -> [String: Any] {
-            let subtitles = ["embedded_text": false, "sidecar_text": supported, "ass_styling": false,
+        let video = chromecast ? ["h264", "vp8", "vp9"] : ["h264", "hevc"]
+        let audio = chromecast ? ["aac", "mp3", "vorbis", "opus"] : ["aac", "ac3", "eac3", "alac", "mp3"]
+        let direct = chromecast ? ["mp4", "m4v", "webm"] : ["mp4", "mov", "m4v"]
+        func delivery(containers: [String], supported: Bool, video: [String], audio: [String]) -> [String: Any] {
+            let subtitles = ["embedded_text": false, "sidecar_text": supported && !chromecast, "ass_styling": false,
                              "embedded_bitmap": false, "sidecar_bitmap": false, "font_attachments": false]
             return ["enabled": supported, "supported_on_device": supported, "containers": containers,
              "video_codecs": video, "audio_decode_codecs": audio, "audio_passthrough_codecs": [String](),
              "subtitles": subtitles, "features": [String](), "auth_header_refresh": false,
              "validated_claims": [String](), "transformations": [String]()]
         }
-        let codecCapabilities: [String: Any] = [
+        var codecCapabilities: [String: Any] = [
             "video_evidence": "declared", "audio_evidence": "declared", "codecs_video": video,
             "codecs_video_hardware": video, "codecs_audio": audio, "containers": direct, "hdr": false
         ]
+        if chromecast { codecCapabilities["max_resolution"] = "1080p" }
         #if os(tvOS)
         let platform = "tvos"
         #else
         let platform = "ios"
         #endif
         let context: [String: Any] = [
-            "protocol_version": 3, "form_factor": formFactor,
+            "protocol_version": 3, "form_factor": chromecast ? "tv" : formFactor,
             "app_version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown",
-            "device": ["platform": platform, "manufacturer": "Apple"],
+            "device": ["platform": chromecast ? "chromecast" : platform, "manufacturer": chromecast ? "Google" : "Apple"],
             "output": ["display": ["hdr_evidence": "unknown"]],
-            "deliveries": ["original_http": delivery(containers: direct, supported: true),
-                           "progressive": delivery(containers: [], supported: false),
-                           "hls": delivery(containers: ["hls"], supported: true)]
+            "deliveries": ["original_http": delivery(containers: direct, supported: true, video: video, audio: audio),
+                           "progressive": delivery(containers: [], supported: false, video: video, audio: audio),
+                           "hls": delivery(containers: ["hls"], supported: true,
+                                           video: chromecast ? ["h264"] : video, audio: chromecast ? ["aac", "mp3"] : audio)]
         ]
         var fields: [String: Any] = [
             "protocol_version": 3, "client_features": ["playback_plan_v3"], "installation_id": installationID,

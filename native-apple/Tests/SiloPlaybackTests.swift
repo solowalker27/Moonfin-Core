@@ -97,6 +97,45 @@ final class SiloPlaybackTests: XCTestCase {
         XCTAssertEqual(clipped.videoTimelineSeek(0, in: clippedClock), 5)
     }
 
+    func testChromecastRejectsForeignOriginsAndOtherSiloSessionsWithoutReporting() async throws {
+        let foreignOffers = [
+            "https://outside.example/api/v2/playback/transcode/session-1/master.m3u8?st=signed",
+            "/api/v2/playback/transcode/another-session/master.m3u8?st=signed",
+        ]
+        for offer in foreignOffers {
+            let requests = PlaybackRequests()
+            let client = makeClient { request in
+                switch request.url?.path {
+                case "/moon/api/v2/auth/login": return Self.authentication
+                case "/moon/api/v2/playback/capabilities": return Self.capabilities
+                case "/moon/api/v2/playback/start":
+                    let body = try Self.body(request)
+                    let context = try XCTUnwrap(body["client_playback_context"] as? [String: Any])
+                    XCTAssertEqual(context["device"] as? [String: String], ["platform": "chromecast", "manufacturer": "Google"])
+                    return Self.plan(url: offer, effectiveFile: "4598")
+                case "/moon/api/v2/playback/session-1":
+                    XCTAssertEqual(request.httpMethod, "DELETE")
+                    let body = try Self.body(request)
+                    XCTAssertEqual(Set(body.keys), ["installation_id", "stop_id"])
+                    await requests.stop()
+                    return (Data(), 204)
+                default: return try Self.unexpected(request)
+                }
+            }
+            try await open(client)
+            let active = await client.activeProfile
+            let profile = try XCTUnwrap(active)
+            do {
+                _ = try await client.startPlayback(item(), startSeconds: 600, selectedFileID: "4598",
+                                                   forProfile: profile, chromecast: true)
+                XCTFail("An unauthorized stream URL must not be made available to the selected receiver.")
+            } catch SiloClientError.incompatibleStream {}
+            let counts = await requests.counts
+            XCTAssertEqual(counts.progress, 0)
+            XCTAssertEqual(counts.stop, 1)
+        }
+    }
+
     private func timelinePlan(offset: Double, hls: Bool) -> SiloPlaybackPlan {
         SiloPlaybackPlan(url: URL(string: "https://silo.example/video")!, fileID: "file-1", startSeconds: 0,
                          timelineOffset: offset, canChangeQuality: hls, isHLS: hls, supportsServerAudioSelection: false,
@@ -180,10 +219,12 @@ final class SiloPlaybackTests: XCTestCase {
      "deliveries":["original_http","server_remux_hls","server_transcode_hls"]}
     """)
 
-    private static func plan(url: String, delivery: String = "server_transcode_hls", container: String = "hls") -> (Data, Int) {
-        json("""
+    private static func plan(url: String, delivery: String = "server_transcode_hls", container: String = "hls",
+                             effectiveFile: String? = nil) -> (Data, Int) {
+        let file = effectiveFile.map { "\"effective_media_file_id\":\"\($0)\"," } ?? ""
+        return json("""
         {"outcome":"playable","session_id":"session-1","playback_plan":{
-          "delivery":"\(delivery)","stream":{"url":"\(url)","container":"\(container)","headers":{}},
+          \(file) "delivery":"\(delivery)","stream":{"url":"\(url)","container":"\(container)","headers":{}},
           "timeline":{"timeline_offset_seconds":590,"player_start_seconds":6.5}
         }}
         """, status: 201)

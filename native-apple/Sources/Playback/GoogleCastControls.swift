@@ -55,8 +55,40 @@ enum GoogleCastCommand: Equatable, Sendable {
         let id = UUID()
         let owner: Selection
         let receiver: GoogleCastReceiver
-        let server: PlaybackServer
-        let playback: GoogleCastPlayback
+        let lease: Lease
+    }
+
+    @MainActor private enum Lease {
+        case library(PlaybackServer, GoogleCastPlayback)
+        case silo(SiloCastReporting)
+
+        var media: GoogleCastMedia {
+            switch self {
+            case .library(_, let playback): playback.media
+            case .silo(let reporting): reporting.media
+            }
+        }
+
+        var runtime: Double? {
+            if case .library(_, let playback) = self { return playback.stream.runtime }
+            return nil
+        }
+
+        func isAuthorized() async -> Bool {
+            if case .silo(let reporting) = self { return await reporting.session.authorizesReceiverPlayback() }
+            return true
+        }
+
+        func observe(_ progress: GoogleCastProgress) {
+            if case .silo(let reporting) = self { reporting.observe(progress) }
+        }
+
+        func release(position: Double? = nil) async {
+            switch self {
+            case .library(let server, let playback): await server.release(playback.stream)
+            case .silo(let reporting): await reporting.finish(position: position)
+            }
+        }
     }
 
     static let shared: GoogleCastCoordinator? = {
@@ -115,41 +147,76 @@ enum GoogleCastCommand: Equatable, Sendable {
 
     private func refreshPlayback(_ active: Active) async {
         guard !busy, self.active?.id == active.id else { return }
+        if case .silo = active.lease {
+            let authorized = await active.lease.isAuthorized()
+            guard !busy, self.active?.id == active.id else { return }
+            guard authorized else {
+                self.active = nil
+                return
+            }
+        }
         if adapter.connectedReceiverID != active.receiver.id {
             self.active = nil
-            await active.server.release(active.playback.stream)
+            await active.lease.release()
         } else if let current = adapter.progress {
             progress = current
+            active.lease.observe(current)
         }
     }
 
     func start(_ receiver: GoogleCastReceiver, request: PlaybackRequest, time: Double, owner: Selection,
                isCurrent: @escaping @MainActor () -> Bool) async -> Bool {
-        guard isCurrent(), !Task.isCancelled, !busy, active == nil, request.itemID == owner.itemID,
-              request.accountID == owner.accountID, let url = request.serverURL,
+        guard request.itemID == owner.itemID, request.accountID == owner.accountID, let url = request.serverURL else { return false }
+        return await start(receiver, owner: owner, isCurrent: isCurrent, prepare: {
+            let server = self.serverFactory(request, url)
+            return .library(server, try await server.resolveGoogleCast(at: time))
+        })
+    }
+
+    func startSilo(_ receiver: GoogleCastReceiver, client: SiloClient, profile: SiloClient.ProfileIdentity,
+                   title: SiloTitle, fileID: String, sourceSeconds: Double, owner: Selection,
+                   isCurrent: @escaping @MainActor () -> Bool, releaseLocal: () async throws -> Void) async -> Bool {
+        guard owner.itemID == title.id, owner.revision == profile.selection else { return false }
+        return await start(receiver, owner: owner, isCurrent: isCurrent, prepare: {
+            let session = try await client.startPlayback(title, startSeconds: sourceSeconds, selectedFileID: fileID,
+                                                         forProfile: profile, chromecast: true)
+            guard let contentType = await session.receiverContentType() else {
+                try? await session.stop(playerSeconds: nil)
+                throw SiloClientError.incompatibleStream
+            }
+            let media = GoogleCastMedia(url: session.plan.url, contentType: contentType, title: title.title,
+                                        position: session.plan.startSeconds)
+            return .silo(SiloCastReporting(session: session, media: media))
+        }, releaseLocal: releaseLocal)
+    }
+
+    private func start(_ receiver: GoogleCastReceiver, owner: Selection, isCurrent: @escaping @MainActor () -> Bool,
+                       prepare: () async throws -> Lease, releaseLocal: () async throws -> Void = {}) async -> Bool {
+        guard isCurrent(), !Task.isCancelled, !busy, active == nil,
               adapter.receivers.contains(where: { $0.id == receiver.id }) else { return false }
         busy = true
         defer { busy = false }
         failure = nil
-        let server = serverFactory(request, url)
-        var opened: GoogleCastPlayback?
+        var opened: Lease?
+        var loaded = false
         do {
-            let playback = try await server.resolveGoogleCast(at: time)
-            opened = playback
-            guard isCurrent(), !Task.isCancelled else { throw CancellationError() }
+            let lease = try await prepare()
+            opened = lease
+            guard await lease.isAuthorized(), isCurrent(), !Task.isCancelled else { throw CancellationError() }
             guard adapter.receivers.contains(where: { $0.id == receiver.id }) else {
                 throw PlaybackFailure("The selected Chromecast receiver is no longer available.")
             }
-            try await adapter.load(playback.media, receiver: receiver, isCurrent: isCurrent)
-            guard isCurrent(), !Task.isCancelled else {
-                try? await adapter.command(.stop, receiver: receiver)
-                throw CancellationError()
-            }
-            active = Active(owner: owner, receiver: receiver, server: server, playback: playback)
-            progress = adapter.progress ?? GoogleCastProgress(playing: true, position: playback.media.position)
+            try await adapter.load(lease.media, receiver: receiver, isCurrent: isCurrent)
+            loaded = true
+            guard await lease.isAuthorized(), isCurrent(), !Task.isCancelled else { throw CancellationError() }
+            try await releaseLocal()
+            guard await lease.isAuthorized(), isCurrent(), !Task.isCancelled else { throw CancellationError() }
+            active = Active(owner: owner, receiver: receiver, lease: lease)
+            progress = adapter.progress ?? GoogleCastProgress(playing: true, position: lease.media.position)
             return true
         } catch {
-            if let opened { await server.release(opened.stream) }
+            if loaded { try? await adapter.command(.stop, receiver: receiver) }
+            if let opened { await opened.release() }
             if isCurrent(), !Task.isCancelled, !(error is CancellationError) { failure = error.localizedDescription }
             return false
         }
@@ -162,7 +229,7 @@ enum GoogleCastCommand: Equatable, Sendable {
         switch action {
         case .seek(let position):
             let bounded = position.isFinite ? max(0, position) : 0
-            allowed = .seek(min(bounded, active.playback.stream.runtime ?? bounded))
+            allowed = .seek(min(bounded, active.lease.runtime ?? bounded))
         case .volume(let value):
             guard let volume = GoogleCastSound.normalized(value), adapter.progress?.sound != nil else { return }
             allowed = .volume(volume)
@@ -174,29 +241,89 @@ enum GoogleCastCommand: Equatable, Sendable {
         }
         busy = true
         defer { busy = false }
+        guard await active.lease.isAuthorized(), isCurrent(), !Task.isCancelled,
+              self.active?.id == active.id, adapter.connectedReceiverID == active.receiver.id else { return }
         failure = nil
         do {
+            let receiverPosition = adapter.progress?.position
             try await adapter.command(allowed, receiver: active.receiver)
             if case .stop = action {
+                if case .library = active.lease { self.active = nil }
+                await active.lease.release(position: receiverPosition)
                 self.active = nil
-                await active.server.release(active.playback.stream)
             } else if isCurrent(), !Task.isCancelled, let current = adapter.progress {
                 progress = current
+                active.lease.observe(current)
             }
         } catch where isCurrent() && !Task.isCancelled { failure = error.localizedDescription }
         catch {}
     }
 }
 
+@MainActor private final class SiloCastReporting {
+    let session: SiloPlaybackSession
+    let media: GoogleCastMedia
+    private var lastPosition: Double?
+    private var lastSample: ContinuousClock.Instant?
+    private var pending: Task<Void, Never>?
+    private var isFinished = false
+
+    init(session: SiloPlaybackSession, media: GoogleCastMedia) {
+        self.session = session
+        self.media = media
+    }
+
+    func observe(_ progress: GoogleCastProgress) {
+        guard !isFinished, progress.position.isFinite, progress.position >= 0 else { return }
+        lastPosition = progress.position
+        let now = ContinuousClock().now
+        guard pending == nil, lastSample.map({ now - $0 >= .seconds(10) }) ?? true else { return }
+        lastSample = now
+        pending = Task {
+            defer { pending = nil }
+            guard await session.authorizesReceiverPlayback() else { return }
+            try? await session.progress(playerSeconds: progress.position, paused: !progress.playing, timeout: 5)
+        }
+    }
+
+    func finish(position: Double?) async {
+        guard !isFinished else { return }
+        isFinished = true
+        await pending?.value
+        try? await session.stop(playerSeconds: position ?? lastPosition)
+    }
+}
+
 struct GoogleCastControls: View {
     let controller: GoogleCastCoordinator
     let owner: GoogleCastCoordinator.Selection
-    let input: () -> (PlaybackRequest, Double)
     let isCurrent: @MainActor () -> Bool
-    let onCast: () -> Void
+    let canConnect: @MainActor () -> Bool
+    let connect: @MainActor (GoogleCastReceiver) async -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var operation: Task<Void, Never>?
     @State private var volumeDraft: Double?
+
+    init(controller: GoogleCastCoordinator, owner: GoogleCastCoordinator.Selection,
+         input: @escaping () -> (PlaybackRequest, Double), isCurrent: @escaping @MainActor () -> Bool,
+         onCast: @escaping () -> Void) {
+        self.init(controller: controller, owner: owner, isCurrent: isCurrent) { receiver in
+            let (request, position) = input()
+            if await controller.start(receiver, request: request, time: position, owner: owner, isCurrent: isCurrent) {
+                onCast()
+            }
+        }
+    }
+
+    init(controller: GoogleCastCoordinator, owner: GoogleCastCoordinator.Selection,
+         isCurrent: @escaping @MainActor () -> Bool, canConnect: @escaping @MainActor () -> Bool = { true },
+         connect: @escaping @MainActor (GoogleCastReceiver) async -> Void) {
+        self.controller = controller
+        self.owner = owner
+        self.isCurrent = isCurrent
+        self.canConnect = canConnect
+        self.connect = connect
+    }
 
     var body: some View {
         NavigationStack {
@@ -233,13 +360,10 @@ struct GoogleCastControls: View {
             if controller.receivers.isEmpty { ProgressView("Looking for Chromecast Receivers…") }
             ForEach(controller.receivers) { receiver in
                 Button {
-                    guard operation == nil, isCurrent() else { return }
-                    let (request, position) = input()
+                    guard operation == nil, isCurrent(), canConnect() else { return }
                     operation = Task {
                         defer { operation = nil }
-                        if await controller.start(receiver, request: request, time: position, owner: owner, isCurrent: isCurrent) {
-                            onCast()
-                        }
+                        await connect(receiver)
                     }
                 } label: {
                     VStack(alignment: .leading) {
@@ -247,7 +371,7 @@ struct GoogleCastControls: View {
                         if let model = receiver.model, !model.isEmpty { Text(model).font(.caption).foregroundStyle(.secondary) }
                     }
                 }
-                .disabled(controller.busy)
+                .disabled(controller.busy || !canConnect())
                 .accessibilityIdentifier("cast.receiver.\(receiver.id)")
             }
             if controller.busy { ProgressView("Connecting…") }
@@ -315,6 +439,30 @@ struct GoogleCastControls: View {
             defer { operation = nil }
             await controller.command(action, owner: owner, isCurrent: isCurrent)
         }
+    }
+}
+
+struct GoogleCastPlaybackCover: View {
+    let receiver: GoogleCastReceiver
+    let title: String
+    let showControls: () -> Void
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "tv").font(.largeTitle).accessibilityHidden(true)
+            Text("Casting to \(receiver.name)")
+                .font(.title2.bold())
+                .accessibilityIdentifier("cast.cover.receiver")
+            Text(title).foregroundStyle(.secondary)
+            Button("Chromecast Controls", systemImage: "slider.horizontal.3", action: showControls)
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("cast.cover.controls")
+        }
+        .multilineTextAlignment(.center)
+        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black.ignoresSafeArea())
+        .foregroundStyle(.white)
     }
 }
 

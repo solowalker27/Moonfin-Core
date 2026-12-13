@@ -7,6 +7,140 @@ import UIKit
 
 final class SiloPlaybackUITests: XCTestCase {
     @MainActor
+    func testSiloChromecastOwnsItsSourceClockAndPlaybackLease() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_CHROMECAST_FIXTURE_URL"],
+              let address = URL(string: input), address.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated Silo Chromecast fixture.")
+        }
+        continueAfterFailure = false
+        let app = signIntoCredentialFixture(at: address, castFixture: address)
+        tap(app.buttons["silo.library.1"])
+        tap(app.buttons["silo.title.movie-fixture"])
+        tap(app.buttons["silo.play"])
+        XCTAssertTrue(app.buttons["silo.playback.close"].waitForExistence(timeout: 10))
+        let cast = app.buttons["silo.playback.googleCast"]
+        if !cast.waitForExistence(timeout: 4) || !cast.isHittable {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.6)).tap()
+        }
+        XCTAssertTrue(cast.waitForExistence(timeout: 8), "An authorized Silo title needs a Chromecast destination.")
+
+        struct Receipt: Decodable {
+            struct Start: Decodable {
+                let position: Double
+                let file: String
+                let receiver: Bool
+            }
+            struct Report: Decodable {
+                let session: String
+                let event: String
+                let position: Double
+                let paused: Bool
+                let sequence: Int
+            }
+            struct Command: Decodable {
+                let command: String
+                let position: Double?
+            }
+            let starts: [Start]
+            let commands: [Command]
+            let reports: [Report]
+            let reads: Int
+        }
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/silo-cast-receipt"))
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        tap(cast)
+        let offered = try await receipt()
+        XCTAssertEqual(offered.starts.map(\.receiver), [false])
+        tap(app.buttons["cast.receiver.fixture-receiver"])
+        XCTAssertTrue(app.staticTexts["Casting to Fixture Receiver"].waitForExistence(timeout: 15))
+        tap(app.buttons["Done"])
+        XCTAssertTrue(app.staticTexts["cast.cover.receiver"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["silo.playback.close"].exists)
+        tap(app.buttons["cast.cover.controls"])
+        tap(app.buttons["cast.forward"])
+        tap(app.buttons["cast.pause"])
+
+        var current = try await receipt()
+        for _ in 0..<20 where !current.reports.contains(where: { $0.session == "fixture-cast-session" && $0.paused }) {
+            try await Task.sleep(for: .milliseconds(700))
+            current = try await receipt()
+        }
+        let paused = try XCTUnwrap(current.reports.last { $0.session == "fixture-cast-session" && $0.paused })
+        let receiverSeek = try XCTUnwrap(current.commands.first { $0.command == "seek" }?.position)
+        XCTAssertEqual(paused.position, receiverSeek + 40, accuracy: 0.01)
+        XCTAssertEqual(current.starts.map(\.file), ["fixture-file", "fixture-file"])
+        XCTAssertEqual(current.starts.map(\.receiver), [false, true])
+        XCTAssertGreaterThan(current.reads, 0)
+        XCTAssertGreaterThanOrEqual(current.starts[1].position, 60)
+        tap(app.buttons["cast.stop"])
+        XCTAssertTrue(app.buttons["silo.play"].waitForExistence(timeout: 12), app.debugDescription)
+        let stopped = try await receipt()
+        let stops = stopped.reports.filter { $0.event == "stop" }
+        XCTAssertEqual(stops.map(\.session), ["fixture-session", "fixture-cast-session"])
+        let final = try XCTUnwrap(stops.last)
+        XCTAssertGreaterThan(final.sequence, paused.sequence)
+        XCTAssertEqual(final.position, paused.position, accuracy: 0.01)
+        XCTAssertEqual(stopped.commands.map(\.command), ["seek", "pause", "stop"])
+    }
+
+    @MainActor
+    func testSiloChromecastAbortsOnRefusedLocalStopAndTheTitleCanPlayAgain() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_CHROMECAST_REFUSAL_FIXTURE_URL"],
+              let address = URL(string: input), address.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated Silo Chromecast Stop refusal fixture.")
+        }
+        continueAfterFailure = false
+        let app = signIntoCredentialFixture(at: address, castFixture: address)
+        tap(app.buttons["silo.library.1"])
+        tap(app.buttons["silo.title.movie-fixture"])
+        tap(app.buttons["silo.play"])
+        XCTAssertTrue(app.buttons["silo.playback.close"].waitForExistence(timeout: 10))
+        let cast = app.buttons["silo.playback.googleCast"]
+        if !cast.waitForExistence(timeout: 4) || !cast.isHittable {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.6)).tap()
+        }
+        tap(cast)
+        tap(app.buttons["cast.receiver.fixture-receiver"])
+        let failure = app.staticTexts["Silo couldn’t finish playback on this device. Open the title again to play here."]
+        XCTAssertTrue(failure.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["Casting to Fixture Receiver"].exists)
+
+        struct Receipt: Decodable {
+            struct Start: Decodable { let session: String }
+            struct Report: Decodable { let session: String }
+            struct Command: Decodable { let command: String }
+            let refusedStops: Int
+            let abortedReceiverStops: Int
+            let starts: [Start]
+            let reports: [Report]
+            let commands: [Command]
+        }
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/silo-cast-receipt"))
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        let aborted = try await receipt()
+        XCTAssertEqual(aborted.refusedStops, 1)
+        XCTAssertEqual(aborted.abortedReceiverStops, 1)
+        XCTAssertEqual(aborted.commands.map(\.command), ["stop"])
+        XCTAssertFalse(aborted.reports.contains { $0.session == "fixture-cast-session" })
+        tap(app.buttons["Done"])
+        let play = app.buttons["silo.play"]
+        XCTAssertTrue(play.waitForExistence(timeout: 12), app.debugDescription)
+        tap(play)
+        XCTAssertTrue(app.buttons["silo.playback.close"].waitForExistence(timeout: 12), app.debugDescription)
+        var reopened = try await receipt()
+        for _ in 0..<12 where reopened.starts.count < 3 {
+            try await Task.sleep(for: .milliseconds(500))
+            reopened = try await receipt()
+        }
+        XCTAssertEqual(reopened.starts.map(\.session), ["fixture-session", "fixture-cast-session", "fixture-reopened-session"])
+        tap(app.buttons["silo.playback.close"])
+    }
+
+    @MainActor
     func testSignsInWithHouseholdPINAndPlaysFromTheLibrary() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let input = environment["MOONFIN_SILO_FIXTURE_URL"], let address = URL(string: input) else {
@@ -3185,9 +3319,10 @@ final class SiloPlaybackUITests: XCTestCase {
     }
 
     @MainActor
-    private func signIntoCredentialFixture(at address: URL, additionalArguments: [String] = []) -> XCUIApplication {
+    private func signIntoCredentialFixture(at address: URL, additionalArguments: [String] = [], castFixture: URL? = nil) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"] + additionalArguments
+        if let castFixture { app.launchEnvironment["MOONFIN_CHROMECAST_FIXTURE_URL"] = castFixture.absoluteString }
         app.launch()
         let connect = app.descendants(matching: .any)["login.silo"].firstMatch
         for _ in 0..<22 {

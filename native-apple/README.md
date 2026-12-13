@@ -29,4 +29,6 @@ With XcodeGen and CocoaPods installed, run `bash native-apple/Integration/prepar
 
 In the Cast-enabled build, open the Chromecast button during Jellyfin or Emby video playback and choose a receiver. Moonfin pauses playback on the device and shows a casting screen where you can reopen the receiver’s play, pause, seek, stop, volume, and mute controls. Stopping the cast reveals the same paused video. The receiver uses its own network connection to reach the media server.
 
+Chromecast is also available during Silo movie and episode playback. Moonfin starts a receiver session for the current edition and ends the session on the device. Silo saves the receiver’s position on the title’s timeline. Stopping the cast returns to the title.
+
 See [feature coverage and verification](PARITY.md) for the Swift tests translated from Flutter and parity gaps. The [live Jellyfin runner](Integration/README.md) provisions a disposable server and exercises real EDL playback.
