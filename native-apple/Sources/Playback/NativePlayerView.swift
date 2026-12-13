@@ -361,6 +361,12 @@ struct NativePlayerView: View {
                                  including: usesPictureInPictureSurface ? .all : .none)
             #endif
         }
+        #if os(iOS)
+        .overlay {
+            VideoPlaybackTimelineOverlay(session: session, isVisible: showsVideoTimeline,
+                                         onInteraction: playerSurfaceInteracted)
+        }
+        #endif
         .overlay(alignment: .bottomTrailing) { playbackMarkerOverlay }
         .overlay(alignment: .bottom) {
             if let syncPlay {
@@ -663,6 +669,12 @@ struct NativePlayerView: View {
     }
 
     private var showsPlayerActions: Bool { keepsPlayerActionsVisible || actionChrome.isVisible }
+
+    private var showsVideoTimeline: Bool {
+        usesPictureInPictureSurface && !session.request.isLive && !session.isLoading && !session.isFinished
+            && session.prompt == nil && session.request.cinemaPreroll == nil
+            && showsPlayerActions && !showsPrimarySubtitleDelay
+    }
 
     private var canHidePlayerActions: Bool {
         !keepsPlayerActionsVisible && !isTransportDragging && transportStatus == .playing

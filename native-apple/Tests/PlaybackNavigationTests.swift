@@ -196,5 +196,82 @@ final class PlaybackNavigationTests: XCTestCase {
         await session.stop()
         XCTAssertGreaterThanOrEqual(position, 6.95)
         XCTAssertLessThan(position, 8)
+        let clock = VideoPlaybackTimeClock(position: position.rounded(), duration: 16, rate: 1, now: Date(),
+                                           locale: Locale(identifier: "en_GB"))
+        XCTAssertEqual(clock.label(for: .elapsed), .text("0:07"))
+        XCTAssertEqual(clock.label(for: .timeRemaining), .text("-0:09"))
+    }
+
+    // test/util/playback_time_label_test.dart and PlaybackTimeLayout defaults.
+    func testVideoTimeSlotsPreserveFlutterDefaultsAndFormatEveryValue() {
+        let layout = VideoPlaybackTimeLayout()
+        XCTAssertFalse(layout.isEnabled)
+        XCTAssertEqual([layout[.aboveLeft], layout[.aboveCenter], layout[.aboveRight]], [.none, .none, .endsAt])
+        XCTAssertEqual([layout[.belowLeft], layout[.belowCenter], layout[.belowRight]], [.elapsed, .none, .totalDuration])
+
+        let now = Date(timeIntervalSince1970: 84_600)
+        let timeZone = TimeZone(secondsFromGMT: 0)!
+        let clock = VideoPlaybackTimeClock(position: 2_530, duration: 7_113, rate: 2, now: now,
+                                           locale: Locale(identifier: "en_GB"), timeZone: timeZone)
+        XCTAssertNil(clock.label(for: .none))
+        XCTAssertEqual(clock.label(for: .elapsed), .text("42:10"))
+        XCTAssertEqual(clock.label(for: .totalDuration), .text("1:58:33"))
+        XCTAssertEqual(clock.label(for: .timeRemaining), .text("-1:16:23"))
+        XCTAssertEqual(clock.label(for: .endsAt), .endsAt("00:08"))
+        XCTAssertEqual(clock.label(for: .time), .text("23:30"))
+
+        let localClock = VideoPlaybackTimeClock(position: 2_530, duration: 7_113, rate: 1, now: now,
+                                                locale: Locale(identifier: "en_US"), timeZone: timeZone)
+        guard case .text(let wallTime) = localClock.label(for: .time),
+              case .endsAt(let endTime) = localClock.label(for: .endsAt) else {
+            return XCTFail("Expected the wall clock and estimated end labels")
+        }
+        XCTAssertEqual(wallTime.split(whereSeparator: \.isWhitespace).joined(separator: " "), "11:30 PM")
+        XCTAssertEqual(endTime.split(whereSeparator: \.isWhitespace).joined(separator: " "), "12:46 AM")
+    }
+
+    func testVideoTimeSlotsHandleUnknownFinishedAndInvalidSpeed() {
+        let now = Date(timeIntervalSince1970: 84_600)
+        let locale = Locale(identifier: "en_GB")
+        let timeZone = TimeZone(secondsFromGMT: 0)!
+        let unknown = VideoPlaybackTimeClock(position: 1.9, duration: nil, rate: .nan, now: now,
+                                             locale: locale, timeZone: timeZone)
+        XCTAssertEqual(unknown.label(for: .elapsed), .text("0:01"))
+        for slot: VideoPlaybackTimeSlot in [.totalDuration, .timeRemaining, .endsAt] {
+            XCTAssertEqual(unknown.label(for: slot), .text("0:00"))
+        }
+
+        let finished = VideoPlaybackTimeClock(position: 181, duration: 180, rate: 1, now: now,
+                                              locale: locale, timeZone: timeZone)
+        XCTAssertEqual(finished.label(for: .timeRemaining), .text("-0:00"))
+        XCTAssertEqual(finished.label(for: .endsAt), .text("3:00"))
+        let invalidSpeed = VideoPlaybackTimeClock(position: 0, duration: 180, rate: 0, now: now,
+                                                  locale: locale, timeZone: timeZone)
+        XCTAssertEqual(invalidSpeed.label(for: .endsAt), .endsAt("23:33"))
+    }
+
+    func testVideoTimeLayoutsPreserveOtherProfilesAndDecodePartialSettings() {
+        let existing = Data("""
+        {"existing":{"enabled":"true","aboveCenter":"time","belowRight":"futureSlot"},
+         "second":{"aboveLeft":"elapsed","futurePosition":"futureMode"}}
+        """.utf8)
+        var prefs = VideoPlaybackTimePreferences(data: existing)
+        let initial = prefs.layout(for: "existing")
+        XCTAssertTrue(initial.isEnabled)
+        XCTAssertEqual(initial[.aboveCenter], .time)
+        XCTAssertEqual(initial[.belowRight], .totalDuration)
+        XCTAssertFalse(prefs.layout(for: "second").isEnabled)
+        XCTAssertEqual(prefs.layout(for: "second")[.aboveLeft], .elapsed)
+        XCTAssertEqual(prefs.layout(for: nil), VideoPlaybackTimeLayout())
+        XCTAssertEqual(VideoPlaybackTimePreferences(data: Data([0xff])).layout(for: "existing"), VideoPlaybackTimeLayout())
+
+        var custom = initial
+        custom[.aboveCenter] = .none
+        custom[.belowRight] = .timeRemaining
+        prefs.set(custom, for: "existing")
+        let restored = VideoPlaybackTimePreferences(data: prefs.data)
+        XCTAssertEqual(restored.layout(for: "existing"), custom)
+        XCTAssertEqual(restored.layout(for: "second"), prefs.layout(for: "second"))
+        XCTAssertTrue(String(decoding: prefs.data, as: UTF8.self).contains("futurePosition"))
     }
 }

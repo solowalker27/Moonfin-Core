@@ -367,6 +367,12 @@ struct MoonfinSettingsView: View {
             return AnyView(focusedSettings("Account", anchor: anchor) { accountSettings })
         case .appearance, .personalRating:
             return AnyView(focusedSettings("Appearance", anchor: anchor) { appearanceSettings })
+        case .videoTimeline:
+            #if os(iOS)
+            return AnyView(VideoPlaybackTimeSettingsView(accounts: accounts, accountID: accounts.active?.accountID ?? "demo"))
+            #else
+            return AnyView(EmptyView())
+            #endif
         case .playback, .musicPlaybackTime, .cinemaMode, .edl, .nextUpTimeout, .nextAirDate:
             return AnyView(focusedSettings("Playback", anchor: anchor) { playbackSettings })
         case .family: return AnyView(focusedSettings("Family", anchor: anchor) { familySettings })
@@ -687,6 +693,12 @@ struct MoonfinSettingsView: View {
             .id("skip-forward")
             #if os(iOS)
             if let accountID = accounts.active?.accountID ?? (demo ? "demo" : nil) {
+                NavigationLink {
+                    VideoPlaybackTimeSettingsView(accounts: accounts, accountID: accountID)
+                } label: {
+                    Label("Video Timeline", systemImage: "slider.horizontal.3")
+                }
+                .accessibilityIdentifier("settings.playback.videoTimeline")
                 MusicPlaybackTimePicker(accounts: accounts, accountID: accountID)
                     .id("music-playback-time")
             }

@@ -37,6 +37,7 @@ final class PlaybackChromeUITests: XCTestCase {
     func testPausingNativeVideoKeepsTheMoonfinCloseActionAvailable() {
         continueAfterFailure = false
         let app = openVideo()
+        XCTAssertFalse(app.sliders["playback.videoTimeline.slider"].exists)
         app.typeKey(" ", modifierFlags: [])
         let nativePlay = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", "Play", "detail.play")).firstMatch
         tapVideo(in: app)
@@ -50,9 +51,135 @@ final class PlaybackChromeUITests: XCTestCase {
         XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 5), app.debugDescription)
     }
 
+    func testSupplementalVideoTimelineSeeksAndSharesNativeChromeAcrossOrientations() throws {
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        device.orientation = .portrait
+        defer { device.orientation = .portrait }
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "-resumePlayback", "NO"]
+        app.launch()
+        let bottomTab = app.tabBars.buttons["Settings"].firstMatch
+        let settings = bottomTab.exists ? bottomTab : app.buttons["Settings"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 8), app.debugDescription)
+        settings.tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 8))
+        search.tap()
+        search.typeText("video timeline")
+        let result = app.buttons["settings.search.result.video-timeline"]
+        XCTAssertTrue(result.waitForExistence(timeout: 8), app.debugDescription)
+        result.tap()
+        XCTAssertTrue(app.navigationBars["Video Timeline"].waitForExistence(timeout: 8))
+
+        let enable = app.switches["settings.videoTimeline.enabled"]
+        XCTAssertTrue(enable.waitForExistence(timeout: 8), app.debugDescription)
+        let switchControl = enable.switches.firstMatch
+        if enable.value as? String != "1" { (switchControl.exists ? switchControl : enable).tap() }
+        let center = app.buttons["settings.videoTimeline.aboveCenter"]
+        XCTAssertTrue(center.waitForExistence(timeout: 8), app.debugDescription)
+        center.tap()
+        app.buttons["Time"].firstMatch.tap()
+        let right = app.buttons["settings.videoTimeline.belowRight"]
+        for _ in 0..<5 where !right.isHittable { app.swipeUp() }
+        XCTAssertTrue(right.isHittable, app.debugDescription)
+        right.tap()
+        app.buttons["Time remaining"].firstMatch.tap()
+        app.terminate()
+
+        openVideo(in: app)
+        let slider = app.sliders["playback.videoTimeline.slider"]
+        let nativePause = app.buttons["Pause"].firstMatch
+        let nativePlay = app.buttons["Play"].firstMatch
+        let nativeSlider = app.sliders.matching(
+            NSPredicate(format: "identifier != %@", "playback.videoTimeline.slider")
+        ).firstMatch
+        let elapsed = app.staticTexts["playback.videoTimeline.belowLeft"]
+        let clock = app.staticTexts["playback.videoTimeline.aboveCenter"]
+        let endsAt = app.staticTexts["playback.videoTimeline.aboveRight"]
+        let remaining = app.staticTexts["playback.videoTimeline.belowRight"]
+        tapVideo(in: app)
+        XCTAssertTrue(nativePause.waitForExistence(timeout: 4), app.debugDescription)
+        nativePause.tap()
+        XCTAssertTrue(nativePlay.waitForExistence(timeout: 4), app.debugDescription)
+
+        func verifyLayout(_ orientation: String) {
+            XCTAssertTrue(slider.waitForExistence(timeout: 4), app.debugDescription)
+            for label in [clock, endsAt, elapsed, remaining] {
+                XCTAssertTrue(label.exists, app.debugDescription)
+            }
+            XCTAssertTrue(slider.isHittable)
+            XCTAssertTrue(nativePlay.isHittable)
+            XCTAssertTrue(nativeSlider.isHittable, app.debugDescription)
+            let card = [clock, endsAt, elapsed, remaining].reduce(slider.frame) { $0.union($1.frame) }
+                .insetBy(dx: -16, dy: -10)
+            let nativeTransport = nativePlay.frame.insetBy(dx: -130, dy: 0)
+            XCTAssertFalse(card.intersects(nativeTransport), "Timeline overlaps the native transport.")
+            XCTAssertFalse(card.intersects(nativeSlider.frame), "Timeline overlaps the native scrubber.")
+            XCTAssertLessThan(clock.frame.maxY, slider.frame.midY)
+            XCTAssertLessThan(endsAt.frame.maxY, slider.frame.midY)
+            XCTAssertGreaterThan(elapsed.frame.minY, slider.frame.midY)
+            XCTAssertGreaterThan(remaining.frame.minY, slider.frame.midY)
+            XCTAssertLessThan(elapsed.frame.midX, clock.frame.midX)
+            XCTAssertLessThan(clock.frame.midX, remaining.frame.midX)
+            let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            screenshot.name = "Video Timeline \(orientation)"
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
+        }
+
+        verifyLayout("portrait")
+        let original = try XCTUnwrap(Int(elapsed.label.split(separator: ":").last ?? ""))
+        slider.adjust(toNormalizedSliderPosition: 0.65)
+        let seek = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard let seconds = Int(elapsed.label.split(separator: ":").last ?? "") else { return false }
+            return seconds > original + 4 && seconds >= 9 && seconds <= 14
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [seek], timeout: 5), .completed, app.debugDescription)
+        XCTAssertTrue(remaining.label.hasPrefix("-0:"), remaining.label)
+
+        device.orientation = .landscapeLeft
+        let landscape = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            app.frame.width > app.frame.height
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [landscape], timeout: 5), .completed)
+        verifyLayout("landscape")
+        device.orientation = .portrait
+        let portrait = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            app.frame.width < app.frame.height
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [portrait], timeout: 5), .completed)
+        XCTAssertTrue(nativePlay.isHittable, app.debugDescription)
+        // Seek back while paused so the 18-second demo remains in flight through the idle window.
+        nativeSlider.adjust(toNormalizedSliderPosition: 0.15)
+        let stockSeek = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard let seconds = Int(elapsed.label.split(separator: ":").last ?? "") else { return false }
+            return seconds < 6
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [stockSeek], timeout: 5), .completed, app.debugDescription)
+        nativePlay.tap()
+
+        let idle = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !slider.exists && !nativePause.exists
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [idle], timeout: 8), .completed, app.debugDescription)
+        tapVideo(in: app)
+        XCTAssertTrue(slider.waitForExistence(timeout: 3), app.debugDescription)
+        XCTAssertTrue(nativePause.waitForExistence(timeout: 3), app.debugDescription)
+        let close = app.buttons["playback-close"]
+        XCTAssertTrue(close.isHittable)
+        tapClose(in: app, frame: close.frame)
+        XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 5), app.debugDescription)
+    }
+
     private func openVideo() -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--demo", "-resumePlayback", "NO"]
+        openVideo(in: app)
+        return app
+    }
+
+    private func openVideo(in app: XCUIApplication) {
         app.launch()
         let featured = app.buttons["The Silent Coast"].firstMatch
         XCTAssertTrue(featured.waitForExistence(timeout: 10), app.debugDescription)
@@ -61,7 +188,6 @@ final class PlaybackChromeUITests: XCTestCase {
         XCTAssertTrue(play.waitForExistence(timeout: 10), app.debugDescription)
         play.tap()
         XCTAssertTrue(app.buttons["playback.information.open"].waitForExistence(timeout: 5), app.debugDescription)
-        return app
     }
 
     private func tapVideo(in app: XCUIApplication) {

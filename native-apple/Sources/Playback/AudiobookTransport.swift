@@ -40,7 +40,7 @@ enum MusicPlaybackTimeDisplay: String, CaseIterable, Identifiable {
     }
 
     func trailing(position: Double, duration: Double?, rate: Double, now: Date, locale: Locale,
-                  timeZone: TimeZone = .current) -> Label {
+                  timeZone: TimeZone = .current, clockFormat: Date.FormatStyle? = nil) -> Label {
         guard let duration, duration.isFinite, duration > 0 else { return .duration("0:00") }
         let total = Self.duration(duration)
         let remaining = max(0, duration - (position.isFinite ? max(0, position) : 0))
@@ -54,7 +54,7 @@ enum MusicPlaybackTimeDisplay: String, CaseIterable, Identifiable {
             let wait = (remaining / speed * 1_000).rounded() / 1_000
             guard wait.isFinite, wait > 0 else { return .duration(total) }
             let time = now.addingTimeInterval(wait)
-            let style = Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, timeZone: timeZone)
+            let style = clockFormat ?? Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, timeZone: timeZone)
             return .endsAt(time.formatted(style))
         }
     }
