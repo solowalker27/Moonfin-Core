@@ -89,8 +89,9 @@ final class PlaybackChromeUITests: XCTestCase {
 
         openVideo(in: app)
         let slider = app.sliders["playback.videoTimeline.slider"]
-        let nativePause = app.buttons["Pause"].firstMatch
-        let nativePlay = app.buttons["Play"].firstMatch
+        let nativeTransport = app.buttons.matching(NSPredicate(format: "identifier == %@", "Play/Pause"))
+        let nativePause = nativeTransport.matching(NSPredicate(format: "label == %@", "Pause")).firstMatch
+        let nativePlay = nativeTransport.matching(NSPredicate(format: "label == %@", "Play")).firstMatch
         let nativeSlider = app.sliders.matching(
             NSPredicate(format: "identifier != %@", "playback.videoTimeline.slider")
         ).firstMatch
@@ -98,10 +99,7 @@ final class PlaybackChromeUITests: XCTestCase {
         let clock = app.staticTexts["playback.videoTimeline.aboveCenter"]
         let endsAt = app.staticTexts["playback.videoTimeline.aboveRight"]
         let remaining = app.staticTexts["playback.videoTimeline.belowRight"]
-        tapVideo(in: app)
-        XCTAssertTrue(nativePause.waitForExistence(timeout: 4), app.debugDescription)
-        nativePause.tap()
-        XCTAssertTrue(nativePlay.waitForExistence(timeout: 4), app.debugDescription)
+        tapNativeTransport(nativePause, until: nativePlay, in: app)
 
         func verifyLayout(_ orientation: String) {
             XCTAssertTrue(slider.waitForExistence(timeout: 4), app.debugDescription)
@@ -129,6 +127,14 @@ final class PlaybackChromeUITests: XCTestCase {
         }
 
         verifyLayout("portrait")
+        if let initial = Int(elapsed.label.split(separator: ":").last ?? ""), initial >= 5 {
+            nativeSlider.adjust(toNormalizedSliderPosition: 0.1)
+            let rewound = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard let seconds = Int(elapsed.label.split(separator: ":").last ?? "") else { return false }
+                return seconds < 5
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [rewound], timeout: 5), .completed, app.debugDescription)
+        }
         let original = try XCTUnwrap(Int(elapsed.label.split(separator: ":").last ?? ""))
         slider.adjust(toNormalizedSliderPosition: 0.65)
         let seek = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -157,7 +163,7 @@ final class PlaybackChromeUITests: XCTestCase {
             return seconds < 6
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [stockSeek], timeout: 5), .completed, app.debugDescription)
-        nativePlay.tap()
+        tapNativeTransport(nativePlay, until: nativePause, in: app)
 
         let idle = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             !slider.exists && !nativePause.exists
@@ -174,7 +180,7 @@ final class PlaybackChromeUITests: XCTestCase {
 
     private func openVideo() -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["--demo", "-resumePlayback", "NO"]
+        app.launchArguments = ["--demo", "-resumePlayback", "NO", "-videoPlaybackTimeLayoutByProfile", "{}"]
         openVideo(in: app)
         return app
     }
@@ -188,6 +194,29 @@ final class PlaybackChromeUITests: XCTestCase {
         XCTAssertTrue(play.waitForExistence(timeout: 10), app.debugDescription)
         play.tap()
         XCTAssertTrue(app.buttons["playback.information.open"].waitForExistence(timeout: 5), app.debugDescription)
+    }
+
+    private func tapNativeTransport(_ control: XCUIElement, until changed: XCUIElement, in app: XCUIApplication) {
+        let viewport = app.frame
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        for _ in 0..<3 {
+            if changed.exists && changed.isHittable { return }
+            if !control.exists {
+                tapVideo(in: app)
+                if changed.exists && changed.isHittable { return }
+            }
+            guard control.exists else { continue }
+            // AVKit’s accessibility lookup can try to scroll transport whose hit point has already faded.
+            let frame = control.frame
+            let center = CGPoint(x: frame.midX, y: frame.midY)
+            guard !frame.isEmpty, viewport.contains(center) else { continue }
+            origin.withOffset(CGVector(dx: center.x - viewport.minX, dy: center.y - viewport.minY)).tap()
+            let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                changed.exists && changed.isHittable
+            }, object: nil)
+            if XCTWaiter.wait(for: [visible], timeout: 2) == .completed { return }
+        }
+        XCTFail("Could not activate \(control) and reveal \(changed). " + app.debugDescription)
     }
 
     private func tapVideo(in app: XCUIApplication) {
