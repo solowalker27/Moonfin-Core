@@ -138,6 +138,7 @@ targets:
     platform: tvOS
     sources:
       - Tests/LiveTVChannelPickerTests.swift
+      - Tests/SiloTVChapterFixtureTests.swift
       - Tests/NativeGameControllerStartTests.swift
       - Tests/NativeGameControllerPresetTests.swift
       - Tests/ScreensaverTests.swift

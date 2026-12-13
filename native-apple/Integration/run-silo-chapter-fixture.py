@@ -28,6 +28,12 @@ CHAPTERS = {
 
 
 class ChapterFixture(EMBEDDED["EmbeddedFixture"]):
+    def has_profile(self):
+        if self.server.apple_tv:
+            return (self.has_account() and self.headers.get("X-Profile-Id") == "fixture-family"
+                    and self.headers.get("X-Profile-Token") is None)
+        return super().has_profile()
+
     def profile_title(self):
         title = super().profile_title()
         return {**title, "versions": [{**version, "chapters": CHAPTERS["fixture-file"]}
@@ -35,6 +41,8 @@ class ChapterFixture(EMBEDDED["EmbeddedFixture"]):
 
     def do_GET(self):
         route = urlsplit(self.path)
+        if self.server.apple_tv and route.path == "/api/v2/profiles" and self.has_account():
+            return self.json({"items": [{"id": "fixture-family", "name": "Family", "has_pin": False, "is_primary": True}]})
         if self.server.storyboards:
             if self.server.capture_device and route.path == "/fixture/storyboards/captures":
                 with self.server.state_lock:
@@ -71,8 +79,12 @@ class ChapterFixture(EMBEDDED["EmbeddedFixture"]):
             with self.server.state_lock:
                 self.server.chapter_reads.append(ALTERNATE)
             title = self.profile_title()
+            chapters = CHAPTERS[ALTERNATE]
+            if self.server.apple_tv:
+                chapters = [*chapters, {"title": "Before the stream window", "start_seconds": 70},
+                            {"title": "Alternate opening", "start_seconds": OFFSET + 4}]
             return self.json({**title, "versions": [
-                {"file_id": ALTERNATE, "resolution": "720p", "chapters": CHAPTERS[ALTERNATE]},
+                {"file_id": ALTERNATE, "resolution": "720p", "chapters": chapters},
                 *title["versions"],
             ]})
         return super().do_GET()
@@ -169,6 +181,10 @@ class ChapterFixture(EMBEDDED["EmbeddedFixture"]):
             if path.endswith("/start"):
                 if body.get("file_id") != "fixture-file" or body.get("protocol_version") != 3:
                     return self.json({"code": "wrong_file"}, 422)
+                if self.server.apple_tv:
+                    context = body.get("client_playback_context", {})
+                    if context.get("form_factor") != "tv" or context.get("device", {}).get("platform") != "tvos":
+                        return self.json({"code": "wrong_apple_tv_playback_context"}, 422)
                 self.server.opened_files.append(body["file_id"])
                 self.server.media_revisions.clear()
                 self.server.chapter_reads.clear()
@@ -179,8 +195,8 @@ class ChapterFixture(EMBEDDED["EmbeddedFixture"]):
                 self.server.captures.clear()
                 self.server.capture_epoch += 1
                 self.server.rejected_sprites = 0
-                self.server.chapter_revision = 0
-                return self.send_chapter_plan(0, OFFSET, 201)
+                self.server.chapter_revision = 1 if self.server.apple_tv else 0
+                return self.send_chapter_plan(self.server.chapter_revision, OFFSET + 4 * self.server.chapter_revision, 201)
             position = body.get("position_seconds", 0)
             if (revision != 0 or body.get("operation") != "quality_change" or not 105 <= position < 135
                     or body.get("failed_plan_id") != "chapter-plan-0" or body.get("plan_attempt_key") != "chapter-key-0"):
@@ -326,6 +342,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--storyboards", action="store_true")
     mode.add_argument("--local-reanchor", action="store_true")
+    mode.add_argument("--apple-tv", action="store_true")
     parser.add_argument("--filmstrip", action="store_true", help="Use distinct adjacent tiles across two sheets per edition")
     parser.add_argument("--capture-device", help="Simulator to capture during a held inline storyboard drag")
     parser.add_argument("--capture-without-artwork", action="store_true", help="Capture on an explicit test cue without a sprite request")
@@ -367,6 +384,7 @@ def main():
             fixture.local_subtitle_reads = []
             fixture.local_stops = []
             fixture.local_broken_reads = 0
+            fixture.apple_tv = arguments.apple_tv
             fixture.storyboards = arguments.storyboards
             fixture.filmstrip = arguments.filmstrip
             fixture.storyboard_reads = []
@@ -393,7 +411,9 @@ def main():
                     ALTERNATE: (sheet((10, 10, 240), (10, 10, 240)),),
                 }
             variable = "MOONFIN_SILO_CHAPTERS_FIXTURE_URL"
-            if arguments.capture_without_artwork:
+            if arguments.apple_tv:
+                variable = "MOONFIN_SILO_TV_CHAPTER_FIXTURE_URL"
+            elif arguments.capture_without_artwork:
                 variable = "MOONFIN_SILO_STORYBOARD_DISABLED_FIXTURE_URL"
             elif arguments.capture_device and arguments.filmstrip:
                 variable = "MOONFIN_SILO_STORYBOARD_STRIP_FIXTURE_URL"
