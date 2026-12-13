@@ -435,9 +435,14 @@ final class MoonbaseHomeSettingsUITests: XCTestCase {
 
         func tap(_ element: XCUIElement, scrolling: Bool = false) {
             if scrolling {
-                let viewport = app.frame.insetBy(dx: 18, dy: 140)
-                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.60, dy: 0.78))
-                let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.60, dy: 0.41))
+                let form = app.collectionViews.containing(.switch, identifier: "home.activity.merge").firstMatch
+                let bounds = form.exists ? form.frame : app.frame
+                let viewport = bounds.insetBy(dx: 18, dy: 28)
+                let origin = app.coordinate(withNormalizedOffset: .zero)
+                let x = bounds.minX - app.frame.minX + bounds.width * 0.60
+                let y = bounds.minY - app.frame.minY
+                let start = origin.withOffset(CGVector(dx: x, dy: y + bounds.height * 0.78))
+                let end = origin.withOffset(CGVector(dx: x, dy: y + bounds.height * 0.41))
                 for _ in 0..<12 {
                     if element.exists, viewport.contains(CGPoint(x: element.frame.midX, y: element.frame.midY)) { break }
                     start.press(forDuration: 0.08, thenDragTo: end)
