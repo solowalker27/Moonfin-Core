@@ -3,11 +3,12 @@ import ImageIO
 import SwiftUI
 
 enum AdministrationConfigurationEdit: Sendable {
-    case string(String), bool(Bool), integer(Int), decimal(Double), omit
+    case string(String), strings([String]), bool(Bool), integer(Int), decimal(Double), omit
 
     fileprivate var value: Any? {
         switch self {
         case .string(let text): text
+        case .strings(let entries): entries
         case .bool(let enabled): enabled
         case .integer(let number): number
         case .decimal(let number): number

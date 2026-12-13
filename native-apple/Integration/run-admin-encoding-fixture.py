@@ -84,6 +84,22 @@ class JellyfinEncoding(EncodingFixture, BRANDING["JellyfinBrandingFixture"]):
         self.encoding["MaxMuxingQueueSize"] = 4096
 
 
+class JellyfinHardwareEncoding(JellyfinEncoding):
+    encoding = {
+        **JellyfinEncoding.encoding,
+        "HardwareAccelerationType": "vaapi",
+        "VaapiDevice": "/dev/dri/renderD128",
+        "HardwareDecodingCodecs": ["h264", "vc1", "mpeg1video", "future-codec"],
+        "EnableHardwareEncoding": False,
+        "EnableIntelLowPowerH264HwEncoder": True,
+        "EnableEnhancedNvdecDecoder": False,
+    }
+
+    def change_other_field(self):
+        super().change_other_field()
+        self.encoding["QsvDevice"] = "concurrent-device"
+
+
 class EmbyEncoding(EncodingFixture, BRANDING["EmbyBrandingFixture"]):
     encoding = {
         "EnableHevcEncoding": False,
@@ -102,8 +118,11 @@ class EmbyEncoding(EncodingFixture, BRANDING["EmbyBrandingFixture"]):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--emby", action="store_true")
-    fixture = EmbyEncoding if parser.parse_args().emby else JellyfinEncoding
+    provider = parser.add_mutually_exclusive_group()
+    provider.add_argument("--emby", action="store_true")
+    provider.add_argument("--hardware", action="store_true")
+    args = parser.parse_args()
+    fixture = EmbyEncoding if args.emby else JellyfinHardwareEncoding if args.hardware else JellyfinEncoding
     with ThreadingHTTPServer(("127.0.0.1", 0), fixture) as server:
         print(f"MOONFIN_ADMIN_ENCODING_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}{fixture.prefix}", flush=True)
         server.serve_forever()

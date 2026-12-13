@@ -1581,6 +1581,155 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testJellyfinHardwareModesExposeTheExactSourceCodecAndControlMatrix() {
+        typealias Mode = AdministrationJellyfinHardwareMode
+        let expected: [Mode: [String]] = [
+            .none: [],
+            .amf: ["h264", "hevc", "mpeg2video", "vc1", "vp8", "vp9", "av1"],
+            .nvenc: ["h264", "hevc", "mpeg2video", "mpeg4", "vc1", "vp8", "vp9", "av1"],
+            .qsv: ["h264", "hevc", "mpeg2video", "vc1", "vp8", "vp9", "av1"],
+            .vaapi: ["h264", "hevc", "mpeg2video", "mpeg4", "vc1", "vp8", "vp9", "av1"],
+            .rkmpp: ["h264", "hevc", "mpeg1video", "mpeg2video", "mpeg4", "vp8", "vp9", "av1"],
+            .videotoolbox: ["h264", "hevc", "vp8", "vp9", "av1"],
+            .v4l2m2m: ["h264"],
+        ]
+        XCTAssertEqual(Set(Mode.allCases), Set(expected.keys))
+        for (mode, codecs) in expected {
+            XCTAssertEqual(mode.codecs.map(\.rawValue), codecs, mode.rawValue)
+            XCTAssertEqual(mode.fields.contains(.hardwareEncoding), mode != .none)
+            XCTAssertEqual(mode.fields.contains(.hardwareDecodingCodecs), !codecs.isEmpty)
+            XCTAssertEqual(mode.fields.contains(.vaapiDevice), mode == .vaapi)
+            XCTAssertEqual(mode.fields.contains(.qsvDevice), mode == .qsv)
+            XCTAssertEqual(mode.fields.contains(.enhancedNvdec), mode == .nvenc)
+            XCTAssertEqual(mode.fields.contains(.preferNativeDecoder), mode == .qsv)
+            for field: AdministrationEncodingField in [.hevc10Bit, .vp910Bit] {
+                XCTAssertEqual(mode.fields.contains(field), [.amf, .nvenc, .qsv, .vaapi, .rkmpp].contains(mode))
+            }
+            for field: AdministrationEncodingField in [.hevcRext10Bit, .hevcRext12Bit] {
+                XCTAssertEqual(mode.fields.contains(field), [.nvenc, .qsv, .vaapi].contains(mode))
+            }
+            for field: AdministrationEncodingField in [.h264LowPower, .hevcLowPower] {
+                XCTAssertEqual(mode.fields.contains(field), [.qsv, .vaapi].contains(mode))
+            }
+        }
+        let original = ["h264", "vc1", "mpeg1video", "future-codec"]
+        XCTAssertEqual(Mode.nvenc.projectedCodecs(original: original, draft: ["vc1", "mpeg4"]),
+                       ["vc1", "mpeg1video", "future-codec", "mpeg4"])
+        XCTAssertEqual(Mode.v4l2m2m.projectedCodecs(original: original, draft: ["h264", "mpeg4"]),
+                       original)
+    }
+
+    func testJellyfinHardwareEncodesEditsOnlyForTheSelectedTypeAndPreservesHiddenValues() async throws {
+        let path = "/media/System/Configuration/encoding"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            XCTAssertNil(request.url?.query)
+            if request.httpMethod == "GET" { try Self.assertReadRequest(request) }
+            let paths = await trace.record(request)
+            switch request.url?.path {
+            case "/media/Users/Me": return Self.adminPolicy
+            case path where request.httpMethod == "GET":
+                let reads = paths.filter { $0 == "GET \(path)" }.count
+                let values: [String: Any] = [
+                    "HardwareAccelerationType": "vaapi",
+                    "VaapiDevice": "/dev/dri/renderD128",
+                    "QsvDevice": reads == 1 ? "" : "new-unrelated-device",
+                    "HardwareDecodingCodecs": ["h264", "vc1", "mpeg1video", "future-codec"],
+                    "EnableIntelLowPowerH264HwEncoder": true,
+                    "EnableEnhancedNvdecDecoder": false,
+                    "Unsupported": ["futureValue": NSNull()],
+                ]
+                return try JSONSerialization.data(withJSONObject: values)
+            case path where request.httpMethod == "POST":
+                XCTAssertEqual(request.cachePolicy, .reloadIgnoringLocalCacheData)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("authenticated-token") == true)
+                return Data()
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let original = try await client.encodingConfiguration()
+        XCTAssertEqual(original.text(.hardwareAcceleration), "vaapi")
+        XCTAssertEqual(original.text(.vaapiDevice), "/dev/dri/renderD128")
+        XCTAssertEqual(original.text(.qsvDevice), "")
+        XCTAssertEqual(original.hardwareCodecs, ["h264", "vc1", "mpeg1video", "future-codec"])
+
+        for invalid: [AdministrationEncodingField: AdministrationConfigurationEdit] in [
+            [.hardwareAcceleration: .string("unknown")],
+            [.hardwareAcceleration: .string("nvenc"), .qsvDevice: .string("cross-device")],
+            [.hardwareAcceleration: .string("nvenc"), .hardwareDecodingCodecs: .strings(["vc1", "mpeg4"])],
+            [.hardwareAcceleration: .string("nvenc"), .hardwareDecodingCodecs: .strings(["vc1", "mpeg1video", "future-codec", "another-unknown"])],
+        ] {
+            do {
+                _ = try await client.saveEncodingConfiguration(invalid, from: original)
+                XCTFail("A hidden or unknown hardware edit must never reach the configuration endpoint.")
+            } catch AdministrationConfigurationError.unsupported {}
+        }
+        let beforeSave = await trace.paths
+        XCTAssertEqual(beforeSave, ["GET /media/Users/Me", "GET \(path)"])
+        let saved = try await client.saveEncodingConfiguration([
+            .hardwareAcceleration: .string("nvenc"),
+            .hardwareDecodingCodecs: .strings(["vc1", "mpeg1video", "future-codec", "mpeg4"]),
+            .enhancedNvdec: .bool(true), .hardwareEncoding: .bool(true),
+        ], from: original)
+        XCTAssertEqual(saved.text(.hardwareAcceleration), "nvenc")
+        XCTAssertEqual(saved.text(.qsvDevice), "new-unrelated-device")
+        let requests = await trace.paths
+        XCTAssertEqual(requests, ["GET /media/Users/Me", "GET \(path)", "GET /media/Users/Me",
+                                   "GET \(path)", "GET /media/Users/Me", "POST \(path)"])
+        let posts = await trace.posts
+        XCTAssertEqual(posts.count, 1)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(posts.first)) as? [String: Any])
+        XCTAssertEqual(body["HardwareDecodingCodecs"] as? [String], ["vc1", "mpeg1video", "future-codec", "mpeg4"])
+        XCTAssertEqual(body["HardwareAccelerationType"] as? String, "nvenc")
+        XCTAssertEqual(body["EnableEnhancedNvdecDecoder"] as? Bool, true)
+        XCTAssertEqual(body["EnableHardwareEncoding"] as? Bool, true)
+        XCTAssertEqual(body["VaapiDevice"] as? String, "/dev/dri/renderD128")
+        XCTAssertEqual(body["EnableIntelLowPowerH264HwEncoder"] as? Bool, true)
+        XCTAssertTrue((body["Unsupported"] as? [String: Any])?["futureValue"] is NSNull)
+    }
+
+    func testHardwareRejectsAConcurrentModeSwitchAndPreservesMalformedOrOtherProviderData() async throws {
+        let path = "/media/System/Configuration/encoding"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            let paths = await trace.record(request)
+            if request.url?.path == "/media/Users/Me" { return Self.adminPolicy }
+            XCTAssertEqual(request.url?.path, path)
+            XCTAssertEqual(request.httpMethod, "GET")
+            let readCount = paths.filter { $0 == "GET \(path)" }.count
+            return readCount == 1 ? Data(#"{"HardwareAccelerationType":"qsv","EnableHardwareEncoding":false}"#.utf8)
+                                  : Data(#"{"HardwareAccelerationType":"nvenc","EnableHardwareEncoding":false}"#.utf8)
+        }
+        let original = try await client.encodingConfiguration()
+        do {
+            _ = try await client.saveEncodingConfiguration([.hardwareEncoding: .bool(true)], from: original)
+            XCTFail("A same-named control from a stale hardware mode must never be posted.")
+        } catch AdministrationConfigurationError.changed {}
+        let posts = await trace.posts
+        XCTAssertTrue(posts.isEmpty)
+
+        let malformed = try AdministrationEncodingConfiguration(accountID: "fixture", values: ["HardwareDecodingCodecs": ["h264", 2]])
+        XCTAssertNil(malformed.hardwareCodecs)
+        let empty = try AdministrationEncodingConfiguration(accountID: "fixture", values: ["HardwareDecodingCodecs": NSNull()])
+        XCTAssertEqual(empty.hardwareCodecs, [])
+        XCTAssertEqual(empty.text(.hardwareAcceleration), "none")
+
+        let embyTrace = EncodingConfigurationTrace()
+        let emby = makeClient(kind: .emby) { request in
+            await embyTrace.record(request)
+            if request.url?.path == "/media/Users/current" { return Self.adminPolicy }
+            return Data(#"{"HardwareAccelerationType":"qsv","HardwareAccelerationMode":1}"#.utf8)
+        }
+        let embyPrevious = try await emby.encodingConfiguration(for: .emby)
+        do {
+            _ = try await emby.saveEncodingConfiguration([.hardwareAcceleration: .string("nvenc")], from: embyPrevious, for: .emby)
+            XCTFail("An Emby administrator must never submit the Jellyfin hardware schema.")
+        } catch AdministrationConfigurationError.unsupported {}
+        let embyRequests = await embyTrace.paths
+        XCTAssertEqual(embyRequests, ["GET /media/Users/current", "GET \(path)"])
+    }
+
     func testEmbyTranscodingSendsTypedKnownFieldsAndKeepsExactNamedConfiguration() async throws {
         let path = "/media/System/Configuration/encoding"
         let trace = EncodingConfigurationTrace()

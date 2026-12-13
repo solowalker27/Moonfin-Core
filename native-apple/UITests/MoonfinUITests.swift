@@ -2092,6 +2092,141 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testJellyfinHardwareAccelerationSavesOnlyTheSelectedModeAndCodecs() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_ENCODING_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated Jellyfin hardware or Emby encoding fixture.")
+        }
+        struct HardwareReceipt: Decodable {
+            struct Payload: Decodable {
+                struct Future: Decodable { let generation: Int }
+                let mode: String
+                let codecs: [String]
+                let vaapiDevice: String
+                let qsvDevice: String
+                let intelLowPower: Bool
+                let hardwareEncoding: Bool
+                let enhancedNvdec: Bool
+                let muxing: Int
+                let future: Future
+
+                enum CodingKeys: String, CodingKey {
+                    case mode = "HardwareAccelerationType", codecs = "HardwareDecodingCodecs"
+                    case vaapiDevice = "VaapiDevice", qsvDevice = "QsvDevice", intelLowPower = "EnableIntelLowPowerH264HwEncoder"
+                    case hardwareEncoding = "EnableHardwareEncoding", enhancedNvdec = "EnableEnhancedNvdecDecoder"
+                    case muxing = "MaxMuxingQueueSize", future = "Future"
+                }
+            }
+
+            let reads: Int
+            let posts: [Payload]
+            let rejected: [String]
+            let otherWrites: [Receipt.Write]
+        }
+        func call(_ command: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("encoding-fixture/\(command)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> HardwareReceipt {
+            try JSONDecoder().decode(HardwareReceipt.self, from: try await call("state"))
+        }
+
+        let emby = fixture.path.hasSuffix("/emby")
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        if emby {
+            tap(app.buttons["login.type"], in: app)
+            tap(app.buttons["Emby"].firstMatch, in: app)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        let link = app.buttons[emby ? "admin.emby.encoding.open" : "admin.encoding.open"].firstMatch
+        tap(link, in: app)
+        XCTAssertTrue(app.navigationBars["Transcoding"].waitForExistence(timeout: 10))
+        let mode = app.descendants(matching: .any)["admin.encoding.field.HardwareAccelerationType"].firstMatch
+        if emby {
+            let embyHevc = app.switches["admin.emby.encoding.field.EnableHevcEncoding"].firstMatch
+            XCTAssertTrue(embyHevc.waitForExistence(timeout: 10))
+            XCTAssertFalse(mode.exists)
+            let untouched = try await state()
+            XCTAssertEqual(untouched.reads, 1)
+            XCTAssertTrue(untouched.posts.isEmpty && untouched.rejected.isEmpty)
+            return
+        }
+        guard mode.waitForExistence(timeout: 8) else {
+            return XCTFail("Jellyfin Transcoding should offer the native hardware-acceleration picker.")
+        }
+        let vaapi = app.textFields["admin.encoding.field.VaapiDevice"].firstMatch
+        let qsv = app.textFields["admin.encoding.field.QsvDevice"].firstMatch
+        let preferredNative = app.switches["admin.encoding.field.PreferSystemNativeHwDecoder"].firstMatch
+        let enhanced = app.switches["admin.encoding.field.EnableEnhancedNvdecDecoder"].firstMatch
+        let h264 = app.switches["admin.encoding.codec.h264"].firstMatch
+        let mpeg4 = app.switches["admin.encoding.codec.mpeg4"].firstMatch
+        let save = app.buttons["admin.encoding.save"].firstMatch
+        XCTAssertEqual(vaapi.value as? String, "/dev/dri/renderD128")
+        XCTAssertFalse(qsv.exists)
+        XCTAssertFalse(save.isEnabled)
+
+        tap(mode, in: app)
+        tap(app.buttons["Intel Quicksync (QSV)"].firstMatch, in: app)
+        XCTAssertTrue(qsv.waitForExistence(timeout: 8))
+        XCTAssertFalse(vaapi.exists)
+        XCTAssertNotEqual(qsv.value as? String, "/dev/dri/renderD128")
+        for _ in 0..<3 where !preferredNative.exists { app.swipeUp() }
+        XCTAssertTrue(preferredNative.exists)
+
+        tap(mode, in: app)
+        tap(app.buttons["Nvidia NVENC"].firstMatch, in: app)
+        XCTAssertFalse(qsv.exists)
+        XCTAssertFalse(preferredNative.exists)
+        tap(enhanced.switches.firstMatch, in: app)
+        let codecs = app.buttons["Enable hardware decoding for"].firstMatch
+        tap(codecs, in: app)
+        guard h264.waitForExistence(timeout: 8) else { return XCTFail(app.debugDescription) }
+        XCTAssertFalse(app.switches["admin.encoding.codec.mpeg1video"].exists)
+        XCTAssertEqual(h264.value as? String, "1")
+        XCTAssertEqual(mpeg4.value as? String, "0")
+        tap(mpeg4.switches.firstMatch, in: app)
+        tap(h264.switches.firstMatch, in: app)
+        tap(codecs, in: app)
+        let draft = try await state()
+        XCTAssertEqual(draft.reads, 1)
+        XCTAssertTrue(draft.posts.isEmpty && draft.rejected.isEmpty)
+
+        _ = try await call("concurrent")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Transcoding Settings Saved"].waitForExistence(timeout: 10))
+        XCTAssertFalse(save.isEnabled)
+        let saved = try await state()
+        let payload = try XCTUnwrap(saved.posts.first)
+        XCTAssertEqual(saved.reads, 2)
+        XCTAssertEqual(saved.posts.count, 1)
+        XCTAssertEqual(payload.mode, "nvenc")
+        XCTAssertEqual(payload.codecs, ["vc1", "mpeg1video", "future-codec", "mpeg4"])
+        XCTAssertEqual(payload.vaapiDevice, "/dev/dri/renderD128")
+        XCTAssertEqual(payload.qsvDevice, "concurrent-device")
+        XCTAssertTrue(payload.enhancedNvdec && payload.intelLowPower)
+        XCTAssertFalse(payload.hardwareEncoding)
+        XCTAssertEqual(payload.muxing, 4096)
+        XCTAssertEqual(payload.future.generation, 2)
+
+        tap(enhanced.switches.firstMatch, in: app)
+        _ = try await call("revoke")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        XCTAssertFalse(mode.exists)
+        let revoked = try await state()
+        XCTAssertEqual(revoked.reads, saved.reads)
+        XCTAssertEqual(revoked.posts.count, saved.posts.count)
+        XCTAssertTrue(revoked.rejected.isEmpty && revoked.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testEmbyTranscodingSavesProviderFieldsAndRetainsUnknownChoices() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_ENCODING_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {

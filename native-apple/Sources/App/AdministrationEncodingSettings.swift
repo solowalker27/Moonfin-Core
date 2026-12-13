@@ -14,7 +14,9 @@ enum AdministrationEncodingProvider: Equatable, Sendable {
 
     fileprivate var fields: [AdministrationEncodingField] {
         switch self {
-        case .jellyfin: [.hevc, .av1, .preset, .h265, .h264, .threads, .deinterlace, .doubleRate]
+        case .jellyfin:
+            [.hevc, .av1, .preset, .h265, .h264, .threads, .deinterlace, .doubleRate, .hardwareAcceleration]
+                + Array(AdministrationJellyfinHardwareMode.dependentFields)
         case .emby: [.throttle, .downmixBoost, .subtitleExtraction, .fontExtraction, .embyHevc, .maximumWidth]
         }
     }
@@ -39,6 +41,19 @@ enum AdministrationEncodingField: String, Sendable {
     case fontExtraction = "EnableOnTheFlyAttachmentExtraction"
     case embyHevc = "EnableHevcEncoding"
     case maximumWidth = "TranscodingMaxWidth"
+    case hardwareAcceleration = "HardwareAccelerationType"
+    case hardwareDecodingCodecs = "HardwareDecodingCodecs"
+    case vaapiDevice = "VaapiDevice"
+    case qsvDevice = "QsvDevice"
+    case hevc10Bit = "EnableDecodingColorDepth10Hevc"
+    case vp910Bit = "EnableDecodingColorDepth10Vp9"
+    case hevcRext10Bit = "EnableDecodingColorDepth10HevcRext"
+    case hevcRext12Bit = "EnableDecodingColorDepth12HevcRext"
+    case enhancedNvdec = "EnableEnhancedNvdecDecoder"
+    case preferNativeDecoder = "PreferSystemNativeHwDecoder"
+    case hardwareEncoding = "EnableHardwareEncoding"
+    case h264LowPower = "EnableIntelLowPowerH264HwEncoder"
+    case hevcLowPower = "EnableIntelLowPowerHevcHwEncoder"
 
     private static let presets = ["auto", "veryslow", "slower", "slow", "medium", "fast",
                                   "faster", "veryfast", "superfast", "ultrafast"]
@@ -54,6 +69,7 @@ enum AdministrationEncodingField: String, Sendable {
         case .threads: Self.threadCounts.map(String.init)
         case .deinterlace: Self.deinterlacers
         case .maximumWidth: Self.widths.map(String.init)
+        case .hardwareAcceleration: AdministrationJellyfinHardwareMode.allCases.map(\.rawValue)
         default: []
         }
     }
@@ -82,7 +98,9 @@ enum AdministrationEncodingField: String, Sendable {
 
     fileprivate var isSwitch: Bool {
         switch self {
-        case .hevc, .av1, .doubleRate, .throttle, .subtitleExtraction, .fontExtraction, .embyHevc: true
+        case .hevc, .av1, .doubleRate, .throttle, .subtitleExtraction, .fontExtraction, .embyHevc,
+             .hevc10Bit, .vp910Bit, .hevcRext10Bit, .hevcRext12Bit, .enhancedNvdec, .preferNativeDecoder,
+             .hardwareEncoding, .h264LowPower, .hevcLowPower: true
         default: false
         }
     }
@@ -92,6 +110,8 @@ enum AdministrationEncodingField: String, Sendable {
         case (_, .bool): isSwitch
         case (.preset, .string(let text)): Self.presets.contains(text)
         case (.deinterlace, .string(let text)): Self.deinterlacers.contains(text)
+        case (.hardwareAcceleration, .string(let text)): AdministrationJellyfinHardwareMode(rawValue: text) != nil
+        case (.vaapiDevice, .string), (.qsvDevice, .string), (.hardwareDecodingCodecs, .strings): true
         case (.threads, .integer(let count)): Self.threadCounts.contains(count)
         case (.maximumWidth, .integer(let width)): Self.widths.contains(width)
         case (.downmixBoost, .decimal(let number)): number.isFinite && Self.downmixRange.contains(number)
@@ -101,12 +121,13 @@ enum AdministrationEncodingField: String, Sendable {
     }
 
     fileprivate func edit(for text: String) -> AdministrationConfigurationEdit? {
-        switch self {
-        case .hevc, .av1, .doubleRate, .throttle, .subtitleExtraction, .fontExtraction, .embyHevc: .bool(text == "true")
+        if isSwitch { return .bool(text == "true") }
+        return switch self {
         case .h264, .h265: .integer(clampedNumber(text))
         case .threads, .maximumWidth: Int(text).map(AdministrationConfigurationEdit.integer)
         case .downmixBoost: .decimal(Self.clampedDownmix(text))
-        case .preset, .deinterlace: .string(text)
+        case .preset, .deinterlace, .hardwareAcceleration, .vaapiDevice, .qsvDevice: .string(text)
+        default: nil
         }
     }
 }
@@ -124,6 +145,12 @@ struct AdministrationEncodingConfiguration: Sendable {
 
     func text(_ field: AdministrationEncodingField) -> String {
         let decoder = JSONDecoder()
+        if field == .hardwareAcceleration {
+            guard let data = baseline[field] else { return AdministrationJellyfinHardwareMode.none.rawValue }
+            if let type = try? decoder.decode(String.self, from: data) {
+                return type.isEmpty ? AdministrationJellyfinHardwareMode.none.rawValue : type
+            }
+        }
         if field == .maximumWidth {
             guard let data = baseline[field] else { return "0" }
             if let width = try? decoder.decode(Int.self, from: data) { return String(width) }
@@ -138,6 +165,33 @@ struct AdministrationEncodingConfiguration: Sendable {
         if let number = try? decoder.decode(Int.self, from: data) { return String(number) }
         if let number = try? decoder.decode(Double.self, from: data) { return String(number) }
         return ""
+    }
+
+    var hardwareCodecs: [String]? {
+        guard let data = baseline[.hardwareDecodingCodecs] else { return [] }
+        do {
+            return try JSONDecoder().decode([String]?.self, from: data) ?? []
+        } catch {
+            return nil
+        }
+    }
+
+    fileprivate func acceptsHardwareEdits(_ edits: [AdministrationEncodingField: AdministrationConfigurationEdit],
+                                          selecting acceleration: AdministrationConfigurationEdit?) -> Bool {
+        guard !edits.isEmpty else { return true }
+        let proposedType: String
+        if case .string(let selected)? = acceleration {
+            proposedType = selected
+        } else {
+            proposedType = text(.hardwareAcceleration)
+        }
+        guard let mode = AdministrationJellyfinHardwareMode(rawValue: proposedType),
+              edits.keys.allSatisfy(mode.fields.contains) else { return false }
+        if case .strings(let proposed)? = edits[.hardwareDecodingCodecs] {
+            guard let hardwareCodecs else { return false }
+            return proposed == mode.projectedCodecs(original: hardwareCodecs, draft: proposed)
+        }
+        return true
     }
 }
 
@@ -162,7 +216,18 @@ extension ServerAdministrationClient {
             throw AdministrationConfigurationError.unsupported
         }
         guard !edits.isEmpty else { return original }
+        let acceleration = edits[.hardwareAcceleration]
+        let hardwareEdits = edits.filter { AdministrationJellyfinHardwareMode.dependentFields.contains($0.key) }
+        guard original.acceptsHardwareEdits(hardwareEdits, selecting: acceleration) else {
+            throw AdministrationConfigurationError.unsupported
+        }
         var values = try await readAdministrationConfiguration(Self.encodingPath, isCurrent: isCurrent)
+        if !hardwareEdits.isEmpty, acceleration == nil {
+            let current = try AdministrationConfigurationDocument.fragments([AdministrationEncodingField.hardwareAcceleration], in: values)
+            guard current[.hardwareAcceleration] == original.baseline[.hardwareAcceleration] else {
+                throw AdministrationConfigurationError.changed
+            }
+        }
         if try AdministrationConfigurationDocument.merge(edits, baseline: original.baseline, into: &values) {
             try await postAdministrationConfiguration(values, to: Self.encodingPath, isCurrent: isCurrent)
         }
@@ -201,6 +266,7 @@ struct AdministrationEncodingSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var original: AdministrationEncodingConfiguration?
     @State private var draft: [Field: String] = [:]
+    @State private var draftHardwareCodecs: [String] = []
     @State private var issue: Issue?
     @State private var saved = false
     @State private var saving: Task<Void, Never>?
@@ -209,11 +275,25 @@ struct AdministrationEncodingSettingsView: View {
 
     private var edits: [Field: AdministrationConfigurationEdit] {
         guard let original else { return [:] }
-        return draft.reduce(into: [:]) { edits, entry in
+        let hardwareFields = hardwareMode?.fields ?? []
+        var changes = draft.reduce(into: [Field: AdministrationConfigurationEdit]()) { edits, entry in
+            if AdministrationJellyfinHardwareMode.dependentFields.contains(entry.key), !hardwareFields.contains(entry.key) {
+                return
+            }
             if entry.value != original.text(entry.key), let edit = entry.key.edit(for: entry.value) {
                 edits[entry.key] = edit
             }
         }
+        if let hardwareMode, hardwareFields.contains(.hardwareDecodingCodecs), let originalCodecs = original.hardwareCodecs {
+            let projected = hardwareMode.projectedCodecs(original: originalCodecs, draft: draftHardwareCodecs)
+            if projected != originalCodecs { changes[.hardwareDecodingCodecs] = .strings(projected) }
+        }
+        return changes
+    }
+
+    private var hardwareMode: AdministrationJellyfinHardwareMode? {
+        guard provider == .jellyfin, let selected = draft[.hardwareAcceleration] else { return nil }
+        return AdministrationJellyfinHardwareMode(rawValue: selected)
     }
 
     var body: some View {
@@ -234,6 +314,7 @@ struct AdministrationEncodingSettingsView: View {
                     Group {
                         switch provider {
                         case .jellyfin:
+                            jellyfinHardwareControls
                             Section("Encoding") { jellyfinControls }
                         case .emby:
                             Section { embyControls }
@@ -295,6 +376,85 @@ struct AdministrationEncodingSettingsView: View {
         #else
         .secondaryAction
         #endif
+    }
+
+    @ViewBuilder private var jellyfinHardwareControls: some View {
+        let fields = hardwareMode?.fields ?? []
+        Section("Hardware Acceleration") {
+            selection(.hardwareAcceleration, LocalizedStringResource("Hardware acceleration"))
+            if let hardwareMode, hardwareMode != .none {
+                Text("Hardware acceleration can be unstable on some systems. Keep the operating system and video drivers up to date, and set this back to None if video stops playing.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                if fields.contains(.vaapiDevice) {
+                    hardwareDevice(.vaapiDevice, LocalizedStringResource("VA-API device"), placeholder: "/dev/dri/renderD128")
+                }
+                if fields.contains(.qsvDevice) {
+                    hardwareDevice(.qsvDevice, LocalizedStringResource("QSV device"))
+                }
+                if fields.contains(.hardwareDecodingCodecs) {
+                    if original?.hardwareCodecs != nil {
+                        #if os(tvOS)
+                        Text("Enable hardware decoding for")
+                        hardwareCodecToggles(hardwareMode)
+                        #else
+                        DisclosureGroup {
+                            hardwareCodecToggles(hardwareMode)
+                        } label: {
+                            Text("Enable hardware decoding for")
+                                .accessibilityIdentifier("admin.encoding.codecs")
+                        }
+                        .id(hardwareMode)
+                        #endif
+                    } else {
+                        Text("Couldn’t Read Hardware Decoding Settings")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if fields.contains(.hevc10Bit) { toggle(.hevc10Bit, LocalizedStringResource("10-bit HEVC decoding")) }
+                if fields.contains(.vp910Bit) { toggle(.vp910Bit, LocalizedStringResource("10-bit VP9 decoding")) }
+                if fields.contains(.hevcRext10Bit) { toggle(.hevcRext10Bit, LocalizedStringResource("HEVC RExt 8/10-bit decoding")) }
+                if fields.contains(.hevcRext12Bit) { toggle(.hevcRext12Bit, LocalizedStringResource("HEVC RExt 12-bit decoding")) }
+                if fields.contains(.enhancedNvdec) { toggle(.enhancedNvdec, LocalizedStringResource("Enable enhanced NVDEC decoder")) }
+                if fields.contains(.preferNativeDecoder) {
+                    toggle(.preferNativeDecoder, LocalizedStringResource("Prefer system native hardware decoder"))
+                }
+            }
+        }
+        if fields.contains(.hardwareEncoding) {
+            Section("Hardware encoding") {
+                toggle(.hardwareEncoding, LocalizedStringResource("Enable hardware encoding"))
+                if fields.contains(.h264LowPower) { toggle(.h264LowPower, LocalizedStringResource("Enable Intel low-power H.264 encoder")) }
+                if fields.contains(.hevcLowPower) { toggle(.hevcLowPower, LocalizedStringResource("Enable Intel low-power HEVC encoder")) }
+            }
+        }
+    }
+
+    private func hardwareDevice(_ field: Field, _ title: LocalizedStringResource, placeholder: String? = nil) -> some View {
+        TextField(text: binding(field), prompt: placeholder.map { Text(verbatim: $0) }) { Text(title) }
+            #if os(iOS)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            #endif
+            .accessibilityIdentifier(identifier(field))
+    }
+
+    private func hardwareCodecToggles(_ mode: AdministrationJellyfinHardwareMode) -> some View {
+        ForEach(mode.codecs, id: \.self) { codec in
+            Toggle(isOn: Binding(
+                get: { draftHardwareCodecs.contains(codec.rawValue) },
+                set: { enabled in
+                    if enabled {
+                        if !draftHardwareCodecs.contains(codec.rawValue) { draftHardwareCodecs.append(codec.rawValue) }
+                    } else {
+                        draftHardwareCodecs.removeAll { $0 == codec.rawValue }
+                    }
+                }
+            )) {
+                Text(verbatim: codec.title)
+            }
+            .accessibilityIdentifier("admin.encoding.codec.\(codec.rawValue)")
+        }
     }
 
     @ViewBuilder private var jellyfinControls: some View {
@@ -384,6 +544,8 @@ struct AdministrationEncodingSettingsView: View {
         case (.maximumWidth, "1920"): Text(verbatim: "1080p")
         case (.maximumWidth, "1280"): Text(verbatim: "720p")
         case (.maximumWidth, "720"): Text(verbatim: "480p")
+        case (.hardwareAcceleration, "none"): Text("None")
+        case (.hardwareAcceleration, _): Text(verbatim: AdministrationJellyfinHardwareMode(rawValue: token)?.title ?? token)
         default: Text(verbatim: token)
         }
     }
@@ -394,6 +556,7 @@ struct AdministrationEncodingSettingsView: View {
 
     private func present(_ configuration: AdministrationEncodingConfiguration) {
         draft = Dictionary(uniqueKeysWithValues: provider.fields.map { ($0, configuration.text($0)) })
+        draftHardwareCodecs = configuration.hardwareCodecs ?? []
         original = configuration
         issue = nil
     }
@@ -401,6 +564,7 @@ struct AdministrationEncodingSettingsView: View {
     private func reload() {
         original = nil
         draft = [:]
+        draftHardwareCodecs = []
         issue = nil
         saved = false
         revision += 1
@@ -441,6 +605,7 @@ struct AdministrationEncodingSettingsView: View {
                 if failure == .permission {
                     self.original = nil
                     draft = [:]
+                    draftHardwareCodecs = []
                 }
                 issue = failure
             }
