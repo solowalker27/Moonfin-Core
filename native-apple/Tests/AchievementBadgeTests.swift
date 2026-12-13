@@ -3,6 +3,142 @@ import XCTest
 @testable import MoonfinNative
 
 final class AchievementBadgeTests: XCTestCase {
+    // Covers the checked-in Flutter use route and the pinned plugin's
+    // distinction between usable boosts and automatic Streak Freeze.
+    func testPowerUpActivationUsesTheExactAuthenticatedBodylessRouteAndReceipt() async throws {
+        var jellyfin = client(.jellyfin)
+        jellyfin.powerUpMutationTransport = { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.path, "/media/Plugins/AchievementBadges/users/user1/powerups/use/XpBoost")
+            XCTAssertNil(request.url?.query)
+            XCTAssertNil(request.httpBody)
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+            let response = try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(request.url), statusCode: 200,
+                                                       httpVersion: nil, headerFields: nil))
+            return (Data(Self.activationJSON.utf8), response)
+        }
+        let result = await jellyfin.activatePowerUp(.xpBoost)
+        guard case .accepted(let receipt) = result else { return XCTFail("Expected inventory from the activation.") }
+        let boost = try XCTUnwrap(receipt.slots.first(where: { $0.type == .xpBoost }))
+        XCTAssertEqual(boost.count, 1)
+        let expiry = try XCTUnwrap(boost.activeUntil)
+        XCTAssertTrue(boost.isInEffect(at: expiry.addingTimeInterval(-1)))
+        XCTAssertFalse(boost.isInEffect(at: expiry))
+        XCTAssertEqual(try jellyfin.request(.activatePowerUp(.doubleCredit)).url?.lastPathComponent, "DoubleCredit")
+        XCTAssertThrowsError(try jellyfin.request(.activatePowerUp(.streakFreeze)))
+        XCTAssertThrowsError(try client(.emby).request(.activatePowerUp(.xpBoost)))
+        XCTAssertThrowsError(try client(.plex).request(.activatePowerUp(.xpBoost)))
+        XCTAssertThrowsError(try client(.jellyfin, token: "").request(.activatePowerUp(.xpBoost)))
+        XCTAssertThrowsError(try client(.jellyfin, userID: "").request(.activatePowerUp(.xpBoost)))
+
+        for status in [400, 404, 200] {
+            jellyfin.powerUpMutationTransport = { request in
+                let response = try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(request.url), statusCode: status,
+                                                           httpVersion: nil, headerFields: nil))
+                return (Data(#"{"Message":"Already primed.","Inventory":[null]}"#.utf8), response)
+            }
+            switch (status, await jellyfin.activatePowerUp(.doubleCredit)) {
+            case (400, .refused("Already primed.")), (404, .unavailable), (200, .failed): break
+            default: XCTFail("Unexpected activation result for HTTP \(status).")
+            }
+        }
+    }
+
+    @MainActor
+    func testPowerUpActivationPreservesTheBankAndBlocksCompetingOrRetiredWrites() async throws {
+        let snapshot = try shopSnapshot()
+        let state = AchievementShopState()
+        await state.load(includesCatalog: true, isCurrent: { true }) { snapshot }
+        let boost = try decode(AchievementPowerUpActivationReceipt.self, Self.activationJSON)
+        let primed = try decode(AchievementPowerUpActivationReceipt.self,
+                               #"{"Inventory":[{"Type":"DoubleCredit","Count":19,"Active":true}]}"#)
+        let receipts = AsyncStream<Void>.makeStream()
+        let reply = AsyncStream<AchievementPowerUpActivationResult>.makeStream()
+        var current = true
+        let pending = Task {
+            await state.activate(.xpBoost, isCurrent: { current }) { type in
+                XCTAssertEqual(type, .xpBoost)
+                receipts.continuation.yield(())
+                return await reply.stream.first(where: { _ in true }) ?? .failed
+            }
+        }
+        for await _ in receipts.stream { break }
+        XCTAssertEqual(state.pendingPowerUp, .xpBoost)
+        await state.activate(.xpBoost, isCurrent: { true }) { _ in
+            XCTFail("A duplicate cannot post while the first use is outstanding.")
+            return .failed
+        }
+        let pack = try XCTUnwrap(state.catalog?.items.first)
+        await state.buy(pack, isCurrent: { true }) { _ in
+            XCTFail("The same profile cannot purchase while a use is outstanding.")
+            return .failed
+        }
+        current = false
+        reply.continuation.yield(.accepted(boost))
+        reply.continuation.finish()
+        receipts.continuation.finish()
+        await pending.value
+        XCTAssertEqual(state.inventory?.held(.xpBoost), 2)
+
+        current = true
+        await state.activate(.xpBoost, isCurrent: { current }) { _ in .accepted(boost) }
+        XCTAssertEqual(state.inventory?.held(.xpBoost), 1)
+        XCTAssertTrue(state.canActivate(.xpBoost), "XP Boost may restart an active window while stock remains.")
+        await state.activate(.doubleCredit, isCurrent: { current }) { _ in .accepted(primed) }
+        XCTAssertEqual(state.inventory?.held(.doubleCredit), 19)
+        XCTAssertFalse(state.canActivate(.doubleCredit))
+        XCTAssertFalse(state.canActivate(.streakFreeze))
+        XCTAssertEqual(state.inventory?.held(.streakFreeze), 1)
+        XCTAssertEqual(state.inventory?.balance, 160)
+    }
+
+    @MainActor
+    func testIncompletePowerUpReceiptPreservesInventoryUntilAnAuthorizedRefresh() async throws {
+        let snapshot = try shopSnapshot()
+        let state = AchievementShopState()
+        await state.load(includesCatalog: true, isCurrent: { true }) { snapshot }
+        let wrongSlot = try decode(AchievementPowerUpActivationReceipt.self,
+                                  #"{"Inventory":[{"Type":"DoubleCredit","Count":1,"Active":true}]}"#)
+        await state.activate(.xpBoost, isCurrent: { true }) { _ in .accepted(wrongSlot) }
+        XCTAssertEqual(state.activationIssue, .failed)
+        XCTAssertEqual(state.inventory?.held(.xpBoost), 2)
+        XCTAssertEqual(state.inventory?.held(.doubleCredit), 20)
+        XCTAssertFalse(state.canActivate(.xpBoost))
+        await state.load(includesCatalog: false, isCurrent: { true }) { snapshot }
+        XCTAssertTrue(state.canActivate(.xpBoost))
+    }
+
+    @MainActor
+    func testCancelledPowerUpWriteRequiresFreshInventoryBeforeAnotherMutation() async throws {
+        let snapshot = try shopSnapshot()
+        let state = AchievementShopState()
+        await state.load(includesCatalog: true, isCurrent: { true }) { snapshot }
+        let receipts = AsyncStream<Void>.makeStream()
+        let reply = AsyncStream<AchievementPowerUpActivationResult>.makeStream()
+        let pending = Task {
+            await state.activate(.xpBoost, isCurrent: { true }) { _ in
+                receipts.continuation.yield(())
+                return await reply.stream.first(where: { _ in true }) ?? .failed
+            }
+        }
+        for await _ in receipts.stream { break }
+        pending.cancel()
+        reply.continuation.finish()
+        receipts.continuation.finish()
+        await pending.value
+        XCTAssertEqual(state.inventory?.held(.xpBoost), 2)
+        XCTAssertFalse(state.canActivate(.xpBoost))
+        XCTAssertFalse(state.canBuy(try XCTUnwrap(state.catalog?.items.first)))
+        await state.load(includesCatalog: false, isCurrent: { true }) { snapshot }
+        XCTAssertTrue(state.canActivate(.xpBoost))
+    }
+
+    private static let activationJSON = """
+        {"Message":"XP Boost activated.","Inventory":[
+          {"Type":"XpBoost","Count":1,"Active":true,"ActiveUntil":"2030-01-01T12:00:00Z"}],
+          "ActiveXpBoostUntil":"2030-01-01T12:00:00Z","DoubleCreditPending":false}
+        """
+
     func testShopUsesOnlyTheCatalogAndExactActiveProfilesPowerUps() async throws {
         var jellyfin = client(.jellyfin)
         jellyfin.transport = { request in
@@ -33,7 +169,7 @@ final class AchievementBadgeTests: XCTestCase {
 
     func testPurchaseSendsTheExactItemAndUsesOnlyAnAuthoritativeReceipt() async throws {
         var jellyfin = client(.jellyfin)
-        jellyfin.shopPurchaseTransport = { request in
+        jellyfin.powerUpMutationTransport = { request in
             XCTAssertEqual(request.httpMethod, "POST")
             XCTAssertEqual(request.url?.path, "/media/Plugins/AchievementBadges/users/user1/shop/purchase")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
@@ -46,7 +182,7 @@ final class AchievementBadgeTests: XCTestCase {
             return (Data(Self.shopPurchaseJSON.utf8), response)
         }
         let result = await jellyfin.purchasePowerUp("pack")
-        guard case .purchased(let receipt) = result else { return XCTFail("Missing successful purchase receipt.") }
+        guard case .accepted(let receipt) = result else { return XCTFail("Missing successful purchase receipt.") }
         XCTAssertEqual(receipt.balance, 30)
         XCTAssertEqual(receipt.inventoryAfter, 5)
         XCTAssertThrowsError(try jellyfin.request(.purchasePowerUp("")))
@@ -54,7 +190,7 @@ final class AchievementBadgeTests: XCTestCase {
         XCTAssertThrowsError(try client(.jellyfin, token: "").request(.purchasePowerUp("pack")))
 
         for status in [400, 404, 200] {
-            jellyfin.shopPurchaseTransport = { request in
+            jellyfin.powerUpMutationTransport = { request in
                 let response = try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(request.url), statusCode: status,
                                                            httpVersion: nil, headerFields: nil))
                 return (Data(#"{"Message":"Not enough score."}"#.utf8), response)
@@ -96,13 +232,13 @@ final class AchievementBadgeTests: XCTestCase {
             return .failed
         }
         isCurrent = false
-        reply.continuation.yield(.purchased(receipt))
+        reply.continuation.yield(.accepted(receipt))
         reply.continuation.finish()
         started.continuation.finish()
         await outstanding.value
         XCTAssertEqual(state.inventory?.balance, 160)
         isCurrent = true
-        await state.buy(pack, isCurrent: { isCurrent }) { _ in .purchased(receipt) }
+        await state.buy(pack, isCurrent: { isCurrent }) { _ in .accepted(receipt) }
         XCTAssertEqual(state.inventory?.balance, 30)
         XCTAssertEqual(state.inventory?.slots.first?.count, 5)
         XCTAssertEqual(state.availability(for: pack), .insufficientScore)

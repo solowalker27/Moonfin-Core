@@ -20,6 +20,7 @@ enum AchievementPowerUp: String, CaseIterable, Decodable, Sendable {
 
     // PowerUpDefinitions and ShopService enforce these limits server-side.
     var capacity: Int { self == .streakFreeze ? 1 : 20 }
+    var supportsManualActivation: Bool { self != .streakFreeze }
 
     init(from decoder: Decoder) throws {
         let value = try decoder.singleValueContainer()
@@ -77,6 +78,12 @@ struct AchievementPowerUpInventory: Decodable, Sendable {
             let timestamp = data.text(.activeUntil)
             activeUntil = try? Date.ISO8601FormatStyle(includingFractionalSeconds: timestamp.contains(".")).parse(timestamp)
         }
+
+        func isInEffect(at date: Date) -> Bool {
+            guard active else { return false }
+            if type == .xpBoost, let activeUntil { return activeUntil > date }
+            return true
+        }
     }
 
     private(set) var balance: Int
@@ -90,9 +97,7 @@ struct AchievementPowerUpInventory: Decodable, Sendable {
         guard balance >= 0 else {
             throw DecodingError.dataCorruptedError(forKey: .balance, in: data, debugDescription: "Invalid score bank.")
         }
-        let entries = (try? data.decode([AchievementDecodedRow<Slot>].self, forKey: .slots)) ?? []
-        var seen = Set<AchievementPowerUp>()
-        slots = entries.compactMap(\.value).filter { $0.count >= 0 && seen.insert($0.type).inserted }
+        slots = (try? data.decode(AchievementPowerUpRows.self, forKey: .slots).slots) ?? []
     }
 
     func held(_ type: AchievementPowerUp) -> Int? { slots.first { $0.type == type }?.count }
@@ -100,6 +105,37 @@ struct AchievementPowerUpInventory: Decodable, Sendable {
     mutating func accept(_ receipt: AchievementShopPurchaseReceipt, for type: AchievementPowerUp) {
         balance = receipt.balance
         if let index = slots.firstIndex(where: { $0.type == type }) { slots[index].count = receipt.inventoryAfter }
+    }
+
+    mutating func accept(_ receipt: AchievementPowerUpActivationReceipt) {
+        for slot in receipt.slots {
+            if let index = slots.firstIndex(where: { $0.type == slot.type }) { slots[index] = slot }
+            else { slots.append(slot) }
+        }
+    }
+}
+
+struct AchievementPowerUpActivationReceipt: Decodable, Sendable {
+    let slots: [AchievementPowerUpInventory.Slot]
+
+    enum CodingKeys: String, CodingKey { case slots = "Inventory" }
+
+    init(from decoder: Decoder) throws {
+        let data = try decoder.container(keyedBy: CodingKeys.self)
+        slots = try data.decode(AchievementPowerUpRows.self, forKey: .slots).slots
+        guard !slots.isEmpty else {
+            throw DecodingError.dataCorruptedError(forKey: .slots, in: data, debugDescription: "Missing power-up inventory.")
+        }
+    }
+}
+
+private struct AchievementPowerUpRows: Decodable {
+    let slots: [AchievementPowerUpInventory.Slot]
+
+    init(from decoder: Decoder) throws {
+        let entries = try [AchievementDecodedRow<AchievementPowerUpInventory.Slot>](from: decoder)
+        var seen = Set<AchievementPowerUp>()
+        slots = entries.compactMap(\.value).filter { $0.count >= 0 && seen.insert($0.type).inserted }
     }
 }
 

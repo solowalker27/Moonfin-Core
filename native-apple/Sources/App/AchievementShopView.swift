@@ -5,20 +5,38 @@ final class AchievementShopState {
     enum Availability { case available, insufficientScore, inventoryFull, unavailable }
     enum Issue: Equatable { case refused(String?), unavailable, failed }
 
+    private enum PendingOperation {
+        case purchase(String), activation(AchievementPowerUp)
+    }
+
     private(set) var inventory: AchievementPowerUpInventory?
     private(set) var catalog: AchievementShopCatalog?
     private(set) var loadedInventory = false
     private(set) var loadedCatalog = false
-    private(set) var pendingItemID: String?
     private(set) var issue: Issue?
+    private(set) var activationIssue: Issue?
+    private var pendingOperation: PendingOperation?
     private var loadID: UUID?
     private var needsInventoryRefresh = false
     private var purchaseRouteUnavailable = false
+    private var activationRouteUnavailable = false
+
+    var pendingItemID: String? {
+        if case .purchase(let id)? = pendingOperation { return id }
+        return nil
+    }
+
+    var pendingPowerUp: AchievementPowerUp? {
+        if case .activation(let type)? = pendingOperation { return type }
+        return nil
+    }
+
+    private var canMutate: Bool { pendingOperation == nil && loadID == nil && !needsInventoryRefresh }
 
     func load(
         includesCatalog: Bool, isCurrent: () -> Bool, read: () async -> AchievementShopSnapshot
     ) async {
-        guard pendingItemID == nil, !Task.isCancelled, isCurrent() else { return }
+        guard pendingOperation == nil, !Task.isCancelled, isCurrent() else { return }
         let request = UUID()
         loadID = request
         defer { if loadID == request { loadID = nil } }
@@ -41,7 +59,13 @@ final class AchievementShopState {
     }
 
     func canBuy(_ item: AchievementShopItem) -> Bool {
-        pendingItemID == nil && loadID == nil && catalog?.items.contains(item) == true && availability(for: item) == .available
+        canMutate && catalog?.items.contains(item) == true && availability(for: item) == .available
+    }
+
+    func canActivate(_ type: AchievementPowerUp) -> Bool {
+        guard canMutate, !activationRouteUnavailable, type.supportsManualActivation,
+              let slot = inventory?.slots.first(where: { $0.type == type }), slot.count > 0 else { return false }
+        return type != .doubleCredit || !slot.active
     }
 
     func buy(
@@ -49,13 +73,13 @@ final class AchievementShopState {
         write: (String) async -> AchievementShopPurchaseResult
     ) async {
         guard canBuy(item), !Task.isCancelled, isCurrent() else { return }
-        pendingItemID = item.id
+        pendingOperation = .purchase(item.id)
         issue = nil
-        defer { pendingItemID = nil }
+        defer { pendingOperation = nil }
         let result = await write(item.id)
-        guard !Task.isCancelled, isCurrent() else { return }
+        guard canAcceptMutation(isCurrent: isCurrent) else { return }
         switch result {
-        case .purchased(let receipt): inventory?.accept(receipt, for: item.type)
+        case .accepted(let receipt): inventory?.accept(receipt, for: item.type)
         case .refused(let message): issue = .refused(message)
         case .unavailable:
             purchaseRouteUnavailable = true
@@ -66,7 +90,41 @@ final class AchievementShopState {
         }
     }
 
+    func activate(
+        _ type: AchievementPowerUp, isCurrent: () -> Bool,
+        write: (AchievementPowerUp) async -> AchievementPowerUpActivationResult
+    ) async {
+        guard canActivate(type), !Task.isCancelled, isCurrent() else { return }
+        pendingOperation = .activation(type)
+        activationIssue = nil
+        defer { pendingOperation = nil }
+        let result = await write(type)
+        guard canAcceptMutation(isCurrent: isCurrent) else { return }
+        switch result {
+        case .accepted(let receipt) where receipt.slots.contains(where: { $0.type == type && $0.active }):
+            inventory?.accept(receipt)
+        case .refused(let message):
+            activationIssue = .refused(message)
+        case .unavailable:
+            activationRouteUnavailable = true
+            activationIssue = .unavailable
+        case .accepted, .failed:
+            needsInventoryRefresh = true
+            activationIssue = .failed
+        }
+    }
+
+    private func canAcceptMutation(isCurrent: () -> Bool) -> Bool {
+        guard isCurrent() else { return false }
+        if Task.isCancelled {
+            needsInventoryRefresh = true
+            return false
+        }
+        return true
+    }
+
     func dismissIssue() { issue = nil }
+    func dismissActivationIssue() { activationIssue = nil }
 }
 
 struct AchievementLoadoutView: View {
@@ -74,10 +132,17 @@ struct AchievementLoadoutView: View {
     let profileScope: AchievementProfileScope
     let state: AchievementShopState
     @Environment(Accounts.self) private var accounts
+    @State private var selectedPowerUp: AchievementPowerUp?
+    @State private var effectClock = Date.now
 
     private var isCurrent: Bool { profileScope.allows(in: accounts) }
+    private var boostExpiry: Date? {
+        guard isCurrent else { return nil }
+        return state.inventory?.slots.first(where: { $0.type == .xpBoost && $0.active })?.activeUntil
+    }
 
     var body: some View {
+        let expiry = boostExpiry
         Group {
             if !isCurrent {
                 ContentUnavailableView("Achievements Unavailable", systemImage: "trophy")
@@ -107,30 +172,102 @@ struct AchievementLoadoutView: View {
         }
         .navigationTitle("Loadout")
         .task(id: isCurrent) { await load() }
+        .task(id: expiry) { await waitForBoostExpiry(expiry) }
+        .alert("Use this power-up?", isPresented: Binding(
+            get: { isCurrent && selectedPowerUp != nil }, set: { if !$0 { selectedPowerUp = nil } }
+        ), presenting: selectedPowerUp) { type in
+            Button("Confirm", role: .destructive) {
+                Task { await state.activate(type, isCurrent: { isCurrent }, write: client.activatePowerUp) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { type in
+            Text("Use one \(type.displayName)? It's spent as soon as you confirm.")
+        }
+        .alert("Could not use that.", isPresented: Binding(
+            get: { isCurrent && state.activationIssue != nil }, set: { if !$0 { state.dismissActivationIssue() } }
+        ), presenting: state.activationIssue) { issue in
+            if issue == .failed {
+                Button("Refresh") { Task { await load() } }
+                Button("Cancel", role: .cancel) {}
+            } else {
+                Button("OK", role: .cancel) {}
+            }
+        } message: { issue in
+            switch issue {
+            case .refused(let reason):
+                if let reason, !reason.isEmpty { Text(reason) }
+            case .unavailable: Text("Power-up use is unavailable on this server.")
+            case .failed: Text("Refresh your power-up inventory before trying again.")
+            }
+        }
     }
 
     private func inventoryRow(_ slot: AchievementPowerUpInventory.Slot) -> some View {
-        LabeledContent {
-            Text("\(slot.count.formatted()) held")
-        } label: {
-            Label {
-                VStack(alignment: .leading, spacing: 3) {
-                    slot.type.displayName
-                    slot.type.description.font(.subheadline).foregroundStyle(.secondary)
-                    if slot.active {
-                        if let until = slot.activeUntil, until > .now {
-                            Text("Running until \(until, format: .dateTime.hour().minute())")
-                                .font(.caption).foregroundStyle(.secondary)
-                        } else if slot.type != .xpBoost {
-                            Text("Active").font(.caption).foregroundStyle(.secondary)
-                        }
+        VStack(alignment: .leading, spacing: 8) {
+            LabeledContent {
+                Text("\(slot.count.formatted()) held")
+            } label: {
+                Label {
+                    VStack(alignment: .leading, spacing: 3) {
+                        slot.type.displayName
+                        slot.type.description.font(.subheadline).foregroundStyle(.secondary)
+                        effectStatus(for: slot)
+                    }
+                } icon: {
+                    Image(systemName: slot.type.symbol)
+                }
+            }
+            .accessibilityIdentifier("achievements.loadout.stock.\(slot.type.rawValue)")
+            if slot.type.supportsManualActivation {
+                Button {
+                    if isCurrent, state.canActivate(slot.type) { selectedPowerUp = slot.type }
+                } label: {
+                    if state.pendingPowerUp == slot.type {
+                        ProgressView().accessibilityLabel("Using power-up")
+                    } else {
+                        Text("Use")
                     }
                 }
-            } icon: {
-                Image(systemName: slot.type.symbol)
+                .buttonStyle(.bordered)
+                .disabled(!state.canActivate(slot.type))
+                .accessibilityLabel(Text("Use \(slot.type.displayName)"))
+                .accessibilityIdentifier("achievements.loadout.use.\(slot.type.rawValue)")
             }
         }
-        .accessibilityIdentifier("achievements.loadout.stock.\(slot.type.rawValue)")
+    }
+
+    @ViewBuilder private func effectStatus(for slot: AchievementPowerUpInventory.Slot) -> some View {
+        if slot.isInEffect(at: max(effectClock, .now)) {
+            switch slot.type {
+            case .xpBoost:
+                if let until = slot.activeUntil {
+                    effect(Text("Running until \(until, format: .dateTime.hour().minute())"), for: slot.type)
+                } else {
+                    effect(Text("Running now"), for: slot.type)
+                }
+            case .doubleCredit:
+                effect(Text("Ready for your next item"), for: slot.type)
+            case .streakFreeze:
+                effect(Text("Banked"), for: slot.type)
+            }
+        }
+    }
+
+    private func effect(_ title: Text, for type: AchievementPowerUp) -> some View {
+        title.font(.caption).foregroundStyle(.secondary)
+            .accessibilityIdentifier("achievements.loadout.effect.\(type.rawValue)")
+    }
+
+    private func waitForBoostExpiry(_ expiry: Date?) async {
+        guard isCurrent, boostExpiry == expiry else { return }
+        let now = Date.now
+        effectClock = now
+        guard let expiry, expiry > now else { return }
+        do {
+            try await Task.sleep(for: .seconds(expiry.timeIntervalSince(now)))
+            guard isCurrent, boostExpiry == expiry, !Task.isCancelled else { return }
+            effectClock = max(.now, expiry)
+        } catch {}
     }
 
     private func load() async {

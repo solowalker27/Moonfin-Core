@@ -439,6 +439,8 @@ For `MoonfinNativeUITests/AchievementStatsUITests`, start independent fixtures w
 
 For `MoonfinNativeUITests/AchievementShopUITests`, use separate `--shop ready` and `--shop missing` fixtures and prefix their printed variables with `TEST_RUNNER_`. The first serves a disposable score bank and holds one exact power-up purchase until released. The second proves that a missing catalog keeps the loadout available.
 
+Use `--shop activation` for the signed Loadout activation test. The disposable fixture holds the bodyless XP Boost request, provides a short server-timed effect, and primes Double Credit until the next watch. It verifies cancellation, stock, score bank, expiry without polling, and the automatic Streak Freeze behavior.
+
 For `MoonfinNativeUITests/AchievementQuestUITests`, start three independent fixtures with `--quests ready`, `--quests held`, and `--quests disabled`. Pass their printed variables to Xcode with the `TEST_RUNNER_` prefix. The tests check the daily and weekly rows, delayed responses after reopening Achievements, and the absence of quest requests when the server disables them.
 
 For the confirmed Quest reroll UI tests, start disposable fixtures with `--quests reroll` and `--quests reroll404`. Neither mode reaches a real server. The first fixture holds the daily POST for assertions, returns a replacement daily list, and refuses a weekly POST with HTTP 429. The second returns HTTP 404 while preserving the loaded quests.

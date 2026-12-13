@@ -2,6 +2,7 @@
 """Exercise authenticated Moonfin Jellyfin achievements on a disposable server."""
 
 import argparse
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from threading import Event, Lock
@@ -58,6 +59,8 @@ SERVER_STATS = {
     "MostCommonBadge": "First Contact", "TotalAchievementScore": 5400,
 }
 SHOP_PATHS = {"/Plugins/AchievementBadges/shop/catalog": "catalog", USER_PATH + "/powerups": "powerups"}
+POWER_UP_TYPES = ("XpBoost", "DoubleCredit", "StreakFreeze")
+ACTIVATION_PATHS = {USER_PATH + "/powerups/use/" + kind: kind for kind in POWER_UP_TYPES}
 SHOP_CATALOG = {
     "PowerUps": [
         {"Id": "pu-xp-boost-1", "Type": "XpBoost", "BundleSize": 1, "PriceScore": 50},
@@ -82,11 +85,13 @@ class Fixture(BaseHTTPRequestHandler):
     stats_finished = Event()
     shop_release = Event()
     shop_purchased = Event()
+    activation_release = Event()
     reads = []
     quest_reads = []
     stats_reads = []
     shop_reads = []
     shop_purchases = []
+    power_up_uses = []
     writes = []
 
     def reply(self, payload, status=200):
@@ -118,6 +123,8 @@ class Fixture(BaseHTTPRequestHandler):
             self.reroll(path, route.query)
         elif path == USER_PATH + "/shop/purchase" and self.server.shop_mode:
             self.purchase(path, route.query)
+        elif path in ACTIVATION_PATHS and self.server.shop_mode == "activation":
+            self.activate(path, route.query)
         else:
             self.record_write()
 
@@ -137,7 +144,8 @@ class Fixture(BaseHTTPRequestHandler):
                 self.reply({"reads": self.reads, "writes": self.writes, "weekFinished": self.week_finished.is_set(),
                             "questReads": self.quest_reads, "questFinished": self.quest_finished.is_set(),
                             "statsReads": self.stats_reads, "statsFinished": self.stats_finished.is_set(),
-                            "shopReads": self.shop_reads, "shopPurchases": self.shop_purchases})
+                            "shopReads": self.shop_reads, "shopPurchases": self.shop_purchases,
+                            "powerUpUses": self.power_up_uses})
         elif url.path == "/fixture/release-week":
             self.week_release.set()
             self.reply({})
@@ -152,6 +160,9 @@ class Fixture(BaseHTTPRequestHandler):
             self.reply({})
         elif url.path == "/fixture/release-shop":
             self.shop_release.set()
+            self.reply({})
+        elif url.path == "/fixture/release-activation":
+            self.activation_release.set()
             self.reply({})
         elif url.path == "/System/Info/Public":
             self.reply({"ServerName": "Achievement Recap Fixture", "Version": "12.4.0"})
@@ -265,6 +276,8 @@ class Fixture(BaseHTTPRequestHandler):
             self.shop_reads.append({"profile": "viewer", "route": route, "method": self.command})
         if route == "catalog" and self.server.shop_mode == "ready":
             self.reply(SHOP_CATALOG)
+        elif route == "powerups" and self.server.shop_mode == "activation":
+            self.reply({**self.activation_inventory(), "ScoreBank": 160, "StreakFreezesBanked": 1})
         elif route == "powerups" and self.server.shop_mode:
             bought = self.shop_purchased.is_set()
             self.reply({"ScoreBank": 30 if bought else 160, "Inventory": [
@@ -293,18 +306,60 @@ class Fixture(BaseHTTPRequestHandler):
         else:
             self.reply({}, 503)
 
+    def activation_inventory(self):
+        now = datetime.now(timezone.utc)
+        with self.lock:
+            expiry = self.server.xp_boost_until
+            pending = self.server.double_credit_pending
+            stock = dict(self.server.activation_stock)
+        expires = expiry.isoformat() if expiry else None
+        return {"Inventory": [
+            {"Type": "XpBoost", "Count": stock["XpBoost"], "Active": expiry is not None and expiry > now,
+             "ActiveUntil": expires},
+            {"Type": "DoubleCredit", "Count": stock["DoubleCredit"], "Active": pending},
+            {"Type": "StreakFreeze", "Count": stock["StreakFreeze"], "Active": True},
+        ], "ActiveXpBoostUntil": expires, "DoubleCreditPending": pending}
+
+    def activate(self, route, query):
+        kind = ACTIVATION_PATHS[route]
+        with self.lock:
+            self.writes.append(f"{self.command} {route}")
+            self.power_up_uses.append({"profile": "viewer", "type": kind})
+        if not self.authorized() or query or int(self.headers.get("Content-Length", "0")):
+            self.reply({}, 403)
+            return
+        if kind == "XpBoost" and not self.activation_release.wait(timeout=13):
+            self.reply({}, 503)
+            return
+        with self.lock:
+            if kind == "StreakFreeze" or not self.server.activation_stock[kind]:
+                self.reply({"Message": "This power-up cannot be used now."}, 400)
+                return
+            if kind == "DoubleCredit" and self.server.double_credit_pending:
+                self.reply({"Message": "You already have a Double Credit primed."}, 400)
+                return
+            self.server.activation_stock[kind] -= 1
+            if kind == "XpBoost":
+                self.server.xp_boost_until = datetime.now(timezone.utc) + timedelta(seconds=11)
+            else:
+                self.server.double_credit_pending = True
+        self.reply({**self.activation_inventory(), "Message": f"{kind} activated."})
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument("--quests", choices=("ready", "held", "disabled", "reroll", "reroll404"))
     scenario.add_argument("--stats", choices=("ready", "held", "privacy", "empty"))
-    scenario.add_argument("--shop", choices=("ready", "missing"))
+    scenario.add_argument("--shop", choices=("ready", "missing", "activation"))
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         server.quests_mode = args.quests
         server.stats_mode = args.stats
         server.shop_mode = args.shop
+        server.activation_stock = {"XpBoost": 2, "DoubleCredit": 2, "StreakFreeze": 1}
+        server.xp_boost_until = None
+        server.double_credit_pending = False
         suffix = f"QUESTS_{args.quests.upper()}" if args.quests else "RECAP"
         if args.stats:
             suffix = f"STATS_{args.stats.upper()}"

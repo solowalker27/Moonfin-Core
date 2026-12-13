@@ -8,7 +8,7 @@ private func openAchievements(at address: String) -> XCUIApplication {
     app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime", "-receiveMediaServerRemoteControl", "NO"]
     app.launch()
     for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], "viewer")] {
-        for _ in 0..<8 where !field.isHittable { app.swipeUp() }
+        for _ in 0..<30 where !field.isHittable { app.swipeUp(velocity: .fast) }
         XCTAssertTrue(field.waitForExistence(timeout: 10), app.debugDescription)
         field.tap()
         field.typeText(value)
@@ -91,6 +91,60 @@ final class AchievementShopUITests: XCTestCase {
         XCTAssertEqual(receipt.shopReads.map(\.route).sorted(), ["catalog", "powerups", "powerups"])
     }
 
+    // test/ui/screens/settings/achievements_panel_test.dart confirms that a
+    // held power-up is consumed only after confirmation and that its effect appears.
+    func testConfirmedPowerUpActivationUpdatesStockAndExpiresWithoutSpendingPoints() async throws {
+        let root = try fixture("ACTIVATION")
+        continueAfterFailure = false
+        let app = openAchievements(at: root.absoluteString)
+        openLoadout(in: app)
+        let xp = app.buttons["achievements.loadout.use.XpBoost"].firstMatch
+        let doubleCredit = app.buttons["achievements.loadout.use.DoubleCredit"].firstMatch
+        XCTAssertTrue(xp.waitForExistence(timeout: 7), "A held XP Boost should have a manual Use action.")
+        XCTAssertTrue(doubleCredit.exists)
+        XCTAssertFalse(app.buttons["achievements.loadout.use.StreakFreeze"].exists)
+        assertValue("2 held", on: row("loadout.stock.XpBoost", in: app))
+        assertValue("160 points", on: row("loadout.balance", in: app))
+
+        xp.tap()
+        XCTAssertTrue(app.staticTexts["Use this power-up?"].waitForExistence(timeout: 5), app.debugDescription)
+        app.buttons["Cancel"].firstMatch.tap()
+        let cancelled = try await waitForActivations(0, at: root)
+        XCTAssertTrue(cancelled.writes.isEmpty)
+        assertValue("2 held", on: row("loadout.stock.XpBoost", in: app))
+
+        confirmActivation(xp, in: app)
+        _ = try await waitForActivations(1, at: root)
+        XCTAssertFalse(xp.isEnabled, "A held activation must disable repeated taps.")
+        XCTAssertFalse(doubleCredit.isEnabled)
+        let (_, response) = try await URLSession.shared.data(from: root.appending(path: "fixture/release-activation"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let boost = row("loadout.effect.XpBoost", in: app)
+        XCTAssertTrue(boost.waitForExistence(timeout: 7), app.debugDescription)
+        XCTAssertTrue(boost.label.contains("Running until"), boost.debugDescription)
+        assertValue("1 held", on: row("loadout.stock.XpBoost", in: app))
+        assertValue("160 points", on: row("loadout.balance", in: app))
+        XCTAssertTrue(xp.isEnabled, "A second held XP Boost may restart the active window.")
+        XCTAssertTrue(boost.waitForNonExistence(timeout: 15), "The timed effect should disappear when the server expiry passes.")
+
+        confirmActivation(doubleCredit, in: app)
+        let activated = try await waitForActivations(2, at: root)
+        let pending = row("loadout.effect.DoubleCredit", in: app)
+        XCTAssertTrue(pending.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(pending.label.contains("Ready for your next item"), pending.debugDescription)
+        XCTAssertFalse(doubleCredit.isEnabled)
+        assertValue("1 held", on: row("loadout.stock.DoubleCredit", in: app))
+        assertValue("160 points", on: row("loadout.balance", in: app))
+        XCTAssertTrue(activated.shopPurchases.isEmpty)
+        XCTAssertEqual(activated.powerUpUses.map(\.profile), ["viewer", "viewer"])
+        XCTAssertEqual(activated.powerUpUses.map(\.type), ["XpBoost", "DoubleCredit"])
+        XCTAssertEqual(activated.writes, [
+            "POST /Plugins/AchievementBadges/users/viewer/powerups/use/XpBoost",
+            "POST /Plugins/AchievementBadges/users/viewer/powerups/use/DoubleCredit",
+        ])
+        XCTAssertEqual(activated.shopReads.map(\.route), ["powerups"])
+    }
+
     private struct Purchase: Decodable, Equatable {
         let itemID: String
         enum CodingKeys: String, CodingKey { case itemID = "ItemId" }
@@ -103,8 +157,14 @@ final class AchievementShopUITests: XCTestCase {
             let method: String
         }
 
+        struct PowerUpUse: Decodable {
+            let profile: String
+            let type: String
+        }
+
         let shopReads: [Read]
         let shopPurchases: [Purchase]
+        let powerUpUses: [PowerUpUse]
         let writes: [String]
     }
 
@@ -142,14 +202,29 @@ final class AchievementShopUITests: XCTestCase {
     }
 
     private func waitForPurchases(_ count: Int, at root: URL) async throws -> Receipt {
+        try await receipt(at: root) { $0.shopPurchases.count == count }
+    }
+
+    private func waitForActivations(_ count: Int, at root: URL) async throws -> Receipt {
+        try await receipt(at: root) { $0.powerUpUses.count == count }
+    }
+
+    private func receipt(at root: URL, until matches: (Receipt) -> Bool) async throws -> Receipt {
         let deadline = ContinuousClock.now + .seconds(8)
         repeat {
             let (data, _) = try await URLSession.shared.data(from: root.appending(path: "fixture/state"))
             let receipt = try JSONDecoder().decode(Receipt.self, from: data)
-            if receipt.shopPurchases.count == count { return receipt }
+            if matches(receipt) { return receipt }
             try await Task.sleep(for: .milliseconds(100))
         } while ContinuousClock.now < deadline
         throw URLError(.timedOut)
+    }
+
+    private func confirmActivation(_ button: XCUIElement, in app: XCUIApplication) {
+        button.tap()
+        let confirm = app.buttons["Confirm"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5), app.debugDescription)
+        confirm.tap()
     }
 }
 
