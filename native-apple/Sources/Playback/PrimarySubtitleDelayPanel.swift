@@ -1,10 +1,9 @@
 import SwiftUI
 
 struct PrimarySubtitleDelayPanel: View {
-    let session: NativePlayerSession
+    @Binding var milliseconds: Int
+    let preview: () -> PrimarySubtitleCuePreview?
     let dismiss: () -> Void
-
-    private var milliseconds: Int { session.primarySubtitleDelayMilliseconds }
 
     var body: some View {
         VStack(spacing: 10) {
@@ -23,7 +22,7 @@ struct PrimarySubtitleDelayPanel: View {
                 #endif
                 adjustment("Show Earlier", symbol: "minus.circle", delta: -100, id: "earlier")
                 Spacer()
-                Button("Reset") { session.setPrimarySubtitleDelay(0) }
+                Button("Reset") { milliseconds = 0 }
                     .accessibilityIdentifier("playback.primarySubtitleDelay.reset")
                 Spacer()
                 adjustment("Show Later", symbol: "plus.circle", delta: 100, id: "later")
@@ -32,7 +31,7 @@ struct PrimarySubtitleDelayPanel: View {
                 #endif
             }
             TimelineView(.periodic(from: .now, by: 0.1)) { _ in
-                if let preview = session.primarySubtitlePreview {
+                if let preview = preview() {
                     PrimarySubtitleCueRuler(preview: preview)
                 }
             }
@@ -54,7 +53,7 @@ struct PrimarySubtitleDelayPanel: View {
     private func adjustment(_ title: LocalizedStringKey, symbol: String, delta: Int, id: String) -> some View {
         Button {
             let (offset, overflow) = milliseconds.addingReportingOverflow(delta)
-            if !overflow { session.setPrimarySubtitleDelay(offset) }
+            if !overflow { milliseconds = offset }
         } label: {
             Label((delta > 0 ? "+" : "") + "\(delta) ms", systemImage: symbol)
         }

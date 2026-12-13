@@ -35,6 +35,7 @@ class EmbeddedFixture(BASE["Fixture"]):
                     "mediaRevisions": sorted(self.server.media_revisions),
                     "subtitleRequests": self.server.subtitle_requests,
                     "position": self.server.position,
+                    "delayPreferenceWrites": self.server.delay_preference_writes,
                 })
             return
         if path.startswith(ROOT + "/"):
@@ -44,6 +45,15 @@ class EmbeddedFixture(BASE["Fixture"]):
             self.captions(path, parse_qs(route.query))
             return
         super().do_GET()
+
+    def do_PUT(self):
+        path = urlsplit(self.path).path
+        if self.server.delay_test and (path.startswith("/api/v2/subtitle-prefs/")
+                or path.startswith("/api/v2/settings/values/playback.subtitle_")):
+            with self.server.state_lock:
+                self.server.delay_preference_writes += 1
+            return self.json({"code": "subtitle_delay_must_remain_local"}, 422)
+        return super().do_PUT()
 
     def do_POST(self):
         path = urlsplit(self.path).path
@@ -142,13 +152,29 @@ class EmbeddedFixture(BASE["Fixture"]):
                 self.json({"code": "subtitle_access_denied"}, 403)
                 return
             self.server.subtitle_requests.append(selected)
-        cue = "English extracted cue" if selected == 3 else "French extracted cue"
-        self.response(200, f"WEBVTT\n\n00:01:22.000 --> 00:02:19.000\n{cue}\n".encode(), "text/vtt")
+            source_position = self.server.replans[-1]["position"]
+        language = "English" if selected == 3 else "French"
+        if self.server.delay_test:
+            previous, boundary, following = (self.timestamp(value) for value in
+                                             (source_position - 1, source_position, source_position + 1))
+            cues = (f"{previous} --> {boundary}\n{language} before anchor\n\n"
+                    f"{boundary} --> {following}\n{language} after anchor\n")
+        else:
+            cues = f"00:01:22.000 --> 00:02:19.000\n{language} extracted cue\n"
+        self.response(200, f"WEBVTT\n\n{cues}".encode(), "text/vtt")
+
+    @staticmethod
+    def timestamp(seconds):
+        milliseconds = round(seconds * 1000)
+        minutes, tail = divmod(milliseconds, 60000)
+        seconds, milliseconds = divmod(tail, 1000)
+        return f"00:{minutes:02d}:{seconds:02d}.{milliseconds:03d}"
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8106)
+    parser.add_argument("--delay-test", action="store_true")
     parser.add_argument("--media", type=Path, default=Path(__file__).resolve().parents[1] / "Resources" / "Demo.mp4")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="silo-embedded-hls-") as directory:
@@ -162,6 +188,8 @@ def main():
         ], check=True)
         with ThreadingHTTPServer(("127.0.0.1", args.port), EmbeddedFixture) as server:
             server.hls = hls
+            server.delay_test = args.delay_test
+            server.delay_preference_writes = 0
             server.state_lock = threading.Lock()
             server.enable_subtitles = False
             server.enable_remote_subtitles = False
@@ -171,7 +199,8 @@ def main():
             server.media_revisions = set()
             server.subtitle_requests = []
             server.position = None
-            print(f"MOONFIN_SILO_EMBEDDED_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
+            variable = "MOONFIN_SILO_SUBTITLE_DELAY_URL" if args.delay_test else "MOONFIN_SILO_EMBEDDED_FIXTURE_URL"
+            print(f"{variable}=http://127.0.0.1:{server.server_address[1]}", flush=True)
             server.serve_forever()
 
 

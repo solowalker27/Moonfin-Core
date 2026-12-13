@@ -157,6 +157,10 @@ private struct SiloPlayerView: View {
     @State private var subtitleChange: Task<Void, Never>?
     @State private var subtitleError: String?
     @State private var subtitleCues: PlaybackSubtitleCues?
+    @State private var primarySubtitleDelayMilliseconds = 0
+    #if os(iOS)
+    @State private var showsPrimarySubtitleDelay = false
+    #endif
     @State private var remoteSubtitles: RemoteSubtitlePresentation?
     @State private var remoteSubtitleRefresh: Task<Bool, Error>?
     @State private var credentialRenewal: Task<Void, Never>?
@@ -210,15 +214,22 @@ private struct SiloPlayerView: View {
     }
 
     #if os(iOS)
+    private var canAdjustPrimarySubtitleDelay: Bool {
+        guard !didClose, !isHoldingFrame, !isPreparing, !isChangingPlaybackPlan, errorMessage == nil,
+              subtitle != nil, let subtitleCues, !subtitleCues.isEmpty, let activePlan else { return false }
+        return activePlan.embeddedSubtitles.burnedSubtitleID == nil
+    }
+
     private var keepsPlayerActionsVisible: Bool {
         voiceOverEnabled || isPreparing || isHoldingFrame || isChangingPlaybackPlan || errorMessage != nil
-            || showEpisodes || remoteSubtitles != nil || qualityError != nil || audioError != nil || subtitleError != nil
+            || showEpisodes || remoteSubtitles != nil || showsPrimarySubtitleDelay
+            || qualityError != nil || audioError != nil || subtitleError != nil
     }
 
     private var showsPlayerActions: Bool { keepsPlayerActionsVisible || actionChrome.isVisible }
 
     private var acceptsSpeedKeys: Bool {
-        offersVideoSpeed && !voiceOverEnabled && !showEpisodes && remoteSubtitles == nil
+        offersVideoSpeed && !voiceOverEnabled && !showEpisodes && remoteSubtitles == nil && !showsPrimarySubtitleDelay
             && qualityError == nil && audioError == nil && subtitleError == nil
     }
 
@@ -314,7 +325,8 @@ private struct SiloPlayerView: View {
                 GeometryReader { geometry in
                     TimelineView(.periodic(from: .now, by: 0.2)) { _ in
                         let playerSeconds = player.currentTime().seconds
-                        if playerSeconds.isFinite, let text = subtitleCues.text(at: activePlan.sourcePosition(playerSeconds)) {
+                        if let text = activePlan.subtitleText(subtitleCues, playerSeconds: playerSeconds,
+                                                              delayMilliseconds: primarySubtitleDelayMilliseconds) {
                             NativeCaptionText(text: text, appearance: appearance)
                                 .padding(.horizontal)
                                 .padding(.bottom, 44 + geometry.size.height * appearance.renderedOffset)
@@ -429,6 +441,14 @@ private struct SiloPlayerView: View {
                                 remoteSubtitles = RemoteSubtitlePresentation(playback: playback, plan: activePlan)
                             }
                         }
+                        #if os(iOS)
+                        if canAdjustPrimarySubtitleDelay {
+                            Button("Subtitle Delay", systemImage: "timer") {
+                                showsPrimarySubtitleDelay = true
+                            }
+                            .accessibilityIdentifier("silo.playback.subtitleDelay.open")
+                        }
+                        #endif
                     }
                     .accessibilityIdentifier("silo.playback.subtitles")
                 }
@@ -438,7 +458,7 @@ private struct SiloPlayerView: View {
             .disabled(isHoldingFrame || isPreparing || isChangingPlaybackPlan || markerSeek != nil || errorMessage != nil)
             .padding()
             #if os(iOS)
-            .playbackChromeVisibility(showsPlayerActions)
+            .playbackChromeVisibility(showsPlayerActions && !showsPrimarySubtitleDelay)
             .simultaneousGesture(TapGesture().onEnded { actionChrome.reveal() })
             #endif
         }
@@ -521,12 +541,16 @@ private struct SiloPlayerView: View {
             }
             .padding()
             #if os(iOS)
-            .playbackChromeVisibility(showsPlayerActions)
+            .playbackChromeVisibility(showsPlayerActions && !showsPrimarySubtitleDelay)
             .simultaneousGesture(TapGesture().onEnded { actionChrome.reveal() })
             #endif
         }
         #if os(iOS)
         .overlay { videoTimelineOverlay }
+        .overlay(alignment: .top) { primarySubtitleDelayPanel }
+        .onChange(of: canAdjustPrimarySubtitleDelay) { _, available in
+            if !available { showsPrimarySubtitleDelay = false }
+        }
         .playbackChromeAutoHide($actionChrome, while: !keepsPlayerActionsVisible && !isTimelineDragging && transportStatus == .playing)
         .onChange(of: keepsPlayerActionsVisible) { _, _ in actionChrome.reveal() }
         .focusable(interactions: .edit)
@@ -694,12 +718,31 @@ private struct SiloPlayerView: View {
     }
 
     #if os(iOS)
+    @ViewBuilder
+    private var primarySubtitleDelayPanel: some View {
+        if showsPrimarySubtitleDelay, canAdjustPrimarySubtitleDelay {
+            PrimarySubtitleDelayPanel(milliseconds: Binding(
+                get: { primarySubtitleDelayMilliseconds },
+                set: { if canAdjustPrimarySubtitleDelay { primarySubtitleDelayMilliseconds = $0 } }
+            ), preview: {
+                guard let activePlan, let subtitleCues else { return nil }
+                return activePlan.subtitlePreview(subtitleCues, playerSeconds: player.currentTime().seconds,
+                                                 delayMilliseconds: primarySubtitleDelayMilliseconds)
+            }) {
+                showsPrimarySubtitleDelay = false
+            }
+            .padding(.horizontal)
+            .padding(.top, 4)
+        }
+    }
+
     private var canUseVideoTimeline: Bool {
         !didClose && !isHoldingFrame && !isPreparing && !isChangingPlaybackPlan && markerSeek == nil && errorMessage == nil
     }
 
     private var videoTimelineOverlay: some View {
-        VideoPlaybackTimelineOverlay(accountID: automationScope, isVisible: showsPlayerActions && canUseVideoTimeline,
+        VideoPlaybackTimelineOverlay(accountID: automationScope,
+                                     isVisible: showsPlayerActions && canUseVideoTimeline && !showsPrimarySubtitleDelay,
                                      sample: videoTimelineSample, seek: seekFromVideoTimeline) { interaction in
             if case .drag(let active) = interaction { isTimelineDragging = active }
             actionChrome.reveal()

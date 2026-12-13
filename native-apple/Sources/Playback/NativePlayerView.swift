@@ -404,7 +404,10 @@ struct NativePlayerView: View {
         }
         .overlay(alignment: .top) {
             if showsPrimarySubtitleDelay {
-                PrimarySubtitleDelayPanel(session: session) { showsPrimarySubtitleDelay = false }
+                PrimarySubtitleDelayPanel(milliseconds: Binding(
+                    get: { session.primarySubtitleDelayMilliseconds },
+                    set: session.setPrimarySubtitleDelay
+                ), preview: { session.primarySubtitlePreview }) { showsPrimarySubtitleDelay = false }
                     .padding(.horizontal)
                     .padding(.top, usesPictureInPictureSurface ? 48 : 4)
             }

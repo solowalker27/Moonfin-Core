@@ -105,3 +105,48 @@ final class PrimarySubtitleDelayTests: XCTestCase {
         ]}
         """#.utf8)
 }
+
+extension PrimarySubtitleDelayTests {
+    func testSiloSidecarDelayMovesCueTextAroundTheSameNonzeroSourceClock() throws {
+        let cues = try PlaybackSubtitleCues.sidecar(Data(#"""
+            WEBVTT
+
+            00:01:27.800 --> 00:01:28.000
+            Before anchor
+
+            00:01:28.000 --> 00:01:28.300
+            After anchor
+
+            """#.utf8), format: .webvtt, offset: 0)
+        let plan = try siloSubtitleDelayPlan(offset: 81)
+        let replacement = try siloSubtitleDelayPlan(offset: 85)
+        XCTAssertEqual(plan.sourcePosition(7), 88)
+        XCTAssertEqual(replacement.sourcePosition(3), 88)
+        XCTAssertEqual(plan.subtitleText(cues, playerSeconds: 7, delayMilliseconds: 100), "Before anchor")
+        XCTAssertEqual(plan.subtitleText(cues, playerSeconds: 7, delayMilliseconds: -100), "After anchor")
+        XCTAssertEqual(replacement.subtitleText(cues, playerSeconds: 3, delayMilliseconds: 100), "Before anchor")
+        XCTAssertEqual(replacement.subtitleText(cues, playerSeconds: 3, delayMilliseconds: -100), "After anchor")
+
+        let later = try XCTUnwrap(plan.subtitlePreview(cues, playerSeconds: 7, delayMilliseconds: 100))
+        let earlier = try XCTUnwrap(replacement.subtitlePreview(cues, playerSeconds: 3, delayMilliseconds: -100))
+        XCTAssertEqual(later.start, 83)
+        XCTAssertEqual(earlier.start, later.start)
+        XCTAssertEqual(later.playhead, earlier.playhead)
+        XCTAssertEqual(later.bars.first(where: \.active)?.text, "Before anchor")
+        XCTAssertEqual(earlier.bars.first(where: \.active)?.text, "After anchor")
+        XCTAssertNil(plan.subtitlePreview(cues, playerSeconds: .nan, delayMilliseconds: 100))
+        let burned = try siloSubtitleDelayPlan(offset: 81, burnsCaptions: true)
+        XCTAssertNil(burned.subtitlePreview(cues, playerSeconds: 7, delayMilliseconds: 100))
+        XCTAssertEqual(burned.subtitleText(cues, playerSeconds: 7, delayMilliseconds: 100), "After anchor")
+    }
+
+    private func siloSubtitleDelayPlan(offset: Double, burnsCaptions: Bool = false) throws -> SiloPlaybackPlan {
+        let embedded = SiloEmbeddedSubtitles(choices: [], selected: nil, sidecar: nil, missingSidecar: false,
+                                             burnedSubtitleID: burnsCaptions ? "burned-bitmap" : nil)
+        return SiloPlaybackPlan(url: try XCTUnwrap(URL(string: "https://silo.example/stream.m3u8")),
+                                fileID: "exact-file", startSeconds: 0, timelineOffset: offset,
+                                canChangeQuality: true, isHLS: true, supportsServerAudioSelection: false,
+                                selectedAudioID: nil, subtitles: [], selectedSubtitleID: nil,
+                                embeddedSubtitles: embedded, roomReanchorDuration: nil)
+    }
+}

@@ -280,6 +280,26 @@ struct SiloPlaybackPlan: Sendable {
         max(0, ((playerSeconds + timelineOffset) * 1_000).rounded() / 1_000)
     }
 
+    func subtitleText(_ cues: PlaybackSubtitleCues, playerSeconds: Double, delayMilliseconds: Int) -> String? {
+        guard let position = subtitleSourcePosition(playerSeconds) else { return nil }
+        let delay = embeddedSubtitles.burnedSubtitleID == nil ? Double(delayMilliseconds) / 1_000 : 0
+        return cues.text(at: position - delay)
+    }
+
+    func subtitlePreview(_ cues: PlaybackSubtitleCues, playerSeconds: Double,
+                         delayMilliseconds: Int) -> PrimarySubtitleCuePreview? {
+        guard embeddedSubtitles.burnedSubtitleID == nil, let position = subtitleSourcePosition(playerSeconds) else {
+            return nil
+        }
+        return cues.preview(at: position, delayMilliseconds: delayMilliseconds)
+    }
+
+    private func subtitleSourcePosition(_ playerSeconds: Double) -> Double? {
+        guard playerSeconds.isFinite, timelineOffset.isFinite else { return nil }
+        let position = sourcePosition(playerSeconds)
+        return position.isFinite ? position : nil
+    }
+
     func videoTimeline(playerSeconds: Double, playerDuration: Double, seekableRanges: [ClosedRange<Double>],
                        rate: Double) -> VideoPlaybackTimelineSample? {
         guard playerSeconds.isFinite, playerDuration.isFinite, playerDuration > 0, timelineOffset.isFinite else { return nil }

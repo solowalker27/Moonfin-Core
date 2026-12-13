@@ -1799,6 +1799,102 @@ final class SiloPlaybackUITests: XCTestCase {
     }
 
     @MainActor
+    func testSiloSubtitleDelayUsesTheSourceClockAndSurvivesASameItemReplan() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_SUBTITLE_DELAY_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run the local Silo subtitle delay fixture.")
+        }
+        continueAfterFailure = false
+        struct Receipt: Decodable {
+            struct Replan: Decodable { let index: Int?; let position: Double }
+            let openedFiles: [String]
+            let replans: [Replan]
+            let mediaRevisions: [Int]
+            let subtitleRequests: [Int]
+            let delayPreferenceWrites: Int
+        }
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/embedded"))
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        let before = try await receipt()
+        let app = openCredentialFixtureTitle(at: address)
+        tap(app.buttons["silo.play"])
+        let menu = app.descendants(matching: .any)["silo.playback.subtitles"].firstMatch
+        let delay = app.buttons["silo.playback.subtitleDelay.open"]
+        let pause = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", "Play/Pause", "Pause")).firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 12), app.debugDescription)
+        tap(menu)
+        XCTAssertFalse(delay.exists)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.42)).tap()
+        try await Task.sleep(for: .seconds(2))
+        for _ in 0..<2 where !pause.isHittable {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.42)).tap()
+        }
+        XCTAssertTrue(pause.isHittable, app.debugDescription)
+        tap(pause)
+        tap(menu)
+        tap(app.buttons["Embedded English"])
+        let english = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "English ")).firstMatch
+        XCTAssertTrue(english.waitForExistence(timeout: 12), app.debugDescription)
+
+        let earlier = app.buttons["playback.primarySubtitleDelay.earlier"]
+        let later = app.buttons["playback.primarySubtitleDelay.later"]
+        let reset = app.buttons["playback.primarySubtitleDelay.reset"]
+        let done = app.buttons["playback.primarySubtitleDelay.done"]
+        let value = app.staticTexts["playback.primarySubtitleDelay.value"]
+        let ruler = app.descendants(matching: .any)["playback.primarySubtitleDelay.timeline"].firstMatch
+        tap(menu)
+        tap(delay)
+        XCTAssertEqual(value.label, "0 ms")
+        tap(later)
+        XCTAssertEqual(value.label, "+100 ms")
+        XCTAssertTrue(app.staticTexts["English before anchor"].waitForExistence(timeout: 8))
+        XCTAssertEqual(ruler.value as? String, "English before anchor")
+        tap(reset)
+        tap(earlier)
+        XCTAssertEqual(value.label, "-100 ms")
+        XCTAssertTrue(app.staticTexts["English after anchor"].waitForExistence(timeout: 8))
+        XCTAssertEqual(ruler.value as? String, "English after anchor")
+        tap(done)
+
+        tap(menu)
+        tap(app.buttons["Embedded French"])
+        XCTAssertTrue(app.staticTexts["French after anchor"].waitForExistence(timeout: 12))
+        tap(menu)
+        tap(delay)
+        XCTAssertEqual(value.label, "-100 ms")
+        tap(later)
+        tap(later)
+        XCTAssertEqual(value.label, "+100 ms")
+        XCTAssertTrue(app.staticTexts["French before anchor"].waitForExistence(timeout: 8))
+        XCTAssertEqual(ruler.value as? String, "French before anchor")
+        tap(done)
+
+        tap(menu)
+        tap(app.buttons["Off"])
+        XCTAssertTrue(app.staticTexts["French before anchor"].waitForNonExistence(timeout: 10))
+        tap(menu)
+        XCTAssertFalse(delay.exists)
+        var result = try await receipt()
+        for _ in 0..<20 where result.mediaRevisions != [0, 1, 2, 3] {
+            try await Task.sleep(for: .milliseconds(250))
+            result = try await receipt()
+        }
+        XCTAssertEqual(Array(result.openedFiles.dropFirst(before.openedFiles.count)), ["fixture-file"])
+        XCTAssertEqual(result.replans.map(\.index), [3, 5, nil])
+        let sourceClock = try XCTUnwrap(result.replans.first?.position)
+        XCTAssertGreaterThan(sourceClock, 82)
+        for replan in result.replans {
+            XCTAssertEqual(replan.position, sourceClock, accuracy: 0.1)
+        }
+        XCTAssertEqual(result.mediaRevisions, [0, 1, 2, 3])
+        XCTAssertEqual(result.subtitleRequests, [3, 5])
+        XCTAssertEqual(result.delayPreferenceWrites, 0)
+    }
+
+    @MainActor
     func testSwitchesAuthorizedSiloHLSTonesAndKeepsBothKindsOfCaption() async throws {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_AUDIO_FIXTURE_URL"],
               let address = URL(string: input), address.host == "127.0.0.1" else {
@@ -2222,6 +2318,7 @@ final class SiloPlaybackUITests: XCTestCase {
         XCTAssertEqual(burnedFrequency, 660, accuracy: 25)
 
         tap(menu)
+        XCTAssertFalse(app.buttons["silo.playback.subtitleDelay.open"].exists)
         tap(app.buttons["Off"])
         let clearedBitmap = try await waitsForBitmapPixels(burned: false)
         XCTAssertTrue(clearedBitmap, "Off must restore the playing video without bitmap pixels.")
