@@ -22,6 +22,7 @@ TRANSLATION_KEYS = {
     "Group Name": "chatGroupName",
     "Add People": "chatAddMember",
     "Remove from Group": "chatRemoveMember",
+    "Leave Group": "chatLeave",
 }
 INTERPOLATED_TRANSLATION_KEYS = {
     "Ends at %@": ("endsAt", "{time}"),

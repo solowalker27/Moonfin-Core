@@ -34,7 +34,7 @@ struct AchievementsClient: Sendable {
         case messageThreads, messageConversation(String), messageHistory(String, limit: Int)
         case messageSend(String, text: String), startDirectConversation(String), createMessageGroup(AchievementGroupDraft)
         case renameMessageGroup(String, title: String), addMessageGroupMember(String, person: String)
-        case removeMessageGroupMember(String, person: String)
+        case removeMessageGroupMember(String, person: String), leaveMessageGroup(String)
         case friends, acceptFriend(String), friendDirectory, sendFriend(String), friendCard(String), removeFriend(String)
         case shopCatalog, powerUpInventory, purchasePowerUp(String), activatePowerUp(AchievementPowerUp)
     }
@@ -113,6 +113,12 @@ struct AchievementsClient: Sendable {
             }
             path = user + ["conversations", id, "members", person]
             if case .removeMessageGroupMember = endpoint { method = "DELETE" } else { method = "POST" }
+        case .leaveMessageGroup(let id):
+            guard AchievementDirectoryPerson.isValid(id), AchievementFriendRequest.isValid(session.userID) else {
+                throw MediaServerError.invalidURL
+            }
+            path = user + ["conversations", id, "members", session.userID]
+            method = "DELETE"
         case .messageSend(let id, let draft):
             guard AchievementDirectoryPerson.isValid(id), let text = AchievementPlainText.normalized(draft) else {
                 throw MediaServerError.invalidURL
@@ -257,6 +263,10 @@ struct AchievementsClient: Sendable {
 
     func removeMessageGroupMember(_ id: String, person: String) async -> AchievementGroupMutationReceipt {
         await groupMutation(.removeMessageGroupMember(id, person: person))
+    }
+
+    func leaveMessageGroup(_ id: String) async -> AchievementGroupMutationReceipt {
+        await groupMutation(.leaveMessageGroup(id))
     }
 
     private func groupMutation(_ endpoint: Endpoint) async -> AchievementGroupMutationReceipt {

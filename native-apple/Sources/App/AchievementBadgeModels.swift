@@ -313,6 +313,10 @@ struct AchievementMessageThread: Decodable, Identifiable, Sendable {
     }
 }
 
+enum AchievementGroupLeaveConsequence: Equatable, Sendable {
+    case ordinary, ownerRemainsRecorded, losesAdminRole, dissolves
+}
+
 struct AchievementMessageConversation: Decodable, Sendable {
     let id: String
     let type: AchievementMessageThread.Kind
@@ -320,6 +324,16 @@ struct AchievementMessageConversation: Decodable, Sendable {
     let participantIds: [String]
     let createdByUserId: String?
     let adminIds: [String]?
+
+    func leaveConsequence(for userID: String) -> AchievementGroupLeaveConsequence? {
+        let viewer = AchievementFriendRequest.key(for: userID)
+        let participants = Set(participantIds.map(AchievementFriendRequest.key(for:)))
+        guard type == .group, participants.contains(viewer) else { return nil }
+        if participants.count <= 2 { return .dissolves }
+        if createdByUserId.map(AchievementFriendRequest.key(for:)) == viewer { return .ownerRemainsRecorded }
+        if adminIds?.contains(where: { AchievementFriendRequest.key(for: $0) == viewer }) == true { return .losesAdminRole }
+        return .ordinary
+    }
 
     func canRemoveMember(_ target: String, by viewer: String) -> Bool {
         guard type == .group, let owner = createdByUserId.map(AchievementFriendRequest.key(for:)) else { return false }

@@ -1295,6 +1295,91 @@ final class AchievementBadgeTests: XCTestCase {
         }
     }
 
+    func testGroupLeaveDescribesThePinnedOwnerAndDelegatedAdminConsequences() throws {
+        let group = try decode(AchievementMessageConversation.self, """
+            {"id":"22222222222222222222222222222222","type":"group","title":"Film Club",
+             "participantIds":["user1","user2","user3"],"createdByUserId":"user1","adminIds":["user2"]}
+            """)
+        XCTAssertEqual(group.leaveConsequence(for: "user1"), .ownerRemainsRecorded)
+        XCTAssertEqual(group.leaveConsequence(for: "user2"), .losesAdminRole)
+        XCTAssertEqual(group.leaveConsequence(for: "user3"), .ordinary)
+        XCTAssertNil(group.leaveConsequence(for: "outsider"))
+        let pair = try decode(AchievementMessageConversation.self, """
+            {"id":"22222222222222222222222222222222","type":"group","participantIds":["user1","user2"],"createdByUserId":"user2"}
+            """)
+        XCTAssertEqual(pair.leaveConsequence(for: "user1"), .dissolves)
+        let direct = try decode(AchievementMessageConversation.self, """
+            {"id":"22222222222222222222222222222222","type":"dm","participantIds":["user1","user2"]}
+            """)
+        XCTAssertNil(direct.leaveConsequence(for: "user1"))
+    }
+
+    @MainActor
+    func testGroupLeaveDerivesTheTargetFromTheSignedViewerAndVerifiesExit() async throws {
+        let fixture = GroupLeaveTransport(mode: .survives)
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { try await fixture.reply(to: $0) }
+        let state = AchievementGroupInfoState()
+        let (messages, inbox, group) = try await groupInfoFixture(jellyfin)
+        let verified = await state.leaveGroup(group, in: inbox.id, confirmed: .ownerRemainsRecorded, client: jellyfin,
+                                              messages: messages, whileCurrent: { true })
+        XCTAssertTrue(try XCTUnwrap(verified).threads.isEmpty)
+        XCTAssertFalse(state.hasPendingLeave(for: group.id))
+        let count = await fixture.deletes
+        XCTAssertEqual(count, 1)
+        let request = try jellyfin.request(.leaveMessageGroup(group.id))
+        XCTAssertEqual(request.httpMethod, "DELETE")
+        XCTAssertTrue(request.url?.path.hasSuffix("/members/user1") == true)
+        XCTAssertNil(request.httpBody)
+        XCTAssertThrowsError(try jellyfin.request(.leaveMessageGroup("../other")))
+        XCTAssertThrowsError(try client(.plex).request(.leaveMessageGroup(group.id)))
+    }
+
+    @MainActor
+    func testGroupLeaveRevalidatesTheConfirmedConsequenceRosterAndViewer() async throws {
+        for mode in [GroupLeaveTransport.Mode.survives, .missingMember, .dissolves, .ownerChanged] {
+            let fixture = GroupLeaveTransport(mode: mode)
+            var jellyfin = client(.jellyfin)
+            jellyfin.transport = { try await fixture.reply(to: $0) }
+            let state = AchievementGroupInfoState()
+            let (messages, inbox, group) = try await groupInfoFixture(jellyfin)
+            var scopeChecks = 0
+            let result = await state.leaveGroup(group, in: inbox.id, confirmed: .ownerRemainsRecorded, client: jellyfin,
+                                                messages: messages, whileCurrent: {
+                scopeChecks += 1
+                return mode != .survives || scopeChecks < 3
+            })
+            XCTAssertNil(result)
+            XCTAssertFalse(state.hasPendingLeave(for: group.id))
+            let count = await fixture.deletes
+            XCTAssertEqual(count, 0)
+        }
+    }
+
+    @MainActor
+    func testGroupLeaveNeverRepeatsAnUnconfirmedDeleteOrExitsOnAnAmbiguousRead() async throws {
+        for mode in [GroupLeaveTransport.Mode.dissolves, .ambiguousDenial, .staleInbox, .stillMember] {
+            let fixture = GroupLeaveTransport(mode: mode)
+            var jellyfin = client(.jellyfin)
+            jellyfin.transport = { try await fixture.reply(to: $0) }
+            let state = AchievementGroupInfoState()
+            let (messages, inbox, group) = try await groupInfoFixture(jellyfin)
+            let result = await state.leaveGroup(group, in: inbox.id, confirmed: .dissolves, client: jellyfin,
+                                                messages: messages, whileCurrent: { true })
+            XCTAssertNil(result)
+            XCTAssertTrue(state.hasPendingLeave(for: group.id))
+            let retry = await state.leaveGroup(group, in: inbox.id, confirmed: .dissolves, client: jellyfin,
+                                               messages: messages, whileCurrent: { true })
+            XCTAssertNil(retry)
+            let verified = await state.checkLeave(in: group, inboxID: inbox.id, client: jellyfin, messages: messages,
+                                                  whileCurrent: { true })
+            XCTAssertEqual(verified?.threads.isEmpty, mode == .dissolves ? true : nil)
+            XCTAssertEqual(state.hasPendingLeave(for: group.id), mode != .dissolves)
+            let count = await fixture.deletes
+            XCTAssertEqual(count, 1)
+        }
+    }
+
     fileprivate static let messageThreadsJSON = """
         {"Threads":[{"conversationId":"11111111111111111111111111111111","type":"dm",
          "otherUserId":"dddddddddddddddddddddddddddddddd","otherUserName":"Untrusted Name",
@@ -2724,6 +2809,57 @@ private actor GroupRemovalTransport {
                 "type": "group", "title": "Film Club", "participantIds": ["user1"] + participants,
                 "createdByUserId": mode == .roleLost ? other : "user1", "adminIds": [target]]])
         case prefix + "/conversations/" + groupID + "/members/" + target:
+            XCTAssertEqual(request.httpMethod, "DELETE")
+            deletes += 1
+            if closes { throw MediaServerError.http(503) }
+            return Data(#"{"Success":true}"#.utf8)
+        default:
+            XCTFail("Unexpected route: \(path)")
+            throw MediaServerError.http(404)
+        }
+    }
+}
+
+
+private actor GroupLeaveTransport {
+    enum Mode { case survives, missingMember, dissolves, ownerChanged, ambiguousDenial, staleInbox, stillMember }
+    private let mode: Mode
+    private let id = String(repeating: "2", count: 32)
+    private let ada = String(repeating: "a", count: 32)
+    private let grace = String(repeating: "d", count: 32)
+    private let prefix = "/media/Plugins/AchievementBadges/users/user1"
+    private(set) var deletes = 0
+    private var closes: Bool { [.dissolves, .ambiguousDenial, .staleInbox, .stillMember].contains(mode) }
+
+    init(mode: Mode) { self.mode = mode }
+
+    func reply(to request: URLRequest) throws -> Data {
+        XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+        XCTAssertNil(request.url?.query)
+        XCTAssertNil(request.httpBody)
+        let path = try XCTUnwrap(request.url?.path)
+        let people = closes ? [ada] : [ada, grace]
+        if path != prefix + "/conversations/" + id + "/members/user1" { XCTAssertEqual(request.httpMethod, "GET") }
+        switch path {
+        case prefix + "/messages/threads":
+            let listed = deletes == 0 || mode == .staleInbox
+            let summaries: [[String: Any]] = listed ? [["conversationId": id, "type": "group", "title": "Film Club",
+                                                      "participants": people.map { ["userId": $0] }]] : []
+            return try JSONSerialization.data(withJSONObject: ["Threads": summaries])
+        case prefix + "/directory":
+            return Data("[]".utf8)
+        case prefix + "/blocked":
+            return Data(#"{"Blocked":[]}"#.utf8)
+        case prefix + "/conversations/" + id:
+            if deletes > 0 && mode != .stillMember {
+                return mode == .ambiguousDenial ? Data(#"{"Success":false}"#.utf8)
+                    : Data(#"{"Success":false,"Message":"Not found or not a participant."}"#.utf8)
+            }
+            let participants = mode == .missingMember ? people : ["user1"] + people
+            return try JSONSerialization.data(withJSONObject: ["Success": true, "Conversation": ["id": id,
+                "type": "group", "title": "Film Club", "participantIds": participants,
+                "createdByUserId": mode == .ownerChanged ? ada : "user1", "adminIds": []]])
+        case prefix + "/conversations/" + id + "/members/user1":
             XCTAssertEqual(request.httpMethod, "DELETE")
             deletes += 1
             if closes { throw MediaServerError.http(503) }

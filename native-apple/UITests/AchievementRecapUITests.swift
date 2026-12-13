@@ -60,6 +60,7 @@ final class AchievementFriendsUITests: XCTestCase {
         var groupRenames: [[String: String]]
         var groupAdds: [String]
         var groupRemovals: [String]
+        var groupLeaves: [String]
         var groupHistoryCount: Int
         var writes: [String]
     }
@@ -104,6 +105,93 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertEqual(updated.friendAccepts, ["POST /Plugins/AchievementBadges/users/viewer/friends/margaret/accept"])
         XCTAssertEqual(updated.friendReads, Array(repeating: "GET /Plugins/AchievementBadges/users/viewer/friends", count: 2))
         XCTAssertTrue(updated.writes.isEmpty)
+    }
+
+    func testGroupOwnerConfirmsLeavingAndTheRemainingFixtureMemberKeepsTheRoom() async throws {
+        let root = try fixture("GROUPLEAVE")
+        let app = openAchievements(at: root.absoluteString)
+        try openGroupInfo(in: app)
+        let leave = try groupLeaveButton(in: app)
+        leave.tap()
+        let confirmation = app.alerts["Leave Group?"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 8))
+        XCTAssertTrue(confirmation.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "recorded as the owner")).firstMatch.exists)
+        confirmation.buttons["Cancel"].tap()
+        let cancelled = try await receipt(at: root)
+        XCTAssertTrue(cancelled.groupLeaves.isEmpty)
+        leave.tap()
+        confirmation.buttons["Leave Group"].tap()
+        XCTAssertTrue(app.navigationBars["Messages"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.buttons["achievements.messages.thread." + fixtureGroupID].exists)
+
+        let receipt = try await receipt(at: root)
+        XCTAssertEqual(receipt.groupLeaves, [expectedGroupLeave])
+        XCTAssertTrue(receipt.historyLimits.isEmpty)
+        XCTAssertEqual(receipt.groupHistoryCount, 1)
+        XCTAssertTrue(receipt.writes.isEmpty)
+        let survivorInbox = try await readAsRemainingFixtureMember(root, path: "messages/threads")
+        let summaries = survivorInbox["Threads"] as? [[String: String]]
+        XCTAssertEqual(summaries?.map { $0["conversationId"] }, [fixtureGroupID])
+        let survivor = try await readAsRemainingFixtureMember(root, path: "conversations/" + fixtureGroupID)
+        let group = try XCTUnwrap(survivor["Conversation"] as? [String: Any])
+        XCTAssertEqual(group["createdByUserId"] as? String, "viewer")
+        XCTAssertEqual(Set(group["participantIds"] as? [String] ?? []), Set([remainingFixtureID, String(repeating: "d", count: 32)]))
+        let survivorHistory = try await readAsRemainingFixtureMember(root, path: "conversations/" + fixtureGroupID + "/messages",
+                                                                     query: [URLQueryItem(name: "limit", value: "200")])
+        XCTAssertEqual((survivorHistory["Messages"] as? [[String: String]])?.first?["text"], "Kept group fixture history")
+    }
+
+    func testLeavingATwoPersonGroupWarnsAboutDissolutionAndRechecksAfterLostReceipt() async throws {
+        let root = try fixture("GROUPLEAVELOST")
+        let app = openAchievements(at: root.absoluteString)
+        try openGroupInfo(in: app)
+        let leave = try groupLeaveButton(in: app)
+        leave.tap()
+        let confirmation = app.alerts["Leave Group?"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 8))
+        XCTAssertTrue(confirmation.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "message history")).firstMatch.exists)
+        let before = try await receipt(at: root)
+        XCTAssertEqual(before.groupHistoryCount, 1)
+        confirmation.buttons["Leave Group"].tap()
+        XCTAssertTrue(app.staticTexts["Group Leave Unconfirmed"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(leave.isEnabled)
+        let uncertain = try await receipt(at: root)
+        XCTAssertEqual(uncertain.groupLeaves, [expectedGroupLeave])
+        XCTAssertEqual(uncertain.groupHistoryCount, 0)
+        app.buttons["achievements.messages.checkGroupLeave"].tap()
+        XCTAssertTrue(app.navigationBars["Messages"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.buttons["achievements.messages.thread." + fixtureGroupID].exists)
+        let verified = try await receipt(at: root)
+        XCTAssertEqual(verified.groupLeaves, uncertain.groupLeaves)
+        XCTAssertGreaterThan(verified.threadReads.count, uncertain.threadReads.count)
+        XCTAssertTrue(verified.historyLimits.isEmpty)
+        XCTAssertTrue(verified.writes.isEmpty)
+        let survivor = try await readAsRemainingFixtureMember(root, path: "conversations/" + fixtureGroupID)
+        XCTAssertEqual(survivor["Success"] as? Bool, false)
+    }
+
+    private var fixtureGroupID: String { String(repeating: "2", count: 32) }
+    private var remainingFixtureID: String { String(repeating: "a", count: 32) }
+    private var expectedGroupLeave: String {
+        "DELETE /Plugins/AchievementBadges/users/viewer/conversations/" + fixtureGroupID + "/members/viewer"
+    }
+
+    private func groupLeaveButton(in app: XCUIApplication) throws -> XCUIElement {
+        let leave = app.buttons["achievements.messages.leaveGroup"].firstMatch
+        reveal(leave, in: app)
+        return try XCTUnwrap(leave.isHittable ? leave : nil, "Missing native Leave Group action")
+    }
+
+    private func readAsRemainingFixtureMember(_ root: URL, path: String, query: [URLQueryItem] = []) async throws -> [String: Any] {
+        guard root.host == "127.0.0.1" else { throw XCTSkip("The remaining-member probe is available only on the loopback fixture.") }
+        let route = root.appending(path: "Plugins/AchievementBadges/users/" + remainingFixtureID + "/" + path)
+        var components = try XCTUnwrap(URLComponents(url: route, resolvingAgainstBaseURL: false))
+        if !query.isEmpty { components.queryItems = query }
+        var request = URLRequest(url: try XCTUnwrap(components.url))
+        request.setValue(#"MediaBrowser Token="fixture-remaining""#, forHTTPHeaderField: "Authorization")
+        let (body, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
     }
 
     func testGroupOwnerConfirmsRemovingAnotherAdminAndKeepsTheSameHistory() async throws {

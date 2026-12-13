@@ -10,6 +10,7 @@ final class AchievementGroupInfoState {
     enum Notice { case updated, changedElsewhere, unavailable, declined, checkingUnconfirmed }
     enum AdditionNotice { case added, unavailable, declined, checkingUnconfirmed }
     enum RemovalNotice { case removed, unavailable, declined, checkingUnconfirmed }
+    enum LeaveNotice { case unavailable, declined, checkingUnconfirmed }
 
     struct Snapshot {
         let conversation: AchievementMessageConversation
@@ -28,7 +29,7 @@ final class AchievementGroupInfoState {
     }
 
     private struct PendingMemberChange {
-        enum Kind { case addition, removal }
+        enum Kind { case addition, removal, leave }
 
         let kind: Kind
         let original: Set<String>
@@ -37,6 +38,7 @@ final class AchievementGroupInfoState {
             switch kind {
             case .addition: original.union([target])
             case .removal: original.subtracting([target])
+            case .leave: original
             }
         }
     }
@@ -46,14 +48,17 @@ final class AchievementGroupInfoState {
     private var notices: [String: Notice] = [:]
     private var additions: [String: AdditionNotice] = [:]
     private var removals: [String: RemovalNotice] = [:]
+    private var leaves: [String: LeaveNotice] = [:]
     private(set) var isWorking = false
 
     func hasPendingRename(for id: String) -> Bool { pendingTitles[id] != nil }
     func notice(for id: String) -> Notice? { notices[id] }
     func hasPendingAddition(for id: String) -> Bool { pendingMembers[id]?.kind == .addition }
     func hasPendingRemoval(for id: String) -> Bool { pendingMembers[id]?.kind == .removal }
+    func hasPendingLeave(for id: String) -> Bool { pendingMembers[id]?.kind == .leave }
     func additionNotice(for id: String) -> AdditionNotice? { additions[id] }
     func removalNotice(for id: String) -> RemovalNotice? { removals[id] }
+    func leaveNotice(for id: String) -> LeaveNotice? { leaves[id] }
 
     nonisolated static func normalized(_ title: String) -> String? {
         guard title.count <= AchievementGroupDraft.titleLimit else { return nil }
@@ -212,6 +217,51 @@ final class AchievementGroupInfoState {
         return result
     }
 
+    func leaveGroup(_ thread: AchievementMessageThread, in inboxID: UUID, confirmed consequence: AchievementGroupLeaveConsequence,
+                    client: AchievementsClient, messages: AchievementMessagesState,
+                    whileCurrent: () -> Bool) async -> AchievementMessageThreadList? {
+        guard !isWorking, !hasPendingRename(for: thread.id), pendingMembers[thread.id] == nil, whileCurrent(),
+              !Task.isCancelled else { return nil }
+        isWorking = true
+        leaves[thread.id] = nil
+        defer { isWorking = false }
+
+        let viewer = client.server.session.userID
+        guard let group = await load(thread, in: inboxID, client: client, messages: messages, whileCurrent: whileCurrent),
+              whileCurrent(), !Task.isCancelled, group.conversation.leaveConsequence(for: viewer) == consequence else {
+            if whileCurrent(), !Task.isCancelled { leaves[thread.id] = .unavailable }
+            return nil
+        }
+        pendingMembers[thread.id] = PendingMemberChange(kind: .leave, original: Set(thread.participantIDs),
+                                                         target: AchievementFriendRequest.key(for: viewer))
+        switch await client.leaveMessageGroup(thread.id) {
+        case .declined:
+            pendingMembers[thread.id] = nil
+            if whileCurrent(), !Task.isCancelled { leaves[thread.id] = .declined }
+            return nil
+        case .uncertain:
+            return nil
+        case .accepted:
+            guard whileCurrent(), !Task.isCancelled,
+                  case .closed(let latest)? = await verifyMemberChange(in: thread, inboxID: inboxID, client: client,
+                                                                        messages: messages, whileCurrent: whileCurrent) else { return nil }
+            return latest
+        }
+    }
+
+    func checkLeave(in thread: AchievementMessageThread, inboxID: UUID, client: AchievementsClient,
+                    messages: AchievementMessagesState, whileCurrent: () -> Bool) async -> AchievementMessageThreadList? {
+        guard !isWorking, hasPendingLeave(for: thread.id), whileCurrent(), !Task.isCancelled else { return nil }
+        isWorking = true
+        defer { isWorking = false }
+        if case .closed(let latest)? = await verifyMemberChange(in: thread, inboxID: inboxID, client: client,
+                                                                messages: messages, whileCurrent: whileCurrent) {
+            return latest
+        }
+        if whileCurrent(), !Task.isCancelled { leaves[thread.id] = .checkingUnconfirmed }
+        return nil
+    }
+
     private func verifyMemberChange(in thread: AchievementMessageThread, inboxID: UUID, client: AchievementsClient,
                                     messages: AchievementMessagesState, whileCurrent: () -> Bool) async -> RosterReadback? {
         let visible = Set(thread.participantIDs)
@@ -222,22 +272,23 @@ final class AchievementGroupInfoState {
         guard let pending = pendingMembers[thread.id], visible == pending.original || visible == pending.expected,
               let latest = await client.messageThreads(), current(), !Task.isCancelled, latest.isComplete else { return nil }
         let listed = latest.threads.first { $0.id == thread.id }
-        if pending.kind == .removal, listed == nil {
+        if pending.kind != .addition, listed == nil {
             guard case .notAccessible = await client.messageConversationStatus(thread.id),
                   current(), !Task.isCancelled else { return nil }
             pendingMembers[thread.id] = nil
-            removals[thread.id] = .removed
+            if pending.kind == .removal { removals[thread.id] = .removed }
             return .closed(latest)
         }
 
-        guard let row = listed, row.kind == .group, row.knowsParticipants,
+        guard pending.kind != .leave, let row = listed, row.kind == .group, row.knowsParticipants,
               Set(row.participantIDs) == pending.expected, let group = await client.messageConversation(thread.id),
               current(), !Task.isCancelled, group.matches(row, viewer: viewer), group.participantIds.count == row.participantIDs.count + 1,
               let updated = await snapshot(for: group, thread: row, in: inboxID, client: client, whileCurrent: current) else { return nil }
         pendingMembers[thread.id] = nil
-        switch pending.kind {
-        case .addition: additions[thread.id] = .added
-        case .removal: removals[thread.id] = .removed
+        if pending.kind == .addition {
+            additions[thread.id] = .added
+        } else {
+            removals[thread.id] = .removed
         }
         return .roster(MembershipUpdate(thread: row, snapshot: updated, latest: latest))
     }
@@ -298,6 +349,8 @@ struct AchievementGroupInfoView: View {
     @State private var selection: Rename?
     @State private var confirmsRemoval = false
     @State private var removal: Removal?
+    @State private var confirmsLeave = false
+    @State private var leaveConsequence: AchievementGroupLeaveConsequence?
     @State private var adoptedThread: AchievementMessageThread?
     @State private var candidates: [AchievementFriendRequest] = []
     @State private var loadsPicker = false
@@ -313,7 +366,7 @@ struct AchievementGroupInfoView: View {
                 Form {
                     Section {
                         TextField("Group Name", text: $draft)
-                            .disabled(groupInfo.isWorking || hasPendingRename || hasPendingAddition || hasPendingRemoval)
+                            .disabled(!canEditRoster)
                             .accessibilityIdentifier("achievements.messages.groupInfoTitle")
                         if draft.count > AchievementGroupDraft.titleLimit {
                             Text("Use up to 100 characters.").foregroundStyle(.secondary)
@@ -340,6 +393,15 @@ struct AchievementGroupInfoView: View {
                             participant(member, snapshot: snapshot)
                         }
                         removalStatus
+                    }
+                    Section {
+                        Button("Leave Group", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                            leaveConsequence = snapshot.conversation.leaveConsequence(for: profileScope.session.userID)
+                            confirmsLeave = leaveConsequence != nil
+                        }
+                        .disabled(!canEditRoster || snapshot.conversation.leaveConsequence(for: profileScope.session.userID) == nil)
+                        .accessibilityIdentifier("achievements.messages.leaveGroup")
+                        leaveStatus
                     }
                 }
             } else if !allowsGroup {
@@ -395,6 +457,21 @@ struct AchievementGroupInfoView: View {
                 Text("Remove this participant? Jellyfin deletes the group and its message history if fewer than two participants remain.")
             }
         }
+        .alert("Leave Group?", isPresented: $confirmsLeave, presenting: leaveConsequence) { consequence in
+            Button("Leave Group", role: .destructive) { Task { await leave(consequence) } }
+            Button("Cancel", role: .cancel) { leaveConsequence = nil }
+        } message: { consequence in
+            switch consequence {
+            case .dissolves:
+                Text("After you leave, fewer than two participants will remain. Jellyfin will delete the group and its message history.")
+            case .ownerRemainsRecorded:
+                Text("You will stay recorded as the owner of a surviving group. Someone will have to add you back to rejoin. Jellyfin deletes the group and its message history if fewer than two participants remain.")
+            case .losesAdminRole:
+                Text("You will give up your admin role. Someone will have to add you back to rejoin. Jellyfin deletes the group and its message history if fewer than two participants remain.")
+            case .ordinary:
+                Text("Someone will have to add you back to rejoin. Jellyfin deletes the group and its message history if fewer than two participants remain.")
+            }
+        }
         .alert("Couldn’t Load Friends", isPresented: $pickerUnavailable) {
             Button("OK", role: .cancel) {}
         }
@@ -445,6 +522,26 @@ struct AchievementGroupInfoView: View {
     }
 
     @ViewBuilder
+    private var leaveStatus: some View {
+        if hasPendingLeave {
+            Text("Group Leave Unconfirmed").font(.headline)
+            Text(groupInfo.leaveNotice(for: selectedThread.id) == .checkingUnconfirmed
+                 ? "Jellyfin hasn’t confirmed that you left the group."
+                 : "Check Group Status to verify that you left.")
+                .foregroundStyle(.secondary)
+            Button("Check Group Status") { Task { await checkLeave() } }
+                .disabled(groupInfo.isWorking)
+                .accessibilityIdentifier("achievements.messages.checkGroupLeave")
+        } else if let notice = groupInfo.leaveNotice(for: selectedThread.id) {
+            switch notice {
+            case .unavailable: Text("The group or your role changed. Reopen Group Info before leaving.")
+            case .declined: Text("Jellyfin declined the request to leave.")
+            case .checkingUnconfirmed: EmptyView()
+            }
+        }
+    }
+
+    @ViewBuilder
     private var renameStatus: some View {
         if groupInfo.isWorking {
             ProgressView()
@@ -476,9 +573,10 @@ struct AchievementGroupInfoView: View {
     private var hasPendingRename: Bool { groupInfo.hasPendingRename(for: selectedThread.id) }
     private var hasPendingAddition: Bool { groupInfo.hasPendingAddition(for: selectedThread.id) }
     private var hasPendingRemoval: Bool { groupInfo.hasPendingRemoval(for: selectedThread.id) }
+    private var hasPendingLeave: Bool { groupInfo.hasPendingLeave(for: selectedThread.id) }
 
     private var canEditRoster: Bool {
-        !groupInfo.isWorking && !hasPendingRename && !hasPendingAddition && !hasPendingRemoval
+        !groupInfo.isWorking && !hasPendingRename && !hasPendingAddition && !hasPendingRemoval && !hasPendingLeave
     }
 
     private func canAdd(to snapshot: AchievementGroupInfoState.Snapshot) -> Bool {
@@ -597,10 +695,26 @@ struct AchievementGroupInfoView: View {
         case .roster(let update):
             adopt(update)
         case .closed(let latest):
-            guard let current = messages.inbox else { return }
-            closeGroup()
-            messages.updateSummaries(from: latest, for: inboxID, visibility: current)
+            adoptClosedGroup(latest)
         }
+    }
+
+    private func leave(_ consequence: AchievementGroupLeaveConsequence) async {
+        let latest = await groupInfo.leaveGroup(selectedThread, in: inboxID, confirmed: consequence, client: client,
+                                               messages: messages, whileCurrent: { isCurrent })
+        adoptClosedGroup(latest)
+    }
+
+    private func checkLeave() async {
+        let latest = await groupInfo.checkLeave(in: selectedThread, inboxID: inboxID, client: client,
+                                               messages: messages, whileCurrent: { isCurrent })
+        adoptClosedGroup(latest)
+    }
+
+    private func adoptClosedGroup(_ latest: AchievementMessageThreadList?) {
+        guard isCurrent, !Task.isCancelled, let latest, let current = messages.inbox else { return }
+        closeGroup()
+        messages.updateSummaries(from: latest, for: inboxID, visibility: current)
     }
 
     private func adopt(_ update: AchievementGroupInfoState.MembershipUpdate?) {
