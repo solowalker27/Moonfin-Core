@@ -6,6 +6,8 @@ final class EmbyBackupsTests: XCTestCase {
     private static let administrator = Data(#"{"Policy":{"IsAdministrator":true,"IsDisabled":false}}"#.utf8)
     private static let policyPath = "/prefix/emby/Users/fixture-admin"
     private static let inventoryPath = "/prefix/emby/BackupRestore/BackupInfo"
+    private static let restorePath = "/prefix/emby/BackupRestore/Restore"
+    private static let databaseName = "database snapshot + 中文"
     private static let taskID = "emby-backup + α"
     private static let tasksPath = "/prefix/emby/ScheduledTasks"
     private static let taskPath = "\(tasksPath)/\(taskID)"
@@ -234,6 +236,117 @@ final class EmbyBackupsTests: XCTestCase {
         Data(#"{"Id":"\#(id)","Key":"\#(key)","Name":"Emby Server Backup","State":"\#(state)"}"#.utf8)
     }
 
+    func testRestoreRechecksInventoryAndSendsTheFullNullOrExactNamedSelector() async throws {
+        let trace = Trace()
+        let fixture = Self.restorableResponse()
+        let client = client { request in
+            await trace.record(request)
+            switch request.url?.path {
+            case Self.policyPath: return Self.administrator
+            case Self.inventoryPath: return fixture
+            case Self.restorePath: return Data()
+            default: throw MediaServerError.http(404)
+            }
+        }
+        let inventory = try JSONDecoder().decode(EmbyBackupInventory.self, from: fixture)
+        let full = try XCTUnwrap(inventory.full)
+        let database = try XCTUnwrap(inventory.database.first)
+        try await client.restoreEmbyBackup(.full(full), restoreServerID: true, isCurrent: { true })
+        try await client.restoreEmbyBackup(.database(full: full, archive: database), restoreServerID: false, isCurrent: { true })
+        let requests = await trace.requests
+        XCTAssertEqual(requests.map(\.path), Array(repeating: [Self.policyPath, Self.inventoryPath, Self.policyPath, Self.restorePath], count: 2).flatMap { $0 })
+        XCTAssertTrue(requests.allSatisfy {
+            $0.query == nil && $0.fresh && $0.authorization?.contains(#"Token="fixture-emby""#) == true
+        })
+        let writes = requests.filter { $0.method == "POST" }
+        XCTAssertEqual(writes.count, 2)
+        XCTAssertTrue(writes.allSatisfy { $0.contentType == "application/json" && $0.timeout == 180 })
+        let bodies = try writes.map { request in
+            try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.body)) as? [String: Any])
+        }
+        XCTAssertTrue(bodies.allSatisfy { Set($0.keys) == ["RestoreServerId", "UseFiles"] })
+        let fullBody = try XCTUnwrap(bodies.first)
+        XCTAssertEqual(fullBody["RestoreServerId"] as? Bool, true)
+        XCTAssertTrue(fullBody["UseFiles"] is NSNull)
+        let databaseBody = try XCTUnwrap(bodies.dropFirst().first)
+        XCTAssertEqual(databaseBody["RestoreServerId"] as? Bool, false)
+        XCTAssertEqual(databaseBody["UseFiles"] as? String, Self.databaseName)
+    }
+
+    func testRestoreRejectsChangedFullOrNamedArchivesAndUnavailableOrAmbiguousChoices() async throws {
+        let initial = try JSONDecoder().decode(EmbyBackupInventory.self, from: Self.restorableResponse())
+        let full = try XCTUnwrap(initial.full)
+        let database = try XCTUnwrap(initial.database.first)
+        let named = EmbyBackupRestoreChoice.database(full: full, archive: database)
+        let movedFull = Self.restorableResponse(fullDate: "2026-12-12T02:00:00Z")
+        let responses: [(EmbyBackupRestoreChoice, Data)] = [
+            (.full(full), movedFull),
+            (named, movedFull),
+            (named, Self.restorableResponse(databaseDate: "2026-12-11T02:00:00Z")),
+            (named, Self.restorableResponse(canRestore: false)),
+            (named, Self.restorableResponse(duplicate: true)),
+            (named, Self.restorableResponse(includeDatabase: false)),
+        ]
+        let trace = Trace()
+        for (selection, response) in responses {
+            let client = client { request in
+                await trace.record(request)
+                return request.url?.path == Self.policyPath ? Self.administrator : response
+            }
+            do {
+                try await client.restoreEmbyBackup(selection, restoreServerID: true, isCurrent: { true })
+                XCTFail("Only the archive the administrator reviewed can be restored.")
+            } catch let error as EmbyBackupRestoreError {
+                XCTAssertEqual(error, .archiveChanged)
+            }
+        }
+        let requests = await trace.requests
+        XCTAssertEqual(requests.map(\.path), Array(repeating: [Self.policyPath, Self.inventoryPath], count: responses.count).flatMap { $0 })
+        XCTAssertTrue(requests.allSatisfy { $0.method == "GET" })
+    }
+
+    @MainActor
+    func testRestoreStopsWhenTheProfileOrAdministratorChangesAfterInventory() async throws {
+        let fixture = Self.restorableResponse()
+        let inventory = try JSONDecoder().decode(EmbyBackupInventory.self, from: fixture)
+        let selection = EmbyBackupRestoreChoice.full(try XCTUnwrap(inventory.full))
+        for revokePermission in [true, false] {
+            let trace = Trace()
+            let scope = Scope()
+            let client = client { request in
+                await trace.record(request)
+                if request.url?.path != Self.policyPath { return fixture }
+                if (await trace.requests).count == 1 { return Self.administrator }
+                if revokePermission { return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) }
+                await scope.retire()
+                return Self.administrator
+            }
+            do {
+                try await client.restoreEmbyBackup(selection, restoreServerID: true, isCurrent: { scope.current })
+                XCTFail("A restore must recheck both account and administrator permission before posting.")
+            } catch MediaServerError.http(403) {
+                XCTAssertTrue(revokePermission)
+            } catch is CancellationError {
+                XCTAssertFalse(revokePermission)
+            }
+            let requests = await trace.requests
+            XCTAssertEqual(requests.map(\.path), [Self.policyPath, Self.inventoryPath, Self.policyPath])
+            XCTAssertTrue(requests.allSatisfy { $0.method == "GET" })
+        }
+    }
+
+    private static func restorableResponse(fullDate: String = "2026-12-02T01:00:00Z",
+                                           databaseDate: String = "2026-12-01T01:00:00Z",
+                                           canRestore: Bool = true, duplicate: Bool = false,
+                                           includeDatabase: Bool = true) -> Data {
+        let databaseEntry = #"{"Name":"\#(databaseName)","DateCreated":"\#(databaseDate)"}"#
+        let archives = includeDatabase ? (duplicate ? [databaseEntry, databaseEntry] : [databaseEntry]) : []
+        return Data(#"""
+            {"FullBackupInfo":{"Name":"embyserver-backup-full","DateCreated":"\#(fullDate)","ServerVersion":"4.10.1.0","CanRestore":\#(canRestore)},
+              "LightBackups":[\#(archives.joined(separator: ","))]}
+            """#.utf8)
+    }
+
     private func client(kind: ServerKind = .emby,
                         send: @escaping @Sendable (URLRequest) async throws -> Data) -> ServerAdministrationClient {
         let session = ServerSession(baseURL: URL(string: "https://emby.example.invalid/prefix/emby")!,
@@ -252,18 +365,24 @@ final class EmbyBackupsTests: XCTestCase {
         struct Entry: Sendable {
             let path: String?
             let method: String?
-            let hasBody: Bool
+            let body: Data?
             let query: String?
             let authorization: String?
+            let contentType: String?
+            let timeout: TimeInterval
             let fresh: Bool
+
+            var hasBody: Bool { body != nil }
         }
 
         private(set) var requests: [Entry] = []
 
         func record(_ request: URLRequest) {
             requests.append(.init(path: request.url?.path, method: request.httpMethod,
-                                  hasBody: request.httpBody != nil, query: request.url?.query,
+                                  body: request.httpBody, query: request.url?.query,
                                   authorization: request.value(forHTTPHeaderField: "Authorization"),
+                                  contentType: request.value(forHTTPHeaderField: "Content-Type"),
+                                  timeout: request.timeoutInterval,
                                   fresh: request.cachePolicy == .reloadIgnoringLocalCacheData))
         }
     }

@@ -350,6 +350,8 @@ Run `python3 native-apple/Integration/run-emby-backups-fixture.py` and set `TEST
 
 For `testEmbyConfirmsOneBackupTaskAndReportsThePluginResult`, start the fixture with `--creation` and also set `TEST_RUNNER_MOONFIN_EMBY_BACKUP_CREATE=1`. The fixture exposes a synthetic backup task and returns its failure or success after the corresponding test control. It records the exact task ID, authenticated profile, and body length of each start request.
 
+For the Emby restore cases in `AdministrationBackupsUITests`, start a fresh fixture with `--restore` and also set `TEST_RUNNER_MOONFIN_EMBY_BACKUP_RESTORE=1`. The fixture records the exact archive selector and server ID choice. It supplies a plugin refusal, an accepted response, and a replaced current full archive.
+
 ## Moonbase server messages fixture
 
 Run `python3 native-apple/Integration/run-server-messages-fixture.py` and set `TEST_RUNNER_MOONFIN_SERVER_MESSAGES_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/ServerMessagesUITests`. The fixture authenticates a Jellyfin profile, serves a popup and an inbox-only message, and sends a new broadcast over the settings event stream after the app relaunches.

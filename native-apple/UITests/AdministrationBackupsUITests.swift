@@ -98,6 +98,81 @@ final class AdministrationBackupsUITests: XCTestCase {
     }
 
     @MainActor
+    func testEmbyConfirmsTheExactDatabaseRestoreAndShowsTheRestartAcknowledgement() async throws {
+        let fixture = try embyRestoreFixtureURL()
+        let app = launch()
+        openEmbyRestoreBackups(fixture: fixture, in: app)
+        let name = "library.db + 中文"
+        let restore = app.buttons["admin.emby.backups.restore.database.\(name)"].firstMatch
+        XCTAssertTrue(restore.waitForExistence(timeout: 12), "An eligible named Emby archive needs a native restore action.")
+        let serverID = app.switches["admin.emby.backups.restore.serverID"].firstMatch
+        let confirm = app.buttons["admin.emby.backups.restore.confirm"].firstMatch
+        let cancel = app.buttons["admin.emby.backups.restore.cancel"].firstMatch
+        tap(restore, in: app)
+        XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(serverID.value as? String, "1")
+        turnOffEmbyRestoreServerID(serverID, in: app)
+        tap(cancel, in: app)
+        let cancelled = try await embyReceipt(fixture) { _ in true }
+        XCTAssertEqual(cancelled.restoreAttempts, [])
+
+        try await control("refuse-restore", fixture: fixture)
+        tap(restore, in: app)
+        XCTAssertEqual(serverID.value as? String, "1")
+        turnOffEmbyRestoreServerID(serverID, in: app)
+        tap(confirm, in: app)
+        XCTAssertTrue(app.staticTexts["Emby Premiere is required to restore this backup."].waitForExistence(timeout: 12))
+        let refused = try await embyReceipt(fixture) { $0.restoreAttempts?.count == 1 }
+        XCTAssertEqual(refused.restoreAttempts, [.init(profile: "admin", restoreServerID: false, useFiles: name, status: 500)])
+        XCTAssertTrue(refused.writes.isEmpty)
+        tap(app.buttons["admin.emby.backups.restore.done"].firstMatch, in: app)
+
+        try await control("allow-restore", fixture: fixture)
+        tap(restore, in: app)
+        turnOffEmbyRestoreServerID(serverID, in: app)
+        tap(confirm, in: app)
+        let accepted = app.staticTexts["Emby accepted the restore"]
+        XCTAssertTrue(accepted.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Reconnect after Emby restarts")).firstMatch.exists)
+        XCTAssertFalse(confirm.exists)
+        let completed = try await embyReceipt(fixture) { $0.restoreAttempts?.count == 2 }
+        XCTAssertEqual(completed.restoreAttempts, [
+            .init(profile: "admin", restoreServerID: false, useFiles: name, status: 500),
+            .init(profile: "admin", restoreServerID: false, useFiles: name, status: 204),
+        ])
+        XCTAssertEqual(completed.restoreProbes, 0)
+        XCTAssertTrue(completed.writes.isEmpty)
+    }
+
+    @MainActor
+    func testEmbyFullRestoreRejectsAChangedCurrentArchiveAndSendsANullSelector() async throws {
+        let fixture = try embyRestoreFixtureURL()
+        let app = launch()
+        openEmbyRestoreBackups(fixture: fixture, in: app)
+        let restore = app.buttons["admin.emby.backups.restore.full"].firstMatch
+        XCTAssertTrue(restore.waitForExistence(timeout: 12), "The eligible current Emby full backup needs a native restore action.")
+        let confirm = app.buttons["admin.emby.backups.restore.confirm"].firstMatch
+        tap(restore, in: app)
+        XCTAssertTrue(app.staticTexts["Current Full Backup"].waitForExistence(timeout: 8))
+        try await control("replace-full-backup", fixture: fixture)
+        tap(confirm, in: app)
+        XCTAssertTrue(app.staticTexts["The available Emby backups changed. Refresh Backups and review the archive again."].waitForExistence(timeout: 12))
+        let stale = try await embyReceipt(fixture) { $0.reads.count == 2 }
+        XCTAssertEqual(stale.restoreAttempts, [])
+        tap(app.buttons["admin.emby.backups.restore.done"].firstMatch, in: app)
+        tap(app.buttons["Refresh"].firstMatch, in: app)
+        _ = try await embyReceipt(fixture) { $0.reads.count == 3 }
+        tap(restore, in: app)
+        XCTAssertEqual(app.switches["admin.emby.backups.restore.serverID"].firstMatch.value as? String, "1")
+        tap(confirm, in: app)
+        XCTAssertTrue(app.staticTexts["Emby accepted the restore"].waitForExistence(timeout: 12), app.debugDescription)
+        let completed = try await embyReceipt(fixture) { $0.restoreAttempts?.count == 1 }
+        XCTAssertEqual(completed.restoreAttempts, [.init(profile: "admin", restoreServerID: true, useFiles: nil, status: 204)])
+        XCTAssertEqual(completed.restoreProbes, 0)
+        XCTAssertTrue(completed.writes.isEmpty)
+    }
+
+    @MainActor
     func testHeldEmbyBackupInventoryDoesNotFollowTheViewerProfile() async throws {
         let fixture = try embyFixtureURL()
         let app = launch()
@@ -374,6 +449,12 @@ final class AdministrationBackupsUITests: XCTestCase {
             let bodyLength: Int
             let status: Int
         }
+        struct RestoreAttempt: Decodable, Equatable {
+            let profile: String
+            let restoreServerID: Bool
+            let useFiles: String?
+            let status: Int
+        }
 
         let reads: [Read]
         let writes: [String]
@@ -382,6 +463,35 @@ final class AdministrationBackupsUITests: XCTestCase {
         let backupStarts: [BackupStart]?
         let taskDiscoveryProfiles: [String]?
         let runningObservations: Int?
+        let restoreAttempts: [RestoreAttempt]?
+        let restoreProbes: Int?
+    }
+
+    private func embyRestoreFixtureURL() throws -> URL {
+        guard ProcessInfo.processInfo.environment["MOONFIN_EMBY_BACKUP_RESTORE"] == "1" else {
+            throw XCTSkip("Run with the isolated Emby backup restore fixture.")
+        }
+        return try embyFixtureURL()
+    }
+
+    @MainActor
+    private func openEmbyRestoreBackups(fixture: URL, in app: XCUIApplication) {
+        connect("admin", fixture: fixture, in: app, provider: "Emby")
+        openSettings(in: app)
+        tap(app.buttons["Server Administration"], in: app)
+        tap(app.buttons["admin.emby.backups"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Backups"].waitForExistence(timeout: 12))
+    }
+
+    @MainActor
+    private func turnOffEmbyRestoreServerID(_ row: XCUIElement, in app: XCUIApplication) {
+        let toggle = row.switches.firstMatch
+        if toggle.exists {
+            tap(toggle, in: app)
+        } else {
+            row.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        }
+        XCTAssertEqual(row.value as? String, "0", app.debugDescription)
     }
 
     private func embyFixtureURL() throws -> URL {

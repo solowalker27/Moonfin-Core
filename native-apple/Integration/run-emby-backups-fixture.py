@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serve the Emby Backup & Restore plugin inventory and synthetic task on loopback."""
+"""Serve the Emby Backup & Restore plugin and synthetic task on loopback."""
 
 import argparse
 import json
@@ -26,6 +26,7 @@ INVENTORY = {
 EMPTY = {"FullBackupInfo": {"IsFullBackup": False, "CanRestore": False}, "LightBackups": []}
 BACKUP_TASK_ID = "emby-backup + α"
 ARCHIVE = {"Name": "library.db-20261203", "DateCreated": "2026-12-03T01:00:00Z"}
+RESTORE_ARCHIVE = {"Name": "library.db + 中文", "DateCreated": "2026-11-14T01:00:00Z"}
 
 
 class EmbyBackupsFixture(BASE["Fixture"]):
@@ -43,6 +44,12 @@ class EmbyBackupsFixture(BASE["Fixture"]):
     task_state = "Idle"
     result = None
     archive_created = False
+    emby_restore_enabled = False
+    restore_attempts = []
+    restore_probes = 0
+    restore_status = 204
+    restore_accepted = False
+    full_replaced = False
 
     def target(self):
         url = urlsplit(self.path)
@@ -58,6 +65,9 @@ class EmbyBackupsFixture(BASE["Fixture"]):
         if path.startswith("/backup-fixture/"):
             return self.control(path.rsplit("/", 1)[-1])
         if path == "/System/Info/Public":
+            with self.lock:
+                if self.restore_accepted:
+                    type(self).restore_probes += 1
             return self.reply({"ServerName": "Emby Backups Fixture", "Version": "4.10.1.0"})
         profile = self.profile_name()
         if path == "/BackupRestore/BackupInfo":
@@ -87,6 +97,8 @@ class EmbyBackupsFixture(BASE["Fixture"]):
             return super().do_POST()
         if self.creation_enabled and unquote(path) == f"/ScheduledTasks/Running/{BACKUP_TASK_ID}":
             return self.start_backup()
+        if self.emby_restore_enabled and path == "/BackupRestore/Restore":
+            return self.restore_backup()
         return self.record_write()
 
     def profile_name(self):
@@ -130,6 +142,37 @@ class EmbyBackupsFixture(BASE["Fixture"]):
                                       "bodyLength": body_length, "status": status})
         self.reply({}, status)
 
+    def restore_backup(self):
+        profile = self.profile_name()
+        try:
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+        except (ValueError, TypeError):
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        with self.lock:
+            if profile != "admin":
+                status = 403
+            elif (urlsplit(self.path).query or self.headers.get("Content-Type") != "application/json"
+                  or set(body) != {"RestoreServerId", "UseFiles"} or type(body["RestoreServerId"]) is not bool
+                  or body["UseFiles"] not in (None, RESTORE_ARCHIVE["Name"], *(item.get("Name") for item in INVENTORY["LightBackups"]))):
+                status = 422
+            else:
+                status = self.restore_status
+            self.restore_attempts.append({"profile": profile or "unauthorized", "restoreServerID": body.get("RestoreServerId", False),
+                                          "useFiles": body.get("UseFiles"), "status": status})
+            if status == 204:
+                type(self).restore_accepted = True
+        if status == 500:
+            message = b"Emby Premiere is required to restore this backup."
+            self.send_response(500)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(message)))
+            self.end_headers()
+            self.wfile.write(message)
+            return
+        self.reply({}, status)
+
     def inventory(self, profile):
         mode = type(self).mode
         if profile != "admin":
@@ -160,7 +203,15 @@ class EmbyBackupsFixture(BASE["Fixture"]):
         if mode == "empty-inventory":
             return self.reply(EMPTY)
         with self.lock:
-            payload = {**INVENTORY, "LightBackups": [*INVENTORY["LightBackups"], ARCHIVE]} if self.archive_created else INVENTORY
+            full_archive = INVENTORY["FullBackupInfo"]
+            database_archives = list(INVENTORY["LightBackups"])
+            if self.emby_restore_enabled:
+                database_archives.insert(0, RESTORE_ARCHIVE)
+                if self.full_replaced:
+                    full_archive = {**full_archive, "DateCreated": "2026-12-04T04:10:00Z"}
+            if self.archive_created:
+                database_archives.append(ARCHIVE)
+            payload = {"FullBackupInfo": full_archive, "LightBackups": database_archives}
         self.reply(payload)
 
     def control(self, operation):
@@ -168,12 +219,20 @@ class EmbyBackupsFixture(BASE["Fixture"]):
             with self.lock:
                 self.reply({"reads": self.reads, "writes": self.writes, "held": self.inventory_held.is_set(),
                             "finished": self.inventory_finished.is_set(), "backupStarts": self.backup_starts,
-                            "taskDiscoveryProfiles": self.task_discovery_profiles, "runningObservations": self.running_observations})
+                            "taskDiscoveryProfiles": self.task_discovery_profiles, "runningObservations": self.running_observations,
+                            "restoreAttempts": self.restore_attempts, "restoreProbes": self.restore_probes})
         elif operation in {"plugin-absent", "inventory-failure", "empty-inventory", "hold-inventory"}:
             type(self).mode = operation
             self.reply({})
         elif operation == "release-inventory":
             self.inventory_released.set()
+            self.reply({})
+        elif self.emby_restore_enabled and operation in {"refuse-restore", "allow-restore", "replace-full-backup"}:
+            with self.lock:
+                if operation == "replace-full-backup":
+                    type(self).full_replaced = True
+                else:
+                    type(self).restore_status = 500 if operation == "refuse-restore" else 204
             self.reply({})
         elif self.creation_enabled and operation in {"fail-backup", "complete-backup"}:
             with self.lock:
@@ -194,7 +253,10 @@ class EmbyBackupsFixture(BASE["Fixture"]):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--creation", action="store_true", help="Enable the synthetic backup scheduled task.")
-    EmbyBackupsFixture.creation_enabled = parser.parse_args().creation
+    parser.add_argument("--restore", action="store_true", help="Enable synthetic restore receipts on loopback.")
+    args = parser.parse_args()
+    EmbyBackupsFixture.creation_enabled = args.creation
+    EmbyBackupsFixture.emby_restore_enabled = args.restore
     with ThreadingHTTPServer(("127.0.0.1", 0), EmbyBackupsFixture) as server:
         print(f"MOONFIN_EMBY_BACKUPS_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}{PREFIX}", flush=True)
         server.serve_forever()

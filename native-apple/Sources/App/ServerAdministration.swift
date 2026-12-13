@@ -6,11 +6,20 @@ struct ServerAdministrationClient: Sendable {
 
     private let server: MediaServer
     private let send: @Sendable (URLRequest) async throws -> Data
+    private let sendReadingServerMessage: @Sendable (URLRequest) async throws -> Data
 
     init(session: ServerSession, send: (@Sendable (URLRequest) async throws -> Data)? = nil) {
         let server = MediaServer(session: session)
         self.server = server
         self.send = send ?? { try await server.send($0) }
+        self.sendReadingServerMessage = send ?? { request in
+            let (data, response) = try await MediaServer.response(for: request)
+            guard (200..<300).contains(response.statusCode) else {
+                if let message = AdministrationServerMessage(data, mimeType: response.mimeType) { throw message }
+                throw MediaServerError.http(response.statusCode)
+            }
+            return data
+        }
     }
 
     func hasAccess() async -> Bool {
@@ -26,7 +35,7 @@ struct ServerAdministrationClient: Sendable {
     func administrationRequest(
         path: [String], query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil,
         accept: String = "application/json", contentType: String? = nil, isCurrent: CurrentScope? = nil,
-        notFoundError: (any Error)? = nil, timeout: TimeInterval? = nil
+        notFoundError: (any Error)? = nil, timeout: TimeInterval? = nil, includeServerMessage: Bool = false
     ) async throws -> Data {
         try await checkScope(isCurrent)
         let authorized: Bool
@@ -45,7 +54,8 @@ struct ServerAdministrationClient: Sendable {
         if let contentType { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
         let data: Data
         do {
-            data = try await send(request)
+            let transport = includeServerMessage ? sendReadingServerMessage : send
+            data = try await transport(request)
         } catch {
             try await checkScope(isCurrent)
             if case MediaServerError.http(404) = error, let notFoundError { throw notFoundError }
@@ -145,6 +155,36 @@ struct ServerAdministrationClient: Sendable {
     private struct AdministrationAccount: Decodable {
         let policy: AdministrationPolicy?
         enum CodingKeys: String, CodingKey { case policy = "Policy" }
+    }
+}
+
+private struct AdministrationServerMessage: LocalizedError {
+    private struct Payload: Decodable {
+        let message: String?
+        let errorMessage: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case message = "Message", errorMessage = "ErrorMessage"
+        }
+    }
+
+    let errorDescription: String?
+
+    init?(_ data: Data, mimeType: String?) {
+        guard data.count <= 1024 else { return nil }
+        let message: String?
+        switch mimeType {
+        case "text/plain":
+            message = String(data: data, encoding: .utf8)
+        case "application/json", "application/problem+json":
+            let decoder = JSONDecoder()
+            let payload = try? decoder.decode(Payload.self, from: data)
+            message = payload?.message ?? payload?.errorMessage ?? (try? decoder.decode(String.self, from: data))
+        default:
+            return nil
+        }
+        guard let detail = message?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty else { return nil }
+        errorDescription = detail
     }
 }
 
