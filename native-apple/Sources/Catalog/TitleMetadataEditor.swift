@@ -1,21 +1,29 @@
 import Foundation
 
 extension ServerAdministrationClient {
-    func loadTitleMetadata(id: String) async throws -> TitleMetadataDraft {
-        let item = try await titleMetadataItem(id: id)
-        let data = try await administrationRequest(path: ["Items", id, "MetadataEditor"])
+    func loadTitleMetadata(id: String, expectedType: String? = nil, isCurrent: CurrentScope? = nil) async throws -> TitleMetadataDraft {
+        let item = try await titleMetadataItem(id: id, isCurrent: isCurrent)
+        try requireExpectedMetadataIdentity(item, id: id, expectedType: expectedType)
+        let data = try await administrationRequest(path: ["Items", id, "MetadataEditor"], isCurrent: isCurrent)
         let options = try JSONDecoder().decode(TitleMetadataDraft.Options.self, from: data)
         return try TitleMetadataDraft(item: item, options: options, accountID: currentAccountID, kind: providerKind)
     }
 
-    func saveTitleMetadata(_ draft: TitleMetadataDraft) async throws {
+    func saveTitleMetadata(_ draft: TitleMetadataDraft, expectedType: String? = nil, isCurrent: CurrentScope? = nil) async throws {
         guard draft.accountID == currentAccountID, draft.kind == providerKind else { throw TitleMetadataError.invalidItem }
         guard draft.hasChanges else { return }
         let edits = try draft.validatedEdits()
-        let latest = try await titleMetadataItem(id: draft.id)
+        let latest = try await titleMetadataItem(id: draft.id, isCurrent: isCurrent)
+        try requireExpectedMetadataIdentity(latest, id: draft.id, expectedType: expectedType)
         let body = try draft.updateBody(latest: latest, edits: edits)
         try Task.checkCancellation()
-        _ = try await administrationRequest(path: ["Items", draft.id], method: "POST", body: body)
+        _ = try await administrationRequest(path: ["Items", draft.id], method: "POST", body: body, isCurrent: isCurrent)
+    }
+
+    private func requireExpectedMetadataIdentity(_ item: [String: Any], id: String, expectedType: String?) throws {
+        guard let expectedType else { return }
+        guard let received = item["Id"] as? String, received.utf8.elementsEqual(id.utf8),
+              item["Type"] as? String == expectedType else { throw TitleMetadataError.invalidItem }
     }
 
     func titleMetadataItem(id: String, isCurrent: CurrentScope? = nil) async throws -> [String: Any] {

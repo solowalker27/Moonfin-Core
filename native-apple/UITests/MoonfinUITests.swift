@@ -1012,22 +1012,7 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
               let fixture = URL(string: input), fixture.host == "127.0.0.1" else {
             throw XCTSkip("Run with the isolated administrator library analytics fixture.")
         }
-        let app = launch()
-        let address = app.textFields["login.address"]
-        for _ in 0..<25 {
-            if address.exists && address.isHittable { break }
-            app.swipeUp(velocity: .fast)
-        }
-        connect("admin", fixture: fixture, in: app)
-        openAdmin(in: app)
-        let analytics = app.descendants(matching: .any)["admin.analytics.open"].firstMatch
-        for _ in 0..<5 {
-            if analytics.exists && analytics.isHittable { break }
-            app.swipeUp()
-        }
-        XCTAssertTrue(analytics.waitForExistence(timeout: 10), "Server Administration needs Content Analytics. \(app.debugDescription)")
-        tap(analytics, in: app)
-        XCTAssertTrue(app.navigationBars["Content Analytics"].waitForExistence(timeout: 10))
+        let app = openFixtureAnalytics(fixture)
         XCTAssertFalse(app.buttons["admin.analytics.library.c1"].exists)
         XCTAssertFalse(app.buttons["admin.analytics.library.p1"].exists)
         XCTAssertFalse(app.buttons["admin.analytics.library.v1"].exists)
@@ -1087,6 +1072,126 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
         XCTAssertTrue(final.reads.allSatisfy { $0.path == "/Items" && $0.query["ParentId"]?.count == 1 })
         XCTAssertTrue(final.rejected.isEmpty)
         XCTAssertTrue(final.writes.isEmpty)
+    }
+
+    @MainActor
+    func testContentAnalyticsCodecListsAuthorizedItemsAndOpensExactMetadataEditor() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_LIBRARY_ANALYTICS_FIXTURE_URL"],
+              let fixture = URL(string: input), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated administrator codec drill-down fixture.")
+        }
+        let app = openFixtureAnalytics(fixture)
+        tap(app.buttons["admin.analytics.library.m1"], in: app)
+        XCTAssertTrue(app.navigationBars["Films"].waitForExistence(timeout: 10))
+        let codecText = app.staticTexts["HEVC"].firstMatch
+        for _ in 0..<6 where !codecText.exists { app.swipeUp() }
+        XCTAssertTrue(codecText.waitForExistence(timeout: 12), app.debugDescription)
+        let codec = app.buttons["admin.analytics.codec.HEVC"].firstMatch
+        XCTAssertTrue(codec.waitForExistence(timeout: 6), "The analyzed HEVC row needs to open its matching items.")
+        tap(codec, in: app)
+        XCTAssertTrue(app.navigationBars["HEVC"].waitForExistence(timeout: 8))
+        let first = app.buttons["admin.analytics.item.film-0"].firstMatch
+        let late = app.buttons["admin.analytics.item.film-300"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        XCTAssertTrue(late.exists)
+        XCTAssertFalse(app.buttons["admin.analytics.item.film-1"].exists)
+        XCTAssertFalse(app.buttons["admin.analytics.item.film-2"].exists)
+
+        struct CodecReceipt: Decodable {
+            struct Read: Decodable { let path: String; let query: [String: [String]] }
+            let reads: [Read]
+            let metadataReads: [String]
+            let writes: [Receipt.Write]
+            let rejected: [String]
+            var pages: [String] { reads.compactMap { $0.query["StartIndex"]?.first } }
+        }
+        func call(_ command: String) async throws -> Data {
+            let url = fixture.appendingPathComponent("codec-fixture/\(command)")
+            let (data, response) = try await URLSession.shared.data(from: url)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> CodecReceipt {
+            try JSONDecoder().decode(CodecReceipt.self, from: try await call("state"))
+        }
+        let list = try await state()
+        XCTAssertEqual(list.pages, ["0", "300"], "The chart and codec list reuse the same authorized item pages.")
+        XCTAssertTrue(list.metadataReads.isEmpty)
+
+        _ = try await call("change-codec")
+        tap(first, in: app)
+        XCTAssertTrue(app.alerts["Title No Longer Matches"].waitForExistence(timeout: 10))
+        tap(app.alerts["Title No Longer Matches"].buttons["OK"], in: app)
+        XCTAssertFalse(app.navigationBars["Edit Metadata"].exists)
+        let stale = try await state()
+        XCTAssertEqual(stale.pages, ["0", "300", "0"])
+        XCTAssertTrue(stale.metadataReads.isEmpty)
+
+        _ = try await call("revoke")
+        tap(late, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        XCTAssertFalse(late.exists)
+        let revoked = try await state()
+        XCTAssertEqual(revoked.pages, stale.pages)
+        XCTAssertTrue(revoked.metadataReads.isEmpty)
+
+        _ = try await call("restore")
+        tap(app.buttons["Retry"], in: app)
+        tap(late, in: app)
+        let editor = app.navigationBars["Edit Metadata"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 12))
+        let title = app.textFields["metadata.field.Name"]
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        XCTAssertEqual(title.value as? String, "Late HEVC Film")
+        XCTAssertFalse(app.buttons["metadata.save"].isEnabled)
+        tap(editor.buttons["Cancel"], in: app)
+        XCTAssertTrue(app.navigationBars["HEVC"].waitForExistence(timeout: 10))
+        XCTAssertTrue(late.exists)
+        XCTAssertTrue(first.exists)
+        let final = try await state()
+        XCTAssertEqual(final.pages, ["0", "300", "0", "300"])
+        XCTAssertEqual(final.metadataReads, ["/Users/admin/Items/film-300", "/Items/film-300/MetadataEditor"])
+        _ = try await call("move-title")
+        tap(first, in: app)
+        let moved = app.alerts["Title No Longer Matches"]
+        XCTAssertTrue(moved.waitForExistence(timeout: 10))
+        let beforeRefresh = try await state()
+        XCTAssertEqual(beforeRefresh.pages, final.pages + ["0"])
+        XCTAssertEqual(beforeRefresh.metadataReads, final.metadataReads)
+        tap(moved.buttons["Refresh"], in: app)
+        XCTAssertTrue(first.waitForExistence(timeout: 12))
+        tap(first, in: app)
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        XCTAssertEqual(title.value as? String, "Night Film")
+        tap(editor.buttons["Cancel"], in: app)
+        XCTAssertTrue(app.navigationBars["HEVC"].waitForExistence(timeout: 10))
+        let refreshed = try await state()
+        XCTAssertEqual(refreshed.pages, final.pages + ["0", "0", "300", "300"])
+        XCTAssertEqual(refreshed.metadataReads, final.metadataReads + ["/Users/admin/Items/film-0", "/Items/film-0/MetadataEditor"])
+        XCTAssertTrue(refreshed.reads.allSatisfy { $0.path == "/Items" && $0.query["ParentId"]?.count == 1 })
+        XCTAssertTrue(refreshed.rejected.isEmpty)
+        XCTAssertTrue(refreshed.writes.isEmpty)
+    }
+
+    @MainActor
+    private func openFixtureAnalytics(_ fixture: URL) -> XCUIApplication {
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        let analytics = app.descendants(matching: .any)["admin.analytics.open"].firstMatch
+        for _ in 0..<5 {
+            if analytics.exists && analytics.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(analytics.waitForExistence(timeout: 10), "Server Administration needs Content Analytics. \(app.debugDescription)")
+        tap(analytics, in: app)
+        XCTAssertTrue(app.navigationBars["Content Analytics"].waitForExistence(timeout: 10))
+        return app
     }
 
     @MainActor

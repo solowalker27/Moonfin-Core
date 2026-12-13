@@ -99,6 +99,28 @@ final class TitleMetadataEditorTests: XCTestCase {
         XCTAssertTrue(updates.isEmpty)
     }
 
+    func testExpectedMetadataIdentityRejectsARetypedOrDifferentTitleBeforeOpeningTheEditor() async throws {
+        let fixture = MetadataFixture()
+        let client = withFixture(fixture)
+        let initial = try await client.loadTitleMetadata(id: "m1", expectedType: "Movie")
+        XCTAssertEqual(initial.id, "m1")
+        await fixture.changeOnServer("Type", value: "Series")
+        do {
+            _ = try await client.loadTitleMetadata(id: "m1", expectedType: "Movie")
+            XCTFail("The exact selection must still be a movie.")
+        } catch TitleMetadataError.invalidItem {}
+        await fixture.changeOnServer("Type", value: "Movie")
+        await fixture.changeOnServer("Id", value: "M1")
+        do {
+            _ = try await client.loadTitleMetadata(id: "m1", expectedType: "Movie")
+            XCTFail("The scoped handoff must keep the exact server identity.")
+        } catch TitleMetadataError.invalidItem {}
+        let optionsReads = await fixture.optionsReads
+        let updates = await fixture.updates
+        XCTAssertEqual(optionsReads, 1)
+        XCTAssertTrue(updates.isEmpty)
+    }
+
     private func withFixture(_ fixture: MetadataFixture, kind: ServerKind = .jellyfin) -> ServerAdministrationClient {
         let session = ServerSession(baseURL: URL(string: "https://example.test/media")!, serverName: "Fixture",
                                     kind: kind, userID: "viewer", userName: "Viewer", token: "token-fixture", deviceID: "test")
@@ -114,6 +136,7 @@ private actor MetadataFixture {
     let kind: ServerKind
     var enabled = true
     private(set) var updates: [Data] = []
+    private(set) var optionsReads = 0
     private var item: [String: Any] = [
         "Id": "m1", "Name": "Alien", "Type": "Movie", "SortName": "alien", "OriginalLanguage": "en",
         "ProductionYear": 1979, "CommunityRating": 8.5, "Overview": "A crew answers a distress call.",
@@ -139,6 +162,7 @@ private actor MetadataFixture {
             if kind == .emby { response["TagItems"] = [["Name": "Space", "Id": "9"]] }
             return try JSONSerialization.data(withJSONObject: response)
         case ("GET", "/media/Items/m1/MetadataEditor"):
+            optionsReads += 1
             return Data(#"{"ExternalIdInfos":[{"Key":"Imdb","Name":"IMDb"},{"Key":"Tmdb","Name":"TMDB"},{"Name":"Informational Link"}]}"#.utf8)
         case ("POST", "/media/Items/m1"):
             updates.append(try XCTUnwrap(request.httpBody))

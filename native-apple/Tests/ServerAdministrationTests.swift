@@ -384,6 +384,107 @@ final class ServerAdministrationTests: XCTestCase {
         return query
     }
 
+    func testContentAnalyticsCodecUsesItsExactLibraryPagesAndUniqueVideoMatches() async throws {
+        for kind in [ServerKind.jellyfin, .emby] {
+            let trace = MediaSummaryTrace()
+            let inventory = #"[{"ItemId":"m1","Name":"Films","CollectionType":"movies"}]"#
+            let client = makeClient(kind: kind) { request in
+                try Self.assertReadRequest(request)
+                await trace.record(request)
+                switch request.url?.path {
+                case kind == .emby ? "/media/Users/current" : "/media/Users/Me": return Self.adminPolicy
+                case kind == .emby ? "/media/Library/VirtualFolders/Query" : "/media/Library/VirtualFolders":
+                    return Data((kind == .emby ? "{\"Items\":\(inventory)}" : inventory).utf8)
+                case "/media/Items":
+                    let pages = await trace.requests.compactMap { $0.query["StartIndex"] }
+                    guard let start = pages.last else { return Data(#"{"TotalRecordCount":301}"#.utf8) }
+                    return try Self.codecFixturePage(start: start, changeFirst: pages.filter { $0 == "0" }.count > 1)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let libraries = try await client.libraryAnalyticsCounts()
+            let library = try XCTUnwrap(libraries.first)
+            let insights = try await client.libraryAnalyticsInsights(for: library)
+            XCTAssertEqual(insights.details[.videoCodecs]?["HEVC"], 3)
+            XCTAssertNil(insights.videoCodecCategory("unlisted"))
+            let category = try XCTUnwrap(insights.videoCodecCategory("HEVC"))
+            XCTAssertEqual(category.dimension, .videoCodecs)
+            try await client.authorizeCodecCategory(category)
+            let items = category.items
+            XCTAssertEqual(items.map(\.id), ["film-0", "film-300"])
+            XCTAssertEqual(items.map(\.name), ["Night Film", "Late HEVC Film"])
+            let originalPages = await trace.requests.compactMap { $0.query["StartIndex"] }
+            XCTAssertEqual(originalPages, ["0", "300"], "Opening a codec reuses the library’s existing pages.")
+
+            do {
+                try await client.verifyCodecEditorItem(items[0], in: category)
+                XCTFail("An item that only has audio HEVC no longer belongs to the video codec results.")
+            } catch AdministrationCodecError.changed {}
+            try await client.verifyCodecEditorItem(items[1], in: category)
+            let readbackPages = await trace.requests.filter { $0.query["StartIndex"] != nil }
+            XCTAssertEqual(readbackPages.map(\.query), [0, 300, 0, 300].map {
+                Self.analyticsQuery(parent: "m1", types: "Movie", start: $0, emby: kind == .emby)
+            })
+            let paths = await trace.requests.map(\.path)
+            XCTAssertFalse(paths.contains { $0?.contains("/film-") == true })
+        }
+    }
+
+    @MainActor
+    func testContentAnalyticsCodecPreventsRetiredOrMismatchedHandoffs() async throws {
+        let trace = MediaSummaryTrace()
+        let scope = MediaSummaryScope()
+        let client = makeClient(kind: .jellyfin) { request in
+            try Self.assertReadRequest(request)
+            await trace.record(request)
+            switch request.url?.path {
+            case "/media/Users/Me": return Self.adminPolicy
+            case "/media/Library/VirtualFolders":
+                let inventories = await trace.requests.filter { $0.path == "/media/Library/VirtualFolders" }
+                if inventories.count == 4 {
+                    return Data(#"[{"ItemId":"m1","Name":"Films","CollectionType":"tvshows"}]"#.utf8)
+                }
+                return Data(#"[{"ItemId":"m1","Name":"Films","CollectionType":"movies"}]"#.utf8)
+            case "/media/Items":
+                let pages = await trace.requests.compactMap { $0.query["StartIndex"] }
+                guard let start = pages.last else { return Data(#"{"TotalRecordCount":301}"#.utf8) }
+                if pages.count > 2 { await scope.retire() }
+                return try Self.codecFixturePage(start: start, changeFirst: false)
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let libraries = try await client.libraryAnalyticsCounts()
+        let insights = try await client.libraryAnalyticsInsights(for: try XCTUnwrap(libraries.first))
+        let category = try XCTUnwrap(insights.videoCodecCategory("HEVC"))
+        try await client.authorizeCodecCategory(category, isCurrent: { scope.current })
+        let items = category.items
+        do {
+            try await client.verifyCodecEditorItem(items[1], in: category, isCurrent: { scope.current })
+            XCTFail("A library that changed its identity cannot hand off a cached row.")
+        } catch AdministrationCodecError.changed {}
+        do {
+            try await client.verifyCodecEditorItem(items[1], in: category, isCurrent: { scope.current })
+            XCTFail("A page received after the current profile changes must not open an editor.")
+        } catch is CancellationError {}
+        let requests = await trace.requests
+        XCTAssertEqual(requests.compactMap { $0.query["StartIndex"] }, ["0", "300", "300"])
+        XCTAssertFalse(requests.map(\.path).contains { $0?.contains("/film-") == true })
+    }
+
+    private static func codecFixturePage(start: String, changeFirst: Bool) throws -> Data {
+        let position = Int(start) ?? 0
+        let rows: [[String: Any]] = (position..<min(position + 300, 301)).map { index in
+            let first = index == 0 && !changeFirst
+            let codec = first || index == 300 ? "hEvC" : "h264"
+            let name = index == 0 ? "Night Film" : index == 300 ? "Late HEVC Film" : "Film \(index)"
+            var streams = [["Type": "Video", "Codec": codec]]
+            if first { streams.append(["Type": "Video", "Codec": "HEVC"]) }
+            if index == 1 || (index == 0 && changeFirst) { streams.append(["Type": "Audio", "Codec": "hevc"]) }
+            return ["Id": "film-\(index)", "Name": name, "Type": "Movie", "MediaSources": [["MediaStreams": streams]]]
+        }
+        return try JSONSerialization.data(withJSONObject: ["Items": rows, "TotalRecordCount": 301])
+    }
+
     private static let adminPolicy = Data(#"{"Policy":{"IsAdministrator":true,"IsDisabled":false}}"#.utf8)
     private static let bookCountQuery = [
         "IncludeItemTypes": "Book", "Recursive": "true", "Limit": "1", "EnableTotalRecordCount": "true",

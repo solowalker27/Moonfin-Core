@@ -3,6 +3,8 @@ import SwiftUI
 struct TitleMetadataEditorView: View {
     let client: ServerAdministrationClient
     let itemID: String
+    var expectedType: String? = nil
+    var isCurrent: ServerAdministrationClient.CurrentScope = { true }
     let onSaved: () -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -19,7 +21,9 @@ struct TitleMetadataEditorView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if let draft {
+                if !isCurrent() {
+                    ContentUnavailableView("Metadata Unavailable", systemImage: "square.and.pencil")
+                } else if let draft {
                     editor(draft)
                         .disabled(saving)
                 } else if loading {
@@ -42,7 +46,7 @@ struct TitleMetadataEditorView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(saving ? "Saving…" : "Save", action: save)
-                        .disabled(saving || draft?.hasChanges != true)
+                        .disabled(!isCurrent() || saving || draft?.hasChanges != true)
                         .accessibilityIdentifier("metadata.save")
                 }
             }
@@ -143,7 +147,7 @@ struct TitleMetadataEditorView: View {
     }
 
     private func load() async {
-        guard kidsModePolicy.allows(.editLibrary) else {
+        guard isCurrent(), kidsModePolicy.allows(.editLibrary) else {
             loading = false
             return
         }
@@ -151,8 +155,8 @@ struct TitleMetadataEditorView: View {
         error = nil
         defer { if !Task.isCancelled { loading = false } }
         do {
-            let result = try await client.loadTitleMetadata(id: itemID)
-            try Task.checkCancellation()
+            let result = try await client.loadTitleMetadata(id: itemID, expectedType: expectedType, isCurrent: isCurrent)
+            guard !Task.isCancelled, isCurrent() else { return }
             draft = result
         } catch where Task.isCancelled {
         } catch {
@@ -161,13 +165,13 @@ struct TitleMetadataEditorView: View {
     }
 
     private func save() {
-        guard kidsModePolicy.allows(.editLibrary), !saving, let draft, draft.hasChanges else { return }
+        guard isCurrent(), kidsModePolicy.allows(.editLibrary), !saving, let draft, draft.hasChanges else { return }
         saving = true
         saveTask = Task {
             defer { saving = false }
             do {
-                try await client.saveTitleMetadata(draft)
-                try Task.checkCancellation()
+                try await client.saveTitleMetadata(draft, expectedType: expectedType, isCurrent: isCurrent)
+                guard !Task.isCancelled, isCurrent() else { return }
                 onSaved()
                 dismiss()
             } catch where Task.isCancelled {

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Serve read-only administrator Content Analytics on disposable loopback."""
 
+import argparse
 import runpy
 from pathlib import Path
 from threading import Event
@@ -63,23 +64,99 @@ class Fixture(BASE["Fixture"]):
             return self.reply({"TotalRecordCount": COUNTS[(parent, item_type)], "Items": []})
         start = query.get("StartIndex", [""])[0]
         if start in {"0", "300"} and query == {**PAGE_QUERY, "StartIndex": [start]}:
-            if start == "0" and not self.held.is_set():
-                self.held.set()
-                self.released.wait(45)
-            rows = [{"Id": f"film-{index}", "Name": f"Film {index}", "Type": "Movie", "ProductionYear": 2024,
-                     "OfficialRating": "PG", "Genres": ["Drama"],
-                     "MediaSources": [{"Container": "mkv", "MediaStreams": [{"Type": "Video", "Codec": "hevc"}]}]}
-                    for index in range(int(start), min(int(start) + 300, 301))]
-            try:
-                return self.reply({"Items": rows, "TotalRecordCount": 301})
-            except (BrokenPipeError, ConnectionResetError):
-                return
+            return self.insights_page(int(start))
         with self.lock:
             self.rejected.append(f"Unexpected analytics read: {self.path}")
         return self.reply({}, 422)
 
 
+    def insights_page(self, start):
+        if start == 0 and not self.held.is_set():
+            self.held.set()
+            self.released.wait(45)
+        rows = [{"Id": f"film-{index}", "Name": f"Film {index}", "Type": "Movie", "ProductionYear": 2024,
+                 "OfficialRating": "PG", "Genres": ["Drama"],
+                 "MediaSources": [{"Container": "mkv", "MediaStreams": [{"Type": "Video", "Codec": "hevc"}]}]}
+                for index in range(start, min(start + 300, 301))]
+        try:
+            return self.reply({"Items": rows, "TotalRecordCount": 301})
+        except (BrokenPipeError, ConnectionResetError):
+            return
+
+
+class CodecFixture(Fixture):
+    metadata_reads = []
+    changed = Event()
+    moved = Event()
+
+    def do_GET(self):
+        target = urlsplit(self.path)
+        path = target.path
+        if path.startswith("/codec-fixture/"):
+            command = path.rsplit("/", 1)[-1]
+            if command == "state":
+                with self.lock:
+                    return self.reply({"reads": self.analytics, "metadataReads": self.metadata_reads,
+                                       "writes": self.writes, "rejected": self.rejected})
+            if command == "change-codec":
+                self.changed.set()
+                return self.reply({})
+            if command == "move-title":
+                self.moved.set()
+                return self.reply({})
+            if command == "revoke":
+                self.revoked.set()
+                return self.reply({})
+            if command == "restore":
+                self.revoked.clear()
+                self.changed.clear()
+                self.moved.clear()
+                return self.reply({})
+            return self.reply({}, 404)
+        if path.startswith("/Users/admin/Items/film-") or path.startswith("/Items/film-"):
+            auth = self.headers.get("Authorization", "")
+            with self.lock:
+                self.metadata_reads.append(path)
+                accepted = 'Token="fixture-admin"' in auth and not self.revoked.is_set()
+                title = "film-0" if self.moved.is_set() else "film-300"
+                if path == f"/Users/admin/Items/{title}" and accepted:
+                    fields = {"Fields": ["Overview,Genres,People,DateCreated,ProviderIds"]}
+                    if parse_qs(target.query) == fields:
+                        name = "Night Film" if self.moved.is_set() else "Late HEVC Film"
+                        return self.reply({"Id": title, "Type": "Movie", "Name": name})
+                if path == f"/Items/{title}/MetadataEditor" and not target.query and accepted:
+                    return self.reply({"ExternalIdInfos": []})
+                self.rejected.append(f"Unexpected metadata read: {path}")
+                return self.reply({}, 403)
+        return super().do_GET()
+
+    def insights_page(self, start):
+        rows = []
+        for position in range(start, min(start + 300, 301)):
+            index = {0: 300, 300: 0}.get(position, position) if self.moved.is_set() else position
+            labels = {0: "Night Film", 1: "Other Codec Film", 2: "Audio-only HEVC Film", 300: "Late HEVC Film"}
+            codec = "h264"
+            if (index == 0 and not self.changed.is_set()) or index == 300:
+                codec = "hEvC"
+            streams = [{"Type": "Video", "Codec": codec}]
+            if index == 0 and not self.changed.is_set():
+                streams.append({"Type": "Video", "Codec": "HEVC"})
+            if index == 2:
+                streams.append({"Type": "Audio", "Codec": "hevc"})
+            rows.append({"Id": f"film-{index}", "Name": labels.get(index, f"Film {index}"), "Type": "Movie",
+                         "ProductionYear": 2024, "Genres": ["Drama"],
+                         "MediaSources": [{"Container": "mkv", "MediaStreams": streams}]})
+        try:
+            return self.reply({"Items": rows, "TotalRecordCount": 301})
+        except (BrokenPipeError, ConnectionResetError):
+            return
+
+
 if __name__ == "__main__":
-    with BASE["ThreadingHTTPServer"](("127.0.0.1", 0), Fixture) as server:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--codec-drilldown", action="store_true")
+    options = parser.parse_args()
+    handler = CodecFixture if options.codec_drilldown else Fixture
+    with BASE["ThreadingHTTPServer"](("127.0.0.1", 0), handler) as server:
         print(f"MOONFIN_ADMIN_LIBRARY_ANALYTICS_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()
