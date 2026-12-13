@@ -392,6 +392,7 @@ struct AchievementConversationMessage: Decodable, Identifiable, Sendable {
     let text: String
     let sentAt: Date?
     let editedAt: Date?
+    let hasBeenSeen: Bool
     let attachmentID: String?
     private let receivedAttachmentID: String?
     private let recommendedItemID: String?
@@ -400,7 +401,14 @@ struct AchievementConversationMessage: Decodable, Identifiable, Sendable {
     var hasAttachment: Bool { receivedAttachmentID?.isEmpty == false }
 
     private enum CodingKeys: String, CodingKey {
-        case id, threadID = "conversationId", senderID = "fromUserId", text, sentAt, editedAt, attachmentId, itemId
+        case id, threadID = "conversationId", senderID = "fromUserId", text, sentAt, editedAt, attachmentId, itemId, readAt, readBy
+    }
+
+    private struct ReaderKey: CodingKey {
+        let stringValue: String
+        var intValue: Int? { nil }
+        init?(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { return nil }
     }
 
     init(from decoder: Decoder) throws {
@@ -410,10 +418,15 @@ struct AchievementConversationMessage: Decodable, Identifiable, Sendable {
         guard AchievementDirectoryPerson.isValid(id), AchievementDirectoryPerson.isValid(threadID) else {
             throw DecodingError.dataCorruptedError(forKey: .id, in: values, debugDescription: "Invalid message or conversation ID.")
         }
-        senderID = AchievementFriendRequest.key(for: (try? values.decode(String.self, forKey: .senderID)) ?? "")
+        let sender = AchievementFriendRequest.key(for: (try? values.decode(String.self, forKey: .senderID)) ?? "")
+        senderID = sender
         text = (try? values.decode(String.self, forKey: .text)) ?? ""
         sentAt = Self.timestamp(.sentAt, in: values)
         editedAt = Self.timestamp(.editedAt, in: values)
+        let readers = (try? values.nestedContainer(keyedBy: ReaderKey.self, forKey: .readBy))?.allKeys ?? []
+        hasBeenSeen = Self.timestamp(.readAt, in: values) != nil || readers.contains {
+            AchievementFriendRequest.isValid($0.stringValue) && AchievementFriendRequest.key(for: $0.stringValue) != sender
+        }
         let attachment = try? values.decode(String.self, forKey: .attachmentId)
         receivedAttachmentID = attachment
         attachmentID = attachment.flatMap { AchievementChatPhoto.isValidAttachmentID($0) ? $0 : nil }

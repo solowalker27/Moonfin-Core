@@ -379,6 +379,13 @@ struct AchievementConversationHistoryView: View {
                 if row.author != .blocked, row.author != .unknown, row.message.editedAt != nil {
                     Text("Edited").font(.caption).foregroundStyle(.secondary)
                 }
+                if row.author == .you {
+                    Image(systemName: row.message.hasBeenSeen ? "checkmark.circle.fill" : "checkmark")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel(row.message.hasBeenSeen ? Text("Seen") : Text("Sent"))
+                        .accessibilityIdentifier("achievements.messages.receipt.\(row.id)")
+                }
                 if row.author == .you, canEdit(row.message) {
                     Button("Edit Message", systemImage: "pencil") { state.editing = row.message }
                         .labelStyle(.iconOnly)

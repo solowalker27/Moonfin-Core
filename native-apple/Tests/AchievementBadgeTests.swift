@@ -1776,6 +1776,31 @@ final class AchievementBadgeTests: XCTestCase {
         }
     }
 
+    func testMessageSeenUsesLegacyReadTimeOrAnotherReaderAndIgnoresTheSender() throws {
+        let seenAt = "2026-12-11T02:03:04.125Z"
+        let sender = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"
+        let normalizedSender = String(repeating: "a", count: 32)
+        let reader = String(repeating: "b", count: 32)
+        let shapes: [(String, [String: Any], Bool)] = [
+            ("no receipt", [:], false),
+            ("legacy timestamp", ["readAt": seenAt], true),
+            ("invalid legacy timestamp", ["readAt": "unknown"], false),
+            ("another reader", ["readBy": [reader: seenAt]], true),
+            ("only the same sender", ["readBy": [normalizedSender: seenAt, sender: seenAt]], false),
+            ("sender and another reader", ["readBy": [normalizedSender: seenAt, reader: seenAt]], true),
+            ("empty reader", ["readBy": ["": seenAt]], false),
+            ("unrecognized receipt shape", ["readBy": [reader]], false),
+        ]
+        for (description, shape, expected) in shapes {
+            var row: [String: Any] = MessageEditTransport.row()
+            row["fromUserId"] = sender
+            for (key, value) in shape { row[key] = value }
+            let data = try JSONSerialization.data(withJSONObject: row)
+            let message = try JSONDecoder().decode(AchievementConversationMessage.self, from: data)
+            XCTAssertEqual(message.hasBeenSeen, expected, description)
+        }
+    }
+
     fileprivate static let messageThreadsJSON = """
         {"Threads":[{"conversationId":"11111111111111111111111111111111","type":"dm",
          "otherUserId":"dddddddddddddddddddddddddddddddd","otherUserName":"Untrusted Name",

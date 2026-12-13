@@ -121,6 +121,38 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertTrue(updated.writes.isEmpty)
     }
 
+    func testShowsSentAndSeenOnlyForMyMessagesWithoutReadingHistoryAgain() async throws {
+        let root = try fixture("MESSAGERECEIPTS")
+        let app = openAchievements(at: root.absoluteString)
+        try openFriends(in: app)
+        try openInbox(in: app)
+        let thread = app.buttons["achievements.messages.thread." + String(repeating: "2", count: 32)].firstMatch
+        try XCTUnwrap(thread.waitForExistence(timeout: 8) ? thread : nil, "Missing receipt fixture conversation").tap()
+
+        let previews = try await receipt(at: root)
+        XCTAssertTrue(previews.historyLimits.isEmpty)
+        try openHistory(in: app)
+        XCTAssertTrue(app.staticTexts["Incoming fixture"].waitForExistence(timeout: 8))
+        for (digit, expected) in [("6", "Seen"), ("7", "Seen"), ("8", "Sent")] {
+            let identifier = "achievements.messages.receipt." + String(repeating: digit, count: 32)
+            let indicator = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+            try XCTUnwrap(indicator.waitForExistence(timeout: 8) ? indicator : nil, "Missing sender delivery indicator")
+            XCTAssertEqual(indicator.label, expected)
+        }
+        let incoming = "achievements.messages.receipt." + String(repeating: "9", count: 32)
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: incoming).firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["undisclosed-receipt-reader"].exists)
+
+        let opened = try await receipt(at: root)
+        XCTAssertEqual(opened.historyLimits, [200])
+        XCTAssertTrue(opened.messageReads.isEmpty)
+        XCTAssertTrue(opened.genericUserReads.isEmpty)
+        XCTAssertTrue(opened.messagePosts.isEmpty)
+        XCTAssertTrue(opened.messageEdits.isEmpty)
+        XCTAssertTrue(opened.messageDeletes.isEmpty)
+        XCTAssertTrue(opened.writes.isEmpty)
+    }
+
     func testDeletesOnlyTheChosenOwnMessageAndItsPhotoAfterAConfirmedLostReceipt() async throws {
         let root = try fixture("MESSAGEDELETE")
         let app = openAchievements(at: root.absoluteString)
