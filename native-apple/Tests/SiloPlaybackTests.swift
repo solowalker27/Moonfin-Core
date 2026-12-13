@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import XCTest
 @testable import MoonfinNative
@@ -135,6 +136,160 @@ final class SiloPlaybackTests: XCTestCase {
         } catch is CancellationError {}
         let retired = await lease.retiredProfiles
         XCTAssertEqual(retired, ["family"])
+    }
+
+    @MainActor
+    func testStockSiloHostAndGuestAdvanceAndPauseOnTheSameSourceClock() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_ROOM_PAIR_FIXTURE_URL"],
+              let address = URL(string: input), address.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the local two-participant Silo HLS fixture.")
+        }
+        struct Receipt: Decodable {
+            struct Session: Decodable, Equatable {
+                let session: String
+                let fileID: String
+                let profileID: String
+            }
+            struct Report: Decodable {
+                let session: String
+                let clock: Double
+                let command: String
+                enum CodingKeys: String, CodingKey {
+                    case session = "session_id", clock = "position_seconds", command = "command_id"
+                }
+            }
+            let roomStarts: [String]
+            let opened: [String: Session]
+            let attached: [String: String]
+            let readiness: [String: Report]
+            let progress: [String: Report]
+            let paused: [String: Report]
+            let released: [String: String]
+            let media: [String: [String]]
+            let rejected: [String]
+            let foreign: [String]
+        }
+
+        func receipt() async throws -> Receipt {
+            let route = address.appendingPathComponent("fixture/watch-together-pair")
+            let (data, _) = try await URLSession.shared.data(from: route)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func participant(_ role: String, profileID: String, pin: String) async throws -> SiloWatchTogetherLobby {
+            let client = SiloClient(baseURL: address, deviceID: "pair-" + role)
+            _ = try await client.signIn(username: role, password: "fixture-password")
+            let profile = SiloProfile(id: profileID, name: role, hasPIN: true, isPrimary: true, isChild: false)
+            try await client.selectProfile(profile, pin: pin)
+            let active = await client.activeProfile
+            let source = SiloWatchTogetherClient(silo: client, profile: try XCTUnwrap(active))
+            let capabilities = try await source.features()
+            return SiloWatchTogetherLobby(client: source, features: try XCTUnwrap(capabilities))
+        }
+
+        func waitFor(_ description: String, _ predicate: () -> Bool) async throws {
+            for _ in 0..<100 {
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(150))
+            }
+            throw NSError(domain: "SiloRoomPair", code: 1, userInfo: [NSLocalizedDescriptionKey: description])
+        }
+
+        let host = try await participant("host", profileID: "fixture-family", pin: "1234")
+        let guest = try await participant("guest", profileID: "fixture-viewer", pin: "2468")
+        defer { guest.retire(); host.retire() }
+
+        host.create()
+        try await waitFor("The host never connected to the room.") { host.connection == .connected }
+        guest.join(try XCTUnwrap(host.room?.code))
+        try await waitFor("The guest never connected to the same room.") {
+            guest.connection == .connected && (host.room?.members?.count ?? 0) == 2
+        }
+        XCTAssertEqual(host.room?.id, guest.room?.id)
+        XCTAssertFalse(guest.mayStartPlayback)
+        XCTAssertNil(guest.stagingContext)
+        XCTAssertNil(guest.playback)
+
+        let canonical = try await host.client.silo.detail(id: "movie-fixture", forProfile: host.client.profile)
+        let stage = try XCTUnwrap(host.stagingContext)
+        try await host.stage(title: canonical, fileID: "301", context: stage, isCurrent: { true })
+        try await waitFor("The guest never received the staged source.") { guest.room?.selection?.fileID == "301" }
+        guest.startPlayback()
+        let beforeStart = try await receipt()
+        XCTAssertTrue(beforeStart.roomStarts.isEmpty)
+        XCTAssertTrue(beforeStart.opened.isEmpty)
+        XCTAssertTrue(host.mayStartPlayback)
+
+        host.startPlayback()
+        try await waitFor("Both participants must open a native fixed-file player.") {
+            host.playback != nil && guest.playback != nil
+        }
+        let hostPlayback = try XCTUnwrap(host.playback)
+        let guestPlayback = try XCTUnwrap(guest.playback)
+        hostPlayback.player.isMuted = true
+        guestPlayback.player.isMuted = true
+        XCTAssertEqual(hostPlayback.epoch, guestPlayback.epoch)
+        try await waitFor("Both real HLS source clocks must advance after the shared play command.") {
+            hostPlayback.player.timeControlStatus == .playing && guestPlayback.player.timeControlStatus == .playing
+                && hostPlayback.player.currentTime().seconds + 40 > 45.6
+                && guestPlayback.player.currentTime().seconds + 38 > 45.6
+        }
+        let hostClock = hostPlayback.player.currentTime().seconds + 40
+        let guestClock = guestPlayback.player.currentTime().seconds + 38
+        XCTAssertEqual(hostClock, guestClock, accuracy: 0.8)
+
+        var playing = try await receipt()
+        for _ in 0..<30 where playing.progress.count != 2 {
+            try await Task.sleep(for: .milliseconds(150))
+            playing = try await receipt()
+        }
+        let roles: Set<String> = ["host", "guest"]
+        XCTAssertEqual(playing.roomStarts, ["host"])
+        XCTAssertEqual(playing.opened, [
+            "host": .init(session: "host-playback", fileID: "301", profileID: "fixture-family"),
+            "guest": .init(session: "guest-playback", fileID: "301", profileID: "fixture-viewer"),
+        ])
+        XCTAssertEqual(playing.attached, ["host": "host-playback", "guest": "guest-playback"])
+        XCTAssertEqual(Set(playing.foreign), roles)
+        XCTAssertEqual(Set(playing.media.keys), roles)
+        XCTAssertTrue(playing.media.values.allSatisfy { !$0.isEmpty })
+        XCTAssertEqual(Set(playing.readiness.keys), roles)
+        XCTAssertEqual(Set(playing.progress.keys), roles)
+        for role in roles {
+            let ready = try XCTUnwrap(playing.readiness[role])
+            XCTAssertEqual(ready.session, role + "-playback")
+            XCTAssertEqual(ready.command, "shared-initial-seek")
+            XCTAssertEqual(ready.clock, 45, accuracy: 0.4)
+            XCTAssertEqual(playing.progress[role]?.command, "shared-play")
+        }
+
+        let pauseURL = address.appendingPathComponent("fixture/watch-together-pause")
+        let (_, pause) = try await URLSession.shared.data(from: pauseURL)
+        XCTAssertEqual((pause as? HTTPURLResponse)?.statusCode, 204)
+        try await waitFor("Both players must pause on the authoritative source position.") {
+            hostPlayback.player.timeControlStatus == .paused && guestPlayback.player.timeControlStatus == .paused
+                && abs(hostPlayback.player.currentTime().seconds + 40 - 47) < 0.4
+                && abs(guestPlayback.player.currentTime().seconds + 38 - 47) < 0.4
+        }
+        var paused = try await receipt()
+        for _ in 0..<30 where paused.paused.count != 2 {
+            try await Task.sleep(for: .milliseconds(150))
+            paused = try await receipt()
+        }
+        XCTAssertEqual(Set(paused.paused.keys), roles)
+        XCTAssertTrue(paused.paused.values.allSatisfy { $0.command == "pause-together" })
+
+        guest.leave()
+        host.dismissPlayback(hostPlayback.id)
+        var final = try await receipt()
+        for _ in 0..<30 where final.released.count != 2 {
+            try await Task.sleep(for: .milliseconds(150))
+            final = try await receipt()
+        }
+        XCTAssertEqual(final.released, ["host": "host-playback", "guest": "guest-playback"])
+        XCTAssertTrue(final.rejected.isEmpty)
+        host.end()
+        try await waitFor("The host room never ended.") { host.room == nil }
     }
 
     // Translates the Silo v3 start, stream-auth, progress and stop tests for AVPlayer.

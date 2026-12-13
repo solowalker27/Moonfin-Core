@@ -126,11 +126,13 @@ class Fixture(BASE["Fixture"]):
             prefix = "silo.ticket."
             ticket = protocols[1][len(prefix):] if len(protocols) == 2 and protocols[1].startswith(prefix) else None
             sensitive = ("Authorization", "Cookie", "X-Room-Token", "X-Profile-Id", "X-Profile-Token")
-            if (not key or target.query or protocols[0] != PROTOCOL or TICKETS.pop(ticket, None) != room_id
+            if (not key or target.query or protocols[0] != PROTOCOL
                     or any(self.headers.get(header) for header in sensitive)):
                 return self.reject("invalid socket credential or origin")
+            host = self.accept_socket_member(ticket, room_id)
+            if host is None:
+                return self.reject("incorrect room ticket")
             STATE["handshakes"].append(room_id)
-            host = room_id == STATE["hostID"]
         accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
         self.send_response(101)
         self.send_header("Upgrade", "websocket")
@@ -139,8 +141,11 @@ class Fixture(BASE["Fixture"]):
         self.send_header("Sec-WebSocket-Protocol", PROTOCOL)
         self.end_headers()
         self.close_connection = True
+        self.socket_connected(room_id, host)
         wrong = self.room_snapshot(WRONG_ROOM, host, True)
-        wrong["members"][1]["display_name"] = "Wrong Room Member"
+        peer = next((member for member in wrong["members"] if not member["is_self"]), None)
+        if peer is not None:
+            peer["display_name"] = "Wrong Room Member"
         self.send_frame(1, json.dumps({"type": "snapshot", "room": wrong}).encode())
         time.sleep(0.15)
         self.send_frame(1, json.dumps({"type": "snapshot", "room": self.room_snapshot(room_id, host, True)}).encode())
@@ -167,6 +172,19 @@ class Fixture(BASE["Fixture"]):
                     self.send_frame(10, payload)
         except (TimeoutError, OSError):
             pass
+        finally:
+            self.socket_disconnected(room_id, host)
+
+    def accept_socket_member(self, ticket, room_id):
+        if TICKETS.pop(ticket, None) == room_id:
+            return room_id == STATE["hostID"]
+        return None
+
+    def socket_connected(self, room_id, host):
+        pass
+
+    def socket_disconnected(self, room_id, host):
+        pass
 
     def room_snapshot(self, room_id, host, connected=False):
         return room(room_id, host, connected)
