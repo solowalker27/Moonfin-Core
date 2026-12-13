@@ -3,6 +3,170 @@ import XCTest
 @testable import MoonfinNative
 
 final class AchievementBadgeTests: XCTestCase {
+    func testFriendsConfigurationAndShortcutAreScopedToTheAuthenticatedProfile() throws {
+        let defaults = try decode(AchievementConfiguration.self, "{}")
+        XCTAssertTrue(defaults.showsFriends)
+        XCTAssertFalse(defaults.friendsAreSimple)
+        XCTAssertFalse(try decode(AchievementConfiguration.self, #"{"FriendsEnabled":false}"#).showsFriends)
+        XCTAssertFalse(try decode(AchievementConfiguration.self, #"{"FriendsDisabledForMe":true}"#).showsFriends)
+        XCTAssertTrue(try decode(AchievementConfiguration.self, #"{"FriendsSimpleMode":true}"#).friendsAreSimple)
+
+        let home = client(.jellyfin).server.session.accountID
+        let sibling = client(.jellyfin, userID: "other").server.session.accountID
+        var shortcuts = AchievementFriendsShortcuts(data: Data())
+        XCTAssertFalse(shortcuts.showsShortcut(for: home))
+        shortcuts.set(true, for: home)
+        shortcuts = AchievementFriendsShortcuts(data: shortcuts.data)
+        XCTAssertTrue(shortcuts.showsShortcut(for: home))
+        XCTAssertFalse(shortcuts.showsShortcut(for: sibling))
+        shortcuts.set(true, for: sibling)
+        shortcuts.set(false, for: home)
+        XCTAssertFalse(shortcuts.showsShortcut(for: home))
+        XCTAssertTrue(shortcuts.showsShortcut(for: sibling))
+    }
+
+    func testFriendsRoutePreservesServerVisibilityAndOnlyAcceptsAnExactAuthorizedIdentity() async throws {
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { request in
+            XCTAssertNil(request.url?.query)
+            XCTAssertNil(request.httpBody)
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+            if request.httpMethod == "GET" {
+                XCTAssertEqual(request.url?.path, "/media/Plugins/AchievementBadges/users/user1/friends")
+                return Data(Self.friendsJSON.utf8)
+            }
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.path, "/media/Plugins/AchievementBadges/users/user1/friends/user4/accept")
+            return Data(#"{"Success":true,"Message":"Accepted."}"#.utf8)
+        }
+        let fetched = await jellyfin.friends()
+        let friends = try XCTUnwrap(fetched)
+        XCTAssertEqual(friends.friends.map(\.person.name), ["Grace", "Ada"])
+        XCTAssertTrue(friends.friends[0].online)
+        XCTAssertEqual(friends.friends[0].nowPlaying?.title, "Severance · Pilot")
+        XCTAssertNil(friends.friends[0].lastWatched)
+        XCTAssertFalse(friends.friends[1].online)
+        XCTAssertNil(friends.friends[1].nowPlaying)
+        XCTAssertNil(friends.friends[1].lastWatched)
+        XCTAssertNil(friends.friends[1].lastSeen)
+        XCTAssertEqual(friends.incoming.map(\.name), ["Margaret"])
+        XCTAssertEqual(friends.outgoing.map(\.name), ["Katherine"])
+        let accepted = await jellyfin.acceptFriend(try XCTUnwrap(friends.incoming.first).userID)
+        XCTAssertTrue(accepted)
+        for invalid in ["", "USER1", "../other", "with\\slash", "%2F", ".", ".."] {
+            XCTAssertThrowsError(try jellyfin.request(.acceptFriend(invalid)))
+        }
+        for invalid in [client(.emby), client(.plex), client(.jellyfin, token: "")] {
+            XCTAssertThrowsError(try invalid.request(.friends))
+            XCTAssertThrowsError(try invalid.request(.acceptFriend("other")))
+        }
+    }
+
+    @MainActor
+    func testFriendsAcceptanceRejectsDuplicatesAndAbandonedProfilesThenRequiresFreshList() async throws {
+        let configuration = try decode(AchievementConfiguration.self, "{}")
+        let server = FriendsTransport()
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { try await server.reply(to: $0) }
+        let state = AchievementFriendsState()
+        await state.load(client: jellyfin, configuration: configuration, whileCurrent: { true })
+        let incoming = try XCTUnwrap(state.list?.incoming.first)
+        let outgoing = try XCTUnwrap(state.list?.outgoing.first)
+        await state.accept(outgoing, client: jellyfin, configuration: configuration, whileCurrent: { true })
+
+        let first = Task { await state.accept(incoming, client: jellyfin, configuration: configuration,
+                                               whileCurrent: { false }) }
+        await first.value
+        let other = Task { await state.accept(incoming, client: jellyfin, configuration: configuration,
+                                               whileCurrent: { !Task.isCancelled }) }
+        for _ in 0..<200 where !state.isAccepting { await Task.yield() }
+        XCTAssertTrue(state.isAccepting)
+        await state.accept(incoming, client: jellyfin, configuration: configuration, whileCurrent: { true })
+        other.cancel()
+        await server.finishAccepting()
+        await other.value
+        let retired = await server.routes
+        XCTAssertEqual(retired, ["GET", "POST"])
+        XCTAssertEqual(state.list?.incoming.first, incoming)
+        XCTAssertTrue(state.needsRefresh)
+        await state.accept(incoming, client: jellyfin, configuration: configuration, whileCurrent: { true })
+        let stillRetired = await server.routes
+        XCTAssertEqual(stillRetired, retired)
+        await state.load(client: jellyfin, configuration: configuration, whileCurrent: { true })
+        XCTAssertFalse(state.needsRefresh)
+        XCTAssertFalse(state.list?.incoming.contains(incoming) ?? true)
+        XCTAssertTrue(state.list?.friends.contains { $0.person == incoming } ?? false)
+    }
+
+    @MainActor
+    func testFriendsSimpleModeAndRestrictionsPreventMutationsAndReads() async throws {
+        let restricted = try decode(AchievementConfiguration.self, #"{"FriendsDisabledForMe":true}"#)
+        let simple = try decode(AchievementConfiguration.self, #"{"FriendsSimpleMode":true}"#)
+        let server = FriendsTransport()
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { try await server.reply(to: $0) }
+        let incoming = try XCTUnwrap(try decode(AchievementFriendsList.self, Self.friendsJSON).incoming.first)
+        let state = AchievementFriendsState()
+        await state.load(client: jellyfin, configuration: restricted, whileCurrent: { true })
+        await state.accept(incoming, client: jellyfin, configuration: restricted, whileCurrent: { true })
+        XCTAssertNil(state.list)
+        await state.load(client: jellyfin, configuration: simple, whileCurrent: { true })
+        XCTAssertTrue(state.list?.simpleMode ?? false)
+        XCTAssertEqual(state.list?.incoming, [])
+        XCTAssertEqual(state.list?.outgoing, [])
+        await state.accept(incoming, client: jellyfin, configuration: simple, whileCurrent: { true })
+        let routes = await server.routes
+        XCTAssertEqual(routes, ["GET"])
+    }
+
+    @MainActor
+    func testFriendsReadAndUnconfirmedWriteCannotReplaceTheCurrentList() async throws {
+        let configuration = try decode(AchievementConfiguration.self, "{}")
+        let state = AchievementFriendsState()
+        let started = AsyncStream<Void>.makeStream()
+        let late = AsyncStream<Data>.makeStream()
+        var stale = client(.jellyfin)
+        stale.transport = { _ in
+            started.continuation.yield(())
+            return await late.stream.first { _ in true } ?? Data()
+        }
+        let staleClient = stale
+        let pending = Task { await state.load(client: staleClient, configuration: configuration, whileCurrent: { true }) }
+        for await _ in started.stream { break }
+
+        var current = client(.jellyfin)
+        current.transport = { request in
+            if request.httpMethod == "GET" { return Data(Self.friendsJSON.utf8) }
+            return Data(#"{"Success":false,"Message":"No pending request from that user."}"#.utf8)
+        }
+        await state.load(client: current, configuration: configuration, whileCurrent: { true })
+        late.continuation.yield(Data(#"{"Friends":[],"Incoming":[],"Outgoing":[]}"#.utf8))
+        late.continuation.finish()
+        started.continuation.finish()
+        await pending.value
+        let incoming = try XCTUnwrap(state.list?.incoming.first)
+        await state.accept(incoming, client: current, configuration: configuration, whileCurrent: { true })
+        XCTAssertEqual(state.list?.friends.map(\.person.name), ["Grace", "Ada"])
+        XCTAssertEqual(state.list?.incoming, [incoming])
+        XCTAssertTrue(state.needsRefresh)
+        XCTAssertFalse(state.canAccept(incoming, configuration: configuration))
+    }
+
+    fileprivate static let friendsJSON = """
+        {"Friends":[
+          {"UserId":"GRACE","UserName":"Grace","Online":true,
+           "NowPlaying":{"Id":"episode","Name":"Pilot","SeriesName":"Severance"},
+           "LastWatched":{"Id":"ignored","Name":"Superseded by Now Playing"}},
+          {"UserId":"ada","UserName":"Ada","Online":false,
+           "NowPlaying":{"Id":"private","Name":"Hidden while offline"}},
+          {"UserId":"grace","UserName":"Duplicate","Online":false},
+          {"UserId":"USER1","UserName":"Viewer","Online":true}, null],
+         "Incoming":[{"UserId":"user4","UserName":"Margaret"},
+                     {"UserId":"Grace","UserName":"Already friends"},
+                     {"UserId":"../other","UserName":"Invalid"}],
+         "Outgoing":[{"UserId":"user5","UserName":"Katherine"}],"SimpleMode":false}
+        """
+
     // Covers the checked-in Flutter use route and the pinned plugin's
     // distinction between usable boosts and automatic Streak Freeze.
     func testPowerUpActivationUsesTheExactAuthenticatedBodylessRouteAndReceipt() async throws {
@@ -781,5 +945,32 @@ final class AchievementBadgeTests: XCTestCase {
             serverName: "Fixture", kind: kind, userID: userID, userName: "Ada",
             token: token, deviceID: "iphone"
         )))
+    }
+}
+
+private actor FriendsTransport {
+    private(set) var routes: [String] = []
+    private var accepting = false
+    private var accepted = false
+    private var result: CheckedContinuation<Data, Never>?
+
+    func reply(to request: URLRequest) async throws -> Data {
+        let method = try XCTUnwrap(request.httpMethod)
+        routes.append(method)
+        if method == "POST" {
+            accepting = true
+            if accepted { return Data(#"{"Success":true}"#.utf8) }
+            return await withCheckedContinuation { result = $0 }
+        }
+        if accepting && accepted {
+            return Data(#"{"Friends":[{"UserId":"user4","UserName":"Margaret","Online":false}],"Incoming":[],"Outgoing":[]}"#.utf8)
+        }
+        return Data(AchievementBadgeTests.friendsJSON.utf8)
+    }
+
+    func finishAccepting() {
+        accepted = true
+        result?.resume(returning: Data(#"{"Success":true}"#.utf8))
+        result = nil
     }
 }

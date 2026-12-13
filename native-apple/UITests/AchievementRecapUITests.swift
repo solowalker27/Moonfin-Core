@@ -29,6 +29,147 @@ private func openAchievements(at address: String) -> XCUIApplication {
 }
 
 @MainActor
+final class AchievementFriendsUITests: XCTestCase {
+    private struct Receipt: Decodable {
+        var friendReads: [String]
+        var friendAccepts: [String]
+        var writes: [String]
+    }
+
+    // test/ui/screens/settings/friends_panel_test.dart splits present/absent
+    // friends, lists requests, and refreshes after accepting an incoming request.
+    func testShowsPresenceAndRequestsAndAcceptsOnlyAfterConfirmation() async throws {
+        let root = try fixture("READY")
+        let app = openAchievements(at: root.absoluteString)
+        try openFriends(in: app)
+        XCTAssertTrue(row("achievements.friends.friend.grace", in: app).waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Online"].exists)
+        XCTAssertTrue(app.staticTexts["Watching Severance · Pilot"].exists)
+        reveal(app.staticTexts["Last watched Heat"], in: app)
+        XCTAssertTrue(app.staticTexts["Offline"].exists)
+        XCTAssertTrue(app.staticTexts["Last watched Heat"].exists)
+        XCTAssertTrue(row("achievements.friends.friend.private", in: app).exists)
+
+        let accept = app.buttons["achievements.friends.accept.margaret"].firstMatch
+        reveal(accept, in: app)
+        XCTAssertTrue(app.staticTexts["Waiting for you"].exists)
+        XCTAssertTrue(accept.isHittable)
+        accept.tap()
+        let dialog = app.alerts["Accept friend request?"]
+        XCTAssertTrue(dialog.waitForExistence(timeout: 5))
+        dialog.buttons["Cancel"].tap()
+        let initial = try await receipt(at: root)
+        XCTAssertEqual(initial.friendReads, ["GET /Plugins/AchievementBadges/users/viewer/friends"])
+        XCTAssertTrue(initial.friendAccepts.isEmpty)
+        accept.tap()
+        dialog.buttons["Accept"].tap()
+        let friend = row("achievements.friends.friend.margaret", in: app)
+        reveal(friend, in: app, upwards: false)
+        XCTAssertTrue(friend.waitForExistence(timeout: 8))
+        XCTAssertFalse(accept.exists)
+        let outgoing = app.staticTexts["Katherine"].firstMatch
+        reveal(outgoing, in: app)
+        XCTAssertTrue(outgoing.exists)
+        XCTAssertTrue(app.staticTexts["Sent by you"].exists)
+
+        let updated = try await receipt(at: root)
+        XCTAssertEqual(updated.friendAccepts, ["POST /Plugins/AchievementBadges/users/viewer/friends/margaret/accept"])
+        XCTAssertEqual(updated.friendReads, Array(repeating: "GET /Plugins/AchievementBadges/users/viewer/friends", count: 2))
+        XCTAssertTrue(updated.writes.isEmpty)
+    }
+
+    // test/ui/widgets/bottom_nav/friends_hub_test.dart keeps the shortcut off
+    // by default. The native opt-in exposes the shortcut in the Settings tab.
+    func testSimpleModeHidesRequestsAndSettingsShortcutIsOptIn() async throws {
+        let root = try fixture("SIMPLE")
+        let app = openAchievements(at: root.absoluteString)
+        try openFriends(in: app)
+        XCTAssertTrue(row("achievements.friends.friend.grace", in: app).waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts["Waiting for you"].exists)
+        XCTAssertFalse(app.staticTexts["Sent by you"].exists)
+        XCTAssertFalse(app.buttons["achievements.friends.accept.margaret"].exists)
+        back("Achievements", in: app)
+        back("Settings", in: app)
+        let shortcut = app.buttons["settings.friends"].firstMatch
+        XCTAssertFalse(shortcut.exists)
+        let achievements = app.buttons["settings.achievements"].firstMatch
+        reveal(achievements, in: app)
+        achievements.tap()
+        try openFriends(in: app)
+        let toggle = app.switches["achievements.friends.showShortcut"].firstMatch
+        reveal(toggle, in: app)
+        XCTAssertEqual(toggle.value as? String, "0")
+        let control = toggle.switches.firstMatch
+        if control.exists {
+            control.tap()
+        } else {
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        }
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "1"), object: toggle)
+        await fulfillment(of: [enabled], timeout: 5)
+        back("Achievements", in: app)
+        back("Settings", in: app)
+        reveal(shortcut, in: app)
+        XCTAssertTrue(shortcut.isHittable)
+        shortcut.tap()
+        XCTAssertTrue(app.navigationBars["Friends"].waitForExistence(timeout: 8))
+        let requests = try await receipt(at: root)
+        XCTAssertTrue(requests.friendAccepts.isEmpty)
+        XCTAssertTrue(requests.writes.isEmpty)
+    }
+
+    func testRestrictedProfileNeverOffersFriendsOrRequestsTheSocialRoute() async throws {
+        let root = try fixture("RESTRICTED")
+        let app = openAchievements(at: root.absoluteString)
+        let stats = app.buttons["achievements.stats"].firstMatch
+        reveal(stats, in: app)
+        XCTAssertTrue(stats.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["achievements.friends"].exists)
+        back("Settings", in: app)
+        XCTAssertFalse(app.buttons["settings.friends"].exists)
+        let requests = try await receipt(at: root)
+        XCTAssertTrue(requests.friendReads.isEmpty)
+        XCTAssertTrue(requests.friendAccepts.isEmpty)
+        XCTAssertTrue(requests.writes.isEmpty)
+    }
+
+    private func fixture(_ mode: String) throws -> URL {
+        let key = "MOONFIN_ACHIEVEMENT_FRIENDS_\(mode)_FIXTURE_URL"
+        guard let address = ProcessInfo.processInfo.environment[key], let root = URL(string: address),
+              root.scheme == "http", root.host == "127.0.0.1" else {
+            throw XCTSkip("Start the disposable Achievement Friends fixture and set \(key).")
+        }
+        return root
+    }
+
+    private func receipt(at root: URL) async throws -> Receipt {
+        let (data, _) = try await URLSession.shared.data(from: root.appending(path: "fixture/state"))
+        return try JSONDecoder().decode(Receipt.self, from: data)
+    }
+
+    private func openFriends(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) throws {
+        let link = app.buttons["achievements.friends"].firstMatch
+        reveal(link, in: app)
+        try XCTUnwrap(link.isHittable ? link : nil, "Missing Friends link", file: file, line: line).tap()
+        XCTAssertTrue(app.navigationBars["Friends"].waitForExistence(timeout: 8), file: file, line: line)
+    }
+
+    private func back(_ title: String, in app: XCUIApplication) {
+        app.navigationBars.buttons[title].firstMatch.tap()
+    }
+
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication, upwards: Bool = true) {
+        for _ in 0..<5 where !element.isHittable {
+            if upwards { app.swipeUp() } else { app.swipeDown() }
+        }
+    }
+
+    private func row(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    }
+}
+
+@MainActor
 final class AchievementShopUITests: XCTestCase {
     // test/ui/screens/settings/achievements_panel_test.dart buys a pack from
     // the Loadout shop and shows the authoritative score bank afterwards.

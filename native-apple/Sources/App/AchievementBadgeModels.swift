@@ -4,15 +4,142 @@ struct AchievementConfiguration: Decodable, Sendable {
     private let leaderboardEnabled: Bool?
     private let forcePrivacyMode: Bool?
     private let questsEnabled: Bool?
+    private let friendsEnabled: Bool?
+    private let friendsDisabledForMe: Bool?
+    private let friendsSimpleMode: Bool?
 
     enum CodingKeys: String, CodingKey {
         case leaderboardEnabled = "LeaderboardEnabled", forcePrivacyMode = "ForcePrivacyMode"
         case questsEnabled = "QuestsEnabled"
+        case friendsEnabled = "FriendsEnabled", friendsDisabledForMe = "FriendsDisabledForMe"
+        case friendsSimpleMode = "FriendsSimpleMode"
     }
 
     var showsLeaderboard: Bool { leaderboardEnabled != false && forcePrivacyMode != true }
     var showsQuests: Bool { questsEnabled != false }
     var showsServerStats: Bool { forcePrivacyMode != true }
+    var showsFriends: Bool { friendsEnabled != false && friendsDisabledForMe != true }
+    var friendsAreSimple: Bool { friendsSimpleMode == true }
+}
+
+struct AchievementFriendsShortcuts {
+    static let storageKey = "achievementFriendsShortcuts"
+    private var accountIDs: Set<String>
+
+    init(data: Data) {
+        accountIDs = (try? JSONDecoder().decode(Set<String>.self, from: data)) ?? []
+    }
+
+    var data: Data { (try? JSONEncoder().encode(accountIDs)) ?? Data() }
+
+    func showsShortcut(for accountID: String) -> Bool { accountIDs.contains(accountID) }
+
+    mutating func set(_ shown: Bool, for accountID: String) {
+        if shown { accountIDs.insert(accountID) } else { accountIDs.remove(accountID) }
+    }
+}
+
+struct AchievementFriendRequest: Decodable, Equatable, Identifiable, Sendable {
+    let userID: String
+    let name: String
+    var id: String { Self.key(for: userID) }
+
+    enum CodingKeys: String, CodingKey {
+        case userID = "UserId", userName = "UserName", lowerUserID = "userId", lowerUserName = "userName"
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        userID = try values.decodeIfPresent(String.self, forKey: .userID) ?? values.decode(String.self, forKey: .lowerUserID)
+        name = try (values.decodeIfPresent(String.self, forKey: .userName) ?? values.decode(String.self, forKey: .lowerUserName))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Self.isValid(userID), !name.isEmpty else {
+            throw DecodingError.dataCorruptedError(forKey: .userID, in: values, debugDescription: "Invalid friend identity.")
+        }
+    }
+
+    static func key(for userID: String) -> String {
+        userID.replacingOccurrences(of: "-", with: "").lowercased()
+    }
+
+    static func isValid(_ userID: String) -> Bool {
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
+        return !key(for: userID).isEmpty && userID.unicodeScalars.allSatisfy(allowed.contains)
+    }
+}
+
+struct AchievementFriend: Decodable, Identifiable, Sendable {
+    struct Media: Decodable, Sendable {
+        let name: String
+        let series: String?
+
+        enum CodingKeys: String, CodingKey { case name = "Name", series = "SeriesName" }
+
+        var title: String? {
+            let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { return nil }
+            if let series = series?.trimmingCharacters(in: .whitespacesAndNewlines), !series.isEmpty {
+                return "\(series) · \(name)"
+            }
+            return name
+        }
+    }
+
+    let person: AchievementFriendRequest
+    let online: Bool
+    let nowPlaying: Media?
+    let lastWatched: Media?
+    let lastSeen: Date?
+    var id: String { person.id }
+
+    enum CodingKeys: String, CodingKey {
+        case online = "Online", nowPlaying = "NowPlaying", lastWatched = "LastWatched", lastSeen = "LastSeen"
+    }
+
+    init(from decoder: Decoder) throws {
+        person = try AchievementFriendRequest(from: decoder)
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        online = (try? values.decode(Bool.self, forKey: .online)) ?? false
+        nowPlaying = online ? try? values.decode(Media.self, forKey: .nowPlaying) : nil
+        lastWatched = online ? nil : try? values.decode(Media.self, forKey: .lastWatched)
+        if let timestamp = try? values.decode(String.self, forKey: .lastSeen) {
+            lastSeen = try? Date.ISO8601FormatStyle(includingFractionalSeconds: timestamp.contains(".")).parse(timestamp)
+        } else {
+            lastSeen = nil
+        }
+    }
+}
+
+struct AchievementFriendsList: Decodable, Sendable {
+    var friends: [AchievementFriend]
+    var incoming: [AchievementFriendRequest]
+    var outgoing: [AchievementFriendRequest]
+    var simpleMode: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case friends = "Friends", incoming = "Incoming", outgoing = "Outgoing", simpleMode = "SimpleMode"
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        friends = try values.decode([AchievementDecodedRow<AchievementFriend>].self, forKey: .friends).compactMap(\.value)
+        incoming = (try? values.decode([AchievementDecodedRow<AchievementFriendRequest>].self, forKey: .incoming))?
+            .compactMap(\.value) ?? []
+        outgoing = (try? values.decode([AchievementDecodedRow<AchievementFriendRequest>].self, forKey: .outgoing))?
+            .compactMap(\.value) ?? []
+        simpleMode = (try? values.decode(Bool.self, forKey: .simpleMode)) ?? false
+    }
+
+    mutating func scope(to userID: String, simpleMode: Bool = false) {
+        let viewer = AchievementFriendRequest.key(for: userID)
+        var acceptedIDs = Set([viewer])
+        friends = friends.filter { acceptedIDs.insert($0.id).inserted }
+        self.simpleMode = self.simpleMode || simpleMode
+        var incomingIDs = acceptedIDs
+        var outgoingIDs = acceptedIDs
+        incoming = self.simpleMode ? [] : incoming.filter { incomingIDs.insert($0.id).inserted }
+        outgoing = self.simpleMode ? [] : outgoing.filter { outgoingIDs.insert($0.id).inserted }
+    }
 }
 
 enum AchievementPowerUp: String, CaseIterable, Decodable, Sendable {

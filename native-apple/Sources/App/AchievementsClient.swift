@@ -29,6 +29,7 @@ struct AchievementsClient: Sendable {
     enum Endpoint {
         case publicConfig, loginPing, summary, rank, badges, quests, completion, leaderboard, records, watchClock, serverStats
         case chase(String), recap(AchievementRecapPeriod), rerollQuests(AchievementQuestPeriod)
+        case friends, acceptFriend(String)
         case shopCatalog, powerUpInventory, purchasePowerUp(String), activatePowerUp(AchievementPowerUp)
     }
 
@@ -69,6 +70,14 @@ struct AchievementsClient: Sendable {
         case .records: path = user + ["records"]
         case .watchClock: path = user + ["watch-clock"]
         case .serverStats: path = root + ["server", "stats"]
+        case .friends: path = user + ["friends"]
+        case .acceptFriend(let id):
+            guard AchievementFriendRequest.isValid(id),
+                  AchievementFriendRequest.key(for: id) != AchievementFriendRequest.key(for: session.userID) else {
+                throw MediaServerError.invalidURL
+            }
+            path = user + ["friends", id, "accept"]
+            method = "POST"
         case .shopCatalog: path = root + ["shop", "catalog"]
         case .powerUpInventory: path = user + ["powerups"]
         case .purchasePowerUp(let id):
@@ -98,6 +107,20 @@ struct AchievementsClient: Sendable {
         var request = try server.request(path: path, query: query, method: method, body: body)
         request.timeoutInterval = endpoint.isProbe ? 8 : 15
         return request
+    }
+
+    func friends(simpleMode: Bool = false) async -> AchievementFriendsList? {
+        guard var result = await read(.friends, as: AchievementFriendsList.self) else { return nil }
+        result.scope(to: server.session.userID, simpleMode: simpleMode)
+        return result
+    }
+
+    func acceptFriend(_ id: String) async -> Bool {
+        struct Reply: Decodable {
+            let success: Bool
+            enum CodingKeys: String, CodingKey { case success = "Success" }
+        }
+        return await read(.acceptFriend(id), as: Reply.self)?.success == true
     }
 
     func configuration() async -> AchievementConfiguration? {

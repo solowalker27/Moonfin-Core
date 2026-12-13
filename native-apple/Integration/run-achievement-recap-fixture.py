@@ -10,6 +10,19 @@ from urllib.parse import parse_qs, urlsplit
 
 
 USER_PATH = "/Plugins/AchievementBadges/users/viewer"
+FRIENDS_PATH = USER_PATH + "/friends"
+ACCEPT_PATH = FRIENDS_PATH + "/margaret/accept"
+FRIENDS = {
+    "Friends": [
+        {"UserId": "grace", "UserName": "Grace", "Online": True,
+         "NowPlaying": {"Id": "episode", "Name": "Pilot", "SeriesName": "Severance"}},
+        {"UserId": "ada", "UserName": "Ada", "Online": False,
+         "LastWatched": {"Id": "film", "Name": "Heat"}},
+        {"UserId": "private", "UserName": "Private Friend", "Online": False},
+    ],
+    "Incoming": [{"UserId": "margaret", "UserName": "Margaret"}],
+    "Outgoing": [{"UserId": "katherine", "UserName": "Katherine"}],
+}
 RECAPS = {
     "week": {"MoviesWatched": 1, "TopGenres": [{"Name": "Stale Week", "Count": 1}]},
     "month": {
@@ -92,6 +105,8 @@ class Fixture(BaseHTTPRequestHandler):
     shop_reads = []
     shop_purchases = []
     power_up_uses = []
+    friend_reads = []
+    friend_accepts = []
     writes = []
 
     def reply(self, payload, status=200):
@@ -125,6 +140,8 @@ class Fixture(BaseHTTPRequestHandler):
             self.purchase(path, route.query)
         elif path in ACTIVATION_PATHS and self.server.shop_mode == "activation":
             self.activate(path, route.query)
+        elif path == ACCEPT_PATH and self.server.friends_mode == "ready":
+            self.accept_friend(route.query)
         else:
             self.record_write()
 
@@ -145,7 +162,8 @@ class Fixture(BaseHTTPRequestHandler):
                             "questReads": self.quest_reads, "questFinished": self.quest_finished.is_set(),
                             "statsReads": self.stats_reads, "statsFinished": self.stats_finished.is_set(),
                             "shopReads": self.shop_reads, "shopPurchases": self.shop_purchases,
-                            "powerUpUses": self.power_up_uses})
+                            "powerUpUses": self.power_up_uses, "friendReads": self.friend_reads,
+                            "friendAccepts": self.friend_accepts})
         elif url.path == "/fixture/release-week":
             self.week_release.set()
             self.reply({})
@@ -170,7 +188,9 @@ class Fixture(BaseHTTPRequestHandler):
             self.reply({}, 401)
         elif url.path == "/Plugins/AchievementBadges/public-config":
             self.reply({"LeaderboardEnabled": False, "ForcePrivacyMode": self.server.stats_mode not in ("ready", "held", "empty"),
-                        "QuestsEnabled": self.server.quests_mode != "disabled"})
+                        "QuestsEnabled": self.server.quests_mode != "disabled",
+                        "FriendsEnabled": self.server.friends_mode != "off",
+                        "FriendsDisabledForMe": self.server.friends_mode == "restricted", "FriendsSimpleMode": False})
         elif url.path == USER_PATH + "/summary":
             self.reply({"Score": 12, "Unlocked": 1, "Total": 5})
         elif url.path == USER_PATH:
@@ -181,6 +201,8 @@ class Fixture(BaseHTTPRequestHandler):
             self.quests(url.query)
         elif url.path in STAT_PATHS:
             self.stats(STAT_PATHS[url.path], url.query)
+        elif url.path == FRIENDS_PATH:
+            self.friends(url.query)
         elif url.path in SHOP_PATHS:
             self.shop(SHOP_PATHS[url.path], url.query)
         elif url.path == "/Users/Me":
@@ -189,6 +211,25 @@ class Fixture(BaseHTTPRequestHandler):
             self.reply({"Items": [], "TotalRecordCount": 0})
         else:
             self.reply({}, 404)
+
+    def friends(self, query):
+        with self.lock:
+            self.friend_reads.append(f"GET {FRIENDS_PATH}")
+            if query or self.server.friends_mode not in ("ready", "simple"):
+                return self.reply({}, 404)
+            payload = {**FRIENDS, "SimpleMode": self.server.friends_mode == "simple"}
+            if self.friend_accepts:
+                payload["Incoming"] = []
+                payload["Friends"] = [*FRIENDS["Friends"],
+                                      {"UserId": "margaret", "UserName": "Margaret", "Online": False}]
+            self.reply(payload)
+
+    def accept_friend(self, query):
+        if query or not self.authorized() or int(self.headers.get("Content-Length", "0")) != 0:
+            return self.record_write()
+        with self.lock:
+            self.friend_accepts.append(f"POST {ACCEPT_PATH}")
+            self.reply({"Success": len(self.friend_accepts) == 1})
 
     def recap(self, query):
         period = query.get("period", [])
@@ -352,11 +393,13 @@ if __name__ == "__main__":
     scenario.add_argument("--quests", choices=("ready", "held", "disabled", "reroll", "reroll404"))
     scenario.add_argument("--stats", choices=("ready", "held", "privacy", "empty"))
     scenario.add_argument("--shop", choices=("ready", "missing", "activation"))
+    scenario.add_argument("--friends", choices=("ready", "simple", "restricted", "off"))
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         server.quests_mode = args.quests
         server.stats_mode = args.stats
         server.shop_mode = args.shop
+        server.friends_mode = args.friends
         server.activation_stock = {"XpBoost": 2, "DoubleCredit": 2, "StreakFreeze": 1}
         server.xp_boost_until = None
         server.double_credit_pending = False
@@ -365,5 +408,7 @@ if __name__ == "__main__":
             suffix = f"STATS_{args.stats.upper()}"
         if args.shop:
             suffix = f"SHOP_{args.shop.upper()}"
+        if args.friends:
+            suffix = f"FRIENDS_{args.friends.upper()}"
         print(f"MOONFIN_ACHIEVEMENT_{suffix}_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

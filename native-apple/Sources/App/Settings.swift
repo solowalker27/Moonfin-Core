@@ -23,6 +23,7 @@ struct MoonfinSettingsView: View {
     @AppStorage(PersonalRatingPreferences.storageKey) private var ratingPreferencesData = Data()
     @AppStorage("applyEDL") private var applyEDL = true
     @AppStorage("maximumBitrate") private var maximumBitrate = 0
+    @AppStorage(AchievementFriendsShortcuts.storageKey) private var friendsShortcutData = Data()
     @AppStorage(ServerMessageInbox.showHomeButtonKey) private var showServerMessages = false
     @AppStorage(RemoteReceiverClient.enabledKey) private var receivesRemoteControl = false
     @State private var showAccounts = false
@@ -33,7 +34,8 @@ struct MoonfinSettingsView: View {
     @State private var showKidsModeSetup = false
     @State private var achievementScope: AchievementProfileScope?
     @State private var achievementConfiguration: AchievementConfiguration?
-    @State private var achievementState: (revision: UUID, quests: AchievementQuestState, shop: AchievementShopState)?
+    @State private var achievementState: (revision: UUID, quests: AchievementQuestState,
+                                          shop: AchievementShopState, friends: AchievementFriendsState)?
     @State private var calendarEntitlement: (context: MoonbaseFeatureContext, supportsReminders: Bool)?
     @State private var gamesAvailability: (identity: MoonbaseGamesClient.Identity, libraries: [MoonbaseGameLibrary])?
     @State private var searchText = ""
@@ -312,7 +314,7 @@ struct MoonfinSettingsView: View {
             let client = AchievementsClient(server: MediaServer(session: account))
             guard let configuration = await client.configuration(), !Task.isCancelled, scope.allows(in: accounts) else { return }
             if achievementState?.revision != scope.revision {
-                achievementState = (scope.revision, AchievementQuestState(), AchievementShopState())
+                achievementState = (scope.revision, AchievementQuestState(), AchievementShopState(), AchievementFriendsState())
             }
             achievementConfiguration = configuration
             achievementScope = scope
@@ -464,15 +466,27 @@ struct MoonfinSettingsView: View {
                 }
                 if let achievementScope, achievementScope.allows(in: accounts), let achievementConfiguration,
                    let achievementState, achievementState.revision == achievementScope.revision {
+                    let client = AchievementsClient(server: MediaServer(session: account))
                     NavigationLink {
-                        AchievementsView(client: AchievementsClient(server: MediaServer(session: account)),
-                                         configuration: achievementConfiguration, profileScope: achievementScope,
-                                         questState: achievementState.quests, shopState: achievementState.shop)
+                        AchievementsView(client: client, configuration: achievementConfiguration, profileScope: achievementScope,
+                                         questState: achievementState.quests, shopState: achievementState.shop,
+                                         friendsState: achievementState.friends)
                             .id(achievementScope.revision)
                     } label: {
                         Label("Achievements", systemImage: "trophy")
                     }
                     .accessibilityIdentifier("settings.achievements")
+                    if achievementConfiguration.showsFriends,
+                       AchievementFriendsShortcuts(data: friendsShortcutData).showsShortcut(for: account.accountID) {
+                        NavigationLink {
+                            AchievementFriendsView(client: client, configuration: achievementConfiguration,
+                                                   profileScope: achievementScope, state: achievementState.friends)
+                                .id(achievementScope.revision)
+                        } label: {
+                            Label("Friends", systemImage: "person.2")
+                        }
+                        .accessibilityIdentifier("settings.friends")
+                    }
                 }
                 if account.kind == .plex, account.plexHome != nil {
                     NavigationLink {

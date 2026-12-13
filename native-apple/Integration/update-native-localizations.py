@@ -15,7 +15,13 @@ LITERALS = re.compile(
     r'\(\s*(?:title:\s*)?("(?:[^"\\\r\n]|\\.)*")'
 )
 TRANSLATION_KEYS = {"Start Fresh": "startOver"}
-INTERPOLATED_TRANSLATION_KEYS = {"Ends at %@": ("endsAt", "{time}")}
+INTERPOLATED_TRANSLATION_KEYS = {
+    "Ends at %@": ("endsAt", "{time}"),
+    "Watching %@": ("friendsWatching", "{title}"),
+    "Last watched %@": ("friendsLastWatched", "{title}"),
+    "Last seen %@": ("friendsLastSeen", "{time}"),
+    "%@ wants to be friends": ("friendsRequestFrom", "{name}"),
+}
 
 
 def native_keys():

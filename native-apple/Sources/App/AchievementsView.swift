@@ -17,6 +17,7 @@ struct AchievementsView: View {
     let profileScope: AchievementProfileScope
     let questState: AchievementQuestState
     let shopState: AchievementShopState
+    let friendsState: AchievementFriendsState
     @Environment(Accounts.self) private var accounts
     @State private var overview: AchievementsOverview?
     @State private var loading = false
@@ -122,6 +123,16 @@ struct AchievementsView: View {
                     Label("Loadout", systemImage: "bag")
                 }
                 .accessibilityIdentifier("achievements.loadout")
+
+                if configuration.showsFriends {
+                    NavigationLink {
+                        AchievementFriendsView(client: client, configuration: configuration,
+                                               profileScope: profileScope, state: friendsState)
+                    } label: {
+                        Label("Friends", systemImage: "person.2")
+                    }
+                    .accessibilityIdentifier("achievements.friends")
+                }
 
                 if !overview.completion.isEmpty {
                     NavigationLink {
