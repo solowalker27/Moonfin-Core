@@ -300,6 +300,12 @@ struct AchievementFriendsView: View {
             }
             Section {
                 NavigationLink {
+                    AchievementMessagesView(client: client, configuration: configuration, profileScope: profileScope)
+                } label: {
+                    Label("Messages", systemImage: "bubble.left.and.bubble.right")
+                }
+                .accessibilityIdentifier("achievements.friends.messages")
+                NavigationLink {
                     AchievementFriendPrivacyView(client: client, configuration: configuration,
                                                  profileScope: profileScope, friends: state)
                 } label: {

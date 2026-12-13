@@ -633,6 +633,114 @@ final class AchievementBadgeTests: XCTestCase {
         XCTAssertEqual(paths.map { $0.split(separator: "/").last.map(String.init) ?? "" }, ["friends", "blocked"])
     }
 
+    @MainActor
+    func testFriendsInboxUsesOnlyReadRoutesAndMasksUnverifiedIdentities() async throws {
+        let config = try decode(AchievementConfiguration.self, "{}")
+        let fixture = InboxTransport()
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { try await fixture.reply(to: $0) }
+        let state = AchievementMessagesState()
+        await state.load(client: jellyfin, configuration: config, whileCurrent: { true })
+        let inbox = try XCTUnwrap(state.inbox)
+        let first = try XCTUnwrap(inbox.threads.first)
+        let blocked = try XCTUnwrap(inbox.threads.last)
+        XCTAssertEqual(first.unreadCount, 2)
+        XCTAssertNotNil(first.lastAt)
+        XCTAssertEqual(inbox.directName(of: first), "Grace")
+        XCTAssertTrue(inbox.showsPreview(for: first))
+        XCTAssertNil(inbox.directName(of: blocked))
+        XCTAssertFalse(inbox.canOpen(blocked))
+        XCTAssertFalse(inbox.showsPreview(for: blocked))
+        let detail = AchievementMessageDetailsState()
+        await detail.load(first, viewer: "user1", whileCurrent: { true }) { await jellyfin.messageConversation(first.id) }
+        XCTAssertTrue(detail.hasLoaded)
+        XCTAssertEqual(detail.conversation?.id, first.id)
+        let paths = await fixture.paths
+        XCTAssertEqual(paths.first, "/media/Plugins/AchievementBadges/users/user1/messages/threads")
+        XCTAssertEqual(paths.last, "/media/Plugins/AchievementBadges/users/user1/conversations/" + first.id)
+        XCTAssertTrue(paths.contains("/media/Plugins/AchievementBadges/users/user1/directory"))
+        XCTAssertTrue(paths.contains("/media/Plugins/AchievementBadges/users/user1/blocked"))
+        XCTAssertEqual(paths.count, 4)
+        XCTAssertThrowsError(try client(.plex).request(.messageThreads))
+        XCTAssertThrowsError(try client(.jellyfin, token: "").request(.messageConversation(first.id)))
+        XCTAssertThrowsError(try jellyfin.request(.messageConversation("../messages")))
+    }
+
+    @MainActor
+    func testFriendsInboxDistinguishesEmptyFromFailureAndIgnoresRetiredProfiles() async throws {
+        let config = try decode(AchievementConfiguration.self, "{}")
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { request in
+            XCTAssertTrue(request.url?.path.hasSuffix("/messages/threads") == true)
+            return Data(#"{"Threads":[]}"#.utf8)
+        }
+        let state = AchievementMessagesState()
+        await state.load(client: jellyfin, configuration: config, whileCurrent: { true })
+        XCTAssertTrue(state.hasLoaded)
+        XCTAssertEqual(state.inbox?.threads.count, 0)
+        jellyfin.transport = { _ in throw MediaServerError.http(404) }
+        await state.load(client: jellyfin, configuration: config, whileCurrent: { true })
+        XCTAssertNil(state.inbox)
+        var active = true
+        let newer = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Data>.makeStream()
+        jellyfin.transport = { _ in
+            newer.continuation.yield(())
+            return await release.stream.first { _ in true } ?? Data()
+        }
+        let current = jellyfin
+        let retired = Task { await state.load(client: current, configuration: config, whileCurrent: { active }) }
+        for await _ in newer.stream { break }
+        active = false
+        release.continuation.yield(Data(#"{"Threads":[]}"#.utf8))
+        release.continuation.finish()
+        newer.continuation.finish()
+        await retired.value
+        XCTAssertNil(state.inbox)
+    }
+
+    @MainActor
+    func testThreadMetadataDiscardedForNewSelectionAndMismatchedMembership() async throws {
+        let envelope = try decode(AchievementMessageThreadList.self, Self.messageThreadsJSON)
+        let first = try XCTUnwrap(envelope.threads.first)
+        let second = try XCTUnwrap(envelope.threads.last)
+        let metadata = try decode(AchievementMessageConversation.self, Self.messageConversationJSON)
+        let state = AchievementMessageDetailsState()
+        let started = AsyncStream<Void>.makeStream()
+        let reply = AsyncStream<AchievementMessageConversation>.makeStream()
+        let pending = Task {
+            await state.load(first, viewer: "user1", whileCurrent: { true }) {
+                started.continuation.yield(())
+                return await reply.stream.first { _ in true }
+            }
+        }
+        for await _ in started.stream { break }
+        await state.load(second, viewer: "user1", whileCurrent: { true }) { metadata }
+        reply.continuation.yield(metadata)
+        reply.continuation.finish()
+        started.continuation.finish()
+        await pending.value
+        XCTAssertNil(state.conversation)
+        XCTAssertTrue(state.hasLoaded)
+        await state.load(first, viewer: "retired", whileCurrent: { true }) { metadata }
+        XCTAssertNil(state.conversation)
+    }
+
+    fileprivate static let messageThreadsJSON = """
+        {"Threads":[{"conversationId":"11111111111111111111111111111111","type":"dm",
+         "otherUserId":"dddddddddddddddddddddddddddddddd","otherUserName":"Untrusted Name",
+         "participants":[{"userId":"dddddddddddddddddddddddddddddddd","userName":"Untrusted Name"}],
+         "lastMessage":"Bring popcorn","lastFromMe":false,"lastAt":"2026-12-11T01:02:03.1234567Z","unreadCount":2},
+         {"conversationId":"22222222222222222222222222222222","type":"dm","otherUserId":"88888888888888888888888888888888",
+         "participants":[{"userId":"88888888888888888888888888888888"}],"otherUserName":"Private Name",
+         "lastMessage":"Hidden preview","unreadCount":1}]}
+        """
+
+    fileprivate static let messageConversationJSON = """
+        {"id":"11111111111111111111111111111111","type":"dm",
+         "participantIds":["user1","dddddddddddddddddddddddddddddddd"]}
+        """
+
     fileprivate static let blockFriendsJSON = """
         {"Friends":[{"UserId":"dddddddddddddddddddddddddddddddd","UserName":"Grace","Online":true}],
          "Incoming":[],"Outgoing":[],"SimpleMode":false}
@@ -1657,6 +1765,32 @@ private actor BlockTransport {
             if mode == .applied, method == "POST" { ids.append(grace) }
             if mode == .applied, method == "DELETE" { ids.removeAll { $0 == grace } }
             return Data(#"{"Success":true}"#.utf8)
+        }
+    }
+}
+
+private actor InboxTransport {
+    private(set) var paths: [String] = []
+
+    func reply(to request: URLRequest) throws -> Data {
+        XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertNil(request.url?.query)
+        XCTAssertNil(request.httpBody)
+        XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+        let path = try XCTUnwrap(request.url?.path)
+        paths.append(path)
+        switch path {
+        case "/media/Plugins/AchievementBadges/users/user1/messages/threads":
+            return Data(AchievementBadgeTests.messageThreadsJSON.utf8)
+        case "/media/Plugins/AchievementBadges/users/user1/blocked":
+            return Data(#"{"Blocked":["88888888888888888888888888888888"]}"#.utf8)
+        case "/media/Plugins/AchievementBadges/users/user1/directory":
+            return Data(#"[{"Id":"dddddddddddddddddddddddddddddddd","Name":"Grace"},{"Id":"88888888888888888888888888888888","Name":"Blocked"}]"#.utf8)
+        case "/media/Plugins/AchievementBadges/users/user1/conversations/11111111111111111111111111111111":
+            return Data(("{\"Success\":true,\"Conversation\":" + AchievementBadgeTests.messageConversationJSON + "}").utf8)
+        default:
+            XCTFail("Unexpected route: \(path)")
+            throw MediaServerError.http(404)
         }
     }
 }

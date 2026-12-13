@@ -31,6 +31,7 @@ struct AchievementsClient: Sendable {
         case chase(String), recap(AchievementRecapPeriod), rerollQuests(AchievementQuestPeriod)
         case friendPrivacy, saveFriendPrivacy(Data)
         case blockedUsers, blockUser(String), unblockUser(String)
+        case messageThreads, messageConversation(String)
         case friends, acceptFriend(String), friendDirectory, sendFriend(String), friendCard(String), removeFriend(String)
         case shopCatalog, powerUpInventory, purchasePowerUp(String), activatePowerUp(AchievementPowerUp)
     }
@@ -73,6 +74,10 @@ struct AchievementsClient: Sendable {
         case .watchClock: path = user + ["watch-clock"]
         case .serverStats: path = root + ["server", "stats"]
         case .friends: path = user + ["friends"]
+        case .messageThreads: path = user + ["messages", "threads"]
+        case .messageConversation(let id):
+            guard AchievementDirectoryPerson.isValid(id) else { throw MediaServerError.invalidURL }
+            path = user + ["conversations", id]
         case .blockedUsers: path = user + ["blocked"]
         case .blockUser(let id), .unblockUser(let id):
             guard AchievementDirectoryPerson.isValid(id),
@@ -161,6 +166,20 @@ struct AchievementsClient: Sendable {
               let item = try? await server.item(id), !Task.isCancelled,
               AchievementFriendRequest.key(for: item.id) == AchievementFriendRequest.key(for: id) else { return nil }
         return item
+    }
+
+    func messageThreads() async -> AchievementMessageThreadList? {
+        await read(.messageThreads, as: AchievementMessageThreadList.self)
+    }
+
+    func messageConversation(_ id: String) async -> AchievementMessageConversation? {
+        struct Reply: Decodable {
+            let success: Bool
+            let conversation: AchievementMessageConversation?
+            enum CodingKeys: String, CodingKey { case success = "Success", conversation = "Conversation" }
+        }
+        guard let reply = await read(.messageConversation(id), as: Reply.self), reply.success else { return nil }
+        return reply.conversation
     }
 
     func blockedUsers() async -> AchievementBlockedUsers? {

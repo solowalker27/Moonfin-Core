@@ -224,6 +224,85 @@ struct AchievementPublicFriendProfile: Decodable, Sendable {
     }
 }
 
+struct AchievementMessageThreadList: Decodable, Sendable {
+    let threads: [AchievementMessageThread]
+
+    private enum CodingKeys: String, CodingKey { case threads = "Threads" }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let entries = try values.decode([AchievementDecodedRow<AchievementMessageThread>].self, forKey: .threads)
+        var seen = Set<String>()
+        threads = entries.compactMap(\.value).filter { seen.insert($0.id).inserted }
+    }
+}
+
+struct AchievementMessageThread: Decodable, Identifiable, Sendable {
+    enum Kind: String, Decodable, Sendable { case dm, group }
+
+    let id: String
+    let kind: Kind
+    let title: String?
+    let participantIDs: [String]
+    let knowsParticipants: Bool
+    let directPartnerID: String?
+    let lastMessage: String
+    let lastFromMe: Bool
+    let lastAt: Date?
+    let unreadCount: Int
+    let hasAttachment: Bool
+    let hasItem: Bool
+
+    private struct Participant: Decodable { let userId: String }
+    private enum CodingKeys: String, CodingKey {
+        case id = "conversationId", kind = "type", title, participants, otherUserId
+        case lastMessage, lastFromMe, lastAt, unreadCount, hasAttachment, hasItem
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let rawID = try values.decode(String.self, forKey: .id)
+        guard AchievementDirectoryPerson.isValid(rawID) else {
+            throw DecodingError.dataCorruptedError(forKey: .id, in: values, debugDescription: "Invalid conversation ID.")
+        }
+        id = rawID
+        kind = try values.decode(Kind.self, forKey: .kind)
+        let groupTitle = (try? values.decode(String.self, forKey: .title))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        title = groupTitle?.isEmpty == false ? groupTitle : nil
+        let entries = try? values.decode([AchievementDecodedRow<Participant>].self, forKey: .participants)
+        let valid = entries?.compactMap(\.value).map(\.userId).filter(AchievementDirectoryPerson.isValid) ?? []
+        var seen = Set<String>()
+        participantIDs = valid.map(AchievementFriendRequest.key(for:)).filter { seen.insert($0).inserted }
+        knowsParticipants = entries?.count == valid.count
+        let partner = (try? values.decode(String.self, forKey: .otherUserId)).map(AchievementFriendRequest.key(for:))
+        directPartnerID = kind == .dm && knowsParticipants && participantIDs.count == 1 && participantIDs.first == partner ? partner : nil
+        lastMessage = (try? values.decode(String.self, forKey: .lastMessage)) ?? ""
+        lastFromMe = (try? values.decode(Bool.self, forKey: .lastFromMe)) ?? false
+        if let timestamp = try? values.decode(String.self, forKey: .lastAt) {
+            lastAt = try? Date.ISO8601FormatStyle(includingFractionalSeconds: timestamp.contains(".")).parse(timestamp)
+        } else {
+            lastAt = nil
+        }
+        unreadCount = max((try? values.decode(Int.self, forKey: .unreadCount)) ?? 0, 0)
+        hasAttachment = (try? values.decode(Bool.self, forKey: .hasAttachment)) ?? false
+        hasItem = (try? values.decode(Bool.self, forKey: .hasItem)) ?? false
+    }
+}
+
+struct AchievementMessageConversation: Decodable, Sendable {
+    let id: String
+    let type: AchievementMessageThread.Kind
+    let title: String?
+    let participantIds: [String]
+
+    func matches(_ thread: AchievementMessageThread, viewer: String) -> Bool {
+        let viewer = AchievementFriendRequest.key(for: viewer)
+        let members = Set(participantIds.map(AchievementFriendRequest.key(for:)))
+        return id == thread.id && type == thread.kind && members.contains(viewer)
+            && thread.knowsParticipants && members.subtracting([viewer]) == Set(thread.participantIDs)
+    }
+}
+
 struct AchievementDirectoryPerson: Decodable, Equatable, Identifiable, Sendable {
     let userID: String
     let name: String

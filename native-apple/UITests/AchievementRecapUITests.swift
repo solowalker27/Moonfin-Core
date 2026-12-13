@@ -44,6 +44,10 @@ final class AchievementFriendsUITests: XCTestCase {
         var privacyPosts: [String]
         var blockReads: [String]
         var blockWrites: [String]
+        var inboxReads: [String]
+        var threadReads: [String]
+        var messageReads: [String]
+        var threadFinished: Bool
         var writes: [String]
     }
 
@@ -87,6 +91,65 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertEqual(updated.friendAccepts, ["POST /Plugins/AchievementBadges/users/viewer/friends/margaret/accept"])
         XCTAssertEqual(updated.friendReads, Array(repeating: "GET /Plugins/AchievementBadges/users/viewer/friends", count: 2))
         XCTAssertTrue(updated.writes.isEmpty)
+    }
+
+    // Translates the inbox preview and unread behavior from Flutter's chats
+    // screen while the native thread destination reads metadata only.
+    func testFriendsInboxShowsScopedPreviewsAndReadOnlyThreadDetails() async throws {
+        let root = try fixture("INBOX")
+        let app = openAchievements(at: root.absoluteString)
+        try openFriends(in: app)
+        try openInbox(in: app)
+        let grace = app.buttons["achievements.messages.thread." + String(repeating: "1", count: 32)].firstMatch
+        XCTAssertTrue(grace.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Grace"].exists)
+        XCTAssertTrue(app.staticTexts["Bring popcorn"].exists)
+        XCTAssertTrue(app.staticTexts["Film Club"].exists)
+        XCTAssertTrue(app.staticTexts["You: Photo"].exists)
+        XCTAssertTrue(app.staticTexts["Blocked account"].exists)
+        XCTAssertTrue(app.staticTexts["Unknown participant"].exists)
+        for forbidden in ["Untrusted Grace Name", "Hidden Identity", "Blocked Identity", "Hidden preview", "Blocked preview"] {
+            XCTAssertFalse(app.staticTexts[forbidden].exists)
+        }
+        XCTAssertFalse(app.debugDescription.contains(String(repeating: "8", count: 32)))
+        grace.tap()
+        XCTAssertTrue(app.navigationBars["Grace"].waitForExistence(timeout: 8), app.debugDescription)
+        let unread = row("achievements.messages.unread", in: app)
+        XCTAssertTrue(unread.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(unread.label.contains("2"))
+        XCTAssertTrue(app.staticTexts["Bring popcorn"].exists)
+        let reads = try await receipt(at: root)
+        XCTAssertEqual(reads.inboxReads, ["GET /Plugins/AchievementBadges/users/viewer/messages/threads"])
+        XCTAssertEqual(reads.threadReads, ["GET /Plugins/AchievementBadges/users/viewer/conversations/" + String(repeating: "1", count: 32)])
+        XCTAssertTrue(reads.messageReads.isEmpty)
+        XCTAssertTrue(reads.writes.isEmpty)
+        XCTAssertTrue(reads.genericUserReads.isEmpty)
+    }
+
+    func testReopeningThreadCannotShowHeldMetadataFromEarlierSelection() async throws {
+        let root = try fixture("INBOXHELD")
+        let app = openAchievements(at: root.absoluteString)
+        try openFriends(in: app)
+        try openInbox(in: app)
+        let group = app.buttons["achievements.messages.thread." + String(repeating: "2", count: 32)].firstMatch
+        XCTAssertTrue(group.waitForExistence(timeout: 8), app.debugDescription)
+        group.tap()
+        XCTAssertTrue(app.navigationBars["Film Club"].waitForExistence(timeout: 8), app.debugDescription)
+        let groupPath = "GET /Plugins/AchievementBadges/users/viewer/conversations/" + String(repeating: "2", count: 32)
+        _ = try await waitForThread(at: root) { $0.threadReads.contains(groupPath) }
+        back("Messages", in: app)
+        let direct = app.buttons["achievements.messages.thread." + String(repeating: "1", count: 32)].firstMatch
+        XCTAssertTrue(direct.waitForExistence(timeout: 8), app.debugDescription)
+        direct.tap()
+        XCTAssertTrue(app.navigationBars["Grace"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(row("achievements.messages.unread", in: app).waitForExistence(timeout: 8), app.debugDescription)
+        _ = try await URLSession.shared.data(from: root.appending(path: "fixture/release-thread"))
+        let reads = try await waitForThread(at: root) { $0.threadFinished }
+        XCTAssertFalse(app.staticTexts["Late thread"].exists)
+        XCTAssertTrue(app.navigationBars["Grace"].exists)
+        XCTAssertEqual(reads.threadReads.count, 2)
+        XCTAssertTrue(reads.messageReads.isEmpty)
+        XCTAssertTrue(reads.writes.isEmpty)
     }
 
     // Flutter's friend card confirms blocking. Its privacy page can then
@@ -473,6 +536,24 @@ final class AchievementFriendsUITests: XCTestCase {
         reveal(link, in: app)
         try XCTUnwrap(link.isHittable ? link : nil, "Missing Friends link", file: file, line: line).tap()
         XCTAssertTrue(app.navigationBars["Friends"].waitForExistence(timeout: 8), file: file, line: line)
+    }
+
+    private func openInbox(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) throws {
+        let link = app.buttons["achievements.friends.messages"].firstMatch
+        reveal(link, in: app)
+        try XCTUnwrap(link.isHittable ? link : nil, "Missing Friends Messages", file: file, line: line).tap()
+        XCTAssertTrue(app.navigationBars["Messages"].waitForExistence(timeout: 8), file: file, line: line)
+    }
+
+    private func waitForThread(at root: URL, matching: (Receipt) -> Bool) async throws -> Receipt {
+        var reads = try await receipt(at: root)
+        for _ in 0..<40 {
+            if matching(reads) { return reads }
+            try await Task.sleep(for: .milliseconds(100))
+            reads = try await receipt(at: root)
+        }
+        XCTFail("The thread fixture did not reach the requested state.")
+        return reads
     }
 
     private func unblockRow(_ name: String, in app: XCUIApplication) -> XCUIElement {
