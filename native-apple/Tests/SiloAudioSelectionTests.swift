@@ -174,3 +174,115 @@ private actor SiloAudioTransport {
 
     private func json(_ string: String) -> (Data, Int) { (Data(string.utf8), 200) }
 }
+
+extension SiloAudioSelectionTests {
+    func testExplicitSeriesAudioPersistsTheEffectiveSignatureAndSkipsAnIdenticalScopedRow() async throws {
+        let transport = SiloSeriesAudioPreferenceTransport(mode: .missing)
+        let (client, profile) = try await seriesAudioPreferenceSession(transport)
+        let track = try seriesAudioPreferenceTrack()
+        let preference = try XCTUnwrap(track.seriesPreference)
+        XCTAssertEqual(track.id, "file:effective:audio:1")
+        await client.persistSeriesAudioPreference(preference, seriesID: "series-imdb-tt940", forProfile: profile) { true }
+        await client.persistSeriesAudioPreference(preference, seriesID: "series-imdb-tt940", forProfile: profile) { true }
+        let operations = await transport.operations
+        let bodies = await transport.bodies
+        XCTAssertEqual(operations, ["GET", "PUT", "GET"])
+        XCTAssertEqual(bodies.count, 1)
+        let body = try XCTUnwrap(bodies.first)
+        let expected = Data(#"{"audio_language":"fr","audio_track_index":1,"track_signature":{"language":"fr","codec":"aac","channels":2,"layout":"stereo","title":"French Mix","embedded_title":"French Movie Mix","default":false}}"#.utf8)
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: body) as? NSDictionary,
+                       try JSONSerialization.jsonObject(with: expected) as? NSDictionary)
+    }
+
+    func testSeriesAudioPreferenceRejectsOtherProfileOrSeriesAndAnIntentRetiredDuringRead() async throws {
+        for mode in [SiloSeriesAudioPreferenceTransport.Mode.otherProfile, .otherSeries, .retiredDuringRead] {
+            let transport = SiloSeriesAudioPreferenceTransport(mode: mode)
+            let (client, profile) = try await seriesAudioPreferenceSession(transport)
+            let preference = try XCTUnwrap(try seriesAudioPreferenceTrack().seriesPreference)
+            await client.persistSeriesAudioPreference(preference, seriesID: "series-imdb-tt940", forProfile: profile) {
+                await transport.isCurrent
+            }
+            let operations = await transport.operations
+            XCTAssertEqual(operations, ["GET"])
+        }
+    }
+
+    func testSeriesAudioPreferenceCannotWriteForTheProfileThatNoLongerPlaysTheEpisode() async throws {
+        let transport = SiloSeriesAudioPreferenceTransport(mode: .missing)
+        let (client, profile) = try await seriesAudioPreferenceSession(transport)
+        let preference = try XCTUnwrap(try seriesAudioPreferenceTrack().seriesPreference)
+        try await client.selectProfile(.init(id: "other", name: "Other", hasPIN: false, isPrimary: false, isChild: false), pin: nil)
+        await client.persistSeriesAudioPreference(preference, seriesID: "series-imdb-tt940", forProfile: profile) { true }
+        let operations = await transport.operations
+        XCTAssertEqual(operations, [])
+    }
+
+    private func seriesAudioPreferenceTrack() throws -> SiloAudioTrack {
+        let encoded = Data(#"{"title":"French Mix","embedded_title":"French Movie Mix","language":"fr","codec":"aac","channels":2,"layout":"stereo","default":false}"#.utf8)
+        return try JSONDecoder().decode(SiloAudioTrack.Metadata.self, from: encoded).track(fileID: "effective", index: 1)
+    }
+
+    private func seriesAudioPreferenceSession(_ transport: SiloSeriesAudioPreferenceTransport) async throws -> (SiloClient, SiloClient.ProfileIdentity) {
+        let client = SiloClient(baseURL: try XCTUnwrap(URL(string: "https://silo.example/root")), deviceID: "fixture") {
+            try await transport.answer($0)
+        }
+        _ = try await client.signIn(username: "fixture", password: "fixture")
+        try await client.selectProfile(.init(id: "family", name: "Family", hasPIN: true, isPrimary: true, isChild: false), pin: "1234")
+        let active = await client.activeProfile
+        return (client, try XCTUnwrap(active))
+    }
+}
+
+private actor SiloSeriesAudioPreferenceTransport {
+    enum Mode: Equatable { case missing, otherProfile, otherSeries, retiredDuringRead }
+
+    private let mode: Mode
+    private var stored: Data?
+    private(set) var isCurrent = true
+    private(set) var operations: [String] = []
+    private(set) var bodies: [Data] = []
+
+    init(mode: Mode) { self.mode = mode }
+
+    func answer(_ request: URLRequest) throws -> (Data, Int) {
+        let url = try XCTUnwrap(request.url)
+        switch url.path {
+        case "/root/api/v2/auth/login":
+            return (Data(#"{"access_token":"access","refresh_token":"refresh","expires_in":3600,"user":{"id":"7","username":"fixture"}}"#.utf8), 200)
+        case "/root/api/v2/profiles/family/verify-pin":
+            return (Data(#"{"valid":true,"profile_token":"fixture-proof"}"#.utf8), 200)
+        case "/root/api/v2/audio-prefs/series-imdb-tt940":
+            break
+        default:
+            XCTFail("Unexpected audio preference endpoint \(url.path)")
+            throw URLError(.unsupportedURL)
+        }
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer access")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Profile-Id"), "family")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Profile-Token"), "fixture-proof")
+        XCTAssertNil(url.query())
+        let method = try XCTUnwrap(request.httpMethod)
+        operations.append(method)
+        if method == "PUT" {
+            let body = try XCTUnwrap(request.httpBody)
+            bodies.append(body)
+            stored = body
+            return (Data(), 204)
+        }
+        XCTAssertEqual(method, "GET")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-cache")
+        if mode == .retiredDuringRead { isCurrent = false }
+        if mode == .otherProfile || mode == .otherSeries {
+            return (try JSONSerialization.data(withJSONObject: [
+                "profile_id": mode == .otherProfile ? "other" : "family",
+                "series_id": mode == .otherSeries ? "series-imdb-tt999" : "series-imdb-tt940",
+                "audio_track_index": 0, "audio_language": "en",
+            ]), 200)
+        }
+        guard let stored else { return (Data(), 404) }
+        var row = try XCTUnwrap(JSONSerialization.jsonObject(with: stored) as? [String: Any])
+        row["profile_id"] = "family"
+        row["series_id"] = "series-imdb-tt940"
+        return (try JSONSerialization.data(withJSONObject: row), 200)
+    }
+}

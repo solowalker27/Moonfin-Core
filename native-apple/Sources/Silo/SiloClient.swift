@@ -65,7 +65,7 @@ actor SiloClient {
     }
 
     let baseURL: URL
-    private struct SeriesSubtitlePreferenceScope: Hashable {
+    private struct SeriesTrackPreferenceScope: Hashable {
         let profileID: String
         let seriesID: String
     }
@@ -97,7 +97,8 @@ actor SiloClient {
         case uncertain(included: Bool, error: any Error)
     }
 
-    private var pendingSeriesSubtitleWrites: [SeriesSubtitlePreferenceScope: (id: UUID, work: Task<Void, Never>)] = [:]
+    private var pendingSeriesSubtitleWrites: [SeriesTrackPreferenceScope: (id: UUID, work: Task<Void, Never>)] = [:]
+    private var pendingSeriesAudioWrites: [SeriesTrackPreferenceScope: (id: UUID, work: Task<Void, Never>)] = [:]
     private let deviceID: String
     private let transport: Transport
     private var tokens: SiloCredentials?
@@ -722,12 +723,63 @@ actor SiloClient {
         return page.items.filter { $0.kind == .movie }
     }
 
+    func persistSeriesAudioPreference(_ preference: SiloSeriesAudioPreference, seriesID: String,
+                                      forProfile profile: ProfileIdentity,
+                                      validate: @escaping @Sendable () async -> Bool) async {
+        guard activeProfile == profile, !Task.isCancelled, let body = try? JSONEncoder().encode(preference) else { return }
+        let scope = SeriesTrackPreferenceScope(profileID: profile.id, seriesID: seriesID)
+        let previous = pendingSeriesAudioWrites[scope]?.work
+        let id = UUID()
+
+        let work = Task {
+            await previous?.value
+            guard !Task.isCancelled, await validate(), activeProfile == profile else { return }
+            let path = ["audio-prefs", seriesID]
+            guard await shouldWriteSeriesAudioPreference(preference, at: path, seriesID: seriesID, forProfile: profile),
+                  !Task.isCancelled, await validate(), activeProfile == profile else { return }
+            _ = try? await send(path, method: "PUT", body: body, retryUnauthorized: false, timeout: 5, forProfile: profile)
+        }
+        pendingSeriesAudioWrites[scope] = (id, work)
+        await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+        if pendingSeriesAudioWrites[scope]?.id == id {
+            pendingSeriesAudioWrites.removeValue(forKey: scope)
+        }
+    }
+
+    private func shouldWriteSeriesAudioPreference(_ preference: SiloSeriesAudioPreference, at path: [String],
+                                                  seriesID: String, forProfile profile: ProfileIdentity) async -> Bool {
+        struct Row: Decodable {
+            let profileID: String
+            let seriesID: String
+            let preference: SiloSeriesAudioPreference?
+
+            private enum CodingKeys: String, CodingKey { case profileID = "profile_id", seriesID = "series_id" }
+
+            init(from decoder: any Decoder) throws {
+                let fields = try decoder.container(keyedBy: CodingKeys.self)
+                profileID = try fields.identifier(forKey: .profileID)
+                seriesID = try fields.decode(String.self, forKey: .seriesID)
+                preference = try? SiloSeriesAudioPreference(from: decoder)
+            }
+        }
+
+        do {
+            let data = try await send(path, timeout: 5, fresh: true, forProfile: profile)
+            let row = try JSONDecoder().decode(Row.self, from: data)
+            return row.profileID == profile.id && row.seriesID == seriesID && row.preference != preference
+        } catch SiloClientError.http(404) {
+            return true
+        } catch {
+            return false
+        }
+    }
+
     func persistSeriesSubtitlePreference(_ preference: SiloSeriesSubtitlePreference, seriesID: String,
                                          forProfile profile: ProfileIdentity,
                                          validate: @escaping @Sendable () async -> Bool) async {
         guard activeProfile == profile, !Task.isCancelled,
               let row = try? JSONEncoder().encode(preference) else { return }
-        let scope = SeriesSubtitlePreferenceScope(profileID: profile.id, seriesID: seriesID)
+        let scope = SeriesTrackPreferenceScope(profileID: profile.id, seriesID: seriesID)
         let previous = pendingSeriesSubtitleWrites[scope]?.work
         let id = UUID()
         // Keep a series' subtitle row and settings ordered even when the player switches episodes.

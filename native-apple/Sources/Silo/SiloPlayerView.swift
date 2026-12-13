@@ -901,9 +901,12 @@ private struct SiloPlayerView: View {
                 }
                 guard !didClose, activePlan?.subtitleRevision == plan.subtitleRevision else { return }
                 await install(updated, autoPlay: wasPlaying, subtitle: preferredSubtitle(for: updated))
-                if !didClose, !updated.supportsServerAudioSelection || updated.selectedAudioID != track.id {
+                guard !didClose, activePlan?.subtitleRevision == updated.subtitleRevision else { return }
+                guard updated.supportsServerAudioSelection, updated.selectedAudioID == track.id else {
                     audioError = String(localized: "Silo couldn’t apply the selected audio track.")
+                    return
                 }
+                await playback.rememberSeriesAudio(track, for: updated)
             } catch is CancellationError {
                 if !didClose, wasPlaying { player.play() }
             } catch {

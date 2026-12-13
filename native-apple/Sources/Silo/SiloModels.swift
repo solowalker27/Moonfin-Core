@@ -110,19 +110,49 @@ struct SiloLibrary: Decodable, Identifiable, Equatable, Sendable {
     }
 }
 
+struct SiloSeriesAudioPreference: Codable, Equatable, Sendable {
+    struct Signature: Codable, Equatable, Sendable {
+        let language: String?
+        let codec: String?
+        let channels: Int?
+        let layout: String?
+        let title: String?
+        let embeddedTitle: String?
+        let isDefault: Bool?
+
+        private enum CodingKeys: String, CodingKey {
+            case language, codec, channels, layout, title
+            case embeddedTitle = "embedded_title", isDefault = "default"
+        }
+    }
+
+    let index: Int
+    let language: String
+    let signature: Signature
+
+    private enum CodingKeys: String, CodingKey {
+        case index = "audio_track_index", language = "audio_language", signature = "track_signature"
+    }
+}
+
 struct SiloAudioTrack: Equatable, Identifiable, Sendable {
     let id: String
     let index: Int
     let title: String
+    let seriesPreference: SiloSeriesAudioPreference?
 
     struct Metadata: Decodable, Sendable {
         let title: String?
         let embeddedTitle: String?
         let language: String?
+        let codec: String?
+        let channels: Int?
+        let layout: String?
+        let isDefault: Bool?
 
         enum CodingKeys: String, CodingKey {
-            case title, language
-            case embeddedTitle = "embedded_title"
+            case title, language, codec, channels, layout
+            case embeddedTitle = "embedded_title", isDefault = "default"
         }
 
         func track(fileID: String, index: Int) -> SiloAudioTrack {
@@ -130,7 +160,25 @@ struct SiloAudioTrack: Equatable, Identifiable, Sendable {
             let name = labels.first { !$0.isEmpty }
                 ?? language.flatMap { Locale.current.localizedString(forLanguageCode: $0) }
                 ?? String(localized: "Audio Track \(index + 1)")
-            return SiloAudioTrack(id: "file:\(fileID):audio:\(index)", index: index, title: name)
+            return SiloAudioTrack(id: "file:\(fileID):audio:\(index)", index: index, title: name,
+                                  seriesPreference: preference(index: index))
+        }
+
+        private func preference(index: Int) -> SiloSeriesAudioPreference? {
+            let language = nonempty(self.language)
+            let title = nonempty(self.title)
+            let embeddedTitle = nonempty(self.embeddedTitle)
+            guard language != nil || title != nil || embeddedTitle != nil else { return nil }
+            let signature = SiloSeriesAudioPreference.Signature(language: language, codec: nonempty(codec),
+                                                                channels: channels, layout: nonempty(layout),
+                                                                title: title, embeddedTitle: embeddedTitle,
+                                                                isDefault: isDefault ?? false)
+            return SiloSeriesAudioPreference(index: index, language: language ?? "", signature: signature)
+        }
+
+        private func nonempty(_ text: String?) -> String? {
+            guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+            return text
         }
     }
 }

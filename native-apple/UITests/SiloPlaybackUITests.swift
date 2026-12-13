@@ -1849,6 +1849,99 @@ final class SiloPlaybackUITests: XCTestCase {
     }
 
     @MainActor
+    func testSiloRemembersExactSeriesAudioAcrossAReorderedEpisode() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_SERIES_AUDIO_PREFERENCE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run the local Silo series audio preference fixture.")
+        }
+        continueAfterFailure = false
+        struct Receipt: Decodable {
+            struct Start: Decodable, Equatable { let session: String; let index: Int }
+            let starts: [Start]
+            let stops: [String]
+            let preferenceReads: Int
+            let writes: [Write]
+            let deniedReplans: Int
+            let mediaRevisions: [Int]
+            let unexpected: Int
+
+            struct Write: Decodable {
+                let audioTrackIndex: Int
+                let audioLanguage: String
+
+                enum CodingKeys: String, CodingKey {
+                    case audioTrackIndex = "audio_track_index", audioLanguage = "audio_language"
+                }
+            }
+        }
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/series-audio"))
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func waitForRevision(_ revision: Int) async throws -> Receipt {
+            var result = try await receipt()
+            for _ in 0..<30 where !result.mediaRevisions.contains(revision) {
+                try await Task.sleep(for: .milliseconds(200))
+                result = try await receipt()
+            }
+            XCTAssertTrue(result.mediaRevisions.contains(revision))
+            return result
+        }
+        let app = signIntoCredentialFixture(at: address, additionalArguments: ["-autoplayNextEpisode", "NO"])
+        tap(app.buttons["silo.library.1"])
+        tap(app.descendants(matching: .any)["silo.title.series-imdb-tt940"].firstMatch)
+        tap(app.buttons["silo.title.season-imdb-tt940-1"])
+        tap(app.buttons["silo.title.episode-imdb-tt940-1-1"])
+        tap(app.buttons["silo.play"])
+        let close = app.buttons["silo.playback.close"]
+        let audio = app.descendants(matching: .any)["silo.playback.audio"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 10), app.debugDescription)
+        _ = try await waitForRevision(0)
+        try await Task.sleep(for: .milliseconds(1100))
+        if !audio.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.42)).tap() }
+        tap(audio)
+        XCTAssertFalse(app.buttons["Wrong File Mix"].exists)
+        tap(app.buttons["Unplayable Alternate"])
+        tap(app.alerts["Couldn’t Change Audio Track"].buttons["OK"])
+        let denied = try await receipt()
+        XCTAssertEqual(denied.deniedReplans, 1)
+        XCTAssertEqual(denied.preferenceReads, 0)
+        XCTAssertTrue(denied.writes.isEmpty)
+
+        if !audio.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.42)).tap() }
+        tap(audio)
+        tap(app.buttons["French Mix"])
+        var saved = try await waitForRevision(1)
+        for _ in 0..<30 where saved.writes.isEmpty {
+            try await Task.sleep(for: .milliseconds(200))
+            saved = try await receipt()
+        }
+        XCTAssertEqual(saved.preferenceReads, 1)
+        XCTAssertEqual(saved.writes.map(\.audioTrackIndex), [1])
+        XCTAssertEqual(saved.writes.map(\.audioLanguage), ["fr"])
+        let firstFrequency = try await measureSiloAudio(address.appendingPathComponent("fixture/audio/probe/1"))
+        XCTAssertEqual(firstFrequency, 880, accuracy: 25)
+
+        if !close.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.42)).tap() }
+        tap(close)
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+        tap(app.navigationBars["Audio Episode 1"].buttons["BackButton"])
+        tap(app.buttons["silo.title.episode-imdb-tt940-1-2"])
+        tap(app.buttons["silo.play"])
+        XCTAssertTrue(close.waitForExistence(timeout: 10), app.debugDescription)
+        let continued = try await waitForRevision(2)
+        let nextFrequency = try await measureSiloAudio(address.appendingPathComponent("fixture/audio/probe/2"))
+        XCTAssertEqual(nextFrequency, 880, accuracy: 25)
+        XCTAssertEqual(continued.starts, [.init(session: "audio-first", index: 0), .init(session: "audio-next", index: 0)])
+        XCTAssertEqual(continued.writes.map(\.audioTrackIndex), [1])
+        XCTAssertEqual(continued.preferenceReads, 1)
+        XCTAssertEqual(continued.stops, ["audio-first"])
+        XCTAssertEqual(continued.unexpected, 0)
+        if !close.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.42)).tap() }
+        tap(close)
+    }
+
+    @MainActor
     func testPreplaySelectsTracksForTheExtendedSiloEditionAndCanStartWithSubtitlesOff() async throws {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_PREPLAY_FIXTURE_URL"],
               let address = URL(string: input), address.host() == "127.0.0.1" else {

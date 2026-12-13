@@ -485,6 +485,15 @@ actor SiloPlaybackSession {
                                 requiredFileID: plan.fileID, selectedTracks: tracks)
     }
 
+    func rememberSeriesAudio(_ track: SiloAudioTrack, for plan: SiloPlaybackPlan) async {
+        guard let seriesID, let preference = track.seriesPreference, (try? checkPlan(plan)) != nil,
+              plan.supportsServerAudioSelection, currentPlan.selectedAudioID == track.id,
+              audioByFileID[currentPlan.fileID]?.contains(track) == true else { return }
+        await client.persistSeriesAudioPreference(preference, seriesID: seriesID, forProfile: profile) {
+            await self.canRememberSeriesTrack(for: plan)
+        }
+    }
+
     func rememberSeriesSubtitle(_ intent: SiloSeriesSubtitleIntent, for plan: SiloPlaybackPlan) async {
         guard let seriesID else { return }
         do { try checkPlan(plan) } catch { return }
@@ -502,11 +511,11 @@ actor SiloPlaybackSession {
         lastSeriesSubtitlePreference = preference
 
         await client.persistSeriesSubtitlePreference(preference, seriesID: seriesID, forProfile: profile) {
-            await self.canRememberSeriesSubtitle(for: plan)
+            await self.canRememberSeriesTrack(for: plan)
         }
     }
 
-    private func canRememberSeriesSubtitle(for plan: SiloPlaybackPlan) -> Bool {
+    private func canRememberSeriesTrack(for plan: SiloPlaybackPlan) -> Bool {
         (try? checkPlan(plan)) != nil
     }
 
