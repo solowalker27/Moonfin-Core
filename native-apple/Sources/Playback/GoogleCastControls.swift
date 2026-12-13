@@ -7,13 +7,30 @@ struct GoogleCastReceiver: Identifiable, Equatable, Sendable {
     let model: String?
 }
 
+struct GoogleCastSound: Sendable {
+    let volume: Double
+    let muted: Bool
+
+    init?(volume: Double, muted: Bool) {
+        guard let volume = Self.normalized(volume) else { return nil }
+        self.volume = volume
+        self.muted = muted
+    }
+
+    static func normalized(_ volume: Double) -> Double? {
+        guard volume.isFinite else { return nil }
+        return min(1, max(0, volume))
+    }
+}
+
 struct GoogleCastProgress: Sendable {
     var playing: Bool
     var position: Double
+    var sound: GoogleCastSound? = nil
 }
 
-enum GoogleCastCommand: Sendable {
-    case pause, play, seek(Double), stop
+enum GoogleCastCommand: Equatable, Sendable {
+    case pause, play, seek(Double), stop, volume(Double), mute(Bool)
 }
 
 @MainActor protocol GoogleCastSessionAdapter: AnyObject {
@@ -56,13 +73,18 @@ enum GoogleCastCommand: Sendable {
     }()
 
     private let adapter: any GoogleCastSessionAdapter
+    private let serverFactory: NativePlayerSession.ServerFactory
     private var active: Active?
     private(set) var receivers: [GoogleCastReceiver] = []
     private(set) var progress = GoogleCastProgress(playing: false, position: 0)
     private(set) var busy = false
     var failure: String?
 
-    init(adapter: any GoogleCastSessionAdapter) { self.adapter = adapter }
+    init(adapter: any GoogleCastSessionAdapter,
+         serverFactory: @escaping NativePlayerSession.ServerFactory = { PlaybackServer(request: $0, baseURL: $1) }) {
+        self.adapter = adapter
+        self.serverFactory = serverFactory
+    }
 
     func receiver(for owner: Selection) -> GoogleCastReceiver? {
         guard active?.owner == owner else { return nil }
@@ -97,7 +119,7 @@ enum GoogleCastCommand: Sendable {
         busy = true
         defer { busy = false }
         failure = nil
-        let server = PlaybackServer(request: request, baseURL: url)
+        let server = serverFactory(request, url)
         var opened: GoogleCastPlayback?
         do {
             let playback = try await server.resolveGoogleCast(at: time)
@@ -124,17 +146,24 @@ enum GoogleCastCommand: Sendable {
     func command(_ action: GoogleCastCommand, owner: Selection, isCurrent: @escaping @MainActor () -> Bool) async {
         guard isCurrent(), !Task.isCancelled, !busy, let active, active.owner == owner,
               adapter.connectedReceiverID == active.receiver.id else { return }
+        let allowed: GoogleCastCommand
+        switch action {
+        case .seek(let position):
+            let bounded = position.isFinite ? max(0, position) : 0
+            allowed = .seek(min(bounded, active.playback.stream.runtime ?? bounded))
+        case .volume(let value):
+            guard let volume = GoogleCastSound.normalized(value), adapter.progress?.sound != nil else { return }
+            allowed = .volume(volume)
+        case .mute:
+            guard adapter.progress?.sound != nil else { return }
+            allowed = action
+        default:
+            allowed = action
+        }
         busy = true
         defer { busy = false }
         failure = nil
         do {
-            let allowed: GoogleCastCommand
-            if case .seek(let position) = action {
-                let bounded = position.isFinite ? max(0, position) : 0
-                allowed = .seek(min(bounded, active.playback.stream.runtime ?? bounded))
-            } else {
-                allowed = action
-            }
             try await adapter.command(allowed, receiver: active.receiver)
             if case .stop = action {
                 self.active = nil
@@ -155,6 +184,7 @@ struct GoogleCastControls: View {
     let onCast: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var operation: Task<Void, Never>?
+    @State private var volumeDraft: Double?
 
     var body: some View {
         NavigationStack {
@@ -162,6 +192,7 @@ struct GoogleCastControls: View {
                 if isCurrent() {
                     if let receiver = controller.receiver(for: owner) {
                         playback(receiver)
+                        if let sound = controller.progress.sound { receiverSound(sound) }
                     } else if controller.hasActiveReceiver {
                         ContentUnavailableView("Another Video Is Casting", systemImage: "tv")
                     } else {
@@ -181,6 +212,7 @@ struct GoogleCastControls: View {
         }
         .interactiveDismissDisabled(controller.busy && isCurrent())
         .task { await controller.observe(isCurrent: isCurrent) }
+        .onChange(of: controller.receiver(for: owner)?.id) { volumeDraft = nil }
         .onDisappear { operation?.cancel() }
     }
 
@@ -226,16 +258,51 @@ struct GoogleCastControls: View {
         }
     }
 
+    private func receiverSound(_ sound: GoogleCastSound) -> some View {
+        Section("Receiver Audio") {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Receiver Volume").accessibilityHidden(true)
+                    Spacer()
+                    Text((volumeDraft ?? sound.volume).formatted(.percent.precision(.fractionLength(0))))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .accessibilityIdentifier("cast.volume.value")
+                }
+                Slider(value: Binding(get: { volumeDraft ?? sound.volume }, set: { volume in
+                    if volumeDraft != nil { volumeDraft = volume }
+                    else { send(.volume(volume)) }
+                }), in: 0...1, step: 0.01, onEditingChanged: { editing in
+                    if editing { volumeDraft = sound.volume }
+                    else if let volume = volumeDraft {
+                        volumeDraft = nil
+                        if volume != sound.volume { send(.volume(volume)) }
+                    }
+                }) {
+                    Text("Receiver Volume")
+                }
+                .disabled(controller.busy)
+                .accessibilityIdentifier("cast.volume")
+            }
+            control(sound.muted ? "Unmute Receiver" : "Mute Receiver",
+                    symbol: sound.muted ? "speaker.wave.2" : "speaker.slash", id: "mute", action: .mute(!sound.muted))
+        }
+    }
+
     private func control(_ title: String, symbol: String, id: String, action: GoogleCastCommand) -> some View {
         Button(title, systemImage: symbol) {
-            guard operation == nil, isCurrent() else { return }
-            operation = Task {
-                defer { operation = nil }
-                await controller.command(action, owner: owner, isCurrent: isCurrent)
-            }
+            send(action)
         }
         .disabled(controller.busy)
         .accessibilityIdentifier("cast.\(id)")
+    }
+
+    private func send(_ action: GoogleCastCommand) {
+        guard operation == nil, isCurrent() else { return }
+        operation = Task {
+            defer { operation = nil }
+            await controller.command(action, owner: owner, isCurrent: isCurrent)
+        }
     }
 }
 
@@ -259,7 +326,7 @@ struct GoogleCastControls: View {
         guard (response as? HTTPURLResponse)?.statusCode == 200, isCurrent(), !Task.isCancelled else { throw CancellationError() }
         try await record("cast-load", payload: ["receiver": receiver.id, "contentType": media.contentType, "position": media.position])
         connectedReceiverID = receiver.id
-        progress = GoogleCastProgress(playing: true, position: media.position)
+        progress = GoogleCastProgress(playing: true, position: media.position, sound: GoogleCastSound(volume: 0.4, muted: false))
     }
 
     func command(_ action: GoogleCastCommand, receiver: GoogleCastReceiver) async throws {
@@ -278,6 +345,14 @@ struct GoogleCastControls: View {
             try await record("cast-command", payload: ["command": "stop"])
             progress = nil
             connectedReceiverID = nil
+        case .volume(let volume):
+            guard let sound = progress?.sound else { throw CancellationError() }
+            try await record("cast-command", payload: ["command": "volume", "receiver": receiver.id, "volume": volume])
+            progress?.sound = GoogleCastSound(volume: volume, muted: sound.muted)
+        case .mute(let muted):
+            guard let sound = progress?.sound else { throw CancellationError() }
+            try await record("cast-command", payload: ["command": "mute", "receiver": receiver.id, "muted": muted])
+            progress?.sound = GoogleCastSound(volume: sound.volume, muted: muted)
         }
     }
 

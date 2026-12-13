@@ -3,8 +3,15 @@ import Foundation
 import GoogleCast
 
 @MainActor final class GoogleCastSDKAdapter: GoogleCastSessionAdapter {
+    private struct LoadedMedia {
+        let url: URL
+        let receiverID: String
+        let sessionID: String
+        let mediaSessionID: Int
+    }
+
     private var context: GCKCastContext?
-    private var loadedURL: URL?
+    private var loaded: LoadedMedia?
 
     private var session: GCKCastSession? { context?.sessionManager.currentCastSession }
 
@@ -19,16 +26,21 @@ import GoogleCast
         return (0..<discovery.deviceCount).map { discovery.device(at: $0) }
     }
 
-    var connectedReceiverID: String? {
-        guard let session, let loadedURL, matches(session.remoteMediaClient?.mediaStatus, url: loadedURL) else { return nil }
-        return session.device.deviceID
+    private var activeMedia: (session: GCKCastSession, client: GCKRemoteMediaClient, status: GCKMediaStatus)? {
+        guard let session, session.connectionState == .connected, let loaded,
+              session.device.deviceID == loaded.receiverID, session.sessionID == loaded.sessionID,
+              let client = session.remoteMediaClient, let status = client.mediaStatus,
+              status.mediaSessionID == loaded.mediaSessionID, matches(status, url: loaded.url) else { return nil }
+        return (session, client, status)
     }
 
+    var connectedReceiverID: String? { activeMedia?.session.device.deviceID }
+
     var progress: GoogleCastProgress? {
-        guard connectedReceiverID != nil, let client = session?.remoteMediaClient,
-              let status = client.mediaStatus else { return nil }
+        guard let (session, client, status) = activeMedia else { return nil }
         return GoogleCastProgress(playing: status.playerState == .playing || status.playerState == .buffering,
-                                  position: max(0, client.approximateStreamPosition()))
+                                  position: max(0, client.approximateStreamPosition()),
+                                  sound: GoogleCastSound(volume: Double(session.currentDeviceVolume), muted: session.currentDeviceMuted))
     }
 
     func beginDiscovery() {
@@ -63,12 +75,17 @@ import GoogleCast
         if startsSession, !manager.startSession(with: device) {
             throw PlaybackFailure("Chromecast couldn’t connect to the selected receiver.")
         }
+        var loadingSessionID: String?
         do {
             try await waitUntil("Chromecast couldn’t connect to the selected receiver.", isCurrent: isCurrent) {
-                self.session?.device.deviceID == receiver.id && self.session?.remoteMediaClient != nil
+                guard let session = self.session else { return false }
+                return session.connectionState == .connected && session.device.deviceID == receiver.id
+                    && session.sessionID?.isEmpty == false && session.remoteMediaClient != nil
             }
-            guard isCurrent(), !Task.isCancelled, let client = session?.remoteMediaClient,
-                  session?.device.deviceID == receiver.id else { throw CancellationError() }
+            guard isCurrent(), !Task.isCancelled, let session, session.device.deviceID == receiver.id,
+                  let sessionID = session.sessionID, let client = session.remoteMediaClient else { throw CancellationError() }
+            loadingSessionID = sessionID
+            let previousMediaSessionID = client.mediaStatus?.mediaSessionID
             let metadata = GCKMediaMetadata(metadataType: .movie)
             metadata.setString(media.title, forKey: kGCKMetadataKeyTitle)
             let information = GCKMediaInformationBuilder(contentURL: media.url)
@@ -81,12 +98,18 @@ import GoogleCast
             request.autoplay = NSNumber(value: true)
             try await finish(client.loadMedia(with: request.build()))
             try await waitUntil("Chromecast couldn’t start the selected video.", isCurrent: isCurrent) {
-                let status = client.mediaStatus
-                return self.matches(status, url: media.url) && status?.playerState != .idle
+                guard self.session?.sessionID == sessionID, self.session?.device.deviceID == receiver.id,
+                      let status = client.mediaStatus else { return false }
+                return self.matches(status, url: media.url) && status.mediaSessionID != 0
+                    && status.mediaSessionID != previousMediaSessionID && status.playerState != .idle
             }
-            loadedURL = media.url
+            guard let status = client.mediaStatus else { throw CancellationError() }
+            loaded = LoadedMedia(url: media.url, receiverID: receiver.id, sessionID: sessionID, mediaSessionID: status.mediaSessionID)
         } catch {
-            if startsSession, session?.device.deviceID == receiver.id { _ = manager.endSessionAndStopCasting(false) }
+            if startsSession, session?.device.deviceID == receiver.id,
+               loadingSessionID == nil || session?.sessionID == loadingSessionID {
+                _ = manager.endSessionAndStopCasting(false)
+            }
             throw error
         }
     }
@@ -97,7 +120,7 @@ import GoogleCast
     }
 
     func command(_ action: GoogleCastCommand, receiver: GoogleCastReceiver) async throws {
-        guard connectedReceiverID == receiver.id, let client = session?.remoteMediaClient else {
+        guard let (session, client, _) = activeMedia, session.device.deviceID == receiver.id else {
             throw PlaybackFailure("The selected Chromecast session is no longer active.")
         }
         switch action {
@@ -111,8 +134,14 @@ import GoogleCast
             try await finish(client.seek(with: options))
         case .stop:
             try await finish(client.stop())
-            loadedURL = nil
-            if session?.device.deviceID == receiver.id { _ = context?.sessionManager.endSessionAndStopCasting(false) }
+            if self.session?.sessionID == loaded?.sessionID, self.session?.device.deviceID == receiver.id {
+                _ = context?.sessionManager.endSessionAndStopCasting(false)
+            }
+            loaded = nil
+        case .volume(let volume):
+            try await finish(session.setDeviceVolume(Float(volume)))
+        case .mute(let muted):
+            try await finish(session.setDeviceMuted(muted))
         }
     }
 

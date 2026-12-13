@@ -196,6 +196,64 @@ final class NativePlaybackNegotiationTests: XCTestCase {
         XCTAssertEqual(stream.url.pathExtension, "m3u8")
     }
 
+    #if os(iOS)
+    @MainActor
+    func testChromecastSoundTargetsOnlyTheActiveReceiverAndPlaybackOwner() async throws {
+        let server = fixture(source: .init(directPlay: true), accountID: "cast-profile")
+        let receiver = GoogleCastSoundFixture()
+        let coordinator = GoogleCastCoordinator(adapter: receiver, serverFactory: { _, _ in server })
+        let owner = GoogleCastCoordinator.Selection(accountID: "cast-profile", itemID: server.request.itemID, revision: UUID())
+        let started = await coordinator.start(receiver.receivers[0], request: server.request, time: 12, owner: owner, isCurrent: { true })
+        XCTAssertTrue(started)
+        XCTAssertEqual(coordinator.progress.sound?.volume, 0.4)
+        XCTAssertEqual(coordinator.progress.sound?.muted, false)
+
+        await coordinator.command(.volume(1.5), owner: owner, isCurrent: { true })
+        await coordinator.command(.mute(true), owner: owner, isCurrent: { true })
+        XCTAssertEqual(receiver.commands, [.volume(1), .mute(true)])
+        XCTAssertEqual(coordinator.progress.sound?.volume, 1)
+        XCTAssertEqual(coordinator.progress.sound?.muted, true)
+
+        let staleOwner = GoogleCastCoordinator.Selection(accountID: owner.accountID, itemID: owner.itemID, revision: UUID())
+        await coordinator.command(.volume(.nan), owner: owner, isCurrent: { true })
+        await coordinator.command(.mute(false), owner: staleOwner, isCurrent: { true })
+        await coordinator.command(.volume(0.8), owner: owner, isCurrent: { false })
+        receiver.progress?.sound = nil
+        await coordinator.command(.mute(false), owner: owner, isCurrent: { true })
+        receiver.progress?.sound = GoogleCastSound(volume: 1, muted: true)
+        receiver.connectedReceiverID = "replacement-receiver"
+        await coordinator.command(.mute(false), owner: owner, isCurrent: { true })
+        XCTAssertEqual(receiver.commands, [.volume(1), .mute(true)])
+    }
+
+    @MainActor private final class GoogleCastSoundFixture: GoogleCastSessionAdapter {
+        let receivers = [GoogleCastReceiver(id: "first-receiver", name: "First Receiver", model: nil)]
+        var connectedReceiverID: String?
+        var progress: GoogleCastProgress?
+        var commands: [GoogleCastCommand] = []
+
+        func beginDiscovery() {}
+        func endDiscovery() {}
+
+        func load(_ media: GoogleCastMedia, receiver: GoogleCastReceiver, isCurrent: @escaping @MainActor () -> Bool) async throws {
+            XCTAssertTrue(isCurrent())
+            connectedReceiverID = receiver.id
+            progress = GoogleCastProgress(playing: true, position: media.position, sound: GoogleCastSound(volume: 0.4, muted: false))
+        }
+
+        func command(_ action: GoogleCastCommand, receiver: GoogleCastReceiver) async throws {
+            XCTAssertEqual(receiver.id, connectedReceiverID)
+            commands.append(action)
+            let sound = try XCTUnwrap(progress?.sound)
+            switch action {
+            case .volume(let value): progress?.sound = GoogleCastSound(volume: value, muted: sound.muted)
+            case .mute(let muted): progress?.sound = GoogleCastSound(volume: sound.volume, muted: muted)
+            default: XCTFail("Unexpected playback command")
+            }
+        }
+    }
+    #endif
+
     private struct FictionalSource: Sendable {
         var directPlay = false
         var directStream = false
@@ -213,13 +271,13 @@ final class NativePlaybackNegotiationTests: XCTestCase {
 
     private func fixture(source: FictionalSource, events: Events = Events(),
                          maximumBitrate: Int? = nil, trackSelection: PlaybackTrackSelection? = nil,
-                         kind: ServerKind = .jellyfin,
+                         kind: ServerKind = .jellyfin, accountID: String? = nil,
                          verify: @escaping @Sendable ([String: Any]) throws -> Void = { _ in }) -> PlaybackServer {
         let base = URL(string: "https://fixture.example/jellyfin")!
         let request = PlaybackRequest(title: "Synthetic Movie", itemID: "library-film", serverURL: base, userID: "viewer",
             authorization: "MediaBrowser Token=fixture-token", accessToken: "fixture-token", usesJellyfinEDL: true,
             mediaSourceID: "the-version", deviceID: "simulator", maxStreamingBitrate: maximumBitrate,
-            serverKind: kind, trackSelection: trackSelection)
+            serverKind: kind, accountID: accountID, trackSelection: trackSelection)
         return PlaybackServer(request: request, baseURL: base, transport: { http in
             let url = try XCTUnwrap(http.url)
             XCTAssertEqual(http.value(forHTTPHeaderField: "Authorization"), "MediaBrowser Token=fixture-token")

@@ -28,9 +28,15 @@ final class NativeMediaTrackUITests: XCTestCase {
                 let position: Double
                 let sawPlayableStream: Bool
             }
+            struct Sound: Decodable, Equatable {
+                let receiver: String
+                let volume: Double?
+                let muted: Bool?
+            }
             let castNegotiations: Int
             let loads: [Load]
             let commands: [String]
+            let sound: [Sound]
         }
         func receipt() async throws -> Receipt {
             let (bytes, _) = try await URLSession.shared.data(from: fixture.appendingPathComponent("fixture/cast-receipt"))
@@ -39,6 +45,7 @@ final class NativeMediaTrackUITests: XCTestCase {
         let beforeSelection = try await receipt()
         XCTAssertEqual(beforeSelection.castNegotiations, 0)
         XCTAssertTrue(beforeSelection.loads.isEmpty)
+        XCTAssertTrue(beforeSelection.sound.isEmpty)
         tap(selected, in: app)
         XCTAssertTrue(app.staticTexts["Casting to Fixture Receiver"].waitForExistence(timeout: 12), app.debugDescription)
         let loaded = try await receipt()
@@ -49,6 +56,31 @@ final class NativeMediaTrackUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(load.position, 0)
         XCTAssertTrue(load.sawPlayableStream)
 
+        let volume = app.sliders["cast.volume"]
+        let percentage = app.staticTexts["cast.volume.value"]
+        let mute = app.buttons["cast.mute"]
+        XCTAssertTrue(volume.waitForExistence(timeout: 8), "The active Chromecast needs a native device volume control.")
+        XCTAssertEqual(percentage.label, "40%")
+        XCTAssertEqual(mute.label, "Mute Receiver")
+        volume.adjust(toNormalizedSliderPosition: 0.75)
+        let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@", "40%"), object: percentage)
+        let change = XCTWaiter.wait(for: [changed], timeout: 8)
+        let adjusted = try await receipt()
+        XCTAssertEqual(change, .completed, "Volume label: \(percentage.label), receiver commands: \(adjusted.sound)")
+        let selectedVolume = try XCTUnwrap(adjusted.sound.first?.volume)
+        // XCTest uses the accessibility frame, which extends beyond the slider track.
+        XCTAssertEqual(selectedVolume, 0.75, accuracy: 0.06)
+        let selectedPercentage = selectedVolume.formatted(.percent.precision(.fractionLength(0)))
+        XCTAssertEqual(percentage.label, selectedPercentage)
+        tap(mute, in: app)
+        let muted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Unmute Receiver"), object: mute)
+        XCTAssertEqual(XCTWaiter.wait(for: [muted], timeout: 8), .completed)
+        XCTAssertEqual(percentage.label, selectedPercentage)
+        tap(mute, in: app)
+        let unmuted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Mute Receiver"), object: mute)
+        XCTAssertEqual(XCTWaiter.wait(for: [unmuted], timeout: 8), .completed)
+        XCTAssertEqual(percentage.label, selectedPercentage)
+
         tap(app.buttons["cast.pause"], in: app)
         tap(app.buttons["cast.play"], in: app)
         tap(app.buttons["cast.forward"], in: app)
@@ -57,6 +89,11 @@ final class NativeMediaTrackUITests: XCTestCase {
         let stopped = try await receipt()
         XCTAssertEqual(stopped.loads.count, 1)
         XCTAssertEqual(stopped.commands, ["pause", "play", "seek", "stop"])
+        XCTAssertEqual(stopped.sound, [
+            .init(receiver: "fixture-receiver", volume: selectedVolume, muted: nil),
+            .init(receiver: "fixture-receiver", volume: nil, muted: true),
+            .init(receiver: "fixture-receiver", volume: nil, muted: false),
+        ])
     }
 
     @MainActor

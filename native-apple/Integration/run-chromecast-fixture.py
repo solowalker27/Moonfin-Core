@@ -21,7 +21,7 @@ class Fixture(SHARED["Fixture"]):
         if route.path == "/fixture/cast-receipt":
             with self.server.lock:
                 return self.data({"castNegotiations": self.server.negotiations, "loads": self.server.loads,
-                                  "commands": self.server.commands})
+                                  "commands": self.server.commands, "sound": self.server.sound})
         query = parse_qs(route.query)
         if route.path == f"/Videos/{ITEM}/stream" and query.get("PlaySessionId") == [CAST_SESSION]:
             if (query.get("api_key") != [TOKEN] or query.get("MediaSourceId") != [SOURCE]
@@ -56,14 +56,27 @@ class Fixture(SHARED["Fixture"]):
             if path == "/fixture/cast-load":
                 if set(payload) != {"receiver", "contentType", "position"} or payload["receiver"] != "fixture-receiver":
                     return self.reply(422)
+                self.server.stopped = False
                 self.server.loads.append({**payload, "sawPlayableStream": self.server.receiver_read})
             else:
                 command = payload.get("command")
-                if command not in {"pause", "play", "seek", "stop"} or not self.server.loads:
+                if not self.server.loads or self.server.stopped:
                     return self.reply(422)
-                if command == "seek" and not isinstance(payload.get("position"), (float, int)):
+                if command in {"volume", "mute"}:
+                    field = "volume" if command == "volume" else "muted"
+                    value = payload.get(field)
+                    if (set(payload) != {"command", "receiver", field} or payload["receiver"] != "fixture-receiver"
+                            or (command == "volume" and (type(value) not in (int, float) or not 0 <= value <= 1))
+                            or (command == "mute" and type(value) is not bool)):
+                        return self.reply(422)
+                    self.server.sound.append({"receiver": payload["receiver"], field: value})
+                elif command not in {"pause", "play", "seek", "stop"}:
                     return self.reply(422)
-                self.server.commands.append(command)
+                else:
+                    if command == "seek" and not isinstance(payload.get("position"), (float, int)):
+                        return self.reply(422)
+                    self.server.commands.append(command)
+                    self.server.stopped = command == "stop"
         self.reply(204)
 
     def response(self, session):
@@ -83,5 +96,7 @@ if __name__ == "__main__":
             server.receiver_read = False
             server.loads = []
             server.commands = []
+            server.sound = []
+            server.stopped = False
             print(f"MOONFIN_CHROMECAST_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
             server.serve_forever()
