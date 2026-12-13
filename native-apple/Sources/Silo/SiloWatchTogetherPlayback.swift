@@ -21,7 +21,7 @@ final class SiloWatchTogetherPlayback: Identifiable {
 
     nonisolated let id = UUID()
     let epoch: Epoch
-    let player = AVPlayer()
+    private(set) var player = AVPlayer()
     private(set) var title = String(localized: "Watch Together")
     private(set) var status = String(localized: "Preparing Room Playback")
     private(set) var failure: String?
@@ -35,6 +35,10 @@ final class SiloWatchTogetherPlayback: Identifiable {
     @ObservationIgnored private var commanding: Task<Void, Never>?
     @ObservationIgnored private var reporting: Task<Void, Never>?
     @ObservationIgnored private var session: SiloPlaybackSession?
+    private var displayedPlan: SiloPlaybackPlan?
+    private var failedSeekCommand: String?
+    @ObservationIgnored private var candidatePlayer: AVPlayer?
+    @ObservationIgnored private var reanchoring: (id: UUID, task: Task<SiloPlaybackPlan, Error>)?
     @ObservationIgnored private var sessionID: String?
     @ObservationIgnored private var requestedCommand: String?
     private var applied: SiloRoomTransportCommand?
@@ -84,6 +88,7 @@ final class SiloWatchTogetherPlayback: Identifiable {
                 let id = try await lease.roomAttachmentID(forProfile: client.profile)
                 guard !self.stopped, !Task.isCancelled else { return true }
                 self.sessionID = id
+                self.displayedPlan = lease.plan
                 self.title = title.title
                 self.player.replaceCurrentItem(with: AVPlayerItem(url: lease.plan.url))
                 self.status = String(localized: "Waiting for Room")
@@ -109,14 +114,17 @@ final class SiloWatchTogetherPlayback: Identifiable {
     var transportToggle: SiloRoomTransportCommand.Action { room.playback == .playing ? .pause : .play }
 
     var sourcePosition: Double? {
-        guard let session else { return nil }
+        guard let displayedPlan else { return nil }
         let elapsed = player.currentTime().seconds
-        return elapsed.isFinite ? session.plan.sourcePosition(elapsed) : nil
+        return elapsed.isFinite ? displayedPlan.sourcePosition(elapsed) : nil
     }
 
     var sourceSeekRange: ClosedRange<Double>? {
-        guard room.role == .host, showsTransport, let session, let item = player.currentItem,
+        guard room.role == .host, showsTransport, let displayedPlan, let item = player.currentItem,
               item.status == .readyToPlay else { return nil }
+        if let duration = displayedPlan.roomReanchorDuration, duration > 1.0 / 600 {
+            return 0...(duration - 1.0 / 600)
+        }
         let ranges: [ClosedRange<Double>] = item.seekableTimeRanges.compactMap { value in
             let range = value.timeRangeValue
             let start = range.start.seconds
@@ -124,7 +132,7 @@ final class SiloWatchTogetherPlayback: Identifiable {
             guard start.isFinite, end.isFinite, start < end else { return nil }
             return start...end
         }
-        guard let timeline = session.plan.videoTimeline(playerSeconds: player.currentTime().seconds,
+        guard let timeline = displayedPlan.videoTimeline(playerSeconds: player.currentTime().seconds,
                                                         playerDuration: item.duration.seconds,
                                                         seekableRanges: ranges, rate: Double(player.rate)) else { return nil }
         let end = min(timeline.seekRange.upperBound, timeline.duration - 1.0 / 600)
@@ -180,8 +188,11 @@ final class SiloWatchTogetherPlayback: Identifiable {
 
     private func authorizesTransport(_ action: SiloRoomTransportCommand.Action) -> Bool {
         guard !stopped, showsTransport, let sessionID, room.attachedSessionID == sessionID,
-              let applied, applied.id == requestedCommand, applied.playbackState == room.playback,
               player.currentItem?.status == .readyToPlay else { return false }
+        if action == .seek, let failedSeekCommand, failedSeekCommand == requestedCommand {
+            return (room.playback == .paused || room.playback == .playing) && sourceSeekRange != nil
+        }
+        guard let applied, applied.id == requestedCommand, applied.playbackState == room.playback else { return false }
         switch action {
         case .play: return room.playback == .paused
         case .pause: return room.playback == .playing
@@ -206,7 +217,9 @@ final class SiloWatchTogetherPlayback: Identifiable {
         }
         requestedCommand = command.id
         applied = nil
+        failedSeekCommand = nil
         commanding?.cancel()
+        discardCandidatePlayer()
         player.cancelPendingPrerolls()
         commanding = Task { [weak self] in
             do {
@@ -232,25 +245,30 @@ final class SiloWatchTogetherPlayback: Identifiable {
         opening?.cancel()
         commanding?.cancel()
         reporting?.cancel()
+        discardCandidatePlayer()
         player.cancelPendingPrerolls()
         player.pause()
         let position = player.currentTime().seconds
         player.replaceCurrentItem(with: nil)
         let session = session
+        let displayedPlan = displayedPlan
+        let reanchor = reanchoring?.task
         self.session = nil
         let teardown = Task {
             // A dispatched start may still return a session after the room moves to the lobby.
             guard await opening?.value != false else { return false }
             guard let session else { return true }
-            return await Self.release(session, at: position)
+            _ = try? await reanchor?.value
+            return await Self.release(session, at: position, displayed: displayedPlan)
         }
         self.teardown = teardown
         return teardown
     }
 
-    private static func release(_ session: SiloPlaybackSession, at position: Double? = nil) async -> Bool {
+    private static func release(_ session: SiloPlaybackSession, at position: Double? = nil,
+                                displayed: SiloPlaybackPlan? = nil) async -> Bool {
         do {
-            try await session.stop(playerSeconds: position, plan: session.plan)
+            try await session.stop(playerSeconds: position, plan: displayed ?? session.plan)
             return true
         } catch {
             return false
@@ -258,43 +276,126 @@ final class SiloWatchTogetherPlayback: Identifiable {
     }
 
     private func apply(_ command: SiloRoomTransportCommand, executeAt: Date) async throws {
-        guard !stopped, requestedCommand == command.id, let session, let item = player.currentItem else {
-            throw CancellationError()
+        try checkCurrent(command)
+        guard let session, let plan = displayedPlan, let item = player.currentItem else { throw CancellationError() }
+        let playable = player
+        try await waitUntilReady(item, for: command)
+        let target = projectedPosition(command, executeAt: executeAt)
+        if let duration = plan.roomReanchorDuration {
+            _ = try? await reanchoring?.task.value
+            try checkCurrent(command)
+            let serverUsesDisplayedPlan = await session.isCurrentRoomPlan(plan)
+            if !serverUsesDisplayedPlan || !canSeek(target, in: item, plan: plan) {
+                do {
+                    guard command.position < duration else { throw SiloClientError.incompatibleStream }
+                    try await replaceWindow(session, for: command, executeAt: executeAt)
+                } catch SiloClientError.http(let status) where status == 404 || status == 410 {
+                    throw SiloClientError.http(status)
+                } catch {
+                    try checkCurrent(command)
+                    failedSeekCommand = command.id
+                    transportFailure = String(localized: "Silo couldn’t seek to the requested room position.")
+                    return
+                }
+            } else {
+                try await prepare(playable, item: item, plan: plan, target: target, command: command)
+            }
+        } else {
+            try await prepare(playable, item: item, plan: plan, target: target, command: command)
         }
-        for _ in 0..<80 where item.status == .unknown {
-            try await Task.sleep(for: .milliseconds(200))
-        }
-        guard !stopped, !Task.isCancelled, requestedCommand == command.id else { throw CancellationError() }
-        guard item.status == .readyToPlay else { throw SiloClientError.playbackUnavailable }
-
-        let playing = command.playbackState == .playing
-        let late = playing ? max(0, -executeAt.timeIntervalSinceNow) : 0
-        let target = command.position + late
-        let playerTime = target - session.plan.timelineOffset
-        guard playerTime.isFinite, playerTime >= 0,
-              item.duration.seconds.isFinite, playerTime < item.duration.seconds else {
-            throw SiloClientError.incompatibleStream
-        }
-        player.pause()
-        let done = await player.seek(to: CMTime(seconds: playerTime, preferredTimescale: 600),
-                                     toleranceBefore: .zero, toleranceAfter: .zero)
-        guard !stopped, !Task.isCancelled, requestedCommand == command.id else { throw CancellationError() }
-        guard done else { throw SiloClientError.playbackUnavailable }
-
-        let buffered = await withCheckedContinuation { (reply: CheckedContinuation<Bool, Never>) in
-            player.preroll(atRate: 1) { reply.resume(returning: $0) }
-        }
-        guard !stopped, !Task.isCancelled, requestedCommand == command.id else { throw CancellationError() }
-        guard buffered, await client.isCurrent() else { throw SiloClientError.playbackUnavailable }
-
+        try checkCurrent(command)
+        transportFailure = nil
         applied = command
-        if playing {
+        if command.playbackState == .playing {
             status = String(localized: "Room Playback")
             player.play()
         } else {
             status = command.playbackState == .waiting ? String(localized: "Waiting for Room") : String(localized: "Room Paused")
         }
         try await report()
+    }
+
+    private func replaceWindow(_ session: SiloPlaybackSession, for command: SiloRoomTransportCommand,
+                               executeAt: Date) async throws {
+        try checkCurrent(command)
+        let request = UUID()
+        let task = Task { [profile = client.profile] in
+            try await session.reanchorRoomPlayback(to: command.position, forProfile: profile)
+        }
+        reanchoring = (request, task)
+        defer { if reanchoring?.id == request { reanchoring = nil } }
+        let plan = try await task.value
+        try checkCurrent(command)
+        let item = AVPlayerItem(url: plan.url)
+        let replacement = AVPlayer(playerItem: item)
+        candidatePlayer = replacement
+        defer { if candidatePlayer === replacement { discardCandidatePlayer() } }
+        try await waitUntilReady(item, for: command)
+        let target = projectedPosition(command, executeAt: executeAt)
+        try await prepare(replacement, item: item, plan: plan, target: target, command: command)
+        try checkCurrent(command)
+        let landed = replacement.currentTime().seconds
+        guard landed.isFinite, abs(plan.sourcePosition(landed) - target) < 0.4 else {
+            throw SiloClientError.playbackUnavailable
+        }
+        replacement.isMuted = player.isMuted
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        player = replacement
+        displayedPlan = plan
+        candidatePlayer = nil
+    }
+
+    private func discardCandidatePlayer() {
+        candidatePlayer?.cancelPendingPrerolls()
+        candidatePlayer?.replaceCurrentItem(with: nil)
+        candidatePlayer = nil
+    }
+
+    private func projectedPosition(_ command: SiloRoomTransportCommand, executeAt: Date) -> Double {
+        command.position + (command.playbackState == .playing ? max(0, -executeAt.timeIntervalSinceNow) : 0)
+    }
+
+    private func checkCurrent(_ command: SiloRoomTransportCommand) throws {
+        guard !stopped, !Task.isCancelled, requestedCommand == command.id,
+              room.selectionRevision == command.selectionRevision else { throw CancellationError() }
+    }
+
+    private func waitUntilReady(_ item: AVPlayerItem, for command: SiloRoomTransportCommand) async throws {
+        for _ in 0..<80 where item.status == .unknown {
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        try checkCurrent(command)
+        guard item.status == .readyToPlay else { throw SiloClientError.playbackUnavailable }
+    }
+
+    private func canSeek(_ target: Double, in item: AVPlayerItem, plan: SiloPlaybackPlan) -> Bool {
+        let position = target - plan.timelineOffset
+        guard position.isFinite, position >= 0 else { return false }
+        if plan.roomReanchorDuration != nil {
+            return item.seekableTimeRanges.contains {
+                let range = $0.timeRangeValue
+                return position >= range.start.seconds && position < range.end.seconds
+            }
+        }
+        return item.duration.seconds.isFinite && position < item.duration.seconds
+    }
+
+    private func prepare(_ playable: AVPlayer, item: AVPlayerItem, plan: SiloPlaybackPlan,
+                         target: Double, command: SiloRoomTransportCommand) async throws {
+        try checkCurrent(command)
+        guard canSeek(target, in: item, plan: plan) else { throw SiloClientError.incompatibleStream }
+        playable.pause()
+        let position = CMTime(seconds: target - plan.timelineOffset, preferredTimescale: 600)
+        let done = await playable.seek(to: position, toleranceBefore: .zero, toleranceAfter: .zero)
+        try checkCurrent(command)
+        guard done else { throw SiloClientError.playbackUnavailable }
+        let buffered = await withCheckedContinuation { (reply: CheckedContinuation<Bool, Never>) in
+            playable.preroll(atRate: 1) { reply.resume(returning: $0) }
+        }
+        try checkCurrent(command)
+        guard buffered, await client.isCurrent() else { throw SiloClientError.playbackUnavailable }
+        try checkCurrent(command)
     }
 
     private func beginReports() {
@@ -316,11 +417,11 @@ final class SiloWatchTogetherPlayback: Identifiable {
     }
 
     private func report() async throws {
-        guard !stopped, let session, let sessionID, let applied, applied.id == requestedCommand,
+        guard !stopped, let session, let displayedPlan, let sessionID, let applied, applied.id == requestedCommand,
               room.attachedSessionID == sessionID, await client.isCurrent() else { return }
         let media = player.currentTime().seconds
         guard media.isFinite else { return }
-        let position = session.plan.sourcePosition(media)
+        let position = displayedPlan.sourcePosition(media)
         let waiting = room.playback == .waiting
         if waiting {
             guard applied.playbackState == .waiting,

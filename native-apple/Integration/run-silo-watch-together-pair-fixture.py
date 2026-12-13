@@ -23,12 +23,18 @@ PAUSE_POSITION = 47
 PROFILES = {"host": "fixture-family", "guest": "fixture-viewer"}
 PINS = {"host": "1234", "guest": "2468"}
 OFFSETS = {"host": 40, "guest": 38}
+FIRST_SEEK_ORIGIN = {"host": 0, "guest": 4}
+REANCHORED_ORIGIN = {"host": 43, "guest": 42}
+LATE_JOIN_ANCHOR = 5
+REFUSED_SEEK = 40
+SHARED_SEEK = 45
 STATE = {"room": None, "selected": False, "phase": "lobby", "playback": "idle", "generation": 1, "revision": 11,
          "position": 0, "anchor": None, "tickets": {}, "channels": {}, "roomStarts": [], "opened": {},
          "attached": {}, "readiness": {}, "progress": {}, "paused": {}, "media": {}, "released": {},
          "rejected": [], "foreign": [], "requests": [], "acknowledged": {},
          "guestControls": False, "pending": None, "command": None, "roomStops": [], "openedEpochs": {},
-         "releaseAttempts": {}, "releaseGates": {}, "staleCommands": [], "staleReports": []}
+         "releaseAttempts": {}, "releaseGates": {}, "staleCommands": [], "staleReports": [],
+         "sourceSeek": False, "startPositions": {}, "attempts": {}, "replans": [], "transports": {}, "transportMarker": {}}
 
 
 def server_time(delay=0):
@@ -61,9 +67,15 @@ class PairFixture(LOBBY["Fixture"]):
             with LOCK:
                 keys = ("roomStarts", "opened", "attached", "readiness", "progress", "paused", "released", "rejected", "foreign",
                         "requests", "acknowledged", "roomStops", "openedEpochs", "releaseAttempts",
-                        "staleCommands", "staleReports")
+                        "staleCommands", "staleReports", "startPositions", "replans")
                 media = {role: sorted(files) for role, files in STATE["media"].items()}
                 return self.json({**{key: STATE[key] for key in keys}, "media": media})
+        if path == "/fixture/watch-together-enable-source-seek":
+            with LOCK:
+                if STATE["room"] is not None:
+                    return self.reject_pair("Late source fixture setup")
+                STATE["sourceSeek"] = True
+            return self.response(204)
         if path == "/fixture/watch-together-guest-controls":
             with LOCK:
                 STATE["guestControls"] = True
@@ -96,7 +108,10 @@ class PairFixture(LOBBY["Fixture"]):
             return self.response(204)
         if path == "/fixture/watch-together-stale-command":
             with LOCK:
-                if len(STATE["roomStarts"]) != 2 or len(STATE["progress"]) != 2:
+                if STATE["sourceSeek"]:
+                    if set(STATE["transports"].values()) != {"reanchor-host", "reanchor-guest"}:
+                        return self.reject_pair("Both players must apply the source re-anchor first")
+                elif len(STATE["roomStarts"]) != 2 or len(STATE["progress"]) != 2:
                     return self.reject_pair("Replayed transport before both players advanced")
                 events = []
                 for role, channel in STATE["channels"].items():
@@ -118,8 +133,11 @@ class PairFixture(LOBBY["Fixture"]):
             return self.json({"content_id": TITLE, "type": "movie", "title": "Shared Movie", "year": 2026,
                               "versions": [{"file_id": FILE, "file_name": "Same Edition.mp4"}]})
         if path == "/api/v2/playback/capabilities" and self.profile():
+            features = ["fixed_media_file_v1", "watch_party_coordinator_v1"]
+            if STATE["sourceSeek"]:
+                features.append("seek_reanchor_v1")
             return self.json({"allowed": True, "protocol_versions": [3], "installation_id": "pair-install",
-                              "features": ["fixed_media_file_v1", "watch_party_coordinator_v1"]})
+                              "features": features})
         if path.startswith("/api/v2/playback/transcode/"):
             return self.media(target)
         with LOCK:
@@ -188,17 +206,60 @@ class PairFixture(LOBBY["Fixture"]):
                 session = self.session_id(role)
                 STATE["opened"][role] = {"session": session, "fileID": body["file_id"], "profileID": body["profile_id"]}
                 STATE["openedEpochs"][session] = STATE["revision"]
+                if STATE["sourceSeek"]:
+                    STATE["startPositions"][role] = body.get("start_position")
+                    STATE["attempts"][role] = body.get("playback_attempt_id")
+                    STATE["transports"][role] = "initial-" + role
+                    hls = body.get("client_playback_context", {}).get("deliveries", {}).get("hls", {})
+                    STATE["transportMarker"][role] = "hls_transport_marker_v1" in hls.get("features", [])
+                    expected_position = 0 if role == "host" else LATE_JOIN_ANCHOR
+                    if body.get("start_position") != expected_position or not STATE["attempts"][role]:
+                        return self.reject_pair("Late join did not request the authoritative room anchor")
+                    return self.json(self.source_plan(role, session, anchored=False), 201)
                 return self.json({"outcome": "playable", "session_id": session, "playback_plan": {
                     "delivery": "server_transcode_hls", "effective_media_file_id": FILE,
                     "stream": {"url": f"/api/v2/playback/transcode/{session}/main.m3u8?st={role}-hls",
                                "container": "mpegts", "protocol": "hls"},
                     "timeline": {"player_start_seconds": 0, "timeline_offset_seconds": OFFSETS[role]}}}, 201)
+            elif STATE["sourceSeek"] and path == f"/api/v2/playback/{self.session_id(role)}/replan":
+                return self.source_replan(role, body)
             elif path == f"/api/v2/playback/{self.session_id(role)}/progress":
                 return self.response(204)
             else:
                 return self.reject_pair(path)
         self.emit(events)
         return self.json(answer)
+
+    def source_replan(self, role, body):
+        position = body.get("position_seconds")
+        session = self.session_id(role)
+        if (STATE["attached"].get(role) != session or body.get("operation") != "seek_reanchor"
+                or not STATE["transportMarker"].get(role)
+                or body.get("installation_id") != "pair-install" or body.get("playback_attempt_id") != STATE["attempts"][role]
+                or body.get("failed_plan_id") != "plan-initial-" + role or body.get("plan_attempt_key") != "key-initial-" + role
+                or not body.get("plan_attempt_id") or not body.get("replan_request_id") or body.get("attempt_count") != 1
+                or body.get("attempted_plan_keys") != [] or "failure" in body or position not in {REFUSED_SEEK, SHARED_SEEK}
+                or any(entry["role"] == role and entry["position"] == position for entry in STATE["replans"])):
+            return self.reject_pair("Wrong room source re-anchor authority or plan")
+        accepted = position == SHARED_SEEK
+        STATE["replans"].append({"role": role, "session": session, "position": position, "accepted": accepted})
+        if not accepted:
+            return self.json({"outcome": "adaptation_unavailable", "session_id": session})
+        STATE["transports"][role] = "reanchor-" + role
+        return self.json(self.source_plan(role, session, anchored=True))
+
+    def source_plan(self, role, session, *, anchored):
+        origin = (REANCHORED_ORIGIN if anchored else FIRST_SEEK_ORIGIN)[role]
+        position = SHARED_SEEK if anchored else STATE["startPositions"][role]
+        transport = STATE["transports"][role]
+        return {"outcome": "playable", "session_id": session, "playback_plan": {
+            "session_id": session, "plan_id": "plan-" + transport, "plan_attempt_key": "key-" + transport,
+            "delivery": "server_remux_hls", "effective_media_file_id": FILE,
+            "stream": {"url": f"/api/v2/playback/transcode/{session}/main.m3u8?st={role}-hls&silo_transport={transport}",
+                       "container": "mpegts", "protocol": "hls"},
+            "timeline": {"player_start_seconds": position - origin, "timeline_offset_seconds": origin,
+                         "can_seek_anywhere": False, "seek_window_start_seconds": origin},
+            "source": {"duration_seconds": 68}}}
 
     def do_PUT(self):
         path = urlsplit(self.path).path
@@ -302,26 +363,36 @@ class PairFixture(LOBBY["Fixture"]):
                 STATE["attached"][role] = session
                 other = "guest" if host else "host"
                 STATE["foreign"].append(role)
-                events = [(self, {"type": "snapshot", "room": self.room_snapshot(room_id, host, True)}),
-                          (self, self.transport_command(self.session_id(other), "foreign", "seek", 52, "waiting", server_time(0.15))),
-                          (self, self.transport_command(session, "shared-initial-seek", "seek", POSITION, "waiting", server_time(0.25)))]
+                snapshot = (self, {"type": "snapshot", "room": self.room_snapshot(room_id, host, True)})
+                if STATE["sourceSeek"] and role == "guest" and STATE["playback"] == "playing":
+                    elapsed = (datetime.fromisoformat(server_time(0.20)) - datetime.fromisoformat(STATE["anchor"])).total_seconds()
+                    actual = LATE_JOIN_ANCHOR + max(0, elapsed)
+                    events = [snapshot, (self, self.transport_command(session, "late-guest-play", "play", actual,
+                                                                     "playing", server_time(0.20)))]
+                else:
+                    target = LATE_JOIN_ANCHOR if STATE["sourceSeek"] else POSITION
+                    events = [snapshot,
+                              (self, self.transport_command(self.session_id(other), "foreign", "seek", 52, "waiting", server_time(0.15))),
+                              (self, self.transport_command(session, "shared-initial-seek", "seek", target, "waiting", server_time(0.25)))]
             elif kind == "state_report":
                 if STATE["attached"].get(role) != session or message.get("session_id") != session:
                     STATE["rejected"].append("Foreign room playback report")
                     return
+                target = LATE_JOIN_ANCHOR if STATE["sourceSeek"] else POSITION
                 if message.get("is_ready") is True:
                     if (message.get("command_id") != "shared-initial-seek" or message.get("is_paused") is not True
-                            or abs(message.get("position_seconds", 0) - POSITION) >= 0.4 or not STATE["media"].get(role)):
+                            or abs(message.get("position_seconds", 0) - target) >= 0.4 or not STATE["media"].get(role)):
                         STATE["rejected"].append("Readiness was sent before the viewer reached the shared source")
                         return
                     STATE["readiness"].setdefault(role, message)
-                    if len(STATE["readiness"]) != 2 or STATE["playback"] != "waiting":
+                    needed = 1 if STATE["sourceSeek"] else 2
+                    if len(STATE["readiness"]) != needed or STATE["playback"] != "waiting":
                         return
-                    STATE.update({"playback": "playing", "position": POSITION, "anchor": server_time(0.40), "generation": STATE["generation"] + 1})
-                    events = self.transport_events("shared-play", "play", POSITION)
+                    STATE.update({"playback": "playing", "position": target, "anchor": server_time(0.40), "generation": STATE["generation"] + 1})
+                    events = self.transport_events("shared-play", "play", target)
                 else:
-                    if (message.get("command_id") == "shared-play" and message.get("is_paused") is False
-                            and message.get("position_seconds", 0) > POSITION + 0.4):
+                    if (message.get("command_id") in {"shared-play", "late-guest-play"} and message.get("is_paused") is False
+                            and message.get("position_seconds", 0) > target + 0.4):
                         STATE["progress"][role] = message
                     if message.get("command_id") == "stale-pause":
                         STATE["staleReports"].append(role)
@@ -343,6 +414,18 @@ class PairFixture(LOBBY["Fixture"]):
         self.emit(events)
 
     def record_transport(self, message, room_id, role, session):
+        if STATE["sourceSeek"]:
+            count = len(STATE["requests"])
+            if (role != "host" or room_id != STATE["room"] or STATE["attached"].get(role) != session
+                    or STATE["pending"] is not None or count > 1 or STATE["playback"] != "playing"
+                    or message != {"type": "transport_request", "action": "seek", "is_paused": False,
+                                   "position_seconds": [REFUSED_SEEK, SHARED_SEEK][count]}):
+                STATE["rejected"].append("Unexpected authority or source position for room seek")
+                return
+            STATE["requests"].append({**message, "role": role})
+            label = "seek-refused" if count == 0 else "seek-reanchored"
+            STATE["pending"] = ("seek", message["position_seconds"], "playing", label)
+            return
         expected = [("host", "pause", False, "paused", PAUSE_POSITION), ("host", "seek", True, "paused", 51),
                     ("host", "play", True, "playing", 51), ("guest", "pause", False, "paused", 53)]
         count = len(STATE["requests"])
@@ -400,12 +483,23 @@ class PairFixture(LOBBY["Fixture"]):
         with LOCK:
             if session not in STATE["openedEpochs"]:
                 return self.reject_pair("An unknown playback session fetched HLS")
-        if parse_qs(target.query) != {"st": [role + "-hls"], "token": [role + "-access"]}:
+        expected_query = {"st": [role + "-hls"], "token": [role + "-access"]}
+        directory = role
+        transport_query = ""
+        if STATE["sourceSeek"]:
+            transport = parse_qs(target.query).get("silo_transport", [None])[0]
+            if transport != STATE["transports"].get(role) or transport not in {"initial-" + role, "reanchor-" + role}:
+                return self.response(404)
+            expected_query["silo_transport"] = [transport]
+            directory = transport
+            transport_query = "&silo_transport=" + transport
+        if parse_qs(target.query) != expected_query:
             with LOCK:
                 return self.reject_pair("Cross-profile HLS request")
-        path = MEDIA / role / filename
+        path = MEDIA / directory / filename
         if filename == "main.m3u8":
-            manifest = "\n".join(line if line.startswith("#") or not line else line + f"?st={role}-hls&token={role}-access"
+            suffix = f"?st={role}-hls&token={role}-access" + transport_query
+            manifest = "\n".join(line if line.startswith("#") or not line else line + suffix
                                  for line in path.read_text().splitlines()) + "\n"
             return self.response(200, manifest.encode(), "application/vnd.apple.mpegurl")
         with LOCK:
@@ -423,10 +517,13 @@ if __name__ == "__main__":
                         "-i", "sine=frequency=440:sample_rate=48000", "-t", "68", "-c:v", "libx264",
                         "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "24", "-sc_threshold", "0",
                         "-c:a", "aac", str(source)], check=True)
-        for role, offset in OFFSETS.items():
-            output = MEDIA / role
+        windows = [(role, offset, 68 - offset) for role, offset in OFFSETS.items()]
+        windows += [("initial-" + role, offset, 20 - offset) for role, offset in FIRST_SEEK_ORIGIN.items()]
+        windows += [("reanchor-" + role, offset, 68 - offset) for role, offset in REANCHORED_ORIGIN.items()]
+        for name, offset, duration in windows:
+            output = MEDIA / name
             output.mkdir()
-            subprocess.run(command + ["-ss", str(offset), "-i", str(source), "-c", "copy", "-hls_time", "1",
+            subprocess.run(command + ["-ss", str(offset), "-i", str(source), "-t", str(duration), "-c", "copy", "-hls_time", "1",
                             "-hls_list_size", "0", "-hls_flags", "independent_segments",
                             "-hls_segment_filename", str(output / "segment%03d.ts"),
                             str(output / "main.m3u8")], check=True)
