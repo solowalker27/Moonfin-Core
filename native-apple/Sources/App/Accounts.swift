@@ -40,18 +40,19 @@ final class Accounts {
     private(set) var activeProfileRevision = UUID()
     private var playbackAutomationPreferences: PlaybackAutomationPreferences
     private enum FederatedLocation {
-        case item(FederatedSearch.Hit)
+        case item(FederatedSearch.Hit, playsOnOpen: Bool)
         case genre(FederatedHomeGenres.Card)
 
         var session: ServerSession {
             switch self {
-            case .item(let hit): hit.session
+            case .item(let hit, _): hit.session
             case .genre(let card): card.session
             }
         }
     }
 
-    private var federatedDestination: (location: FederatedLocation, tab: FederatedSearch.DestinationTab)?
+    private var federatedDestination: (location: FederatedLocation, tab: FederatedSearch.DestinationTab,
+                                       playback: NativeMediaBarActivation.Intent?)?
     private var authorizedSearchProfiles: [ServerSession] = []
     private(set) var startupBehavior: AccountStartupBehavior
     private var plexMoonbaseAddresses: [String: String]
@@ -126,8 +127,13 @@ final class Accounts {
     }
 
     var federatedSearchDestination: FederatedSearch.Hit? {
-        guard case .item(let hit) = federatedDestination?.location else { return nil }
+        guard case .item(let hit, _) = federatedDestination?.location else { return nil }
         return hit
+    }
+
+    func federatedHomePlaybackIntent(for session: ServerSession) -> NativeMediaBarActivation.Intent? {
+        guard active == session, federatedDestination?.location.session == session else { return nil }
+        return federatedDestination?.playback
     }
 
     var federatedGenreDestination: FederatedHomeGenres.Card? {
@@ -138,10 +144,24 @@ final class Accounts {
 
     func openFederatedSearchHit(_ hit: FederatedSearch.Hit, pin: String? = nil,
                                 tab: FederatedSearch.DestinationTab = .search) async throws -> AccountPINOutcome {
-        guard hit.session != active, federatedSearchSources.contains(hit.session) else {
+        guard let selection = federatedTitleSelection(hit) else { throw ConnectionError.accountUnavailable }
+        return try await openFederatedTitle(selection, pin: pin, tab: tab)
+    }
+
+    func federatedTitleSelection(_ hit: FederatedSearch.Hit, playsOnOpen: Bool = false) -> FederatedSearch.TitleSelection? {
+        guard active != nil, hit.session != active, federatedSearchSources.contains(hit.session) else { return nil }
+        return .init(hit: hit, originRevision: activeProfileRevision, playsOnOpen: playsOnOpen)
+    }
+
+    func openFederatedTitle(_ selection: FederatedSearch.TitleSelection, pin: String? = nil,
+                            tab: FederatedSearch.DestinationTab) async throws -> AccountPINOutcome {
+        let hit = selection.hit
+        guard selection.originRevision == activeProfileRevision, hit.session != active,
+              federatedSearchSources.contains(hit.session) else {
             throw ConnectionError.accountUnavailable
         }
-        return try await authorizeSaved(hit.session, pin: pin, opening: (.item(hit), tab))
+        let plays = selection.playsOnOpen && tab == .home
+        return try await authorizeSaved(hit.session, pin: pin, opening: (.item(hit, playsOnOpen: plays), tab))
     }
 
     func openFederatedGenre(_ card: FederatedHomeGenres.Card, pin: String? = nil) async throws -> AccountPINOutcome {
@@ -453,7 +473,7 @@ final class Accounts {
     private func authorizeSaved(_ session: ServerSession, pin: String?, credentialsAreFresh: Bool = false,
                                 opening destination: (location: FederatedLocation, tab: FederatedSearch.DestinationTab)? = nil) async throws -> AccountPINOutcome {
         guard kidsMode.permitsAccount(session.accountID) else { throw ConnectionError.kidsModeLocked }
-        let sourceAccount = active
+        let sourceRevision = activeProfileRevision
         let stored = try savedSession(matching: session)
         guard !requiresFreshAuthentication(for: stored) || (credentialsAreFresh && session == stored) else {
             throw ConnectionError.freshSignInRequired
@@ -462,7 +482,7 @@ final class Accounts {
         try Task.checkCancellation()
         guard kidsMode.permitsAccount(stored.accountID) else { throw ConnectionError.kidsModeLocked }
         guard try savedSession(matching: session) == stored else { throw ConnectionError.accountUnavailable }
-        if let destination, active != sourceAccount || !federatedSearchSources.contains(destination.location.session) {
+        if let destination, sourceRevision != activeProfileRevision || !federatedSearchSources.contains(destination.location.session) {
             throw ConnectionError.accountUnavailable
         }
         if outcome == .accepted { activate(stored, opening: destination) }
@@ -488,9 +508,23 @@ final class Accounts {
         if !alwaysAuthenticate, !kidsMode.isEnabled, !session.requiresPlexHomeSwitch {
             authorizedSearchProfiles.insert(session, at: 0)
         }
-        federatedDestination = destination
         adoptPlaybackAutomation(for: session.accountID)
         active = session
+        if let destination {
+            let playback: NativeMediaBarActivation.Intent?
+            if case .item(let hit, true) = destination.location,
+               let item = NativeMediaBarActivation.activityPlayableItem(hit.item, policy: .init(enabled: kidsMode.isEnabled)) {
+                let revision = activeProfileRevision
+                playback = .init(item: item, accountID: session.accountID, source: .activity, authorizes: { [weak self] in
+                    self?.active == session && self?.activeProfileRevision == revision
+                })
+            } else {
+                playback = nil
+            }
+            federatedDestination = (destination.location, destination.tab, playback)
+        } else {
+            federatedDestination = nil
+        }
         defaults.set(session.accountID, forKey: "activeAccount")
     }
 

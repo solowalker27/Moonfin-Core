@@ -97,6 +97,10 @@ python3 native-apple/Integration/run-live-jellyfin.py <iphone-udid> --episode-br
 
 Run `python3 native-apple/Integration/run-plex-home-activity-fixture.py` and pass its URL as `TEST_RUNNER_MOONFIN_PLEX_HOME_ACTIVITY_URL`. Set `TEST_RUNNER_MOONFIN_PLEX_HOME_ACTIVITY_SEED=1` and run `PlexTests/testSeedTheSyntheticPlexHomeActivityProfile` on a signed simulator, then run `NativeMediaBarUITests/testPlexHomeActivityOpensDetailsOrPlaysExactAuthorizedParts` on that simulator. The test exercises the Details default, Play immediately, the Open Details action, and playback through the signed-in Plex profile. The fixture checks exact media parts, the saved movie position, the first episode position, the authorized episode queue, and denial before opening media.
 
+## Federated Home activity playback
+
+Run `python3 native-apple/Integration/run-federated-activity-playback-fixture.py` and pass its URL as `TEST_RUNNER_MOONFIN_FEDERATED_FIXTURE_URL`. Set `TEST_RUNNER_MOONFIN_FEDERATED_ACTIVITY_PLAYBACK=1` and run `FederatedSearchUITests/testFederatedHomeActivityPlaysOnlyTheConfirmedServerTitle` on a clean signed iPhone simulator. Two authenticated profiles each list the same movie ID with different resume points. The fixture checks the exact selected server and timeline, cancellation before PIN authorization, and server denial before opening the Next Up episode.
+
 Start the fixture with `--paging` and add `TEST_RUNNER_MOONFIN_PLEX_HOME_ACTIVITY_PAGING=1` to the seed and `NativeMediaBarUITests/testCombinedPlexHomePagesBothShelvesForItsAuthorizedProfile` runs. The signed test starts with separate rows, enables the combined shelf, and opens a newly loaded episode through the same Plex profile. Hidden titles and a duplicate across the two activity rows exercise pagination against the raw row counts.
 
 ## Explicit Next Up

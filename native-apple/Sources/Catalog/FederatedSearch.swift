@@ -3,6 +3,13 @@ import Foundation
 struct FederatedSearch: Sendable {
     enum DestinationTab: Sendable { case home, search, libraries }
 
+    struct TitleSelection: Identifiable, Sendable {
+        let id = UUID()
+        let hit: Hit
+        let originRevision: UUID
+        let playsOnOpen: Bool
+    }
+
     struct Hit: Identifiable, Equatable, Sendable {
         struct ID: Hashable, Sendable {
             let account: String

@@ -121,6 +121,73 @@ final class FederatedSearchTests: XCTestCase {
         XCTAssertNil(accounts.federatedSearchDestination)
     }
 
+    // Flutter Home keeps the picked title's server ID when routing Play or Details.
+    func testForeignHomePlaybackKeepsThePickedCopyAndConsumesItOnlyOnItsProfile() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        let alpha = profile("alpha", "viewer")
+        let beta = profile("beta", "viewer")
+        let accounts = fixture.makeAccounts()
+        try accounts.add(alpha)
+        try accounts.add(beta)
+        XCTAssertEqual(try fixture.pins.update("4821", for: alpha), .accepted)
+        let item = Self.movie("shared")
+        let hit = FederatedSearch.Hit(session: alpha, item: item)
+        let selection = try XCTUnwrap(accounts.federatedTitleSelection(hit, playsOnOpen: true))
+
+        let locked = try await accounts.openFederatedTitle(selection, tab: .home)
+        XCTAssertEqual(locked, .required)
+        XCTAssertNil(accounts.federatedHomePlaybackIntent(for: alpha))
+        XCTAssertEqual(accounts.active, beta)
+
+        let opened = try await accounts.openFederatedTitle(selection, pin: "4821", tab: .home)
+        XCTAssertEqual(opened, .accepted)
+        XCTAssertEqual(accounts.active, alpha)
+        XCTAssertNil(accounts.federatedHomePlaybackIntent(for: beta))
+        let intent = try XCTUnwrap(accounts.federatedHomePlaybackIntent(for: alpha))
+        let policy = KidsModePolicy(enabled: false)
+        XCTAssertFalse(intent.take(authorized: item, accountID: beta.accountID, policy: policy))
+        XCTAssertFalse(intent.take(authorized: Self.movie("other"), accountID: alpha.accountID, policy: policy))
+        XCTAssertTrue(intent.take(authorized: item, accountID: alpha.accountID, policy: policy))
+        XCTAssertFalse(intent.take(authorized: item, accountID: alpha.accountID, policy: policy))
+        accounts.clearFederatedSearchDestination(for: alpha.accountID)
+        XCTAssertNil(accounts.federatedHomePlaybackIntent(for: alpha))
+    }
+
+    func testForeignHomePlaybackRejectsAStaleConfirmationAfterReturningToTheOrigin() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        let alpha = profile("alpha", "viewer")
+        let beta = profile("beta", "viewer")
+        let gamma = profile("gamma", "viewer")
+        let accounts = fixture.makeAccounts()
+        try accounts.add(alpha)
+        try accounts.add(beta)
+        XCTAssertEqual(try fixture.pins.update("4821", for: alpha), .accepted)
+        let hit = FederatedSearch.Hit(session: alpha, item: Self.movie("shared"))
+        let selection = try XCTUnwrap(accounts.federatedTitleSelection(hit, playsOnOpen: true))
+        let unconfirmed = try await accounts.openFederatedTitle(selection, tab: .home)
+        XCTAssertEqual(unconfirmed, .required)
+
+        try accounts.add(gamma)
+        try accounts.add(beta)
+        XCTAssertTrue(accounts.federatedSearchSources.contains(alpha))
+        do {
+            _ = try await accounts.openFederatedTitle(selection, pin: "4821", tab: .home)
+            XCTFail("A confirmation from an earlier profile activation must expire.")
+        } catch ConnectionError.accountUnavailable {}
+        XCTAssertEqual(accounts.active, beta)
+        XCTAssertNil(accounts.federatedHomePlaybackIntent(for: alpha))
+
+        let fresh = try XCTUnwrap(accounts.federatedTitleSelection(hit, playsOnOpen: true))
+        let opened = try await accounts.openFederatedTitle(fresh, pin: "4821", tab: .home)
+        XCTAssertEqual(opened, .accepted)
+        let intent = try XCTUnwrap(accounts.federatedHomePlaybackIntent(for: alpha))
+        try accounts.add(beta)
+        try accounts.add(alpha)
+        XCTAssertFalse(intent.take(authorized: hit.item, accountID: alpha.accountID, policy: .init(enabled: false)))
+    }
+
     private func profile(_ host: String, _ user: String) -> ServerSession {
         ServerSession(baseURL: URL(string: "https://\(host).example.test")!, serverName: host, kind: .jellyfin,
                       userID: user, userName: user, token: "token-\(user)", deviceID: "test")

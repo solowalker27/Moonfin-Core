@@ -1520,6 +1520,115 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
+    func testFederatedHomeActivityPlaysOnlyTheConfirmedServerTitle() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_FEDERATED_ACTIVITY_PLAYBACK"] == "1" else {
+            throw XCTSkip("Run with the authenticated federated Home activity playback fixture.")
+        }
+        let fixture = try fixtureURL()
+        let app = try launchWithTwoOpenServers(usingPublicProfiles: true)
+        tap(app.buttons.matching(identifier: "rectangle.stack").firstMatch)
+        let merged = app.descendants(matching: .any)["catalog.merged-library.movies"].firstMatch
+        if !merged.waitForExistence(timeout: 3) {
+            tap(app.buttons["catalog.libraries.scope"])
+            tap(app.descendants(matching: .any)["Merge Movie and TV Libraries"].firstMatch)
+        }
+        tap(app.buttons.matching(identifier: "house").firstMatch)
+        XCTAssertTrue(app.buttons["Alpha Resume Film"].waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(app.buttons["Beta Resume Film"].exists)
+        tap(app.buttons["home.options"])
+        tap(app.buttons["Edit Home"].firstMatch)
+        let action = app.descendants(matching: .any)["home.activity.default-action"].firstMatch
+        XCTAssertTrue(action.waitForExistence(timeout: 8), "Merged servers should still offer the Home card Default Action.")
+        tap(action)
+        tap(app.buttons["Play immediately"].firstMatch)
+        tap(app.buttons["Done"])
+
+        let close = app.buttons["playback-close"]
+        let resume = app.buttons["Alpha Resume Film"]
+        for _ in 0..<4 where !resume.isHittable { app.swipeUp() }
+        resume.press(forDuration: 0.85)
+        tap(app.buttons["home.activity.open-details"])
+        let detailsConfirmation = app.buttons["Open on Alpha Fixture"]
+        XCTAssertTrue(detailsConfirmation.waitForExistence(timeout: 8), app.debugDescription)
+        let dismissPopup = app.otherElements["PopoverDismissRegion"].firstMatch
+        XCTAssertTrue(dismissPopup.waitForExistence(timeout: 8), app.debugDescription)
+        dismissPopup.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65)).tap()
+        XCTAssertTrue(detailsConfirmation.waitForNonExistence(timeout: 8))
+        XCTAssertFalse(close.exists)
+
+        tap(resume)
+        tap(app.buttons["Play on Alpha Fixture"])
+        let pin = app.secureTextFields["profilePIN.verify"]
+        XCTAssertTrue(pin.waitForExistence(timeout: 8), app.debugDescription)
+        tap(app.navigationBars["Unlock Profile"].buttons["Cancel"].firstMatch)
+        XCTAssertTrue(pin.waitForNonExistence(timeout: 8))
+        let canceled = try await federatedActivityReceipt(fixture)
+        XCTAssertTrue(canceled.starts.isEmpty)
+        XCTAssertTrue(canceled.streams.isEmpty)
+        XCTAssertFalse(close.exists)
+
+        tap(resume)
+        XCTAssertFalse(close.exists)
+        tap(app.buttons["Play on Alpha Fixture"])
+        tap(pin)
+        XCTAssertFalse(close.exists)
+        let locked = try await federatedActivityReceipt(fixture)
+        XCTAssertTrue(locked.starts.isEmpty)
+        XCTAssertTrue(locked.streams.isEmpty)
+        pin.typeText("4821")
+        tap(app.buttons["Unlock"])
+        XCTAssertTrue(close.waitForExistence(timeout: 15), app.debugDescription)
+        let played = try await federatedActivityReceipt(fixture, waitingFor: "alpha:resume-shared")
+        XCTAssertEqual(played.starts.keys.sorted(), ["alpha:resume-shared"])
+        XCTAssertEqual(Double(try XCTUnwrap(played.starts["alpha:resume-shared"])), 170_000_000, accuracy: 2_000_000)
+        XCTAssertEqual(played.startCounts, ["alpha:resume-shared": 1])
+        XCTAssertEqual(Set(played.streams), ["alpha:resume-shared"])
+        XCTAssertTrue(played.unexpected.isEmpty)
+        if !close.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+        tap(close)
+        XCTAssertTrue(app.staticTexts["Alpha Resume Details"].waitForExistence(timeout: 8), app.debugDescription)
+
+        tap(app.navigationBars["Details"].buttons["BackButton"].firstMatch)
+        tap(app.buttons["home.options"])
+        tap(app.buttons["Edit Home"].firstMatch)
+        tap(action)
+        tap(app.buttons["Play immediately"].firstMatch)
+        tap(app.buttons["Done"])
+        let denied = app.buttons["Beta Next Episode"]
+        for _ in 0..<7 where !denied.isHittable { app.swipeUp() }
+        tap(denied)
+        tap(app.buttons["Play on Beta Fixture"])
+        XCTAssertTrue(app.alerts["Media Details"].waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertFalse(close.exists)
+        let final = try await federatedActivityReceipt(fixture)
+        XCTAssertEqual(Set(final.deniedDetails), ["beta:next-shared"])
+        XCTAssertEqual(final.starts, played.starts)
+        XCTAssertEqual(final.startCounts, played.startCounts)
+        XCTAssertEqual(Set(final.streams), ["alpha:resume-shared"])
+        XCTAssertTrue(final.unexpected.isEmpty)
+    }
+
+    private struct FederatedActivityReceipt: Decodable {
+        let starts: [String: Int64]
+        let startCounts: [String: Int]
+        let streams: [String]
+        let deniedDetails: [String]
+        let unexpected: [String]
+    }
+
+    private func federatedActivityReceipt(_ fixture: URL, waitingFor item: String? = nil) async throws -> FederatedActivityReceipt {
+        let deadline = ContinuousClock.now + .seconds(12)
+        repeat {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appending(path: "federated-activity/state"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            let receipt = try JSONDecoder().decode(FederatedActivityReceipt.self, from: data)
+            if item == nil || item.flatMap({ receipt.starts[$0] }) != nil { return receipt }
+            try await Task.sleep(for: .milliseconds(200))
+        } while ContinuousClock.now < deadline
+        throw NSError(domain: "Federated Home activity fixture", code: 1)
+    }
+
+    @MainActor
     func testSavedHomeNextUpCutoffMigratesExistingProfilesAndResetsTheLayout() async throws {
         let fixture = try homeNextUpCutoffFixture()
         let app: XCUIApplication

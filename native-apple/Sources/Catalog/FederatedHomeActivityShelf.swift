@@ -6,6 +6,7 @@ struct FederatedHomeActivityShelf: View {
     let hits: [FederatedSearch.Hit]
     let catalog: CatalogModel
     let open: (FederatedSearch.Hit) -> Void
+    var openDetails: ((FederatedSearch.Hit) -> Void)? = nil
     var hide: ((MediaItem) -> Void)? = nil
     var canHideFromContinueWatching: (MediaItem) -> Bool = { _ in true }
     var rowStyle = NativeHomeRowsStyle.classic
@@ -25,6 +26,10 @@ struct FederatedHomeActivityShelf: View {
                     }
                     .accessibilityHint(hit.session.serverName)
                     .contextMenu {
+                        if let openDetails {
+                            Button("Open Details", systemImage: "info.circle") { openDetails(hit) }
+                                .accessibilityIdentifier("home.activity.open-details")
+                        }
                         if isLocal, let hide, canHideFromContinueWatching(hit.item) {
                             Button("Hide from Continue Watching", systemImage: "eye.slash") { hide(hit.item) }
                         }

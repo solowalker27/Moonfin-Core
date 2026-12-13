@@ -19,7 +19,7 @@ struct SearchView: View {
     @State private var selectedLibraryID: String?
     @State private var channelLineups = SearchChannelLineups()
     @State private var error: String?
-    @State private var foreignSelection: FederatedSearch.Hit?
+    @State private var foreignSelection: FederatedSearch.TitleSelection?
     @State private var pending = Set<NativeSearchSections.Phase>()
     @State private var smartAvailability: (context: MoonbaseFeatureContext, status: NativeSmartSearch.Availability?)?
     @State private var smartAnswer: NativeSmartSearch.Answer?
@@ -412,7 +412,7 @@ struct SearchView: View {
                         MediaTile(catalog: foreignSession.map(CatalogModel.init(session:)) ?? catalog, item: match.item) { item in
                             remember(term)
                             if let foreignSession {
-                                foreignSelection = FederatedSearch.Hit(session: foreignSession, item: item)
+                                foreignSelection = accounts.federatedTitleSelection(.init(session: foreignSession, item: item))
                             } else {
                                 open(item)
                             }

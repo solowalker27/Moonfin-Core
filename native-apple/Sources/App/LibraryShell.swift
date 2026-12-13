@@ -26,6 +26,7 @@ struct MoonfinLibraryShell: View {
     @State private var selectedTab: DestinationTab
     @State private var initialFederatedItem: MediaItem?
     @State private var initialFederatedGenre: GenreCategory?
+    @State private var initialFederatedPlayback: NativeMediaBarActivation.Intent?
     @State private var notifiedLibraryItem: NotifiedLibraryItem?
     @Environment(\.scenePhase) private var scenePhase
     #if os(iOS)
@@ -142,8 +143,9 @@ struct MoonfinLibraryShell: View {
         self.demo = demo
         _catalog = State(initialValue: session.map(CatalogModel.init(session:)) ?? CatalogModel.demo())
         let hit = accounts.federatedSearchDestination
-        let item = hit?.session.accountID == session?.accountID ? hit?.item : nil
+        let item = hit?.session == session ? hit?.item : nil
         _initialFederatedItem = State(initialValue: item)
+        _initialFederatedPlayback = State(initialValue: session.flatMap { accounts.federatedHomePlaybackIntent(for: $0) })
         let foreignGenre = accounts.federatedGenreDestination
         let genre = foreignGenre?.session.accountID == session?.accountID ? foreignGenre?.genre : nil
         _initialFederatedGenre = State(initialValue: genre)
@@ -213,6 +215,7 @@ struct MoonfinLibraryShell: View {
             .onChange(of: kidsModePolicy.enabled) { _, enabled in
                 initialFederatedItem = nil
                 initialFederatedGenre = nil
+                initialFederatedPlayback = nil
                 afterQuickLook = nil
                 quickLook = nil
                 selectedTab = .home
@@ -530,7 +533,7 @@ struct MoonfinLibraryShell: View {
         TabView(selection: $selectedTab) {
             Tab("Home", systemImage: "house", value: DestinationTab.home) {
                 CatalogNavigation(initialItem: selectedTab == .home ? initialFederatedItem : nil,
-                                  initialGenre: initialFederatedGenre, genreCatalog: catalog,
+                                  initialGenre: initialFederatedGenre, initialPlayback: initialFederatedPlayback, genreCatalog: catalog,
                                   initialDetailStyle: preferredDetailStyle,
                                   detail: detail, remote: homeRemote, remoteEnabled: remoteControlActive) { open in
                     HomeView(catalog: catalog, accounts: accounts,
@@ -570,6 +573,7 @@ struct MoonfinLibraryShell: View {
                     if selectedTab == .home {
                         initialFederatedItem = nil
                         initialFederatedGenre = nil
+                        initialFederatedPlayback = nil
                     }
                 }
             }
@@ -1152,7 +1156,8 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
     let canOpenNotifiedItem: (NotifiedLibraryItem) -> Bool
     let content: (@escaping (MediaItem) -> Void) -> Content
 
-    init(initialItem: MediaItem? = nil, initialGenre: GenreCategory? = nil, genreCatalog: CatalogModel? = nil,
+    init(initialItem: MediaItem? = nil, initialGenre: GenreCategory? = nil,
+         initialPlayback: NativeMediaBarActivation.Intent? = nil, genreCatalog: CatalogModel? = nil,
          initialDetailStyle: NativeDetailStyle,
          detail: @escaping (MediaItem, @escaping (MediaItem) -> Void) -> Detail,
          remote: RemoteCatalogFocus? = nil, remoteEnabled: Bool = false,
@@ -1167,8 +1172,10 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
         self.canOpenNotifiedItem = canOpenNotifiedItem
         self.content = content
         var path = NavigationPath()
-        let preview = initialItem.flatMap { initialDetailStyle.opensQuickLook(for: $0.type) ? $0 : nil }
-        if preview == nil, let initialItem { path.append(initialItem) }
+        let preview = initialPlayback == nil
+            ? initialItem.flatMap { initialDetailStyle.opensQuickLook(for: $0.type) ? $0 : nil } : nil
+        if let initialPlayback { path.append(initialPlayback) }
+        else if preview == nil, let initialItem { path.append(initialItem) }
         if let initialGenre { path.append(initialGenre) }
         _path = State(initialValue: path)
         _initialQuickLook = State(initialValue: preview)

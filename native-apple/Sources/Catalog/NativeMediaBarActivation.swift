@@ -31,12 +31,15 @@ enum NativeMediaBarActivation {
         let item: MediaItem
         let accountID: String
         private let source: Source
+        private let authorizes: @MainActor () -> Bool
         private var consumed = false
 
-        init(item: MediaItem, accountID: String, source: Source = .featured) {
+        init(item: MediaItem, accountID: String, source: Source = .featured,
+             authorizes: @escaping @MainActor () -> Bool = { true }) {
             self.item = item
             self.accountID = accountID
             self.source = source
+            self.authorizes = authorizes
         }
 
         nonisolated static func == (lhs: Intent, rhs: Intent) -> Bool { lhs.identity == rhs.identity }
@@ -44,11 +47,11 @@ enum NativeMediaBarActivation {
         nonisolated func hash(into hasher: inout Hasher) { hasher.combine(identity) }
 
         func eligible(policy: KidsModePolicy) -> Bool {
-            NativeMediaBarActivation.allowsPlayback(item, source: source, policy: policy)
+            authorizes() && NativeMediaBarActivation.allowsPlayback(item, source: source, policy: policy)
         }
 
         func take(authorized candidate: MediaItem, accountID: String, policy: KidsModePolicy) -> Bool {
-            guard !consumed, self.accountID == accountID, candidate.id == item.id, candidate.type == item.type,
+            guard !consumed, authorizes(), self.accountID == accountID, candidate.id == item.id, candidate.type == item.type,
                   NativeMediaBarActivation.allowsPlayback(candidate, source: source, policy: policy) else { return false }
             consumed = true
             return true

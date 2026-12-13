@@ -156,7 +156,7 @@ struct HomeView: View {
     @State private var federatedNextUp: (sources: [ServerSession], snapshot: FederatedHomeActivity.Snapshot)?
     @State private var recentShelves: [RecentHomeSection: (request: FederatedLatestLoad, rows: [FederatedHomeLatest.Row])] = [:]
     @State private var federatedLatestPages: [String: FederatedLatestPage] = [:]
-    @State private var foreignActivitySelection: FederatedSearch.Hit?
+    @State private var foreignActivitySelection: FederatedSearch.TitleSelection?
     @State private var genreResult: (GenreLoad, FederatedHomeGenres.Snapshot)?
     @State private var genrePage: Task<Void, Never>?
     @State private var studioResult: (StudioLoad, [HomeStudioShelf.Card])?
@@ -235,9 +235,13 @@ struct HomeView: View {
         !kidsModePolicy.enabled && layout.mergesContinueWatchingAndNextUp(accountID: accountID)
     }
 
-    private var allowsLocalActivityAction: Bool {
+    private var allowsActivityAction: Bool {
         guard let session = catalog.server?.session, accounts.active == session, !kidsModePolicy.enabled else { return false }
-        return federatedActivitySources.isEmpty
+        return true
+    }
+
+    private var playsActivityOnSelect: Bool {
+        allowsActivityAction && layout.activityDefaultAction(accountID: accountID) == .play
     }
 
     private var localNextUpWindow: HomeNextUpWindow {
@@ -822,7 +826,8 @@ struct HomeView: View {
                                 FederatedHomeActivityShelf(
                                     title: mergesActivity ? "Continue Watching & Next Up" : isResume ? "Continue Watching" : "Next Up",
                                     identifier: isResume ? "home.federated-resume" : "home.federated-next-up",
-                                    hits: hits, catalog: catalog, open: openFederatedHomeHit,
+                                    hits: hits, catalog: catalog, open: playsActivityOnSelect ? playFederatedActivityItem : openFederatedHomeHit,
+                                    openDetails: playsActivityOnSelect ? openFederatedActivityDetails : nil,
                                     hide: isResume ? hide : nil, canHideFromContinueWatching: canHideFromContinueWatching,
                                     rowStyle: rowStyle, imageType: rowImageType(row)
                                 )
@@ -908,7 +913,7 @@ struct HomeView: View {
             HomeLayoutEditor(accountID: accountID, rows: availableRows, customCatalog: catalog,
                              includesReleaseOptions: calendarAvailability != nil, externalRowsFeature: externalRowsFeature,
                              includesLatestOptions: catalog.server != nil, includesSeasonalOptions: includesSeasonalOptions,
-                             includesActivityMerge: true, includesActivityAction: allowsLocalActivityAction,
+                             includesActivityMerge: true, includesActivityAction: allowsActivityAction,
                              imageTypeRows: imageTypeRows, allowsRowImageSync: homeSettingsSyncContext != nil,
                              retryRowImageSync: { rowImageSyncRetry += 1 },
                              allowsSeasonalSync: homeSettingsSyncContext != nil, retrySeasonalSync: { seasonalSyncRetry += 1 },
@@ -1170,8 +1175,7 @@ struct HomeView: View {
 
     private func catalogShelf(_ shelf: CatalogModel.Shelf, row: String) -> some View {
         let paging = row == HomeLayout.resume ? currentActivityPaging : nil
-        let playsOnSelect = (row == HomeLayout.resume || row == HomeLayout.nextUp)
-            && allowsLocalActivityAction && layout.activityDefaultAction(accountID: accountID) == .play
+        let playsOnSelect = (row == HomeLayout.resume || row == HomeLayout.nextUp) && playsActivityOnSelect
         return MediaShelf(
             catalog: catalog, shelf: shelf, open: playsOnSelect ? playActivityItem : open,
             openDetails: playsOnSelect ? openActivityDetails : nil,
@@ -1186,7 +1190,7 @@ struct HomeView: View {
     }
 
     private func playActivityItem(_ item: MediaItem) {
-        guard allowsLocalActivityAction else { return }
+        guard allowsActivityAction else { return }
         let resolved = catalog.resolved(item)
         if let catalogPlayFromHome, let playable = NativeMediaBarActivation.activityPlayableItem(resolved, policy: kidsModePolicy) {
             catalogPlayFromHome(.init(item: playable, accountID: accountID, source: .activity))
@@ -1196,7 +1200,7 @@ struct HomeView: View {
     }
 
     private func openActivityDetails(_ item: MediaItem) {
-        guard allowsLocalActivityAction else { return }
+        guard allowsActivityAction else { return }
         let resolved = catalog.resolved(item)
         if let catalogOpenFullDetails { catalogOpenFullDetails(resolved) }
         else { open(resolved) }
@@ -1256,7 +1260,26 @@ struct HomeView: View {
         if !kidsModePolicy.enabled, hit.session == catalog.server?.session, hit.session == accounts.active {
             open(catalog.resolved(hit.item))
         } else if federatedActivitySources.contains(hit.session) {
-            foreignActivitySelection = hit
+            foreignActivitySelection = accounts.federatedTitleSelection(hit)
+        }
+    }
+
+    private func playFederatedActivityItem(_ hit: FederatedSearch.Hit) {
+        guard playsActivityOnSelect, federatedActivitySources.contains(hit.session) else { return }
+        if hit.session == catalog.server?.session {
+            playActivityItem(hit.item)
+        } else if NativeMediaBarActivation.activityPlayableItem(hit.item, policy: kidsModePolicy) != nil {
+            foreignActivitySelection = accounts.federatedTitleSelection(hit, playsOnOpen: true)
+        } else {
+            openFederatedHomeHit(hit)
+        }
+    }
+
+    private func openFederatedActivityDetails(_ hit: FederatedSearch.Hit) {
+        if hit.session == catalog.server?.session {
+            openActivityDetails(hit.item)
+        } else {
+            openFederatedHomeHit(hit)
         }
     }
 

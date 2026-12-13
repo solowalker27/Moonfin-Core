@@ -23,7 +23,7 @@ struct FederatedLibraryBrowseView: View {
     @State private var pageRequest = 0
     @State private var retryRequest = 0
     @State private var search = ""
-    @State private var foreignSelection: FederatedSearch.Hit?
+    @State private var foreignSelection: FederatedSearch.TitleSelection?
     @State private var facetOptions = LibraryBrowseFacetOptions()
     @State private var showsAlphabetPicker = false
     @State private var pendingJump: JumpRequest?
@@ -367,7 +367,7 @@ struct FederatedLibraryBrowseView: View {
         if hit.session == catalog.server?.session {
             open(hit.item)
         } else {
-            foreignSelection = hit
+            foreignSelection = accounts.federatedTitleSelection(hit)
         }
     }
 
