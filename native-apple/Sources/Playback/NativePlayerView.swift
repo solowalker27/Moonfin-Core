@@ -32,6 +32,7 @@ struct NativePlayerView: View {
     @State private var hasTappedVideoSurface = false
     @Environment(Accounts.self) private var castAccounts: Accounts?
     @State private var googleCastSelection: GoogleCastCoordinator.Selection?
+    @State private var castingSelection: GoogleCastCoordinator.Selection?
     #endif
     @State private var cinemaSkipHidden = false
     @State private var cinemaSkipReveal = UUID()
@@ -422,16 +423,11 @@ struct NativePlayerView: View {
         }
         .preferredColorScheme(.dark)
         #if os(iOS)
-        let playerPresentation = content
+        let localPlayerPresentation = content
             .focusable(interactions: .edit)
             .focused($playerKeyboardFocused)
             .focusEffectDisabled()
             .playbackChromeAutoHide($actionChrome, while: canHidePlayerActions)
-            .onReceive(session.player.publisher(for: \.timeControlStatus).removeDuplicates().receive(on: RunLoop.main)) { status in
-                guard usesPictureInPictureSurface else { return }
-                if transportStatus == .paused || status == .paused { actionChrome.reveal() }
-                transportStatus = status
-            }
             .onChange(of: keepsPlayerActionsVisible) { _, keepsVisible in
                 if keepsVisible { actionChrome.reveal() }
             }
@@ -447,6 +443,24 @@ struct NativePlayerView: View {
                 if !loading, keyboardAvailable { restorePlaybackKeyboardFocus() }
             }
             .onKeyPress(phases: [.down, .repeat], action: handleKeyboard)
+        let playerPresentation = ZStack {
+            if let castReceiver { castingCover(castReceiver) }
+            else { localPlayerPresentation }
+        }
+            .onReceive(session.player.publisher(for: \.timeControlStatus).removeDuplicates().receive(on: RunLoop.main)) { status in
+                guard usesPictureInPictureSurface else { return }
+                if castReceiver != nil, status != .paused {
+                    session.player.pause()
+                    return
+                }
+                if transportStatus == .paused || status == .paused { actionChrome.reveal() }
+                transportStatus = status
+            }
+            .task(id: castingSelection) {
+                guard let owner = castingSelection, let controller = GoogleCastCoordinator.shared else { return }
+                await controller.observePlayback(for: owner, isCurrent: { authorizesGoogleCast(owner) })
+                if !Task.isCancelled, castingSelection == owner { castingSelection = nil }
+            }
         #else
         let playerPresentation = content.onExitCommand {
             if showsPrimarySubtitleDelay { showsPrimarySubtitleDelay = false }
@@ -457,7 +471,10 @@ struct NativePlayerView: View {
         let castPresentation = playerPresentation.sheet(item: $googleCastSelection) { selection in
             if let controller = GoogleCastCoordinator.shared {
                 GoogleCastControls(controller: controller, owner: selection, input: { session.googleCastInput },
-                                   isCurrent: { authorizesGoogleCast(selection) }, onCast: { session.player.pause() })
+                                   isCurrent: { authorizesGoogleCast(selection) }, onCast: {
+                    session.player.pause()
+                    castingSelection = selection
+                })
             }
         }
         #else
@@ -523,6 +540,12 @@ struct NativePlayerView: View {
         }
         .task(id: remoteSignal?.id) {
             guard !synchronized, let command = remoteSignal?.command else { return }
+            #if os(iOS)
+            if castReceiver != nil {
+                await applyCastTransport(command)
+                return
+            }
+            #endif
             switch command {
             case .pause, .resume, .toggle: session.applyRemotePlayback(command)
             case .seek(let ticks):
@@ -594,6 +617,31 @@ struct NativePlayerView: View {
     }
 
     #if os(iOS)
+    private var castReceiver: GoogleCastReceiver? {
+        guard let owner = castingSelection, authorizesGoogleCast(owner) else { return nil }
+        return GoogleCastCoordinator.shared?.receiver(for: owner)
+    }
+
+    private func castingCover(_ receiver: GoogleCastReceiver) -> some View {
+        VStack(spacing: 16) {
+            Image(systemName: "tv")
+                .font(.largeTitle)
+                .accessibilityHidden(true)
+            Text("Casting to \(receiver.name)")
+                .font(.title2.bold())
+                .accessibilityIdentifier("cast.cover.receiver")
+            Text(session.request.title).foregroundStyle(.secondary)
+            Button("Chromecast Controls", systemImage: "slider.horizontal.3", action: chooseGoogleCastReceiver)
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("cast.cover.controls")
+        }
+        .multilineTextAlignment(.center)
+        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black.ignoresSafeArea())
+        .foregroundStyle(.white)
+    }
+
     private var offersGoogleCast: Bool {
         guard GoogleCastCoordinator.shared != nil, !synchronized, !hasCompatibilityPlayback,
               !kidsModePolicy.enabled, session.offersGoogleCast,
@@ -602,6 +650,10 @@ struct NativePlayerView: View {
     }
 
     private func chooseGoogleCastReceiver() {
+        if let owner = castingSelection, castReceiver != nil {
+            googleCastSelection = owner
+            return
+        }
         guard offersGoogleCast, let accounts = castAccounts, let account = accounts.active else { return }
         googleCastSelection = .init(accountID: account.accountID, itemID: session.request.itemID,
                                     revision: accounts.activeProfileRevision)
@@ -612,6 +664,20 @@ struct NativePlayerView: View {
         return !accounts.kidsMode.isEnabled && !synchronized && !hasCompatibilityPlayback
             && accounts.activeProfileRevision == selection.revision && account.accountID == selection.accountID
             && session.request.itemID == selection.itemID && session.request.belongsToGoogleCastProfile(account)
+    }
+
+    private func applyCastTransport(_ command: RemoteReceiverEvent.Transport) async {
+        guard let owner = castingSelection, let controller = GoogleCastCoordinator.shared else { return }
+        let action: GoogleCastCommand
+        switch command {
+        case .pause: action = .pause
+        case .resume: action = .play
+        case .toggle: action = controller.progress.playing ? .pause : .play
+        case .seek(let ticks): action = .seek(Double(ticks) / 10_000_000)
+        case .skip(let direction): action = .seek(controller.progress.position + playbackSkips.offset(for: direction))
+        case .previous, .next, .stop: return
+        }
+        await controller.command(action, owner: owner, isCurrent: { authorizesGoogleCast(owner) })
     }
     #endif
 
@@ -791,7 +857,7 @@ struct NativePlayerView: View {
     }
 
     private var keyboardAvailable: Bool {
-        allowsKeyboardInput && !voiceOverEnabled && !showsNavigation && !showsPlaybackInformation && !showsAudiobookControls
+        castReceiver == nil && allowsKeyboardInput && !voiceOverEnabled && !showsNavigation && !showsPlaybackInformation && !showsAudiobookControls
             && !showsLiveChannels && !showsLiveGuide && channelSwitch == nil && channelError == nil
             && session.prompt == nil && session.subtitleError == nil && syncPlay?.coordinator.error == nil
     }

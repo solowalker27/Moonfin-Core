@@ -21,7 +21,8 @@ class Fixture(SHARED["Fixture"]):
         if route.path == "/fixture/cast-receipt":
             with self.server.lock:
                 return self.data({"castNegotiations": self.server.negotiations, "loads": self.server.loads,
-                                  "commands": self.server.commands, "sound": self.server.sound})
+                                  "commands": self.server.commands, "sound": self.server.sound,
+                                  "playbackReports": self.server.playback_reports})
         query = parse_qs(route.query)
         if route.path == f"/Videos/{ITEM}/stream" and query.get("PlaySessionId") == [CAST_SESSION]:
             if (query.get("api_key") != [TOKEN] or query.get("MediaSourceId") != [SOURCE]
@@ -34,9 +35,20 @@ class Fixture(SHARED["Fixture"]):
 
     def do_POST(self):
         path = urlsplit(self.path).path
-        if path not in (f"/Items/{ITEM}/PlaybackInfo", "/fixture/cast-load", "/fixture/cast-command"):
+        report_events = {"/Sessions/Playing": "start", "/Sessions/Playing/Progress": "progress", "/Sessions/Playing/Stopped": "stop"}
+        if path not in (f"/Items/{ITEM}/PlaybackInfo", "/fixture/cast-load", "/fixture/cast-command") and path not in report_events:
             return super().do_POST()
         payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or "{}")
+        if path in report_events:
+            if not self.authorized():
+                return self.reply(401)
+            if (payload.get("ItemId") != ITEM or payload.get("MediaSourceId") != SOURCE
+                    or not isinstance(payload.get("PlaySessionId"), str) or type(payload.get("IsPaused")) is not bool):
+                return self.reply(422)
+            with self.server.lock:
+                self.server.playback_reports.append({"session": payload["PlaySessionId"], "event": report_events[path],
+                                                     "paused": payload["IsPaused"]})
+            return self.reply(204)
         if path == f"/Items/{ITEM}/PlaybackInfo":
             if not self.authorized():
                 return self.reply(401)
@@ -97,6 +109,7 @@ if __name__ == "__main__":
             server.loads = []
             server.commands = []
             server.sound = []
+            server.playback_reports = []
             server.stopped = False
             print(f"MOONFIN_CHROMECAST_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
             server.serve_forever()

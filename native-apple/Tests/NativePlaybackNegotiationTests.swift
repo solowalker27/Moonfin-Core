@@ -200,7 +200,7 @@ final class NativePlaybackNegotiationTests: XCTestCase {
     @MainActor
     func testChromecastSoundTargetsOnlyTheActiveReceiverAndPlaybackOwner() async throws {
         let server = fixture(source: .init(directPlay: true), accountID: "cast-profile")
-        let receiver = GoogleCastSoundFixture()
+        let receiver = GoogleCastAdapterFixture()
         let coordinator = GoogleCastCoordinator(adapter: receiver, serverFactory: { _, _ in server })
         let owner = GoogleCastCoordinator.Selection(accountID: "cast-profile", itemID: server.request.itemID, revision: UUID())
         let started = await coordinator.start(receiver.receivers[0], request: server.request, time: 12, owner: owner, isCurrent: { true })
@@ -226,7 +226,36 @@ final class NativePlaybackNegotiationTests: XCTestCase {
         XCTAssertEqual(receiver.commands, [.volume(1), .mute(true)])
     }
 
-    @MainActor private final class GoogleCastSoundFixture: GoogleCastSessionAdapter {
+    @MainActor
+    func testCastReceiverDepartureReleasesOnlyTheOwnedPlan() async throws {
+        let events = Events()
+        let server = fixture(source: .init(encodePath: "/Videos/library-film/main.m3u8?VideoCodec=h264&AudioCodec=aac"),
+                             events: events, accountID: "cast-profile")
+        let receiver = GoogleCastAdapterFixture()
+        let coordinator = GoogleCastCoordinator(adapter: receiver, serverFactory: { _, _ in server })
+        let owner = GoogleCastCoordinator.Selection(accountID: "cast-profile", itemID: server.request.itemID, revision: UUID())
+        let started = await coordinator.start(receiver.receivers[0], request: server.request, time: 12, owner: owner, isCurrent: { true })
+        XCTAssertTrue(started)
+        receiver.connectedReceiverID = "replacement-receiver"
+
+        let staleOwner = GoogleCastCoordinator.Selection(accountID: owner.accountID, itemID: owner.itemID, revision: UUID())
+        await coordinator.observePlayback(for: staleOwner, isCurrent: { true })
+        await coordinator.observePlayback(for: owner, isCurrent: { false })
+        XCTAssertNotNil(coordinator.receiver(for: owner))
+        let beforeDeparture = await events.releases
+        XCTAssertTrue(beforeDeparture.isEmpty)
+
+        await coordinator.observePlayback(for: owner, isCurrent: { true })
+        await coordinator.observePlayback(for: owner, isCurrent: { true })
+        XCTAssertNil(coordinator.receiver(for: owner))
+        XCTAssertTrue(receiver.commands.isEmpty)
+        let releases = await events.releases
+        XCTAssertEqual(releases, ["signed-session"])
+        let reports = await events.reports
+        XCTAssertTrue(reports.isEmpty)
+    }
+
+    @MainActor private final class GoogleCastAdapterFixture: GoogleCastSessionAdapter {
         let receivers = [GoogleCastReceiver(id: "first-receiver", name: "First Receiver", model: nil)]
         var connectedReceiverID: String?
         var progress: GoogleCastProgress?

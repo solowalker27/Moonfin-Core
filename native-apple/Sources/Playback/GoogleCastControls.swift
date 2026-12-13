@@ -52,6 +52,7 @@ enum GoogleCastCommand: Equatable, Sendable {
     }
 
     private struct Active {
+        let id = UUID()
         let owner: Selection
         let receiver: GoogleCastReceiver
         let server: PlaybackServer
@@ -99,15 +100,26 @@ enum GoogleCastCommand: Equatable, Sendable {
         defer { adapter.endDiscovery() }
         while !Task.isCancelled, isCurrent() {
             receivers = adapter.receivers
-            if !busy, let active {
-                if adapter.connectedReceiverID != active.receiver.id {
-                    self.active = nil
-                    await active.server.release(active.playback.stream)
-                } else if let current = adapter.progress {
-                    progress = current
-                }
-            }
+            if let active { await refreshPlayback(active) }
             do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+        }
+    }
+
+    func observePlayback(for owner: Selection, isCurrent: @escaping @MainActor () -> Bool) async {
+        while !Task.isCancelled, isCurrent(), let active, active.owner == owner {
+            await refreshPlayback(active)
+            guard self.active?.owner == owner else { return }
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+        }
+    }
+
+    private func refreshPlayback(_ active: Active) async {
+        guard !busy, self.active?.id == active.id else { return }
+        if adapter.connectedReceiverID != active.receiver.id {
+            self.active = nil
+            await active.server.release(active.playback.stream)
+        } else if let current = adapter.progress {
+            progress = current
         }
     }
 
