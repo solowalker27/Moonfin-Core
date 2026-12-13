@@ -86,6 +86,27 @@ final class PlaybackTests: XCTestCase {
         XCTAssertFalse(timeline.resolve(playerTime: 19).isMuted)
     }
 
+    func testPartTimelineKeepsTheExactPlayerSampleUnlessTheEditMovesIt() throws {
+        let localSample = 0.200112
+        let offset: Double = 20
+        let unedited = PlaybackTimeline(policy: nil, offset: offset, duration: 44).resolve(playerTime: localSample)
+        XCTAssertEqual(unedited.mediaTime, offset + localSample)
+        XCTAssertEqual(unedited.playerTime, localSample)
+        XCTAssertFalse(unedited.isMuted)
+
+        let policy = try EdlPlaybackPolicy.parse("20.1 20.3 mute\n22 23 cut")
+        let timeline = PlaybackTimeline(policy: policy, offset: offset, duration: 44)
+        let muted = timeline.resolve(playerTime: localSample)
+        XCTAssertTrue(muted.isMuted)
+        XCTAssertEqual(muted.playerTime, localSample)
+
+        let skip = timeline.resolve(playerTime: 2.25)
+        XCTAssertEqual(skip.mediaTime, 23)
+        XCTAssertEqual(skip.playerTime, 3)
+        XCTAssertFalse(skip.isMuted)
+        XCTAssertTrue(timeline.resolve(playerTime: 24).isFinished)
+    }
+
     func testARequestedPositionInsideACutCanLandInAMute() throws {
         let policy = try EdlPlaybackPolicy.parse("0 4 cut\n4 8 commercial\n8 10 mute")
         let timeline = PlaybackTimeline(policy: policy)

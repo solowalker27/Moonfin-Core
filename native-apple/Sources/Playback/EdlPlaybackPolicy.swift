@@ -138,6 +138,11 @@ struct PlaybackTimeline {
     }
 
     func resolve(playerTime: Double) -> Position {
-        resolve(mediaTime: playerTime + offset)
+        let mediaTime = playerTime + offset
+        let position = resolve(mediaTime: mediaTime)
+        guard position.mediaTime == mediaTime else { return position }
+        // An offset round trip can round an unchanged player sample forward.
+        return Position(mediaTime: mediaTime, playerTime: max(0, playerTime), isMuted: position.isMuted,
+                        isFinished: position.isFinished)
     }
 }
