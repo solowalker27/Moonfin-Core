@@ -2092,6 +2092,152 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testEmbyTranscodingSavesProviderFieldsAndRetainsUnknownChoices() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_ENCODING_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated Emby or Jellyfin encoding fixture.")
+        }
+        struct Receipt: Decodable {
+            struct Payload: Decodable {
+                struct Future: Decodable { let generation: Int }
+                struct Codec: Decodable {
+                    let id: String
+                    let priority: Int
+
+                    enum CodingKeys: String, CodingKey { case id = "CodecId", priority = "Priority" }
+                }
+                let hevc: Bool
+                let jellyfinCanary: Bool
+                let throttle: Bool
+                let subtitleExtraction: Bool?
+                let fontExtraction: Bool?
+                let downmixBoost: Double
+                let maximumWidth: Int
+                let hardwareMode: Int
+                let codecs: [Codec]
+                let future: Future
+
+                enum CodingKeys: String, CodingKey {
+                    case hevc = "EnableHevcEncoding", jellyfinCanary = "AllowHevcEncoding", throttle = "EnableThrottling"
+                    case subtitleExtraction = "EnableSubtitleExtraction", fontExtraction = "EnableOnTheFlyAttachmentExtraction"
+                    case downmixBoost = "DownMixAudioBoost", maximumWidth = "TranscodingMaxWidth"
+                    case hardwareMode = "HardwareAccelerationMode", codecs = "CodecConfigurations", future = "Future"
+                }
+            }
+
+            let reads: Int
+            let posts: [Payload]
+            let rejected: [String]
+            let otherWrites: [AdministrationMediaSummaryUITests.Receipt.Write]
+        }
+        func call(_ command: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("encoding-fixture/\(command)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> Receipt {
+            try JSONDecoder().decode(Receipt.self, from: try await call("state"))
+        }
+
+        let emby = fixture.path.hasSuffix("/emby")
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        if emby {
+            tap(app.buttons["login.type"], in: app)
+            tap(app.buttons["Emby"].firstMatch, in: app)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        let embyLink = app.buttons["admin.emby.encoding.open"].firstMatch
+        let jellyfinLink = app.buttons["admin.encoding.open"].firstMatch
+        let link = emby ? embyLink : jellyfinLink
+        for _ in 0..<5 where !link.exists { app.swipeUp() }
+        guard link.waitForExistence(timeout: 6) else {
+            return XCTFail(emby ? "Server Administration should offer Emby Transcoding settings."
+                                : "Server Administration should offer Jellyfin Transcoding settings.")
+        }
+        if emby {
+            XCTAssertFalse(jellyfinLink.exists)
+        } else {
+            XCTAssertFalse(embyLink.exists)
+        }
+        tap(link, in: app)
+        XCTAssertTrue(app.navigationBars["Transcoding"].waitForExistence(timeout: 10))
+        let embyHevc = app.switches["admin.emby.encoding.field.EnableHevcEncoding"].firstMatch
+        let jellyfinHevc = app.switches["admin.encoding.field.AllowHevcEncoding"].firstMatch
+        let maxWidth = app.descendants(matching: .any)["admin.emby.encoding.field.TranscodingMaxWidth"].firstMatch
+        let boost = app.textFields["admin.emby.encoding.field.DownMixAudioBoost"].firstMatch
+        let save = app.buttons["admin.emby.encoding.save"].firstMatch
+        if !emby {
+            XCTAssertTrue(jellyfinHevc.waitForExistence(timeout: 10))
+            XCTAssertFalse(embyHevc.exists || maxWidth.exists || boost.exists || save.exists)
+            let untouched = try await state()
+            XCTAssertEqual(untouched.reads, 1)
+            XCTAssertTrue(untouched.posts.isEmpty && untouched.rejected.isEmpty)
+            return
+        }
+        XCTAssertTrue(embyHevc.waitForExistence(timeout: 10))
+        XCTAssertFalse(jellyfinHevc.exists)
+        XCTAssertEqual(embyHevc.value as? String, "0")
+        XCTAssertEqual(boost.value as? String, "2")
+        XCTAssertTrue(maxWidth.label.contains("2560") || maxWidth.value as? String == "2560")
+        XCTAssertFalse(save.isEnabled)
+        tap(embyHevc.switches.firstMatch, in: app)
+        XCTAssertEqual(embyHevc.value as? String, "1")
+        let throttle = app.switches["admin.emby.encoding.field.EnableThrottling"].firstMatch
+        tap(throttle.switches.firstMatch, in: app)
+        XCTAssertEqual(throttle.value as? String, "1")
+        boost.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5)).tap()
+        boost.typeText(XCUIKeyboardKey.delete.rawValue + "0.7")
+        XCTAssertEqual(boost.value as? String, "0.7")
+        let draft = try await state()
+        XCTAssertEqual(draft.reads, 1)
+        XCTAssertTrue(draft.posts.isEmpty)
+        _ = try await call("concurrent")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Transcoding Settings Saved"].waitForExistence(timeout: 10))
+        XCTAssertFalse(save.isEnabled)
+        let saved = try await state()
+        let payload = try XCTUnwrap(saved.posts.first)
+        XCTAssertEqual(saved.reads, 2)
+        XCTAssertEqual(saved.posts.count, 1)
+        XCTAssertTrue(payload.hevc && payload.jellyfinCanary && payload.throttle)
+        XCTAssertEqual(payload.downmixBoost, 0.7)
+        XCTAssertEqual(payload.maximumWidth, 2560)
+        XCTAssertNil(payload.subtitleExtraction)
+        XCTAssertNil(payload.fontExtraction)
+        XCTAssertEqual(payload.hardwareMode, 2)
+        XCTAssertEqual(payload.codecs.first?.id, "existing-encoder")
+        XCTAssertEqual(payload.codecs.first?.priority, 9)
+        XCTAssertEqual(payload.future.generation, 2)
+
+        tap(maxWidth, in: app)
+        tap(app.buttons["1080p"].firstMatch, in: app)
+        let beforeResolutionSave = try await state()
+        XCTAssertEqual(beforeResolutionSave.posts.count, 1)
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Transcoding Settings Saved"].waitForExistence(timeout: 10))
+        XCTAssertFalse(save.isEnabled)
+        let afterResolutionSave = try await state()
+        XCTAssertEqual(afterResolutionSave.posts.count, 2)
+        XCTAssertEqual(afterResolutionSave.posts.last?.maximumWidth, 1920)
+
+        tap(embyHevc.switches.firstMatch, in: app)
+        _ = try await call("revoke")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        XCTAssertFalse(embyHevc.exists)
+        let revoked = try await state()
+        XCTAssertEqual(revoked.reads, afterResolutionSave.reads)
+        XCTAssertEqual(revoked.posts.count, afterResolutionSave.posts.count)
+        XCTAssertTrue(revoked.rejected.isEmpty && revoked.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testJellyfinVideoEncodingSavesOnlyExplicitFieldsOverFreshConfiguration() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_ENCODING_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {

@@ -1581,6 +1581,130 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testEmbyTranscodingSendsTypedKnownFieldsAndKeepsExactNamedConfiguration() async throws {
+        let path = "/media/System/Configuration/encoding"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .emby) { request in
+            XCTAssertNil(request.url?.query)
+            if request.httpMethod == "GET" { try Self.assertReadRequest(request) }
+            let paths = await trace.record(request)
+            switch request.url?.path {
+            case "/media/Users/current": return Self.adminPolicy
+            case path where request.httpMethod == "GET":
+                let readCount = paths.filter { $0 == "GET \(path)" }.count
+                let values: [String: Any] = [
+                    "EnableHevcEncoding": false,
+                    "AllowHevcEncoding": true,
+                    "EnableThrottling": false,
+                    "TranscodingMaxWidth": 2560,
+                    "DownMixAudioBoost": 2,
+                    "CodecConfigurations": [["CodecId": "encoder", "Priority": readCount == 1 ? 7 : 9]],
+                    "HardwareAccelerationMode": 2,
+                    "Future": ["items": [NSNull(), "preserved"]],
+                ]
+                return try JSONSerialization.data(withJSONObject: values)
+            case path where request.httpMethod == "POST":
+                XCTAssertEqual(request.cachePolicy, .reloadIgnoringLocalCacheData)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("authenticated-token") == true)
+                return Data()
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+
+        let original = try await client.encodingConfiguration(for: .emby)
+        XCTAssertEqual(original.text(.maximumWidth), "2560")
+        XCTAssertEqual(original.text(.downmixBoost), "2")
+        XCTAssertEqual(original.text(.embyHevc), "false")
+        XCTAssertEqual(AdministrationEncodingField.clampedDownmix(""), 1)
+        XCTAssertEqual(AdministrationEncodingField.clampedDownmix("NaN"), 1)
+        XCTAssertEqual(AdministrationEncodingField.clampedDownmix("0.4"), 0.5)
+        XCTAssertEqual(AdministrationEncodingField.clampedDownmix("3.1"), 3)
+        XCTAssertEqual(AdministrationEncodingField.clampedDownmix("0,7", decimalSeparator: ","), 0.7)
+        let absent = try AdministrationEncodingConfiguration(accountID: "fixture-account", values: [:], provider: .emby)
+        XCTAssertEqual(absent.text(.maximumWidth), "0")
+        XCTAssertEqual(absent.text(.downmixBoost), "")
+
+        for invalid: [AdministrationEncodingField: AdministrationConfigurationEdit] in [
+            [.hevc: .bool(false)], [.av1: .bool(true)], [.maximumWidth: .integer(2560)],
+            [.downmixBoost: .decimal(.infinity)], [.downmixBoost: .decimal(0.45)], [.downmixBoost: .string("0.7")],
+        ] {
+            do {
+                _ = try await client.saveEncodingConfiguration(invalid, from: original, for: .emby)
+                XCTFail("An unsupported Emby option must never reach the server.")
+            } catch AdministrationConfigurationError.unsupported {}
+        }
+        let beforeSave = await trace.paths
+        XCTAssertEqual(beforeSave, ["GET /media/Users/current", "GET \(path)"])
+        let saved = try await client.saveEncodingConfiguration([
+            .embyHevc: .bool(true), .throttle: .bool(true), .subtitleExtraction: .bool(true), .downmixBoost: .decimal(0.7),
+        ], from: original, for: .emby)
+        XCTAssertEqual(saved.text(.maximumWidth), "2560")
+        XCTAssertEqual(saved.text(.downmixBoost), "0.7")
+        let posts = await trace.posts
+        XCTAssertEqual(posts.count, 1)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(posts.first)) as? [String: Any])
+        XCTAssertEqual(body["EnableHevcEncoding"] as? Bool, true)
+        XCTAssertEqual(body["AllowHevcEncoding"] as? Bool, true)
+        XCTAssertEqual(body["EnableThrottling"] as? Bool, true)
+        XCTAssertEqual(body["EnableSubtitleExtraction"] as? Bool, true)
+        XCTAssertNil(body["EnableOnTheFlyAttachmentExtraction"])
+        XCTAssertEqual(body["TranscodingMaxWidth"] as? Int, 2560)
+        XCTAssertEqual(body["DownMixAudioBoost"] as? Double, 0.7)
+        XCTAssertEqual(body["HardwareAccelerationMode"] as? Int, 2)
+        XCTAssertEqual((body["CodecConfigurations"] as? [[String: Any]])?.first?["Priority"] as? Int, 9)
+        XCTAssertEqual(((body["Future"] as? [String: Any])?["items"] as? [Any])?.count, 2)
+        let paths = await trace.paths
+        XCTAssertEqual(paths, ["GET /media/Users/current", "GET \(path)", "GET /media/Users/current",
+                               "GET \(path)", "GET /media/Users/current", "POST \(path)"])
+    }
+
+    func testEmbyTranscodingRejectsJellyfinConflictsAndScopeLossBeforeWrite() async throws {
+        let path = "/media/System/Configuration/encoding"
+        let jellyfin = makeClient(kind: .jellyfin) { _ in
+            XCTFail("Jellyfin must never request Emby's provider-scoped editor.")
+            throw MediaServerError.invalidResponse
+        }
+        do {
+            _ = try await jellyfin.encodingConfiguration(for: .emby)
+            XCTFail("Emby's encoding fields require an Emby profile.")
+        } catch AdministrationConfigurationError.unsupported {}
+
+        for scenario in ["revoked", "retired", "concurrent"] {
+            let trace = EncodingConfigurationTrace()
+            let scope = await MainActor.run { MediaSummaryScope() }
+            let client = makeClient(kind: .emby) { request in
+                let paths = await trace.record(request)
+                let reads = paths.filter { $0 == "GET \(path)" }.count
+                if request.url?.path == "/media/Users/current" {
+                    if scenario == "revoked", reads == 2 { return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) }
+                    return Self.adminPolicy
+                }
+                XCTAssertEqual(request.url?.path, path)
+                XCTAssertEqual(request.httpMethod, "GET")
+                if reads == 2 {
+                    if scenario == "retired" { await scope.retire() }
+                    if scenario == "concurrent" { return Data(#"{"TranscodingMaxWidth":720}"#.utf8) }
+                }
+                return Data(#"{"TranscodingMaxWidth":2560}"#.utf8)
+            }
+            let original = try await client.encodingConfiguration(for: .emby, isCurrent: { scope.current })
+            do {
+                _ = try await client.saveEncodingConfiguration([.maximumWidth: .integer(1920)], from: original,
+                                                                 for: .emby, isCurrent: { scope.current })
+                XCTFail("Unverified Emby encoding settings must never be posted.")
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertEqual(scenario, "concurrent")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "revoked")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "retired")
+            }
+            let posts = await trace.posts
+            XCTAssertTrue(posts.isEmpty)
+        }
+    }
+
     func testJellyfinVideoEncodingPreservesUnknownOptionalAndConcurrentConfiguration() async throws {
         let path = "/media/System/Configuration/encoding"
         let trace = EncodingConfigurationTrace()

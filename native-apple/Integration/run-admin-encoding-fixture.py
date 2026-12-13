@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serve disposable named Jellyfin encoding settings and an Emby route-policy control."""
+"""Serve disposable named encoding settings for Jellyfin and Emby."""
 
 import argparse
 from copy import deepcopy
@@ -33,10 +33,14 @@ class EncodingFixture:
         path = target.path.removeprefix(self.prefix)
         if path.startswith("/encoding-fixture/"):
             return self.encoding_control(path.rsplit("/", 1)[-1])
+        if path in {"/Encoding/CodecInformation/Video", "/Encoding/FullToneMapOptions"}:
+            with self.lock:
+                self.encoding_rejections.append(f"Unexpected capability read {path}")
+                return self.reply({}, 404)
         if path != ROUTE:
             return super().do_GET()
         with self.lock:
-            if target.query or self.prefix or not self.is_admin() or self.revoked:
+            if target.query or not self.is_admin() or self.revoked:
                 self.encoding_rejections.append(f"Unexpected {self.command} {path}")
                 return self.reply({}, 403)
             type(self).encoding_reads += 1
@@ -48,7 +52,7 @@ class EncodingFixture:
         if path != ROUTE:
             return super().do_POST()
         with self.lock:
-            if (target.query or self.prefix or not self.is_admin() or self.revoked
+            if (target.query or not self.is_admin() or self.revoked
                     or self.headers.get_content_type() != "application/json"):
                 self.encoding_rejections.append(f"Unexpected {self.command} {path}")
                 return self.reply({}, 403)
@@ -64,7 +68,7 @@ class EncodingFixture:
                 return self.reply({"reads": self.encoding_reads, "posts": self.encoding_posts,
                                    "rejected": self.encoding_rejections + self.rejected, "otherWrites": self.writes})
             if command == "concurrent":
-                self.encoding["MaxMuxingQueueSize"] = 4096
+                self.change_other_field()
                 self.encoding["Future"]["generation"] = 2
             elif command == "revoke":
                 type(self).revoked = True
@@ -76,11 +80,24 @@ class EncodingFixture:
 
 
 class JellyfinEncoding(EncodingFixture, BRANDING["JellyfinBrandingFixture"]):
-    pass
+    def change_other_field(self):
+        self.encoding["MaxMuxingQueueSize"] = 4096
 
 
 class EmbyEncoding(EncodingFixture, BRANDING["EmbyBrandingFixture"]):
-    pass
+    encoding = {
+        "EnableHevcEncoding": False,
+        "AllowHevcEncoding": True,
+        "EnableThrottling": False,
+        "DownMixAudioBoost": 2,
+        "TranscodingMaxWidth": 2560,
+        "HardwareAccelerationMode": 2,
+        "CodecConfigurations": [{"CodecId": "existing-encoder", "Priority": 7}],
+        "Future": {"generation": 1, "items": [None, True, "keep"]},
+    }
+
+    def change_other_field(self):
+        self.encoding["CodecConfigurations"][0]["Priority"] = 9
 
 
 if __name__ == "__main__":
