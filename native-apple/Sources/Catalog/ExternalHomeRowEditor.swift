@@ -152,6 +152,10 @@ private struct ExternalHomeRowForm: View {
     @State private var confirmsLinkedSave = false
     @State private var error: String?
     @State private var linkedSaveError: String?
+    @State private var visibilityConfirmation: Bool?
+    @State private var visibilityTask: Task<Void, Never>?
+    @State private var visibilityError: String?
+    @State private var publishedVisibility: Bool?
 
     init(accountID: String, feature: ExternalHomeRowsFeature?, initialKind: ExternalHomeRow.Kind,
          existing: ExternalHomeRow? = nil) {
@@ -165,6 +169,10 @@ private struct ExternalHomeRowForm: View {
         let available = feature?.kinds ?? []
         guard let existing, !available.contains(existing.kind) else { return available }
         return [existing.kind] + available
+    }
+
+    private var visibilityOnDevice: Bool? {
+        existing.map { HomeLayout(data: layoutData).isEnabled(row: $0.chart.homeRowID, accountID: accountID) }
     }
 
     private var ownedReceipt: Data? {
@@ -205,13 +213,14 @@ private struct ExternalHomeRowForm: View {
                 }
                 Toggle("Show User Ratings", isOn: $draft.showsUserRatings)
             }
+            visibilitySection
             if validation != nil { ProgressView("Checking List") }
             if existing != nil {
                 Button("Remove External Row", systemImage: "trash", role: .destructive) { showsRemove = true }
                     .accessibilityIdentifier("home.external-rows.remove")
             }
         }
-        .disabled(validation != nil || !kidsModePolicy.allows(.requests))
+        .disabled(validation != nil || visibilityTask != nil || !kidsModePolicy.allows(.requests))
         .navigationTitle(existing == nil ? "Add External Row" : "Edit External Row")
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
@@ -221,14 +230,18 @@ private struct ExternalHomeRowForm: View {
                     else { validation = Task { await save() } }
                 }
                 .accessibilityIdentifier("home.external-rows.save")
-                .disabled(validation != nil || feature?.kinds.contains(draft.kind) != true || !kidsModePolicy.allows(.requests))
+                .disabled(validation != nil || visibilityTask != nil || feature?.kinds.contains(draft.kind) != true ||
+                          !kidsModePolicy.allows(.requests))
             }
         }
         .onChange(of: draft.kind) { _, _ in
             draft.reference = ""
             draft.username = ""
         }
-        .onDisappear { validation?.cancel() }
+        .onDisappear {
+            validation?.cancel()
+            visibilityTask?.cancel()
+        }
         .alert("Couldn’t Validate Row", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("OK", role: .cancel) { error = nil }
         } message: {
@@ -263,6 +276,70 @@ private struct ExternalHomeRowForm: View {
         }
     }
 
+    @ViewBuilder
+    private var visibilitySection: some View {
+        if ownedReceipt != nil, let enabled = visibilityOnDevice {
+            Section("Visibility") {
+                LabeledContent("On This Device") {
+                    if enabled { Text("Shown on Home") }
+                    else { Text("Hidden from Home") }
+                }
+                Button("Publish Visibility to Moonbase", systemImage: "arrow.up.circle") { visibilityConfirmation = enabled }
+                    .accessibilityIdentifier("home.external-rows.visibility.publish")
+                if visibilityTask != nil {
+                    ProgressView("Publishing Visibility")
+                } else if publishedVisibility == enabled {
+                    Text("Visibility published to Moonbase.").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            .alert("Publish Row Visibility?", isPresented: Binding(get: { visibilityConfirmation != nil }, set: {
+                if !$0 { visibilityConfirmation = nil }
+            }), presenting: visibilityConfirmation) { enabled in
+                Button("Cancel", role: .cancel) {}
+                Button("Publish") { visibilityTask = Task { await publishVisibility(enabled) } }
+            } message: { enabled in
+                if enabled { Text("Show this row in your Moonbase Home profile.") }
+                else { Text("Hide this row in your Moonbase Home profile.") }
+            }
+            .alert("Couldn’t Publish Row Visibility", isPresented: Binding(get: { visibilityError != nil }, set: {
+                if !$0 { visibilityError = nil }
+            })) {
+                Button("OK", role: .cancel) { visibilityError = nil }
+            } message: {
+                Text(visibilityError ?? "")
+            }
+        }
+    }
+
+    private func publishVisibility(_ enabled: Bool) async {
+        defer { visibilityTask = nil }
+        publishedVisibility = nil
+        guard let existing, let feature, let receipt = ownedReceipt, kidsModePolicy.allows(.requests),
+              visibilityOnDevice == enabled else { return }
+        do {
+            let client = MoonbaseHomeSettingsClient(server: feature.client.server, companion: feature.client.companion)
+            let confirmed = try await client.saveLinkedRowVisibility(enabled, row: existing, receipt: receipt) {
+                kidsModePolicy.allows(.requests) && ownedReceipt == receipt && visibilityOnDevice == enabled
+            }
+            guard !Task.isCancelled, kidsModePolicy.allows(.requests), ownedReceipt == receipt,
+                  visibilityOnDevice == enabled else { return }
+            try storeLinkedReceipt(confirmed, for: existing, replacing: existing, feature: feature)
+            publishedVisibility = enabled
+        } catch where !Task.isCancelled && !(error is CancellationError) && feature.isCurrent(in: accounts, accountID: accountID) {
+            visibilityError = error.localizedDescription
+        } catch {}
+    }
+
+    private func storeLinkedReceipt(_ receipt: Data, for row: ExternalHomeRow, replacing existing: ExternalHomeRow,
+                                    feature: ExternalHomeRowsFeature) throws {
+        var layout = HomeLayout(data: layoutData)
+        guard layout.confirmLinkedExternalRow(row, replacing: existing, receipt: receipt, accountID: accountID,
+                                              companionURL: feature.client.companion?.baseURL) else {
+            throw ExternalHomeRow.ValidationError.modified
+        }
+        layoutData = layout.data
+    }
+
     private func save(publishing: Bool = false) async {
         defer { validation = nil }
         guard let feature, feature.kinds.contains(draft.kind), kidsModePolicy.allows(.requests),
@@ -280,12 +357,7 @@ private struct ExternalHomeRowForm: View {
                     kidsModePolicy.allows(.requests) && ownedReceipt == receipt
                 }
                 guard !Task.isCancelled, kidsModePolicy.allows(.requests), ownedReceipt == receipt else { return }
-                var layout = HomeLayout(data: layoutData)
-                guard layout.confirmLinkedExternalRow(row, replacing: existing, receipt: confirmed, accountID: accountID,
-                                                      companionURL: feature.client.companion?.baseURL) else {
-                    throw ExternalHomeRow.ValidationError.modified
-                }
-                layoutData = layout.data
+                try storeLinkedReceipt(confirmed, for: row, replacing: existing, feature: feature)
             } else {
                 var layout = HomeLayout(data: layoutData)
                 guard layout.saveExternalRow(row, replacing: existing, accountID: accountID) else {

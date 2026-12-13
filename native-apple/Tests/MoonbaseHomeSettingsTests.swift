@@ -710,6 +710,136 @@ final class MoonbaseHomeSettingsTests: XCTestCase {
         XCTAssertEqual(writes, 0)
     }
 
+    @MainActor
+    func testLinkedVisibilityPreservesExactSectionShapeAndLocalPreferences() async throws {
+        let data = try envelope(revision: 61)
+        let decoded = try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: data, profile: .mobile).sections)
+        let session = session(.jellyfin)
+        var layout = HomeLayout()
+        XCTAssertEqual(layout.importMoonbaseRows(try decoded.importedRows(owning: decoded), accountID: session.accountID), 1)
+        let owned = try XCTUnwrap(layout.externalRows(accountID: session.accountID).first)
+        let receipt = try XCTUnwrap(layout.ownedExternalRowReceipt(owned.id, accountID: session.accountID))
+        let order = [owned.chart.homeRowID, HomeLayout.featured]
+        layout.move(row: owned.chart.homeRowID, aheadOf: HomeLayout.featured,
+                    defaults: [HomeLayout.featured, owned.chart.homeRowID], accountID: session.accountID)
+        XCTAssertFalse(layout.isEnabled(row: owned.chart.homeRowID, accountID: session.accountID))
+
+        var current = data
+        let profile = try XCTUnwrap(MoonbaseHomeJSON.value("mobile", in: MoonbaseHomeJSON.object(data)) as? [String: Any])
+        let original = try XCTUnwrap(profile["homeSections"] as? [[String: Any]])
+        var expected = original
+        expected[1]["enabled"] = true
+        var writes = 0
+        let settings = MoonbaseHomeSettingsClient(server: MediaServer(session: session), transport: { request in
+            switch request.url?.lastPathComponent {
+            case "Ping":
+                return Data(#"{"installed":true,"settingsSyncEnabled":true}"#.utf8)
+            case "Settings":
+                return current
+            case "mobile" where request.httpMethod == "POST":
+                writes += 1
+                let body = try MoonbaseHomeJSON.object(XCTUnwrap(request.httpBody))
+                let fields = try XCTUnwrap(body["profile"] as? [String: Any])
+                XCTAssertEqual(Set(fields.keys), ["homeSections"])
+                XCTAssertEqual(body["clientId"] as? String, "moonfin-native-apple")
+                XCTAssertEqual(fields["homeSections"] as? [NSDictionary], expected.map { $0 as NSDictionary })
+                current = try JSONSerialization.data(withJSONObject: ["lastUpdated": 61 + writes, "mobile": fields])
+                return Data(#"{"success":true}"#.utf8)
+            default:
+                throw MediaServerError.invalidResponse
+            }
+        })
+
+        let shown = try await settings.saveLinkedRowVisibility(true, row: owned, receipt: receipt) { true }
+        let existing = try await settings.saveLinkedRowVisibility(true, row: owned, receipt: receipt) { true }
+        XCTAssertEqual(shown, existing)
+        XCTAssertEqual(writes, 1)
+        XCTAssertTrue(layout.confirmLinkedExternalRow(owned, replacing: owned, receipt: shown, accountID: session.accountID))
+        XCTAssertEqual(layout.ownedExternalRowReceipt(owned.id, accountID: session.accountID), shown)
+        XCTAssertEqual(layout.externalRows(accountID: session.accountID), [owned])
+        XCTAssertFalse(layout.isEnabled(row: owned.chart.homeRowID, accountID: session.accountID))
+        XCTAssertEqual(layout.rows(defaults: order, accountID: session.accountID), order)
+
+        expected = original
+        let hidden = try await settings.saveLinkedRowVisibility(false, row: owned, receipt: shown) { true }
+        XCTAssertEqual(writes, 2)
+        XCTAssertEqual(hidden, receipt)
+    }
+
+    @MainActor
+    func testLegacyNullVisibilityDefaultsToVisibleAndCanBePublishedAsHidden() async throws {
+        var server = try MoonbaseHomeJSON.object(envelope(revision: 63))
+        var mobile = try XCTUnwrap(server["mobile"] as? [String: Any])
+        var sections = try XCTUnwrap(mobile["homeSections"] as? [[String: Any]])
+        sections[1]["enabled"] = NSNull()
+        mobile["homeSections"] = sections
+        server["mobile"] = mobile
+        var data = try JSONSerialization.data(withJSONObject: server)
+        let decoded = try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: data, profile: .mobile).sections)
+        let owned = try XCTUnwrap(decoded.importedRows(owning: decoded).first)
+        let receipt = try XCTUnwrap(owned.receipt)
+        XCTAssertTrue(owned.enabled)
+
+        var writes = 0
+        let settings = MoonbaseHomeSettingsClient(server: MediaServer(session: session(.jellyfin)), transport: { request in
+            if request.url?.lastPathComponent == "Ping" {
+                return Data(#"{"installed":true,"settingsSyncEnabled":true}"#.utf8)
+            }
+            if request.httpMethod == "POST" {
+                writes += 1
+                let body = try MoonbaseHomeJSON.object(XCTUnwrap(request.httpBody))
+                let profile = try XCTUnwrap(body["profile"] as? [String: Any])
+                let layout = try XCTUnwrap(profile["homeSections"] as? [[String: Any]])
+                XCTAssertEqual(layout[1]["enabled"] as? Bool, false)
+                data = try JSONSerialization.data(withJSONObject: ["lastUpdated": 64, "mobile": profile])
+                return Data(#"{"success":true}"#.utf8)
+            }
+            return data
+        })
+        let unchanged: Data
+        do {
+            unchanged = try await settings.saveLinkedRowVisibility(true, row: owned.row, receipt: receipt) { true }
+        } catch {
+            XCTFail("The default-visible legacy row should reconcile without a write. \(error.localizedDescription)")
+            return
+        }
+        XCTAssertEqual(unchanged, receipt)
+        XCTAssertEqual(writes, 0)
+        let hidden = try await settings.saveLinkedRowVisibility(false, row: owned.row, receipt: receipt) { true }
+        let amended = try MoonbaseHomeJSON.object(hidden)
+        XCTAssertEqual(amended["enabled"] as? Bool, false)
+        XCTAssertEqual(writes, 1)
+    }
+
+    @MainActor
+    func testLinkedVisibilityRejectsRacedOrRetiredOwnership() async throws {
+        let original = try envelope(revision: 64)
+        let changed = try envelope(revision: 65, title: "Changed Elsewhere")
+        let decoded = try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: original, profile: .mobile).sections)
+        let entry = try XCTUnwrap(decoded.importedRows(owning: decoded).first)
+        let receipt = try XCTUnwrap(entry.receipt)
+        for retirement in [false, true] {
+            var inScope = true
+            var reads = 0
+            let settings = MoonbaseHomeSettingsClient(server: MediaServer(session: session(.jellyfin)), transport: { request in
+                XCTAssertEqual(request.httpMethod, "GET")
+                if request.url?.lastPathComponent == "Ping" {
+                    return Data(#"{"installed":true,"settingsSyncEnabled":true}"#.utf8)
+                }
+                reads += 1
+                if reads == 2, retirement { inScope = false }
+                return reads == 2 && !retirement ? changed : original
+            })
+            do {
+                _ = try await settings.saveLinkedRowVisibility(true, row: entry.row, receipt: receipt) { inScope }
+                XCTFail("An outdated visibility change reached publication.")
+            } catch {
+                XCTAssertEqual(error is CancellationError, retirement)
+            }
+            XCTAssertEqual(reads, 2)
+        }
+    }
+
     private func sectionsAfterAppendingDuplicate(to data: Data) throws -> MoonbaseHomeSections {
         try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: duplicateEnvelope(data), profile: .mobile).sections)
     }

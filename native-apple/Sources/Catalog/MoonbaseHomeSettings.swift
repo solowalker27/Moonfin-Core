@@ -106,10 +106,6 @@ struct MoonbaseHomeSections: Equatable, Sendable {
         guard row.id == original.id, Self.receipt(receipt, matches: original) else {
             throw MoonbaseHomeSyncError.linkedRowChanged
         }
-        let id = original.moonbaseSectionID.lowercased()
-        let candidates = try namedItems().filter { $0.id == id }
-        guard candidates.count == 1, let candidate = candidates.first else { throw MoonbaseHomeSyncError.linkedRowChanged }
-
         var amended = try MoonbaseHomeJSON.object(receipt)
         if row.title != original.title {
             try MoonbaseHomeJSON.set("pluginDisplayText", to: row.title, in: &amended)
@@ -147,8 +143,31 @@ struct MoonbaseHomeSections: Equatable, Sendable {
 
         var linked = row
         linked.linkedMoonbaseSectionID = original.linkedMoonbaseSectionID
+        return try replacing(original, receipt: receipt, with: amended, matching: linked)
+    }
+
+    fileprivate func changingVisibility(_ enabled: Bool, of row: ExternalHomeRow, receipt: Data) throws
+        -> (layout: Self, receipt: Data) {
+        guard Self.receipt(receipt, matches: row) else { throw MoonbaseHomeSyncError.linkedRowChanged }
+        var amended = try MoonbaseHomeJSON.object(receipt)
+        if let value = MoonbaseHomeJSON.value("enabled", in: amended), !(value is NSNull) {
+            guard MoonbaseHomeJSON.boolean("enabled", in: amended) != nil else {
+                throw MoonbaseHomeSyncError.linkedRowChanged
+            }
+            try MoonbaseHomeJSON.set("enabled", to: enabled, in: &amended)
+        } else if !enabled {
+            try MoonbaseHomeJSON.set("enabled", to: false, in: &amended)
+        }
+        return try replacing(row, receipt: receipt, with: amended, matching: row)
+    }
+
+    private func replacing(_ original: ExternalHomeRow, receipt: Data, with amended: [String: Any],
+                           matching updated: ExternalHomeRow) throws -> (layout: Self, receipt: Data) {
+        let id = original.moonbaseSectionID.lowercased()
+        let candidates = try namedItems().filter { $0.id == id }
         let confirmed = try Self.receipt(for: amended)
-        guard Self.receipt(confirmed, matches: linked) else { throw MoonbaseHomeSyncError.linkedRowChanged }
+        guard candidates.count == 1, let candidate = candidates.first,
+              Self.receipt(confirmed, matches: updated) else { throw MoonbaseHomeSyncError.linkedRowChanged }
         let actual = try Self.receipt(for: candidate.section)
         if actual == confirmed { return (self, confirmed) }
         guard actual == receipt else { throw MoonbaseHomeSyncError.linkedRowChanged }
@@ -567,6 +586,23 @@ struct MoonbaseHomeSettingsClient {
     @MainActor
     func saveLinkedRow(_ row: ExternalHomeRow, replacing original: ExternalHomeRow, receipt: Data,
                        profile: MoonbaseHomeDeviceProfile = .current, canPublish: () -> Bool) async throws -> Data {
+        try await saveLinkedChange(profile: profile, canPublish: canPublish) {
+            try $0.editing(row, replacing: original, receipt: receipt)
+        }
+    }
+
+    @MainActor
+    func saveLinkedRowVisibility(_ enabled: Bool, row: ExternalHomeRow, receipt: Data,
+                                 profile: MoonbaseHomeDeviceProfile = .current, canPublish: () -> Bool) async throws -> Data {
+        try await saveLinkedChange(profile: profile, canPublish: canPublish) {
+            try $0.changingVisibility(enabled, of: row, receipt: receipt)
+        }
+    }
+
+    @MainActor
+    private func saveLinkedChange(profile: MoonbaseHomeDeviceProfile, canPublish: () -> Bool,
+                                  update: (MoonbaseHomeSections) throws -> (layout: MoonbaseHomeSections, receipt: Data))
+        async throws -> Data {
         func checkScope() throws {
             try Task.checkCancellation()
             guard canPublish() else { throw CancellationError() }
@@ -580,7 +616,7 @@ struct MoonbaseHomeSettingsClient {
         guard let initial, initial.revision != nil, let remote = initial.sections else {
             throw MoonbaseHomeSyncError.linkedRowChanged
         }
-        let edit = try remote.editing(row, replacing: original, receipt: receipt)
+        let edit = try update(remote)
 
         // Moonbase replaces this array. The latest revision and entire
         // profile layout must still match just before writing.

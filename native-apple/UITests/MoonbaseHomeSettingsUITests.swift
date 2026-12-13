@@ -651,6 +651,142 @@ final class MoonbaseHomeSettingsUITests: XCTestCase {
         XCTAssertFalse(savedRow("Later Peer Picks").exists)
     }
 
+    @MainActor
+    func testLinkedVisibilityIsLocalUntilExplicitlyPublishedAndCanRecoverReadback() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_HOME_ROW_VISIBILITY_URL"],
+              let base = URL(string: address), base.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the signed Moonbase row visibility fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+
+        var homeFormBounds: CGRect?
+
+        func tap(_ element: XCUIElement, scrolling: Bool = false, towardTop: Bool = false) {
+            if scrolling {
+                let form: CGRect
+                if app.navigationBars["Edit External Row"].exists {
+                    let editor = app.collectionViews.containing(.textField, identifier: "home.external-rows.title").firstMatch
+                    form = editor.exists ? editor.frame : homeFormBounds ?? app.frame
+                } else if let homeFormBounds {
+                    form = homeFormBounds
+                } else {
+                    let editor = app.collectionViews.containing(.switch, identifier: "home.activity.merge").firstMatch
+                    form = editor.exists ? editor.frame : app.frame
+                    homeFormBounds = form
+                }
+                let viewport = form.insetBy(dx: 12, dy: 28)
+                let origin = app.coordinate(withNormalizedOffset: .zero)
+                let x = form.minX + form.width * 0.6 - app.frame.minX
+                let upper = origin.withOffset(CGVector(dx: x, dy: form.minY + form.height * 0.34 - app.frame.minY))
+                let lower = origin.withOffset(CGVector(dx: x, dy: form.minY + form.height * 0.76 - app.frame.minY))
+                for _ in 0..<16 {
+                    if element.exists, viewport.contains(CGPoint(x: element.frame.midX, y: element.frame.midY)) { break }
+                    if towardTop { upper.press(forDuration: 0.08, thenDragTo: lower) }
+                    else { lower.press(forDuration: 0.08, thenDragTo: upper) }
+                }
+            }
+            XCTAssertTrue(element.waitForExistence(timeout: 10), app.debugDescription)
+            let toggle = element.switches.firstMatch
+            if element.elementType == .switch, toggle.exists, toggle.isHittable { toggle.tap() }
+            else { element.tap() }
+        }
+
+        func arm(_ action: String) async throws {
+            let (_, response) = try await URLSession.shared.data(from: base.appending(path: "fixture/" + action))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        }
+
+        func state() async throws -> VisibilityState {
+            let (data, response) = try await URLSession.shared.data(from: base.appending(path: "fixture/state"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(VisibilityState.self, from: data)
+        }
+
+        let baseline = try await state()
+        let initiallyVisible = baseline.enabled ?? true
+        let publishVisible = !initiallyVisible
+        signIn(to: address, in: app)
+        tap(app.buttons["home.options"])
+        tap(app.buttons["Edit Home"])
+        XCTAssertTrue(app.navigationBars["Edit Home"].waitForExistence(timeout: 8), app.debugDescription)
+        let manage = app.buttons["home.external-rows.manage"]
+        tap(manage, scrolling: true)
+        tap(app.buttons["home.external-rows.sync"])
+        XCTAssertTrue(app.staticTexts["Imported 1 row."].waitForExistence(timeout: 10), app.debugDescription)
+        let saved = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Server Picks")).firstMatch
+        XCTAssertTrue(saved.exists, app.debugDescription)
+        let uuid = try XCTUnwrap(saved.identifier.split(separator: ".").last)
+        let toggle = app.switches["home.row.external-chart:custom:" + uuid]
+        let editorBack = app.navigationBars["Edit External Row"].buttons.firstMatch
+        let listBack = app.navigationBars["External Rows"].buttons.firstMatch
+        tap(listBack)
+        tap(toggle, scrolling: true)
+        XCTAssertEqual(toggle.value as? String, publishVisible ? "1" : "0")
+        let local = try await state()
+        XCTAssertEqual(local.writes, 0)
+        XCTAssertEqual(local.enabled, baseline.enabled)
+
+        tap(manage, scrolling: true, towardTop: true)
+        tap(saved)
+        XCTAssertTrue(app.navigationBars["Edit External Row"].waitForExistence(timeout: 8), app.debugDescription)
+        let publish = app.buttons["home.external-rows.visibility.publish"]
+        let confirm = app.alerts["Publish Row Visibility?"]
+        let failed = app.alerts["Couldn’t Publish Row Visibility"]
+        tap(publish, scrolling: true)
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8), app.debugDescription)
+        let message = publishVisible ? "Show this row in your Moonbase Home profile." :
+            "Hide this row in your Moonbase Home profile."
+        XCTAssertTrue(confirm.staticTexts[message].exists)
+        let pending = try await state()
+        XCTAssertEqual(pending.writes, 0)
+        try await arm("race")
+        tap(confirm.buttons["Publish"])
+        XCTAssertTrue(failed.waitForExistence(timeout: 8), app.debugDescription)
+        let raced = try await state()
+        XCTAssertEqual(raced.writes, 0)
+        XCTAssertEqual(raced.title, "Changed Elsewhere")
+        XCTAssertEqual(raced.enabled, baseline.enabled)
+        tap(failed.buttons["OK"])
+
+        try await arm("restore")
+        try await arm("lose-receipt")
+        tap(publish)
+        tap(confirm.buttons["Publish"])
+        XCTAssertTrue(failed.waitForExistence(timeout: 8), app.debugDescription)
+        let lost = try await state()
+        XCTAssertTrue(lost.lostReceipt)
+        XCTAssertEqual(lost.writes, 1)
+        XCTAssertTrue(lost.preserved)
+        tap(failed.buttons["OK"])
+        tap(publish)
+        tap(confirm.buttons["Publish"])
+        XCTAssertTrue(app.staticTexts["Visibility published to Moonbase."].waitForExistence(timeout: 8), app.debugDescription)
+        let confirmed = try await state()
+        XCTAssertEqual(confirmed.writes, 1)
+        XCTAssertEqual(confirmed.enabled, publishVisible)
+        XCTAssertTrue(confirmed.preserved)
+
+        tap(editorBack)
+        tap(listBack)
+        tap(toggle, scrolling: true)
+        XCTAssertEqual(toggle.value as? String, initiallyVisible ? "1" : "0")
+        let unpublished = try await state()
+        XCTAssertEqual(unpublished.writes, 1)
+        XCTAssertEqual(unpublished.enabled, publishVisible)
+    }
+
+    private struct VisibilityState: Decodable {
+        let title: String
+        let enabled: Bool?
+        let writes: Int
+        let lostReceipt: Bool
+        let preserved: Bool
+    }
+
     private struct LinkedEditState: Decodable {
         let writes: Int
         let title: String
