@@ -76,7 +76,7 @@ struct PlaybackServer {
 
     func resolve(forceTranscoding: Bool = false, initialTime: Double? = nil,
                  allowsMatroska: Bool = false, sourceID: String? = nil, quality: StreamingQuality? = nil,
-                 timeout: TimeInterval = 180) async throws -> Stream {
+                 timeout: TimeInterval = 180, googleCast: Bool = false) async throws -> Stream {
         if let plex { return try await plex.resolve(request, forceTranscoding: forceTranscoding, initialTime: initialTime) }
         let preferredTracks = request.trackSelection.flatMap { selection in
             (request.serverKind == .jellyfin || request.serverKind == .emby) && !request.isLive && selection.isExplicit ? selection : nil
@@ -88,17 +88,21 @@ struct PlaybackServer {
             return selection
         }
         // A static file does not let AVFoundation resolve a provider stream index.
-        let requiresTranscoding = forceTranscoding || selectedTracks != nil
+        let explicitCastTrack = selectedTracks.map { ($0.audioIndex ?? -1) >= 0 || $0.subtitles.needsEncoding } ?? false
+        let requiresTranscoding = forceTranscoding || (googleCast ? explicitCastTrack : selectedTracks != nil)
         let isJellyfinVideo = request.serverKind == .jellyfin && !request.isAudio && !request.isLive
-        let offersOptimizedHLS = isJellyfinVideo && !forceTranscoding && selectedTracks?.subtitles.needsEncoding != true
-        let bitrate: Int? = if request.isLive, quality == .automatic {
+        let offersOptimizedHLS = !googleCast && isJellyfinVideo && !forceTranscoding && selectedTracks?.subtitles.needsEncoding != true
+        let bitrate: Int? = if googleCast {
+            ChromecastDeviceProfile.bitrate(request.maxStreamingBitrate)
+        } else if request.isLive, quality == .automatic {
             request.maxStreamingBitrate
         } else if let quality {
             quality.bitrate
         } else {
             request.maxStreamingBitrate
         }
-        var profile = Self.negotiationProfile(allowsMatroska: allowsMatroska, offersOptimizedHLS: offersOptimizedHLS)
+        var profile = googleCast ? ChromecastDeviceProfile.make(maximum: request.maxStreamingBitrate)
+            : Self.negotiationProfile(allowsMatroska: allowsMatroska, offersOptimizedHLS: offersOptimizedHLS)
         if quality != nil, let bitrate { profile["MaxStreamingBitrate"] = bitrate }
         if selectedTracks?.subtitles.needsEncoding == true,
            let subtitles = profile["SubtitleProfiles"] as? [[String: String]] {
@@ -192,7 +196,7 @@ struct PlaybackServer {
         var query = streamURL.queryItems ?? []
         // Keep the player timeline aligned with the media. AVPlayer resumes by seeking.
         query.removeAll { $0.name.caseInsensitiveCompare("StartTimeTicks") == .orderedSame }
-        if let selectedTracks {
+        if let selectedTracks, !googleCast || requiresTranscoding {
             try Self.apply(selectedTracks, source: source.id, to: &query)
         }
         func appendIfAbsent(_ name: String, _ value: String?) {

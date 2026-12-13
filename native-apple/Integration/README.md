@@ -528,3 +528,6 @@ Run `python3 native-apple/Integration/run-live-channel-picker-fixture.py jellyfi
 Run `python3 native-apple/Integration/run-live-jellyfin-bitrate.py <simulator-id> --result-bundle <new-result.xcresult>` with Docker and FFmpeg. It starts a disposable authorized Jellyfin server with a single M3U tuner, then verifies HLS playback, the selected bitrate, Automatic, and a single Stop and Close per session.
 
 Run `run-live-hls-fixture.py` and set `TEST_RUNNER_MOONFIN_LIVE_HLS_FIXTURE_URL` to its printed address for the native rolling HLS and strict Emby checks in `LiveStreamingQualityTests`.
+## Chromecast sender fixture
+
+Run `python3 native-apple/Integration/run-chromecast-fixture.py` and set `TEST_RUNNER_MOONFIN_NATIVE_TRACK_FIXTURE_URL` to the printed URL and `TEST_RUNNER_MOONFIN_TEST_CHROMECAST=1`. Run `NativeMediaTrackUITests/testGoogleCastNegotiatesAndControlsTheExplicitReceiver` in a Debug build. The disposable Jellyfin fixture serves native playback and checks the Cast receiver profile, exact selected receiver, playable media address, and transport commands. The app uses the loopback test adapter for this case.

@@ -1396,6 +1396,12 @@
 		FF49D7E37F6C0BA9E3D8EB4E /* RommAccountModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CA3BDCB847A06D5554E87CB /* RommAccountModel.swift */; };
 		FF54734FD7122F7BD3802BC5 /* NativeMediaBarReleaseBadge.swift in Sources */ = {isa = PBXBuildFile; fileRef = F906461E4F0A7157FA6E7102 /* NativeMediaBarReleaseBadge.swift */; };
 		FF7DF1D2538ABA35C235D1CD /* AdministrationUsers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98A36198EE919D82D8153FB1 /* AdministrationUsers.swift */; };
+		4466D4499375B5C8F21E60E6 /* GoogleCastPlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E521CDFCF8DAAC60F2348C5 /* GoogleCastPlayback.swift */; };
+		6D0AEEAF4C656496A2A4604D /* GoogleCastSDKAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC9494356F7806FCF3C750EF /* GoogleCastSDKAdapter.swift */; };
+		7558C269B6CE50C02EC8A32F /* GoogleCastControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70E8304EF0EBFF3208D23942 /* GoogleCastControls.swift */; };
+		91F4190F4856E7B37756EB4E /* GoogleCastSDKAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC9494356F7806FCF3C750EF /* GoogleCastSDKAdapter.swift */; };
+		C15E342F5B9B55090B6CEB8B /* GoogleCastControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70E8304EF0EBFF3208D23942 /* GoogleCastControls.swift */; };
+		C1F317DB89E78C7F050EBD3D /* GoogleCastPlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E521CDFCF8DAAC60F2348C5 /* GoogleCastPlayback.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -2293,6 +2299,9 @@
 		FFDE95C0C608362F76326B64 /* HomeSupplement.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeSupplement.swift; sourceTree = "<group>"; };
 		FFEC70FF3E6834EAA8B697E2 /* SiloLibraryBrowseOptionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiloLibraryBrowseOptionsTests.swift; sourceTree = "<group>"; };
 		FFF962E9E96DC9FC3D237754 /* LibraryYearFacetTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryYearFacetTests.swift; sourceTree = "<group>"; };
+		70E8304EF0EBFF3208D23942 /* GoogleCastControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GoogleCastControls.swift; sourceTree = "<group>"; };
+		9E521CDFCF8DAAC60F2348C5 /* GoogleCastPlayback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GoogleCastPlayback.swift; sourceTree = "<group>"; };
+		DC9494356F7806FCF3C750EF /* GoogleCastSDKAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GoogleCastSDKAdapter.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -2797,6 +2806,9 @@
 		662AB126169B59EA134B3D84 /* Playback */ = {
 			isa = PBXGroup;
 			children = (
+				70E8304EF0EBFF3208D23942 /* GoogleCastControls.swift */,
+				9E521CDFCF8DAAC60F2348C5 /* GoogleCastPlayback.swift */,
+				DC9494356F7806FCF3C750EF /* GoogleCastSDKAdapter.swift */,
 				3D05804FCA81DCE9B2FD0574 /* AetherCompatibilityPlayback.swift */,
 				10983B9528F9EB304766C420 /* AirPlayRoutePicker.swift */,
 				1F11A1F48BADCE097B7FEB95 /* AudiobookArtwork.swift */,
@@ -3813,6 +3825,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				C15E342F5B9B55090B6CEB8B /* GoogleCastControls.swift in Sources */,
+				4466D4499375B5C8F21E60E6 /* GoogleCastPlayback.swift in Sources */,
+				6D0AEEAF4C656496A2A4604D /* GoogleCastSDKAdapter.swift in Sources */,
 				B8FA31B1CE35035AD06CB0EB /* AccountPIN.swift in Sources */,
 				D811B6D23C496725041AEC51 /* AccountPINViews.swift in Sources */,
 				1623A4C9AD19878CB0225792 /* Accounts.swift in Sources */,
@@ -4239,6 +4254,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				7558C269B6CE50C02EC8A32F /* GoogleCastControls.swift in Sources */,
+				C1F317DB89E78C7F050EBD3D /* GoogleCastPlayback.swift in Sources */,
+				91F4190F4856E7B37756EB4E /* GoogleCastSDKAdapter.swift in Sources */,
 				69D922073AA8649B17FEE232 /* AccountPIN.swift in Sources */,
 				C5BDE3342F37C6962C908A4A /* AccountPINViews.swift in Sources */,
 				C0C598C0E46BD824E12D6761 /* Accounts.swift in Sources */,

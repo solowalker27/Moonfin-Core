@@ -4,6 +4,62 @@ import XCTest
 #if os(iOS)
 final class NativeMediaTrackUITests: XCTestCase {
     @MainActor
+    func testGoogleCastNegotiatesAndControlsTheExplicitReceiver() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_TEST_CHROMECAST"] == "1",
+              let address = ProcessInfo.processInfo.environment["MOONFIN_NATIVE_TRACK_FIXTURE_URL"],
+              let fixture = URL(string: address), fixture.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated Chromecast sender fixture.")
+        }
+        let app = try openFixtureTitle(castFixture: fixture)
+        tap(app.buttons["detail.play"], in: app)
+        let cast = app.buttons["playback.googleCast"]
+        if !cast.waitForExistence(timeout: 5) || !cast.isHittable {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+        XCTAssertTrue(cast.waitForExistence(timeout: 10), "The native player needs a Chromecast destination.")
+        tap(cast, in: app)
+        let selected = app.buttons["cast.receiver.fixture-receiver"]
+        XCTAssertTrue(selected.waitForExistence(timeout: 10), app.debugDescription)
+
+        struct Receipt: Decodable {
+            struct Load: Decodable {
+                let receiver: String
+                let contentType: String
+                let position: Double
+                let sawPlayableStream: Bool
+            }
+            let castNegotiations: Int
+            let loads: [Load]
+            let commands: [String]
+        }
+        func receipt() async throws -> Receipt {
+            let (bytes, _) = try await URLSession.shared.data(from: fixture.appendingPathComponent("fixture/cast-receipt"))
+            return try JSONDecoder().decode(Receipt.self, from: bytes)
+        }
+        let beforeSelection = try await receipt()
+        XCTAssertEqual(beforeSelection.castNegotiations, 0)
+        XCTAssertTrue(beforeSelection.loads.isEmpty)
+        tap(selected, in: app)
+        XCTAssertTrue(app.staticTexts["Casting to Fixture Receiver"].waitForExistence(timeout: 12), app.debugDescription)
+        let loaded = try await receipt()
+        XCTAssertEqual(loaded.castNegotiations, 1)
+        let load = try XCTUnwrap(loaded.loads.first)
+        XCTAssertEqual(load.receiver, "fixture-receiver")
+        XCTAssertEqual(load.contentType, "video/mp4")
+        XCTAssertGreaterThanOrEqual(load.position, 0)
+        XCTAssertTrue(load.sawPlayableStream)
+
+        tap(app.buttons["cast.pause"], in: app)
+        tap(app.buttons["cast.play"], in: app)
+        tap(app.buttons["cast.forward"], in: app)
+        tap(app.buttons["cast.stop"], in: app)
+        XCTAssertTrue(selected.waitForExistence(timeout: 10))
+        let stopped = try await receipt()
+        XCTAssertEqual(stopped.loads.count, 1)
+        XCTAssertEqual(stopped.commands, ["pause", "play", "seek", "stop"])
+    }
+
+    @MainActor
     func testChoosesTracksFromNativePlayerMenus() throws {
         let app = try openFixtureTitle()
         tap(app.buttons["detail.play"], in: app)
@@ -202,7 +258,7 @@ final class NativeMediaTrackUITests: XCTestCase {
     }
 
     @MainActor
-    private func openFixtureTitle(style: String? = nil, resumeRewind: String? = nil) throws -> XCUIApplication {
+    private func openFixtureTitle(style: String? = nil, resumeRewind: String? = nil, castFixture: URL? = nil) throws -> XCUIApplication {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_NATIVE_TRACK_FIXTURE_URL"],
               let url = URL(string: address), url.host() == "127.0.0.1" else {
             throw XCTSkip("Run with the local multitrack fixture.")
@@ -210,15 +266,24 @@ final class NativeMediaTrackUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        if let castFixture {
+            app.launchEnvironment["MOONFIN_CHROMECAST_FIXTURE_URL"] = castFixture.absoluteString
+            app.launchArguments += ["-alwaysAuthenticateSavedProfiles", "NO", "-applyEDL", "NO"]
+        }
         if resumeRewind != nil {
             app.launchArguments += ["-resumePlayback", "YES", "-applyEDL", "YES", "-maximumBitrate", "0"]
         }
         app.launch()
         for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], "viewer")] {
-            for _ in 0..<18 where !field.exists || !field.isHittable { app.swipeUp() }
+            if castFixture != nil {
+                revealCastLoginControl(field, in: app)
+            } else {
+                for _ in 0..<18 where !field.exists || !field.isHittable { app.swipeUp() }
+            }
             tap(field, in: app)
             field.typeText(value)
         }
+        if castFixture != nil { revealCastLoginControl(app.buttons["login.signIn"], in: app) }
         tap(app.buttons["login.signIn"], in: app)
         XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 10))
         if let style {
@@ -238,6 +303,24 @@ final class NativeMediaTrackUITests: XCTestCase {
         search.typeText("Native Track Fixture")
         tap(app.buttons["catalog.item.11111111111111111111111111111111"], in: app)
         return app
+    }
+
+    @MainActor
+    private func revealCastLoginControl(_ element: XCUIElement, in app: XCUIApplication) {
+        for _ in 0..<36 where !element.exists { app.swipeUp(velocity: .fast) }
+        let form = app.collectionViews.firstMatch
+        let upper = form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.26))
+        let lower = form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.51))
+        let navigation = app.navigationBars.firstMatch
+        let top = navigation.exists ? navigation.frame.maxY : app.frame.minY
+        let keyboard = app.keyboards.firstMatch
+        for _ in 0..<8 {
+            let y = element.frame.midY
+            let bottom = keyboard.exists && keyboard.frame.minY > top ? keyboard.frame.minY : app.frame.maxY
+            if element.isHittable, y > top + 24, y < bottom - 24 { return }
+            if y <= top + 24 { upper.press(forDuration: 0.05, thenDragTo: lower) }
+            else { lower.press(forDuration: 0.05, thenDragTo: upper) }
+        }
     }
 
     @MainActor

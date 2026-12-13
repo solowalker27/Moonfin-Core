@@ -130,6 +130,20 @@ final class NativePlayerSession {
 
     var navigationPosition: Double { currentMediaTime }
 
+    #if os(iOS)
+    var offersGoogleCast: Bool {
+        request.canOfferGoogleCast && !isLoading && !isFinished && prompt == nil && stream != nil
+            && !player.isExternalPlaybackActive && !isCinemaPrerollPlaying && timeline.policy?.hasActions != true
+    }
+
+    var googleCastInput: (PlaybackRequest, Double) {
+        var cast = request
+        cast.mediaSourceID = stream?.sourceID ?? request.mediaSourceID
+        cast.maxStreamingBitrate = streamingQuality.bitrate ?? request.maxStreamingBitrate
+        return (cast, navigationPosition)
+    }
+    #endif
+
     var navigationDuration: Double? {
         let duration = timeline.duration ?? player.currentItem?.duration.seconds
         guard let duration, duration.isFinite, duration > 0 else { return nil }

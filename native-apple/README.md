@@ -23,4 +23,10 @@ For the optional Matroska compatibility build, run `python3 native-apple/Integra
 
 An H.264/AAC Matroska title can offer **Try Compatibility Playback** after AVKit rejects the direct stream. Versions with an active edit list, synchronized playback, and videos started with AirPlay active use AVKit.
 
+## Chromecast sender build
+
+With XcodeGen and CocoaPods installed, run `bash native-apple/Integration/prepare-google-cast.sh` from the repository root. Open `native-apple/GoogleCastBuild/MoonfinNativeCast.xcworkspace` and choose **MoonfinNative**. The separate workspace uses the original sender’s Google Cast no-Bluetooth SDK 4.8.0 and Protobuf 3.29.6. CocoaPods can prepare it offline once those versions are cached. The SDK is provided under the [Google Cast developer terms](https://developers.google.com/cast/docs/terms).
+
+In the Cast-enabled build, open the Chromecast button during Jellyfin or Emby video playback and choose a receiver. Moonfin offers play, pause, seek, and stop controls for the selected video and uses the receiver’s current network connection to reach the media server.
+
 See [feature coverage and verification](PARITY.md) for the Swift tests translated from Flutter and parity gaps. The [live Jellyfin runner](Integration/README.md) provisions a disposable server and exercises real EDL playback.

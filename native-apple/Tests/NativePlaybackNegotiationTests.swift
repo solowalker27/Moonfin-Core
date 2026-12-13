@@ -3,6 +3,95 @@ import XCTest
 @testable import MoonfinNative
 
 final class NativePlaybackNegotiationTests: XCTestCase {
+    // Ports chromecast_device_profile_test.dart and the native receiver's start-time contract.
+    func testChromecastProfileCapsLegacyH264AndTheRequestedBitrate() async throws {
+        for bitrate in [nil, 0, 5_000_000, 200_000_000] {
+            let expected = bitrate == 5_000_000 ? 5_000_000 : 20_000_000
+            let server = fixture(source: .init(directPlay: true), maximumBitrate: bitrate) { fields in
+                let profile = try XCTUnwrap(fields["DeviceProfile"] as? [String: Any])
+                XCTAssertEqual(profile["Name"] as? String, "Moonfin Chromecast")
+                XCTAssertEqual(profile["MaxStreamingBitrate"] as? Int, expected)
+                XCTAssertEqual(profile["MaxStaticBitrate"] as? Int, expected)
+                XCTAssertEqual(fields["MaxStreamingBitrate"] as? Int, expected)
+                let codecs = try XCTUnwrap(profile["CodecProfiles"] as? [[String: Any]])
+                let conditions = try XCTUnwrap(codecs.first?["Conditions"] as? [[String: Any]])
+                XCTAssertEqual(conditions.first { ($0["Property"] as? String) == "VideoLevel" }?["Value"] as? String, "41")
+                let profiles = try XCTUnwrap(conditions.first { ($0["Property"] as? String) == "VideoProfile" }?["Value"] as? String)
+                XCTAssertFalse(profiles.contains("10"))
+                let transcodes = try XCTUnwrap(profile["TranscodingProfiles"] as? [[String: Any]])
+                XCTAssertEqual(transcodes.first?["VideoCodec"] as? String, "h264")
+                XCTAssertEqual(transcodes.first?["AudioCodec"] as? String, "aac,mp3")
+                XCTAssertEqual((profile["SubtitleProfiles"] as? [[String: Any]])?.count, 0)
+            }
+            let cast = try await server.resolveGoogleCast(at: 17.25)
+            XCTAssertEqual(cast.media.contentType, "video/mp4")
+            XCTAssertEqual(cast.media.position, 17.25)
+            XCTAssertEqual(cast.media.url.path, "/jellyfin/Videos/library-film/stream")
+            XCTAssertEqual(query("api_key", from: cast.media.url), "fixture-token")
+            XCTAssertNil(query("StartTimeTicks", from: cast.media.url))
+        }
+    }
+
+    func testChromecastReceivesHLSAndNeverReceivesAnUnownedStream() async throws {
+        let hls = fixture(source: .init(encodePath: "/Videos/library-film/main.m3u8?VideoCodec=h264&AudioCodec=aac"))
+        let supported = try await hls.resolveGoogleCast(at: 0)
+        XCTAssertEqual(supported.media.contentType, "application/x-mpegURL")
+        XCTAssertEqual(supported.media.url.path, "/jellyfin/Videos/library-film/main.m3u8")
+
+        let outside = fixture(source: .init(encodePath: "https://outside.example/media.m3u8"))
+        do {
+            _ = try await outside.resolveGoogleCast(at: 0)
+            XCTFail("The receiver must only get the authenticated server's own stream.")
+        } catch is PlaybackFailure {}
+    }
+
+    func testTurningCastSubtitlesOffDoesNotNeedlesslyForceATranscode() async throws {
+        var choices = PlaybackTrackSelection()
+        choices.changeSource(to: "the-version")
+        choices.subtitles = .off
+        let server = fixture(source: .init(directPlay: true), trackSelection: choices) { fields in
+            XCTAssertEqual(fields["EnableDirectPlay"] as? Bool, true)
+            XCTAssertEqual(fields["SubtitleStreamIndex"] as? Int, -1)
+        }
+        let media = try await server.resolveGoogleCast(at: 0).media
+        XCTAssertEqual(query("Static", from: media.url), "true")
+    }
+
+    func testEmbyCastRetainsTheSourceAudioAndBurnedSubtitleSelection() async throws {
+        var tracks = PlaybackTrackSelection()
+        tracks.changeSource(to: "the-version")
+        tracks.audioIndex = 2
+        tracks.subtitles = .track(4)
+        let server = fixture(source: .init(encodePath: "/Videos/library-film/main.m3u8?VideoCodec=h264&AudioCodec=aac"),
+                             trackSelection: tracks, kind: .emby) { fields in
+            XCTAssertEqual(fields["EnableDirectPlay"] as? Bool, false)
+            XCTAssertEqual(fields["EnableDirectStream"] as? Bool, false)
+            XCTAssertEqual(fields["AudioStreamIndex"] as? Int, 2)
+            XCTAssertEqual(fields["SubtitleStreamIndex"] as? Int, 4)
+        }
+        let media = try await server.resolveGoogleCast(at: 8).media
+        XCTAssertEqual(media.contentType, "application/x-mpegURL")
+        XCTAssertEqual(media.position, 8)
+        XCTAssertEqual(query("AudioStreamIndex", from: media.url), "2")
+        XCTAssertEqual(query("SubtitleStreamIndex", from: media.url), "4")
+        XCTAssertEqual(query("SubtitleMethod", from: media.url), "Encode")
+    }
+
+    func testCastAvailabilityFollowsTheExactCurrentServerProfile() throws {
+        let address = try XCTUnwrap(URL(string: "https://fixture.example/jellyfin"))
+        let profile = ServerSession(baseURL: address, serverName: "Jellyfin", kind: .jellyfin,
+                                    userID: "viewer", userName: "Fixture", token: "active-token", deviceID: "iphone")
+        let different = ServerSession(baseURL: address, serverName: "Jellyfin", kind: .jellyfin,
+                                      userID: "viewer", userName: "Fixture", token: "new-token", deviceID: "iphone")
+        var request = PlaybackRequest(title: "Fixture", itemID: "video", serverURL: address, userID: profile.userID,
+                                      authorization: profile.authorization, accessToken: profile.token, usesJellyfinEDL: false,
+                                      deviceID: profile.deviceID, serverKind: profile.kind, accountID: profile.accountID)
+        XCTAssertTrue(request.belongsToGoogleCastProfile(profile))
+        XCTAssertFalse(request.belongsToGoogleCastProfile(different))
+        request.isLive = true
+        XCTAssertFalse(request.belongsToGoogleCastProfile(profile))
+    }
+
     // Flutter's Apple playback profile uses fMP4 with H.264 as the default
     // encode and HEVC as a compatible stream copy, leaving legacy TS available.
     func testAutomaticJellyfinVideoOffersFragmentedMP4AndTheHDR10BaseLayer() async throws {
@@ -123,11 +212,14 @@ final class NativePlaybackNegotiationTests: XCTestCase {
     }
 
     private func fixture(source: FictionalSource, events: Events = Events(),
+                         maximumBitrate: Int? = nil, trackSelection: PlaybackTrackSelection? = nil,
+                         kind: ServerKind = .jellyfin,
                          verify: @escaping @Sendable ([String: Any]) throws -> Void = { _ in }) -> PlaybackServer {
         let base = URL(string: "https://fixture.example/jellyfin")!
         let request = PlaybackRequest(title: "Synthetic Movie", itemID: "library-film", serverURL: base, userID: "viewer",
             authorization: "MediaBrowser Token=fixture-token", accessToken: "fixture-token", usesJellyfinEDL: true,
-            mediaSourceID: "the-version", deviceID: "simulator", serverKind: .jellyfin)
+            mediaSourceID: "the-version", deviceID: "simulator", maxStreamingBitrate: maximumBitrate,
+            serverKind: kind, trackSelection: trackSelection)
         return PlaybackServer(request: request, baseURL: base, transport: { http in
             let url = try XCTUnwrap(http.url)
             XCTAssertEqual(http.value(forHTTPHeaderField: "Authorization"), "MediaBrowser Token=fixture-token")

@@ -1,0 +1,21 @@
+PODS:
+  - google-cast-sdk-no-bluetooth-xcframework (4.8.0):
+    - Protobuf (~> 3.13)
+  - Protobuf (3.29.6)
+
+DEPENDENCIES:
+  - google-cast-sdk-no-bluetooth-xcframework (= 4.8.0)
+  - Protobuf (= 3.29.6)
+
+SPEC REPOS:
+  trunk:
+    - google-cast-sdk-no-bluetooth-xcframework
+    - Protobuf
+
+SPEC CHECKSUMS:
+  google-cast-sdk-no-bluetooth-xcframework: 1783f52a1b2dc0293ac3ae995db5435989a87da7
+  Protobuf: 8d5596f7468be5400861a6bbfb2dfe9d0d1cde34
+
+PODFILE CHECKSUM: 34f899e088803fa04c8418d66f786776510b02db
+
+COCOAPODS: 1.17.0

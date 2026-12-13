@@ -30,6 +30,8 @@ struct NativePlayerView: View {
     @State private var transportStatus = AVPlayer.TimeControlStatus.paused
     @State private var isTransportDragging = false
     @State private var hasTappedVideoSurface = false
+    @Environment(Accounts.self) private var castAccounts: Accounts?
+    @State private var googleCastSelection: GoogleCastCoordinator.Selection?
     #endif
     @State private var cinemaSkipHidden = false
     @State private var cinemaSkipReveal = UUID()
@@ -299,6 +301,12 @@ struct NativePlayerView: View {
                         .glassEffect(.regular.interactive(), in: .circle)
                         .accessibilityIdentifier("playback.airPlay")
                 }
+                if offersGoogleCast {
+                    Button("Chromecast", systemImage: "tv", action: chooseGoogleCastReceiver)
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.glass)
+                        .accessibilityIdentifier("playback.googleCast")
+                }
                 #endif
                 if session.request.isAudio {
                     if let client = PlaybackLyricsClient(playback: session.request) {
@@ -440,7 +448,17 @@ struct NativePlayerView: View {
             else { close() }
         }
         #endif
-        return playerPresentation.sheet(isPresented: $showsNavigation, onDismiss: session.resumeAfterNavigation) {
+        #if os(iOS)
+        let castPresentation = playerPresentation.sheet(item: $googleCastSelection) { selection in
+            if let controller = GoogleCastCoordinator.shared {
+                GoogleCastControls(controller: controller, owner: selection, input: { session.googleCastInput },
+                                   isCurrent: { authorizesGoogleCast(selection) }, onCast: { session.player.pause() })
+            }
+        }
+        #else
+        let castPresentation = playerPresentation
+        #endif
+        return castPresentation.sheet(isPresented: $showsNavigation, onDismiss: session.resumeAfterNavigation) {
             PlaybackNavigationView(session: session)
         }
         .sheet(isPresented: $showsLiveChannels, onDismiss: switchToSelectedLiveChannel) {
@@ -569,6 +587,28 @@ struct NativePlayerView: View {
             Text(prompt.message)
         }
     }
+
+    #if os(iOS)
+    private var offersGoogleCast: Bool {
+        guard GoogleCastCoordinator.shared != nil, !synchronized, !hasCompatibilityPlayback,
+              !kidsModePolicy.enabled, session.offersGoogleCast,
+              let account = castAccounts?.active else { return false }
+        return session.request.belongsToGoogleCastProfile(account)
+    }
+
+    private func chooseGoogleCastReceiver() {
+        guard offersGoogleCast, let accounts = castAccounts, let account = accounts.active else { return }
+        googleCastSelection = .init(accountID: account.accountID, itemID: session.request.itemID,
+                                    revision: accounts.activeProfileRevision)
+    }
+
+    private func authorizesGoogleCast(_ selection: GoogleCastCoordinator.Selection) -> Bool {
+        guard let accounts = castAccounts, let account = accounts.active else { return false }
+        return !accounts.kidsMode.isEnabled && !synchronized && !hasCompatibilityPlayback
+            && accounts.activeProfileRevision == selection.revision && account.accountID == selection.accountID
+            && session.request.itemID == selection.itemID && session.request.belongsToGoogleCastProfile(account)
+    }
+    #endif
 
     private func restorePlaybackKeyboardFocus() {
         #if os(iOS)
