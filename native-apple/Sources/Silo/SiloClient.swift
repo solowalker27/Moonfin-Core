@@ -668,6 +668,7 @@ actor SiloClient {
         case socketTicket
         case suggestions(cursor: String?)
         case createSuggestion(Data)
+        case suggestionVote(id: UUID, voted: Bool)
     }
 
     func watchTogetherRoomRequest(_ room: UUID, proof: String, operation: WatchTogetherRoomOperation,
@@ -692,6 +693,9 @@ actor SiloClient {
             (path, method, query, body, status) = (root + ["suggestions"], "GET", parameters, nil, 200)
         case .createSuggestion(let draft):
             (path, method, query, body, status) = (root + ["suggestions"], "POST", [], draft, 201)
+        case .suggestionVote(let id, let voted):
+            (path, method, query, body, status) = (root + ["suggestions", id.uuidString.lowercased(), "vote"],
+                                                   voted ? "POST" : "DELETE", [], nil, 204)
         }
         return try await send(scope: .profile, retryUnauthorized: method == "GET", expectingStatus: status,
                               forProfile: expected) { access, profile in

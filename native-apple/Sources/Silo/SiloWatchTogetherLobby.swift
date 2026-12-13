@@ -27,6 +27,11 @@ final class SiloWatchTogetherLobby {
         var id: UUID { socket }
     }
 
+    private struct CreationDraft {
+        let id = UUID()
+        let mode: SiloWatchTogetherRoom.SelectionMode
+    }
+
     struct Notice {
         let title: String
         let message: String
@@ -49,7 +54,7 @@ final class SiloWatchTogetherLobby {
     private var playbackReleaseFailed = false
 
     @ObservationIgnored private var access: SiloWatchTogetherClient.Access?
-    @ObservationIgnored private var pendingCreation: UUID?
+    @ObservationIgnored private var pendingCreation: CreationDraft?
     @ObservationIgnored private var operation: Task<Void, Never>?
     @ObservationIgnored private var socket: SiloWatchTogetherSocket?
     @ObservationIgnored private var reading: Task<Void, Never>?
@@ -108,13 +113,18 @@ final class SiloWatchTogetherLobby {
         operation?.cancel()
     }
 
-    func create() {
-        guard !busy, room == nil else { return }
-        let id = pendingCreation ?? UUID()
-        pendingCreation = id
+    func create(mode: SiloWatchTogetherRoom.SelectionMode = .hostPick) {
+        guard !busy, room == nil, mode == .hostPick || features.votingRooms else { return }
+        let draft: CreationDraft
+        if let pendingCreation, pendingCreation.mode == mode {
+            draft = pendingCreation
+        } else {
+            draft = CreationDraft(mode: mode)
+        }
+        pendingCreation = draft
         run { [weak self, client] in
-            let current = try await client.create(id: id)
-            try Task.checkCancellation()
+            let current = try await client.create(id: draft.id, mode: draft.mode)
+            guard await client.isCurrent(), !Task.isCancelled else { return }
             self?.pendingCreation = nil
             try await self?.connect(current)
         }
@@ -234,6 +244,23 @@ final class SiloWatchTogetherLobby {
         let confirmed = try await loadSuggestions(in: context)
         guard confirmed.contains(where: { $0.id == draft.id && $0.contentID.utf8.elementsEqual(draft.movie.id.utf8) }) else {
             throw SiloWatchTogetherError.suggestionChanged
+        }
+    }
+
+    func setVote(for suggestion: SiloRoomSuggestion, voted: Bool) {
+        guard !busy, let context = suggestionContext, let room, let access,
+              let current = suggestions?.first(where: { $0.id == suggestion.id }),
+              current.votedByMe == suggestion.votedByMe, current.votedByMe != voted else { return }
+        run { [weak self, client] in
+            try await client.vote(on: suggestion.id, voted: voted, in: room, access: access, isCurrent: { [weak self] in
+                guard let self, self.suggestionContext == context else { return false }
+                return self.suggestions?.first(where: { $0.id == suggestion.id })?.votedByMe == current.votedByMe
+            })
+            guard let self, await client.isCurrent(), self.suggestionContext == context, !Task.isCancelled else { return }
+            let rows = try await self.loadSuggestions(in: context)
+            guard rows.first(where: { $0.id == suggestion.id })?.votedByMe == voted else {
+                throw SiloWatchTogetherError.voteUnconfirmed
+            }
         }
     }
 
@@ -598,6 +625,7 @@ struct SiloWatchTogetherLobbyView: View {
     @State private var invitation = ""
     @State private var confirmsEnd = false
     @State private var confirmsPlayback = false
+    @State private var creationMode = SiloWatchTogetherRoom.SelectionMode.hostPick
     @State private var proposingIn: SiloWatchTogetherLobby.SuggestionContext?
     @State private var stagedLabel: (selection: SiloWatchTogetherRoom.Selection, title: String)?
     @FocusState private var editingInvitation: Bool
@@ -609,7 +637,15 @@ struct SiloWatchTogetherLobbyView: View {
                     currentRoom(room)
                 } else {
                     Section {
-                        Button("Create Room", systemImage: "plus") { lobby.create() }
+                        if lobby.features.votingRooms {
+                            Picker("Selection Mode", selection: $creationMode) {
+                                Text("Host Picks").tag(SiloWatchTogetherRoom.SelectionMode.hostPick)
+                                Text("Vote on Movies").tag(SiloWatchTogetherRoom.SelectionMode.vote)
+                            }
+                            .pickerStyle(.menu)
+                            .accessibilityIdentifier("silo.watchTogether.create.mode")
+                        }
+                        Button("Create Room", systemImage: "plus") { lobby.create(mode: creationMode) }
                             .accessibilityIdentifier("silo.watchTogether.create")
                     }
                     Section {
@@ -735,11 +771,16 @@ struct SiloWatchTogetherLobbyView: View {
                                 }
                             }
                             Spacer()
-                            if suggestion.votedByMe {
-                                Image(systemName: "checkmark.circle").accessibilityLabel("You voted")
-                            }
                             if suggestion.voteCount == 1 { Text("1 vote").foregroundStyle(.secondary) }
                             else if suggestion.voteCount > 1 { Text("\(suggestion.voteCount) votes").foregroundStyle(.secondary) }
+                            Button(suggestion.votedByMe ? "Remove Vote" : "Vote",
+                                   systemImage: suggestion.votedByMe ? "hand.thumbsup.fill" : "hand.thumbsup") {
+                                lobby.setVote(for: suggestion, voted: !suggestion.votedByMe)
+                            }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderless)
+                            .disabled(lobby.busy)
+                            .accessibilityIdentifier("silo.watchTogether.vote.\(suggestion.id.uuidString.lowercased())")
                         }
                     }
                 } else if lobby.suggestionFailure == nil {

@@ -269,27 +269,14 @@ final class SiloPlaybackUITests: XCTestCase {
             throw XCTSkip("Run with the isolated stock Silo vote-lobby suggestion fixture.")
         }
         continueAfterFailure = false
-        func joinVoteRoom(_ app: XCUIApplication) {
-            tap(app.buttons["silo.watchTogether.open"])
-            type("VOTE1234", into: app.textFields["silo.watchTogether.code"])
-            tap(app.buttons["silo.watchTogether.join"])
-            XCTAssertTrue(app.staticTexts["Guest"].waitForExistence(timeout: 15))
-        }
 
         let host = signIntoCredentialFixture(at: address)
-        joinVoteRoom(host)
+        joinFixtureVoteRoom(host)
         let suggest = host.buttons["silo.watchTogether.suggest"]
         if !suggest.exists { host.swipeUp() }
         XCTAssertTrue(suggest.waitForExistence(timeout: 12), "A host reopening a vote lobby needs a native movie suggestion action.")
         XCTAssertTrue(host.staticTexts["Second Page Movie"].waitForExistence(timeout: 8))
-        tap(suggest)
-        let search = host.searchFields["Search Movies"]
-        type("Long", into: search)
-        let movie = host.buttons["silo.watchTogether.suggest.movie.901"]
-        XCTAssertTrue(movie.waitForExistence(timeout: 12))
-        XCTAssertFalse(host.staticTexts["Long Series"].exists)
-        tap(movie)
-        let confirm = host.buttons["silo.watchTogether.suggest.confirm"]
+        let confirm = selectFixtureMovieSuggestion(in: host)
         tap(confirm)
         tap(host.alerts["Couldn’t Suggest Movie"].buttons["OK"])
         tap(confirm)
@@ -298,7 +285,7 @@ final class SiloPlaybackUITests: XCTestCase {
         host.terminate()
 
         let guest = signIntoCredentialFixture(at: address, username: "guest", profileID: "fixture-guest", pin: "2468")
-        joinVoteRoom(guest)
+        joinFixtureVoteRoom(guest)
         XCTAssertTrue(guest.staticTexts["The Long Way Home"].waitForExistence(timeout: 12))
         XCTAssertTrue(guest.staticTexts["Second Page Movie"].exists)
         XCTAssertFalse(guest.buttons["silo.watchTogether.suggest"].exists)
@@ -337,6 +324,118 @@ final class SiloPlaybackUITests: XCTestCase {
         XCTAssertEqual(receipt.acknowledged, [draft.id])
         XCTAssertEqual(Set(receipt.reads.filter { $0.cursor == "vote-page-two" }.map(\.role)), ["host", "guest"])
         XCTAssertTrue(receipt.rejected.isEmpty)
+    }
+
+    @MainActor
+    func testSiloWatchTogetherCreatesVoteRoomAndConfirmsGuestVoteMembership() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_CREATE_VOTE_ROOM_FIXTURE_URL"],
+              let address = URL(string: input), address.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the stock Silo vote room fixture.")
+        }
+        continueAfterFailure = false
+        struct Receipt: Decodable {
+            struct Creation: Decodable {
+                let roomID: UUID
+                let mode: String
+                enum CodingKeys: String, CodingKey { case roomID = "room_id", mode = "selection_mode" }
+            }
+            struct Vote: Decodable, Equatable { let role: String; let method: String; let suggestion: UUID }
+            struct Read: Decodable { let role: String; let votedIDs: [UUID] }
+            let creations: [Creation]
+            let acknowledged: [UUID]
+            let voteRequests: [Vote]
+            let voteConfirmed: [Vote]
+            let reads: [Read]
+            let rejected: [String]
+        }
+        func receipt() async throws -> Receipt {
+            let url = address.appendingPathComponent("fixture/watch-together-suggestions")
+            let (data, _) = try await URLSession.shared.data(from: url)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func confirmVote() async throws {
+            let url = address.appendingPathComponent("fixture/watch-together-confirm-vote")
+            let (_, response) = try await URLSession.shared.data(from: url)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        }
+        func waitForRequests(_ count: Int) async throws -> Receipt {
+            var state = try await receipt()
+            for _ in 0..<25 where state.voteRequests.count != count {
+                try await Task.sleep(for: .milliseconds(200))
+                state = try await receipt()
+            }
+            XCTAssertEqual(state.voteRequests.count, count)
+            return state
+        }
+
+        let host = signIntoCredentialFixture(at: address)
+        tap(host.buttons["silo.watchTogether.open"])
+        let mode = host.descendants(matching: .any)["silo.watchTogether.create.mode"].firstMatch
+        XCTAssertTrue(mode.waitForExistence(timeout: 12), "A capable stock Silo server must expose a vote-room creation choice.")
+        let selectedMode = [mode.label, mode.value as? String].compactMap { $0 }.joined(separator: " ")
+        XCTAssertTrue(selectedMode.contains("Host Picks") || host.staticTexts["Host Picks"].exists,
+                      "Host Picks stays the default choice.")
+        tap(mode)
+        tap(host.buttons["Vote on Movies"])
+        tap(host.buttons["silo.watchTogether.create"])
+        XCTAssertTrue(host.staticTexts["No movies suggested yet"].waitForExistence(timeout: 12))
+        tap(selectFixtureMovieSuggestion(in: host))
+        XCTAssertTrue(host.staticTexts["The Long Way Home"].waitForExistence(timeout: 14))
+        let created = try await receipt()
+        XCTAssertEqual(created.creations.count, 1)
+        XCTAssertEqual(created.creations.first?.mode, "vote")
+        let suggestion = try XCTUnwrap(created.acknowledged.first)
+        XCTAssertEqual(created.acknowledged.count, 1)
+        host.terminate()
+
+        let guest = signIntoCredentialFixture(at: address, username: "guest", profileID: "fixture-guest", pin: "2468")
+        joinFixtureVoteRoom(guest)
+        let vote = guest.buttons["silo.watchTogether.vote.\(suggestion.uuidString.lowercased())"]
+        XCTAssertTrue(vote.waitForExistence(timeout: 12))
+        XCTAssertEqual(vote.label, "Vote")
+        tap(vote)
+        let adding = try await waitForRequests(1)
+        XCTAssertEqual(adding.voteRequests, [.init(role: "guest", method: "POST", suggestion: suggestion)])
+        XCTAssertTrue(adding.voteConfirmed.isEmpty)
+        XCTAssertEqual(vote.label, "Vote", "The button keeps the last confirmed membership until Silo responds.")
+        XCTAssertFalse(vote.isEnabled)
+        try await confirmVote()
+        XCTAssertTrue(vote.wait(for: \.label, toEqual: "Remove Vote", timeout: 10))
+        XCTAssertTrue(guest.staticTexts["1 vote"].exists)
+        XCTAssertTrue(vote.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        tap(vote)
+        let removing = try await waitForRequests(2)
+        XCTAssertEqual(removing.voteRequests.last, .init(role: "guest", method: "DELETE", suggestion: suggestion))
+        XCTAssertEqual(removing.voteConfirmed.count, 1)
+        XCTAssertEqual(vote.label, "Remove Vote")
+        try await confirmVote()
+        XCTAssertTrue(vote.wait(for: \.label, toEqual: "Vote", timeout: 10))
+        XCTAssertFalse(guest.staticTexts["1 vote"].exists)
+        let final = try await receipt()
+        XCTAssertEqual(final.voteConfirmed, final.voteRequests)
+        let guestReads = final.reads.filter { $0.role == "guest" }
+        XCTAssertTrue(guestReads.contains { $0.votedIDs == [suggestion] })
+        XCTAssertEqual(guestReads.last?.votedIDs, [])
+        XCTAssertTrue(final.rejected.isEmpty)
+    }
+
+    @MainActor
+    private func joinFixtureVoteRoom(_ app: XCUIApplication) {
+        tap(app.buttons["silo.watchTogether.open"])
+        type("VOTE1234", into: app.textFields["silo.watchTogether.code"])
+        tap(app.buttons["silo.watchTogether.join"])
+        XCTAssertTrue(app.staticTexts["Guest"].waitForExistence(timeout: 15))
+    }
+
+    @MainActor
+    private func selectFixtureMovieSuggestion(in app: XCUIApplication) -> XCUIElement {
+        tap(app.buttons["silo.watchTogether.suggest"])
+        type("Long", into: app.searchFields["Search Movies"])
+        let movie = app.buttons["silo.watchTogether.suggest.movie.901"]
+        XCTAssertTrue(movie.waitForExistence(timeout: 12))
+        XCTAssertFalse(app.staticTexts["Long Series"].exists)
+        tap(movie)
+        return app.buttons["silo.watchTogether.suggest.confirm"]
     }
 
     @MainActor

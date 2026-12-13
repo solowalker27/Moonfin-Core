@@ -7,6 +7,7 @@ enum SiloWatchTogetherError: LocalizedError {
     case readinessUnavailable
     case stopUnconfirmed
     case suggestionChanged
+    case voteUnconfirmed
 
     var errorDescription: String? {
         switch self {
@@ -16,6 +17,7 @@ enum SiloWatchTogetherError: LocalizedError {
         case .readinessUnavailable: "Silo couldn’t confirm your readiness. Check the lobby and try again."
         case .stopUnconfirmed: "Silo couldn’t confirm that playback returned to the lobby."
         case .suggestionChanged: String(localized: "Silo couldn’t confirm this movie suggestion.")
+        case .voteUnconfirmed: String(localized: "Silo couldn’t confirm your vote.")
         }
     }
 }
@@ -173,6 +175,7 @@ struct SiloWatchTogetherClient: Sendable {
         let stagedSelection: Bool
         let lobbyReady: Bool
         let stopPlayback: Bool
+        let votingRooms: Bool
     }
 
     private struct Capabilities: Decodable {
@@ -182,9 +185,11 @@ struct SiloWatchTogetherClient: Sendable {
         let stagedSelection: Bool?
         let lobbyReady: Bool?
         let stopPlayback: Bool?
+        let selectionModeSwitch: Bool?
         enum CodingKeys: String, CodingKey {
             case state, allowed, protocolName = "socket_protocol"
             case stagedSelection = "staged_selection", lobbyReady = "lobby_ready", stopPlayback = "stop_playback"
+            case selectionModeSwitch = "selection_mode_switch"
         }
     }
 
@@ -226,12 +231,14 @@ struct SiloWatchTogetherClient: Sendable {
         let result: Capabilities = try await silo.decoded(Self.root + ["capabilities"], fresh: true, forProfile: profile)
         guard result.state == "available", result.allowed, result.protocolName == Self.socketProtocol else { return nil }
         return Features(stagedSelection: result.stagedSelection == true, lobbyReady: result.lobbyReady == true,
-                        stopPlayback: result.stopPlayback == true)
+                        stopPlayback: result.stopPlayback == true, votingRooms: result.selectionModeSwitch == true)
     }
 
-    func create(id: UUID) async throws -> Access {
-        try await requireCapability()
-        let request = ["room_id": id.uuidString.lowercased(), "selection_mode": "host_pick"]
+    func create(id: UUID, mode: SiloWatchTogetherRoom.SelectionMode) async throws -> Access {
+        guard let available = try await features(), mode == .hostPick || available.votingRooms else {
+            throw SiloWatchTogetherError.unavailable
+        }
+        let request = ["room_id": id.uuidString.lowercased(), "selection_mode": mode.rawValue]
         let access = try await acquire("rooms", payload: request, status: 201)
         guard access.room.id == id, access.room.role == .host else { throw SiloClientError.invalidResponse }
         return access
@@ -381,6 +388,14 @@ struct SiloWatchTogetherClient: Sendable {
         guard try JSONDecoder().decode(SuggestionReceipt.self, from: reply).id == draft.id else {
             throw SiloWatchTogetherError.suggestionChanged
         }
+    }
+
+    func vote(on suggestionID: UUID, voted: Bool, in room: SiloWatchTogetherRoom, access: Access,
+              isCurrent: @escaping ServerAdministrationClient.CurrentScope) async throws {
+        guard room.id == access.room.id, room.role == access.room.role, room.selectionMode == .vote, room.phase == .lobby,
+              await self.isCurrent(), await isCurrent(), !Task.isCancelled else { throw CancellationError() }
+        _ = try await silo.watchTogetherRoomRequest(room.id, proof: access.proof,
+                                                    operation: .suggestionVote(id: suggestionID, voted: voted), forProfile: profile)
     }
 
     func selectionLabel(_ selection: SiloWatchTogetherRoom.Selection) async throws -> String {

@@ -5,7 +5,7 @@ import json
 import runpy
 import uuid
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock
 from urllib.parse import parse_qs, urlsplit
 
 LOBBY = runpy.run_path(str(Path(__file__).with_name("run-silo-watch-together-fixture.py")))
@@ -16,7 +16,8 @@ PROFILES = {"host": "fixture-family", "guest": "fixture-guest"}
 PROOFS = {"host": "vote-room-host", "guest": "vote-room-guest"}
 ROUTE = f"{PREFIX}/rooms/{ROOM}"
 CURSOR = "vote-page-two"
-STATE = {"reads": [], "submissions": [], "rejected": [], "channels": {}, "tickets": {}, "acknowledged": [], "rows": [
+STATE = {"reads": [], "submissions": [], "rejected": [], "channels": {}, "tickets": {}, "acknowledged": [],
+         "creations": [], "votes": {}, "voteRequests": [], "voteConfirmed": [], "pendingVote": None, "rows": [
     {"id": "5a1189ef-831e-4428-9caf-1a5dc42f331e", "content_id": "88", "title": "Existing Suggestion",
      "subtitle": "2024", "vote_count": 1, "voted_by_me": False, "created_at": "2026-01-02T03:04:05Z"},
     {"id": "5a1189ef-831e-4428-9caf-1a5dc42f331f", "content_id": "89", "title": "Second Page Movie",
@@ -56,7 +57,27 @@ class Fixture(LOBBY["Fixture"]):
         target = urlsplit(self.path)
         if target.path == "/fixture/watch-together-suggestions":
             with LOCK:
-                return self.json({key: STATE[key] for key in ("reads", "submissions", "acknowledged", "rejected")})
+                return self.json({key: STATE[key] for key in ("reads", "submissions", "acknowledged", "rejected", "creations",
+                                                              "voteRequests", "voteConfirmed")})
+        if target.path == "/fixture/watch-together-confirm-vote":
+            with LOCK:
+                pending = STATE["pendingVote"]
+                if pending is None:
+                    return self.deny("no vote awaiting confirmation")
+                vote, event = pending
+                identifier = vote["suggestion"]
+                voters = STATE["votes"].setdefault(identifier, set())
+                if vote["method"] == "POST":
+                    voters.add(vote["role"])
+                else:
+                    voters.discard(vote["role"])
+                for row in STATE["rows"]:
+                    if row["id"] == identifier:
+                        row["vote_count"] = len(voters)
+                STATE["voteConfirmed"].append(vote)
+                STATE["pendingVote"] = None
+                event.set()
+            return self.response(204)
         if target.path == "/fixture/watch-together-peer-suggestion":
             with LOCK:
                 STATE["rows"].append({"id": str(uuid.uuid4()), "content_id": "97", "title": "Suggested from Another Client",
@@ -68,7 +89,8 @@ class Fixture(LOBBY["Fixture"]):
             return self.json({"items": [{"id": PROFILES["guest"], "name": "Guest", "has_pin": True, "is_primary": True}]})
         if target.path == PREFIX + "/capabilities" and self.role():
             return self.json({"state": "available", "allowed": True, "socket_protocol": "silo.room.v2",
-                              "staged_selection": True, "lobby_ready": True, "stop_playback": True})
+                              "staged_selection": True, "lobby_ready": True, "stop_playback": True,
+                              "selection_mode_switch": True})
         if target.path == ROUTE + "/suggestions":
             query = parse_qs(target.query)
             role = self.role()
@@ -77,10 +99,12 @@ class Fixture(LOBBY["Fixture"]):
                 if (not role or self.headers.get("X-Room-Token") != PROOFS[role]
                         or query.get("limit") != ["100"] or cursor not in (None, [CURSOR])):
                     return self.deny("invalid suggestion read authority or cursor")
-                STATE["reads"].append({"role": role, "cursor": cursor[0] if cursor else None})
-                if not cursor:
-                    return self.json({"items": STATE["rows"][:1], "page": {"has_more": True, "next_cursor": CURSOR}})
-                return self.json({"items": STATE["rows"][1:], "page": {"has_more": False}})
+                voted = sorted(identifier for identifier, members in STATE["votes"].items() if role in members)
+                STATE["reads"].append({"role": role, "cursor": cursor[0] if cursor else None, "votedIDs": voted})
+                rows = [dict(row, voted_by_me=row["id"] in voted) for row in STATE["rows"]]
+                if not cursor and len(rows) > 1:
+                    return self.json({"items": rows[:1], "page": {"has_more": True, "next_cursor": CURSOR}})
+                return self.json({"items": rows[1:] if cursor else rows, "page": {"has_more": False}})
         if target.path == "/api/v2/catalog/search/capabilities" and self.role() == "host":
             return self.json({"state": "available", "allowed": True, "video_with_episodes_scope": False})
         if target.path == "/api/v2/catalog" and parse_qs(target.query).get("q") == ["Long"] and self.role() == "host":
@@ -111,6 +135,10 @@ class Fixture(LOBBY["Fixture"]):
         if path == "/api/v2/profiles/fixture-guest/verify-pin" and self.guest_account():
             return self.json({"valid": True, "profile_token": "fixture-guest-proof"} if self.body() == {"pin": "2468"}
                              else {"valid": False})
+        if path == PREFIX + "/rooms":
+            return self.create_vote_room()
+        if path.startswith(ROUTE + "/suggestions/") and path.endswith("/vote"):
+            return self.vote("POST", path)
         if path not in {PREFIX + "/join", ROUTE + "/ws-ticket", ROUTE + "/suggestions"}:
             return super().do_POST()
         role = self.role()
@@ -138,10 +166,10 @@ class Fixture(LOBBY["Fixture"]):
             if role != "host" or body != {**expected, "suggestion_id": identifier}:
                 return self.deny("wrong proposal identity, metadata, or host scope")
             previous = STATE["submissions"]
-            if len(previous) > 1 or (previous and previous[0] != body):
+            if len(previous) >= (1 if STATE["creations"] else 2) or (previous and previous[0] != body):
                 return self.deny("the unchanged proposal did not reuse its identity")
             previous.append(body)
-            if len(previous) == 1:
+            if len(previous) == 1 and not STATE["creations"]:
                 return self.response(503)
             STATE["acknowledged"].append(identifier)
             STATE["rows"].append({"id": identifier, "content_id": "901", "title": CONTENT["title"],
@@ -150,6 +178,50 @@ class Fixture(LOBBY["Fixture"]):
             channels = list(STATE["channels"].values())
         self.publish_suggestions(channels)
         return self.json({"suggestion_id": identifier}, 201)
+
+    def create_vote_room(self):
+        global ROOM, ROUTE
+        body = self.body()
+        with LOCK:
+            try:
+                room = str(uuid.UUID(body["room_id"]))
+            except (KeyError, TypeError, ValueError):
+                return self.deny("invalid vote room UUID")
+            if (self.role() != "host" or body != {"room_id": room, "selection_mode": "vote"}
+                    or STATE["creations"]):
+                return self.deny("wrong mode or duplicate vote room creation")
+            ROOM, ROUTE = room, f"{PREFIX}/rooms/{room}"
+            STATE["creations"].append(body)
+            STATE["rows"] = []
+            return self.json({"room": self.room_snapshot(room, True), "room_access_token": PROOFS["host"]}, 201)
+
+    def do_DELETE(self):
+        path = urlsplit(self.path).path
+        if path.startswith(ROUTE + "/suggestions/") and path.endswith("/vote"):
+            return self.vote("DELETE", path)
+        return super().do_DELETE()
+
+    def vote(self, method, path):
+        role = self.role()
+        with LOCK:
+            identifiers = {row["id"] for row in STATE["rows"]}
+            suggestion = path.split("/")[-2]
+            proposed = {"role": role, "method": method, "suggestion": suggestion}
+            expected = ["POST", "DELETE"]
+            count = len(STATE["voteRequests"])
+            if (role != "guest" or self.headers.get("X-Room-Token") != PROOFS[role] or suggestion not in identifiers
+                    or path != f"{ROUTE}/suggestions/{suggestion}/vote" or int(self.headers.get("Content-Length", "0")) != 0
+                    or count >= len(expected) or method != expected[count] or STATE["pendingVote"] is not None):
+                return self.deny("vote did not match the guest’s current request")
+            event = Event()
+            STATE["voteRequests"].append(proposed)
+            STATE["pendingVote"] = (proposed, event)
+        if not event.wait(timeout=15):
+            return self.response(503)
+        with LOCK:
+            channels = list(STATE["channels"].values())
+        self.publish_suggestions(channels)
+        return self.response(204)
 
     def publish_suggestions(self, channels):
         with LOCK:
