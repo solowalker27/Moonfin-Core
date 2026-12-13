@@ -73,7 +73,7 @@ final class SeasonalHomeTests: XCTestCase {
             #"{"holiday":"","items":[{"Id":"x","Name":"Film","Type":"Movie"}]}"#,
             #"{"holiday":"halloween","items":[]}"#,
             #"{"holiday":"halloween","items":[{"Id":"","Name":"Empty ID","Type":"Movie"}]}"#,
-            #"{"holiday":"halloween","items":[],"suggestions":[{"name":"External Film","providerIds":{"Imdb":"tt1234"}}]}"#
+            #"{"holiday":"halloween","items":[],"suggestions":[{"name":"External Film","providerIds":{"Imdb":"invalid-id"}}]}"#
         ] {
             XCTAssertNil(try SeasonalHomeClient.decode(Data(body.utf8), kind: .jellyfin))
         }
@@ -156,16 +156,16 @@ final class SeasonalHomeTests: XCTestCase {
         let row = try XCTUnwrap(SeasonalHomeClient.decode(data, kind: .jellyfin))
         XCTAssertEqual(row.items.map(\.id), ["owned"])
         let visible = row.visibleSuggestions(owner: owner, authorized: owner, policy: .init(hidesAdultContent: true))
-        XCTAssertEqual(visible.map(\.id), [730, 740, 741])
-        XCTAssertEqual(visible.first?.title.name, "Exact Snow Film")
-        XCTAssertEqual(visible.first?.title.overview, "A close-knit family.")
+        XCTAssertEqual(visible.map(\.id), ["730", "740", "741", "tt752"])
+        XCTAssertEqual(visible.first?.name, "Exact Snow Film")
+        XCTAssertEqual(visible.first?.overview, "A close-knit family.")
         XCTAssertEqual(visible.first?.rating, "PG")
         XCTAssertEqual(visible.first?.year, 2004)
         XCTAssertEqual(visible[0].artwork?.absoluteString, "https://image.tmdb.org/t/p/w500/snow.jpg")
         XCTAssertEqual(visible[1].artwork?.absoluteString, "https://image.tmdb.org/t/p/w500/ice.webp")
         XCTAssertNil(visible[2].artwork)
         XCTAssertEqual(row.visibleSuggestions(owner: owner, authorized: owner, policy: .init(hidesAdultContent: false))
-            .map(\.id), [730, 740, 741, 750])
+            .map(\.id), ["730", "740", "741", "750", "tt752"])
     }
 
     func testSuggestionOnlyHolidayRequiresCurrentSameProfileEntitlementWhileOwnedMoviesStaySeparate() throws {
@@ -176,7 +176,7 @@ final class SeasonalHomeTests: XCTestCase {
         XCTAssertTrue(row.items.isEmpty)
         XCTAssertTrue(row.visibleSuggestions(owner: owner, authorized: nil, policy: policy).isEmpty)
         XCTAssertTrue(row.visibleSuggestions(owner: owner, authorized: session(.emby), policy: policy).isEmpty)
-        XCTAssertEqual(row.visibleSuggestions(owner: owner, authorized: owner, policy: policy).map(\.id), [70])
+        XCTAssertEqual(row.visibleSuggestions(owner: owner, authorized: owner, policy: policy).map(\.id), ["70"])
         XCTAssertNil(row.visible(hiding: ["pride"]))
 
         let granted = SeerrAccountStatus(enabled: true, authenticated: true, displayName: nil, seerrUserId: 5)
@@ -186,6 +186,96 @@ final class SeasonalHomeTests: XCTestCase {
         XCTAssertFalse(SeasonalHomeSuggestion.canOpen(status: nil, owner: owner, active: owner, allowsRequests: true))
         XCTAssertFalse(SeasonalHomeSuggestion.canOpen(status: granted, owner: owner, active: session(.emby), allowsRequests: true))
         XCTAssertFalse(SeasonalHomeSuggestion.canOpen(status: granted, owner: owner, active: owner, allowsRequests: false))
+    }
+
+    // test/data/viewmodels/seerr_search_match_test.dart
+    @MainActor
+    func testLegacyIMDbSearchPrefersTheMovieAndStopsOnAnUnambiguousResult() async throws {
+        let candidate = try legacySuggestion(year: nil)
+        XCTAssertEqual(candidate.presentationItem.providerIDs, ["Imdb": "tt7654321"])
+        var terms: [String] = []
+        let result = try await candidate.resolve(policy: .init(hidesAdultContent: true), isCurrent: { true }, search: { term in
+            terms.append(term)
+            return [.init(tmdbID: 10, kind: .tv, name: "Winter Mystery"),
+                    .init(tmdbID: 20, kind: .movie, name: "Winter Mystery")]
+        }) { _ in XCTFail("An exact IMDb search for a single movie needs no title fallback."); return nil }
+        XCTAssertEqual(terms, ["tt7654321"])
+        XCTAssertEqual(result?.id, "movie:20")
+    }
+
+    @MainActor
+    func testLegacyTitleFallbackRequiresTheExactTitleAndYearOrVerifiedIMDb() async throws {
+        var terms: [String] = []
+        let sameYear = try movie("""
+            {"id":72,"title":"Winter Mystery","mediaType":"movie","releaseDate":"2004-12-01"}
+            """)
+        let remake = try movie("""
+            {"id":73,"title":"Winter Mystery","mediaType":"movie","releaseDate":"2023-12-01"}
+            """)
+        let candidate = try legacySuggestion(year: 2004)
+        let result = try await candidate.resolve(policy: .init(hidesAdultContent: true), isCurrent: { true }, search: { term in
+            terms.append(term)
+            if term == "tt7654321" { throw MediaServerError.http(400) }
+            return [remake, sameYear]
+        }) { _ in XCTFail("The exact dated result should resolve without a second identity check."); return nil }
+        XCTAssertEqual(terms, ["tt7654321", "Winter Mystery"])
+        XCTAssertEqual(result?.tmdbID, 72)
+
+        let undated = try legacySuggestion(year: nil)
+        let ambiguous = try await undated.resolve(policy: .init(hidesAdultContent: true), isCurrent: { true }, search: {
+            $0 == "tt7654321" ? [] : [remake, sameYear]
+        }) { _ in XCTFail("Several same-name films must not be guessed."); return nil }
+        XCTAssertNil(ambiguous)
+        let wrongID = try movie(#"{"id":72,"title":"Winter Mystery","mediaType":"movie","externalIds":{"imdbId":"tt0000002"}}"#)
+        let checked = try await undated.resolve(policy: .init(hidesAdultContent: true), isCurrent: { true }, search: {
+            $0 == "tt7654321" ? [] : [sameYear]
+        }) { id in
+            XCTAssertEqual(id, 72)
+            return wrongID
+        }
+        XCTAssertNil(checked)
+    }
+
+    @MainActor
+    func testLegacySearchRespectsDenialBlocklistAndRetiredProfileWithoutFallback() async throws {
+        let candidate = try legacySuggestion(year: 2004)
+        let blocked = try movie(#"{"id":72,"title":"Winter Mystery","mediaType":"movie","mediaInfo":{"status":6}}"#)
+        let policy = SeerrDiscoverContentPolicy(hidesAdultContent: true)
+        for code in [401, 403] {
+            do {
+                _ = try await candidate.resolve(policy: policy, isCurrent: { true }, search: { term in
+                    XCTAssertEqual(term, "tt7654321")
+                    throw MediaServerError.http(code)
+                }) { _ in XCTFail("Denied resolution must not load movie details."); return nil }
+                XCTFail("Seerr authorization errors must leave the request unavailable.")
+            } catch MediaServerError.http(let status) { XCTAssertEqual(status, code) }
+        }
+        let result = try await candidate.resolve(policy: policy, isCurrent: { true }, search: { term in
+            XCTAssertEqual(term, "tt7654321")
+            return [blocked]
+        }) { _ in XCTFail("Blocked movie must not load details."); return nil }
+        XCTAssertNil(result)
+
+        var active = true
+        do {
+            _ = try await candidate.resolve(policy: policy, isCurrent: { active }, search: { term in
+                XCTAssertEqual(term, "tt7654321")
+                active = false
+                return []
+            }) { _ in XCTFail("A retired profile must not resolve a movie."); return nil }
+            XCTFail("The prior profile's response should be discarded.")
+        } catch is CancellationError {}
+    }
+
+    private func movie(_ payload: String) throws -> SeerrTitle {
+        try JSONDecoder().decode(SeerrTitle.self, from: Data(payload.utf8))
+    }
+
+    private func legacySuggestion(year: Int?) throws -> SeasonalHomeSuggestion {
+        var raw: [String: Any] = ["name": "Winter Mystery", "providerIds": ["Imdb": "TT7654321"]]
+        raw["productionYear"] = year
+        let data = try JSONSerialization.data(withJSONObject: ["holiday": "christmas", "suggestions": [raw]])
+        return try XCTUnwrap(SeasonalHomeClient.decode(data, kind: .jellyfin)?.suggestions.first)
     }
 
     private func session(_ kind: ServerKind) -> ServerSession {

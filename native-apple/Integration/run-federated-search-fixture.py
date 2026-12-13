@@ -79,6 +79,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
     search_group_release = {name: Event() for name in ("stale", "profile")}
     seasonal_home = False
     seasonal_suggestions = False
+    seasonal_legacy_imdb = False
     media_bar_logo = False
     media_bar_layout = False
     media_bar_sources = False
@@ -93,7 +94,9 @@ class FixtureHandler(BaseHTTPRequestHandler):
         "tv": {"homeRowImageTypes": "latestmedia:poster"}
     }
     seasonal_seerr_authorized = False
+    seasonal_seerr_blocked = False
     seasonal_seerr_details = []
+    seasonal_imdb_queries = []
     seasonal_movie_requests = []
     rating = None
 
@@ -142,7 +145,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
             self.reply({})
             return
         if self.seasonal_suggestions and self.path == "/seasonal-fixture/state":
-            self.reply({"details": self.seasonal_seerr_details, "requests": self.seasonal_movie_requests})
+            self.reply({"details": self.seasonal_seerr_details, "requests": self.seasonal_movie_requests,
+                        "searches": self.seasonal_imdb_queries})
             return
         if self.home_genre_artwork and self.path == "/genre-artwork-requests":
             with self.genre_artwork_lock:
@@ -250,18 +254,22 @@ class FixtureHandler(BaseHTTPRequestHandler):
             if query == {"country": ["ZZ"], "allYear": ["true"]}:
                 self.send_error(404)
             elif query == {"country": ["CA"], "allYear": ["true"]}:
+                suggestions = [{"id": 91, "name": "Wrong External Title", "providerIds": {"Tmdb": "91"}}]
+                if self.seasonal_legacy_imdb:
+                    suggestions.append({"name": "Seasonal Request Film", "productionYear": 2004, "officialRating": "PG",
+                                        "providerIds": {"Imdb": "tt7654321"}})
+                elif self.seasonal_suggestions:
+                    suggestions.extend([
+                        {"id": 901, "name": "Seasonal Request Film", "productionYear": 2004, "officialRating": "PG",
+                         "providerIds": {"Tmdb": "730", "Imdb": "tt730"}},
+                        {"name": "Invalid IMDb", "providerIds": {"Imdb": "bad-id"}},
+                    ])
                 self.reply({"holiday": "christmas", "country": "CA", "items": [
                     {"Id": "owned-seasonal", "Name": "Scope Seasonal Film", "Type": "Movie", "OfficialRating": "PG",
                      "ProviderIds": {"Tmdb": "91"}, "UserData": {"Played": True}},
                     {"Id": "owned-seasonal", "Name": "Duplicate Seasonal Film", "Type": "Movie"},
                     {"Name": "Malformed Seasonal Film", "Type": "Movie"}
-                ], "suggestions": ([{"id": 91, "name": "Wrong External Title", "providerIds": {"Tmdb": "91"}},
-                    {"id": 901, "name": "Seasonal Request Film", "productionYear": 2004, "officialRating": "PG",
-                     "providerIds": {"Tmdb": "730", "Imdb": "tt730"}},
-                    {"name": "IMDb Only", "providerIds": {"Imdb": "tt123"}}
-                ] if self.seasonal_suggestions else [
-                    {"id": 91, "name": "Wrong External Title", "providerIds": {"Tmdb": "91"}}
-                ])})
+                ], "suggestions": suggestions})
             elif query == {"country": ["CA"]}:
                 self.reply({"holiday": None, "country": "CA", "items": []})
             else:
@@ -272,7 +280,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
         elif self.seasonal_suggestions and server == "scope" and path == "/Moonfin/Seerr/Status":
             self.reply({"enabled": True, "authenticated": self.seasonal_seerr_authorized, "seerrUserId": 13})
         elif self.seasonal_suggestions and server == "scope" and path.startswith("/Moonfin/Seerr/Api/"):
-            self.seasonal_seerr_api(path.removeprefix("/Moonfin/Seerr/Api/"))
+            self.seasonal_seerr_api(path.removeprefix("/Moonfin/Seerr/Api/"), query)
         elif self.home_row_images and server == "scope" and path == "/Users/fixture/Items/Latest":
             self.page([] if "ParentId" in query else [self.row_artwork_film()])
         elif self.home_row_images and server == "scope" and path == "/Users/fixture/Items/row-art":
@@ -671,6 +679,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
         if self.seasonal_suggestions and self.path == "/seasonal-fixture/access":
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
             type(self).seasonal_seerr_authorized = body.get("authenticated") is True
+            type(self).seasonal_seerr_blocked = body.get("blocked") is True
             self.reply({"authenticated": self.seasonal_seerr_authorized})
             return
         target = self.target()
@@ -787,14 +796,25 @@ class FixtureHandler(BaseHTTPRequestHandler):
         self.send_error(401)
         return False
 
-    def seasonal_seerr_api(self, route):
+    def seasonal_seerr_api(self, route, query):
         parts = route.split("/")
         if len(parts) == 2 and parts[0] in ("movie", "tv"):
             self.seasonal_seerr_details.append(parts[1])
         if not self.seasonal_seerr_authorized:
             self.send_error(401)
             return
-        if route == "movie/730":
+        if route == "search" and self.seasonal_legacy_imdb:
+            term = query.get("query", [""])[0]
+            if query != {"query": [term], "page": ["1"]} or term not in {"tt7654321", "Seasonal Request Film"}:
+                return self.send_error(422)
+            self.seasonal_imdb_queries.append(term)
+            exact = {"id": 730, "title": "Seasonal Request Film", "mediaType": "movie", "releaseDate": "2004-11-24"}
+            if term == "tt7654321":
+                results = [{**exact, "mediaInfo": {"status": 6}}] if self.seasonal_seerr_blocked else []
+            else:
+                results = [{**exact, "id": 731, "releaseDate": "2023-11-24"}, exact]
+            self.reply({"page": 1, "totalPages": 1, "results": results})
+        elif route == "movie/730":
             self.reply({"id": 730, "title": "Seasonal Request Film", "mediaType": "movie",
                         "overview": "Exact Seasonal Seerr Details",
                         "mediaInfo": {"status": 2 if self.seasonal_movie_requests else 1}})
@@ -1507,6 +1527,7 @@ if __name__ == "__main__":
     parser.add_argument("--jellyfin-search-groups", action="store_true")
     parser.add_argument("--seasonal-home", action="store_true")
     parser.add_argument("--seasonal-suggestions", action="store_true")
+    parser.add_argument("--seasonal-legacy-imdb", action="store_true")
     parser.add_argument("--media-bar-logo", action="store_true")
     parser.add_argument("--media-bar-layout", action="store_true")
     parser.add_argument("--media-bar-sources", action="store_true")
@@ -1549,8 +1570,9 @@ if __name__ == "__main__":
     FixtureHandler.home_activity_paging = args.home_activity_paging
     FixtureHandler.home_next_up_cutoff = args.home_next_up_cutoff
     FixtureHandler.jellyfin_search_groups = args.jellyfin_search_groups
-    FixtureHandler.seasonal_home = args.seasonal_home or args.seasonal_suggestions
-    FixtureHandler.seasonal_suggestions = args.seasonal_suggestions
+    FixtureHandler.seasonal_home = args.seasonal_home or args.seasonal_suggestions or args.seasonal_legacy_imdb
+    FixtureHandler.seasonal_suggestions = args.seasonal_suggestions or args.seasonal_legacy_imdb
+    FixtureHandler.seasonal_legacy_imdb = args.seasonal_legacy_imdb
     FixtureHandler.media_bar_logo = args.media_bar_logo
     FixtureHandler.media_bar_layout = args.media_bar_layout
     FixtureHandler.media_bar_sources = args.media_bar_sources

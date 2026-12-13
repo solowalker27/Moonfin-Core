@@ -1021,7 +1021,9 @@ final class FederatedSearchUITests: XCTestCase {
 
     @MainActor
     func testSeasonalSuggestionsRecheckAccessAndRequestTheExactMovie() async throws {
-        guard ProcessInfo.processInfo.environment["MOONFIN_SEASONAL_SUGGESTIONS_FIXTURE"] == "1" else {
+        let environment = ProcessInfo.processInfo.environment
+        let legacyIMDb = environment["MOONFIN_SEASONAL_LEGACY_IMDB_FIXTURE"] == "1"
+        guard legacyIMDb || environment["MOONFIN_SEASONAL_SUGGESTIONS_FIXTURE"] == "1" else {
             throw XCTSkip("Run this test with the Seasonal suggestion fixture enabled.")
         }
         let fixture = try fixtureURL()
@@ -1035,20 +1037,21 @@ final class FederatedSearchUITests: XCTestCase {
         tap(app.buttons["Done"])
 
         let owned = app.buttons["catalog.item.owned-seasonal"]
-        let suggestion = app.buttons["home.seasonal.suggestion.730"]
+        let suggestion = app.buttons[legacyIMDb ? "home.seasonal.suggestion.tt7654321" : "home.seasonal.suggestion.730"]
         scrollTo(owned, in: app)
         XCTAssertTrue(owned.isHittable, app.debugDescription)
         XCTAssertFalse(suggestion.exists)
         let initial = try await seasonalFixtureState(at: fixture)
         XCTAssertTrue(initial.details.isEmpty)
         XCTAssertTrue(initial.requests.isEmpty)
+        XCTAssertTrue(initial.searches.isEmpty)
 
         try await setSeasonalFixtureSeerrAccess(true, at: fixture)
         relaunchSeasonalHome(in: app)
         scrollTo(suggestion, in: app)
         XCTAssertTrue(suggestion.isHittable, app.debugDescription)
         XCTAssertFalse(app.buttons["Wrong External Title"].exists)
-        XCTAssertFalse(app.buttons["IMDb Only"].exists)
+        XCTAssertFalse(app.buttons["Invalid IMDb"].exists)
 
         try await setSeasonalFixtureSeerrAccess(false, at: fixture)
         tap(suggestion)
@@ -1056,10 +1059,22 @@ final class FederatedSearchUITests: XCTestCase {
         let revoked = try await seasonalFixtureState(at: fixture)
         XCTAssertTrue(revoked.details.isEmpty)
         XCTAssertTrue(revoked.requests.isEmpty)
+        XCTAssertTrue(revoked.searches.isEmpty)
         tap(app.navigationBars["Seasonal Request Film"].buttons.firstMatch)
         XCTAssertTrue(suggestion.waitForNonExistence(timeout: 8))
         XCTAssertTrue(owned.exists, app.debugDescription)
 
+        if legacyIMDb {
+            try await setSeasonalFixtureSeerrAccess(true, at: fixture, blocked: true)
+            relaunchSeasonalHome(in: app)
+            scrollTo(suggestion, in: app)
+            tap(suggestion)
+            XCTAssertTrue(app.staticTexts["Title Unavailable"].waitForExistence(timeout: 10), app.debugDescription)
+            let blocked = try await seasonalFixtureState(at: fixture)
+            XCTAssertEqual(blocked.searches, ["tt7654321"])
+            XCTAssertTrue(blocked.details.isEmpty)
+            XCTAssertTrue(blocked.requests.isEmpty)
+        }
         try await setSeasonalFixtureSeerrAccess(true, at: fixture)
         relaunchSeasonalHome(in: app)
         scrollTo(suggestion, in: app)
@@ -1076,11 +1091,13 @@ final class FederatedSearchUITests: XCTestCase {
         let posted = try await seasonalFixtureState(at: fixture)
         XCTAssertEqual(Set(posted.details), ["730"])
         XCTAssertEqual(posted.requests, [730])
+        XCTAssertEqual(posted.searches, legacyIMDb ? ["tt7654321", "tt7654321", "Seasonal Request Film"] : [])
     }
 
     private struct SeasonalFixtureState: Decodable {
         let details: [String]
         let requests: [Int]
+        let searches: [String]
     }
 
     private func seasonalFixtureState(at fixture: URL) async throws -> SeasonalFixtureState {
@@ -1088,10 +1105,10 @@ final class FederatedSearchUITests: XCTestCase {
         return try JSONDecoder().decode(SeasonalFixtureState.self, from: data)
     }
 
-    private func setSeasonalFixtureSeerrAccess(_ allowed: Bool, at fixture: URL) async throws {
+    private func setSeasonalFixtureSeerrAccess(_ allowed: Bool, at fixture: URL, blocked: Bool = false) async throws {
         var request = URLRequest(url: fixture.appendingPathComponent("seasonal-fixture/access"))
         request.httpMethod = "POST"
-        request.httpBody = try JSONEncoder().encode(["authenticated": allowed])
+        request.httpBody = try JSONEncoder().encode(["authenticated": allowed, "blocked": blocked])
         let (_, response) = try await URLSession.shared.data(for: request)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
     }
@@ -1166,8 +1183,19 @@ final class FederatedSearchUITests: XCTestCase {
         tap(app.buttons["home.options"])
         tap(app.buttons["Edit Home"])
         let settings = app.buttons["home.seasonal.settings"].firstMatch
-        scrollTo(settings, in: app)
-        tap(settings)
+        let viewport = app.frame.insetBy(dx: 20, dy: 145)
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.60, dy: 0.78))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.60, dy: 0.41))
+        for _ in 0..<14 {
+            if settings.exists {
+                let frame = settings.frame
+                if viewport.contains(CGPoint(x: frame.midX, y: frame.midY)) { break }
+            }
+            start.press(forDuration: 0.09, thenDragTo: end)
+        }
+        XCTAssertTrue(settings.waitForExistence(timeout: 8), app.debugDescription)
+        settings.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5)).tap()
+        XCTAssertTrue(app.navigationBars["Seasonal Row"].waitForExistence(timeout: 8), app.debugDescription)
     }
 
     @MainActor
@@ -1234,7 +1262,9 @@ final class FederatedSearchUITests: XCTestCase {
         scrollTo(toggle, in: app)
         XCTAssertTrue(toggle.waitForExistence(timeout: 8), app.debugDescription)
         if toggle.value as? String == "0" {
-            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+            let control = toggle.switches.firstMatch
+            if control.exists { control.tap() }
+            else { toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap() }
         }
         XCTAssertEqual(toggle.value as? String, "1", app.debugDescription)
     }

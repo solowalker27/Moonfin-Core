@@ -60,7 +60,7 @@ struct SeasonalHomeShelf: View {
                     .aspectRatio(artwork?.aspectRatio ?? (wide ? 16.0 / 9 : 2.0 / 3), contentMode: .fit)
                     .overlay { ReleaseCalendarArtworkView(url: suggestion.artwork) }
                     .clipShape(.rect(cornerRadius: 13))
-                Text(suggestion.title.name).font(.subheadline.weight(.semibold)).lineLimit(2)
+                Text(suggestion.name).font(.subheadline.weight(.semibold)).lineLimit(2)
                 Text("Request with Seerr").font(.caption).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -70,47 +70,92 @@ struct SeasonalHomeShelf: View {
         #else
         .buttonStyle(.plain)
         #endif
-        .accessibilityLabel(suggestion.title.name)
+        .accessibilityLabel(suggestion.name)
         .accessibilityHint("Request with Seerr")
         .accessibilityIdentifier("home.seasonal.suggestion.\(suggestion.id)")
     }
 }
 
 private struct SeasonalSeerrDestination: View {
+    private struct Scope: Equatable {
+        let profileRevision: UUID
+        let hidesAdultContent: Bool
+    }
+
+    private enum Outcome {
+        case denied, unavailable, movie(SeerrTitle)
+    }
+
     let suggestion: SeasonalHomeSuggestion
     let navigation: SeerrTitleNavigation
     let accounts: Accounts
     let denied: () -> Void
 
     @Environment(\.kidsModePolicy) private var kidsModePolicy
-    @State private var authorized: Bool?
+    @AppStorage(SeerrDiscoveryPreferences.storageKey) private var seerrDiscoveryData = Data()
+    @State private var outcome: (Scope, Outcome)?
 
     private var owner: ServerSession { navigation.client.server.session }
-    private var allowsRequests: Bool { kidsModePolicy.allows(.requests) && accounts.active == owner }
+    private var scope: Scope? {
+        guard kidsModePolicy.allows(.requests), accounts.active == owner,
+              let context = accounts.featureMoonbaseContext(for: owner), context.companion == navigation.client.companion else { return nil }
+        return Scope(profileRevision: accounts.activeProfileRevision,
+                     hidesAdultContent: SeerrDiscoveryPreferences(data: seerrDiscoveryData).hidesAdultContent(accountID: owner.accountID))
+    }
 
     var body: some View {
         Group {
-            if !allowsRequests || authorized == false {
-                ContentUnavailableView("Seerr Access Required", systemImage: "lock",
-                                       description: Text("Sign in to Seerr to open this title."))
-            } else if authorized == true {
-                SeerrTitleView(client: navigation.client, initial: suggestion.title,
-                               issueUser: navigation.user, sharedWatchlist: navigation.watchlist)
+            if let scope {
+                if let outcome, outcome.0 == scope {
+                    switch outcome.1 {
+                    case .denied:
+                        accessRequired
+                    case .unavailable:
+                        ContentUnavailableView("Title Unavailable", systemImage: "film",
+                                               description: Text("Seerr couldn’t find this movie."))
+                    case .movie(let title):
+                        SeerrTitleView(client: navigation.client, initial: title,
+                                       issueUser: navigation.user, sharedWatchlist: navigation.watchlist)
+                    }
+                } else {
+                    ProgressView("Checking Seerr Access")
+                }
             } else {
-                ProgressView("Checking Seerr Access")
+                accessRequired
             }
         }
-        .navigationTitle(suggestion.title.name)
-        .task {
-            guard allowsRequests else { return }
-            let status = try? await navigation.client.establishAccount()
-            guard !Task.isCancelled else { return }
-            let granted = SeasonalHomeSuggestion.canOpen(status: status, owner: owner, active: accounts.active,
-                                                        allowsRequests: kidsModePolicy.allows(.requests))
-            authorized = granted
-        }
+        .navigationTitle(suggestion.name)
+        .task(id: scope) { await resolve(scope) }
         .onDisappear {
-            if authorized == false { denied() }
+            if let outcome, outcome.0 == scope, case .denied = outcome.1 { denied() }
         }
+    }
+
+    private var accessRequired: some View {
+        ContentUnavailableView("Seerr Access Required", systemImage: "lock",
+                               description: Text("Sign in to Seerr to open this title."))
+    }
+
+    private func resolve(_ requested: Scope?) async {
+        guard let requested, requested == scope, !Task.isCancelled else { return }
+        let client = navigation.client
+        let status = try? await client.establishAccount()
+        guard requested == scope, !Task.isCancelled else { return }
+        guard SeasonalHomeSuggestion.canOpen(status: status, owner: owner, active: accounts.active, allowsRequests: true) else {
+            outcome = (requested, .denied)
+            return
+        }
+        do {
+            let title = try await suggestion.resolve(policy: .init(hidesAdultContent: requested.hidesAdultContent),
+                isCurrent: { requested == scope }, search: { term in
+                    try await client.send(.search(term, page: 1), as: SeerrPage.self).media
+                }, detail: { id in
+                    try await client.send(.detail(kind: .movie, id: id), as: SeerrTitleDetails.self).title
+                })
+            guard requested == scope, !Task.isCancelled else { return }
+            outcome = (requested, title.map(Outcome.movie) ?? .unavailable)
+        } catch where requested == scope && !Task.isCancelled {
+            outcome = (requested, SeasonalHomeSuggestion.isAccessError(error) ? .denied : .unavailable)
+        } catch {}
     }
 }

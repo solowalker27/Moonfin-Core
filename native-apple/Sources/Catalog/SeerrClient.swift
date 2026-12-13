@@ -64,7 +64,10 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
         var id: Int { seasonNumber }
     }
 
-    private struct ExternalIDs: Decodable { let tvdbId: Int? }
+    private struct ExternalIDs: Decodable {
+        let tvdbId: Int?
+        let imdbId: String?
+    }
 
     let tmdbID: Int
     let mediaType: String?
@@ -82,10 +85,11 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
     let onUserWatchlist: Bool?
     private(set) var adult: Bool
     private let externalTVDBID: Int?
+    let imdbID: String?
 
     enum CodingKeys: String, CodingKey {
         case tmdbID = "id", mediaType, title, seriesName = "name", overview, releaseDate
-        case firstAirDate, posterPath, backdropPath, mediaInfo, seasons, numberOfSeasons, onUserWatchlist, externalIds, adult
+        case firstAirDate, posterPath, backdropPath, mediaInfo, seasons, numberOfSeasons, onUserWatchlist, externalIds, imdbId, adult
         case seriesState = "status"
         case watchlistTMDbID = "tmdbId", watchlistMedia = "media"
     }
@@ -108,6 +112,7 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
         onUserWatchlist = nil
         self.adult = adult
         externalTVDBID = nil
+        imdbID = nil
     }
 
     init(recentMedia media: SeerrRecentMedia, tmdbID: Int, kind: SeerrKind) {
@@ -128,6 +133,7 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
         onUserWatchlist = nil
         adult = media.adult == true
         externalTVDBID = nil
+        imdbID = nil
     }
 
     init(from decoder: Decoder) throws { try self.init(from: decoder, watchlistRecord: false) }
@@ -151,7 +157,9 @@ struct SeerrTitle: Decodable, Identifiable, Sendable {
         firstAirDate = try values.decodeIfPresent(String.self, forKey: .firstAirDate)
         posterPath = try values.decodeIfPresent(String.self, forKey: .posterPath)
         backdropPath = try? values.decode(String.self, forKey: .backdropPath)
-        externalTVDBID = (try? values.decodeIfPresent(ExternalIDs.self, forKey: .externalIds))?.tvdbId
+        let externalIDs = try? values.decodeIfPresent(ExternalIDs.self, forKey: .externalIds)
+        externalTVDBID = externalIDs?.tvdbId
+        imdbID = (externalIDs?.imdbId ?? (try? values.decode(String.self, forKey: .imdbId)))?.lowercased().validIMDbID
         if let info = try values.decodeIfPresent(MediaInfo.self, forKey: .mediaInfo) {
             mediaInfo = info
         } else if watchlistRecord {

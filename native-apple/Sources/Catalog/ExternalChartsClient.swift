@@ -403,7 +403,7 @@ struct ExternalChartMediaBarDetails: Decodable {
     }
 }
 
-private extension String {
+extension String {
     var validIMDbID: String? {
         range(of: #"^tt[0-9]+$"#, options: .regularExpression) == nil ? nil : self
     }

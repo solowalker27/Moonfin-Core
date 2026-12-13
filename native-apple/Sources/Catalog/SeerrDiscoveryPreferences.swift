@@ -38,13 +38,22 @@ struct SeerrDiscoverContentPolicy {
 
     func visible(_ titles: [SeerrTitle]) -> [SeerrTitle] {
         titles.filter { title in
-            title.isVisibleInSeerrDiscovery && (!hidesAdultContent || !Self.isAdult(title))
+            title.isVisibleInSeerrDiscovery && permits(name: title.name, overview: title.overview,
+                                                       adult: title.adult, status: title.mediaInfo?.status)
         }
     }
 
     static func isAdult(_ title: SeerrTitle) -> Bool {
-        if title.adult { return true }
-        let text = title.name + " " + (title.overview ?? "")
+        isAdult(name: title.name, overview: title.overview, adult: title.adult)
+    }
+
+    func permits(name: String, overview: String?, adult: Bool, status: Int?) -> Bool {
+        status != 6 && (!hidesAdultContent || !Self.isAdult(name: name, overview: overview, adult: adult))
+    }
+
+    private static func isAdult(name: String, overview: String?, adult: Bool) -> Bool {
+        if adult { return true }
+        let text = name + " " + (overview ?? "")
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
         return matcher?.firstMatch(in: text, range: range) != nil
     }

@@ -82,7 +82,7 @@ struct SeasonalHomeRow: Sendable {
         var represented = Set(items.flatMap(\.chartLibraryProviderKeys))
         return suggestions.filter { suggestion in
             let keys = suggestion.presentationItem.chartLibraryProviderKeys
-            guard represented.isDisjoint(with: keys), !policy.visible([suggestion.title]).isEmpty else { return false }
+            guard represented.isDisjoint(with: keys), suggestion.isVisible(using: policy) else { return false }
             represented.formUnion(keys)
             return true
         }
@@ -90,23 +90,88 @@ struct SeasonalHomeRow: Sendable {
 }
 
 struct SeasonalHomeSuggestion: Identifiable, Sendable {
-    let title: SeerrTitle
+    let name: String
+    let overview: String?
     let artwork: URL?
     let year: Int?
     let rating: String?
+    private let tmdbID: Int?
     private let imdbID: String?
+    private let adult: Bool
+    private let mediaInfo: SeerrTitle.MediaInfo?
 
-    var id: Int { title.tmdbID }
+    var id: String { tmdbID.map(String.init) ?? imdbID ?? "" }
 
     var presentationItem: MediaItem {
-        var providers = ["Tmdb": String(id)]
+        var providers = [String: String]()
+        providers["Tmdb"] = tmdbID.map(String.init)
         providers["Imdb"] = imdbID
-        return MediaItem(id: "seasonal-seerr:\(id)", name: title.name, type: "Movie", overview: title.overview,
+        return MediaItem(id: "seasonal-seerr:\(id)", name: name, type: "Movie", overview: overview,
                          productionYear: year, officialRating: rating, providerIDs: providers)
+    }
+
+    func isVisible(using policy: SeerrDiscoverContentPolicy) -> Bool {
+        policy.permits(name: name, overview: overview, adult: adult, status: mediaInfo?.status)
     }
 
     static func canOpen(status: SeerrAccountStatus?, owner: ServerSession, active: ServerSession?, allowsRequests: Bool) -> Bool {
         allowsRequests && owner == active && status?.enabled == true && status?.authenticated == true
+    }
+
+    static func isAccessError(_ error: Error) -> Bool {
+        switch error {
+        case MediaServerError.http(401), MediaServerError.http(403), SeerrServiceError.signedOut: true
+        default: false
+        }
+    }
+
+    @MainActor
+    func resolve(policy: SeerrDiscoverContentPolicy, isCurrent: () -> Bool,
+                 search: (String) async throws -> [SeerrTitle], detail: (Int) async throws -> SeerrTitle?) async throws -> SeerrTitle? {
+        try checkCurrent(isCurrent)
+        guard isVisible(using: policy) else { return nil }
+        if let tmdbID {
+            return SeerrTitle(tmdbID: tmdbID, kind: .movie, name: name, overview: overview, adult: adult, mediaInfo: mediaInfo)
+        }
+        guard let imdbID else { return nil }
+
+        let matches: [SeerrTitle]
+        do {
+            matches = try await search(imdbID)
+        } catch where !(error is CancellationError) && (error as? URLError)?.code != .cancelled && !Self.isAccessError(error) {
+            matches = []
+        }
+        try checkCurrent(isCurrent)
+        if !matches.isEmpty {
+            let movies = matches.filter { $0.kind == .movie && $0.tmdbID > 0 }
+            let confirmed = movies.filter { $0.imdbID == imdbID }
+            if !confirmed.isEmpty { return uniqueVisible(confirmed, policy: policy) }
+            return uniqueVisible(movies, policy: policy).flatMap { $0.imdbID == nil ? $0 : nil }
+        }
+
+        let movies = try await search(name).filter { $0.kind == .movie && $0.tmdbID > 0 }
+        try checkCurrent(isCurrent)
+        let confirmed = movies.filter { $0.imdbID == imdbID }
+        if !confirmed.isEmpty { return uniqueVisible(confirmed, policy: policy) }
+        let sameTitle = movies.filter { movie in
+            movie.name.caseInsensitiveCompare(name) == .orderedSame &&
+                (year == nil || movie.releaseDate.flatMap { Int($0.prefix(4)) } == year)
+        }
+        guard let candidate = uniqueVisible(sameTitle, policy: policy), candidate.imdbID == nil else { return nil }
+        if year != nil { return candidate }
+        guard let verified = try await detail(candidate.tmdbID) else { return nil }
+        try checkCurrent(isCurrent)
+        guard verified.kind == .movie, verified.tmdbID == candidate.tmdbID, verified.imdbID == imdbID else { return nil }
+        return uniqueVisible([verified], policy: policy)
+    }
+
+    private func uniqueVisible(_ movies: [SeerrTitle], policy: SeerrDiscoverContentPolicy) -> SeerrTitle? {
+        movies.count == 1 ? policy.visible(movies).first : nil
+    }
+
+    private func checkCurrent(_ isCurrent: () -> Bool) throws {
+        try Task.checkCancellation()
+        guard isCurrent() else { throw CancellationError() }
     }
 
     fileprivate init?(_ decoder: any Decoder) {
@@ -115,13 +180,13 @@ struct SeasonalHomeSuggestion: Identifiable, Sendable {
 
         let providers = fields.value("providerIds", as: ProviderIDs.self)
         let rawID = fields.value("id", as: Int.self).map(String.init) ?? fields.text("id")
-        // Moonbase supplies either the explicit TMDB movie ID or a numeric suggestion ID.
-        // IMDb-only suggestions cannot enter a title search in place of that ID.
-        guard let candidate = providers?.tmdb ?? rawID, let tmdbID = Int(candidate), tmdbID > 0 else { return nil }
-        title = SeerrTitle(tmdbID: tmdbID, kind: .movie, name: name, overview: fields.text("overview"),
-                           adult: fields.value("adult", as: Bool.self) == true,
-                           mediaInfo: fields.value("mediaInfo", as: SeerrTitle.MediaInfo.self))
-        imdbID = providers?.imdb
+        tmdbID = (providers?.tmdb ?? rawID).flatMap(Int.init).flatMap { $0 > 0 ? $0 : nil }
+        imdbID = providers?.imdb ?? rawID?.lowercased().validIMDbID
+        guard tmdbID != nil || imdbID != nil else { return nil }
+        self.name = name
+        overview = fields.text("overview")
+        adult = fields.value("adult", as: Bool.self) == true
+        mediaInfo = fields.value("mediaInfo", as: SeerrTitle.MediaInfo.self)
         year = fields.value("productionYear", as: Int.self)
         rating = fields.text("officialRating")
         artwork = Self.tmdbArtwork(fields.text("posterUrl"))
@@ -145,7 +210,7 @@ struct SeasonalHomeSuggestion: Identifiable, Sendable {
         init(from decoder: any Decoder) throws {
             let fields = try ExternalChartWire(decoder)
             tmdb = fields.value("tmdb", as: Int.self).map(String.init) ?? fields.text("tmdb")
-            imdb = fields.text("imdb")
+            imdb = fields.text("imdb")?.lowercased().validIMDbID
         }
     }
 }
