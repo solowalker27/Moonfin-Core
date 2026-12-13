@@ -268,10 +268,11 @@ final class NativeMediaTrackUITests: XCTestCase {
         tap(subtitles, in: app)
         XCTAssertTrue(app.buttons["Alternate French"].exists)
         XCTAssertTrue(app.buttons["Off"].exists)
-        XCTAssertFalse(app.buttons["Bitmap French"].exists)
-        let french = app.buttons["Embedded French (Plex Transcoding)"].firstMatch
-        XCTAssertTrue(french.waitForExistence(timeout: 5), "Premiere should distinguish server-rendered embedded captions.")
-        tap(french, in: app)
+        XCTAssertTrue(app.buttons["Embedded French (Plex Transcoding)"].exists)
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "VobSub French")).firstMatch.exists)
+        let pgs = app.buttons["PGS French (Plex Transcoding)"].firstMatch
+        XCTAssertTrue(pgs.waitForExistence(timeout: 5), "Premiere should distinguish server-rendered PGS captions.")
+        tap(pgs, in: app)
         try await verifyUntouched()
 
         let play = app.buttons["detail.play"]

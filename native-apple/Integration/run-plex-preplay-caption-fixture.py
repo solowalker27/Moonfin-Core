@@ -46,7 +46,8 @@ def captions(include_audio=False, include_embedded=False, server_subrip=False):
         saved.update({"languageCode": "eng", "displayTitle": "Embedded English"})
     if server_subrip:
         alternate_text = [embedded(72, 4, "Embedded French", "fra", "srt"),
-                          embedded(75, 5, "Bitmap French", "fra", "pgssub")]
+                          embedded(75, 5, "PGS French", "fra", "pgs"),
+                          embedded(76, 8, "VobSub French", "fra", "vobsub")]
     return [version(411, 410, "720", standard_audio + [stream(90, 6 if include_embedded else 4, "Standard English")] + standard_text),
             version(421, 420, "1080", alternate_audio + [stream(94, 7, "Alternate French"), saved] + alternate_text)]
 
@@ -121,7 +122,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--audio", action="store_true", help="Advertise exact pre-play audio rows for the generated original.")
     parser.add_argument("--embedded", action="store_true", help="Advertise embedded text and unsupported caption rows.")
-    parser.add_argument("--server-subrip", action="store_true", help="Advertise an MKV SubRip choice for preflight only.")
+    parser.add_argument("--server-subrip", action="store_true", help="Advertise MKV SubRip and PGS choices for preflight only.")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="plex-preplay-captions-") as directory:
         with ThreadingHTTPServer(("127.0.0.1", 0), PreplayCaptions) as server:

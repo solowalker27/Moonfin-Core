@@ -49,7 +49,7 @@ enum PlexCatalog {
         return ["mp4", "m4v", "mov"].contains(fileExtension)
     }
 
-    static func supportsSubRipTranscoding(in partKey: String) -> Bool {
+    static func isMatroskaPart(_ partKey: String) -> Bool {
         partExtension(partKey) == "mkv"
     }
 

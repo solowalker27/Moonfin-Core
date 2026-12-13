@@ -17,10 +17,15 @@ struct PlexBurnedSubtitleTrack: Equatable, Identifiable {
 
 struct PlexPreplayCaptions: Hashable, Sendable {
     struct Choice: Identifiable, Hashable, Sendable {
+        enum ServerFormat: Hashable, Sendable {
+            case subRip
+            case pgs
+        }
+
         enum Rendering: Hashable, Sendable {
             case sidecar
             case nativeEmbedded(PlaybackEpisodeTrackIdentity)
-            case serverRenderedSubRip
+            case serverRendered(ServerFormat)
         }
 
         let id: Int
@@ -28,7 +33,10 @@ struct PlexPreplayCaptions: Hashable, Sendable {
         var rendering: Rendering = .sidecar
 
         var isEmbedded: Bool { rendering != .sidecar }
-        var requiresTranscoding: Bool { rendering == .serverRenderedSubRip }
+        var requiresTranscoding: Bool {
+            if case .serverRendered = rendering { return true }
+            return false
+        }
 
         var embeddedIdentity: PlaybackEpisodeTrackIdentity? {
             guard case .nativeEmbedded(let identity) = rendering else { return nil }
@@ -47,7 +55,7 @@ struct PlexSubtitleStream: Decodable {
     let canBurn: Bool
     let burnedTrack: PlexBurnedSubtitleTrack?
     private let embeddedIdentity: PlaybackEpisodeTrackIdentity?
-    private let isEmbeddedSubRip: Bool
+    private let serverRenderedFormat: PlexPreplayCaptions.Choice.ServerFormat?
 
     private enum CodingKeys: String, CodingKey {
         case streamType, id, index, codec, format, key, selected, embeddedInVideo
@@ -68,7 +76,7 @@ struct PlexSubtitleStream: Decodable {
             canBurn = false
             burnedTrack = nil
             embeddedIdentity = nil
-            isEmbeddedSubRip = false
+            serverRenderedFormat = nil
             return
         }
         selected = (try? fields.decode(Bool.self, forKey: .selected)) == true || Self.integer(.selected, in: fields) == 1
@@ -78,7 +86,11 @@ struct PlexSubtitleStream: Decodable {
         let format = TextSubtitleFormat(codec: codec)
             ?? TextSubtitleFormat(codec: try? fields.decode(String.self, forKey: .format))
         canBurn = key == nil && codec.map(Self.burnableCodecs.contains) == true
-        isEmbeddedSubRip = key == nil && (codec == "srt" || codec == "subrip")
+        serverRenderedFormat = switch (key, codec) {
+        case (nil, "srt"), (nil, "subrip"): .subRip
+        case (nil, "pgs"), (nil, "pgssub"), (nil, "hdmv_pgs_subtitle"): .pgs
+        default: nil
+        }
         let label = [CodingKeys.displayTitle, .title, .language, .languageCode].lazy.compactMap { name -> String? in
             guard let value = try? fields.decode(String.self, forKey: name)
                 .trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
@@ -120,8 +132,8 @@ struct PlexSubtitleStream: Decodable {
     static func preplayEmbeddedChoice(id: Int, partKey: String, streams: [PlexSubtitleStream]) -> PlexPreplayCaptions.Choice? {
         let matches = streams.filter { $0.serverID == id }
         guard id > 0, matches.count == 1, let stream = matches.first, let title = stream.burnedTrack?.title else { return nil }
-        if stream.isEmbeddedSubRip, PlexCatalog.supportsSubRipTranscoding(in: partKey) {
-            return .init(id: id, title: title, rendering: .serverRenderedSubRip)
+        if let format = stream.serverRenderedFormat, PlexCatalog.isMatroskaPart(partKey) {
+            return .init(id: id, title: title, rendering: .serverRendered(format))
         }
         guard PlexCatalog.supportsNativeTracks(in: partKey), let identity = stream.embeddedIdentity,
               streams.filter({ $0.embeddedIdentity?.language == identity.language && $0.embeddedIdentity?.isForced == identity.isForced }).count == 1 else {

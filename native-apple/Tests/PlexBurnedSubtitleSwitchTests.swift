@@ -303,7 +303,7 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
         let source = try XCTUnwrap(item.mediaSources?.last)
         let choices = try XCTUnwrap(source.plexPreplayCaptions)
         XCTAssertEqual(choices.partID, 102)
-        XCTAssertEqual(Set(choices.choices.map(\.id)), [72, 94], "Allow embedded SubRip and the existing sidecar.")
+        XCTAssertEqual(Set(choices.choices.map(\.id)), [72, 75, 94], "Allow embedded SubRip, PGS and the existing sidecar.")
         XCTAssertNil(source.plexPreplayAudio, "This edition has no verified local audio selection.")
         let desired = try XCTUnwrap(choices.choices.first { $0.id == 72 }, "Premiere should offer the MKV SubRip caption.")
         XCTAssertNil(desired.embeddedIdentity, "The original MKV has no verified local legible option.")
@@ -343,6 +343,48 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
             XCTAssertEqual(confirmed[1].path, "/plex/library/parts/102")
             XCTAssertEqual(confirmed[1].query, ["allParts": "0", "subtitleStreamID": "72"])
             XCTAssertEqual(confirmed.last?.query["subtitles"], "burn")
+        }
+    }
+
+    @MainActor
+    func testPremierePlexPGSUsesExactSinglePartBurnInAndPreservesSavedAudio() async throws {
+        let subrip = String(decoding: Self.mkvPreplayMetadata(), as: UTF8.self)
+        for codec in ["pgs", "pgssub", "hdmv_pgs_subtitle"] {
+            let pgs = subrip.replacingOccurrences(of: "\"codec\":\"subrip\"", with: "\"codec\":\"\(codec)\"")
+            let metadata = Data(pgs.utf8)
+            let item = try XCTUnwrap(PlexCatalog.decodePage(metadata, endpoint: .detail("42")).items.first)
+            let original = try XCTUnwrap(item.mediaSources?.last?.plexPreplayCaptions)
+            let desired = try XCTUnwrap(original.choices.first { $0.id == 72 }, "Premiere should offer embedded \(codec) in MKV.")
+            XCTAssertNil(desired.embeddedIdentity)
+            var request = preplayRequest(.track(desired.id))
+            request.trackSelection?.plexEmbeddedSubtitle = desired
+            let fixture = HLSCaptionFixture(.applied, explicitAudio: false, metadata: metadata)
+            let client = makeHLSCaptionClient(fixture)
+            let player = NativePlayerSession(request: request, startsPaused: true, serverFactory: { request, base in
+                PlaybackServer(request: request, baseURL: base, plexTransport: { try await fixture.send($0) })
+            })
+            await player.start()
+            guard case .playback(_, true) = player.prompt else {
+                return XCTFail("The PGS choice must offer explicit Plex Transcoding when attempted as Direct Play.")
+            }
+            XCTAssertNil(player.player.currentItem)
+            await player.stopAndWaitForReporting()
+            let preflight = await fixture.calls
+            XCTAssertEqual(preflight.map(\.method), ["GET"])
+            XCTAssertTrue(preflight.allSatisfy { $0.path.hasSuffix("/metadata/42") && $0.authenticated })
+
+            let stream = try await client.resolve(request, forceTranscoding: true, initialTime: 7)
+            XCTAssertEqual(stream.method, "Transcode")
+            XCTAssertEqual(stream.plexPart?.id, 102)
+            XCTAssertEqual(stream.plexPart?.selectedAudioID, 81)
+            XCTAssertEqual(stream.selectedBurnedSubtitleID, 72)
+            XCTAssertNil(stream.preferredPlexEmbeddedSubtitle)
+            let calls = await fixture.calls
+            XCTAssertEqual(calls.map(\.method), ["GET", "GET", "PUT", "GET", "GET"])
+            XCTAssertEqual(calls[2].path, "/plex/library/parts/102")
+            XCTAssertEqual(calls[2].query, ["allParts": "0", "subtitleStreamID": "72"])
+            XCTAssertEqual(calls.last?.query["subtitles"], "burn")
+            XCTAssertTrue(calls.allSatisfy(\.authenticated))
         }
     }
 
