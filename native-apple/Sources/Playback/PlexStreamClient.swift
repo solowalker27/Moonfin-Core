@@ -38,10 +38,13 @@ struct PlexStreamClient {
     func resolve(_ playback: PlaybackRequest, forceTranscoding: Bool, initialTime: Double? = nil) async throws -> PlaybackServer.Stream {
         let transcode = forceTranscoding || playback.maxStreamingBitrate != nil
         if transcode, let selection = playback.trackSelection, !selection.plexMultipartFiles.isEmpty {
-            guard selection.subtitles == .automatic else {
-                throw PlaybackFailure(String(localized: "This split-file subtitle choice requires Direct Play. Select Automatic subtitles and try again."))
+            guard selection.subtitles != .off else {
+                throw PlaybackFailure(String(localized: "Turning off subtitles for these Plex files requires Direct Play. Select Automatic subtitles and try again."))
             }
             guard (playback.maxStreamingBitrate ?? 0) > 0 else {
+                if selection.plexEmbeddedSubtitle != nil {
+                    throw PlaybackFailure(String(localized: "This split-file subtitle choice requires Direct Play or a Plex bitrate limit. Select Automatic subtitles and try again."))
+                }
                 throw PlaybackFailure(String(localized: "Plex can’t keep the selected split-file audio in this playback mode. Select Automatic audio and try again."))
             }
         }
@@ -261,7 +264,7 @@ struct PlexStreamClient {
                                          transcode: stream.method == "Transcode")
         }
         guard let sourceID = selection.sourceID, sourceID == previous.sourceID else {
-            throw Self.unverifiedMultipartAudio
+            throw PlaybackFailure(String(localized: "The Plex files changed. Reopen the title and choose tracks again."))
         }
         let transcode = stream.method == "Transcode"
         func resolveFreshPart() async throws -> PlaybackServer.Stream {
@@ -289,8 +292,10 @@ struct PlexStreamClient {
         PlaybackFailure(String(localized: "Plex could not verify the selected audio across these files. Select Automatic audio and try again."))
     }
 
-    private static var unverifiedMultipartEncoder: PlaybackFailure {
-        PlaybackFailure(String(localized: "Plex couldn’t verify the selected audio and saved captions for this file. Select Automatic audio and try again."))
+    private static func unverifiedMultipartEncoder(hasCaptionChoice: Bool) -> PlaybackFailure {
+        PlaybackFailure(hasCaptionChoice
+            ? String(localized: "Plex couldn’t verify the chosen subtitles and audio for this file. Select Automatic subtitles and try again.")
+            : String(localized: "Plex couldn’t verify the selected audio and saved captions for this file. Select Automatic audio and try again."))
     }
 
     private func resolveMultipartPart(_ index: Int, of media: PlexCatalog.Playable, selection: PlaybackTrackSelection,
@@ -368,13 +373,13 @@ struct PlexStreamClient {
         }
         let encoderCaption = transcode ? embeddedSubtitle : nil
         let verifiesSavedTracks = transcode && (preferredAudio != nil || encoderCaption != nil)
-        let splitAudioFiles = playback.trackSelection?.plexMultipartFiles ?? []
-        let verifiesSplitAudio = verifiesSavedTracks && !splitAudioFiles.isEmpty
+        let splitFiles = playback.trackSelection?.plexMultipartFiles ?? []
+        let verifiesSplitTracks = verifiesSavedTracks && !splitFiles.isEmpty
         let verifiedMedia: PlexCatalog.Playable
         if verifiesSavedTracks {
             verifiedMedia = try await verifyHLSTracks(audio: preferredAudio, caption: encoderCaption, media: media, index: index,
                                                      itemID: playback.itemID, localSubtitle: localSubtitleChoice,
-                                                     splitAudioFiles: splitAudioFiles)
+                                                     splitFiles: splitFiles)
         } else {
             verifiedMedia = media
         }
@@ -392,7 +397,7 @@ struct PlexStreamClient {
                 if replacementEncoderID != nil || localSubtitleChoice != nil || verifiesSavedTracks, let partID = part.id {
                     if verifiesSavedTracks {
                         let failure = "Plex did not confirm the encoder for this file."
-                        let requiredParts = verifiesSplitAudio ? splitAudioFiles.map(\.partID) : nil
+                        let requiredParts = verifiesSplitTracks ? splitFiles.map(\.partID) : nil
                         guard try Self.receiverDecision(decision, itemID: playback.itemID, version: verifiedMedia.sourceID,
                                                         partID: partID, partIDs: requiredParts, failure: failure) == "transcode" else {
                             throw PlaybackFailure(failure)
@@ -402,7 +407,7 @@ struct PlexStreamClient {
                     try verifyTranscodingDecision(decision, partID: partID,
                                                   subtitleID: encoderCaption?.id ?? activeSubtitle?.burnedTrack?.id,
                                                   audioID: expectedAudioID, requiresVideoTranscode: encoderCaption != nil
-                                                      || (verifiesSplitAudio && activeSubtitle?.burnedTrack != nil))
+                                                      || (verifiesSplitTracks && activeSubtitle?.burnedTrack != nil))
                 }
                 url = try PlexCatalog.url(base: baseURL, path: prefix + "/start.m3u8", query: query, token: token)
             } catch {
@@ -410,7 +415,7 @@ struct PlexStreamClient {
                     await stopEncoder(encoderID ?? logicalSessionID, isAudio: false)
                 }
                 try Task.checkCancellation()
-                if verifiesSplitAudio { throw Self.unverifiedMultipartEncoder }
+                if verifiesSplitTracks { throw Self.unverifiedMultipartEncoder(hasCaptionChoice: encoderCaption != nil) }
                 throw error
             }
         } else {
@@ -458,17 +463,20 @@ struct PlexStreamClient {
     private func verifyHLSTracks(audio: PlexPreplayAudio.Choice?, caption: PlexPreplayCaptions.Choice?,
                                  media: PlexCatalog.Playable, index: Int, itemID: String,
                                  localSubtitle: PlaybackSubtitleChoice?,
-                                 splitAudioFiles: [PlexPreplayFile]) async throws -> PlexCatalog.Playable {
+                                 splitFiles: [PlexPreplayFile]) async throws -> PlexCatalog.Playable {
         let failure = PlaybackFailure(caption == nil
             ? String(localized: "Plex could not verify the audio choice for this file. Select Automatic audio and try again.")
             : String(localized: "Plex could not verify the embedded caption and audio for this file. Select Automatic subtitles and try again."))
         let part = media.parts[index]
-        let splitAudio = !splitAudioFiles.isEmpty
-        guard media.parts.count == 1 || (splitAudio && caption == nil && localSubtitle == nil),
+        let split = !splitFiles.isEmpty
+        let verifiedSplitDraft = localSubtitle == nil || caption.map {
+            $0.embeddedIdentity != nil && localSubtitle == .track($0.id)
+        } == true
+        guard media.parts.count == 1 || (split && verifiedSplitDraft),
               let sourceID = media.sourceID, let partID = part.id, partID > 0,
               let savedAudio = part.selectedAudioID else { throw failure }
-        if !splitAudio, caption == nil, audio?.id == savedAudio { return media }
-        if splitAudio { _ = try PlexCatalog.url(base: baseURL, path: part.key) }
+        if !split, caption == nil, audio?.id == savedAudio { return media }
+        if split { _ = try PlexCatalog.url(base: baseURL, path: part.key) }
         let savedCaptions = part.subtitles.filter(\.selected).map(\.serverID)
         guard savedCaptions.count <= 1, !savedCaptions.contains(nil) else { throw failure }
 
@@ -490,17 +498,17 @@ struct PlexStreamClient {
         }
         try Task.checkCancellation()
         guard let confirmed = try? await playbackMetadata(data, sourceID: sourceID, preplayItemID: itemID,
-                                                           multipartFiles: splitAudioFiles),
+                                                           multipartFiles: splitFiles),
               confirmed.parts.indices.contains(index) else { throw failure }
         try Task.checkCancellation()
         let updated = confirmed.parts[index]
         guard updated.id == partID, updated.key == part.key, updated.selectedAudioID == expectedAudio,
               updated.subtitles.filter(\.selected).map(\.serverID) == expectedCaptions else { throw failure }
         if let audio {
-            guard let available = updated.preplayAudio, splitAudio || available.hasMultipleTracks,
+            guard let available = updated.preplayAudio, split || available.hasMultipleTracks,
                   available.choices.contains(audio) else { throw failure }
         }
-        if splitAudio {
+        if split {
             guard confirmed.runtime == media.runtime, confirmed.parts.map(\.offset) == media.parts.map(\.offset) else { throw failure }
             for other in media.parts.indices where other != index {
                 let original = media.parts[other]
