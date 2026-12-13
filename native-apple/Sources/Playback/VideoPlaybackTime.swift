@@ -46,11 +46,50 @@ struct VideoPlaybackTimeLayout: Equatable {
 
     var isEnabled = false
     var pauseWhileScrubbing = true
+    var storyboard = VideoTimelineStoryboardPreferences()
     private var slots: [Position: VideoPlaybackTimeSlot] = [:]
 
     subscript(position: Position) -> VideoPlaybackTimeSlot {
         get { slots[position] ?? position.defaultSlot }
         set { slots[position] = newValue == position.defaultSlot ? nil : newValue }
+    }
+}
+
+struct VideoTimelineStoryboardPreferences: Equatable {
+    static let sizeRange = 10...100
+    static let distanceRange = 0...100
+
+    var sizePercent: Int
+    var distancePercent: Int
+    var followsPosition: Bool
+
+    init(sizePercent: Int = 30, distancePercent: Int = 0, followsPosition: Bool = true) {
+        self.sizePercent = min(Self.sizeRange.upperBound, max(Self.sizeRange.lowerBound, sizePercent))
+        self.distancePercent = min(Self.distanceRange.upperBound, max(Self.distanceRange.lowerBound, distancePercent))
+        self.followsPosition = followsPosition
+    }
+}
+
+enum VideoTimelineStoryboardGeometry {
+    static func frame(trackWidth: CGFloat, availableHeight: CGFloat, imageAspect: CGFloat,
+                      seekFraction: Double, preferences: VideoTimelineStoryboardPreferences) -> CGRect? {
+        guard trackWidth.isFinite, trackWidth > 0, availableHeight.isFinite, availableHeight > 0,
+              imageAspect.isFinite, imageAspect > 0, seekFraction.isFinite else { return nil }
+
+        let size = CGFloat(min(100, max(10, preferences.sizePercent)))
+        let scale = 0.5 + (size - 10) / 90 * 1.5
+        let heightBudget = min(availableHeight, trackWidth * imageAspect)
+        let height = min(heightBudget, max(24, heightBudget * scale / 2))
+        let width = min(trackWidth, height / imageAspect)
+        guard width > 0, height > 0 else { return nil }
+
+        let fraction = CGFloat(min(1, max(0, seekFraction)))
+        let thumbRadius = min(7, trackWidth / 2)
+        let thumb = thumbRadius + fraction * (trackWidth - 2 * thumbRadius)
+        let left = preferences.followsPosition ? min(trackWidth - width, max(0, thumb - width / 2)) : (trackWidth - width) / 2
+        let travel = min(trackWidth, availableHeight - height)
+        let distance = CGFloat(min(100, max(0, preferences.distancePercent))) / 100
+        return CGRect(x: left, y: distance * travel, width: width, height: height)
     }
 }
 
@@ -67,6 +106,11 @@ struct VideoPlaybackTimePreferences {
         guard let accountID, let saved = fields[accountID] else { return layout }
         layout.isEnabled = saved["enabled"] == "true"
         layout.pauseWhileScrubbing = saved["pauseWhileScrubbing"] != "false"
+        layout.storyboard = VideoTimelineStoryboardPreferences(
+            sizePercent: saved["storyboardSizePercent"].flatMap(Int.init) ?? layout.storyboard.sizePercent,
+            distancePercent: saved["storyboardDistancePercent"].flatMap(Int.init) ?? layout.storyboard.distancePercent,
+            followsPosition: saved["storyboardFollowsPosition"] != "false"
+        )
         for position in VideoPlaybackTimeLayout.Position.allCases {
             if let value = saved[position.rawValue].flatMap(VideoPlaybackTimeSlot.init) {
                 layout[position] = value
@@ -78,6 +122,9 @@ struct VideoPlaybackTimePreferences {
     mutating func set(_ layout: VideoPlaybackTimeLayout, for accountID: String) {
         fields[accountID, default: [:]]["enabled"] = String(layout.isEnabled)
         fields[accountID, default: [:]]["pauseWhileScrubbing"] = String(layout.pauseWhileScrubbing)
+        fields[accountID, default: [:]]["storyboardSizePercent"] = String(layout.storyboard.sizePercent)
+        fields[accountID, default: [:]]["storyboardDistancePercent"] = String(layout.storyboard.distancePercent)
+        fields[accountID, default: [:]]["storyboardFollowsPosition"] = String(layout.storyboard.followsPosition)
         for position in VideoPlaybackTimeLayout.Position.allCases {
             fields[accountID, default: [:]][position.rawValue] = layout[position].rawValue
         }

@@ -307,4 +307,75 @@ final class PlaybackNavigationTests: XCTestCase {
         XCTAssertFalse(VideoPlaybackTimePreferences(data: restored.data).layout(for: "family").pauseWhileScrubbing)
     }
 
+
+    func testSingleStoryboardFollowsTheThumbAndClampsBothTrackEdges() throws {
+        let preferences = VideoTimelineStoryboardPreferences()
+        func frame(_ fraction: Double, preferences: VideoTimelineStoryboardPreferences) throws -> CGRect {
+            try XCTUnwrap(VideoTimelineStoryboardGeometry.frame(trackWidth: 320, availableHeight: 350,
+                                                                 imageAspect: 9 / 16, seekFraction: fraction,
+                                                                 preferences: preferences))
+        }
+        let start = try frame(-0.10, preferences: preferences)
+        let end = try frame(1.1, preferences: preferences)
+        let quarter = try frame(0.25, preferences: preferences)
+        XCTAssertEqual(start.minX, 0, accuracy: 0.01)
+        XCTAssertEqual(end.maxX, 320, accuracy: 0.01)
+        XCTAssertEqual(quarter.midX, 7 + 0.25 * 306, accuracy: 0.01)
+        XCTAssertEqual(quarter.width, 320 * (5.0 / 12), accuracy: 0.01)
+        var stationary = preferences
+        stationary.followsPosition = false
+        XCTAssertEqual(try frame(0.80, preferences: stationary).midX, 160, accuracy: 0.01)
+        XCTAssertEqual(try frame(0.10, preferences: stationary).midX, 160, accuracy: 0.01)
+    }
+
+    func testSingleStoryboardPreservesAspectAndFitsTheAvailableSurface() throws {
+        func frame(width: CGFloat, height: CGFloat, size: Int, distance: Int) throws -> CGRect {
+            try XCTUnwrap(VideoTimelineStoryboardGeometry.frame(
+                trackWidth: width, availableHeight: height, imageAspect: 9 / 16, seekFraction: 1,
+                preferences: VideoTimelineStoryboardPreferences(sizePercent: size, distancePercent: distance)
+            ))
+        }
+        let half = try frame(width: 1_000, height: 500, size: 40, distance: 50)
+        XCTAssertEqual(half.height, 250, accuracy: 0.01)
+        XCTAssertEqual(half.height / half.width, 9 / 16, accuracy: 0.001)
+        XCTAssertEqual(half.minY, 125, accuracy: 0.01)
+        let tall = try frame(width: 240, height: 900, size: 100, distance: 100)
+        XCTAssertEqual(tall.width, 240, accuracy: 0.01)
+        XCTAssertEqual(tall.minY, 240, accuracy: 0.01)
+        let small = try frame(width: 30, height: 18, size: 10, distance: 100)
+        XCTAssertLessThanOrEqual(small.maxX, 30.01)
+        XCTAssertLessThanOrEqual(small.maxY, 18.01)
+        XCTAssertEqual(small.height / small.width, 9 / 16, accuracy: 0.001)
+        XCTAssertNil(VideoTimelineStoryboardGeometry.frame(trackWidth: 0, availableHeight: 300,
+                                                            imageAspect: 9 / 16, seekFraction: 0.5,
+                                                            preferences: VideoTimelineStoryboardPreferences()))
+        XCTAssertNil(VideoTimelineStoryboardGeometry.frame(trackWidth: 360, availableHeight: 300,
+                                                            imageAspect: .infinity, seekFraction: 0.5,
+                                                            preferences: VideoTimelineStoryboardPreferences()))
+    }
+
+    func testStoryboardLayoutPreferencesPreserveLegacyDefaultsAndStayProfileLocal() {
+        let legacy = Data("""
+        {"family":{"enabled":"true","pauseWhileScrubbing":"false","aboveCenter":"time","futureField":"preserve"},
+         "guest":{"enabled":"true","storyboardSizePercent":"0","storyboardDistancePercent":"150"}}
+        """.utf8)
+        var preferences = VideoPlaybackTimePreferences(data: legacy)
+        let original = preferences.layout(for: "family")
+        XCTAssertEqual(original.storyboard, VideoTimelineStoryboardPreferences(sizePercent: 30, distancePercent: 0,
+                                                                                followsPosition: true))
+        XCTAssertEqual(preferences.layout(for: "guest").storyboard.sizePercent, 10)
+        XCTAssertEqual(preferences.layout(for: "guest").storyboard.distancePercent, 100)
+        XCTAssertTrue(preferences.layout(for: "guest").storyboard.followsPosition)
+        var changed = original
+        changed.storyboard = VideoTimelineStoryboardPreferences(sizePercent: 70, distancePercent: 35, followsPosition: false)
+        XCTAssertEqual(MoonbaseVideoTimeChoices(layout: changed), MoonbaseVideoTimeChoices(layout: original))
+        preferences.set(changed, for: "family")
+        let restored = VideoPlaybackTimePreferences(data: preferences.data)
+        XCTAssertEqual(restored.layout(for: "family"), changed)
+        XCTAssertFalse(restored.layout(for: "family").pauseWhileScrubbing)
+        XCTAssertTrue(restored.layout(for: "guest").pauseWhileScrubbing)
+        XCTAssertEqual(restored.layout(for: "guest"), preferences.layout(for: "guest"))
+        XCTAssertTrue(String(decoding: restored.data, as: UTF8.self).contains("futureField"))
+    }
+
 }

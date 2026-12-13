@@ -5535,6 +5535,8 @@ final class SiloPlaybackUITests: XCTestCase {
             XCTAssertGreaterThan(try storyboardPreviewColors(frame, in: initialRegion, window: app.frame).green, 150,
                                  "Both snapshots must show the actual green sprite during the held scrub.")
         }
+        XCTAssertGreaterThan(try greenSiloStoryboardBounds(original.early, window: app.frame).midX, app.frame.midX + 15,
+                             "The default preview should follow the thumb to the right.")
         XCTAssertLessThanOrEqual(abs(try videoFrameBrightness(original.early) - videoFrameBrightness(original.late)), 2,
                                  "The continuously changing HLS picture must freeze during the held preview.")
         XCTAssertTrue(inline.waitForNonExistence(timeout: 6), "The preview must be removed on release.")
@@ -5661,6 +5663,109 @@ final class SiloPlaybackUITests: XCTestCase {
     }
 
     @MainActor
+    func testSiloStoryboardLayoutChangesTheSignedThumbnailBounds() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_STORYBOARD_LAYOUT_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run the chapter fixture with --storyboards --capture-device on a booted iPhone simulator.")
+        }
+        continueAfterFailure = false
+        let app = signIntoCredentialFixture(at: address)
+        tap(app.descendants(matching: .any)["silo.accountMenu"].firstMatch)
+        tap(app.buttons["silo.playback.settings"])
+        let settings = app.buttons["settings.playback.videoTimeline"]
+        for _ in 0..<5 where !settings.isHittable { app.swipeUp() }
+        tap(settings)
+        let enable = app.switches["settings.videoTimeline.enabled"]
+        XCTAssertTrue(enable.waitForExistence(timeout: 8))
+        if enable.value as? String != "1" {
+            let control = enable.switches.firstMatch
+            if control.exists && control.isHittable { control.tap() }
+            else { enable.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap() }
+        }
+        let expectedEnabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "1"), object: enable)
+        let enabled = await XCTWaiter.fulfillment(of: [expectedEnabled], timeout: 5)
+        XCTAssertEqual(enabled, .completed)
+
+        let size = app.sliders["settings.videoTimeline.storyboard.size"]
+        XCTAssertTrue(size.waitForExistence(timeout: 6), "The Silo timeline needs the Preview Size slider.")
+        XCTAssertEqual(size.value as? String, "30%")
+        size.adjust(toNormalizedSliderPosition: 0.56)
+        let selectedSize = try XCTUnwrap((size.value as? String).flatMap { Int($0.filter(\.isNumber)) })
+        XCTAssertTrue((55...70).contains(selectedSize) && selectedSize.isMultiple(of: 5))
+        let distance = app.sliders["settings.videoTimeline.storyboard.distance"]
+        XCTAssertTrue(distance.waitForExistence(timeout: 6))
+        XCTAssertEqual(distance.value as? String, "0%")
+        distance.adjust(toNormalizedSliderPosition: 0.50)
+        let selectedDistance = try XCTUnwrap((distance.value as? String).flatMap { Int($0.filter(\.isNumber)) })
+        XCTAssertTrue((40...60).contains(selectedDistance) && selectedDistance.isMultiple(of: 5))
+        let follow = app.switches["settings.videoTimeline.storyboard.follow"]
+        XCTAssertTrue(follow.waitForExistence(timeout: 6))
+        XCTAssertEqual(follow.value as? String, "1")
+        let followControl = follow.switches.firstMatch
+        if followControl.exists && followControl.isHittable { followControl.tap() }
+        else { follow.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap() }
+        let expectedCentered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "0"), object: follow)
+        let centered = await XCTWaiter.fulfillment(of: [expectedCentered], timeout: 5)
+        XCTAssertEqual(centered, .completed)
+        XCTAssertEqual(app.switches["settings.videoTimeline.pauseWhileScrubbing"].value as? String, "1")
+        tap(app.navigationBars["Video Timeline"].buttons.firstMatch)
+        tap(app.navigationBars["Playback Settings"].buttons["Done"])
+
+        tap(app.buttons["silo.library.1"])
+        tap(app.buttons["silo.title.movie-fixture"])
+        tap(app.buttons["silo.play"])
+        let slider = app.sliders["playback.videoTimeline.slider"]
+        XCTAssertTrue(slider.waitForExistence(timeout: 12), app.debugDescription)
+        let track = slider.frame
+        let hold = try await holdSiloInlineStoryboard(in: app, at: address, file: "fixture-file", startOfWindow: 81, target: 0.79)
+        let tile = try greenSiloStoryboardBounds(hold.early, window: app.frame)
+        XCTAssertEqual(tile.midX, track.midX, accuracy: 7, "The tile should be centered even while the scrub thumb is far right.")
+        let expectedWidth = track.width * (0.5 + CGFloat(selectedSize - 10) / 90 * 1.5) / 2
+        XCTAssertEqual(tile.width, expectedWidth, accuracy: 12, "The chosen larger size should visibly enlarge the tile.")
+        XCTAssertLessThanOrEqual(tile.width, track.width + 5, "The tile must fit the seek track.")
+        XCTAssertGreaterThan(tile.minY, track.maxY + 55, "The tile should move farther from the seekbar.")
+        XCTAssertLessThanOrEqual(tile.maxY, app.frame.maxY)
+        let laterTile = try greenSiloStoryboardBounds(hold.late, window: app.frame)
+        XCTAssertEqual(laterTile.midX, tile.midX, accuracy: 4)
+        XCTAssertLessThanOrEqual(abs(try videoFrameBrightness(hold.early, sampleX: 0.08)
+                                      - videoFrameBrightness(hold.late, sampleX: 0.08)), 2)
+        XCTAssertTrue(app.images["playback.videoTimeline.storyboard"].waitForNonExistence(timeout: 6))
+    }
+
+    @MainActor
+    private func greenSiloStoryboardBounds(_ frame: CGImage, window: CGRect) throws -> CGRect {
+        let width = 160
+        let height = max(1, Int(Double(width) * Double(frame.height) / Double(frame.width)))
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let drawn = pixels.withUnsafeMutableBytes { bytes -> Bool in
+            guard let context = CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                          bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
+            else { return false }
+            context.interpolationQuality = .none
+            context.draw(frame, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        XCTAssertTrue(drawn)
+        var minX = width, minY = height, maxX = -1, maxY = -1
+        for index in stride(from: 0, to: pixels.count, by: 4) where
+            pixels[index + 1] > 150 && pixels[index] < 80 && pixels[index + 2] < 80 {
+            let x = (index / 4) % width
+            let y = (index / 4) / width
+            minX = min(minX, x)
+            minY = min(minY, y)
+            maxX = max(maxX, x)
+            maxY = max(maxY, y)
+        }
+        XCTAssertGreaterThan(maxX, minX, "No green tile was captured during the held drag.")
+        XCTAssertGreaterThan(maxY, minY, "No green tile was captured during the held drag.")
+        let xScale = window.width / CGFloat(width)
+        let yScale = window.height / CGFloat(height)
+        return CGRect(x: window.minX + CGFloat(minX) * xScale, y: window.minY + CGFloat(minY) * yScale,
+                      width: CGFloat(maxX - minX + 1) * xScale, height: CGFloat(maxY - minY + 1) * yScale)
+    }
+
+    @MainActor
     private func revealSiloInlineSlider(in app: XCUIApplication) -> XCUIElement {
         let slider = app.sliders["playback.videoTimeline.slider"]
         if !slider.exists {
@@ -5712,9 +5817,9 @@ final class SiloPlaybackUITests: XCTestCase {
     }
 
     @MainActor
-    private func videoFrameBrightness(_ frame: CGImage) throws -> Int {
+    private func videoFrameBrightness(_ frame: CGImage, sampleX: Double = 0.36) throws -> Int {
         // Sample inside the picture below the transport and outside the storyboard tile.
-        let point = CGPoint(x: Double(frame.width) * 0.36, y: Double(frame.height) * 0.56)
+        let point = CGPoint(x: Double(frame.width) * sampleX, y: Double(frame.height) * 0.56)
         let crop = try XCTUnwrap(frame.cropping(to: CGRect(x: point.x, y: point.y, width: 1, height: 1)))
         var pixel = [UInt8](repeating: 0, count: 4)
         let drawn = pixel.withUnsafeMutableBytes { bytes -> Bool in

@@ -43,23 +43,28 @@ struct VideoPlaybackTimelineOverlay: View {
         if layout.isEnabled, isVisible {
             GeometryReader { geometry in
                 let isWide = geometry.size.width > geometry.size.height
+                let topInset: CGFloat = 110
+                let bottomReserve = min(150, geometry.size.height / 5)
                 // Reserve space for AVKit's play, rewind, and fast-forward controls in landscape.
                 let sideLane = (geometry.size.width - 390) / 2
                 let width = isWide ? max(144, sideLane - 16) : geometry.size.width - 32
                 VideoPlaybackTimelineView(layout: layout, sample: sample, seek: seek, storyboard: storyboard,
                                           scrubActions: layout.pauseWhileScrubbing ? scrubActions : nil,
+                                          previewAreaHeight: geometry.size.height - topInset - bottomReserve,
                                           onInteraction: onInteraction)
                     .frame(width: max(1, min(width, 460)))
                     .frame(maxWidth: .infinity, alignment: isWide ? .leading : .center)
                     .padding(.leading, isWide ? 16 : 0)
-                    .padding(.top, 110)
+                    .padding(.top, topInset)
             }
         }
     }
 }
 
 private struct VideoPlaybackTimelineView: View {
+    private static let trackInset: CGFloat = 16
     @Environment(\.locale) private var locale
+    @Environment(\.layoutDirection) private var layoutDirection
     @State private var target: Double?
     @State private var isEditing = false
     @State private var isSeeking = false
@@ -71,6 +76,7 @@ private struct VideoPlaybackTimelineView: View {
     let seek: (Double) async -> Void
     let storyboard: VideoTimelineStoryboardSource?
     let scrubActions: VideoTimelineScrubActions?
+    let previewAreaHeight: CGFloat
     let onInteraction: (PlaybackSurfaceInteraction) -> Void
 
     var body: some View {
@@ -89,7 +95,6 @@ private struct VideoPlaybackTimelineView: View {
                         let image = await storyboard.thumbnail(request.position)
                         guard !Task.isCancelled, isEditing else { return }
                         storyboardFrame = image.map { (request, $0) }
-                        if image != nil, let scrubID { scrubActions?.previewReady(scrubID) }
                     }
                     .onDisappear {
                         storyboardFrame = nil
@@ -121,7 +126,7 @@ private struct VideoPlaybackTimelineView: View {
             .disabled(isSeeking)
             labels(VideoPlaybackTimeLayout.Position.below, clock: clock)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, Self.trackInset)
         .padding(.vertical, 10)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
     }
@@ -130,18 +135,26 @@ private struct VideoPlaybackTimelineView: View {
     private func storyboardPreview(for request: VideoTimelineStoryboardRequest?, in range: ClosedRange<Double>) -> some View {
         if let request, let storyboardFrame, storyboardFrame.request.canKeepVisible(during: request) {
             GeometryReader { geometry in
-                let width = min(160, geometry.size.width * 0.38)
-                let height = min(90, width * CGFloat(storyboardFrame.image.height) / CGFloat(storyboardFrame.image.width))
-                let distance = range.upperBound - range.lowerBound
-                let offset = CGFloat((request.position - range.lowerBound) / distance) * geometry.size.width
-                let x = min(geometry.size.width - width / 2, max(width / 2, offset))
-                Image(storyboardFrame.image, scale: 1, label: Text("Seek Preview"))
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: width, height: height)
-                    .clipShape(.rect(cornerRadius: 8))
-                    .accessibilityIdentifier("playback.videoTimeline.storyboard")
-                    .position(x: x, y: geometry.size.height + 8 + height / 2)
+                let previewTop = geometry.size.height + 8
+                let fraction = (request.position - range.lowerBound) / (range.upperBound - range.lowerBound)
+                if let frame = VideoTimelineStoryboardGeometry.frame(
+                    trackWidth: geometry.size.width - 2 * Self.trackInset,
+                    availableHeight: previewAreaHeight - previewTop,
+                    imageAspect: CGFloat(storyboardFrame.image.height) / CGFloat(storyboardFrame.image.width),
+                    seekFraction: layoutDirection == .rightToLeft ? 1 - fraction : fraction,
+                    preferences: layout.storyboard
+                ) {
+                    Image(storyboardFrame.image, scale: 1, label: Text("Seek Preview"))
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: frame.width, height: frame.height)
+                        .clipShape(.rect(cornerRadius: 8))
+                        .accessibilityIdentifier("playback.videoTimeline.storyboard")
+                        .position(x: Self.trackInset + frame.midX, y: previewTop + frame.midY)
+                        .onAppear {
+                            if isEditing, let scrubID { scrubActions?.previewReady(scrubID) }
+                        }
+                }
             }
             .allowsHitTesting(false)
         }
@@ -228,6 +241,7 @@ struct VideoPlaybackTimeSettingsView: View {
                 if supportsStoryboardPreviews && showTimeline.wrappedValue {
                     Toggle("Pause While Scrubbing", isOn: selection(\.pauseWhileScrubbing))
                         .accessibilityIdentifier("settings.videoTimeline.pauseWhileScrubbing")
+                    storyboardControls
                 }
             } footer: {
                 Text("Adds a second progress bar with your chosen time labels to the standard iPhone and iPad video player.")
@@ -251,6 +265,37 @@ struct VideoPlaybackTimeSettingsView: View {
         }
         .disabled(!canEdit())
         .navigationTitle("Video Timeline")
+    }
+
+    private var storyboardControls: some View {
+        Group {
+            storyboardPercentage(LocalizedStringResource("Preview Size"), value: selection(\.storyboard.sizePercent),
+                                 range: VideoTimelineStoryboardPreferences.sizeRange,
+                                 identifier: "settings.videoTimeline.storyboard.size")
+            storyboardPercentage(LocalizedStringResource("Distance From Seekbar"), value: selection(\.storyboard.distancePercent),
+                                 range: VideoTimelineStoryboardPreferences.distanceRange,
+                                 identifier: "settings.videoTimeline.storyboard.distance")
+            Toggle("Follow Scrub Position", isOn: selection(\.storyboard.followsPosition))
+                .accessibilityIdentifier("settings.videoTimeline.storyboard.follow")
+        }
+    }
+
+    private func storyboardPercentage(_ title: LocalizedStringResource, value: Binding<Int>,
+                                     range: ClosedRange<Int>, identifier: String) -> some View {
+        let percentage = Text(Double(value.wrappedValue) / 100, format: .percent.precision(.fractionLength(0)))
+        let sliderValue = Binding(get: { Double(value.wrappedValue) }, set: { value.wrappedValue = Int($0.rounded()) })
+        return VStack(alignment: .leading, spacing: 6) {
+            LabeledContent {
+                percentage.monospacedDigit()
+            } label: {
+                Text(title)
+            }
+            .accessibilityHidden(true)
+            Slider(value: sliderValue, in: Double(range.lowerBound)...Double(range.upperBound), step: 5)
+                .accessibilityLabel(Text(title))
+                .accessibilityValue(percentage)
+                .accessibilityIdentifier(identifier)
+        }
     }
 
     private func pickers(_ positions: [VideoPlaybackTimeLayout.Position]) -> some View {
