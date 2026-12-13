@@ -1581,6 +1581,168 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testJellyfinAudioUsesExactWireValuesAndPreservesConcurrentHardwareAndToneMapping() async throws {
+        let path = "/media/System/Configuration/encoding"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            XCTAssertNil(request.url?.query)
+            if request.httpMethod == "GET" { try Self.assertReadRequest(request) }
+            let requests = await trace.record(request)
+            switch request.url?.path {
+            case "/media/Users/Me": return Self.adminPolicy
+            case path where request.httpMethod == "GET":
+                let reads = requests.filter { $0 == "GET \(path)" }.count
+                let values: [String: Any] = [
+                    "EnableAudioVbr": false,
+                    "DownMixAudioBoost": 2,
+                    "DownMixStereoAlgorithm": "future-stereo",
+                    "HlsAudioSeekStrategy": "TrimCopiedAudio",
+                    "MaxMuxingQueueSize": 2048,
+                    "HardwareAccelerationType": reads == 1 ? "qsv" : "nvenc",
+                    "HardwareDecodingCodecs": ["h264", "future-codec"],
+                    "TonemappingPeak": reads == 1 ? 100 : 400,
+                    "TonemappingAlgorithm": "future-tone",
+                    "Unknown": ["generation": reads, "items": [NSNull(), true]],
+                ]
+                return try JSONSerialization.data(withJSONObject: values)
+            case path where request.httpMethod == "POST":
+                XCTAssertEqual(request.cachePolicy, .reloadIgnoringLocalCacheData)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("authenticated-token") == true)
+                return Data()
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+
+        let original = try await client.encodingConfiguration()
+        XCTAssertTrue(original.supportsHlsAudioSeek)
+        XCTAssertEqual(original.text(.stereoDownmix), "future-stereo")
+        XCTAssertEqual(original.text(.hlsAudioSeek), "TrimCopiedAudio")
+        XCTAssertEqual(AdministrationEncodingField.downmixBoost.suggestedNumber(for: .jellyfin), 2)
+        XCTAssertEqual(AdministrationEncodingField.downmixBoost.suggestedNumber(for: .emby), 1)
+        XCTAssertEqual(AdministrationEncodingField.clampedDownmix("", for: .jellyfin), 2)
+        XCTAssertEqual(AdministrationEncodingField.clampedDownmix("", for: .emby), 1)
+        XCTAssertEqual(AdministrationEncodingField.clampedDownmix("0,7", for: .jellyfin, decimalSeparator: ","), 0.7)
+        XCTAssertEqual(AdministrationEncodingField.clampedDownmix("4", for: .jellyfin), 3)
+        XCTAssertEqual(AdministrationEncodingField.clampedDownmix("0.2", for: .jellyfin), 0.5)
+        XCTAssertEqual(AdministrationEncodingField.muxingQueue.clampedNumber(""), 2048)
+        XCTAssertEqual(AdministrationEncodingField.muxingQueue.clampedNumber("-4"), 0)
+        XCTAssertEqual(AdministrationEncodingField.muxingQueue.clampedNumber("4096.5"), 4096)
+        XCTAssertEqual(AdministrationEncodingField.muxingQueue.clampedNumber("999999999999"), Int(Int32.max))
+
+        for invalid: [AdministrationEncodingField: AdministrationConfigurationEdit] in [
+            [.audioVbr: .integer(1)], [.stereoDownmix: .string("RFC 7845")],
+            [.hlsAudioSeek: .string("Transcode audio")], [.hlsAudioSeek: .string("transcodeaudio")],
+            [.muxingQueue: .integer(-1)], [.muxingQueue: .integer(Int(Int32.max) + 1)],
+            [.downmixBoost: .decimal(0.49)], [.downmixBoost: .decimal(.infinity)],
+        ] {
+            do {
+                _ = try await client.saveEncodingConfiguration(invalid, from: original)
+                XCTFail("Unsupported audio values must never reach the server.")
+            } catch AdministrationConfigurationError.unsupported {}
+        }
+        let beforeSave = await trace.paths
+        XCTAssertEqual(beforeSave, ["GET /media/Users/Me", "GET \(path)"])
+        let saved = try await client.saveEncodingConfiguration([
+            .audioVbr: .bool(true), .downmixBoost: .decimal(0.7), .hlsAudioSeek: .string("TranscodeAudio"),
+            .muxingQueue: .integer(4096),
+        ], from: original)
+        XCTAssertEqual(saved.text(.stereoDownmix), "future-stereo")
+        XCTAssertEqual(saved.text(.hlsAudioSeek), "TranscodeAudio")
+        let posts = await trace.posts
+        XCTAssertEqual(posts.count, 1)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(posts.first)) as? [String: Any])
+        XCTAssertEqual(body["EnableAudioVbr"] as? Bool, true)
+        XCTAssertEqual(body["DownMixAudioBoost"] as? Double, 0.7)
+        XCTAssertEqual(body["DownMixStereoAlgorithm"] as? String, "future-stereo")
+        XCTAssertEqual(body["HlsAudioSeekStrategy"] as? String, "TranscodeAudio")
+        XCTAssertEqual(body["MaxMuxingQueueSize"] as? Int, 4096)
+        XCTAssertEqual(body["HardwareAccelerationType"] as? String, "nvenc")
+        XCTAssertEqual(body["HardwareDecodingCodecs"] as? [String], ["h264", "future-codec"])
+        XCTAssertEqual(body["TonemappingPeak"] as? Int, 400)
+        XCTAssertEqual(body["TonemappingAlgorithm"] as? String, "future-tone")
+        XCTAssertEqual((body["Unknown"] as? [String: Any])?["generation"] as? Int, 2)
+        let requests = await trace.paths
+        XCTAssertEqual(requests, ["GET /media/Users/Me", "GET \(path)", "GET /media/Users/Me",
+                                   "GET \(path)", "GET /media/Users/Me", "POST \(path)"])
+    }
+
+    func testAudioSeekCapabilityAndAuthorizationAreFreshAndProviderScoped() async throws {
+        let path = "/media/System/Configuration/encoding"
+        for scenario in ["legacy", "removed", "conflict", "role", "profile", "emby"] {
+            let trace = EncodingConfigurationTrace()
+            let scope = await MainActor.run { MediaSummaryScope() }
+            let emby = scenario == "emby"
+            let administrator = emby ? "/media/Users/current" : "/media/Users/Me"
+            let client = makeClient(kind: emby ? .emby : .jellyfin) { request in
+                let requests = await trace.record(request)
+                let reads = requests.filter { $0 == "GET \(path)" }.count
+                if request.url?.path == administrator {
+                    if scenario == "role", reads == 2 { return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) }
+                    return Self.adminPolicy
+                }
+                XCTAssertEqual(request.url?.path, path)
+                XCTAssertEqual(request.httpMethod, "GET")
+                if scenario == "legacy" || (scenario == "removed" && reads == 2) {
+                    return Data(#"{"EnableAudioVbr":false,"DownMixAudioBoost":2}"#.utf8)
+                }
+                if reads == 2 {
+                    if scenario == "profile" { await scope.retire() }
+                    if scenario == "conflict" { return Data(#"{"HlsAudioSeekStrategy":"future-policy"}"#.utf8) }
+                }
+                return Data(#"{"HlsAudioSeekStrategy":"TrimCopiedAudio","DownMixAudioBoost":2}"#.utf8)
+            }
+            let original = try await client.encodingConfiguration(for: emby ? .emby : .jellyfin, isCurrent: { scope.current })
+            XCTAssertEqual(original.supportsHlsAudioSeek, scenario != "legacy" && !emby)
+            do {
+                _ = try await client.saveEncodingConfiguration([.hlsAudioSeek: .string("TranscodeAudio")], from: original,
+                                                                for: emby ? .emby : .jellyfin, isCurrent: { scope.current })
+                XCTFail("An unavailable or unauthorized audio seek strategy must never be posted.")
+            } catch AdministrationConfigurationError.unsupported {
+                XCTAssertTrue(scenario == "legacy" || emby)
+                let requests = await trace.paths
+                XCTAssertEqual(requests, ["GET \(administrator)", "GET \(path)"])
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertTrue(scenario == "removed" || scenario == "conflict")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "role")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "profile")
+            }
+            let posts = await trace.posts
+            XCTAssertTrue(posts.isEmpty)
+        }
+    }
+
+    func testLegacyJellyfinAudioSavesVbrWithoutAddingAnAudioSeekStrategy() async throws {
+        let path = "/media/System/Configuration/encoding"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            await trace.record(request)
+            switch request.url?.path {
+            case "/media/Users/Me": return Self.adminPolicy
+            case path where request.httpMethod == "GET":
+                return Data(#"{"EnableAudioVbr":false,"DownMixStereoAlgorithm":"None","MaxMuxingQueueSize":2048}"#.utf8)
+            case path where request.httpMethod == "POST": return Data()
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let original = try await client.encodingConfiguration()
+        XCTAssertFalse(original.supportsHlsAudioSeek)
+        let updated = try await client.saveEncodingConfiguration([
+            .audioVbr: .bool(true), .stereoDownmix: .string("Rfc7845"),
+        ], from: original)
+        XCTAssertFalse(updated.supportsHlsAudioSeek)
+        let posts = await trace.posts
+        XCTAssertEqual(posts.count, 1)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(posts.first)) as? [String: Any])
+        XCTAssertEqual(body["EnableAudioVbr"] as? Bool, true)
+        XCTAssertEqual(body["DownMixStereoAlgorithm"] as? String, "Rfc7845")
+        XCTAssertEqual(body["MaxMuxingQueueSize"] as? Int, 2048)
+        XCTAssertNil(body["HlsAudioSeekStrategy"])
+        XCTAssertNil(body["DownMixAudioBoost"])
+    }
+
     func testJellyfinToneMappingModesAndNumberBoundsFollowTheSource() throws {
         typealias Field = AdministrationEncodingField
         typealias Mode = AdministrationJellyfinHardwareMode
@@ -2132,6 +2294,7 @@ final class ServerAdministrationTests: XCTestCase {
         private(set) var paths: [String] = []
         private(set) var posts: [Data] = []
 
+        @discardableResult
         func record(_ request: URLRequest) -> [String] {
             paths.append("\(request.httpMethod ?? "") \(request.url?.path ?? "")")
             if request.httpMethod == "POST", let body = request.httpBody { posts.append(body) }

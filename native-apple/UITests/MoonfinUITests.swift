@@ -2092,6 +2092,210 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testJellyfinAudioSavesExactFieldsAndHonorsProviderCapabilities() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_ENCODING_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated Jellyfin audio or Emby encoding fixture.")
+        }
+        struct AudioReceipt: Decodable {
+            struct Payload: Decodable {
+                struct Future: Decodable { let generation: Int }
+                let vbr: Bool
+                let boost: Double
+                let stereo: String
+                let seek: String?
+                let muxing: Int
+                let codecs: [String]
+                let hardwareType: String
+                let qsvDevice: String
+                let tonePeak: Double
+                let toneAlgorithm: String
+                let vppContrast: Double
+                let future: Future
+
+                enum CodingKeys: String, CodingKey {
+                    case vbr = "EnableAudioVbr", boost = "DownMixAudioBoost", stereo = "DownMixStereoAlgorithm"
+                    case seek = "HlsAudioSeekStrategy", muxing = "MaxMuxingQueueSize"
+                    case codecs = "HardwareDecodingCodecs", hardwareType = "HardwareAccelerationType", qsvDevice = "QsvDevice"
+                    case tonePeak = "TonemappingPeak", toneAlgorithm = "TonemappingAlgorithm", vppContrast = "VppTonemappingContrast"
+                    case future = "Future"
+                }
+            }
+
+            let reads: Int
+            let posts: [Payload]
+            let hlsAudioSeekAvailable: Bool
+            let rejected: [String]
+            let otherWrites: [Receipt.Write]
+        }
+        func call(_ command: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("encoding-fixture/\(command)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> AudioReceipt {
+            try JSONDecoder().decode(AudioReceipt.self, from: try await call("state"))
+        }
+        func savedState(_ postCount: Int) async throws -> AudioReceipt {
+            for _ in 0..<20 {
+                let receipt = try await state()
+                if receipt.posts.count >= postCount { return receipt }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            return try await state()
+        }
+
+        let emby = fixture.path.hasSuffix("/emby")
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        if emby {
+            tap(app.buttons["login.type"], in: app)
+            tap(app.buttons["Emby"].firstMatch, in: app)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons[emby ? "admin.emby.encoding.open" : "admin.encoding.open"].firstMatch, in: app)
+        let navigationBar = app.navigationBars["Transcoding"]
+        XCTAssertTrue(navigationBar.waitForExistence(timeout: 10))
+        func reveal(_ target: XCUIElement, down: Bool = true) -> Bool {
+            let keyboard = app.keyboards.firstMatch
+            func visible() -> Bool {
+                target.exists && target.isHittable && target.frame.minY > navigationBar.frame.maxY
+                    && target.frame.maxY < (keyboard.exists ? keyboard.frame.minY : app.frame.maxY - 30)
+            }
+            for _ in 0..<8 {
+                if visible() { return true }
+                var scrollDown = down
+                if target.exists, target.frame.minY <= navigationBar.frame.maxY {
+                    scrollDown = false
+                } else if target.exists, target.frame.maxY >= (keyboard.exists ? keyboard.frame.minY : app.frame.maxY - 30) {
+                    scrollDown = true
+                }
+                if keyboard.exists || target.exists {
+                    let upper = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+                    let lower = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.49))
+                    (scrollDown ? lower : upper).press(forDuration: 0.05, thenDragTo: scrollDown ? upper : lower)
+                } else if scrollDown { app.swipeUp(velocity: .fast) }
+                else { app.swipeDown(velocity: .fast) }
+            }
+            return target.waitForExistence(timeout: 6) && visible()
+        }
+
+        let vbr = app.switches["admin.encoding.field.EnableAudioVbr"].firstMatch
+        let boost = app.textFields["admin.encoding.field.DownMixAudioBoost"].firstMatch
+        let algorithm = app.descendants(matching: .any)["admin.encoding.field.DownMixStereoAlgorithm"].firstMatch
+        let seek = app.descendants(matching: .any)["admin.encoding.field.HlsAudioSeekStrategy"].firstMatch
+        let muxing = app.textFields["admin.encoding.field.MaxMuxingQueueSize"].firstMatch
+        let save = app.buttons["admin.encoding.save"].firstMatch
+        func choose(_ label: String, in picker: XCUIElement) -> Bool {
+            guard reveal(picker) else { return false }
+            let option = app.buttons[label].firstMatch
+            picker.tap()
+            if !option.waitForExistence(timeout: 3) {
+                picker.coordinate(withNormalizedOffset: CGVector(dx: 0.87, dy: 0.5)).tap()
+            }
+            guard option.waitForExistence(timeout: 5), option.isHittable else { return false }
+            option.tap()
+            return true
+        }
+        func setVbr(_ expected: String) -> Bool {
+            guard reveal(vbr) else { return false }
+            if vbr.value as? String == expected { return true }
+            let nativeSwitch = vbr.switches.firstMatch
+            let toggled = NSPredicate(format: "value == %@", expected)
+            if nativeSwitch.exists && nativeSwitch.isHittable { nativeSwitch.tap() }
+            if XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: toggled, object: vbr)], timeout: 2) == .completed {
+                return true
+            }
+            vbr.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+            return XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: toggled, object: vbr)], timeout: 3) == .completed
+        }
+        if emby {
+            let embyBoost = app.textFields["admin.emby.encoding.field.DownMixAudioBoost"].firstMatch
+            XCTAssertTrue(embyBoost.waitForExistence(timeout: 10))
+            XCTAssertEqual(embyBoost.value as? String, "2")
+            XCTAssertFalse(vbr.exists || boost.exists || algorithm.exists || seek.exists || muxing.exists)
+            let untouched = try await state()
+            XCTAssertEqual(untouched.reads, 1)
+            XCTAssertTrue(untouched.posts.isEmpty && untouched.rejected.isEmpty)
+            return
+        }
+        guard reveal(vbr) else { return XCTFail("Jellyfin Transcoding should show the native Audio settings.") }
+        let opened = try await state()
+        XCTAssertEqual(opened.reads, 1)
+        XCTAssertTrue(opened.posts.isEmpty)
+        XCTAssertEqual(vbr.value as? String, "0")
+        XCTAssertTrue(algorithm.label.contains("future-stereo") || algorithm.value as? String == "future-stereo")
+        XCTAssertFalse(save.isEnabled)
+        if opened.hlsAudioSeekAvailable {
+            XCTAssertTrue(seek.waitForExistence(timeout: 6))
+        } else {
+            XCTAssertFalse(seek.exists)
+            XCTAssertEqual(boost.value as? String, "2")
+            XCTAssertTrue(muxing.exists)
+            return
+        }
+
+        guard setVbr("1") else { return XCTFail("The native VBR switch should turn on before saving.") }
+        guard choose("Transcode audio", in: seek) else { return XCTFail("The HLS picker should offer Transcode audio.") }
+        guard reveal(muxing) else { return XCTFail("The muxing queue field should remain accessible.") }
+        XCTAssertEqual(muxing.value as? String, "2048")
+        muxing.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5)).tap()
+        muxing.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4) + "4096")
+        XCTAssertEqual(muxing.value as? String, "4096")
+        guard reveal(boost, down: false) else { return XCTFail("The downmix field should remain accessible above the keyboard.") }
+        XCTAssertEqual(boost.value as? String, "2")
+        boost.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5)).tap()
+        boost.typeText(XCUIKeyboardKey.delete.rawValue + "0.7")
+        XCTAssertEqual(boost.value as? String, "0.7")
+        let draft = try await state()
+        XCTAssertEqual(draft.reads, 1)
+        XCTAssertTrue(draft.posts.isEmpty && draft.rejected.isEmpty)
+
+        _ = try await call("concurrent")
+        tap(save, in: app)
+        let saved = try await savedState(1)
+        XCTAssertFalse(save.isEnabled)
+        let payload = try XCTUnwrap(saved.posts.first)
+        XCTAssertEqual(saved.reads, 2)
+        XCTAssertEqual(saved.posts.count, 1)
+        XCTAssertTrue(payload.vbr)
+        XCTAssertEqual(payload.boost, 0.7)
+        XCTAssertEqual(payload.seek, "TranscodeAudio")
+        XCTAssertEqual(payload.muxing, 4096)
+        XCTAssertEqual(payload.stereo, "future-stereo")
+        XCTAssertEqual(payload.hardwareType, "nvenc")
+        XCTAssertEqual(payload.qsvDevice, "concurrent-audio-device")
+        XCTAssertEqual(payload.codecs, ["h264", "vc1", "mpeg1video", "future-codec"])
+        XCTAssertEqual(payload.tonePeak, 1000)
+        XCTAssertEqual(payload.toneAlgorithm, "future-tone")
+        XCTAssertEqual(payload.vppContrast, 1.5)
+        XCTAssertEqual(payload.future.generation, 2)
+
+        guard choose("RFC 7845", in: algorithm) else { return XCTFail("The downmix picker should offer RFC 7845.") }
+        let beforeStereoSave = try await state()
+        XCTAssertEqual(beforeStereoSave.posts.count, 1)
+        tap(save, in: app)
+        let afterStereoSave = try await savedState(2)
+        XCTAssertEqual(afterStereoSave.posts.count, 2)
+        XCTAssertEqual(afterStereoSave.posts.last?.stereo, "Rfc7845")
+
+        guard setVbr("0") else { return XCTFail("The native VBR switch should stage its new value.") }
+        _ = try await call("revoke")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        XCTAssertFalse(vbr.exists)
+        let revoked = try await state()
+        XCTAssertEqual(revoked.reads, afterStereoSave.reads)
+        XCTAssertEqual(revoked.posts.count, afterStereoSave.posts.count)
+        XCTAssertTrue(revoked.rejected.isEmpty && revoked.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testJellyfinToneMappingSavesOnlyControlsForTheSelectedBackend() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_ENCODING_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {

@@ -66,6 +66,7 @@ class EncodingFixture:
         with self.lock:
             if command == "state":
                 return self.reply({"reads": self.encoding_reads, "posts": self.encoding_posts,
+                                   "hlsAudioSeekAvailable": "HlsAudioSeekStrategy" in self.encoding,
                                    "rejected": self.encoding_rejections + self.rejected, "otherWrites": self.writes})
             if command == "concurrent":
                 self.change_other_field()
@@ -118,6 +119,25 @@ class JellyfinToneMapping(JellyfinHardwareEncoding):
     }
 
 
+class JellyfinAudioEncoding(JellyfinToneMapping):
+    encoding = {
+        **JellyfinToneMapping.encoding,
+        "EnableAudioVbr": False,
+        "DownMixAudioBoost": 2,
+        "DownMixStereoAlgorithm": "future-stereo",
+        "HlsAudioSeekStrategy": "TrimCopiedAudio",
+    }
+
+    def change_other_field(self):
+        self.encoding["HardwareAccelerationType"] = "nvenc"
+        self.encoding["QsvDevice"] = "concurrent-audio-device"
+        self.encoding["TonemappingPeak"] = 1000
+
+
+class JellyfinLegacyAudioEncoding(JellyfinAudioEncoding):
+    encoding = {key: value for key, value in JellyfinAudioEncoding.encoding.items() if key != "HlsAudioSeekStrategy"}
+
+
 class EmbyEncoding(EncodingFixture, BRANDING["EmbyBrandingFixture"]):
     encoding = {
         "EnableHevcEncoding": False,
@@ -140,9 +160,15 @@ if __name__ == "__main__":
     provider.add_argument("--emby", action="store_true")
     provider.add_argument("--hardware", action="store_true")
     provider.add_argument("--tone-mapping", action="store_true")
+    provider.add_argument("--audio", action="store_true")
+    provider.add_argument("--legacy-audio", action="store_true")
     args = parser.parse_args()
     if args.emby:
         fixture = EmbyEncoding
+    elif args.audio:
+        fixture = JellyfinAudioEncoding
+    elif args.legacy_audio:
+        fixture = JellyfinLegacyAudioEncoding
     elif args.tone_mapping:
         fixture = JellyfinToneMapping
     elif args.hardware:

@@ -15,7 +15,8 @@ enum AdministrationEncodingProvider: Equatable, Sendable {
     fileprivate var fields: [AdministrationEncodingField] {
         switch self {
         case .jellyfin:
-            [.hevc, .av1, .preset, .h265, .h264, .threads, .deinterlace, .doubleRate, .hardwareAcceleration]
+            [.hevc, .av1, .preset, .h265, .h264, .threads, .deinterlace, .doubleRate, .hardwareAcceleration,
+             .audioVbr, .downmixBoost, .stereoDownmix, .hlsAudioSeek, .muxingQueue]
                 + Array(AdministrationJellyfinHardwareMode.dependentFields)
         case .emby: [.throttle, .downmixBoost, .subtitleExtraction, .fontExtraction, .embyHevc, .maximumWidth]
         }
@@ -65,6 +66,10 @@ enum AdministrationEncodingField: String, Sendable {
     case toneParameter = "TonemappingParam"
     case vppBrightness = "VppTonemappingBrightness"
     case vppContrast = "VppTonemappingContrast"
+    case audioVbr = "EnableAudioVbr"
+    case stereoDownmix = "DownMixStereoAlgorithm"
+    case hlsAudioSeek = "HlsAudioSeekStrategy"
+    case muxingQueue = "MaxMuxingQueueSize"
 
     private static let presets = ["auto", "veryslow", "slower", "slow", "medium", "fast",
                                   "faster", "veryfast", "superfast", "ultrafast"]
@@ -75,6 +80,9 @@ enum AdministrationEncodingField: String, Sendable {
     private static let toneAlgorithms = ["none", "clip", "linear", "gamma", "reinhard", "hable", "mobius", "bt2390"]
     private static let toneModes = ["auto", "max", "rgb", "lum", "itp"]
     private static let toneRanges = ["auto", "tv", "pc"]
+    private static let stereoAlgorithms = ["None", "Dave750", "NightmodeDialogue", "Rfc7845", "Ac4"]
+    private static let hlsAudioSeekStrategies = ["TrimCopiedAudio", "TranscodeAudio"]
+    private static let muxingQueueRange = 0...Int(Int32.max)
 
     fileprivate var choices: [String] {
         switch self {
@@ -86,6 +94,8 @@ enum AdministrationEncodingField: String, Sendable {
         case .toneAlgorithm: Self.toneAlgorithms
         case .toneMode: Self.toneModes
         case .toneRange: Self.toneRanges
+        case .stereoDownmix: Self.stereoAlgorithms
+        case .hlsAudioSeek: Self.hlsAudioSeekStrategies
         default: []
         }
     }
@@ -97,14 +107,20 @@ enum AdministrationEncodingField: String, Sendable {
         case .vppBrightness: 16
         case .tonePeak: 100
         case .toneDesaturation, .toneParameter: 0
+        case .muxingQueue: 2048
         default: 23
         }
     }
 
+    func suggestedNumber(for provider: AdministrationEncodingProvider) -> Int {
+        self == .downmixBoost && provider == .jellyfin ? 2 : suggestedNumber
+    }
+
     func clampedNumber(_ text: String) -> Int {
+        let bounds = self == .muxingQueue ? Self.muxingQueueRange : Self.crfRange
         let parsed = Double(text.trimmingCharacters(in: .whitespacesAndNewlines))
         let number = parsed.flatMap { $0.isFinite ? $0 : nil } ?? Double(suggestedNumber)
-        return Int(min(max(number, Double(Self.crfRange.lowerBound)), Double(Self.crfRange.upperBound)))
+        return Int(min(max(number, Double(bounds.lowerBound)), Double(bounds.upperBound)))
     }
 
     fileprivate var decimalBounds: ClosedRange<Double>? {
@@ -117,22 +133,25 @@ enum AdministrationEncodingField: String, Sendable {
         }
     }
 
-    func clampedDecimal(_ text: String, decimalSeparator: String = Locale.current.decimalSeparator ?? ".") -> Double? {
+    func clampedDecimal(_ text: String, for provider: AdministrationEncodingProvider = .emby,
+                        decimalSeparator: String = Locale.current.decimalSeparator ?? ".") -> Double? {
         guard let decimalBounds else { return nil }
         let normalized = text.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: decimalSeparator, with: ".")
         let parsed = Double(normalized)
-        let number = parsed.flatMap { $0.isFinite ? $0 : nil } ?? Double(suggestedNumber)
+        let number = parsed.flatMap { $0.isFinite ? $0 : nil } ?? Double(suggestedNumber(for: provider))
         return min(max(number, decimalBounds.lowerBound), decimalBounds.upperBound)
     }
 
-    static func clampedDownmix(_ text: String, decimalSeparator: String = Locale.current.decimalSeparator ?? ".") -> Double {
-        Self.downmixBoost.clampedDecimal(text, decimalSeparator: decimalSeparator) ?? Double(Self.downmixBoost.suggestedNumber)
+    static func clampedDownmix(_ text: String, for provider: AdministrationEncodingProvider = .emby,
+                               decimalSeparator: String = Locale.current.decimalSeparator ?? ".") -> Double {
+        Self.downmixBoost.clampedDecimal(text, for: provider, decimalSeparator: decimalSeparator)
+            ?? Double(Self.downmixBoost.suggestedNumber(for: provider))
     }
 
     fileprivate var isSwitch: Bool {
         switch self {
-        case .hevc, .av1, .doubleRate, .throttle, .subtitleExtraction, .fontExtraction, .embyHevc,
+        case .hevc, .av1, .doubleRate, .throttle, .subtitleExtraction, .fontExtraction, .embyHevc, .audioVbr,
              .hevc10Bit, .vp910Bit, .hevcRext10Bit, .hevcRext12Bit, .enhancedNvdec, .preferNativeDecoder,
              .hardwareEncoding, .h264LowPower, .hevcLowPower, .toneMapping, .vppToneMapping, .videoToolboxToneMapping: true
         default: false
@@ -147,26 +166,29 @@ enum AdministrationEncodingField: String, Sendable {
         case (.toneAlgorithm, .string(let text)): Self.toneAlgorithms.contains(text)
         case (.toneMode, .string(let text)): Self.toneModes.contains(text)
         case (.toneRange, .string(let text)): Self.toneRanges.contains(text)
+        case (.stereoDownmix, .string(let text)): Self.stereoAlgorithms.contains(text)
+        case (.hlsAudioSeek, .string(let text)): Self.hlsAudioSeekStrategies.contains(text)
         case (.hardwareAcceleration, .string(let text)): AdministrationJellyfinHardwareMode(rawValue: text) != nil
         case (.vaapiDevice, .string), (.qsvDevice, .string), (.hardwareDecodingCodecs, .strings): true
         case (.threads, .integer(let count)): Self.threadCounts.contains(count)
         case (.maximumWidth, .integer(let width)): Self.widths.contains(width)
         case (_, .decimal(let number)): number.isFinite && decimalBounds?.contains(number) == true
         case (.h264, .integer(let number)), (.h265, .integer(let number)): Self.crfRange.contains(number)
+        case (.muxingQueue, .integer(let number)): Self.muxingQueueRange.contains(number)
         default: false
         }
     }
 
-    fileprivate func edit(for text: String) -> AdministrationConfigurationEdit? {
+    fileprivate func edit(for text: String, provider: AdministrationEncodingProvider) -> AdministrationConfigurationEdit? {
         if isSwitch { return .bool(text == "true") }
         return switch self {
-        case .h264, .h265: .integer(clampedNumber(text))
+        case .h264, .h265, .muxingQueue: .integer(clampedNumber(text))
         case .threads, .maximumWidth: Int(text).map(AdministrationConfigurationEdit.integer)
-        case .downmixBoost: .decimal(Self.clampedDownmix(text))
+        case .downmixBoost: .decimal(Self.clampedDownmix(text, for: provider))
         case .vppBrightness, .vppContrast, .toneDesaturation, .tonePeak, .toneParameter:
             clampedDecimal(text).map(AdministrationConfigurationEdit.decimal)
         case .preset, .deinterlace, .hardwareAcceleration, .vaapiDevice, .qsvDevice,
-             .toneAlgorithm, .toneMode, .toneRange: .string(text)
+             .toneAlgorithm, .toneMode, .toneRange, .stereoDownmix, .hlsAudioSeek: .string(text)
         default: nil
         }
     }
@@ -220,6 +242,11 @@ struct AdministrationEncodingConfiguration: Sendable {
         }
     }
 
+    var supportsHlsAudioSeek: Bool {
+        guard provider == .jellyfin, let advertised = baseline[.hlsAudioSeek] else { return false }
+        return (try? JSONDecoder().decode(String.self, from: advertised)) != nil
+    }
+
     fileprivate func acceptsModeEdits(_ edits: [AdministrationEncodingField: AdministrationConfigurationEdit],
                                       selecting acceleration: AdministrationConfigurationEdit?) -> Bool {
         guard !edits.isEmpty else { return true }
@@ -259,6 +286,8 @@ extension ServerAdministrationClient {
         guard edits.allSatisfy({ provider.fields.contains($0.key) && $0.key.accepts($0.value) }) else {
             throw AdministrationConfigurationError.unsupported
         }
+        let changesHlsAudioSeek = edits[.hlsAudioSeek] != nil
+        guard !changesHlsAudioSeek || original.supportsHlsAudioSeek else { throw AdministrationConfigurationError.unsupported }
         guard !edits.isEmpty else { return original }
         let acceleration = edits[.hardwareAcceleration]
         let modeEdits = edits.filter { AdministrationJellyfinHardwareMode.dependentFields.contains($0.key) }
@@ -266,6 +295,9 @@ extension ServerAdministrationClient {
             throw AdministrationConfigurationError.unsupported
         }
         var values = try await readAdministrationConfiguration(Self.encodingPath, isCurrent: isCurrent)
+        if changesHlsAudioSeek, !(values[AdministrationEncodingField.hlsAudioSeek.rawValue] is String) {
+            throw AdministrationConfigurationError.changed
+        }
         if !modeEdits.isEmpty, acceleration == nil {
             let current = try AdministrationConfigurationDocument.fragments([AdministrationEncodingField.hardwareAcceleration], in: values)
             guard current[.hardwareAcceleration] == original.baseline[.hardwareAcceleration] else {
@@ -324,7 +356,7 @@ struct AdministrationEncodingSettingsView: View {
             if AdministrationJellyfinHardwareMode.dependentFields.contains(entry.key), !availableFields.contains(entry.key) {
                 return
             }
-            if entry.value != original.text(entry.key), let edit = entry.key.edit(for: entry.value) {
+            if entry.value != original.text(entry.key), let edit = entry.key.edit(for: entry.value, provider: provider) {
                 edits[entry.key] = edit
             }
         }
@@ -361,6 +393,7 @@ struct AdministrationEncodingSettingsView: View {
                             jellyfinHardwareControls
                             Section("Encoding") { jellyfinControls }
                             jellyfinToneMappingControls
+                            Section("Audio") { jellyfinAudioControls }
                         case .emby:
                             Section { embyControls }
                         }
@@ -541,6 +574,18 @@ struct AdministrationEncodingSettingsView: View {
         }
     }
 
+    @ViewBuilder private var jellyfinAudioControls: some View {
+        toggle(.audioVbr, LocalizedStringResource("Enable audio VBR encoding"))
+        number(.downmixBoost, LocalizedStringResource("Audio downmix boost"))
+        selection(.stereoDownmix, LocalizedStringResource("Stereo downmix algorithm"))
+        if original?.supportsHlsAudioSeek == true {
+            withHelp(LocalizedStringResource("How the server handles audio when you seek in an HLS stream.")) {
+                selection(.hlsAudioSeek, LocalizedStringResource("Audio seek strategy"))
+            }
+        }
+        number(.muxingQueue, LocalizedStringResource("Max muxing queue size"))
+    }
+
     @ViewBuilder private var embyControls: some View {
         withHelp(LocalizedStringResource("Slows transcoding down once enough is buffered, to lower CPU use.")) {
             toggle(.throttle, LocalizedStringResource("Throttle buffering"))
@@ -573,7 +618,7 @@ struct AdministrationEncodingSettingsView: View {
     }
 
     private func number(_ field: Field, _ title: LocalizedStringResource) -> some View {
-        TextField(text: binding(field), prompt: Text(verbatim: String(field.suggestedNumber))) {
+        TextField(text: binding(field), prompt: Text(verbatim: String(field.suggestedNumber(for: provider)))) {
             Text(title)
         }
         #if os(iOS)
@@ -615,12 +660,17 @@ struct AdministrationEncodingSettingsView: View {
         case (.maximumWidth, "1920"): Text(verbatim: "1080p")
         case (.maximumWidth, "1280"): Text(verbatim: "720p")
         case (.maximumWidth, "720"): Text(verbatim: "480p")
-        case (.hardwareAcceleration, "none"), (.toneAlgorithm, "none"): Text("None")
+        case (.hardwareAcceleration, "none"), (.toneAlgorithm, "none"), (.stereoDownmix, "None"): Text("None")
         case (.hardwareAcceleration, _): Text(verbatim: AdministrationJellyfinHardwareMode(rawValue: token)?.title ?? token)
         case (.toneAlgorithm, "bt2390"): Text(verbatim: "BT.2390")
         case (.toneAlgorithm, _): Text(verbatim: token.capitalized)
         case (.toneMode, "lum"): Text(verbatim: "Luminance")
         case (.toneMode, _), (.toneRange, _): Text(verbatim: token.uppercased())
+        case (.stereoDownmix, "NightmodeDialogue"): Text(verbatim: "Nightmode Dialogue")
+        case (.stereoDownmix, "Rfc7845"): Text(verbatim: "RFC 7845")
+        case (.stereoDownmix, "Ac4"): Text(verbatim: "AC-4")
+        case (.hlsAudioSeek, "TrimCopiedAudio"): Text("Trim copied audio")
+        case (.hlsAudioSeek, "TranscodeAudio"): Text("Transcode audio")
         default: Text(verbatim: token)
         }
     }
