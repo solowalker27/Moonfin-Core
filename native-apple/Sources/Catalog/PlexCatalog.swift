@@ -391,7 +391,7 @@ enum PlexCatalog {
         if !multipartAudioFiles.isEmpty {
             guard preplayItemID != nil, parts.count > 1, parts.count == multipartAudioFiles.count,
                   parts.compactMap({ PlexPreplayAudio.File(partID: $0.id, key: $0.key) }) == multipartAudioFiles else {
-                throw PlaybackFailure("The Plex files changed. Select Automatic audio and try again.")
+                throw PlaybackFailure(String(localized: "The Plex files changed. Select Automatic audio and try again."))
             }
         }
         if parts.count == 1 {

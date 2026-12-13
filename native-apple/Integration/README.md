@@ -70,6 +70,8 @@ Run `python3 native-apple/Integration/run-plex-preplay-caption-fixture.py --serv
 
 Run `python3 native-apple/Integration/run-plex-preplay-caption-fixture.py --split-audio` and use the same disposable profile seed. Set `TEST_RUNNER_MOONFIN_PLEX_PREPLAY_SPLIT_AUDIO=1` for `NativeMediaTrackUITests/testPlexPremiereChoosesLocalAudioOnTheResumedSplitFile`. The signed test chooses Japanese using Premiere and verifies that only the resumed second file is requested at the original title position. `PlexMultipartTests` also checks uniquely available languages, refreshed file identities, per-file stream IDs and one logical title session.
 
+Run the signed `PlexMultipartTests` capped HLS cases for a selected audio language on split Plex originals. They verify the active file’s exact subtitle-preserving preference update, readback after an uncertain response, a distinct encoder for each reached file, and unchanged settings on unreached files. The encoder tests reject changed saved preferences, a wrong active file, or a missing title or version ID.
+
 ## Plex server-rendered subtitle switching
 
 Use a disposable Plex Movies library named `Moonfin Plex Subtitles` with a title named `Moonfin Subtitle Fixture`. Give its video embedded English and French subtitles. Run `LivePlexSubtitleTests/testPlexSwitchesEmbeddedSubtitlesAndKeepsPausedEditedPlaybackPosition` with `TEST_RUNNER_MOONFIN_LIVE_PLEX_SUBTITLES_URL` set to the loopback address and `TEST_RUNNER_MOONFIN_RUN_LIVE_PLEX_BURNED_SWITCH=1`.
