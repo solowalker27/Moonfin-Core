@@ -161,6 +161,101 @@ final class MoonbaseHomeSettingsUITests: XCTestCase {
         XCTAssertTrue(app.buttons["catalog.item.seasonal-owned"].waitForExistence(timeout: 10), app.debugDescription)
     }
 
+    @MainActor
+    func testPublishedRemovalPreservesConcurrentRowsAndRetriesWithoutASecondWrite() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_HOME_ROW_REMOVAL_URL"],
+              let base = URL(string: address), base.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the signed Moonbase row removal fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+
+        func tap(_ element: XCUIElement, scrolling: Bool = false) {
+            if scrolling {
+                let viewport = app.frame.insetBy(dx: 18, dy: 140)
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.60, dy: 0.78))
+                let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.60, dy: 0.41))
+                for _ in 0..<12 {
+                    if element.exists, viewport.contains(CGPoint(x: element.frame.midX, y: element.frame.midY)) { break }
+                    start.press(forDuration: 0.08, thenDragTo: end)
+                }
+            }
+            XCTAssertTrue(element.waitForExistence(timeout: 10), app.debugDescription)
+            element.tap()
+        }
+
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], "viewer")] {
+            tap(field)
+            field.typeText(value)
+        }
+        tap(app.buttons["login.signIn"])
+        tap(app.buttons["home.options"])
+        tap(app.buttons["Edit Home"])
+        tap(app.buttons["home.external-rows.manage"], scrolling: true)
+        let sync = app.buttons["home.external-rows.sync"]
+        tap(sync)
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Server Picks")).firstMatch
+        XCTAssertTrue(app.staticTexts["Imported 1 row."].waitForExistence(timeout: 10), app.debugDescription)
+        tap(row)
+        tap(app.buttons["home.external-rows.remove"], scrolling: true)
+        let confirmation = app.alerts["Remove External Row"].firstMatch
+        tap(confirmation.buttons["Queue Moonbase Removal"])
+        let pending = app.buttons["home.external-rows.cancel-moonbase-removals"]
+        XCTAssertTrue(pending.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(row.exists)
+
+        let (_, response) = try await URLSession.shared.data(from: base.appending(path: "fixture/arm-removal-race"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let failure = app.alerts["Couldn’t Sync External Rows"].firstMatch
+        tap(sync)
+        XCTAssertTrue(failure.waitForExistence(timeout: 10), app.debugDescription)
+        let conflict = try await removalState(base)
+        XCTAssertTrue(conflict.raced)
+        XCTAssertEqual(conflict.writes, 0)
+        XCTAssertTrue(conflict.rows.contains("custom_row_170"))
+        tap(failure.buttons["OK"])
+        XCTAssertTrue(pending.exists)
+
+        tap(sync)
+        XCTAssertTrue(failure.waitForExistence(timeout: 10), app.debugDescription)
+        let interrupted = try await removalState(base)
+        XCTAssertTrue(interrupted.lostReceipt)
+        XCTAssertEqual(interrupted.writes, 1)
+        XCTAssertEqual(interrupted.rows, ["future_builtin", "future-duplicate-name"])
+        tap(failure.buttons["OK"])
+        XCTAssertTrue(pending.exists)
+
+        tap(sync)
+        XCTAssertTrue(app.staticTexts["Imported 1 row. Removed 1 row from Moonbase."].waitForExistence(timeout: 10),
+                      app.debugDescription)
+        XCTAssertTrue(pending.waitForNonExistence(timeout: 8), app.debugDescription)
+        let confirmed = try await removalState(base)
+        XCTAssertEqual(confirmed.writes, 1)
+        XCTAssertEqual(confirmed.rows, interrupted.rows)
+
+        let inherited = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Inherited Picks")).firstMatch
+        tap(inherited)
+        tap(app.buttons["home.external-rows.remove"], scrolling: true)
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(confirmation.buttons["Queue Moonbase Removal"].exists)
+    }
+
+    private struct RemovalState: Decodable {
+        let writes: Int
+        let raced: Bool
+        let lostReceipt: Bool
+        let rows: [String]
+    }
+
+    private func removalState(_ base: URL) async throws -> RemovalState {
+        let (data, response) = try await URLSession.shared.data(from: base.appending(path: "fixture/state"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        return try JSONDecoder().decode(RemovalState.self, from: data)
+    }
+
     private struct SeasonalState: Decodable {
         let stale: Bool
         let writes: [[String]]

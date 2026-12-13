@@ -174,6 +174,76 @@ final class MoonbaseHomeSettingsTests: XCTestCase {
         XCTAssertEqual(reopened.seasonalHomePreferences(accountID: owner).country, "other")
     }
 
+    // Flutter deletes a confirmed custom row by stable ID in external_lists_screen.dart.
+    func testRemovalOnlyChangesTheExactUnmodifiedPublishedRow() throws {
+        let original = try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: envelope(revision: 7), profile: .mobile).sections)
+        let baseline = try original.rowReceipts()
+        XCTAssertEqual(Set(baseline.keys), ["custom_row_170"])
+        let reduced = try original.removing(baseline)
+        XCTAssertTrue(try reduced.importedRows().isEmpty)
+        let client = MoonbaseHomeSettingsClient(server: MediaServer(session: session(.jellyfin)))
+        let request = try client.request(.publish(.mobile, reduced))
+        let raw = try MoonbaseHomeJSON.object(XCTUnwrap(request.httpBody))
+        let fields = try XCTUnwrap(raw["profile"] as? [String: Any])
+        XCTAssertEqual(Set(fields.keys), ["homeSections"])
+        XCTAssertEqual(fields["homeSections"] as? [NSDictionary], [
+            ["type": "future_builtin", "order": 8, "futureField": ["retain"]] as NSDictionary
+        ])
+        XCTAssertEqual(try reduced.removing(baseline), reduced, "A prior successful removal is safe to confirm on retry.")
+
+        let edited = try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: envelope(revision: 8, title: "Changed Elsewhere"), profile: .mobile).sections)
+        XCTAssertThrowsError(try edited.removing(baseline), "A reused identifier is not evidence the row is unchanged.")
+        let duplicate = try sectionsAfterAppendingDuplicate(to: envelope(revision: 7))
+        XCTAssertThrowsError(try duplicate.removing(baseline), "An ambiguous identifier is not removable.")
+        XCTAssertTrue(try duplicate.rowReceipts().isEmpty)
+    }
+
+    func testOnlyOwnedUneditedRowsCanQueueRemovalAndLocalCancelKeepsTheServerRow() throws {
+        let raw = try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: envelope(revision: 11), profile: .mobile).sections)
+        let owned = try raw.importedRows(owning: raw)
+        let inherited = try raw.importedRows()
+        let owner = "profile-a", other = "profile-b"
+        var home = HomeLayout()
+        XCTAssertEqual(home.importMoonbaseRows(owned, accountID: owner), 1)
+        XCTAssertEqual(home.importMoonbaseRows(inherited, accountID: other), 1)
+        let ownedRow = try XCTUnwrap(home.externalRows(accountID: owner).first)
+        let inheritedRow = try XCTUnwrap(home.externalRows(accountID: other).first)
+        XCTAssertTrue(home.canRemovePublishedExternalRow(ownedRow.id, accountID: owner))
+        XCTAssertFalse(home.canRemovePublishedExternalRow(inheritedRow.id, accountID: other))
+        XCTAssertFalse(home.removeExternalRow(inheritedRow.id, accountID: other, includingMoonbase: true))
+        XCTAssertEqual(home.externalRows(accountID: other).map(\.id), [inheritedRow.id])
+
+        var renamed = home
+        var draft = ExternalHomeRow.Draft(ownedRow)
+        draft.title = "Locally Renamed"
+        XCTAssertTrue(renamed.saveExternalRow(try draft.row(id: ownedRow.id), replacing: ownedRow, accountID: owner))
+        XCTAssertFalse(renamed.canRemovePublishedExternalRow(ownedRow.id, accountID: owner))
+        XCTAssertFalse(renamed.removeExternalRow(ownedRow.id, accountID: owner, includingMoonbase: true))
+
+        XCTAssertTrue(home.removeExternalRow(ownedRow.id, accountID: owner, includingMoonbase: true))
+        var recovered = HomeLayout(data: home.data)
+        let pending = recovered.pendingMoonbaseExternalRemovals(accountID: owner)
+        XCTAssertEqual(pending, try raw.rowReceipts())
+        XCTAssertTrue(recovered.pendingMoonbaseExternalRemovals(accountID: other).isEmpty)
+        recovered.confirmMoonbaseExternalRemovals(pending, accountID: other)
+        XCTAssertEqual(recovered.pendingMoonbaseExternalRemovals(accountID: owner), pending)
+        recovered.cancelMoonbaseExternalRemovals(accountID: owner)
+        XCTAssertTrue(recovered.pendingMoonbaseExternalRemovals(accountID: owner).isEmpty)
+        XCTAssertTrue(recovered.externalRows(accountID: owner).isEmpty)
+        XCTAssertEqual(recovered.importMoonbaseRows(owned, accountID: owner), 0, "Canceling a server write preserves the local hide.")
+        XCTAssertEqual(try raw.importedRows().count, 1)
+    }
+
+    private func sectionsAfterAppendingDuplicate(to data: Data) throws -> MoonbaseHomeSections {
+        var raw = try MoonbaseHomeJSON.object(data)
+        var mobile = try XCTUnwrap(raw["mobile"] as? [String: Any])
+        var values = try XCTUnwrap(mobile["homeSections"] as? [[String: Any]])
+        values.append(try XCTUnwrap(values.last))
+        mobile["homeSections"] = values
+        raw["mobile"] = mobile
+        return try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: JSONSerialization.data(withJSONObject: raw), profile: .mobile).sections)
+    }
+
     private func envelope(revision: Int64, title: String = "Remote MDBList") throws -> Data {
         let custom: [String: Any] = [
             "kind": "pluginDynamic", "type": "none", "pluginSection": "custom_row_170", "pluginSource": "custom",

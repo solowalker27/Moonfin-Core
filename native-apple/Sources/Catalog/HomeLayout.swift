@@ -50,6 +50,8 @@ struct HomeLayout {
         var customRows: [HomeCustomRow]?
         var externalRows: [ExternalHomeRow]?
         var hiddenMoonbaseExternalRows: Set<String>?
+        var moonbaseExternalRowReceipts: [String: Data]?
+        var pendingMoonbaseExternalRemovals: [String: Data]?
         var releaseCalendarOptions: HomeReleaseCalendarOptions?
         var latestOptions: FederatedHomeLatest.Options?
         var recentlyReleasedSeriesType: RecentlyReleasedSeriesType?
@@ -286,32 +288,73 @@ struct HomeLayout {
         return true
     }
 
-    mutating func removeExternalRow(_ id: UUID, accountID: String) {
-        guard let row = externalRows(accountID: accountID).first(where: { $0.id == id }) else { return }
+    func canRemovePublishedExternalRow(_ id: UUID, accountID: String) -> Bool {
+        guard let row = externalRows(accountID: accountID).first(where: { $0.id == id }),
+              let receipt = accounts[accountID]?.moonbaseExternalRowReceipts?[row.moonbaseSectionID.lowercased()] else { return false }
+        return MoonbaseHomeSections.receipt(receipt, matches: row)
+    }
+
+    @discardableResult
+    mutating func removeExternalRow(_ id: UUID, accountID: String, includingMoonbase: Bool = false) -> Bool {
+        guard let row = externalRows(accountID: accountID).first(where: { $0.id == id }) else { return false }
+        let remote = row.moonbaseSectionID.lowercased()
+        if includingMoonbase {
+            guard canRemovePublishedExternalRow(id, accountID: accountID),
+                  let receipt = accounts[accountID]?.moonbaseExternalRowReceipts?[remote] else { return false }
+            var removals = pendingMoonbaseExternalRemovals(accountID: accountID)
+            removals[remote] = receipt
+            accounts[accountID]?.pendingMoonbaseExternalRemovals = removals
+        }
         var hidden = accounts[accountID]?.hiddenMoonbaseExternalRows ?? []
-        hidden.insert(row.moonbaseSectionID.lowercased())
+        hidden.insert(remote)
         accounts[accountID, default: AccountLayout()].hiddenMoonbaseExternalRows = hidden
+        accounts[accountID]?.moonbaseExternalRowReceipts?[remote] = nil
         accounts[accountID]?.externalRows?.removeAll { $0.id == id }
         accounts[accountID]?.explicitlyEnabled?.remove(row.chart.homeRowID)
         accounts[accountID]?.order.removeAll { $0 == row.chart.homeRowID }
+        return true
+    }
+
+    func pendingMoonbaseExternalRemovals(accountID: String) -> [String: Data] {
+        accounts[accountID]?.pendingMoonbaseExternalRemovals ?? [:]
+    }
+
+    mutating func confirmMoonbaseExternalRemovals(_ confirmed: [String: Data], accountID: String) {
+        var pending = pendingMoonbaseExternalRemovals(accountID: accountID)
+        for (id, receipt) in confirmed where pending[id] == receipt { pending[id] = nil }
+        accounts[accountID]?.pendingMoonbaseExternalRemovals = pending.isEmpty ? nil : pending
+    }
+
+    mutating func cancelMoonbaseExternalRemovals(accountID: String) {
+        accounts[accountID]?.pendingMoonbaseExternalRemovals = nil
     }
 
     mutating func importMoonbaseRows(_ incoming: [MoonbaseHomeSections.ImportedRow], accountID: String) -> Int {
         var local = externalRows(accountID: accountID)
         let hidden = accounts[accountID]?.hiddenMoonbaseExternalRows ?? []
+        var receipts = accounts[accountID]?.moonbaseExternalRowReceipts ?? [:]
         var imported = 0
         for entry in incoming {
             let remote = entry.row.moonbaseSectionID
             guard !hidden.contains(remote.lowercased()) else { continue }
+            let visible: ExternalHomeRow
             if let index = local.firstIndex(where: { $0.moonbaseSectionID.caseInsensitiveCompare(remote) == .orderedSame }) {
                 local[index].linkedMoonbaseSectionID = remote
+                visible = local[index]
             } else {
                 local.append(entry.row)
                 setEnabled(entry.enabled, row: entry.row.chart.homeRowID, accountID: accountID)
                 imported += 1
+                visible = entry.row
+            }
+            if let receipt = entry.receipt, MoonbaseHomeSections.receipt(receipt, matches: visible) {
+                receipts[remote.lowercased()] = receipt
             }
         }
-        if !local.isEmpty { accounts[accountID, default: AccountLayout()].externalRows = local }
+        if !local.isEmpty {
+            accounts[accountID, default: AccountLayout()].externalRows = local
+            accounts[accountID]?.moonbaseExternalRowReceipts = receipts.isEmpty ? nil : receipts
+        }
         return imported
     }
 

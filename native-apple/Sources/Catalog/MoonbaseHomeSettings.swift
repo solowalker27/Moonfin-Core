@@ -38,6 +38,7 @@ struct MoonbaseHomeSections: Equatable, Sendable {
     struct ImportedRow {
         let row: ExternalHomeRow
         let enabled: Bool
+        var receipt: Data? = nil
     }
 
     struct Append {
@@ -64,12 +65,57 @@ struct MoonbaseHomeSections: Equatable, Sendable {
         return items
     }
 
-    func importedRows() throws -> [ImportedRow] {
-        try items().enumerated().sorted { left, right in
+    func importedRows(owning owned: Self? = nil) throws -> [ImportedRow] {
+        let receipts = try owned?.rowReceipts() ?? [:]
+        return try items().enumerated().sorted { left, right in
             let a = MoonbaseHomeJSON.value("order", in: left.element) as? Int ?? left.offset
             let b = MoonbaseHomeJSON.value("order", in: right.element) as? Int ?? right.offset
             return a == b ? left.offset < right.offset : a < b
-        }.compactMap { Self.imported($0.element) }
+        }.compactMap { entry in
+            guard var imported = Self.imported(entry.element) else { return nil }
+            let id = imported.row.moonbaseSectionID.lowercased()
+            if let receipt = receipts[id], try Self.receipt(for: entry.element) == receipt { imported.receipt = receipt }
+            return imported
+        }
+    }
+
+    func rowReceipts() throws -> [String: Data] {
+        let named = Dictionary(grouping: try namedItems(), by: \.id)
+        return try named.compactMapValues { candidates in
+            guard candidates.count == 1, let section = candidates.first?.section, Self.imported(section) != nil else { return nil }
+            return try Self.receipt(for: section)
+        }
+    }
+
+    func removing(_ removals: [String: Data]) throws -> Self {
+        guard !removals.isEmpty else { return self }
+        let named = Dictionary(grouping: try namedItems(), by: \.id)
+        var removedIndexes = Set<Int>()
+        for (id, expected) in removals {
+            guard let candidates = named[id] else { continue }
+            guard candidates.count == 1, let candidate = candidates.first,
+                  Self.imported(candidate.section) != nil,
+                  try Self.receipt(for: candidate.section) == expected else { throw MoonbaseHomeSyncError.rowChanged }
+            removedIndexes.insert(candidate.index)
+        }
+        return try Self(items().enumerated().compactMap { removedIndexes.contains($0.offset) ? nil : $0.element })
+    }
+
+    static func receipt(_ data: Data, matches row: ExternalHomeRow) -> Bool {
+        guard let raw = try? MoonbaseHomeJSON.object(data), let imported = imported(raw),
+              row.linkedMoonbaseSectionID?.caseInsensitiveCompare(imported.row.moonbaseSectionID) == .orderedSame else { return false }
+        return ExternalHomeRow.Draft(row) == ExternalHomeRow.Draft(imported.row)
+    }
+
+    private static func receipt(for section: [String: Any]) throws -> Data {
+        try JSONSerialization.data(withJSONObject: section, options: [.sortedKeys])
+    }
+
+    private func namedItems() throws -> [(id: String, index: Int, section: [String: Any])] {
+        try items().enumerated().compactMap { index, section in
+            guard let id = MoonbaseHomeJSON.text("pluginSection", in: section)?.lowercased() else { return nil }
+            return (id, index, section)
+        }
     }
 
     func appending(_ rows: [ExternalHomeRow], enabled: (ExternalHomeRow) -> Bool) throws -> Append? {
@@ -204,6 +250,7 @@ struct MoonbaseHomeSettingsClient {
         let incoming: [MoonbaseHomeSections.ImportedRow]
         let published: Int
         var deferred = false
+        var confirmedRemovals: [String: Data] = [:]
     }
 
     let server: MediaServer
@@ -322,36 +369,55 @@ struct MoonbaseHomeSettingsClient {
         }
     }
 
-    func synchronize(profile: MoonbaseHomeDeviceProfile = .current, layout: HomeLayout) async throws -> Receipt {
+    @MainActor
+    func synchronize(profile: MoonbaseHomeDeviceProfile = .current, layout: HomeLayout,
+                     canPublish: () -> Bool) async throws -> Receipt {
         let accountID = server.session.accountID
         let rows = layout.externalRows(accountID: accountID)
         let unlinked = rows.filter { $0.linkedMoonbaseSectionID == nil }
-        guard !unlinked.isEmpty else { return try await Receipt(incoming: resolved(profile), published: 0) }
+        let removals = layout.pendingMoonbaseExternalRemovals(accountID: accountID)
+        guard !unlinked.isEmpty || !removals.isEmpty else {
+            let proof = try? await snapshot(profile)
+            try Task.checkCancellation()
+            guard canPublish() else { throw CancellationError() }
+            let owned = (proof?.revision ?? 0) > 0 ? proof?.sections : nil
+            return try await Receipt(incoming: resolved(profile, owning: owned), published: 0)
+        }
         guard let initial = try await snapshot(profile), let revision = initial.revision, revision > 0,
               let remote = initial.sections else {
             return try await Receipt(incoming: resolved(profile), published: 0, deferred: true)
         }
 
+        let remaining = try remote.removing(removals)
         let orderedIDs = layout.rows(defaults: unlinked.map { $0.chart.homeRowID }, accountID: accountID)
         let ordered = orderedIDs.compactMap { id in unlinked.first { $0.chart.homeRowID == id } }
-        guard let append = try remote.appending(ordered, enabled: {
+        let append = try remaining.appending(ordered, enabled: {
             layout.isEnabled(row: $0.chart.homeRowID, accountID: accountID)
-        }) else {
-            return try await Receipt(incoming: resolved(profile), published: 0)
-        }
+        })
+        let updated = append?.layout ?? remaining
 
         // Moonbase merges fields but replaces this array. The envelope
         // revision is metadata, so recheck the complete layout before POST.
+        if updated == remote && removals.isEmpty {
+            return try await Receipt(incoming: resolved(profile, owning: remote), published: 0)
+        }
         guard let current = try await snapshot(profile), initial.matchesRevision(of: current) else {
             throw MoonbaseHomeSyncError.changed
         }
         try Task.checkCancellation()
-        let response = try MoonbaseHomeJSON.object(await connection.send(request(.publish(profile, append.layout))))
+        guard canPublish() else { throw CancellationError() }
+        if updated == remote {
+            return try await Receipt(incoming: resolved(profile, owning: remote), published: 0, confirmedRemovals: removals)
+        }
+
+        let response = try MoonbaseHomeJSON.object(await connection.send(request(.publish(profile, updated))))
         guard MoonbaseHomeJSON.value("success", in: response) as? Bool == true else { throw MediaServerError.invalidResponse }
-        guard let written = try await snapshot(profile)?.sections, try written.contains(append.added) else {
+        let added = append?.added ?? []
+        guard let written = try await snapshot(profile)?.sections, try written.contains(added),
+              try written.removing(removals) == written else {
             throw MoonbaseHomeSyncError.unconfirmed
         }
-        return try Receipt(incoming: written.importedRows(), published: append.added.count)
+        return try Receipt(incoming: written.importedRows(owning: written), published: added.count, confirmedRemovals: removals)
     }
 
     private func snapshot(_ profile: MoonbaseHomeDeviceProfile) async throws -> MoonbaseHomeLayoutSnapshot? {
@@ -362,10 +428,11 @@ struct MoonbaseHomeSettingsClient {
         }
     }
 
-    private func resolved(_ profile: MoonbaseHomeDeviceProfile) async throws -> [MoonbaseHomeSections.ImportedRow] {
+    private func resolved(_ profile: MoonbaseHomeDeviceProfile, owning owned: MoonbaseHomeSections? = nil)
+        async throws -> [MoonbaseHomeSections.ImportedRow] {
         do {
             let raw = try MoonbaseHomeJSON.object(await connection.send(request(.resolved(profile))))
-            return try MoonbaseHomeSections.fromProfile(raw)?.importedRows() ?? []
+            return try MoonbaseHomeSections.fromProfile(raw)?.importedRows(owning: owned) ?? []
         } catch MediaServerError.http(404) {
             return []
         }
@@ -373,12 +440,13 @@ struct MoonbaseHomeSettingsClient {
 }
 
 private enum MoonbaseHomeSyncError: LocalizedError {
-    case changed, unconfirmed, unconfirmedSeasonal
+    case changed, rowChanged, unconfirmed, unconfirmedSeasonal
 
     var errorDescription: String? {
         switch self {
         case .changed: "The server’s Home layout changed during sync. Try again to use its latest layout."
-        case .unconfirmed: "Moonbase couldn’t confirm the new rows. Sync again to check its current layout."
+        case .rowChanged: "The row changed on Moonbase. Cancel its pending removal to keep the server version."
+        case .unconfirmed: "Moonbase couldn’t confirm the changes. Sync again to check its current layout."
         case .unconfirmedSeasonal: "Moonbase couldn’t confirm the seasonal settings."
         }
     }

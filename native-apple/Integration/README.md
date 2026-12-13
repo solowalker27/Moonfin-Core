@@ -473,6 +473,12 @@ Run `python3 native-apple/Integration/run-moonbase-incomplete-recordings-fixture
 
 Run `python3 native-apple/Integration/run-seasonal-home-settings-fixture.py` and set `TEST_RUNNER_MOONFIN_SEASONAL_HOME_SYNC_URL` to the printed address for `MoonbaseHomeSettingsUITests/testSeasonalPreferencesOptInAndRetryWithoutOverwritingOtherFields`. The signed iPhone test opts in per profile, pulls the server settings, encounters a concurrent revision, retries a single-field edit, and syncs the enabled seasonal row without changing the other Home rows.
 
+## Moonbase custom Home row removal
+
+Run `python3 native-apple/Integration/run-home-row-removal-fixture.py` and set `TEST_RUNNER_MOONFIN_HOME_ROW_REMOVAL_URL` to the printed address for `MoonbaseHomeSettingsUITests/testPublishedRemovalPreservesConcurrentRowsAndRetriesWithoutASecondWrite`. The signed iPhone test queues removal after importing a writable profile row, preserves a concurrent row with the same display name, and confirms removal after a lost response while importing an inherited row.
+
+Moonbase's profile write accepts the Home section array without an expected revision. The app checks the stored array before sending, so a writer that updates the array between that check and the save can still have its changes overwritten.
+
 ## Settings search
 
 Run `SettingsSearchUITests` on a signed iPhone simulator. Set `TEST_RUNNER_MOONFIN_ADMIN_BACKUPS_FIXTURE_URL` to the address printed by `python3 native-apple/Integration/run-admin-backups-fixture.py` to exercise the administrator and viewer profiles. The demo walkthrough covers playback, Home rows, and offline download destinations.

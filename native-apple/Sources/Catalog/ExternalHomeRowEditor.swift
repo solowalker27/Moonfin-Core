@@ -4,18 +4,28 @@ struct ExternalHomeRowsFeature {
     let client: ExternalChartsClient
     let kinds: [ExternalHomeRow.Kind]
     let supportsSettingsSync: Bool
+    let profileRevision: UUID
+
+    @MainActor func isCurrent(in accounts: Accounts, accountID: String) -> Bool {
+        guard !accounts.kidsMode.isEnabled, accounts.activeProfileRevision == profileRevision,
+              let context = accounts.featureMoonbaseContext(for: accounts.active) else { return false }
+        return context.session.accountID == accountID && context.session == client.server.session && context.companion == client.companion
+    }
 }
 
 struct ExternalHomeRowsEditor: View {
     let accountID: String
     let feature: ExternalHomeRowsFeature?
+    @Environment(Accounts.self) private var accounts
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
     @State private var syncTask: Task<Void, Never>?
     @State private var syncResult: String?
     @State private var syncError: String?
+    @State private var confirmsCancelRemovals = false
 
-    private var rows: [ExternalHomeRow] { HomeLayout(data: layoutData).externalRows(accountID: accountID) }
+    private var layout: HomeLayout { HomeLayout(data: layoutData) }
+    private var rows: [ExternalHomeRow] { layout.externalRows(accountID: accountID) }
 
     var body: some View {
         List {
@@ -30,10 +40,10 @@ struct ExternalHomeRowsEditor: View {
                         .accessibilityIdentifier("home.external-rows.add")
                     }
                 }
-                if let feature, feature.supportsSettingsSync {
+                if let feature, feature.supportsSettingsSync, feature.isCurrent(in: accounts, accountID: accountID) {
                     Section {
                         Button("Sync With Moonbase", systemImage: "arrow.triangle.2.circlepath") {
-                            syncTask = Task { await synchronize(using: feature.client) }
+                            syncTask = Task { await synchronize(using: feature) }
                         }
                         .accessibilityIdentifier("home.external-rows.sync")
                         if syncTask != nil {
@@ -41,6 +51,12 @@ struct ExternalHomeRowsEditor: View {
                         } else if let syncResult {
                             Text(syncResult).font(.footnote).foregroundStyle(.secondary)
                         }
+                    }
+                }
+                if !layout.pendingMoonbaseExternalRemovals(accountID: accountID).isEmpty {
+                    Section("Pending Moonbase Removals") {
+                        Button("Cancel Pending Removals") { confirmsCancelRemovals = true }
+                            .accessibilityIdentifier("home.external-rows.cancel-moonbase-removals")
                     }
                 }
                 if !rows.isEmpty {
@@ -68,17 +84,32 @@ struct ExternalHomeRowsEditor: View {
         } message: {
             Text(syncError ?? "")
         }
+        .confirmationDialog("Stop retrying Moonbase removals?", isPresented: $confirmsCancelRemovals, titleVisibility: .visible) {
+            Button("Stop Retrying") {
+                guard accounts.active?.accountID == accountID, kidsModePolicy.allows(.requests) else { return }
+                var current = layout
+                current.cancelMoonbaseExternalRemovals(accountID: accountID)
+                layoutData = current.data
+            }
+        } message: {
+            Text("If confirmation was interrupted, Moonbase may have already removed a row.")
+        }
     }
 
-    private func synchronize(using charts: ExternalChartsClient) async {
+    private func synchronize(using feature: ExternalHomeRowsFeature) async {
         defer { syncTask = nil }
-        guard kidsModePolicy.allows(.requests), charts.server.session.accountID == accountID else { return }
+        guard kidsModePolicy.allows(.requests), feature.isCurrent(in: accounts, accountID: accountID) else { return }
         syncResult = nil
-        let client = MoonbaseHomeSettingsClient(server: charts.server, companion: charts.companion)
+        let starting = layoutData
+        let client = MoonbaseHomeSettingsClient(server: feature.client.server, companion: feature.client.companion)
         do {
-            let result = try await client.synchronize(layout: HomeLayout(data: layoutData))
-            guard !Task.isCancelled else { return }
+            let result = try await client.synchronize(layout: HomeLayout(data: starting)) {
+                kidsModePolicy.allows(.requests) && feature.isCurrent(in: accounts, accountID: accountID) && layoutData == starting
+            }
+            guard !Task.isCancelled, kidsModePolicy.allows(.requests), feature.isCurrent(in: accounts, accountID: accountID),
+                  layoutData == starting else { return }
             var layout = HomeLayout(data: layoutData)
+            layout.confirmMoonbaseExternalRemovals(result.confirmedRemovals, accountID: accountID)
             let imported = layout.importMoonbaseRows(result.incoming, accountID: accountID)
             layoutData = layout.data
             var messages: [String] = []
@@ -89,11 +120,16 @@ struct ExternalHomeRowsEditor: View {
                 messages.append(result.published == 1 ? String(localized: "Published 1 new row.") :
                                 String(localized: "Published \(result.published) new rows."))
             }
+            let removed = result.confirmedRemovals.count
+            if removed > 0 {
+                messages.append(removed == 1 ? String(localized: "Removed 1 row from Moonbase.") :
+                                String(localized: "Removed \(removed) rows from Moonbase."))
+            }
             if result.deferred {
                 messages.append(String(localized: "Publishing needs an existing Moonbase layout for this device profile."))
             }
             syncResult = messages.isEmpty ? String(localized: "External rows are up to date.") : messages.joined(separator: " ")
-        } catch where !Task.isCancelled {
+        } catch where !Task.isCancelled && feature.isCurrent(in: accounts, accountID: accountID) && !(error is CancellationError) {
             syncError = error.localizedDescription
         } catch {}
     }
@@ -107,6 +143,7 @@ private struct ExternalHomeRowForm: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
     @Environment(\.kidsModePolicy) private var kidsModePolicy
+    @Environment(Accounts.self) private var accounts
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
     @State private var draft: ExternalHomeRow.Draft
     @State private var validation: Task<Void, Never>?
@@ -125,6 +162,11 @@ private struct ExternalHomeRowForm: View {
         let available = feature?.kinds ?? []
         guard let existing, !available.contains(existing.kind) else { return available }
         return [existing.kind] + available
+    }
+
+    private var canQueueRemoval: Bool {
+        guard let existing, let feature, feature.supportsSettingsSync, feature.isCurrent(in: accounts, accountID: accountID) else { return false }
+        return HomeLayout(data: layoutData).canRemovePublishedExternalRow(existing.id, accountID: accountID)
     }
 
     var body: some View {
@@ -185,21 +227,31 @@ private struct ExternalHomeRowForm: View {
             Text(error ?? "")
         }
         .alert("Remove External Row", isPresented: $showsRemove) {
-            Button("Remove", role: .destructive, action: remove)
+            Button("Remove", role: .destructive) { remove(includingMoonbase: false) }
+            if canQueueRemoval {
+                Button("Queue Moonbase Removal", role: .destructive) { remove(includingMoonbase: true) }
+            }
             Button("Cancel", role: .cancel) {}
         } message: {
-            if let existing { Text("Remove \(existing.title) from Home?") }
+            if let existing {
+                if canQueueRemoval {
+                    Text("Remove \(existing.title) from Home? Sync With Moonbase publishes queued removals.")
+                } else {
+                    Text("Remove \(existing.title) from Home?")
+                }
+            }
         }
     }
 
     private func save() async {
         defer { validation = nil }
-        guard let feature, feature.kinds.contains(draft.kind), kidsModePolicy.allows(.requests) else { return }
+        guard let feature, feature.kinds.contains(draft.kind), kidsModePolicy.allows(.requests),
+              feature.isCurrent(in: accounts, accountID: accountID) else { return }
         do {
             let row = try draft.row(id: existing?.id ?? UUID())
             let location = ExternalChartLocation(locale)
             let titles = try await feature.client.load(chart: row.chart, region: location.region, language: location.language)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, kidsModePolicy.allows(.requests), feature.isCurrent(in: accounts, accountID: accountID) else { return }
             guard !titles.isEmpty else { throw ExternalHomeRow.ValidationError.empty }
             var layout = HomeLayout(data: layoutData)
             guard layout.saveExternalRow(row, replacing: existing, accountID: accountID) else {
@@ -212,10 +264,12 @@ private struct ExternalHomeRowForm: View {
         } catch {}
     }
 
-    private func remove() {
-        guard kidsModePolicy.allows(.requests), let existing else { return }
+    private func remove(includingMoonbase: Bool) {
+        guard kidsModePolicy.allows(.requests), accounts.active?.accountID == accountID, let existing,
+              !includingMoonbase || canQueueRemoval else { return }
         var layout = HomeLayout(data: layoutData)
-        layout.removeExternalRow(existing.id, accountID: accountID)
+        guard layout.externalRows(accountID: accountID).contains(existing),
+              layout.removeExternalRow(existing.id, accountID: accountID, includingMoonbase: includingMoonbase) else { return }
         layoutData = layout.data
         dismiss()
     }

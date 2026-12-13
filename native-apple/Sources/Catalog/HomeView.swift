@@ -497,7 +497,8 @@ struct HomeView: View {
         guard let discoverContext, let status = externalCharts.currentAvailability(for: discoverContext) else { return nil }
         let kinds = ExternalHomeRow.Kind.allCases.filter { status.offers($0.source, kidsMode: kidsModePolicy) }
         return ExternalHomeRowsFeature(client: ExternalChartsClient(context: discoverContext), kinds: kinds,
-                                       supportsSettingsSync: status.installed != false && status.syncEnabled != false)
+                                       supportsSettingsSync: status.installed != false && status.syncEnabled != false,
+                                       profileRevision: accounts.activeProfileRevision)
     }
 
     private var homeSettingsSyncContext: MoonbaseFeatureContext? {
