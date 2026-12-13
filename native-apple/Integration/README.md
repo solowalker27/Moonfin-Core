@@ -78,6 +78,8 @@ The `PlexMultipartTests` capped split-file text cases exercise Premiere’s exis
 
 The split-MKV SubRip cases verify Premiere’s shared `Plex Transcoding` choice for unambiguous embedded tracks by language and forced status. The MKV menu offers Automatic and the matching SubRip choices, with Off available when a bitrate limit is configured. An uncapped Play gives the streaming-quality recovery before it contacts the playback server. With a cap set, signed iPhone playback against disposable stock Plex verifies exact selected file and rendition, a subtitle-only update with unchanged audio, the actual rendered cue at resume and after natural rollover, and a single original-title Stop.
 
+The split-MKV PGS cases offer Premiere’s existing Plex Transcoding choice when the same bitmap language and forced status are unique in each file. They check the exact reached rendition and file, subtitle-only write and saved audio, and the actual decoded bitmap at its authored position. Stock Plex 1.43.6 drew the selected French cue in both originals, including after a nonzero title resume. The verified HLS path needs a configured Plex bitrate limit.
+
 The capped split-file Off cases verify one authenticated `subtitleStreamID=0&allParts=0` update per reached file, confirmed readback, retained audio and inactive-file preferences, and an encoder decision without burned or separately delivered subtitles. A file already confirmed Off needs no repeat write. Stock MP4 and MKV encode generated solid frames with no subtitle pixels at resume and rollover. With a bitrate limit configured, Premiere offers Off on the split MKV menu.
 
 ## Plex server-rendered subtitle switching

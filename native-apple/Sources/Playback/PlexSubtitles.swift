@@ -31,7 +31,7 @@ struct PlexPreplayCaptions: Hashable, Sendable {
         let id: Int
         let title: String
         var rendering: Rendering = .sidecar
-        var serverTextIdentity: PlaybackEpisodeTrackIdentity? = nil
+        var serverRenderedIdentity: PlaybackEpisodeTrackIdentity? = nil
 
         var isEmbedded: Bool { rendering != .sidecar }
         var requiresTranscoding: Bool {
@@ -44,10 +44,15 @@ struct PlexPreplayCaptions: Hashable, Sendable {
             return identity
         }
 
+        var serverFormat: ServerFormat? {
+            guard case .serverRendered(let format) = rendering else { return nil }
+            return format
+        }
+
         var splitIdentity: PlaybackEpisodeTrackIdentity? {
             switch rendering {
             case .nativeEmbedded(let identity): identity
-            case .serverRendered(.subRip): serverTextIdentity
+            case .serverRendered: serverRenderedIdentity
             default: nil
             }
         }
@@ -64,7 +69,7 @@ struct PlexPreplayCaptions: Hashable, Sendable {
     func matchingSplitTrack(_ requested: Choice) -> Choice? {
         guard let identity = requested.splitIdentity else { return nil }
         let matches = choices.filter {
-            $0.requiresTranscoding == requested.requiresTranscoding && $0.splitIdentity?.language == identity.language
+            $0.serverFormat == requested.serverFormat && $0.splitIdentity?.language == identity.language
                 && $0.splitIdentity?.isForced == identity.isForced
         }
         return matches.count == 1 ? matches.first : nil
@@ -91,7 +96,7 @@ struct PlexSubtitleStream: Decodable {
     var selected: Bool
     let canBurn: Bool
     let burnedTrack: PlexBurnedSubtitleTrack?
-    private let textIdentity: PlaybackEpisodeTrackIdentity?
+    private let trackIdentity: PlaybackEpisodeTrackIdentity?
     private let serverRenderedFormat: PlexPreplayCaptions.Choice.ServerFormat?
 
     private enum CodingKeys: String, CodingKey {
@@ -112,7 +117,7 @@ struct PlexSubtitleStream: Decodable {
             selected = false
             canBurn = false
             burnedTrack = nil
-            textIdentity = nil
+            trackIdentity = nil
             serverRenderedFormat = nil
             return
         }
@@ -134,16 +139,16 @@ struct PlexSubtitleStream: Decodable {
             if name == .languageCode { return Locale.current.localizedString(forLanguageCode: value) ?? value }
             return value
         }.first
-        if key == nil, let codec, ["mov_text", "tx3g", "srt", "subrip"].contains(codec) {
+        if key == nil, ["mov_text", "tx3g"].contains(codec ?? "") || serverRenderedFormat != nil {
             let forced = (try? fields.decode(Bool.self, forKey: .forced)) == true || Self.integer(.forced, in: fields) == 1
                 || PlaybackEpisodeTrackIdentity.namesForcedSubtitles(label)
             let languageTag = try? fields.decode(String.self, forKey: .languageTag)
             let languageCode = try? fields.decode(String.self, forKey: .languageCode)
-            textIdentity = [languageTag, languageCode].lazy.compactMap {
+            trackIdentity = [languageTag, languageCode].lazy.compactMap {
                 PlaybackEpisodeTrackIdentity(language: $0, title: label, isForced: forced)
             }.first
         } else {
-            textIdentity = nil
+            trackIdentity = nil
         }
         if let key, let format, let id = Self.integer(.index, in: fields) ?? serverID, id >= 0 {
             track = PlaybackSubtitleTrack(id: id, title: label ?? "Subtitle \(id)", plexSource: PlexSubtitleSource(path: key, format: format))
@@ -174,11 +179,11 @@ struct PlexSubtitleStream: Decodable {
         if let format = stream.serverRenderedFormat {
             guard PlexCatalog.isMatroskaPart(partKey) else { return nil }
             return .init(id: id, title: title, rendering: .serverRendered(format),
-                         serverTextIdentity: forSplit && format == .subRip ? stream.textIdentity : nil)
+                         serverRenderedIdentity: forSplit ? stream.trackIdentity : nil)
         }
-        guard PlexCatalog.supportsNativeTracks(in: partKey), let identity = stream.textIdentity,
-              streams.filter({ $0.serverRenderedFormat == nil && $0.textIdentity?.language == identity.language
-                  && $0.textIdentity?.isForced == identity.isForced }).count == 1 else {
+        guard PlexCatalog.supportsNativeTracks(in: partKey), let identity = stream.trackIdentity,
+              streams.filter({ $0.serverRenderedFormat == nil && $0.trackIdentity?.language == identity.language
+                  && $0.trackIdentity?.isForced == identity.isForced }).count == 1 else {
             return nil
         }
         return .init(id: id, title: title, rendering: .nativeEmbedded(identity))

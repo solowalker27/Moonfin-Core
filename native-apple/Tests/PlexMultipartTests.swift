@@ -477,9 +477,12 @@ final class PlexMultipartTests: XCTestCase {
         XCTAssertTrue(tracks.offersOff(withStreamingBitrate: 8_000_000))
         XCTAssertTrue(PlexPreplayCaptions(partID: tracks.partID, choices: tracks.choices).offersOff)
         XCTAssertEqual(tracks.partID, 401)
-        XCTAssertEqual(tracks.choices.map(\.id), [31, 32, 33])
+        let subRip = tracks.choices.filter { $0.rendering == .serverRendered(.subRip) }
+        XCTAssertEqual(subRip.map(\.id), [31, 32, 33])
+        XCTAssertEqual(tracks.choices.filter { $0.rendering == .serverRendered(.pgs) }.map(\.id), [34])
         XCTAssertTrue(tracks.choices.allSatisfy { $0.requiresTranscoding && $0.embeddedIdentity == nil })
-        XCTAssertEqual(try captions(Self.subRipPremierePayload(ambiguousFrench: true))?.choices.map(\.id), [31, 33])
+        let ambiguous = try captions(Self.subRipPremierePayload(ambiguousFrench: true))
+        XCTAssertEqual(ambiguous?.choices.filter { $0.rendering == .serverRendered(.subRip) }.map(\.id), [31, 33])
         XCTAssertNil(try captions(Self.subRipPremierePayload(mixedFormat: true)))
     }
 
@@ -664,6 +667,91 @@ final class PlexMultipartTests: XCTestCase {
         return request
     }
 
+    func testPremiereListsOnlyUniquePGSChoicesInEveryMKVAndNeverMatchesSubRipToPGS() throws {
+        func captions(_ metadata: Data) throws -> PlexPreplayCaptions? {
+            let movie = try XCTUnwrap(PlexCatalog.decodePage(metadata, endpoint: .detail("23070")).items.first)
+            return movie.mediaSources?.first { $0.id == "31042" }?.plexPreplayCaptions
+        }
+        let tracks = try XCTUnwrap(captions(Self.pgsPremierePayload()))
+        XCTAssertEqual(tracks.choices.map(\.id), [31, 32, 33])
+        XCTAssertTrue(tracks.choices.allSatisfy {
+            $0.requiresTranscoding && $0.rendering == .serverRendered(.pgs) && $0.embeddedIdentity == nil
+        })
+        XCTAssertEqual(tracks.choices.compactMap { $0.splitIdentity?.language }, ["en", "fr", "fr"])
+        XCTAssertEqual(tracks.choices.compactMap { $0.splitIdentity?.isForced }, [false, false, true])
+        XCTAssertEqual(try captions(Self.pgsPremierePayload(ambiguousFrench: true))?.choices.map(\.id), [31, 33])
+        XCTAssertNil(try captions(Self.pgsPremierePayload(mixedSubRip: true)))
+        XCTAssertFalse(tracks.offersOff(withStreamingBitrate: 0))
+        XCTAssertTrue(tracks.offersOff(withStreamingBitrate: 8_000_000))
+    }
+
+    func testPremiereCappedSplitPGSBurnsEachReachedFilesBitmapAndPreservesSavedAudio() async throws {
+        let base = try XCTUnwrap(URL(string: "https://plex.example.net/proxy"))
+        let metadata = Self.pgsPremierePayload()
+        for resume in [22.5, 17.5] {
+            let startsInSecondFile = resume > 20
+            let fixture = SplitEncoderFixture(.lostReceipt, selectedText: true, subRip: true, pgs: true)
+            var request = try Self.embeddedPremiereRequest(base, metadata: metadata, selectAudio: false, resume: resume)
+            request.maxStreamingBitrate = 8_000_000
+            XCTAssertEqual(request.trackSelection?.plexEmbeddedSubtitle?.rendering, .serverRendered(.pgs))
+            let server = PlaybackServer(request: request, baseURL: base, plexTransport: { try await fixture.send($0) })
+            let stream = try await server.resolve()
+            XCTAssertEqual(stream.method, "Transcode")
+            XCTAssertEqual(stream.selectedBurnedSubtitleID, startsInSecondFile ? 41 : 32)
+            XCTAssertEqual(stream.partOffset, startsInSecondFile ? 20 : 0)
+            XCTAssertNil(stream.preferredPlexEmbeddedSubtitle)
+            XCTAssertFalse(stream.usesPlexPreplaySubtitle)
+            let captions = await fixture.savedCaptions
+            XCTAssertEqual(captions, startsInSecondFile ? [401: 31, 402: 41] : [401: 32, 402: 42])
+            if !startsInSecondFile {
+                let next = try await server.resolvePart(1, of: stream)
+                XCTAssertEqual(next.sessionID, stream.sessionID)
+                XCTAssertNotEqual(next.encoderSessionID, stream.encoderSessionID)
+                XCTAssertEqual(next.selectedBurnedSubtitleID, 41)
+                XCTAssertEqual(next.partOffset, 20)
+                XCTAssertEqual(next.runtime, 44)
+            }
+            let calls = await fixture.calls
+            let updates = calls.filter { $0.method == "PUT" }
+            XCTAssertEqual(updates.map(\.path), startsInSecondFile ? ["/proxy/library/parts/402"]
+                           : ["/proxy/library/parts/401", "/proxy/library/parts/402"])
+            XCTAssertEqual(updates.map(\.query), startsInSecondFile ? [["subtitleStreamID": "41", "allParts": "0"]]
+                           : [["subtitleStreamID": "32", "allParts": "0"], ["subtitleStreamID": "41", "allParts": "0"]])
+            let audio = await fixture.savedAudio
+            XCTAssertEqual(audio, [401: 11, 402: 22])
+        }
+    }
+
+    func testPremiereSplitPGSRejectsUncappedChoicesAndAWrongBitmapEncoder() async throws {
+        let base = try XCTUnwrap(URL(string: "https://plex.example.net/proxy"))
+        let fixture = SplitEncoderFixture(.wrongDecisionCaption, selectedText: true, subRip: true, pgs: true)
+        var request = try Self.embeddedPremiereRequest(base, metadata: Self.pgsPremierePayload(), selectAudio: false)
+        let uncapped = PlaybackServer(request: request, baseURL: base, plexTransport: { try await fixture.send($0) })
+        for force in [false, true] {
+            do {
+                _ = try await uncapped.resolve(forceTranscoding: force)
+                XCTFail("The split PGS choice needs capped Plex HLS.")
+            } catch let failure as PlaybackFailure {
+                XCTAssertTrue(failure.localizedDescription.contains("Plex streaming quality limit"))
+            }
+        }
+        let preflight = await fixture.calls
+        XCTAssertTrue(preflight.isEmpty)
+        request.maxStreamingBitrate = 8_000_000
+        let capped = PlaybackServer(request: request, baseURL: base, plexTransport: { try await fixture.send($0) })
+        do {
+            _ = try await capped.resolve()
+            XCTFail("The active encoder claimed a different bitmap than the verified PGS choice.")
+        } catch is PlaybackFailure { }
+        let calls = await fixture.calls
+        XCTAssertEqual(calls.filter { $0.method == "PUT" }.count, 1)
+        let decision = calls.filter { $0.path.hasSuffix("/decision") }
+        let stopped = calls.filter { $0.path.hasSuffix("/stop") }
+        XCTAssertEqual(decision.count, 1)
+        XCTAssertEqual(stopped.count, 1)
+        XCTAssertEqual(stopped.first?.query["session"], decision.first?.query["session"])
+    }
+
     private actor SplitEncoderFixture {
         enum Mode {
             case applied, lostReceipt, captionDrift, unrelatedAudioDrift
@@ -682,17 +770,19 @@ final class PlexMultipartTests: XCTestCase {
         let explicitAudio: Bool
         let subRip: Bool
         let turnsOff: Bool
+        let pgs: Bool
         private(set) var savedAudio = [401: 11, 402: 22]
         private(set) var savedCaptions = [401: 31, 402: 32]
         private(set) var calls: [Call] = []
 
         init(_ mode: Mode, selectedText: Bool = false, explicitAudio: Bool = false, subRip: Bool = false,
-             turnsOff: Bool = false) {
+             turnsOff: Bool = false, pgs: Bool = false) {
             self.mode = mode
             self.selectedText = selectedText
             self.explicitAudio = explicitAudio
             self.subRip = subRip
             self.turnsOff = turnsOff
+            self.pgs = pgs
             if selectedText { savedCaptions[402] = 42 }
         }
 
@@ -704,6 +794,7 @@ final class PlexMultipartTests: XCTestCase {
             if url.path.hasSuffix("/metadata/23070") {
                 let audio = (savedAudio[401]!, savedAudio[402]!)
                 let captions = (savedCaptions[401]!, savedCaptions[402]!)
+                if pgs { return PlexMultipartTests.pgsPremierePayload(savedAudio: audio, savedCaptions: captions) }
                 if subRip { return PlexMultipartTests.subRipPremierePayload(savedAudio: audio, savedCaptions: captions) }
                 return selectedText ? PlexMultipartTests.embeddedPremierePayload(savedAudio: audio, savedCaptions: captions)
                     : PlexMultipartTests.premierePayload(savedAudio: audio, savedCaptions: captions)
@@ -834,6 +925,19 @@ final class PlexMultipartTests: XCTestCase {
             .replacingOccurrences(of: "second.mp4", with: "second.mkv")
             .replacingOccurrences(of: #""codec":"mov_text""#, with: #""codec":"srt""#)
             .replacingOccurrences(of: #""codec":"tx3g""#, with: #""codec":"subrip""#)
+        return Data((first + second).utf8)
+    }
+
+    private static func pgsPremierePayload(ambiguousFrench: Bool = false, mixedSubRip: Bool = false,
+                                          savedAudio: (Int, Int) = (11, 22), savedCaptions: (Int, Int) = (31, 42)) -> Data {
+        let metadata = String(decoding: subRipPremierePayload(ambiguousFrench: ambiguousFrench, savedAudio: savedAudio,
+                                                              savedCaptions: savedCaptions), as: UTF8.self)
+            .replacingOccurrences(of: #""codec":"pgs""#, with: #""codec":"dvd_subtitle""#)
+        guard let split = metadata.range(of: #"{"id":402,"key"#)?.lowerBound else { return Data() }
+        let first = metadata[..<split].replacingOccurrences(of: #""codec":"srt""#, with: #""codec":"pgs""#)
+        let second = mixedSubRip ? String(metadata[split...]) : metadata[split...]
+            .replacingOccurrences(of: #""codec":"srt""#, with: #""codec":"pgssub""#)
+            .replacingOccurrences(of: #""codec":"subrip""#, with: #""codec":"hdmv_pgs_subtitle""#)
         return Data((first + second).utf8)
     }
 
