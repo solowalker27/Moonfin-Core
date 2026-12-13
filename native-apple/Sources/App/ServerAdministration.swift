@@ -489,6 +489,16 @@ struct ServerAdministrationView: View {
                         } label: {
                             Label("Backups", systemImage: "archivebox")
                         }
+                    } else if session.kind == .emby, isCurrent() {
+                        NavigationLink { [isCurrent] in
+                            AdministrationEmbyBackupsView(
+                                client: ServerAdministrationClient(session: session),
+                                isCurrent: { @MainActor @Sendable in isCurrent() }
+                            )
+                        } label: {
+                            Label("Backups", systemImage: "archivebox")
+                        }
+                        .accessibilityIdentifier("admin.emby.backups")
                     }
                     let client = ServerAdministrationClient(session: session)
                     NavigationLink {

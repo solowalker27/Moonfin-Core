@@ -344,6 +344,10 @@ Pass `--create` and set `TEST_RUNNER_MOONFIN_ADMIN_BACKUP_CREATE=1` for the back
 
 Pass `--restore` and set `TEST_RUNNER_MOONFIN_ADMIN_BACKUP_RESTORE=1` for the synthetic restore test. The fixture checks cancellation, the exact server-listed archive path, a missing archive, and a 204 acceptance followed by a simulated offline and responding server. Recovery polls use the public status endpoint without an authorization token.
 
+## Emby Administrator Backups fixture
+
+Run `python3 native-apple/Integration/run-emby-backups-fixture.py` and set `TEST_RUNNER_MOONFIN_EMBY_BACKUPS_FIXTURE_URL` to the printed proxy URL. Start a fresh fixture for each Emby case in `AdministrationBackupsUITests`. The read-only fixture checks the full and database backups, plugin availability, retry after a server error, and cancellation when the viewer replaces the administrator profile.
+
 ## Moonbase server messages fixture
 
 Run `python3 native-apple/Integration/run-server-messages-fixture.py` and set `TEST_RUNNER_MOONFIN_SERVER_MESSAGES_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/ServerMessagesUITests`. The fixture authenticates a Jellyfin profile, serves a popup and an inbox-only message, and sends a new broadcast over the settings event stream after the app relaunches.

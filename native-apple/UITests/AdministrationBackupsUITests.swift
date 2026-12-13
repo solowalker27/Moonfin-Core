@@ -7,6 +7,74 @@ final class AdministrationBackupsUITests: XCTestCase {
     private static let undatedPath = "/config/data/backups/undated.zip"
     private static let createdPath = "/config/data/backups/created-by-moonfin.zip"
 
+    // Flutter admin_emby_backups_screen_test.dart covers the full backup,
+    // named database archives, the optional plugin, and the Retry action.
+    @MainActor
+    func testEmbyListsFullAndDatabaseBackupsAndHandlesPluginRemovalAndRetry() async throws {
+        let fixture = try embyFixtureURL()
+        let app = launch()
+        connect("admin", fixture: fixture, in: app, provider: "Emby")
+        openSettings(in: app)
+        tap(app.buttons["Server Administration"], in: app)
+        let backups = app.buttons["admin.emby.backups"].firstMatch
+        XCTAssertTrue(backups.waitForExistence(timeout: 10), "Emby administration needs a native Backups destination.")
+        tap(backups, in: app)
+        let full = element("admin.emby.backups.full", in: app)
+        XCTAssertTrue(full.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(full.label.contains("4.10.1.0"))
+        let first = app.staticTexts["library.db-20261201"]
+        let second = app.staticTexts["library.db-20261123"]
+        XCTAssertTrue(first.exists)
+        XCTAssertTrue(second.exists)
+        XCTAssertLessThan(first.frame.minY, second.frame.minY)
+        XCTAssertFalse(app.buttons["Create Backup"].exists)
+        XCTAssertFalse(app.buttons["Restore Backup"].exists)
+
+        try await control("plugin-absent", fixture: fixture)
+        tap(app.buttons["Refresh"].firstMatch, in: app)
+        XCTAssertTrue(app.staticTexts["Backup & Restore Plugin Unavailable"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(element("admin.emby.backups.plugins", in: app).exists)
+        XCTAssertFalse(full.exists)
+
+        try await control("inventory-failure", fixture: fixture)
+        tap(app.buttons["Refresh"].firstMatch, in: app)
+        XCTAssertTrue(app.staticTexts["Failed to Load Backups"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["Backup & Restore Plugin Unavailable"].exists)
+
+        try await control("empty-inventory", fixture: fixture)
+        tap(app.buttons["Retry"].firstMatch, in: app)
+        XCTAssertTrue(app.staticTexts["No backups found"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(first.exists)
+        let result = try await embyReceipt(fixture) { $0.reads.count == 4 }
+        XCTAssertEqual(result.reads, [200, 404, 503, 200].map { .init(profile: "admin", status: $0) })
+        XCTAssertTrue(result.writes.isEmpty)
+    }
+
+    @MainActor
+    func testHeldEmbyBackupInventoryDoesNotFollowTheViewerProfile() async throws {
+        let fixture = try embyFixtureURL()
+        let app = launch()
+        connect("admin", fixture: fixture, in: app, provider: "Emby")
+        openSettings(in: app)
+        tap(app.buttons["Server Administration"], in: app)
+        try await control("hold-inventory", fixture: fixture)
+        tap(app.buttons["admin.emby.backups"].firstMatch, in: app)
+        _ = try await embyReceipt(fixture) { $0.held }
+        tap(app.navigationBars["Backups"].buttons["BackButton"].firstMatch, in: app)
+        tap(app.navigationBars["Server Administration"].buttons["BackButton"].firstMatch, in: app)
+        tap(app.buttons["Switch or Add Account"], in: app)
+        connect("viewer", fixture: fixture, in: app, provider: "Emby")
+        openSettings(in: app)
+        let beforeRelease = try await embyReceipt(fixture) { $0.held }
+        XCTAssertFalse(beforeRelease.finished, "Keep the administrator response pending until the viewer is active.")
+        try await control("release-inventory", fixture: fixture)
+        let state = try await embyReceipt(fixture) { $0.finished }
+        XCTAssertFalse(app.buttons["Server Administration"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.staticTexts["library.db-20261201"].exists)
+        XCTAssertEqual(state.reads, [.init(profile: "admin", status: 200)])
+        XCTAssertTrue(state.writes.isEmpty)
+    }
+
     // Flutter admin_backups_screen_test.dart checks the selected archive, 404,
     // and waiting for the server to answer after the accepted restore.
     @MainActor
@@ -248,6 +316,37 @@ final class AdministrationBackupsUITests: XCTestCase {
         let restoreProbes: [Int]?
     }
 
+    private struct EmbyReceipt: Decodable {
+        struct Read: Decodable, Equatable {
+            let profile: String
+            let status: Int
+        }
+
+        let reads: [Read]
+        let writes: [String]
+        let held: Bool
+        let finished: Bool
+    }
+
+    private func embyFixtureURL() throws -> URL {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_EMBY_BACKUPS_FIXTURE_URL"],
+              let fixture = URL(string: address), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated Emby Backups fixture.")
+        }
+        return fixture
+    }
+
+    private func embyReceipt(_ fixture: URL, until matches: (EmbyReceipt) -> Bool) async throws -> EmbyReceipt {
+        for _ in 0..<40 {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("backup-fixture/state"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            let state = try JSONDecoder().decode(EmbyReceipt.self, from: data)
+            if matches(state) { return state }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        throw NSError(domain: "Emby backup inventory fixture", code: 1)
+    }
+
     private func fixtureURL() throws -> URL {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_BACKUPS_FIXTURE_URL"],
               let fixture = URL(string: address), fixture.host == "127.0.0.1" else {
@@ -285,7 +384,11 @@ final class AdministrationBackupsUITests: XCTestCase {
     }
 
     @MainActor
-    private func connect(_ username: String, fixture: URL, in app: XCUIApplication) {
+    private func connect(_ username: String, fixture: URL, in app: XCUIApplication, provider: String? = nil) {
+        if let provider {
+            tap(app.buttons["login.type"], in: app)
+            tap(app.buttons[provider].firstMatch, in: app)
+        }
         for (field, value) in [(app.textFields["login.address"], fixture.absoluteString),
                                (app.textFields["login.username"], username)] {
             tap(field, in: app)
