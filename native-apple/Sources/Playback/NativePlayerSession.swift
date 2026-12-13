@@ -1291,7 +1291,7 @@ final class NativePlayerSession {
         externalSubtitleTracks = stream.externalSubtitles
         updateBurnedSubtitleControls(for: stream)
         if let preferred = stream.preferredExternalSubtitle { selectExternalSubtitle(preferred) }
-        loadPlaybackInformation(from: item.asset, stream: stream, attempt: attempt)
+        loadPlaybackInformation(from: item, stream: stream, attempt: attempt)
         observe(item: item)
         watchLiveStream(stream, autoplay: shouldPlay)
 
@@ -1405,7 +1405,7 @@ final class NativePlayerSession {
         if let previousSecondary {
             selectSecondaryExternalSubtitle(matchingPlexSubtitle(previousSecondary)?.id)
         }
-        loadPlaybackInformation(from: item.asset, stream: replacement, attempt: attempt)
+        loadPlaybackInformation(from: item, stream: replacement, attempt: attempt)
         observe(item: item)
 
         let target = timeline.resolve(mediaTime: position)
@@ -1563,14 +1563,15 @@ final class NativePlayerSession {
         externalSubtitleTracks.first { $0.title == track.title && $0.plexSource?.format == track.plexSource?.format }
     }
 
-    private func loadPlaybackInformation(from asset: AVAsset, stream: PlaybackServer.Stream, attempt: Int) {
+    private func loadPlaybackInformation(from item: AVPlayerItem, stream: PlaybackServer.Stream, attempt: Int) {
         playbackInformationTask?.cancel()
         let basic = stream.information ?? PlaybackInformation(method: stream.method, streamURL: stream.url, localURL: request.localURL)
         playbackInformation = basic
         guard !request.isLive else { return }
         playbackInformationTask = Task {
-            let information = await basic.addingAssetTracks(asset, includeVideo: !request.isAudio)
-            guard generation == attempt, !Task.isCancelled else { return }
+            let information = await basic.addingAssetTracks(item.asset, includeVideo: !request.isAudio,
+                                                           observesJellyfinDelivery: request.serverKind == .jellyfin)
+            guard generation == attempt, player.currentItem === item, !Task.isCancelled else { return }
             playbackInformation = information
         }
     }

@@ -226,7 +226,8 @@ struct PlaybackServer {
             method: urlAndMethod.1,
             externalSubtitles: urlAndMethod.1 == "DirectPlay" && !request.isAudio
                 ? source.mediaStreams?.tracks ?? [] : [],
-            information: PlaybackInformation(method: urlAndMethod.1, streamURL: finalURL, source: source.information),
+            information: PlaybackInformation(method: urlAndMethod.1, streamURL: finalURL, source: source.information,
+                                             sourceID: source.id, playSessionID: info.sessionID),
             usesServerEncoder: usesServerEncoder,
             allowsLegacyVideoFallback: offersOptimizedHLS && finalURL.pathExtension.lowercased() == "m3u8"
                 && query.contains(where: { $0.name.caseInsensitiveCompare("SegmentContainer") == .orderedSame

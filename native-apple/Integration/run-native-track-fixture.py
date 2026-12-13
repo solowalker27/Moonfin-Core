@@ -89,6 +89,21 @@ def fixture_renditions(folder, source=ALTERNATE):
     return renditions
 
 
+def fixture_progressive_delivery(folder):
+    source = folder / "mixed-source.mkv"
+    delivered = folder / "stream.mp4"
+    subprocess.run([
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(folder / "tracks.mp4"),
+        "-map", "0:v:0", "-map", "0:a:1", "-c:v", "libx265", "-preset", "ultrafast",
+        "-x265-params", "pools=1:frame-threads=1:log-level=error", "-c:a", "truehd", "-ac", "6", "-strict", "-2", str(source),
+    ], check=True)
+    subprocess.run([
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(source), "-c:v", "copy", "-tag:v", "hvc1",
+        "-c:a", "aac", "-ac", "2", "-movflags", "+faststart", str(delivered),
+    ], check=True)
+    return delivered.read_bytes()
+
+
 class Fixture(BaseHTTPRequestHandler):
     @property
     def title_chapters(self):
@@ -164,6 +179,7 @@ class Fixture(BaseHTTPRequestHandler):
             with self.server.playback_information_lock:
                 return self.data({
                     "manifestReads": self.server.playback_information_manifest_reads,
+                    "mediaReads": self.server.playback_information_media_reads,
                     "sessionReads": self.server.playback_information_session_reads,
                 })
         if self.title_chapters and route.path == "/fixture/title-chapters":
@@ -179,10 +195,13 @@ class Fixture(BaseHTTPRequestHandler):
             rendition = self.server.renditions.get(name)
             if (rendition and query.get("api_key") == [TOKEN] and query.get("PlaySessionId") == [SESSION]
                     and query.get("MediaSourceId") == [source]):
-                if self.playback_information and name == "master.m3u8":
+                if self.playback_information:
                     with self.server.playback_information_lock:
-                        self.server.playback_information_manifest_reads += 1
-                mime = "application/vnd.apple.mpegurl" if name.endswith(".m3u8") else "video/mp2t"
+                        if name == "master.m3u8":
+                            self.server.playback_information_manifest_reads += 1
+                        elif name == "stream.mp4":
+                            self.server.playback_information_media_reads += 1
+                mime = {".m3u8": "application/vnd.apple.mpegurl", ".mp4": "video/mp4"}.get(Path(name).suffix, "video/mp2t")
                 return self.serve_movie(rendition, mime)
             return self.reply(422)
         if route.path == f"/Videos/{ITEM}/stream" and query.get("api_key") == [TOKEN]:
@@ -221,6 +240,15 @@ class Fixture(BaseHTTPRequestHandler):
         if not self.authorized():
             return self.reply(401)
         if route == f"/Items/{ITEM}/PlaybackInfo":
+            if self.playback_information and self.server.progressive_delivery:
+                options = urlencode({"VideoCodec": "copy", "AudioCodec": "aac", "AudioStreamIndex": 1,
+                                     "AllowAudioStreamCopy": "false", "TranscodeReasons": "ContainerNotSupported,AudioChannelsNotSupported"})
+                return self.data({"PlaySessionId": SESSION, "MediaSources": [{
+                    "Id": self.standard_source, "Container": "mkv", "SupportsDirectPlay": False,
+                    "TranscodingUrl": f"/Videos/{ITEM}/stream.mp4?{options}", "RunTimeTicks": TITLE["RunTimeTicks"],
+                    "MediaStreams": [{"Type": "Video", "Index": 0, "Codec": "hevc"},
+                                     {"Type": "Audio", "Index": 1, "Codec": "truehd", "Channels": 6}],
+                }]})
             if self.playback_information:
                 options = urlencode({"VideoCodec": "h264,hevc", "AudioCodec": "eac3,aac",
                                      "TranscodeReasons": "ContainerNotSupported"})
@@ -300,10 +328,13 @@ def main():
     parser.add_argument("--premiere-media", action="store_true")
     parser.add_argument("--premiere-tracks", action="store_true")
     parser.add_argument("--title-chapters", action="store_true")
-    parser.add_argument("--playback-information", action="store_true")
+    playback = parser.add_mutually_exclusive_group()
+    playback.add_argument("--playback-information", action="store_true")
+    playback.add_argument("--playback-information-progressive", action="store_true")
     args = parser.parse_args()
-    if args.playback_information and (args.premiere_media or args.premiere_tracks or args.title_chapters):
-        parser.error("Use --playback-information on its own.")
+    playback_information = args.playback_information or args.playback_information_progressive
+    if playback_information and (args.premiere_media or args.premiere_tracks or args.title_chapters):
+        parser.error("Use one playback information fixture on its own.")
     with TemporaryDirectory(prefix="moonfin-native-tracks-") as work:
         with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
             folder = Path(work)
@@ -311,13 +342,18 @@ def main():
             server.premiere_media = args.premiere_media or args.premiere_tracks or args.title_chapters
             server.premiere_tracks = args.premiere_tracks
             server.title_chapters = args.title_chapters
-            server.playback_information = args.playback_information
-            if args.playback_information:
+            server.playback_information = playback_information
+            server.progressive_delivery = args.playback_information_progressive
+            if playback_information:
                 server.playback_information_lock = Lock()
                 server.playback_information_manifest_reads = 0
+                server.playback_information_media_reads = 0
                 server.playback_information_session_reads = 0
-                server.renditions = fixture_renditions(folder, SOURCE)
-                server.renditions["master.m3u8"] = server.renditions["japanese-off.m3u8"]
+                if server.progressive_delivery:
+                    server.renditions = {"stream.mp4": fixture_progressive_delivery(folder)}
+                else:
+                    server.renditions = fixture_renditions(folder, SOURCE)
+                    server.renditions["master.m3u8"] = server.renditions["japanese-off.m3u8"]
             if args.title_chapters:
                 server.chapter_lock = Lock()
                 server.chapter_reports = []

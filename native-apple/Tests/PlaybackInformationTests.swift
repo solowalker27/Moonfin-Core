@@ -42,7 +42,7 @@ final class PlaybackInformationTests: XCTestCase {
         }
     }
 
-    func testStockJellyfinRoutesThatExplicitlyDisallowCopyKeepTranscoding() throws {
+    func testStockJellyfinRoutesThatExplicitlyDisallowCopyShowAnEncodeRequest() throws {
         let routes = [
             ("/jellyfin/Videos/title/master.m3u8", "VideoCodec=h264,hevc&allowVideoStreamCopy=false"),
             ("/jellyfin/Videos/title/main.m3u8", "AudioCodec=aac&AllowAudioStreamCopy=FALSE"),
@@ -51,7 +51,7 @@ final class PlaybackInformationTests: XCTestCase {
         ]
         for (route, query) in routes {
             let information = try preparedInformation(path: route, query: query)
-            XCTAssertEqual(information.displayedMethod(for: .jellyfin), "Transcoding", route)
+            XCTAssertEqual(information.displayedMethod(for: .jellyfin), "Transcoding Requested", route)
         }
     }
 
@@ -85,6 +85,75 @@ final class PlaybackInformationTests: XCTestCase {
         }
     }
 
+    // The server's direct-play failure reasons and offered codecs need not describe the delivered tracks.
+    func testJellyfinShowsSeparateProcessingRequestsForTheSelectedTracks() throws {
+        let information = try preparedInformation(query:
+            "VideoCodec=copy&VideoStreamIndex=0&AudioCodec=aac&AllowAudioStreamCopy=false&AudioStreamIndex=1"
+            + "&TranscodeReasons=ContainerNotSupported,VideoCodecNotSupported,AudioChannelsNotSupported"
+        )
+        XCTAssertEqual(information.jellyfinVideoRequest, .copy)
+        XCTAssertEqual(information.jellyfinAudioRequest, .encode)
+        XCTAssertNil(information.deliveredVideo)
+        XCTAssertNil(information.deliveredAudio)
+        XCTAssertEqual(information.displayedMethod(for: .jellyfin), "Transcoding Requested")
+    }
+
+    func testJellyfinDoesNotTreatMatchingCodecsAndReasonsAsCopyOrEncodeEvidence() throws {
+        let information = try preparedInformation(query:
+            "VideoCodec=hevc,h264&AllowVideoStreamCopy=true&AudioCodec=aac&TranscodeReasons=AudioChannelsNotSupported"
+        )
+        XCTAssertNil(information.jellyfinVideoRequest)
+        XCTAssertNil(information.jellyfinAudioRequest)
+        XCTAssertEqual(information.displayedMethod(for: .jellyfin), "Server Stream")
+    }
+
+    func testJellyfinIgnoresConflictingRouteFlagsAndUnmatchedStreamIndices() throws {
+        let information = try preparedInformation(query:
+            "VideoCodec=copy&AllowVideoStreamCopy=false&AudioCodec=aac&AllowAudioStreamCopy=false&AudioStreamIndex=0"
+        )
+        XCTAssertNil(information.jellyfinVideoRequest)
+        XCTAssertNil(information.jellyfinAudioRequest)
+        XCTAssertNil(try preparedInformation(query: "VideoCodec=copy&videoCodec=hevc").jellyfinVideoRequest)
+        XCTAssertNil(try preparedInformation(query: "VideoCodec=copy&AllowVideoStreamCopy=false&allowvideostreamcopy=true").jellyfinVideoRequest)
+        XCTAssertNil(try preparedInformation(method: "DirectPlay", query: "VideoCodec=copy").jellyfinVideoRequest)
+        XCTAssertNil(try preparedInformation(query: "VideoCodec=copy&Params=opaque").jellyfinVideoRequest)
+    }
+
+    func testJellyfinDoesNotCompareDeliveryWithAnUnmatchedSourceOrSession() async throws {
+        let local = try XCTUnwrap(Bundle.main.url(forResource: "Demo", withExtension: "mp4"))
+        for query in [
+            "MediaSourceId=alternate&PlaySessionId=current",
+            "MediaSourceId=selected&PlaySessionId=older",
+            "MediaSourceId=selected&mediasourceid=alternate&PlaySessionId=current",
+        ] {
+            let basic = try preparedInformation(path: "/jellyfin/Videos/title/stream.mp4",
+                                                query: query + "&VideoCodec=copy",
+                                                sourceID: "selected", sessionID: "current")
+            let delivered = await basic.addingAssetTracks(AVURLAsset(url: local), observesJellyfinDelivery: true)
+            XCTAssertNil(delivered.jellyfinVideoRequest)
+            XCTAssertNil(delivered.deliveredVideo)
+            XCTAssertNil(delivered.convertedVideoSourceCodec)
+            XCTAssertEqual(delivered.displayedMethod(for: .jellyfin), "Server Stream")
+        }
+    }
+
+    func testJellyfinReadsDeliveredVideoIndependentlyOfTheSourceAndOfferedCodecs() async throws {
+        let local = try XCTUnwrap(Bundle.main.url(forResource: "Demo", withExtension: "mp4"))
+        let basic = try preparedInformation(path: "/jellyfin/Videos/title/stream.mp4", query: "VideoCodec=hevc,h264&AllowVideoStreamCopy=false")
+        let delivered = await basic.addingAssetTracks(AVURLAsset(url: local), observesJellyfinDelivery: true)
+        XCTAssertEqual(delivered.video?.codec, "HEVC")
+        XCTAssertEqual(delivered.deliveredVideo?.codec, "H.264")
+        XCTAssertEqual(delivered.deliveredVideo?.resolution, "960 × 540")
+        XCTAssertEqual(delivered.convertedVideoSourceCodec, "HEVC")
+        XCTAssertEqual(delivered.output?.videoCodec, "HEVC, H.264")
+        XCTAssertNil(delivered.deliveredAudio)
+        XCTAssertEqual(delivered.audio.first?.channels, 6)
+        let hls = try preparedInformation(query: "VideoCodec=hevc,h264")
+        let ambiguous = await hls.addingAssetTracks(AVURLAsset(url: local), observesJellyfinDelivery: true)
+        XCTAssertNil(ambiguous.deliveredVideo)
+        XCTAssertNil(ambiguous.convertedVideoSourceCodec)
+    }
+
     func testJellyfinPresentationLeavesCaptionProfileEvidenceUnchanged() throws {
         let direct = try preparedInformation(method: "DirectPlay", query: "")
         let prepared = try preparedInformation(query: "VideoCodec=hevc")
@@ -97,7 +166,8 @@ final class PlaybackInformationTests: XCTestCase {
 
     private func preparedInformation(method: String = "Transcode",
                                      path: String = "/jellyfin/Videos/title/master.m3u8",
-                                     query: String, includeSource: Bool = true) throws -> PlaybackInformation {
+                                     query: String, includeSource: Bool = true,
+                                     sourceID: String? = nil, sessionID: String? = nil) throws -> PlaybackInformation {
         let url = try XCTUnwrap(URL(string: "https://jellyfin.example.invalid" + path + "?" + query))
         let metadata = #"""
         {"MediaStreams":[
@@ -107,7 +177,8 @@ final class PlaybackInformationTests: XCTestCase {
         """#
         let source = includeSource
             ? try JSONDecoder().decode(PlaybackInformation.Source.self, from: Data(metadata.utf8)) : nil
-        return PlaybackInformation(method: method, streamURL: url, source: source)
+        return PlaybackInformation(method: method, streamURL: url, source: source,
+                                   sourceID: sourceID, playSessionID: sessionID)
     }
 
     func testResolverDescribesTheSelectedVersionAndIgnoresMalformedTrackDetails() async throws {

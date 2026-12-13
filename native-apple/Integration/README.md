@@ -445,6 +445,8 @@ Run `python3 native-apple/Integration/run-video-time-sync-fixture.py` and set `T
 
 Run `python3 native-apple/Integration/run-native-track-fixture.py --playback-information` and set `TEST_RUNNER_MOONFIN_NATIVE_TRACK_FIXTURE_URL` to its printed URL and `TEST_RUNNER_MOONFIN_PLAYBACK_INFO_FIXTURE=1`. Run `MoonfinNativeUITests/NativeMediaTrackUITests/testPlaybackInfoDistinguishesTheJellyfinServerStreamFromOfferedCodecs` on a fresh iPhone simulator. The fixture delivers a copied HLS stream through a Jellyfin prepared-stream route with multiple offered codecs. The test checks the honest method and codec labels and observes zero session inventory requests.
 
+Run the same script with `--playback-information-progressive` and set `TEST_RUNNER_MOONFIN_PLAYBACK_INFO_PROGRESSIVE_FIXTURE=1` to exercise `NativeMediaTrackUITests/testPlaybackInfoShowsMixedDeliveredTracksWithoutListingJellyfinSessions`. The fixture copies HEVC and converts 5.1 TrueHD to stereo AAC. The signed app distinguishes the delivered formats from the server's requested processing.
+
 ## Native streaming quality
 
 Run `python3 native-apple/Integration/run-emby-quality-fixture.py` and set `TEST_RUNNER_MOONFIN_EMBY_QUALITY_FIXTURE_URL` to its loopback address for `StreamingQualityUITests`. The fixture opens a video through the Emby sign-in flow, changes the bitrate to 2 Mbps over HLS, and returns to Automatic.

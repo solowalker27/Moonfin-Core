@@ -45,8 +45,12 @@ struct PlaybackInformationView: View {
                         }
                     }
 
+                    if isJellyfin, information.deliveredVideo != nil || information.deliveredAudio != nil {
+                        deliveredOutput(information)
+                    }
+
                     if let output = information.output {
-                        requestedOutput(output)
+                        requestedOutput(output, information: information)
                     }
 
                     if !information.transcodeReasons.isEmpty {
@@ -69,15 +73,53 @@ struct PlaybackInformationView: View {
         }
     }
 
-    private func requestedOutput(_ output: PlaybackInformation.TranscodeOutput) -> some View {
+    private func deliveredOutput(_ information: PlaybackInformation) -> some View {
+        Section("Delivered Stream") {
+            row("Video Codec", deliveredCodec(information.deliveredVideo?.codec, source: information.convertedVideoSourceCodec),
+                id: "observedVideoCodec")
+            row("Audio Codec", deliveredCodec(information.deliveredAudio?.codec, source: information.convertedAudioSourceCodec),
+                id: "observedAudioCodec")
+            row("Audio Channels", deliveredChannels(information.deliveredAudio?.channels, source: information.convertedAudioSourceChannels),
+                id: "observedAudioChannels")
+        }
+    }
+
+    private func deliveredCodec(_ codec: String?, source: String?) -> String? {
+        guard let codec, let source else { return codec }
+        return String(localized: "\(codec) (from \(source))")
+    }
+
+    private func deliveredChannels(_ channels: Int?, source: Int?) -> String? {
+        guard let channels else { return nil }
+        if let source { return String(localized: "\(channels) channels (from \(source))") }
+        return String(localized: "\(channels) channels")
+    }
+
+    private func requestedOutput(_ output: PlaybackInformation.TranscodeOutput, information: PlaybackInformation) -> some View {
         let title: LocalizedStringKey = isJellyfin ? "Requested Output" : "Requested Transcode Output"
         let videoCodec: LocalizedStringKey = isJellyfin ? "Offered Video Codecs" : "Video Codec"
         let audioCodec: LocalizedStringKey = isJellyfin ? "Offered Audio Codecs" : "Audio Codec"
         return Section(title) {
-            row(videoCodec, output.videoCodec, id: "outputVideoCodec")
-            row(audioCodec, output.audioCodec, id: "outputAudioCodec")
+            if !isJellyfin || information.jellyfinVideoRequest != .copy {
+                row(videoCodec, output.videoCodec, id: "outputVideoCodec")
+            }
+            if !isJellyfin || information.jellyfinAudioRequest != .copy {
+                row(audioCodec, output.audioCodec, id: "outputAudioCodec")
+            }
             row("Video Bitrate", bitrate(output.videoBitRate), id: "outputVideoBitrate")
             row("Audio Bitrate", bitrate(output.audioBitRate), id: "outputAudioBitrate")
+            if isJellyfin {
+                row("Video Processing", processingRequest(information.jellyfinVideoRequest), id: "requestedVideoProcessing")
+                row("Audio Processing", processingRequest(information.jellyfinAudioRequest), id: "requestedAudioProcessing")
+            }
+        }
+    }
+
+    private func processingRequest(_ request: PlaybackInformation.ProcessingRequest?) -> String? {
+        switch request {
+        case .copy: String(localized: "Stream copy requested")
+        case .encode: String(localized: "Encoding requested")
+        case nil: nil
         }
     }
 

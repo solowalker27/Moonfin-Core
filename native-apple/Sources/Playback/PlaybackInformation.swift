@@ -9,15 +9,36 @@ struct PlaybackInformation {
     let transcodeReasons: [String]
     let output: TranscodeOutput?
     private let isTranscoding: Bool
-    private let jellyfinRouteRequiresEncoding: Bool
+    let jellyfinVideoRequest: ProcessingRequest?
+    let jellyfinAudioRequest: ProcessingRequest?
+    private let jellyfinSourceVideo: Track?
+    private let jellyfinSourceAudio: Track?
+    private let jellyfinProgressiveRoute: Bool
+    private(set) var deliveredVideo: Track?
+    private(set) var deliveredAudio: Track?
     private var tracks: [Track]
+
+    enum ProcessingRequest { case copy, encode }
 
     var video: Track? { tracks.first { $0.kind == .video } }
     var audio: [Track] { tracks.filter { $0.kind == .audio } }
     var subtitles: [Track] { tracks.filter { $0.kind == .subtitle } }
     var usesHDRCaptionProfile: Bool { CaptionProfiles.isHDR(range: video?.range, isTranscoding: isTranscoding) }
 
-    init(method: String, streamURL: URL? = nil, source: Source? = nil, localURL: URL? = nil) {
+    var convertedVideoSourceCodec: String? {
+        Self.changedSourceCodec(jellyfinSourceVideo?.codec, delivered: deliveredVideo?.codec)
+    }
+    var convertedAudioSourceCodec: String? {
+        Self.changedSourceCodec(jellyfinSourceAudio?.codec, delivered: deliveredAudio?.codec)
+    }
+    var convertedAudioSourceChannels: Int? {
+        guard let channels = jellyfinSourceAudio?.channels, let delivered = deliveredAudio?.channels,
+              channels > 0, delivered > 0, channels != delivered else { return nil }
+        return channels
+    }
+
+    init(method: String, streamURL: URL? = nil, source: Source? = nil, localURL: URL? = nil,
+         sourceID: String? = nil, playSessionID: String? = nil) {
         isTranscoding = method == "Transcode"
         methodTitle = switch method {
         case "DirectPlay": "Direct Play"
@@ -28,12 +49,17 @@ struct PlaybackInformation {
         container = source?.container?.uppercased() ?? Self.nonempty(localURL?.pathExtension)?.uppercased()
         bitRate = source?.bitRate
         size = source?.size
-        tracks = source?.tracks ?? []
+        let inputTracks = source?.tracks ?? []
+        tracks = inputTracks
 
         let query = streamURL.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems } ?? []
-        jellyfinRouteRequiresEncoding = isTranscoding && Self.jellyfinRequiresEncoding(
-            route: streamURL, query: query, inputTracks: source?.tracks ?? []
-        )
+        let jellyfinRoute = isTranscoding
+            ? JellyfinRoute(url: streamURL, query: query, sourceID: sourceID, playSessionID: playSessionID) : nil
+        jellyfinProgressiveRoute = jellyfinRoute?.isProgressive == true
+        jellyfinVideoRequest = jellyfinRoute?.processingRequest(for: .video, tracks: inputTracks)
+        jellyfinAudioRequest = jellyfinRoute?.processingRequest(for: .audio, tracks: inputTracks)
+        jellyfinSourceVideo = jellyfinRoute?.selectedTrack(.video, tracks: inputTracks)
+        jellyfinSourceAudio = jellyfinRoute?.selectedTrack(.audio, tracks: inputTracks)
         if isTranscoding {
             let rawReasons = query.first { $0.name.caseInsensitiveCompare("TranscodeReasons") == .orderedSame }?.value
             transcodeReasons = Self.reasons(rawReasons)
@@ -45,90 +71,139 @@ struct PlaybackInformation {
     }
 
     func displayedMethod(for provider: ServerKind?) -> String {
-        // Jellyfin can copy streams through TranscodingUrl. Codec lists describe the requested output.
-        if provider == .jellyfin, isTranscoding, !jellyfinRouteRequiresEncoding {
+        if provider == .jellyfin, isTranscoding {
+            // The prepared Jellyfin route can copy streams. Only delivered format changes confirm encoding.
+            if convertedVideoSourceCodec != nil || convertedAudioSourceCodec != nil || convertedAudioSourceChannels != nil {
+                return methodTitle
+            }
+            if jellyfinVideoRequest == .encode || jellyfinAudioRequest == .encode {
+                return String(localized: "Transcoding Requested")
+            }
             return String(localized: "Server Stream")
         }
         return methodTitle
     }
 
-    private static func jellyfinRequiresEncoding(route: URL?, query: [URLQueryItem], inputTracks: [Track]) -> Bool {
-        guard let components = route?.pathComponents.suffix(3), components.count == 3,
-              let group = components.first?.lowercased(), group == "videos" || group == "audio",
-              let endpoint = components.last?.lowercased(),
-              endpoint == "master.m3u8" || endpoint == "main.m3u8" || endpoint == "stream" || endpoint.hasPrefix("stream.") else {
-            return false
+    private struct JellyfinRoute {
+        let isVideo: Bool
+        let isProgressive: Bool
+        let query: [URLQueryItem]
+
+        init?(url: URL?, query: [URLQueryItem], sourceID: String?, playSessionID: String?) {
+            guard let components = url?.pathComponents.suffix(3), components.count == 3,
+                  let group = components.first?.lowercased(), group == "videos" || group == "audio",
+                  let endpoint = components.last?.lowercased(),
+                  endpoint == "master.m3u8" || endpoint == "main.m3u8" || endpoint == "stream" || endpoint.hasPrefix("stream.") else {
+                return nil
+            }
+            self.query = query
+            isVideo = group == "videos"
+            isProgressive = ["stream.mp4", "stream.m4v", "stream.mov", "stream.m4a", "stream.mp3"].contains(endpoint)
+            let staticValues = values("Static")
+            // Jellyfin also accepts a positional Params value that can override named query items.
+            guard staticValues.isEmpty || uniqueValue("Static")?.lowercased() == "false",
+                  values("Params").isEmpty else { return nil }
+            if let sourceID, uniqueValue("MediaSourceId")?.caseInsensitiveCompare(sourceID) != .orderedSame { return nil }
+            if let playSessionID, uniqueValue("PlaySessionId") != playSessionID { return nil }
         }
 
-        func values(_ name: String) -> [URLQueryItem] {
+        func processingRequest(for kind: Track.Kind, tracks: [Track]) -> ProcessingRequest? {
+            guard kind != .video || isVideo else { return nil }
+            let name = kind == .video ? "Video" : "Audio"
+            guard let offered = uniqueValue("\(name)Codec"),
+                  !matchingTracks(kind, tracks: tracks).isEmpty else { return nil }
+            let allow = "Allow\(name)StreamCopy"
+            let setting = uniqueValue(allow)?.lowercased()
+            if offered.lowercased() == "copy", values(allow).isEmpty || setting == "true" { return .copy }
+            guard setting == "false", offered.split(separator: ",", omittingEmptySubsequences: false).allSatisfy({ component in
+                guard let codec = nonempty(String(component)), codec.lowercased() != "copy" else { return false }
+                return codec.range(of: #"^[A-Za-z0-9_-]{1,32}$"#, options: .regularExpression) != nil
+            }) else { return nil }
+            return .encode
+        }
+
+        func selectedTrack(_ kind: Track.Kind, tracks: [Track]) -> Track? {
+            guard kind != .video || isVideo else { return nil }
+            let matches = matchingTracks(kind, tracks: tracks)
+            return matches.count == 1 ? matches.first : nil
+        }
+
+        private func matchingTracks(_ kind: Track.Kind, tracks: [Track]) -> [Track] {
+            let matchingKind = tracks.filter { $0.kind == kind }
+            let index = kind == .video ? "VideoStreamIndex" : "AudioStreamIndex"
+            guard !values(index).isEmpty else { return matchingKind }
+            guard let selection = uniqueValue(index).flatMap(Int.init) else { return [] }
+            return matchingKind.filter { $0.id == selection }
+        }
+
+        private func values(_ name: String) -> [URLQueryItem] {
             query.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
         }
-        func uniqueValue(_ name: String) -> String? {
+
+        private func uniqueValue(_ name: String) -> String? {
             let matches = values(name)
             return matches.count == 1 ? nonempty(matches.first?.value) : nil
         }
-        let staticValues = values("Static")
-        guard staticValues.isEmpty || uniqueValue("Static")?.lowercased() == "false" else { return false }
-
-        func disablesCopy(of stream: String) -> Bool {
-            guard uniqueValue("Allow\(stream)StreamCopy")?.lowercased() == "false",
-                  let offered = uniqueValue("\(stream)Codec") else { return false }
-            return offered.split(separator: ",", omittingEmptySubsequences: false).allSatisfy { component in
-                guard let codec = nonempty(String(component)), codec.caseInsensitiveCompare("copy") != .orderedSame else {
-                    return false
-                }
-                return codec.range(of: #"^[A-Za-z0-9_-]{1,32}$"#, options: .regularExpression) != nil
-            }
-        }
-
-        func selectsTrack(_ kind: Track.Kind, indexParameter: String) -> Bool {
-            guard !values(indexParameter).isEmpty else { return inputTracks.contains { $0.kind == kind } }
-            guard let index = uniqueValue(indexParameter).flatMap(Int.init) else { return false }
-            return inputTracks.contains { $0.kind == kind && $0.id == index }
-        }
-
-        let requiresVideoEncoding = group == "videos"
-            && selectsTrack(.video, indexParameter: "VideoStreamIndex") && disablesCopy(of: "Video")
-        let requiresAudioEncoding = selectsTrack(.audio, indexParameter: "AudioStreamIndex") && disablesCopy(of: "Audio")
-        return requiresVideoEncoding || requiresAudioEncoding
     }
 
-    func addingAssetTracks(_ asset: AVAsset, includeVideo: Bool = true) async -> Self {
-        // The server has the authoritative tracks for most remote sources.
+    private static func changedSourceCodec(_ source: String?, delivered: String?) -> String? {
+        // Unknown FourCCs and layered Dolby Vision labels do not establish a codec change.
+        let comparable = ["H.264", "HEVC", "AV1", "VP8", "VP9", "AAC", "Dolby TrueHD", "Dolby Digital Plus",
+                          "Dolby Digital", "ALAC", "FLAC", "MP3", "OPUS", "DTS", "VORBIS"]
+        guard let source, let delivered, source != delivered, comparable.contains(source), comparable.contains(delivered) else { return nil }
+        return source
+    }
+
+    func addingAssetTracks(_ asset: AVAsset, includeVideo: Bool = true, observesJellyfinDelivery: Bool = false) async -> Self {
         let needsVideo = includeVideo && video == nil
         let needsAudio = audio.isEmpty
-        guard needsVideo || needsAudio, let available = try? await asset.load(.tracks) else { return self }
+        // A progressive asset has one rendition. HLS assets may advertise multiple unselected variants.
+        let observesDelivery = observesJellyfinDelivery && jellyfinProgressiveRoute
+        guard needsVideo || needsAudio || observesDelivery, let available = try? await asset.load(.tracks) else { return self }
+        let singleVideo = observesDelivery && available.filter { $0.mediaType == .video }.count == 1
+        let singleAudio = observesDelivery && available.filter { $0.mediaType == .audio }.count == 1
         var information = self
         for (index, track) in available.enumerated() {
-            let formats: [CMFormatDescription]?
-            if track.mediaType == .video && needsVideo {
-                formats = try? await track.load(.formatDescriptions)
+            if track.mediaType == .video && includeVideo && (needsVideo || singleVideo) {
+                let formats = (try? await track.load(.formatDescriptions)) ?? []
                 let resolution = try? await track.load(.naturalSize)
                 let frameRate = try? await track.load(.nominalFrameRate)
                 let characteristics = try? await track.load(.mediaCharacteristics)
-                information.tracks.append(Track(
-                    id: index, kind: .video, codec: formats?.first.flatMap(Self.assetCodec),
+                let actual = Track(
+                    id: index, kind: .video, codec: Self.uniqueFormatValue(formats, using: Self.assetCodec),
                     width: resolution.flatMap { Int(exactly: $0.width.rounded()) },
                     height: resolution.flatMap { Int(exactly: $0.height.rounded()) },
                     frameRate: frameRate.map(Double.init),
                     range: characteristics?.contains(.containsHDRVideo) == true ? "HDR" : nil
-                ))
-            } else if track.mediaType == .audio && needsAudio {
-                formats = try? await track.load(.formatDescriptions)
-                let channels = formats?.first.flatMap(CMAudioFormatDescriptionGetStreamBasicDescription)?.pointee.mChannelsPerFrame
-                information.tracks.append(Track(
-                    id: index, kind: .audio, codec: formats?.first.flatMap(Self.assetCodec), channels: channels.map(Int.init)
-                ))
+                )
+                if needsVideo { information.tracks.append(actual) }
+                if singleVideo, actual.codec != nil { information.deliveredVideo = actual }
+            } else if track.mediaType == .audio && (needsAudio || singleAudio) {
+                let formats = (try? await track.load(.formatDescriptions)) ?? []
+                let channels = Self.uniqueFormatValue(formats) { format in
+                    CMAudioFormatDescriptionGetStreamBasicDescription(format).map { Int($0.pointee.mChannelsPerFrame) }
+                }
+                let actual = Track(id: index, kind: .audio, codec: Self.uniqueFormatValue(formats, using: Self.assetCodec), channels: channels)
+                if needsAudio { information.tracks.append(actual) }
+                if singleAudio, actual.codec != nil || actual.channels != nil { information.deliveredAudio = actual }
             }
         }
         return information
+    }
+
+    private static func uniqueFormatValue<Value: Equatable>(_ formats: [CMFormatDescription],
+                                                              using value: (CMFormatDescription) -> Value?) -> Value? {
+        guard let first = formats.first.flatMap(value), formats.allSatisfy({ value($0) == first }) else { return nil }
+        return first
     }
 
     private static func assetCodec(_ description: CMFormatDescription) -> String? {
         let value = CMFormatDescriptionGetMediaSubType(description)
         guard value != 0 else { return nil }
         let fourCC = withUnsafeBytes(of: value.bigEndian) { String(decoding: $0, as: UTF8.self) }
-        return codecTitle(fourCC)
+        guard let codec = nonempty(fourCC),
+              codec.range(of: #"^[A-Za-z0-9._-]{2,4}$"#, options: .regularExpression) != nil else { return nil }
+        return codecTitle(codec)
     }
 
     fileprivate static func codecTitle(_ codec: String) -> String {
@@ -141,6 +216,9 @@ struct PlaybackInformation {
         case "truehd": "Dolby TrueHD"
         case "eac3", "ec-3": "Dolby Digital Plus"
         case "ac3", "ac-3": "Dolby Digital"
+        case "vp08", "vp8": "VP8"
+        case "vp09", "vp9": "VP9"
+        case "mp3", ".mp3": "MP3"
         case "srt", "subrip": "SubRip"
         case "vtt", "webvtt": "WebVTT"
         case "pgs", "pgssub", "hdmv_pgs_subtitle": "PGS"

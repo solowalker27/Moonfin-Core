@@ -184,6 +184,45 @@ final class NativeMediaTrackUITests: XCTestCase {
     }
 
     @MainActor
+    func testPlaybackInfoShowsMixedDeliveredTracksWithoutListingJellyfinSessions() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_PLAYBACK_INFO_PROGRESSIVE_FIXTURE"] == "1",
+              let address = ProcessInfo.processInfo.environment["MOONFIN_NATIVE_TRACK_FIXTURE_URL"],
+              let fixture = URL(string: address), fixture.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the local progressive Jellyfin playback information fixture enabled.")
+        }
+        let app = try openFixtureTitle()
+        tap(app.buttons["detail.play"], in: app)
+        let info = app.buttons["playback.information.open"]
+        if !info.waitForExistence(timeout: 3) || !info.isHittable {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+        tap(info, in: app)
+        XCTAssertTrue(app.navigationBars["Playback Info"].waitForExistence(timeout: 8))
+        let rows = app.descendants(matching: .any)
+        func row(_ id: String) -> XCUIElement { rows["playback.information.\(id)"].firstMatch }
+        XCTAssertEqual(row("method").value as? String, "Transcoding")
+        XCTAssertEqual(row("videoCodec").value as? String, "HEVC")
+        for _ in 0..<6 where !row("observedAudioChannels").isHittable { app.swipeUp() }
+        XCTAssertTrue(row("observedAudioChannels").waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertEqual(row("observedVideoCodec").value as? String, "HEVC")
+        XCTAssertEqual(row("observedAudioCodec").value as? String, "AAC (from Dolby TrueHD)")
+        XCTAssertEqual(row("observedAudioChannels").value as? String, "2 channels (from 6)")
+        for _ in 0..<6 where !row("requestedAudioProcessing").isHittable { app.swipeUp() }
+        XCTAssertEqual(row("requestedVideoProcessing").value as? String, "Stream copy requested")
+        XCTAssertEqual(row("requestedAudioProcessing").value as? String, "Encoding requested")
+
+        struct Receipt: Decodable {
+            let mediaReads: Int
+            let sessionReads: Int
+        }
+        let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("fixture/playback-information"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+        XCTAssertGreaterThan(receipt.mediaReads, 0)
+        XCTAssertEqual(receipt.sessionReads, 0)
+    }
+
+    @MainActor
     func testPremiereShowsAuthenticatedVersionDetailsAndPlaysTheSelectedSource() throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_PREMIERE_MEDIA_FIXTURE"] == "1" else {
             throw XCTSkip("Run with the local Premiere media fixture enabled.")
