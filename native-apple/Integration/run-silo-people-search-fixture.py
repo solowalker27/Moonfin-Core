@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serve separate Silo title and people searches with one stale people response."""
+"""Serve Silo title, people and optional person-initiated Requests searches."""
 
 import argparse
 import runpy
@@ -18,7 +18,14 @@ class SearchFixture(PEOPLE["PeopleFixture"]):
         route = urlsplit(self.path)
         path = route.path
         query = parse_qs(route.query)
-        if path == "/fixture/people-search":
+        if self.server.person_requests and path == "/fixture/person-requests":
+            with self.server.state_lock:
+                self.json({"people": self.server.people_reads, "statusChecks": self.server.requests_status_checks,
+                           "queries": self.server.request_queries, "details": self.server.request_details,
+                           "rejections": self.server.rejections, "writes": self.server.request_writes})
+        elif self.server.person_requests and path.startswith("/api/v2/requests/"):
+            self.read_person_requests(path, query)
+        elif path == "/fixture/people-search":
             with self.server.state_lock:
                 self.json({"queries": self.server.search_queries, "titleQueries": self.server.title_queries,
                            "people": self.server.people_reads, "cursors": self.server.filmography_cursors,
@@ -39,6 +46,41 @@ class SearchFixture(PEOPLE["PeopleFixture"]):
         else:
             super().do_GET()
 
+    def do_POST(self):
+        path = urlsplit(self.path).path
+        if self.server.person_requests and path == "/fixture/person-requests/revoke":
+            with self.server.state_lock:
+                self.server.requests_allowed = False
+                self.response(204)
+        elif self.server.person_requests and (path == "/api/v2/requests" or path.startswith("/api/v2/requests/")):
+            with self.server.state_lock:
+                self.server.request_writes += 1
+                self.json({"code": "unexpected_request_write"}, 422)
+        else:
+            super().do_POST()
+
+    def read_person_requests(self, path, query):
+        if not self.authorized():
+            self.reject_people()
+            return
+        with self.server.state_lock:
+            if path == "/api/v2/requests/status" and not query:
+                self.server.requests_status_checks.append(self.server.requests_allowed)
+                return self.json({"requests_enabled": True, "allowed": self.server.requests_allowed})
+            if not self.server.requests_allowed:
+                self.server.rejections += 1
+                return self.json({"code": "unexpected_request_after_revocation"}, 403)
+            titles = [{"media_type": kind, "tmdb_id": 949, "title": "Expedition"}
+                      for kind in ("movie", "series")]
+            if path == "/api/v2/requests/search" and query == {"q": ["Alex Vale"], "media_type": ["all"], "page": ["1"]}:
+                self.server.request_queries.append(query["q"][0])
+                return self.json({"page": 1, "total_pages": 1, "results": titles})
+            if path == "/api/v2/requests/detail/series/949" and not query:
+                self.server.request_details.append("series:949")
+                return self.json({**titles[1], "overview": "The exact matching series in Requests."})
+            self.server.rejections += 1
+            return self.json({"code": "unexpected_person_requests_call"}, 422)
+
     def search_people(self, query):
         terms = query.pop("q", [])
         if (not self.authorized() or query != {"limit": ["24"], "media_scope": ["video_with_episodes"]}
@@ -57,8 +99,11 @@ class SearchFixture(PEOPLE["PeopleFixture"]):
             self.server.stale_response.set()
             return
         if term == "alex":
-            self.json({"items": [{"id": int(PERSON), "name": "Alex Vale"},
-                                 {"id": PERSON, "name": "Duplicate Person"}, {"name": "Missing Identity"}]})
+            people = [{"id": int(PERSON), "name": "Alex Vale"},
+                      {"id": PERSON, "name": "Duplicate Person"}, {"name": "Missing Identity"}]
+            if self.server.person_requests:
+                people.append({"id": "123005", "name": "Alex Vale"})
+            self.json({"items": people})
             return
         self.json({"items": []})
 
@@ -77,6 +122,7 @@ class SearchFixture(PEOPLE["PeopleFixture"]):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8113)
+    parser.add_argument("--person-requests", action="store_true")
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", args.port), SearchFixture) as server:
         server.state_lock = threading.Lock()
@@ -89,6 +135,12 @@ def main():
         server.rejections = 0
         server.search_queries = []
         server.title_queries = []
+        server.person_requests = args.person_requests
+        server.requests_allowed = True
+        server.requests_status_checks = []
+        server.request_queries = []
+        server.request_details = []
+        server.request_writes = 0
         server.release_search = threading.Event()
         server.stale_response = threading.Event()
         print(f"MOONFIN_SILO_PEOPLE_SEARCH_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)

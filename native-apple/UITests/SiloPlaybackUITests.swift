@@ -2288,6 +2288,85 @@ final class SiloPlaybackUITests: XCTestCase {
         XCTAssertEqual(completed.rejections, 0)
     }
 
+    @MainActor
+    func testSiloPersonOpensAuthorizedRequestsSearchWithExplicitTypedResults() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_PERSON_REQUESTS_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the local Silo person Requests fixture.")
+        }
+        continueAfterFailure = false
+        let endpoint = address.appendingPathComponent("fixture/person-requests")
+        func receipt() async throws -> SiloPersonRequestsReceipt {
+            let (data, _) = try await URLSession.shared.data(from: endpoint)
+            return try JSONDecoder().decode(SiloPersonRequestsReceipt.self, from: data)
+        }
+        let app = signIntoCredentialFixture(at: address)
+        let search = app.searchFields.firstMatch
+        if !search.isHittable { app.swipeDown() }
+        type("alex", into: search)
+        tap(app.segmentedControls["silo.search.scope"].buttons["People"])
+        let person = app.buttons["silo.search.person.123004"]
+        let namesake = app.buttons["silo.search.person.123005"]
+        XCTAssertTrue(namesake.waitForExistence(timeout: 8), app.debugDescription)
+        tap(person)
+        XCTAssertTrue(app.staticTexts["Captain Meridian led the second expedition."].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.descendants(matching: .any)["silo.person.title.movie-crew-first"].firstMatch.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.descendants(matching: .any)["silo.person.link.imdb"].firstMatch.exists)
+        let entry = app.buttons["silo.person.requests.open"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 8), app.debugDescription)
+        let beforeOpen = try await receipt()
+        XCTAssertEqual(beforeOpen.people, ["123004"])
+        XCTAssertTrue(beforeOpen.statusChecks.contains(true))
+        XCTAssertEqual(beforeOpen.queries, [])
+        XCTAssertEqual(beforeOpen.details, [])
+
+        tap(entry)
+        let movie = app.buttons["silo.requests.result.movie.949"]
+        let series = app.buttons["silo.requests.result.series.949"]
+        XCTAssertTrue(series.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(movie.exists)
+        XCTAssertEqual(app.searchFields.firstMatch.value as? String, "Alex Vale")
+        let beforeSelection = try await receipt()
+        XCTAssertEqual(beforeSelection.queries, ["Alex Vale"])
+        XCTAssertEqual(beforeSelection.details, [])
+
+        tap(series)
+        XCTAssertTrue(app.staticTexts["The exact matching series in Requests."].waitForExistence(timeout: 8))
+        tap(app.navigationBars["Expedition"].buttons["BackButton"])
+        tap(app.navigationBars["Requests"].buttons["Close"])
+        XCTAssertTrue(app.navigationBars["Alex Vale"].waitForExistence(timeout: 8))
+        tap(app.navigationBars["Alex Vale"].buttons["BackButton"])
+
+        var revoke = URLRequest(url: endpoint.appendingPathComponent("revoke"))
+        revoke.httpMethod = "POST"
+        let (_, response) = try await URLSession.shared.data(for: revoke)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        tap(person)
+        XCTAssertTrue(app.staticTexts["Captain Meridian led the second expedition."].waitForExistence(timeout: 8))
+        var completed = try await receipt()
+        for _ in 0..<35 where !completed.statusChecks.contains(false) {
+            try await Task.sleep(for: .milliseconds(150))
+            completed = try await receipt()
+        }
+        XCTAssertTrue(completed.statusChecks.contains(false))
+        XCTAssertFalse(entry.exists)
+        XCTAssertTrue(app.descendants(matching: .any)["silo.person.link.imdb"].firstMatch.exists)
+        XCTAssertEqual(completed.people, ["123004", "123004"])
+        XCTAssertEqual(completed.queries, ["Alex Vale"])
+        XCTAssertEqual(completed.details, ["series:949"])
+        XCTAssertEqual(completed.rejections, 0)
+        XCTAssertEqual(completed.writes, 0)
+    }
+
+    private struct SiloPersonRequestsReceipt: Decodable {
+        let people: [String]
+        let statusChecks: [Bool]
+        let queries: [String]
+        let details: [String]
+        let rejections: Int
+        let writes: Int
+    }
+
     private struct SiloPeopleSearchReceipt: Decodable {
         let queries: [String]
         let titleQueries: [String]

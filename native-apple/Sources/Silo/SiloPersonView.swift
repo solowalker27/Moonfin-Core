@@ -15,7 +15,14 @@ struct SiloPersonView: View {
     let onSessionError: (any Error) -> Bool
 
     #if os(iOS)
+    private struct RequestsScope: Equatable {
+        let profile: SiloClient.ProfileIdentity
+        let personID: String
+        let query: String
+    }
+
     @Environment(\.kidsModePolicy) private var kidsModePolicy
+    @State private var authorizedRequests: RequestsScope?
     #endif
     @State private var person: SiloPerson?
     @State private var titles: [SiloTitle] = []
@@ -27,6 +34,13 @@ struct SiloPersonView: View {
 
     private let dateFormat = Date.FormatStyle(date: .abbreviated, time: .omitted, timeZone: .gmt)
 
+    #if os(iOS)
+    private var requestsScope: RequestsScope? {
+        guard kidsModePolicy.allows(.requests), let person, person.id == personID else { return nil }
+        return RequestsScope(profile: profile, personID: person.id, query: person.name)
+    }
+    #endif
+
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
@@ -36,6 +50,11 @@ struct SiloPersonView: View {
                     #if os(iOS)
                     if kidsModePolicy.allows(.externalLinks), !person.profileLinks.isEmpty {
                         personLinks(person.profileLinks)
+                    }
+                    if let authorizedRequests, requestsScope == authorizedRequests {
+                        SiloRequestsLink(client: client, profile: authorizedRequests.profile, onSessionError: onSessionError,
+                                         initialQuery: authorizedRequests.query, accessibilityID: "silo.person.requests.open")
+                            .buttonStyle(.bordered)
                     }
                     #endif
                     personDetails(person)
@@ -69,9 +88,29 @@ struct SiloPersonView: View {
         }
         .navigationTitle(person?.name ?? name)
         .task(id: request) { await load(request) }
+        #if os(iOS)
+        .task(id: requestsScope) { [scope = requestsScope] in await authorizeRequests(scope) }
+        #endif
     }
 
     #if os(iOS)
+    private func authorizeRequests(_ scope: RequestsScope?) async {
+        guard !Task.isCancelled, requestsScope == scope else { return }
+        authorizedRequests = nil
+        guard let scope, await client.activeProfile == scope.profile else { return }
+        do {
+            let allowed = try await client.requestsAvailable(forProfile: scope.profile)
+            guard !Task.isCancelled, requestsScope == scope, await client.activeProfile == scope.profile else { return }
+            authorizedRequests = allowed ? scope : nil
+        } catch is CancellationError {
+            return
+        } catch {
+            let active = await client.activeProfile
+            guard !Task.isCancelled, requestsScope == scope, active == nil || active == scope.profile else { return }
+            _ = onSessionError(error)
+        }
+    }
+
     private func personLinks(_ links: [SiloPerson.ProfileLink]) -> some View {
         ViewThatFits(in: .horizontal) {
             HStack { profileLinks(links) }

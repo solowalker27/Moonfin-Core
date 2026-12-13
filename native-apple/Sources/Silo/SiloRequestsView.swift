@@ -5,15 +5,17 @@ struct SiloRequestsLink: View {
     let client: SiloClient
     let profile: SiloClient.ProfileIdentity
     let onSessionError: (any Error) -> Bool
+    var initialQuery: String? = nil
+    var accessibilityID = "silo.requests.open"
 
     @State private var showsRequests = false
 
     var body: some View {
         Button("Requests", systemImage: "tray") { showsRequests = true }
-            .accessibilityIdentifier("silo.requests.open")
+            .accessibilityIdentifier(accessibilityID)
             .sheet(isPresented: $showsRequests) {
                 NavigationStack {
-                    SiloRequestsSearch(client: client, profile: profile, onSessionError: onSessionError)
+                    SiloRequestsSearch(client: client, profile: profile, onSessionError: onSessionError, initialQuery: initialQuery)
                 }
             }
     }
@@ -29,9 +31,11 @@ private struct SiloRequestsSearch: View {
     let client: SiloClient
     let profile: SiloClient.ProfileIdentity
     let onSessionError: (any Error) -> Bool
+    let initialQuery: String?
 
     @Environment(\.dismiss) private var dismiss
     @State private var input = ""
+    @State private var didSeedSearch = false
     @State private var requested: Search?
     @State private var completed: Search?
     @State private var titles: [SiloRequestTitle] = []
@@ -127,7 +131,16 @@ private struct SiloRequestsSearch: View {
         do {
             let allowed = try await client.requestsAvailable(forProfile: profile)
             guard !Task.isCancelled, await client.activeProfile == profile else { return }
-            if allowed { access = true } else { loseAccess() }
+            guard allowed else {
+                loseAccess()
+                return
+            }
+            access = true
+            if !didSeedSearch, let initialQuery, !initialQuery.isEmpty {
+                didSeedSearch = true
+                input = initialQuery
+                requested = Search(text: initialQuery, page: 1)
+            }
         } catch is CancellationError {
             return
         } catch {
