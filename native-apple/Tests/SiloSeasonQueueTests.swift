@@ -339,3 +339,111 @@ private actor SeasonQueueTransport {
 
     private func json(_ text: String, status: Int = 200) -> (Data, Int) { (Data(text.utf8), status) }
 }
+
+extension SiloSeasonQueueTests {
+    func testSeasonPrimaryPlaybackResumesFirstUnwatchedAndReplaysFromZeroWhenComplete() async throws {
+        for (fixtureMode, expectedMode, episodeNumber, start) in [
+            (SeasonPrimaryTransport.Mode.unwatched, SiloSeasonPlaybackMode.play, 1, 0.0),
+            (.mixed, .resume, 3, 4.25),
+            (.completed, .replay, 1, 0.0),
+        ] {
+            let transport = SeasonPrimaryTransport(mode: fixtureMode)
+            let (client, profile) = try await seasonPrimarySession(transport)
+            let scope = SiloSeasonScope(seriesKey: "imdb-tt800", season: 1)
+            let result = try await client.seasonPrimaryPlayback(in: scope, forProfile: profile)
+            let selection = try XCTUnwrap(result)
+            XCTAssertEqual(selection.mode, expectedMode)
+            XCTAssertEqual(selection.episode.title.id, "episode-imdb-tt800-1-\(episodeNumber)")
+            XCTAssertEqual(selection.episode.scope, scope)
+            XCTAssertEqual(selection.startSeconds, start)
+            let calls = await transport.calls
+            XCTAssertEqual(calls, ["seasons", "episodes", "episode:\(episodeNumber)"])
+        }
+    }
+
+    func testSeasonPrimaryPlaybackStopsAtMissingCanonicalSeasonOrDeniedExactEpisode() async throws {
+        for (mode, expectedCalls) in [
+            (SeasonPrimaryTransport.Mode.foreignSeason, ["seasons"]),
+            (.denied, ["seasons", "episodes", "episode:3"]),
+        ] {
+            let transport = SeasonPrimaryTransport(mode: mode)
+            let (client, profile) = try await seasonPrimarySession(transport)
+            let scope = SiloSeasonScope(seriesKey: "imdb-tt800", season: 1)
+            do {
+                let result = try await client.seasonPrimaryPlayback(in: scope, forProfile: profile)
+                XCTAssertNil(result)
+            } catch SiloClientError.http(403) {
+                XCTAssertEqual(mode, .denied)
+            }
+            let calls = await transport.calls
+            XCTAssertEqual(calls, expectedCalls)
+        }
+    }
+
+    private func seasonPrimarySession(_ transport: SeasonPrimaryTransport) async throws -> (SiloClient, SiloClient.ProfileIdentity) {
+        let client = SiloClient(baseURL: try XCTUnwrap(URL(string: "https://silo.example")), deviceID: "fixture") {
+            try await transport.answer($0)
+        }
+        _ = try await client.signIn(username: "fixture", password: "fixture")
+        try await client.selectProfile(.init(id: "family", name: "Family", hasPIN: true, isPrimary: true, isChild: false), pin: "1234")
+        let active = await client.activeProfile
+        return (client, try XCTUnwrap(active))
+    }
+}
+
+private actor SeasonPrimaryTransport {
+    enum Mode: Equatable { case unwatched, mixed, completed, foreignSeason, denied }
+
+    private let mode: Mode
+    private(set) var calls: [String] = []
+
+    init(mode: Mode) { self.mode = mode }
+
+    func answer(_ request: URLRequest) throws -> (Data, Int) {
+        let url = try XCTUnwrap(request.url)
+        switch url.path {
+        case "/api/v2/auth/login":
+            return (Data(#"{"access_token":"access","refresh_token":"refresh","expires_in":3600,"user":{"id":"7","username":"fixture"}}"#.utf8), 200)
+        case "/api/v2/profiles/family/verify-pin":
+            return (Data(#"{"valid":true,"profile_token":"fixture-proof"}"#.utf8), 200)
+        default:
+            break
+        }
+        XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer access")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Profile-Id"), "family")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Profile-Token"), "fixture-proof")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-cache")
+
+        let payload: [String: Any]
+        switch url.path {
+        case "/api/v2/catalog/series/series-imdb-tt800/seasons":
+            calls.append("seasons")
+            let parent = mode == .foreignSeason ? "tt999" : "tt800"
+            payload = ["items": [["content_id": "season-imdb-\(parent)-1", "title": "Season 1", "season_number": 1]]]
+        case "/api/v2/catalog/items/season-imdb-tt800-1/episodes":
+            calls.append("episodes")
+            payload = ["items": [episode(3), episode(1), episode(2, parent: "tt999")]]
+        case "/api/v2/catalog/items/episode-imdb-tt800-1-3":
+            calls.append("episode:3")
+            if mode == .denied { return (Data(), 403) }
+            payload = episode(3)
+        case "/api/v2/catalog/items/episode-imdb-tt800-1-1":
+            calls.append("episode:1")
+            payload = episode(1)
+        default:
+            XCTFail("Unexpected season primary action endpoint \(url.path)")
+            throw URLError(.unsupportedURL)
+        }
+        return (try JSONSerialization.data(withJSONObject: payload), 200)
+    }
+
+    private func episode(_ number: Int, parent: String = "tt800") -> [String: Any] {
+        let played = mode == .completed || (number == 1 && mode != .unwatched)
+        let position = number == 3 && mode != .unwatched ? 4.25 : 0
+        return ["content_id": "episode-imdb-\(parent)-1-\(number)", "title": "Episode \(number)",
+                "series_id": "series-imdb-\(parent)", "season_number": 1, "episode_number": number,
+                "user_state": ["played": played, "position_seconds": position],
+                "versions": [["file_id": "episode-\(number)-file"]]]
+    }
+}

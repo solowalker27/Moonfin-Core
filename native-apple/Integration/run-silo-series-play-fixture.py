@@ -50,6 +50,13 @@ class SeriesPlayFixture(BASE["Fixture"]):
             self.server.unexpected += 1
         self.json({"code": "incorrect_series_playback_scope"}, 403)
 
+    def episode_state(self, identifier):
+        item = EPISODES[identifier]
+        if not self.server.season_action or identifier not in (FIRST_ID, RESUME_ID):
+            return item
+        played = identifier == FIRST_ID or self.server.season_completed
+        return {**item, "user_state": {**item["user_state"], "played": played}}
+
     def do_GET(self):
         route = urlsplit(self.path)
         query = parse_qs(route.query)
@@ -58,7 +65,7 @@ class SeriesPlayFixture(BASE["Fixture"]):
             with self.server.state_lock:
                 self.json({"starts": self.server.starts, "stops": self.server.stops, "media": self.server.media_by_session,
                            "lookups": self.server.lookups, "seasonReads": self.server.season_reads,
-                           "unexpected": self.server.unexpected})
+                           "seasonDenials": self.server.season_denials, "unexpected": self.server.unexpected})
         elif path == "/api/v2/user/libraries" and self.authorized():
             self.json({"items": [{"id": 1, "name": "Shows", "type": "series"}]})
         elif path == "/api/v2/catalog" and self.authorized():
@@ -69,6 +76,11 @@ class SeriesPlayFixture(BASE["Fixture"]):
                     or query != {"image_size": ["medium"], "include_artwork": ["true"]}):
                 self.reject()
                 return
+            if (self.server.season_action and self.server.season_denied and identifier == ACTIVE["content_id"]
+                    and self.headers.get("Cache-Control") == "no-cache"):
+                with self.server.state_lock:
+                    self.server.season_denials += 1
+                return self.json({"code": "season_access_denied"}, 403)
             base = identifier.removeprefix("series-")
             self.json({"items": [{"content_id": f"season-{base}-{i}", "title": f"Season {i}", "season_number": i}
                                  for i in (2, 1)]})
@@ -80,11 +92,12 @@ class SeriesPlayFixture(BASE["Fixture"]):
             with self.server.state_lock:
                 self.server.season_reads.append(identifier)
             # This endpoint omits type and series fields and its first row is not the pilot.
-            self.json({"items": [{k: v for k, v in EPISODES[item].items() if k not in ("series_id", "type")}
+            self.json({"items": [{k: v for k, v in self.episode_state(item).items() if k not in ("series_id", "type")}
                                  for item in (RESUME_ID, FIRST_ID)]})
         elif path.startswith("/api/v2/catalog/items/"):
             identifier = path.rsplit("/", 1)[-1]
-            records = {**EPISODES, ACTIVE["content_id"]: ACTIVE, WATCHED["content_id"]: WATCHED, DENIED["content_id"]: DENIED}
+            records = {**{key: self.episode_state(key) for key in EPISODES},
+                       ACTIVE["content_id"]: ACTIVE, WATCHED["content_id"]: WATCHED, DENIED["content_id"]: DENIED}
             if not self.authorized() or query != {"image_size": ["large"]} or identifier not in (*records, DENIED_ID):
                 self.reject()
                 return
@@ -106,6 +119,13 @@ class SeriesPlayFixture(BASE["Fixture"]):
 
     def do_POST(self):
         path = urlsplit(self.path).path
+        if self.server.season_action and path in ("/fixture/complete-season", "/fixture/deny-season"):
+            with self.server.state_lock:
+                if path == "/fixture/complete-season":
+                    self.server.season_completed = True
+                else:
+                    self.server.season_denied = True
+            return self.response(204)
         if path != "/api/v2/playback/start":
             super().do_POST()
             return
@@ -142,6 +162,7 @@ class SeriesPlayFixture(BASE["Fixture"]):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8121)
+    parser.add_argument("--season-action", action="store_true")
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", args.port), SeriesPlayFixture) as server:
         server.state_lock = threading.Lock()
@@ -155,6 +176,10 @@ def main():
         server.media_by_session = {}
         server.lookups = []
         server.season_reads = []
+        server.season_action = args.season_action
+        server.season_completed = False
+        server.season_denied = False
+        server.season_denials = 0
         server.unexpected = 0
         print(f"MOONFIN_SILO_SERIES_PLAY_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

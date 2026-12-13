@@ -61,6 +61,21 @@ struct SiloQueuedEpisode: Sendable {
     let scope: SiloSeasonScope
 }
 
+enum SiloSeasonPlaybackMode: Equatable, Sendable {
+    case play, resume, replay
+
+    static func forSeason(_ episodes: [SiloTitle], scope: SiloSeasonScope) -> Self? {
+        SiloSeasonQueue(episodes, scope: scope).primaryEpisode?.mode
+    }
+}
+
+struct SiloSeasonPlaybackSelection: Sendable {
+    let episode: SiloQueuedEpisode
+    let mode: SiloSeasonPlaybackMode
+
+    var startSeconds: Double { mode == .resume ? episode.title.positionSeconds ?? 0 : 0 }
+}
+
 private extension SiloTitle {
     var hasAiredForPlayback: Bool {
         catalogPremiereDate.map { $0 <= Date().addingTimeInterval(5 * 60) } ?? true
@@ -95,6 +110,14 @@ private struct SiloSeasonQueue {
         identityCounts = Dictionary(episodes.map { ($0.identity, 1) }, uniquingKeysWith: +)
     }
 
+    var primaryEpisode: (episode: Episode, mode: SiloSeasonPlaybackMode)? {
+        let candidates = episodes.filter { validated($0) && $0.title.hasAiredForPlayback }
+        guard let first = candidates.first else { return nil }
+        guard let unwatched = candidates.first(where: { !$0.title.isPlayed }) else { return (first, .replay) }
+        let started = candidates.contains { $0.title.isPlayed || ($0.title.positionSeconds ?? 0) > 0 }
+        return (unwatched, started ? .resume : .play)
+    }
+
     var browserEpisodes: [Episode] {
         episodes.filter { validated($0) && $0.title.hasAiredForPlayback && $0.title.versions?.isEmpty != true }
     }
@@ -105,6 +128,17 @@ private struct SiloSeasonQueue {
 }
 
 extension SiloClient {
+    func seasonPrimaryPlayback(in scope: SiloSeasonScope, forProfile profile: ProfileIdentity) async throws -> SiloSeasonPlaybackSelection? {
+        let seasons = try await seriesSeasons(id: scope.seriesID, fresh: true, forProfile: profile)
+        let canonical = seasons.filter { $0.id == scope.id }
+        guard canonical.count == 1, canonical.first.flatMap(SiloSeasonScope.init) == scope else { return nil }
+        let queue = try await playbackQueue(in: scope, fresh: true, forProfile: profile)
+        guard let choice = queue.primaryEpisode,
+              let episode = try await playableQueueEpisode(choice.episode, in: queue, fresh: true, forProfile: profile),
+              episode.title.isPlayed == (choice.mode == .replay) else { return nil }
+        return SiloSeasonPlaybackSelection(episode: episode, mode: choice.mode)
+    }
+
     func nextPlaybackEpisode(after current: SiloTitle, in seasonContext: SiloSeasonScope? = nil,
                              forProfile profile: ProfileIdentity) async throws -> SiloQueuedEpisode? {
         guard activeProfile == profile else { throw CancellationError() }
@@ -155,17 +189,18 @@ extension SiloClient {
         return try await playableQueueEpisode(choice, in: queue, forProfile: request.profile)
     }
 
-    private func playbackQueue(in scope: SiloSeasonScope, forProfile profile: ProfileIdentity) async throws -> SiloSeasonQueue {
-        let cards = try await seasonEpisodes(id: scope.id, forProfile: profile)
+    private func playbackQueue(in scope: SiloSeasonScope, fresh: Bool = false, forProfile profile: ProfileIdentity) async throws -> SiloSeasonQueue {
+        let cards = try await seasonEpisodes(id: scope.id, fresh: fresh, forProfile: profile)
         return SiloSeasonQueue(cards, scope: scope)
     }
 
     private func playableQueueEpisode(_ episode: SiloSeasonQueue.Episode, in queue: SiloSeasonQueue,
-                                      forProfile profile: ProfileIdentity) async throws -> SiloQueuedEpisode? {
+                                      fresh: Bool = false, forProfile profile: ProfileIdentity) async throws -> SiloQueuedEpisode? {
         guard queue.validated(episode), episode.title.hasAiredForPlayback else { return nil }
-        let hydrated = try await authorizedSeriesEpisode(episode.title.id, seriesID: queue.scope.seriesID, forProfile: profile)
+        let hydrated = try await authorizedSeriesEpisode(episode.title.id, seriesID: queue.scope.seriesID,
+                                                        fresh: fresh, forProfile: profile)
         guard episode.identity.matches(hydrated) else { throw SiloClientError.invalidResponse }
-        guard hydrated.hasAiredForPlayback, !(try await playbackVersions(hydrated, forProfile: profile)).isEmpty else { return nil }
+        guard hydrated.hasAiredForPlayback, !(try await playbackVersions(hydrated, fresh: fresh, forProfile: profile)).isEmpty else { return nil }
         return SiloQueuedEpisode(title: hydrated, scope: queue.scope)
     }
 }

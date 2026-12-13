@@ -1637,6 +1637,13 @@ private struct SiloTitleDetailsView: View {
         let revision: Int
     }
 
+    private struct SeasonPlaybackRequest: Equatable {
+        let scope: SiloSeasonScope
+        let profile: SiloClient.ProfileIdentity
+        let mode: SiloSeasonPlaybackMode
+        private let revision = UUID()
+    }
+
     private struct MembershipRequest: Equatable {
         let title: TitleSectionRequest
         let revision: Int
@@ -1659,6 +1666,7 @@ private struct SiloTitleDetailsView: View {
     @State private var memberships: (request: MembershipRequest, collections: [SiloCollection])?
     @State private var membershipRevision = 0
     @State private var seriesEpisode: (request: TitleSectionRequest, episode: SiloTitle?)?
+    @State private var seasonPlayback: SeasonPlaybackRequest?
     @State private var seriesPlayWork: Task<Void, Never>?
     @State private var seriesPlayError: String?
     @State private var children: [SiloTitle] = []
@@ -1724,6 +1732,8 @@ private struct SiloTitleDetailsView: View {
                     playbackTrackPickers
                 } else if title.kind == .series {
                     seriesPlayControls
+                } else if let seasonPlayback {
+                    seasonPlayControl(seasonPlayback)
                 }
                 if let overview = title.overview, !overview.isEmpty {
                     Text(overview)
@@ -1790,7 +1800,7 @@ private struct SiloTitleDetailsView: View {
         } message: {
             Text(updateError ?? "")
         }
-        .alert("Couldn’t Play Series", isPresented: Binding(
+        .alert(episodePlaybackErrorTitle, isPresented: Binding(
             get: { seriesPlayError != nil },
             set: { if !$0 { seriesPlayError = nil } }
         )) {
@@ -1883,6 +1893,42 @@ private struct SiloTitleDetailsView: View {
                                        onSessionError: onSessionError)
                         .accessibilityIdentifier("silo.membership.\(collection.id.accessibilitySuffix)")
                 }
+            }
+        }
+    }
+
+    private var episodePlaybackErrorTitle: LocalizedStringKey {
+        summary.kind == .season ? "Couldn’t Play Season" : "Couldn’t Play Series"
+    }
+
+    private func seasonPlayControl(_ request: SeasonPlaybackRequest) -> some View {
+        let label: LocalizedStringKey = switch request.mode {
+        case .play: "Play"
+        case .resume: "Resume"
+        case .replay: "Replay"
+        }
+        return Button(label, systemImage: "play.fill") { playSeason(request) }
+            .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier("silo.season.play")
+            .disabled(seriesPlayWork != nil)
+    }
+
+    private func playSeason(_ request: SeasonPlaybackRequest) {
+        guard seriesPlayWork == nil, seasonPlayback == request else { return }
+        seriesPlayWork = Task {
+            defer { seriesPlayWork = nil }
+            do {
+                let selected = try await client.seasonPrimaryPlayback(in: request.scope, forProfile: request.profile)
+                let active = await client.activeProfile
+                guard !Task.isCancelled, active == request.profile, seasonPlayback == request else { return }
+                guard let selected, selected.mode == request.mode else { throw SiloClientError.playbackUnavailable }
+                presentation = .catalog(selected.episode.title, start: selected.startSeconds, selectedFileID: nil,
+                                        forProfile: request.profile, seasonContext: selected.episode.scope)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, seasonPlayback == request, !onSessionError(error) else { return }
+                seriesPlayError = error.localizedDescription
             }
         }
     }
@@ -2211,6 +2257,7 @@ private struct SiloTitleDetailsView: View {
         loading = true
         error = nil
         trackPickerScope = nil
+        seasonPlayback = nil
         defer { loading = false }
         do {
             guard let profile = await client.activeProfile else { throw SiloClientError.profileRequired }
@@ -2237,7 +2284,17 @@ private struct SiloTitleDetailsView: View {
                 }
             }
             let title = detail ?? summary
-            children = try await client.children(of: title, forProfile: profile)
+            if let scope = SiloSeasonScope(title) {
+                let episodes = try await client.seasonEpisodes(id: scope.id, fresh: true, forProfile: profile)
+                let active = await client.activeProfile
+                guard !Task.isCancelled, active == profile else { return }
+                children = episodes
+                if let mode = SiloSeasonPlaybackMode.forSeason(episodes, scope: scope) {
+                    seasonPlayback = SeasonPlaybackRequest(scope: scope, profile: profile, mode: mode)
+                }
+            } else {
+                children = try await client.children(of: title, forProfile: profile)
+            }
             if [.movie, .episode].contains(title.kind) { await loadVersions(title, for: profile) }
         } catch is CancellationError {
             homeOpening?.cancelPlayback()

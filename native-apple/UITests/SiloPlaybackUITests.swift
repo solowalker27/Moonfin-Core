@@ -3689,6 +3689,82 @@ final class SiloPlaybackUITests: XCTestCase {
         XCTAssertEqual(final.unexpected, 0)
     }
 
+    @MainActor
+    func testSiloSeasonResumesItsExactEpisodeAndReplaysFromZeroWhenComplete() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_SEASON_PRIMARY_PLAY_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run the local Silo season primary playback fixture.")
+        }
+        continueAfterFailure = false
+        func receipt() async throws -> SiloSeriesPlayReceipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/series-play"))
+            return try JSONDecoder().decode(SiloSeriesPlayReceipt.self, from: data)
+        }
+        func change(_ path: String) async throws {
+            var request = URLRequest(url: address.appendingPathComponent(path))
+            request.httpMethod = "POST"
+            let (_, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        }
+
+        let app = signIntoCredentialFixture(at: address, additionalArguments: ["-autoplayNextEpisode", "NO"])
+        tap(app.buttons["silo.library.1"])
+        tap(app.descendants(matching: .any)["silo.title.series-imdb-tt800"].firstMatch)
+        tap(app.buttons["silo.title.season-imdb-tt800-1"])
+        let action = app.buttons["silo.season.play"]
+        let close = app.buttons["silo.playback.close"]
+        XCTAssertTrue(action.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(action.label.contains("Resume"))
+        XCTAssertTrue(app.buttons["silo.title.episode-imdb-tt800-1-1"].exists)
+        XCTAssertTrue(app.buttons["silo.title.episode-imdb-tt800-1-3"].exists)
+        let initial = try await receipt()
+        XCTAssertEqual(initial.starts, [])
+
+        func play(session: String) async throws {
+            tap(action)
+            XCTAssertTrue(close.waitForExistence(timeout: 10), app.debugDescription)
+            var playing = try await receipt()
+            for _ in 0..<28 where (playing.media[session] ?? 0) == 0 {
+                try await Task.sleep(for: .milliseconds(200))
+                playing = try await receipt()
+            }
+            XCTAssertGreaterThan(playing.media[session] ?? 0, 0)
+            try await Task.sleep(for: .milliseconds(1800))
+        }
+        func closePlayback(session: String, start: Double) async throws {
+            if !close.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.42)).tap() }
+            tap(close)
+            var stopped = try await receipt()
+            for _ in 0..<28 where !stopped.stops.contains(where: { $0.session == session }) {
+                try await Task.sleep(for: .milliseconds(200))
+                stopped = try await receipt()
+            }
+            XCTAssertGreaterThan(try XCTUnwrap(stopped.stops.first(where: { $0.session == session })?.position), start + 0.25)
+        }
+
+        try await play(session: "series-1")
+        try await change("fixture/complete-season")
+        try await closePlayback(session: "series-1", start: 4.25)
+        let replay = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "Replay"), object: action)
+        await fulfillment(of: [replay], timeout: 10)
+        try await play(session: "series-2")
+        try await closePlayback(session: "series-2", start: 0)
+        XCTAssertTrue(action.waitForExistence(timeout: 8))
+
+        try await change("fixture/deny-season")
+        tap(action)
+        XCTAssertTrue(app.alerts["Couldn’t Play Season"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(close.exists)
+        let final = try await receipt()
+        XCTAssertEqual(final.starts, [
+            .init(session: "series-1", file: "episode-resume-file", start: 4.25),
+            .init(session: "series-2", file: "episode-first-file", start: 0),
+        ])
+        XCTAssertTrue(final.seasonReads.allSatisfy { $0 == "season-imdb-tt800-1" })
+        XCTAssertEqual(final.seasonDenials, 1)
+        XCTAssertEqual(final.unexpected, 0)
+    }
+
     private struct SiloSeriesPlayReceipt: Decodable {
         struct Start: Decodable, Equatable {
             let session: String
@@ -3708,6 +3784,7 @@ final class SiloPlaybackUITests: XCTestCase {
         let media: [String: Int]
         let lookups: [Lookup]
         let seasonReads: [String]
+        let seasonDenials: Int?
         let unexpected: Int
     }
 

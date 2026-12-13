@@ -460,16 +460,16 @@ actor SiloClient {
         }
     }
 
-    func seriesSeasons(id: String, forProfile profile: ProfileIdentity?) async throws -> [SiloTitle] {
+    func seriesSeasons(id: String, fresh: Bool = false, forProfile profile: ProfileIdentity?) async throws -> [SiloTitle] {
         let result: SiloItems<SiloTitle> = try await decoded(["catalog", "series", id, "seasons"],
             query: [URLQueryItem(name: "image_size", value: "medium"), URLQueryItem(name: "include_artwork", value: "true")],
-            forProfile: profile)
+            fresh: fresh, forProfile: profile)
         return result.items
     }
 
-    func seasonEpisodes(id: String, forProfile profile: ProfileIdentity?) async throws -> [SiloTitle] {
+    func seasonEpisodes(id: String, fresh: Bool = false, forProfile profile: ProfileIdentity?) async throws -> [SiloTitle] {
         let result: SiloItems<SiloTitle> = try await decoded(["catalog", "items", id, "episodes"],
-            query: [URLQueryItem(name: "image_size", value: "medium")], forProfile: profile)
+            query: [URLQueryItem(name: "image_size", value: "medium")], fresh: fresh, forProfile: profile)
         return result.items
     }
 
