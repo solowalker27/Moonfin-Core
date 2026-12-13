@@ -264,6 +264,33 @@ class AggregateDrilldownFixture(CodecFixture, AggregateFixture):
         return self.reply({"Items": items, "TotalRecordCount": 301})
 
 
+class GenreRatingFixture(CodecFixture):
+    def editor_items(self):
+        return {} if self.changed.is_set() else {"film-0": "Genre Match", "film-300": "Rating Match"}
+
+    def insights_page(self, parent, start):
+        rows = []
+        changed = self.changed.is_set()
+        for index in range(start, min(start + 300, 301)):
+            item_id = f"film-{index}"
+            title = {0: "Genre Match", 1: "Longer Rating", 2: "Blank Rating", 300: "Rating Match"}.get(index, item_id)
+            row = {"Id": item_id, "Name": title, "Type": "Movie"}
+            if index == 0:
+                row.update({"Genres": ["Other"] if changed else ["  PG ", "pg", "Pg", "  "],
+                            "OfficialRating": "PG" if changed else "R"})
+            if index == 300:
+                row.update({"Genres": ["Pg"] if changed else ["Drama"], "OfficialRating": "R" if changed else " pG "})
+            if index == 1:
+                row.update({"Genres": ["PG-13"], "OfficialRating": "PG-13"})
+            if index == 2:
+                row.update({"Genres": [" "], "OfficialRating": "  "})
+            rows.append(row)
+        try:
+            return self.reply({"Items": rows, "TotalRecordCount": 301})
+        except (BrokenPipeError, ConnectionResetError):
+            return
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group()
@@ -271,6 +298,7 @@ if __name__ == "__main__":
     mode.add_argument("--technical-drilldown", dest="handler", action="store_const", const=TechnicalFixture)
     mode.add_argument("--all-libraries", dest="handler", action="store_const", const=AggregateFixture)
     mode.add_argument("--aggregate-drilldown", dest="handler", action="store_const", const=AggregateDrilldownFixture)
+    mode.add_argument("--genre-rating-drilldown", dest="handler", action="store_const", const=GenreRatingFixture)
     parser.set_defaults(handler=Fixture)
     options = parser.parse_args()
     with BASE["ThreadingHTTPServer"](("127.0.0.1", 0), options.handler) as server:

@@ -440,6 +440,8 @@ Pass `--all-libraries` for `AdministrationMediaSummaryUITests/testContentAnalyti
 
 Pass `--aggregate-drilldown` for `AdministrationMediaSummaryUITests/testContentAnalyticsAllLibrariesOpensDistinctTitlesThroughVerifiedOrigins`. The signed iPhone lists each matching title once, verifies its original library before opening the editor, and requires an explicit refresh after a move to a different library. The fixture records read-only editor requests.
 
+Pass `--genre-rating-drilldown` for `AdministrationMediaSummaryUITests/testContentAnalyticsGenreAndRatingKeepEqualLabelsInTheirOwnDimensions`. The signed iPhone opens distinct Genre and Rating matches for the same label, rejects stale matches and revoked access, and returns from the metadata editor to the selected dimension.
+
 ## Administrator Backups fixture
 
 Run `python3 native-apple/Integration/run-admin-backups-fixture.py` and set `TEST_RUNNER_MOONFIN_ADMIN_BACKUPS_FIXTURE_URL` to the printed URL for `MoonfinNativeUITests/AdministrationBackupsUITests`. Start with a clean iPhone simulator and a fresh fixture for each case. The fixture records authorized Jellyfin list and manifest reads, serves absent and deleted archives, and can hold a manifest while the app leaves the administrator profile.

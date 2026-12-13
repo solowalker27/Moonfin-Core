@@ -101,6 +101,7 @@ struct AdministrationLibraryInsights: Sendable {
         case genres, contributors, years, ratings, runtimes, containers, videoCodecs, audioCodecs
 
         fileprivate static let technical: [Self] = [.containers, .videoCodecs, .audioCodecs]
+        fileprivate static let libraryCategories: [Self] = [.genres, .ratings] + technical
         var id: Self { self }
         var title: LocalizedStringResource {
             switch self {
@@ -128,17 +129,17 @@ struct AdministrationLibraryInsights: Sendable {
     }
 
     func category(_ dimension: Dimension, key: String) -> AdministrationAnalyticsCategory? {
-        guard let items = matchingItems[dimension]?[key], !items.isEmpty else { return nil }
-        return AdministrationAnalyticsCategory(dimension: dimension, key: key, items: items,
+        let normalized = Self.categoryKey(key)
+        guard let items = matchingItems[dimension]?[normalized], !items.isEmpty,
+              let label = spellings[dimension]?[normalized] else { return nil }
+        return AdministrationAnalyticsCategory(dimension: dimension, key: label, items: items,
                                                scope: .library(library), accountID: accountID)
     }
 
     fileprivate mutating func add(_ item: AdministrationAnalyticsItem, offset: Int) {
         let kind = library.kind
-        add(item.genres ?? [], to: .genres, oncePerItem: true)
         if let year = item.year, year > 0 { add([String(year)], to: .years) }
         if kind == "movies" || kind == "tvshows" {
-            if let rating = item.rating { add([rating.uppercased()], to: .ratings) }
             if let ticks = item.ticks, ticks > 0 { add([Self.runtime(ticks)], to: .runtimes) }
         }
         if kind == "music" {
@@ -149,20 +150,26 @@ struct AdministrationLibraryInsights: Sendable {
         }
 
         let row = AdministrationAnalyticsCategoryItem(item: item, origins: [.init(libraryID: library.id, offset: offset)])
-        for dimension in Dimension.technical {
-            let values = item.technicalValues(in: dimension, isBook: kind == "books")
-            add(values, to: dimension)
+        for dimension in Dimension.libraryCategories {
+            let values = item.categoryValues(in: dimension, libraryKind: kind)
+            add(values, to: dimension, oncePerItem: dimension == .genres)
             if let row {
-                for key in Set(values) { matchingItems[dimension, default: [:]][key, default: []].append(row) }
+                for key in Set(values.map(Self.categoryKey)) where !key.isEmpty {
+                    matchingItems[dimension, default: [:]][key, default: []].append(row)
+                }
             }
         }
+    }
+
+    fileprivate static func categoryKey(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
     private mutating func add(_ values: [String], to dimension: Dimension, oncePerItem: Bool = false) {
         var seen: Set<String> = []
         for value in values {
             let spelling = value.trimmingCharacters(in: .whitespacesAndNewlines)
-            let key = spelling.lowercased()
+            let key = Self.categoryKey(spelling)
             guard !key.isEmpty, !oncePerItem || seen.insert(key).inserted else { continue }
             let first = spellings[dimension, default: [:]][key, default: spelling]
             spellings[dimension, default: [:]][key] = first
@@ -223,6 +230,18 @@ private struct AdministrationAnalyticsItem: Decodable {
     let path: String?
     let container: String?
     let sources: [Source]?
+
+    func categoryValues(in dimension: AdministrationLibraryInsights.Dimension, libraryKind: String) -> [String] {
+        switch dimension {
+        case .genres:
+            return genres ?? []
+        case .ratings:
+            guard libraryKind == "movies" || libraryKind == "tvshows", let rating else { return [] }
+            return [rating.uppercased()]
+        default:
+            return technicalValues(in: dimension, isBook: libraryKind == "books")
+        }
+    }
 
     func technicalValues(in dimension: AdministrationLibraryInsights.Dimension, isBook: Bool) -> [String] {
         switch dimension {
@@ -414,6 +433,7 @@ extension ServerAdministrationClient {
         guard category.items.contains(item), TitleMetadataDraft.canEdit(kind: providerKind, itemType: item.type, kidsMode: false)
         else { throw AdministrationAnalyticsCategoryError.changed }
 
+        let key = AdministrationLibraryInsights.categoryKey(category.key)
         let libraries = try await analyticsCategoryLibraries(category, isCurrent: isCurrent)
         for origin in item.origins {
             guard let library = libraries.first(where: { $0.id.utf8.elementsEqual(origin.libraryID.utf8) }) else {
@@ -427,9 +447,13 @@ extension ServerAdministrationClient {
             }
             let matches = page.items.filter { $0.id.utf8.elementsEqual(item.id.utf8) }
             if matches.isEmpty { continue }
-            guard matches.count == 1, let latest = matches.first, latest.type == item.type,
-                  latest.technicalValues(in: category.dimension, isBook: library.kind == "books").contains(category.key)
-            else { throw AdministrationAnalyticsCategoryError.changed }
+            guard matches.count == 1, let latest = matches.first, latest.type == item.type else {
+                throw AdministrationAnalyticsCategoryError.changed
+            }
+            let values = latest.categoryValues(in: category.dimension, libraryKind: library.kind)
+            guard values.contains(where: { AdministrationLibraryInsights.categoryKey($0) == key }) else {
+                throw AdministrationAnalyticsCategoryError.changed
+            }
             return
         }
         throw AdministrationAnalyticsCategoryError.changed

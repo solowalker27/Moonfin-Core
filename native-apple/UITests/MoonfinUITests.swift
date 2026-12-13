@@ -1444,6 +1444,110 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testContentAnalyticsGenreAndRatingKeepEqualLabelsInTheirOwnDimensions() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_LIBRARY_ANALYTICS_FIXTURE_URL"],
+              let fixture = URL(string: input), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated administrator genre and rating drill-down fixture.")
+        }
+        let app = openFixtureAnalytics(fixture)
+        tap(app.buttons["admin.analytics.library.m1"], in: app)
+        XCTAssertTrue(app.navigationBars["Films"].waitForExistence(timeout: 10))
+        let genreHeader = app.staticTexts["Genres"].firstMatch
+        for _ in 0..<5 where !genreHeader.exists { app.swipeUp() }
+        XCTAssertTrue(genreHeader.waitForExistence(timeout: 12))
+        let genre = app.buttons["admin.analytics.genres.PG"].firstMatch
+        XCTAssertTrue(genre.waitForExistence(timeout: 6), "A library genre should open its matching titles.")
+        tap(genre, in: app)
+
+        struct GenreRatingReceipt: Decodable {
+            struct Read: Decodable { let path: String; let query: [String: [String]] }
+            let reads: [Read]
+            let metadataReads: [String]
+            let writes: [Receipt.Write]
+            let rejected: [String]
+            var pages: [String] { reads.compactMap { $0.query["StartIndex"]?.first } }
+        }
+        func call(_ command: String) async throws -> Data {
+            let url = fixture.appendingPathComponent("codec-fixture/\(command)")
+            let (data, response) = try await URLSession.shared.data(from: url)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> GenreRatingReceipt {
+            try JSONDecoder().decode(GenreRatingReceipt.self, from: try await call("state"))
+        }
+        let category = app.navigationBars["PG"]
+        let genreItem = app.buttons["admin.analytics.item.film-0"].firstMatch
+        let ratingItem = app.buttons["admin.analytics.item.film-300"].firstMatch
+        let editor = app.navigationBars["Edit Metadata"]
+        let title = app.textFields["metadata.field.Name"]
+        func rejectChangedItem(_ item: XCUIElement, offset: String) async throws {
+            let previous = try await state()
+            _ = try await call("change-codec")
+            tap(item, in: app)
+            let changed = app.alerts["Title No Longer Matches"]
+            XCTAssertTrue(changed.waitForExistence(timeout: 10))
+            tap(changed.buttons["OK"], in: app)
+            let current = try await state()
+            XCTAssertEqual(current.metadataReads, previous.metadataReads)
+            XCTAssertEqual(current.pages, previous.pages + [offset])
+            XCTAssertFalse(editor.exists)
+            _ = try await call("restore")
+        }
+        func openAndClose(_ row: XCUIElement, title expected: String, dimension: String) {
+            tap(row, in: app)
+            XCTAssertTrue(editor.waitForExistence(timeout: 12))
+            XCTAssertTrue(title.waitForExistence(timeout: 10))
+            XCTAssertEqual(title.value as? String, expected)
+            XCTAssertFalse(app.buttons["metadata.save"].isEnabled)
+            tap(editor.buttons["Cancel"], in: app)
+            XCTAssertTrue(category.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.staticTexts[dimension].exists)
+            XCTAssertTrue(row.exists)
+        }
+
+        XCTAssertTrue(category.waitForExistence(timeout: 10))
+        XCTAssertTrue(genreItem.waitForExistence(timeout: 10))
+        XCTAssertEqual(app.buttons.matching(identifier: "admin.analytics.item.film-0").count, 1)
+        XCTAssertFalse(ratingItem.exists)
+        XCTAssertFalse(app.buttons["admin.analytics.item.film-1"].exists)
+        let genreList = try await state()
+        XCTAssertEqual(genreList.pages, ["0", "300"])
+        try await rejectChangedItem(genreItem, offset: "0")
+
+        _ = try await call("revoke")
+        tap(genreItem, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        XCTAssertFalse(genreItem.exists)
+        let revoked = try await state()
+        XCTAssertEqual(revoked.pages, ["0", "300", "0"])
+        XCTAssertTrue(revoked.metadataReads.isEmpty)
+        _ = try await call("restore")
+        tap(app.buttons["Retry"], in: app)
+        openAndClose(genreItem, title: "Genre Match", dimension: "Genres")
+        let afterGenre = try await state()
+        XCTAssertEqual(afterGenre.pages, ["0", "300", "0", "0"])
+        XCTAssertEqual(afterGenre.metadataReads, ["/Users/admin/Items/film-0", "/Items/film-0/MetadataEditor"])
+
+        tap(category.buttons["BackButton"].firstMatch, in: app)
+        tap(app.buttons["admin.analytics.ratings.PG"].firstMatch, in: app)
+        XCTAssertTrue(category.waitForExistence(timeout: 10))
+        XCTAssertTrue(ratingItem.waitForExistence(timeout: 10))
+        XCTAssertFalse(genreItem.exists)
+        XCTAssertFalse(app.buttons["admin.analytics.item.film-1"].exists)
+        let ratingList = try await state()
+        XCTAssertEqual(ratingList.pages, afterGenre.pages + ["0", "300"])
+        try await rejectChangedItem(ratingItem, offset: "300")
+        openAndClose(ratingItem, title: "Rating Match", dimension: "Ratings")
+        let final = try await state()
+        XCTAssertEqual(final.pages, ratingList.pages + ["300", "300"])
+        XCTAssertEqual(final.metadataReads, afterGenre.metadataReads + ["/Users/admin/Items/film-300", "/Items/film-300/MetadataEditor"])
+        XCTAssertTrue(final.reads.allSatisfy { $0.path == "/Items" && $0.query["ParentId"]?.count == 1 })
+        XCTAssertTrue(final.rejected.isEmpty)
+        XCTAssertTrue(final.writes.isEmpty)
+    }
+
+    @MainActor
     private func openFixtureAnalytics(_ fixture: URL) -> XCUIApplication {
         let app = launch()
         let address = app.textFields["login.address"]

@@ -799,6 +799,114 @@ final class ServerAdministrationTests: XCTestCase {
         return try JSONSerialization.data(withJSONObject: ["Items": items, "TotalRecordCount": total])
     }
 
+    func testContentAnalyticsGenreAndRatingUsePerTitleTypedNormalization() async throws {
+        for kind in [ServerKind.jellyfin, .emby] {
+            let trace = MediaSummaryTrace()
+            let inventory = #"[{"ItemId":"m1","Name":"Films","CollectionType":"movies"}]"#
+            let client = makeClient(kind: kind) { request in
+                try Self.assertReadRequest(request)
+                await trace.record(request)
+                switch request.url?.path {
+                case kind == .emby ? "/media/Users/current" : "/media/Users/Me": return Self.adminPolicy
+                case kind == .emby ? "/media/Library/VirtualFolders/Query" : "/media/Library/VirtualFolders":
+                    return Data((kind == .emby ? "{\"Items\":\(inventory)}" : inventory).utf8)
+                case "/media/Items":
+                    let query = await trace.requests.last?.query ?? [:]
+                    guard let start = query["StartIndex"].flatMap(Int.init) else { return Data(#"{"TotalRecordCount":301}"#.utf8) }
+                    let times = await trace.requests.filter { $0.query["StartIndex"] == String(start) }.count
+                    return try Self.genreRatingFixturePage(start: start, changed: times == 2)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let libraries = try await client.libraryAnalyticsCounts()
+            let insights = try await client.libraryAnalyticsInsights(for: try XCTUnwrap(libraries.first))
+            XCTAssertEqual(insights.details[.genres], ["PG": 1, "PG-13": 1, "Drama": 1])
+            XCTAssertEqual(insights.details[.ratings], ["PG": 1, "PG-13": 1, "R": 1])
+            XCTAssertNil(insights.category(.genres, key: ""))
+            XCTAssertNil(insights.category(.ratings, key: "TV-MA"), "CustomRating must not populate OfficialRating groups.")
+            let genre = try XCTUnwrap(insights.category(.genres, key: "PG"))
+            let rating = try XCTUnwrap(insights.category(.ratings, key: "PG"))
+            XCTAssertEqual(genre.dimension, .genres)
+            XCTAssertEqual(rating.dimension, .ratings)
+            XCTAssertEqual(genre.items.map(\.id), ["film-0"])
+            XCTAssertEqual(rating.items.map(\.id), ["film-300"])
+            XCTAssertEqual(insights.category(.genres, key: " pG ")?.items.map(\.id), ["film-0"])
+            XCTAssertEqual(insights.category(.genres, key: " pG ")?.key, "PG")
+            XCTAssertEqual(insights.category(.ratings, key: " pg ")?.items.map(\.id), ["film-300"])
+            try await client.authorizeAnalyticsCategory(genre)
+            try await client.authorizeAnalyticsCategory(rating)
+            do {
+                try await client.verifyAnalyticsEditorItem(rating.items[0], in: genre)
+                XCTFail("Equal labels in different dimensions cannot authorize an unrelated row.")
+            } catch AdministrationAnalyticsCategoryError.changed {}
+            let original = await trace.requests.compactMap { $0.query["StartIndex"] }
+            XCTAssertEqual(original, ["0", "300"])
+            for category in [genre, rating] {
+                let item = try XCTUnwrap(category.items.first)
+                do {
+                    try await client.verifyAnalyticsEditorItem(item, in: category)
+                    XCTFail("A fresh copy that matches only the other dimension must be rejected.")
+                } catch AdministrationAnalyticsCategoryError.changed {}
+                try await client.verifyAnalyticsEditorItem(item, in: category)
+            }
+            let final = await trace.requests.filter { $0.query["StartIndex"] != nil }.map(\.query)
+            XCTAssertEqual(final, [0, 300, 0, 0, 300, 300].map {
+                Self.analyticsQuery(parent: "m1", types: "Movie", start: $0, emby: kind == .emby)
+            })
+        }
+    }
+
+    func testContentAnalyticsKeepsMusicalGenresWithoutAContentRatingCategory() async throws {
+        let trace = MediaSummaryTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            try Self.assertReadRequest(request)
+            await trace.record(request)
+            switch request.url?.path {
+            case "/media/Users/Me": return Self.adminPolicy
+            case "/media/Library/VirtualFolders":
+                return Data(#"[{"ItemId":"music1","Name":"Music","CollectionType":"music"}]"#.utf8)
+            case "/media/Items":
+                return Data(#"{"TotalRecordCount":1,"Items":[{"Id":"album-1","Type":"MusicAlbum","Name":"Album","Genres":[" Jazz ","jazz"],"OfficialRating":" PG "}]}"#.utf8)
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let libraries = try await client.libraryAnalyticsCounts()
+        let insights = try await client.libraryAnalyticsInsights(for: try XCTUnwrap(libraries.first))
+        XCTAssertEqual(insights.details[.genres], ["Jazz": 1])
+        XCTAssertNil(insights.details[.ratings])
+        XCTAssertNil(insights.category(.ratings, key: "PG"))
+        let jazz = try XCTUnwrap(insights.category(.genres, key: "Jazz"))
+        try await client.verifyAnalyticsEditorItem(try XCTUnwrap(jazz.items.first), in: jazz)
+        let pages = await trace.requests.filter { $0.query["StartIndex"] != nil }.map(\.query)
+        XCTAssertEqual(pages, [Self.analyticsQuery(parent: "music1", types: "Audio,MusicAlbum", start: 0),
+                               Self.analyticsQuery(parent: "music1", types: "Audio,MusicAlbum", start: 0)])
+    }
+
+    private static func genreRatingFixturePage(start: Int, changed: Bool) throws -> Data {
+        let rows: [[String: Any]] = (start..<min(start + 300, 301)).map { index in
+            var item: [String: Any] = ["Id": "film-\(index)", "Type": "Movie", "Name": "Film \(index)"]
+            switch index {
+            case 0:
+                item["Genres"] = changed ? ["Other"] : ["  PG ", "Pg", "pg", " "]
+                item["OfficialRating"] = changed ? "PG" : "R"
+            case 1:
+                item["Genres"] = ["PG-13"]
+                item["OfficialRating"] = "PG-13"
+            case 2:
+                item["Genres"] = ["  "]
+                item["OfficialRating"] = "  "
+                item["CustomRating"] = "TV-MA"
+            case 300:
+                item["Genres"] = changed ? ["pG"] : ["Drama"]
+                item["OfficialRating"] = changed ? "R" : "  pG "
+            default:
+                break
+            }
+            return item
+        }
+        return try JSONSerialization.data(withJSONObject: ["Items": rows, "TotalRecordCount": 301])
+    }
+
     private static let adminPolicy = Data(#"{"Policy":{"IsAdministrator":true,"IsDisabled":false}}"#.utf8)
     private static let bookCountQuery = [
         "IncludeItemTypes": "Book", "Recursive": "true", "Limit": "1", "EnableTotalRecordCount": "true",
