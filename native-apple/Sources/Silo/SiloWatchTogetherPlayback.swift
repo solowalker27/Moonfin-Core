@@ -43,22 +43,31 @@ final class SiloWatchTogetherPlayback: Identifiable {
     @ObservationIgnored private var requestedCommand: String?
     private var applied: SiloRoomTransportCommand?
     private var pendingTransport: PendingTransport?
+    private var initialResume: InitialResume?
     @ObservationIgnored private var requesting: Task<Void, Never>?
     @ObservationIgnored private var lastReport = Date.distantPast
     @ObservationIgnored private var lastSessionReport = Date.distantPast
     @ObservationIgnored private var stopped = false
 
+    private enum InitialResume: Equatable {
+        case awaitingSource(Double)
+        case awaitingSeek(Double)
+        case failed
+    }
+
     private struct PendingTransport {
         let id = UUID()
         let action: SiloRoomTransportCommand.Action
+        let resumesRoom: Bool
     }
 
     init(epoch: Epoch, room: SiloWatchTogetherRoom, client: SiloWatchTogetherClient,
-         send: @escaping @MainActor (SiloRoomPlaybackFrame) async throws -> Void) {
+         initialResume: Double? = nil, send: @escaping @MainActor (SiloRoomPlaybackFrame) async throws -> Void) {
         self.epoch = epoch
         self.room = room
         self.client = client
         self.send = send
+        self.initialResume = initialResume.map { .awaitingSource($0) }
     }
 
     deinit {
@@ -141,12 +150,13 @@ final class SiloWatchTogetherPlayback: Identifiable {
     }
 
     func allowsTransport(_ action: SiloRoomTransportCommand.Action) -> Bool {
-        pendingTransport == nil && authorizesTransport(action)
+        pendingTransport == nil && (initialResume == nil || initialResume == .failed) && authorizesTransport(action)
     }
 
     func maySendTransport(_ action: SiloRoomTransportCommand.Action, at position: Double) -> Bool {
-        guard pendingTransport?.action == action, authorizesTransport(action) else { return false }
-        return action != .seek || sourceSeekRange?.contains(position) == true
+        guard let pendingTransport, pendingTransport.action == action else { return false }
+        if pendingTransport.resumesRoom { return authorizesInitialResume(at: position) }
+        return authorizesTransport(action) && (action != .seek || sourceSeekRange?.contains(position) == true)
     }
 
     func requestTransport(_ action: SiloRoomTransportCommand.Action, to target: Double? = nil) {
@@ -160,20 +170,28 @@ final class SiloWatchTogetherPlayback: Identifiable {
             position = target
         }
         guard let position, position.isFinite, position >= 0 else { return }
-        let request = PendingTransport(action: action)
-        let wasPaused = room.playback == .paused
+        sendTransport(action, to: position, wasPaused: room.playback == .paused, resumesRoom: false)
+    }
+
+    private func sendTransport(_ action: SiloRoomTransportCommand.Action, to position: Double, wasPaused: Bool, resumesRoom: Bool) {
+        let request = PendingTransport(action: action, resumesRoom: resumesRoom)
         transportFailure = nil
         pendingTransport = request
         requesting = Task { [weak self] in
             do {
                 guard let self, await self.client.isCurrent(), !Task.isCancelled,
-                      self.pendingTransport?.id == request.id, self.authorizesTransport(action) else { throw CancellationError() }
+                      self.pendingTransport?.id == request.id, self.maySendTransport(action, at: position) else {
+                    throw CancellationError()
+                }
                 try await self.send(.transport(action, position: position, paused: wasPaused))
                 try await Task.sleep(for: .seconds(8))
                 guard !Task.isCancelled, self.pendingTransport?.id == request.id else { return }
                 self.rejectTransport()
             } catch is CancellationError {
-                if self?.pendingTransport?.id == request.id { self?.clearTransportRequest() }
+                if self?.pendingTransport?.id == request.id {
+                    if request.resumesRoom { self?.failInitialResume() }
+                    self?.clearTransportRequest()
+                }
             } catch {
                 if self?.pendingTransport?.id == request.id { self?.rejectTransport() }
             }
@@ -181,9 +199,58 @@ final class SiloWatchTogetherPlayback: Identifiable {
     }
 
     func rejectTransport() {
-        guard pendingTransport != nil else { return }
+        guard let pendingTransport else { return }
         clearTransportRequest()
-        transportFailure = String(localized: "Silo couldn’t confirm that room command.")
+        if pendingTransport.resumesRoom {
+            failInitialResume()
+        } else {
+            transportFailure = String(localized: "Silo couldn’t confirm that room command.")
+        }
+    }
+
+    private func authorizesInitialResume(at position: Double) -> Bool {
+        guard !stopped, room.role == .host, showsTransport, room.playback == .waiting,
+              let sessionID, room.attachedSessionID == sessionID, let applied,
+              applied.id == requestedCommand, applied.playbackState == .waiting, applied.position == 0,
+              room.anchorPosition == 0, sourceSeekRange?.contains(position) == true,
+              case .awaitingSeek(let requested) = initialResume, requested == position else { return false }
+        return true
+    }
+
+    private func failInitialResume() {
+        initialResume = .failed
+        transportFailure = SiloWatchTogetherError.resumeUnconfirmed.localizedDescription
+    }
+
+    private func allowsInitialReport(_ command: SiloRoomTransportCommand) -> Bool {
+        switch initialResume {
+        case nil:
+            return true
+        case .failed:
+            return room.playback != .waiting
+        case .awaitingSource(let position):
+            if abs(command.position - position) < 0.4 {
+                initialResume = nil
+                return true
+            }
+            initialResume = .awaitingSeek(position)
+            guard authorizesInitialResume(at: position) else {
+                failInitialResume()
+                return room.playback != .waiting
+            }
+            sendTransport(.seek, to: position, wasPaused: false, resumesRoom: true)
+            return false
+        case .awaitingSeek(let position):
+            if abs(command.position - position) < 0.4 {
+                initialResume = nil
+                return true
+            }
+            if room.playback != .waiting || command.position != 0 {
+                if pendingTransport?.resumesRoom == true { clearTransportRequest() }
+                failInitialResume()
+            }
+            return room.playback != .waiting
+        }
     }
 
     private func authorizesTransport(_ action: SiloRoomTransportCommand.Action) -> Bool {
@@ -211,9 +278,15 @@ final class SiloWatchTogetherPlayback: Identifiable {
         guard !stopped, let sessionID, room.attachedSessionID == sessionID, command.selectionRevision == epoch.revision,
               command.sessionID == nil || command.sessionID == sessionID, command.id != requestedCommand,
               !command.id.isEmpty, command.position.isFinite, command.position >= 0, let executeAt = command.date else { return }
-        if pendingTransport?.action == command.action {
-            clearTransportRequest()
-            transportFailure = nil
+        if let pendingTransport, pendingTransport.action == command.action {
+            var matchesRequest = !pendingTransport.resumesRoom
+            if pendingTransport.resumesRoom, case .awaitingSeek(let position) = initialResume {
+                matchesRequest = abs(command.position - position) < 0.4
+            }
+            if matchesRequest {
+                clearTransportRequest()
+                transportFailure = nil
+            }
         }
         requestedCommand = command.id
         applied = nil
@@ -294,7 +367,11 @@ final class SiloWatchTogetherPlayback: Identifiable {
                 } catch {
                     try checkCurrent(command)
                     failedSeekCommand = command.id
-                    transportFailure = String(localized: "Silo couldn’t seek to the requested room position.")
+                    if case .awaitingSeek = initialResume {
+                        failInitialResume()
+                    } else {
+                        transportFailure = String(localized: "Silo couldn’t seek to the requested room position.")
+                    }
                     return
                 }
             } else {
@@ -304,7 +381,7 @@ final class SiloWatchTogetherPlayback: Identifiable {
             try await prepare(playable, item: item, plan: plan, target: target, command: command)
         }
         try checkCurrent(command)
-        transportFailure = nil
+        if initialResume != .failed { transportFailure = nil }
         applied = command
         if command.playbackState == .playing {
             status = String(localized: "Room Playback")
@@ -418,7 +495,8 @@ final class SiloWatchTogetherPlayback: Identifiable {
 
     private func report() async throws {
         guard !stopped, let session, let displayedPlan, let sessionID, let applied, applied.id == requestedCommand,
-              room.attachedSessionID == sessionID, await client.isCurrent() else { return }
+              room.attachedSessionID == sessionID, await client.isCurrent(),
+              allowsInitialReport(applied) else { return }
         let media = player.currentTime().seconds
         guard media.isFinite else { return }
         let position = displayedPlan.sourcePosition(media)

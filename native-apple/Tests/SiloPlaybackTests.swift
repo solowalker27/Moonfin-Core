@@ -482,6 +482,176 @@ final class SiloPlaybackTests: XCTestCase {
     }
 
     @MainActor
+    func testStockSiloHostsResumeExactFreshMemberPositionBeforeEitherViewerAdvances() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_ROOM_RESUME_PAIR_FIXTURE_URL"],
+              let address = URL(string: input), address.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated two-member Silo resume fixture.")
+        }
+
+        struct Receipt: Decodable {
+            struct Request: Decodable, Equatable {
+                let role: String
+                let action: String
+                let session: String
+                let revision: Int
+                let position: Double
+                let paused: Bool
+                let hostReady: Bool
+            }
+            struct Report: Decodable {
+                let command: String
+                let position: Double
+                enum CodingKeys: String, CodingKey { case command = "command_id", position = "position_seconds" }
+            }
+            let roomStarts: [String]
+            let resumeReads: [Double]
+            let resumeRequests: [Request]
+            let attached: [String: String]
+            let readiness: [String: Report]
+            let progress: [String: Report]
+            let rejected: [String]
+        }
+
+        func step(_ action: String) async throws {
+            let url = address.appendingPathComponent("fixture/watch-together-" + action)
+            let (_, answer) = try await URLSession.shared.data(from: url)
+            XCTAssertEqual((answer as? HTTPURLResponse)?.statusCode, 204)
+        }
+
+        func receipt() async throws -> Receipt {
+            let (body, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/watch-together-pair"))
+            return try JSONDecoder().decode(Receipt.self, from: body)
+        }
+
+        try await step("enable-resume")
+        let host = try await connectSiloRoomParticipant(at: address, role: "host", profileID: "fixture-family", pin: "1234")
+        let guest = try await connectSiloRoomParticipant(at: address, role: "guest", profileID: "fixture-viewer", pin: "2468")
+        defer { guest.retire(); host.retire() }
+
+        host.create()
+        try await waitForSiloRoom("Host did not connect.") { host.connection == .connected }
+        guest.join(try XCTUnwrap(host.room?.code))
+        try await waitForSiloRoom("Guest did not connect to the host’s room.") {
+            guest.connection == .connected && host.room?.members?.count == 2
+        }
+        let title = try await host.client.silo.detail(id: "movie-fixture", forProfile: host.client.profile)
+        let context = try XCTUnwrap(host.stagingContext)
+        try await host.stage(title: title, fileID: "301", context: context, isCurrent: { true })
+        let scope = try XCTUnwrap(host.resumeContext)
+        XCTAssertNil(guest.resumeContext)
+        await host.refreshResume(scope)
+        let original = try XCTUnwrap(host.roomResume)
+        XCTAssertEqual(original.seconds, 45)
+
+        try await step("change-resume-history")
+        host.startPlayback(resume: original)
+        try await waitForSiloRoom("The original point changed before Start.") { !host.busy && host.notice != nil }
+        let stale = try await receipt()
+        XCTAssertTrue(stale.roomStarts.isEmpty)
+        XCTAssertTrue(stale.resumeRequests.isEmpty)
+
+        let fresh = try XCTUnwrap(host.roomResume)
+        XCTAssertEqual(fresh.seconds, 46)
+        host.notice = nil
+        host.startPlayback(resume: fresh)
+        try await waitForSiloRoom("The explicit Resume must open both independent playback sessions.") {
+            host.playback != nil && guest.playback != nil
+        }
+        let hostPlayback = try XCTUnwrap(host.playback)
+        let guestPlayback = try XCTUnwrap(guest.playback)
+        hostPlayback.player.isMuted = true
+        guestPlayback.player.isMuted = true
+        XCTAssertEqual(hostPlayback.epoch, guestPlayback.epoch)
+        XCTAssertEqual(hostPlayback.epoch.fileID, "301")
+
+        var waiting = try await receipt()
+        for _ in 0..<45 where waiting.resumeRequests.isEmpty || waiting.attached.count != 2 {
+            try await Task.sleep(for: .milliseconds(150))
+            waiting = try await receipt()
+        }
+        XCTAssertEqual(waiting.roomStarts, ["host"])
+        XCTAssertEqual(waiting.resumeRequests, [
+            .init(role: "host", action: "seek", session: "host-playback", revision: hostPlayback.epoch.revision,
+                  position: 46, paused: false, hostReady: false),
+        ])
+        XCTAssertNil(waiting.readiness["host"])
+        XCTAssertEqual(hostPlayback.player.rate, 0)
+        XCTAssertEqual(guestPlayback.player.rate, 0)
+        try await step("confirm-resume")
+
+        try await waitForSiloRoom("Both players must advance from the server’s shared resume position.") {
+            hostPlayback.player.timeControlStatus == .playing && guestPlayback.player.timeControlStatus == .playing
+                && (hostPlayback.sourcePosition ?? 0) > 46.6 && (guestPlayback.sourcePosition ?? 0) > 46.6
+        }
+        let hostClock = try XCTUnwrap(hostPlayback.sourcePosition)
+        let guestClock = try XCTUnwrap(guestPlayback.sourcePosition)
+        XCTAssertEqual(hostClock, guestClock, accuracy: 0.8)
+        let resumed = try await receipt()
+        XCTAssertEqual(resumed.resumeReads, [45.7, 46.7, 46.7])
+        XCTAssertEqual(resumed.resumeRequests.count, 1)
+        XCTAssertEqual(resumed.attached, ["host": "host-playback", "guest": "guest-playback"])
+        for role in ["host", "guest"] {
+            let ready = try XCTUnwrap(resumed.readiness[role])
+            XCTAssertEqual(ready.command, "shared-resume-seek")
+            XCTAssertEqual(ready.position, 46, accuracy: 0.4)
+        }
+        XCTAssertTrue(resumed.rejected.isEmpty)
+    }
+
+    @MainActor
+    func testStockSiloDoesNotSendResumeOutsideTheConfirmedEdition() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_ROOM_RESUME_PAIR_FIXTURE_URL"],
+              let address = URL(string: input), address.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated two-member Silo resume fixture.")
+        }
+        let mode = address.appendingPathComponent("fixture/watch-together-enable-resume-outside")
+        let (_, reply) = try await URLSession.shared.data(from: mode)
+        XCTAssertEqual((reply as? HTTPURLResponse)?.statusCode, 204)
+
+        let host = try await connectSiloRoomParticipant(at: address, role: "host", profileID: "fixture-family", pin: "1234")
+        let guest = try await connectSiloRoomParticipant(at: address, role: "guest", profileID: "fixture-viewer", pin: "2468")
+        defer { guest.retire(); host.retire() }
+        host.create()
+        try await waitForSiloRoom("Host did not connect.") { host.connection == .connected }
+        guest.join(try XCTUnwrap(host.room?.code))
+        try await waitForSiloRoom("Guest did not connect to the host’s room.") {
+            guest.connection == .connected && host.room?.members?.count == 2
+        }
+        let title = try await host.client.silo.detail(id: "movie-fixture", forProfile: host.client.profile)
+        let context = try XCTUnwrap(host.stagingContext)
+        try await host.stage(title: title, fileID: "301", context: context, isCurrent: { true })
+        await host.refreshResume(try XCTUnwrap(host.resumeContext))
+        let proposed = try XCTUnwrap(host.roomResume)
+        XCTAssertEqual(proposed.seconds, 74)
+        host.startPlayback(resume: proposed)
+
+        try await waitForSiloRoom("The selected media must reject an out-of-range initial resume.") {
+            host.playback?.transportFailure != nil && guest.playback != nil
+        }
+        XCTAssertTrue(host.mayStopPlayback)
+        XCTAssertEqual(host.playback?.player.rate, 0)
+        XCTAssertEqual(guest.playback?.player.rate, 0)
+        let url = address.appendingPathComponent("fixture/watch-together-pair")
+        let (data, _) = try await URLSession.shared.data(from: url)
+        struct Receipt: Decodable {
+            let roomStarts: [String]
+            struct Request: Decodable { let role: String }
+            struct Report: Decodable {
+                let command: String
+                enum CodingKeys: String, CodingKey { case command = "command_id" }
+            }
+            let resumeRequests: [Request]
+            let readiness: [String: Report]
+            let rejected: [String]
+        }
+        let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+        XCTAssertEqual(receipt.roomStarts, ["host"])
+        XCTAssertTrue(receipt.resumeRequests.isEmpty)
+        XCTAssertNil(receipt.readiness["host"])
+        XCTAssertTrue(receipt.rejected.isEmpty)
+    }
+
+    @MainActor
     func testStockSiloKeepsLateJoinAndCrossWindowSeekOnTheSameProfileSessions() async throws {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_ROOM_REANCHOR_FIXTURE_URL"],
               let address = URL(string: input), address.host() == "127.0.0.1" else {

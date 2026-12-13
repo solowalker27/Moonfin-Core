@@ -629,10 +629,43 @@ final class SiloPlaybackUITests: XCTestCase {
     }
 
     @MainActor
-    private func openSiloRoomPlayer(at address: URL) -> XCUIApplication {
+    func testSiloWatchTogetherOffersExactSharedResumeAndExplicitStartFromBeginning() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_ROOM_RESUME_UI_FIXTURE_URL"],
+              let address = URL(string: input), address.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated stock Silo staged-lobby history fixture.")
+        }
+        continueAfterFailure = false
+        let app = prepareStagedSiloRoom(at: address)
+        let resume = app.buttons["silo.watchTogether.resume"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 15), "The staged host lobby needs a scoped Resume option.")
+        XCTAssertTrue(resume.label.contains("0:45"))
+        let beginning = app.buttons["silo.watchTogether.start"]
+        XCTAssertEqual(beginning.label, "Start from Beginning")
+
+        tap(resume)
+        tap(app.alerts["Resume Room Playback?"].buttons["Cancel"])
+        tap(beginning)
+        tap(app.alerts["Start Room Playback?"].buttons["Cancel"])
+        XCTAssertTrue(resume.exists)
+        XCTAssertFalse(app.buttons["silo.watchTogether.player.close"].exists)
+
+        struct Receipt: Decodable {
+            struct Read: Decodable, Equatable { let room: UUID; let content: [String] }
+            let room: UUID
+            let reads: [Read]
+            let rejected: [String]
+        }
+        let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/watch-together-resume"))
+        let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+        XCTAssertFalse(receipt.reads.isEmpty)
+        XCTAssertTrue(receipt.reads.allSatisfy { $0 == .init(room: receipt.room, content: ["movie-fixture"]) })
+        XCTAssertTrue(receipt.rejected.isEmpty)
+    }
+
+    @MainActor
+    private func prepareStagedSiloRoom(at address: URL) -> XCUIApplication {
         let app = signIntoCredentialFixture(at: address)
         let open = app.buttons["silo.watchTogether.open"]
-        let start = app.buttons["silo.watchTogether.start"]
         let room = app.navigationBars["Watch Together"]
         let title = app.navigationBars["Fixture Movie"]
         let library = app.navigationBars["Movies"]
@@ -650,6 +683,13 @@ final class SiloPlaybackUITests: XCTestCase {
         tap(title.buttons.firstMatch)
         if library.exists { tap(library.buttons.firstMatch) }
         tap(open)
+        return app
+    }
+
+    @MainActor
+    private func openSiloRoomPlayer(at address: URL) -> XCUIApplication {
+        let app = prepareStagedSiloRoom(at: address)
+        let start = app.buttons["silo.watchTogether.start"]
         XCTAssertTrue(start.waitForExistence(timeout: 15), "The connected host needs an explicit room Start after staging.")
         tap(start)
         tap(app.alerts["Start Room Playback?"].buttons["Start"])

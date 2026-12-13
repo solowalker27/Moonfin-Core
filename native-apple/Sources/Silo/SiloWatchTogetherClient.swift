@@ -10,6 +10,8 @@ enum SiloWatchTogetherError: LocalizedError {
     case voteUnconfirmed
     case suggestionStageUnconfirmed
     case suggestionRemovalUnconfirmed
+    case resumeChanged
+    case resumeUnconfirmed
 
     var errorDescription: String? {
         switch self {
@@ -24,6 +26,10 @@ enum SiloWatchTogetherError: LocalizedError {
             String(localized: "The room is now in Host Picks. Silo couldn’t confirm the staged edition. Review the lobby before trying again.")
         case .suggestionRemovalUnconfirmed:
             String(localized: "Silo couldn’t confirm the removal. Refresh the suggestions before changing them again.")
+        case .resumeChanged:
+            String(localized: "The room or its shared resume position changed. Review the lobby and try again.")
+        case .resumeUnconfirmed:
+            String(localized: "Silo couldn’t confirm the shared resume position for this edition.")
         }
     }
 }
@@ -182,6 +188,7 @@ struct SiloWatchTogetherClient: Sendable {
         let lobbyReady: Bool
         let stopPlayback: Bool
         let votingRooms: Bool
+        let memberState: Bool
     }
 
     private struct Capabilities: Decodable {
@@ -192,11 +199,55 @@ struct SiloWatchTogetherClient: Sendable {
         let lobbyReady: Bool?
         let stopPlayback: Bool?
         let selectionModeSwitch: Bool?
+        let memberState: Bool?
+        let maxMemberStateIDs: Int?
         enum CodingKeys: String, CodingKey {
             case state, allowed, protocolName = "socket_protocol"
             case stagedSelection = "staged_selection", lobbyReady = "lobby_ready", stopPlayback = "stop_playback"
             case selectionModeSwitch = "selection_mode_switch"
+            case memberState = "member_state", maxMemberStateIDs = "max_member_state_ids"
         }
+    }
+
+    struct ResumePoint: Equatable, Sendable {
+        let seconds: Double
+        let unseenCount: Int
+    }
+
+    private struct MemberHistory: Decodable {
+        struct Item: Decodable {
+            let id: String
+            let members: [Member]
+
+            enum CodingKeys: String, CodingKey { case id = "content_id", members }
+
+            init(from decoder: Decoder) throws {
+                let fields = try decoder.container(keyedBy: CodingKeys.self)
+                id = try fields.identifier(forKey: .id)
+                members = try fields.decode([Member].self, forKey: .members)
+            }
+        }
+
+        struct Member: Decodable {
+            let profileID: String
+            let state: String
+            let position: Double?
+            let duration: Double?
+
+            enum CodingKeys: String, CodingKey {
+                case profileID = "profile_id", position = "position_seconds", duration = "duration_seconds", state
+            }
+
+            init(from decoder: Decoder) throws {
+                let fields = try decoder.container(keyedBy: CodingKeys.self)
+                profileID = try fields.identifier(forKey: .profileID)
+                state = try fields.decode(String.self, forKey: .state)
+                position = try fields.decodeIfPresent(Double.self, forKey: .position)
+                duration = try fields.decodeIfPresent(Double.self, forKey: .duration)
+            }
+        }
+
+        let items: [Item]
     }
 
     struct SuggestionDraft: Sendable {
@@ -237,7 +288,8 @@ struct SiloWatchTogetherClient: Sendable {
         let result: Capabilities = try await silo.decoded(Self.root + ["capabilities"], fresh: true, forProfile: profile)
         guard result.state == "available", result.allowed, result.protocolName == Self.socketProtocol else { return nil }
         return Features(stagedSelection: result.stagedSelection == true, lobbyReady: result.lobbyReady == true,
-                        stopPlayback: result.stopPlayback == true, votingRooms: result.selectionModeSwitch == true)
+                        stopPlayback: result.stopPlayback == true, votingRooms: result.selectionModeSwitch == true,
+                        memberState: result.memberState == true && (result.maxMemberStateIDs ?? 0) > 0)
     }
 
     func create(id: UUID, mode: SiloWatchTogetherRoom.SelectionMode) async throws -> Access {
@@ -296,6 +348,30 @@ struct SiloWatchTogetherClient: Sendable {
         guard accepted.room.id == room.id, accepted.room.role == room.role,
               accepted.room.generation >= room.generation else { throw SiloClientError.invalidResponse }
         return accepted
+    }
+
+    func resumePoint(in room: SiloWatchTogetherRoom, access: Access, connectedIDs: Set<String>,
+                     isCurrent: @escaping ServerAdministrationClient.CurrentScope) async throws -> ResumePoint? {
+        guard room.mayStage, room.id == access.room.id, room.role == access.room.role,
+              let selection = room.selection, selection.fileID?.isEmpty == false, !connectedIDs.isEmpty,
+              await self.isCurrent(), await isCurrent(), !Task.isCancelled else { throw CancellationError() }
+        let body = try JSONEncoder().encode(["content_ids": [selection.contentID]])
+        let reply = try await silo.watchTogetherRoomRequest(room.id, proof: access.proof, operation: .memberState(body),
+                                                             forProfile: profile)
+        let result = try JSONDecoder().decode(MemberHistory.self, from: reply)
+        let matching = result.items.filter { $0.id.utf8.elementsEqual(selection.contentID.utf8) }
+        guard matching.count == 1, let item = matching.first else { return nil }
+        let members = item.members.filter { member in
+            connectedIDs.contains { $0.utf8.elementsEqual(member.profileID.utf8) }
+        }
+        guard Set(members.map(\.profileID)).count == members.count else { throw SiloClientError.invalidResponse }
+        let positions = members.compactMap { member -> Double? in
+            guard member.state == "in_progress", let position = member.position, position.isFinite, position >= 30, position < Double(Int64.max),
+                  member.duration.map({ $0.isFinite && $0 > position }) ?? true else { return nil }
+            return position.rounded(.down)
+        }
+        guard let position = positions.min() else { return nil }
+        return ResumePoint(seconds: position, unseenCount: members.count(where: { $0.state == "unseen" }))
     }
 
     func start(_ room: SiloWatchTogetherRoom,

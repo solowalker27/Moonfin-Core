@@ -36,7 +36,8 @@ STATE = {"room": None, "selected": False, "phase": "lobby", "playback": "idle", 
          "rejected": [], "foreign": [], "requests": [], "acknowledged": {},
          "guestControls": False, "fromVote": False, "mode": "host_pick", "modeWrites": [], "pending": None, "command": None, "roomStops": [], "openedEpochs": {},
          "releaseAttempts": {}, "releaseGates": {}, "staleCommands": [], "staleReports": [],
-         "sourceSeek": False, "startPositions": {}, "attempts": {}, "replans": [], "transports": {}, "transportMarker": {}, "policyRequests": []}
+         "sourceSeek": False, "resume": False, "resumeHistory": 45.7, "resumeReads": [], "resumeRequests": [],
+         "resumeCommitted": False, "startPositions": {}, "attempts": {}, "replans": [], "transports": {}, "transportMarker": {}, "policyRequests": []}
 
 
 def server_time(delay=0):
@@ -69,9 +70,34 @@ class PairFixture(LOBBY["Fixture"]):
             with LOCK:
                 keys = ("roomStarts", "opened", "attached", "readiness", "progress", "paused", "released", "rejected", "foreign",
                         "requests", "acknowledged", "roomStops", "openedEpochs", "releaseAttempts",
-                        "staleCommands", "staleReports", "startPositions", "replans", "policyRequests", "modeWrites")
+                        "staleCommands", "staleReports", "startPositions", "replans", "policyRequests", "modeWrites",
+                        "resumeReads", "resumeRequests")
                 media = {role: sorted(files) for role, files in STATE["media"].items()}
                 return self.json({**{key: STATE[key] for key in keys}, "media": media})
+        if path in {"/fixture/watch-together-enable-resume", "/fixture/watch-together-enable-resume-outside"}:
+            with LOCK:
+                if STATE["room"] is not None:
+                    return self.reject_pair("Late resume fixture setup")
+                STATE["resume"] = True
+                STATE["resumeOutside"] = path.endswith("-outside")
+                if STATE["resumeOutside"]:
+                    STATE["resumeHistory"] = 74.7
+            return self.response(204)
+        if path == "/fixture/watch-together-change-resume-history":
+            with LOCK:
+                if not STATE["resume"] or STATE["roomStarts"] or STATE["resumeReads"] != [45.7]:
+                    return self.reject_pair("History revision setup was out of order")
+                STATE["resumeHistory"] = 46.7
+            return self.response(204)
+        if path == "/fixture/watch-together-confirm-resume":
+            with LOCK:
+                if not STATE["resume"] or STATE["resumeCommitted"] or len(STATE["resumeRequests"]) != 1:
+                    return self.reject_pair("A current initial seek was not requested")
+                STATE.update({"resumeCommitted": True, "position": int(STATE["resumeHistory"]),
+                              "anchor": server_time(0.40), "generation": STATE["generation"] + 1, "readiness": {}})
+                events = self.transport_events("shared-resume-seek", "seek", STATE["position"])
+            self.emit(events)
+            return self.response(204)
         if path == "/fixture/watch-together-enable-vote-suggestion":
             with LOCK:
                 if STATE["room"] is not None:
@@ -130,7 +156,8 @@ class PairFixture(LOBBY["Fixture"]):
         if path == PREFIX + "/capabilities" and self.profile():
             return self.json({"state": "available", "allowed": True, "socket_protocol": "silo.room.v2",
                               "staged_selection": True, "lobby_ready": True, "stop_playback": True,
-                              "selection_mode_switch": STATE["fromVote"]})
+                              "selection_mode_switch": STATE["fromVote"], "member_state": STATE["resume"],
+                              "max_member_state_ids": 1 if STATE["resume"] else 0})
         if path == f'{PREFIX}/rooms/{STATE["room"]}/suggestions':
             role = self.profile()
             with LOCK:
@@ -188,10 +215,24 @@ class PairFixture(LOBBY["Fixture"]):
                 ticket = uuid.uuid4().hex
                 STATE["tickets"][ticket] = (STATE["room"], role)
                 return self.json({"ticket": ticket, "protocol": "silo.room.v2", "expires_in": 30, "max_connection_seconds": 300})
+            if path == f'{PREFIX}/rooms/{STATE["room"]}/member-state':
+                if (not STATE["resume"] or STATE["phase"] != "lobby" or not STATE["selected"] or role != "host"
+                        or self.headers.get("X-Room-Token") != "host-room-proof" or body != {"content_ids": [TITLE]}):
+                    return self.reject_pair("Unscoped staged-title room history")
+                history = STATE["resumeHistory"]
+                STATE["resumeReads"].append(history)
+                host_position, duration = (82, 90) if STATE["resumeOutside"] else (54, 68)
+                members = [{"profile_id": PROFILES["host"], "state": "in_progress", "position_seconds": host_position, "duration_seconds": duration},
+                           {"profile_id": PROFILES["guest"], "state": "in_progress", "position_seconds": history, "duration_seconds": duration},
+                           {"profile_id": "retired-guest", "state": "in_progress", "position_seconds": 32, "duration_seconds": 68}]
+                return self.json({"members": [{"profile_id": member["profile_id"]} for member in members[:2]],
+                                  "items": [{"content_id": TITLE, "members": members}]})
             if path == f'{PREFIX}/rooms/{STATE["room"]}/playback/start':
+                expected_reads = [74.7, 74.7] if STATE.get("resumeOutside") else [45.7, 46.7, 46.7]
                 if (role != "host" or not STATE["selected"] or STATE["phase"] != "lobby"
                         or int(self.headers.get("Content-Length", "0")) != 0
-                        or (STATE["roomStarts"] and "host-playback" not in STATE["released"])):
+                        or (STATE["roomStarts"] and "host-playback" not in STATE["released"])
+                        or (STATE["resume"] and STATE["resumeReads"] != expected_reads)):
                     return self.reject_pair("Unapproved or overlapping room start")
                 STATE["roomStarts"].append(role)
                 STATE.update({"phase": "playing", "playback": "waiting", "generation": STATE["generation"] + 1,
@@ -231,7 +272,7 @@ class PairFixture(LOBBY["Fixture"]):
                     "delivery": "server_transcode_hls", "effective_media_file_id": FILE,
                     "stream": {"url": f"/api/v2/playback/transcode/{session}/main.m3u8?st={role}-hls",
                                "container": "mpegts", "protocol": "hls"},
-                    "timeline": {"player_start_seconds": 0, "timeline_offset_seconds": OFFSETS[role]}}}, 201)
+                    "timeline": {"player_start_seconds": 0, "timeline_offset_seconds": 0 if STATE["resume"] else OFFSETS[role]}}}, 201)
             elif STATE["sourceSeek"] and path == f"/api/v2/playback/{self.session_id(role)}/replan":
                 return self.source_replan(role, body)
             elif path == f"/api/v2/playback/{self.session_id(role)}/progress":
@@ -404,7 +445,19 @@ class PairFixture(LOBBY["Fixture"]):
         with LOCK:
             session = self.session_id(role)
             if kind == "transport_request":
-                self.record_transport(message, room_id, role, session)
+                if not STATE["resume"]:
+                    self.record_transport(message, room_id, role, session)
+                    return
+                expected = {"type": "transport_request", "action": "seek",
+                            "position_seconds": int(STATE["resumeHistory"]), "is_paused": False}
+                if (role != "host" or message != expected or room_id != STATE["room"]
+                        or STATE["attached"].get(role) != session or STATE["channels"].get(role) is not self
+                        or role in STATE["readiness"] or STATE["playback"] != "waiting" or STATE["resumeRequests"]):
+                    STATE["rejected"].append("Attachment, epoch, or initial resume authorization did not match")
+                    return
+                STATE["resumeRequests"].append({"role": role, "action": message["action"], "session": session,
+                                               "revision": STATE["revision"], "position": message["position_seconds"],
+                                               "paused": message["is_paused"], "hostReady": role in STATE["readiness"]})
                 return
             if kind == "attach_session":
                 if room_id != STATE["room"] or role not in STATE["opened"] or message.get("session_id") != session:
@@ -421,16 +474,31 @@ class PairFixture(LOBBY["Fixture"]):
                                                                      "playing", server_time(0.20)))]
                 else:
                     target = LATE_JOIN_ANCHOR if STATE["sourceSeek"] else POSITION
+                    identifier = "shared-initial-seek"
+                    if STATE["resume"]:
+                        target = STATE["position"]
+                        if STATE["resumeCommitted"]:
+                            identifier = "shared-resume-seek"
                     events = [snapshot,
                               (self, self.transport_command(self.session_id(other), "foreign", "seek", 52, "waiting", server_time(0.15))),
-                              (self, self.transport_command(session, "shared-initial-seek", "seek", target, "waiting", server_time(0.25)))]
+                              (self, self.transport_command(session, identifier, "seek", target, "waiting", server_time(0.25)))]
             elif kind == "state_report":
                 if STATE["attached"].get(role) != session or message.get("session_id") != session:
                     STATE["rejected"].append("Foreign room playback report")
                     return
                 target = LATE_JOIN_ANCHOR if STATE["sourceSeek"] else POSITION
+                expected_command = "shared-initial-seek"
+                if STATE["resume"]:
+                    target = STATE["position"]
+                    if STATE["resumeCommitted"]:
+                        expected_command = "shared-resume-seek"
                 if message.get("is_ready") is True:
-                    if (message.get("command_id") != "shared-initial-seek" or message.get("is_paused") is not True
+                    if STATE["resume"] and not STATE["resumeCommitted"] and role == "host":
+                        STATE["rejected"].append("Host reported ready at zero before its explicit resume")
+                        return
+                    if STATE["resumeCommitted"] and role == "guest" and message.get("command_id") == "shared-initial-seek":
+                        return
+                    if (message.get("command_id") != expected_command or message.get("is_paused") is not True
                             or abs(message.get("position_seconds", 0) - target) >= 0.4 or not STATE["media"].get(role)):
                         STATE["rejected"].append("Readiness was sent before the viewer reached the shared source")
                         return
@@ -534,7 +602,7 @@ class PairFixture(LOBBY["Fixture"]):
             if session not in STATE["openedEpochs"]:
                 return self.reject_pair("An unknown playback session fetched HLS")
         expected_query = {"st": [role + "-hls"], "token": [role + "-access"]}
-        directory = role
+        directory = "resume" if STATE["resume"] else role
         transport_query = ""
         if STATE["sourceSeek"]:
             transport = parse_qs(target.query).get("silo_transport", [None])[0]
@@ -567,7 +635,7 @@ if __name__ == "__main__":
                         "-i", "sine=frequency=440:sample_rate=48000", "-t", "68", "-c:v", "libx264",
                         "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "24", "-sc_threshold", "0",
                         "-c:a", "aac", str(source)], check=True)
-        windows = [(role, offset, 68 - offset) for role, offset in OFFSETS.items()]
+        windows = [(role, offset, 68 - offset) for role, offset in OFFSETS.items()] + [("resume", 0, 68)]
         windows += [("initial-" + role, offset, 20 - offset) for role, offset in FIRST_SEEK_ORIGIN.items()]
         windows += [("reanchor-" + role, offset, 68 - offset) for role, offset in REANCHORED_ORIGIN.items()]
         for name, offset, duration in windows:

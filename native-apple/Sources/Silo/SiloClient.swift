@@ -671,6 +671,7 @@ actor SiloClient {
         case createSuggestion(Data)
         case suggestionVote(id: UUID, voted: Bool)
         case deleteSuggestion(id: UUID)
+        case memberState(Data)
     }
 
     func watchTogetherRoomRequest(_ room: UUID, proof: String, operation: WatchTogetherRoomOperation,
@@ -700,11 +701,14 @@ actor SiloClient {
                                                    voted ? "POST" : "DELETE", [], nil, 204)
         case .deleteSuggestion(let id):
             (path, method, query, body, status) = (root + ["suggestions", id.uuidString.lowercased()], "DELETE", [], nil, 204)
+        case .memberState(let selection):
+            (path, method, query, body, status) = (root + ["member-state"], "POST", [], selection, 200)
         }
         return try await send(scope: .profile, retryUnauthorized: method == "GET", expectingStatus: status,
                               forProfile: expected) { access, profile in
             var request = try request(path, query: query, method: method, body: body, access: access, profile: profile)
             request.setValue(proof, forHTTPHeaderField: "X-Room-Token")
+            if case .memberState = operation { request.timeoutInterval = 5 }
             request.cachePolicy = .reloadIgnoringLocalCacheData
             request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
             return request

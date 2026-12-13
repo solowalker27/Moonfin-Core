@@ -20,6 +20,18 @@ final class SiloWatchTogetherLobby {
         var id: UUID { socket }
     }
 
+    struct ResumeContext: Equatable {
+        let stage: StageContext
+        let selection: SiloWatchTogetherRoom.Selection
+        let connectedIDs: Set<String>
+    }
+
+    struct ResumeChoice: Equatable {
+        let context: ResumeContext
+        let point: SiloWatchTogetherClient.ResumePoint
+        var seconds: Double { point.seconds }
+    }
+
     struct SuggestionContext: Equatable, Identifiable {
         let room: UUID
         let socket: UUID
@@ -68,6 +80,8 @@ final class SiloWatchTogetherLobby {
     private(set) var suggestions: [SiloRoomSuggestion]?
     private(set) var suggestionFailure: String?
     private var unreconciledRemovalRoom: UUID?
+    private var loadedResume: ResumeChoice?
+    @ObservationIgnored private var resumeReadID: UUID?
     @ObservationIgnored private var suggestionScope: SuggestionContext?
     @ObservationIgnored private var suggestionReadID: UUID?
     @ObservationIgnored private var suggestionRead: Task<Void, Never>?
@@ -84,7 +98,7 @@ final class SiloWatchTogetherLobby {
     @ObservationIgnored private var readinessTimeout: Task<Void, Never>?
     @ObservationIgnored private var dismissedPlayback: SiloWatchTogetherPlayback.Epoch?
     @ObservationIgnored private var hostStart: (room: UUID, selection: SiloWatchTogetherRoom.Selection, priorRevision: Int,
-                                                acceptedRevision: Int?)?
+                                                acceptedRevision: Int?, resumeSeconds: Double?)?
     @ObservationIgnored private var clock = SiloRoomClock()
 
     init(client: SiloWatchTogetherClient, features: SiloWatchTogetherClient.Features) {
@@ -95,6 +109,19 @@ final class SiloWatchTogetherLobby {
     var stagingContext: StageContext? {
         guard features.stagedSelection, connection == .connected, let room, room.mayStage, let socketID else { return nil }
         return StageContext(room: room.id, generation: room.generation, revision: room.selectionRevision, socket: socketID)
+    }
+
+    var resumeContext: ResumeContext? {
+        guard features.memberState, let stage = stagingContext, let room, room.id == access?.room.id,
+              let selection = room.selection, selection.fileID?.isEmpty == false else { return nil }
+        let connected = Set((room.members ?? []).filter(\.connected).map(\.id))
+        guard !connected.isEmpty else { return nil }
+        return ResumeContext(stage: stage, selection: selection, connectedIDs: connected)
+    }
+
+    var roomResume: ResumeChoice? {
+        guard let loadedResume, loadedResume.context == resumeContext else { return nil }
+        return loadedResume
     }
 
     var mayStartPlayback: Bool {
@@ -275,13 +302,47 @@ final class SiloWatchTogetherLobby {
         proposals.contains { $0.id == context.id && $0.contentID.utf8.elementsEqual(context.contentID.utf8) }
     }
 
-    func startPlayback() {
-        guard !busy, mayStartPlayback, let context = stagingContext, let room, let selection = room.selection else { return }
-        hostStart = (room.id, selection, room.selectionRevision, nil)
+    func refreshResume(_ context: ResumeContext) async {
+        _ = try? await readResume(context)
+    }
+
+    private func readResume(_ context: ResumeContext) async throws -> ResumeChoice? {
+        guard context == resumeContext, let room, let access else { throw CancellationError() }
+        let read = UUID()
+        resumeReadID = read
+        do {
+            let point = try await client.resumePoint(in: room, access: access, connectedIDs: context.connectedIDs,
+                                                     isCurrent: { [weak self] in self?.resumeContext == context })
+            guard await client.isCurrent(), resumeContext == context, resumeReadID == read, !Task.isCancelled else {
+                throw CancellationError()
+            }
+            let choice = point.map { ResumeChoice(context: context, point: $0) }
+            loadedResume = choice
+            return choice
+        } catch {
+            if await client.isCurrent(), resumeContext == context, resumeReadID == read, !Task.isCancelled {
+                loadedResume = nil
+            }
+            throw error
+        }
+    }
+
+    func startPlayback(resume: ResumeChoice? = nil) {
+        guard !busy, mayStartPlayback, let context = stagingContext, let room, let selection = room.selection,
+              resume == nil || roomResume == resume else { return }
+        if resume == nil { hostStart = (room.id, selection, room.selectionRevision, nil, nil) }
         run { [weak self, client] in
             do {
-                let result = try await client.start(room, isCurrent: { [weak self] in self?.stagingContext == context })
-                guard let self, !Task.isCancelled, self.socketID == context.socket,
+                if let resume {
+                    guard let self, try await self.readResume(resume.context) == resume else {
+                        throw SiloWatchTogetherError.resumeChanged
+                    }
+                }
+                let result = try await client.start(room, isCurrent: { [weak self] in
+                    guard let self, self.stagingContext == context else { return false }
+                    return resume == nil || self.roomResume == resume
+                })
+                guard let self, await client.isCurrent(), !Task.isCancelled, self.socketID == context.socket,
                       let observed = self.room, observed.id == context.room else { return }
                 if result.room.generation >= observed.generation {
                     self.access = result
@@ -293,6 +354,14 @@ final class SiloWatchTogetherLobby {
                 guard let active = self.room, active.phase == .playing, active.selection == selection,
                       active.selectionRevision > room.selectionRevision else {
                     throw SiloWatchTogetherError.selectionChanged
+                }
+                if let resume {
+                    guard context.revision < Int.max, result.room.selectionRevision == context.revision + 1,
+                          active.selectionRevision == result.room.selectionRevision,
+                          result.room.selection == selection, result.room.phase == .playing else {
+                        throw SiloWatchTogetherError.resumeChanged
+                    }
+                    self.hostStart = (room.id, selection, context.revision, result.room.selectionRevision, resume.seconds)
                 }
                 self.followRoom(active)
             } catch {
@@ -663,7 +732,8 @@ final class SiloWatchTogetherLobby {
         stopPlayback()
         guard !releasingPlayback, !playbackReleaseFailed, dismissedPlayback != epoch else { return }
 
-        let player = SiloWatchTogetherPlayback(epoch: epoch, room: room, client: client) { [weak self] frame in
+        let initialResume = room.role == .host ? hostStart?.resumeSeconds : nil
+        let player = SiloWatchTogetherPlayback(epoch: epoch, room: room, client: client, initialResume: initialResume) { [weak self] frame in
             guard let self, self.socketID == socketID, let socket = self.socket,
                   self.room.flatMap(SiloWatchTogetherPlayback.Epoch.init) == epoch,
                   self.connection == .connected, await self.client.isCurrent(),
@@ -774,6 +844,7 @@ struct SiloWatchTogetherLobbyView: View {
     @State private var invitation = ""
     @State private var confirmsEnd = false
     @State private var confirmsPlayback = false
+    @State private var confirmsResume: SiloWatchTogetherLobby.ResumeChoice?
     @State private var creationMode = SiloWatchTogetherRoom.SelectionMode.hostPick
     @State private var proposingIn: SiloWatchTogetherLobby.SuggestionContext?
     @State private var picking: SiloWatchTogetherLobby.PickContext?
@@ -822,6 +893,9 @@ struct SiloWatchTogetherLobbyView: View {
             .sheet(item: $picking) { context in
                 SiloWatchTogetherPickSuggestionView(lobby: lobby, context: context)
             }
+            .task(id: lobby.resumeContext) {
+                if let context = lobby.resumeContext { await lobby.refreshResume(context) }
+            }
             .task(id: lobby.room?.selection) {
                 guard let selection = lobby.room?.selection else { return }
                 let label = try? await lobby.client.selectionLabel(selection)
@@ -838,6 +912,18 @@ struct SiloWatchTogetherLobbyView: View {
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text("Start the staged edition for the room.")
+            }
+            .alert("Resume Room Playback?", isPresented: Binding(
+                get: { confirmsResume != nil }, set: { if !$0 { confirmsResume = nil } }
+            ), presenting: confirmsResume) { choice in
+                Button("Resume") { lobby.startPlayback(resume: choice) }
+                Button("Cancel", role: .cancel) {}
+            } message: { choice in
+                if choice.point.unseenCount == 1 {
+                    Text("One room member hasn’t started this title.")
+                } else if choice.point.unseenCount > 1 {
+                    Text("\(choice.point.unseenCount) room members haven’t started this title.")
+                }
             }
             .alert("Remove Suggestion?", isPresented: Binding(
                 get: { removal != nil }, set: { if !$0 { removal = nil } }
@@ -979,8 +1065,16 @@ struct SiloWatchTogetherLobbyView: View {
                 .accessibilityIdentifier("silo.watchTogether.ready")
             }
             if lobby.mayStartPlayback {
-                Button("Start Room Playback", systemImage: "play.fill") { confirmsPlayback = true }
-                    .accessibilityIdentifier("silo.watchTogether.start")
+                if let choice = lobby.roomResume {
+                    let elapsed = Duration.seconds(choice.seconds).formatted(.time(pattern: .hourMinuteSecond))
+                    Button("Resume at \(elapsed)", systemImage: "play.fill") { confirmsResume = choice }
+                        .accessibilityIdentifier("silo.watchTogether.resume")
+                    Button("Start from Beginning", systemImage: "backward.end") { confirmsPlayback = true }
+                        .accessibilityIdentifier("silo.watchTogether.start")
+                } else {
+                    Button("Start Room Playback", systemImage: "play.fill") { confirmsPlayback = true }
+                        .accessibilityIdentifier("silo.watchTogether.start")
+                }
             } else if lobby.mayStopPlayback {
                 Button("Back to Lobby", systemImage: "stop.fill") { lobby.stopRoomPlayback() }
                     .accessibilityIdentifier("silo.watchTogether.stop")
