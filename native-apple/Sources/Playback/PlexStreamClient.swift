@@ -37,6 +37,10 @@ struct PlexStreamClient {
 
     func resolve(_ playback: PlaybackRequest, forceTranscoding: Bool, initialTime: Double? = nil) async throws -> PlaybackServer.Stream {
         let transcode = forceTranscoding || playback.maxStreamingBitrate != nil
+        if let selection = playback.trackSelection, !selection.plexMultipartFiles.isEmpty,
+           selection.plexEmbeddedSubtitle?.requiresTranscoding == true, (playback.maxStreamingBitrate ?? 0) <= 0 {
+            throw Self.multipartSubtitleRequiresCap
+        }
         if transcode, let selection = playback.trackSelection, !selection.plexMultipartFiles.isEmpty {
             guard selection.subtitles != .off else {
                 throw PlaybackFailure(String(localized: "Turning off subtitles for these Plex files requires Direct Play. Select Automatic subtitles and try again."))
@@ -288,6 +292,10 @@ struct PlexStreamClient {
         return try await resolveFreshPart()
     }
 
+    private static var multipartSubtitleRequiresCap: PlaybackFailure {
+        PlaybackFailure(String(localized: "These subtitles require a Plex streaming quality limit. Set Maximum Streaming Quality or choose Automatic subtitles and try again."))
+    }
+
     private static var unverifiedMultipartAudio: PlaybackFailure {
         PlaybackFailure(String(localized: "Plex could not verify the selected audio across these files. Select Automatic audio and try again."))
     }
@@ -330,16 +338,17 @@ struct PlexStreamClient {
             caption = nil
             localSubtitles = .off
         case .track(let id):
-            guard let requested = selection.plexEmbeddedSubtitle, requested.id == id, let identity = requested.embeddedIdentity,
+            guard let requested = selection.plexEmbeddedSubtitle, requested.id == id,
                   let available = PlexPreplayCaptions.splitVersion(media.parts.map {
                       (PlexPreplayFile(partID: $0.id, key: $0.key), $0.subtitles)
                   }), available.files == selection.plexMultipartFiles,
                   available.partID == selection.plexPartID, available.choices.contains(requested),
                   let id = part.id,
-                  let selected = PlexSubtitleStream.preplayCaptions(partID: id, partKey: part.key, streams: part.subtitles)?
-                      .matchingEmbedded(identity) else {
+                  let selected = PlexSubtitleStream.preplayCaptions(partID: id, partKey: part.key, streams: part.subtitles,
+                                                                   forSplit: true)?.matchingSplitTrack(requested) else {
                 throw PlaybackFailure(String(localized: "Plex could not verify the selected subtitles across these files. Select Automatic subtitles and try again."))
             }
+            guard transcode || !selected.requiresTranscoding else { throw Self.multipartSubtitleRequiresCap }
             caption = selected
             localSubtitles = .track(selected.id)
         }
@@ -470,7 +479,7 @@ struct PlexStreamClient {
         let part = media.parts[index]
         let split = !splitFiles.isEmpty
         let verifiedSplitDraft = localSubtitle == nil || caption.map {
-            $0.embeddedIdentity != nil && localSubtitle == .track($0.id)
+            $0.splitIdentity != nil && localSubtitle == .track($0.id)
         } == true
         guard media.parts.count == 1 || (split && verifiedSplitDraft),
               let sourceID = media.sourceID, let partID = part.id, partID > 0,
@@ -520,7 +529,7 @@ struct PlexStreamClient {
         }
         if let caption {
             guard PlexSubtitleStream.preplayEmbeddedChoice(id: caption.id, partKey: updated.key,
-                                                           streams: updated.subtitles) == caption else { throw failure }
+                                                           streams: updated.subtitles, forSplit: split) == caption else { throw failure }
         } else if case .track(let subtitleID) = localSubtitle {
             guard PlexSubtitleStream.preplayTrack(id: subtitleID, streams: updated.subtitles)
                     == PlexSubtitleStream.preplayTrack(id: subtitleID, streams: part.subtitles) else { throw failure }

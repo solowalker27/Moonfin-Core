@@ -140,7 +140,8 @@ struct NativePremiereMediaSections<Version: View>: View {
                                                : choice.title
                                            return .init(id: choice.id, title: title)
                                        } ?? [],
-                                       selection: trackSelection, accessibilityPrefix: "detail.premiere")
+                                       selection: trackSelection, accessibilityPrefix: "detail.premiere",
+                                       offersSubtitleOff: details.plexPreplayCaptions?.offersOff ?? true)
         } else if let trackSelection, let details {
             NativePlaybackTrackPickers(audio: details.audio.map { .init(id: $0.id, title: trackDescription($0).title) },
                                        subtitles: details.subtitles.map { .init(id: $0.id, title: trackDescription($0).title) },
@@ -219,6 +220,7 @@ struct NativePlaybackTrackPickers: View {
     let subtitles: [Choice]
     @Binding var selection: PlaybackTrackSelection
     let accessibilityPrefix: String
+    var offersSubtitleOff = true
     @Environment(\.locale) private var locale
 
     var body: some View {
@@ -237,7 +239,7 @@ struct NativePlaybackTrackPickers: View {
         if !subtitles.isEmpty {
             Picker("Subtitles", selection: $selection.subtitles) {
                 Text("Automatic").tag(PlaybackSubtitleChoice.automatic)
-                Text("Off").tag(PlaybackSubtitleChoice.off)
+                if offersSubtitleOff { Text("Off").tag(PlaybackSubtitleChoice.off) }
                 ForEach(subtitles) { track in
                     Text(choiceName(track, among: subtitles)).tag(PlaybackSubtitleChoice.track(track.id))
                 }
