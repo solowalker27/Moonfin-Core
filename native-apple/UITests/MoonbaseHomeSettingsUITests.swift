@@ -24,15 +24,7 @@ final class MoonbaseHomeSettingsUITests: XCTestCase {
             control.tap()
         }
 
-        for (field, text) in [(app.textFields["login.address"], address), (app.textFields["login.username"], "viewer")] {
-            tap(field, scroll: true)
-            let focused = app.textFields.matching(NSPredicate(format: "identifier == %@ AND hasKeyboardFocus == true", field.identifier))
-                .firstMatch
-            if !focused.waitForExistence(timeout: 3) { tap(field) }
-            XCTAssertTrue(focused.waitForExistence(timeout: 5), app.debugDescription)
-            field.typeText(text)
-        }
-        tap(app.buttons["login.signIn"], scroll: true)
+        signIn(to: address, in: app)
         tap(app.tabBars.buttons["Settings"].firstMatch)
         let search = app.searchFields.firstMatch
         tap(search)
@@ -120,12 +112,7 @@ final class MoonbaseHomeSettingsUITests: XCTestCase {
             return try JSONDecoder().decode([String: Int].self, from: data)["writes"] ?? 0
         }
 
-        for (field, value) in [(app.textFields["login.address"], address),
-                               (app.textFields["login.username"], "viewer")] {
-            tap(field, scrolling: true)
-            field.typeText(value)
-        }
-        tap(app.buttons["login.signIn"], scrolling: true)
+        signIn(to: address, in: app)
         tap(app.buttons["home.options"])
         tap(app.buttons["Edit Home"])
         tap(app.buttons["home.external-rows.manage"], scrolling: true)
@@ -206,12 +193,7 @@ final class MoonbaseHomeSettingsUITests: XCTestCase {
             }
         }
 
-        for (field, value) in [(app.textFields["login.address"], address),
-                               (app.textFields["login.username"], "viewer")] {
-            tap(field, scrolling: true)
-            field.typeText(value)
-        }
-        tap(app.buttons["login.signIn"], scrolling: true)
+        signIn(to: address, in: app)
         let network = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Allow"].firstMatch
         if network.exists { network.tap() }
         tap(app.buttons["home.options"])
@@ -280,34 +262,7 @@ final class MoonbaseHomeSettingsUITests: XCTestCase {
             element.tap()
         }
 
-        func tapLoginControl(_ element: XCUIElement) {
-            let screen = app.frame
-            let origin = app.coordinate(withNormalizedOffset: .zero)
-            for _ in 0..<24 {
-                let keyboard = app.keyboards.firstMatch
-                let bottom = keyboard.exists ? keyboard.frame.minY - 12 : screen.maxY - 50
-                let top = screen.minY + 180
-                let frame = element.exists ? element.frame : .null
-                if !frame.isNull, frame.midY >= top, frame.midY <= bottom, element.isHittable {
-                    element.tap()
-                    return
-                }
-                let upper = origin.withOffset(CGVector(dx: screen.width * 0.62, dy: top + 16 - screen.minY))
-                let lower = origin.withOffset(CGVector(dx: screen.width * 0.62, dy: bottom - 16 - screen.minY))
-                if !frame.isNull, frame.midY < top {
-                    upper.press(forDuration: 0.05, thenDragTo: lower)
-                } else {
-                    lower.press(forDuration: 0.05, thenDragTo: upper)
-                }
-            }
-            XCTFail("Could not reach \(element) in the login form.\n\(app.debugDescription)")
-        }
-
-        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], "viewer")] {
-            tapLoginControl(field)
-            field.typeText(value)
-        }
-        tapLoginControl(app.buttons["login.signIn"])
+        signIn(to: address, in: app)
         tap(app.buttons["home.options"])
         tap(app.buttons["Edit Home"])
         tap(app.buttons["home.external-rows.manage"], scrolling: true)
@@ -387,6 +342,44 @@ final class MoonbaseHomeSettingsUITests: XCTestCase {
             try await Task.sleep(for: .milliseconds(250))
         }
         throw NSError(domain: "Seasonal Home settings fixture", code: 1)
+    }
+
+    @MainActor
+    private func signIn(to address: String, in app: XCUIApplication) {
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], "viewer")] {
+            tapLoginControl(field, in: app)
+            let focused = app.textFields.matching(
+                NSPredicate(format: "identifier == %@ AND hasKeyboardFocus == true", field.identifier)
+            ).firstMatch
+            if !focused.waitForExistence(timeout: 3) { tapLoginControl(field, in: app) }
+            XCTAssertTrue(focused.waitForExistence(timeout: 5), app.debugDescription)
+            field.typeText(value)
+        }
+        tapLoginControl(app.buttons["login.signIn"], in: app)
+    }
+
+    @MainActor
+    private func tapLoginControl(_ element: XCUIElement, in app: XCUIApplication) {
+        let screen = app.frame
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        for _ in 0..<24 {
+            let keyboard = app.keyboards.firstMatch
+            let bottom = keyboard.exists ? keyboard.frame.minY - 12 : screen.maxY - 50
+            let top = screen.minY + 180
+            let frame = element.exists ? element.frame : .null
+            if !frame.isNull, frame.midY >= top, frame.midY <= bottom, element.isHittable {
+                element.tap()
+                return
+            }
+            let upper = origin.withOffset(CGVector(dx: screen.width * 0.62, dy: top + 16 - screen.minY))
+            let lower = origin.withOffset(CGVector(dx: screen.width * 0.62, dy: bottom - 16 - screen.minY))
+            if !frame.isNull, frame.midY < top {
+                upper.press(forDuration: 0.05, thenDragTo: lower)
+            } else {
+                lower.press(forDuration: 0.05, thenDragTo: upper)
+            }
+        }
+        XCTFail("Could not reach \(element) in the login form.\n\(app.debugDescription)")
     }
 }
 #endif
