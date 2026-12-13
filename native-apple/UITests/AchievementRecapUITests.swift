@@ -42,6 +42,8 @@ final class AchievementFriendsUITests: XCTestCase {
         var friendRemovals: [String]
         var privacyReads: [String]
         var privacyPosts: [String]
+        var blockReads: [String]
+        var blockWrites: [String]
         var writes: [String]
     }
 
@@ -85,6 +87,68 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertEqual(updated.friendAccepts, ["POST /Plugins/AchievementBadges/users/viewer/friends/margaret/accept"])
         XCTAssertEqual(updated.friendReads, Array(repeating: "GET /Plugins/AchievementBadges/users/viewer/friends", count: 2))
         XCTAssertTrue(updated.writes.isEmpty)
+    }
+
+    // Flutter's friend card confirms blocking. Its privacy page can then
+    // reverse it without exposing blocked users omitted by the plugin directory.
+    func testFriendCardBlocksAndPrivacyUnblocksWithoutRevealingHiddenAccounts() async throws {
+        let root = try fixture("BLOCKING")
+        let app = openAchievements(at: root.absoluteString)
+        try openFriends(in: app)
+        let graceID = String(repeating: "d", count: 32)
+        let hiddenID = String(repeating: "8", count: 32)
+        let prefix = "/Plugins/AchievementBadges/users/viewer/block/"
+        try openCard("Grace", id: graceID, in: app)
+        let block = app.buttons["achievements.friendCard.block"].firstMatch
+        reveal(block, in: app)
+        try XCTUnwrap(block.isHittable ? block : nil, "Missing Block control").tap()
+        let blockPrompt = app.alerts["Block Grace?"]
+        XCTAssertTrue(blockPrompt.waitForExistence(timeout: 6))
+        blockPrompt.buttons["Cancel"].tap()
+        let cancelledBlock = try await receipt(at: root)
+        XCTAssertTrue(cancelledBlock.blockWrites.isEmpty)
+        block.tap()
+        blockPrompt.buttons["Block"].tap()
+        XCTAssertTrue(app.buttons["achievements.friendCard.unblock"].waitForExistence(timeout: 8))
+        back("Friends", in: app)
+        XCTAssertTrue(app.buttons["achievements.friends.card." + graceID].exists)
+        try openPrivacy(in: app)
+        let blocked = app.buttons["achievements.friends.blocked"].firstMatch
+        reveal(blocked, in: app)
+        try XCTUnwrap(blocked.isHittable ? blocked : nil, "Missing Blocked Users destination").tap()
+        XCTAssertTrue(app.navigationBars["Blocked users"].waitForExistence(timeout: 8), app.debugDescription)
+        let grace = unblockRow("Grace", in: app)
+        let hidden = unblockRow("Blocked account", in: app)
+        XCTAssertTrue(grace.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(hidden.exists)
+        XCTAssertFalse(app.staticTexts["Hidden Profile"].exists)
+        XCTAssertFalse(app.debugDescription.contains(hiddenID))
+        grace.tap()
+        let gracePrompt = app.alerts["Unblock Grace?"]
+        XCTAssertTrue(gracePrompt.waitForExistence(timeout: 6))
+        gracePrompt.buttons["Cancel"].tap()
+        let cancelledUnblock = try await receipt(at: root)
+        XCTAssertEqual(cancelledUnblock.blockWrites, ["POST " + prefix + graceID])
+        grace.tap()
+        gracePrompt.buttons["Unblock"].tap()
+        XCTAssertTrue(grace.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(hidden.exists)
+        hidden.tap()
+        let hiddenPrompt = app.alerts["Unblock this account?"]
+        XCTAssertTrue(hiddenPrompt.waitForExistence(timeout: 6))
+        XCTAssertFalse(hiddenPrompt.debugDescription.contains(hiddenID))
+        hiddenPrompt.buttons["Unblock"].tap()
+        XCTAssertTrue(app.staticTexts["No Blocked Users"].waitForExistence(timeout: 8))
+
+        let verified = try await receipt(at: root)
+        XCTAssertEqual(verified.blockWrites, ["POST " + prefix + graceID, "DELETE " + prefix + graceID, "DELETE " + prefix + hiddenID])
+        XCTAssertTrue(verified.blockReads.allSatisfy { $0 == "GET /Plugins/AchievementBadges/users/viewer/blocked" })
+        XCTAssertGreaterThanOrEqual(verified.blockReads.count, 8)
+        XCTAssertTrue(verified.directoryReads.allSatisfy { $0 == "GET /Plugins/AchievementBadges/users/viewer/directory" })
+        XCTAssertTrue(verified.genericUserReads.isEmpty)
+        XCTAssertTrue(verified.privacyPosts.isEmpty)
+        XCTAssertTrue(verified.friendRemovals.isEmpty)
+        XCTAssertTrue(verified.writes.isEmpty)
     }
 
     // The Flutter Friends privacy screen reads and edits the profile's
@@ -409,6 +473,11 @@ final class AchievementFriendsUITests: XCTestCase {
         reveal(link, in: app)
         try XCTUnwrap(link.isHittable ? link : nil, "Missing Friends link", file: file, line: line).tap()
         XCTAssertTrue(app.navigationBars["Friends"].waitForExistence(timeout: 8), file: file, line: line)
+    }
+
+    private func unblockRow(_ name: String, in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@",
+                                        "achievements.friends.blocked.unblock", name)).firstMatch
     }
 
     private func openPrivacy(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) throws {

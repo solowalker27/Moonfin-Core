@@ -35,6 +35,7 @@ struct AchievementFriendCardView: View {
     @State private var loadingMedia = false
     @State private var mediaUnavailable = false
     @State private var removal: AchievementFriendRemoval?
+    @State private var blockChange: AchievementBlockChange?
 
     var body: some View {
         Group {
@@ -49,8 +50,12 @@ struct AchievementFriendCardView: View {
         .onAppear { open = true }
         .onDisappear { open = false }
         .task(id: currentFriend?.person.userID) { await load() }
+        .task(id: currentFriend?.person.userID) { await loadBlocked() }
         .alert("Couldn’t Open Title", isPresented: $mediaUnavailable) { Button("OK", role: .cancel) {} }
         .friendRemovalAlert($removal) { removal in Task { await remove(removal) } }
+        .friendBlockAlert($blockChange) { action in
+            Task { _ = await friends.updateBlock(action, client: client, configuration: configuration, whileCurrent: { isCurrent }) }
+        }
     }
 
     private var currentFriend: AchievementFriend? {
@@ -97,6 +102,31 @@ struct AchievementFriendCardView: View {
                     Button("Remove friend", role: .destructive) { removal = action }
                         .disabled(!friends.canRemove(action, configuration: configuration))
                         .accessibilityIdentifier("achievements.friendCard.remove")
+                }
+            }
+            if let blocked = friends.blocked, AchievementDirectoryPerson.isValid(friend.person.userID) {
+                let action: AchievementBlockChange = blocked.contains(friend.id)
+                    ? .unblock(id: friend.person.userID, name: friend.person.name) : .block(friend.person)
+                Section {
+                    Button(role: action.blocks ? .destructive : nil) { blockChange = action } label: { action.buttonTitle }
+                        .disabled(!friends.canUpdateBlock(action, configuration: configuration))
+                        .accessibilityIdentifier(action.blocks ? "achievements.friendCard.block" : "achievements.friendCard.unblock")
+                }
+            }
+            if friends.isChangingBlock {
+                ProgressView("Updating Blocked Users")
+            } else if friends.needsBlockRefresh {
+                Section {
+                    Text("Moonfin couldn’t confirm the change. Refresh blocked users to check its status.")
+                    Button("Try Again") { Task { await loadBlocked() } }
+                }
+            }
+            if friends.privacy.needsRefresh, friends.blocked != nil {
+                Section {
+                    Text("Refresh your Friends privacy settings before changing who’s blocked.")
+                    Button("Refresh Privacy") {
+                        Task { await friends.privacy.load(client: client, configuration: configuration, whileCurrent: { isCurrent }) }
+                    }
                 }
             }
             if friends.isRemoving {
@@ -168,6 +198,11 @@ struct AchievementFriendCardView: View {
     private func refreshFriends() async {
         await friends.load(client: client, configuration: configuration, whileCurrent: { isCurrent })
         if isCurrent, currentFriend == nil { dismiss() }
+    }
+
+    private func loadBlocked() async {
+        guard currentFriend != nil else { return }
+        await friends.loadBlocked(client: client, configuration: configuration, whileCurrent: { isCurrent })
     }
 
     private func openMedia(_ id: String) async {

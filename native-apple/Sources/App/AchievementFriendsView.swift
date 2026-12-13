@@ -5,11 +5,15 @@ import SwiftUI
 final class AchievementFriendsState {
     let privacy = AchievementFriendPrivacyState()
     private(set) var list: AchievementFriendsList?
-    private enum Mutation { case accepting, sending, removing }
+    private(set) var blocked: AchievementBlockedUsers?
+    private(set) var needsBlockRefresh = false
+    private var blockLoadID: UUID?
+    private enum Mutation { case accepting, sending, removing, changingBlock, savingPrivacy }
     private var mutation: Mutation?
     var isAccepting: Bool { mutation == .accepting }
     var isSending: Bool { mutation == .sending }
     var isRemoving: Bool { mutation == .removing }
+    var isChangingBlock: Bool { mutation == .changingBlock }
     var isUpdating: Bool { mutation != nil }
     private(set) var needsRefresh = false
     private var loadID: UUID?
@@ -44,6 +48,61 @@ final class AchievementFriendsState {
               !updated.incoming.contains(where: { $0.id == person.id }) else { return }
         list = updated
         needsRefresh = false
+    }
+
+    func loadBlocked(client: AchievementsClient, configuration: AchievementConfiguration, whileCurrent: () -> Bool) async {
+        guard configuration.showsFriends, whileCurrent(), !Task.isCancelled, !isChangingBlock else { return }
+        let id = UUID()
+        blockLoadID = id
+        let latest = await client.blockedUsers()
+        guard blockLoadID == id, whileCurrent(), !Task.isCancelled else { return }
+        if let latest { blocked = latest }
+        needsBlockRefresh = latest == nil && blocked != nil
+    }
+
+    func canUpdateBlock(_ change: AchievementBlockChange, configuration: AchievementConfiguration) -> Bool {
+        guard configuration.showsFriends, !isUpdating, !privacy.needsRefresh, !needsBlockRefresh, let blocked,
+              AchievementDirectoryPerson.isValid(change.id), blocked.contains(change.id) != change.blocks else { return false }
+        if case .block(let person) = change { return list?.friends.contains { $0.person == person } == true }
+        return true
+    }
+
+    func updateBlock(_ change: AchievementBlockChange, client: AchievementsClient, configuration: AchievementConfiguration,
+                     whileCurrent: () -> Bool) async -> Bool {
+        guard whileCurrent(), !Task.isCancelled, canUpdateBlock(change, configuration: configuration) else { return false }
+        mutation = .changingBlock
+        blockLoadID = nil
+        loadID = nil
+        defer { mutation = nil }
+        if case .block(let person) = change {
+            guard let currentFriends = await client.friends(simpleMode: configuration.friendsAreSimple),
+                  whileCurrent(), !Task.isCancelled else { return false }
+            list = currentFriends
+            guard currentFriends.friends.contains(where: { $0.person == person }) else { return false }
+        }
+        let latest = await client.blockedUsers()
+        guard whileCurrent(), !Task.isCancelled else { return false }
+        guard let latest else {
+            needsBlockRefresh = true
+            return false
+        }
+        blocked = latest
+        guard latest.contains(change.id) != change.blocks else { return false }
+        needsBlockRefresh = true
+        guard await client.updateBlock(change), whileCurrent(), !Task.isCancelled,
+              let updated = await client.blockedUsers(), whileCurrent(), !Task.isCancelled,
+              updated.contains(change.id) == change.blocks else { return false }
+        blocked = updated
+        needsBlockRefresh = false
+        return true
+    }
+
+    func changePrivacy(_ option: AchievementFriendPrivacy.Option, to enabled: Bool, client: AchievementsClient,
+                       configuration: AchievementConfiguration, whileCurrent: () -> Bool) async {
+        guard !isUpdating, !needsBlockRefresh else { return }
+        mutation = .savingPrivacy
+        defer { mutation = nil }
+        await privacy.set(option, to: enabled, client: client, configuration: configuration, whileCurrent: whileCurrent)
     }
 
     func canRemove(_ removal: AchievementFriendRemoval, configuration: AchievementConfiguration) -> Bool {
@@ -242,7 +301,7 @@ struct AchievementFriendsView: View {
             Section {
                 NavigationLink {
                     AchievementFriendPrivacyView(client: client, configuration: configuration,
-                                                 profileScope: profileScope, state: state.privacy)
+                                                 profileScope: profileScope, friends: state)
                 } label: {
                     Label("Privacy", systemImage: "lock.shield")
                 }

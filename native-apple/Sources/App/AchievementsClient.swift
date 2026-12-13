@@ -30,6 +30,7 @@ struct AchievementsClient: Sendable {
         case publicConfig, loginPing, summary, rank, badges, quests, completion, leaderboard, records, watchClock, serverStats
         case chase(String), recap(AchievementRecapPeriod), rerollQuests(AchievementQuestPeriod)
         case friendPrivacy, saveFriendPrivacy(Data)
+        case blockedUsers, blockUser(String), unblockUser(String)
         case friends, acceptFriend(String), friendDirectory, sendFriend(String), friendCard(String), removeFriend(String)
         case shopCatalog, powerUpInventory, purchasePowerUp(String), activatePowerUp(AchievementPowerUp)
     }
@@ -72,6 +73,14 @@ struct AchievementsClient: Sendable {
         case .watchClock: path = user + ["watch-clock"]
         case .serverStats: path = root + ["server", "stats"]
         case .friends: path = user + ["friends"]
+        case .blockedUsers: path = user + ["blocked"]
+        case .blockUser(let id), .unblockUser(let id):
+            guard AchievementDirectoryPerson.isValid(id),
+                  AchievementFriendRequest.key(for: id) != AchievementFriendRequest.key(for: session.userID) else {
+                throw MediaServerError.invalidURL
+            }
+            path = user + ["block", id]
+            if case .blockUser = endpoint { method = "POST" } else { method = "DELETE" }
         case .friendPrivacy: path = user + ["preferences"]
         case .saveFriendPrivacy(let document):
             path = user + ["preferences"]
@@ -152,6 +161,14 @@ struct AchievementsClient: Sendable {
               let item = try? await server.item(id), !Task.isCancelled,
               AchievementFriendRequest.key(for: item.id) == AchievementFriendRequest.key(for: id) else { return nil }
         return item
+    }
+
+    func blockedUsers() async -> AchievementBlockedUsers? {
+        await read(.blockedUsers, as: AchievementBlockedUsers.self)?.excluding(server.session.userID)
+    }
+
+    func updateBlock(_ change: AchievementBlockChange) async -> Bool {
+        await friendWrite(change.blocks ? .blockUser(change.id) : .unblockUser(change.id))
     }
 
     func friendPrivacy() async -> AchievementFriendPrivacy? {

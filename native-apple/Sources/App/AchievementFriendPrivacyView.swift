@@ -96,7 +96,8 @@ struct AchievementFriendPrivacyView: View {
     let client: AchievementsClient
     let configuration: AchievementConfiguration
     let profileScope: AchievementProfileScope
-    let state: AchievementFriendPrivacyState
+    let friends: AchievementFriendsState
+    private var state: AchievementFriendPrivacyState { friends.privacy }
     @Environment(Accounts.self) private var accounts
 
     var body: some View {
@@ -110,6 +111,7 @@ struct AchievementFriendPrivacyView: View {
                     Label("Friends Privacy Unavailable", systemImage: "lock.shield")
                 } actions: {
                     Button("Try Again") { Task { await load() } }
+                    blockedUsersLink
                 }
             } else {
                 ProgressView("Loading Friends Privacy")
@@ -127,13 +129,16 @@ struct AchievementFriendPrivacyView: View {
                 ForEach(AchievementFriendPrivacy.Option.allCases) { option in
                     if let value = privacy[option] {
                         Toggle(isOn: binding(for: option, currentValue: value)) { option.label }
-                            .disabled(state.isSaving || state.needsRefresh)
+                            .disabled(friends.isUpdating || friends.needsBlockRefresh || state.needsRefresh)
                             .accessibilityIdentifier("achievements.friends.privacy.\(option.rawValue)")
                     }
                 }
             }
+            Section { blockedUsersLink }
             if state.isSaving {
                 ProgressView("Saving Friends Privacy")
+            } else if friends.needsBlockRefresh {
+                Text("Refresh blocked users before changing your Friends privacy settings.")
             } else if state.needsRefresh {
                 Section {
                     Text("Moonfin couldn’t confirm your privacy settings. Refresh to check what Jellyfin saved.")
@@ -144,11 +149,23 @@ struct AchievementFriendPrivacyView: View {
         .refreshable { await load() }
     }
 
+    private var blockedUsersLink: some View {
+        NavigationLink {
+            AchievementBlockedUsersView(client: client, configuration: configuration, profileScope: profileScope, friends: friends)
+        } label: {
+            Label("Blocked users", systemImage: "hand.raised.slash")
+        }
+        .accessibilityIdentifier("achievements.friends.blocked")
+    }
+
     private func binding(for option: AchievementFriendPrivacy.Option, currentValue: Bool) -> Binding<Bool> {
         Binding {
             state.privacy?[option] ?? currentValue
         } set: { enabled in
-            Task { await state.set(option, to: enabled, client: client, configuration: configuration, whileCurrent: { allowsProfile }) }
+            Task {
+                await friends.changePrivacy(option, to: enabled, client: client, configuration: configuration,
+                                            whileCurrent: { allowsProfile })
+            }
         }
     }
 

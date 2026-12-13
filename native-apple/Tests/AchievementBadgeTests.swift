@@ -540,6 +540,104 @@ final class AchievementBadgeTests: XCTestCase {
         XCTAssertEqual(paths, ["/media/Plugins/AchievementBadges/users/user1/preferences"])
     }
 
+    @MainActor
+    func testBlockAndUnblockUseOnlyOwnedRoutesAndVerifyTheBlockedList() async throws {
+        let config = try decode(AchievementConfiguration.self, "{}")
+        let fixture = BlockTransport()
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { try await fixture.reply(to: $0) }
+        let state = AchievementFriendsState()
+        await state.load(client: jellyfin, configuration: config, whileCurrent: { true })
+        await state.loadBlocked(client: jellyfin, configuration: config, whileCurrent: { true })
+        let grace = try XCTUnwrap(state.list?.friends.first?.person)
+        let hiddenID = String(repeating: "8", count: 32)
+        XCTAssertEqual(state.blocked?.ids, [hiddenID])
+        let blocked = await state.updateBlock(.block(grace), client: jellyfin, configuration: config, whileCurrent: { true })
+        XCTAssertTrue(blocked)
+        XCTAssertTrue(state.blocked?.contains(grace.id) ?? false)
+        XCTAssertTrue(state.list?.friends.contains { $0.person == grace } ?? false)
+        let unblocked = await state.updateBlock(.unblock(id: grace.userID, name: grace.name), client: jellyfin,
+                                                configuration: config, whileCurrent: { true })
+        XCTAssertTrue(unblocked)
+        XCTAssertEqual(state.blocked?.ids, [hiddenID])
+        let observed = await fixture.routes
+        XCTAssertEqual(observed, ["GET friends", "GET blocked", "GET friends", "GET blocked", "POST block", "GET blocked",
+                                  "GET blocked", "DELETE block", "GET blocked"])
+        XCTAssertThrowsError(try client(.emby).request(.blockedUsers))
+        XCTAssertThrowsError(try client(.jellyfin, token: "").request(.blockUser(grace.id)))
+        XCTAssertThrowsError(try client(.jellyfin, userID: grace.id).request(.unblockUser(grace.userID)))
+        XCTAssertThrowsError(try client(.jellyfin).request(.blockUser("../another-user")))
+    }
+
+    @MainActor
+    func testBlockAvoidsAFormerFriendAndRequiresAConfirmedServerReadback() async throws {
+        let config = try decode(AchievementConfiguration.self, "{}")
+        for mode in [BlockTransport.Mode.changed, .unconfirmed] {
+            let fixture = BlockTransport(mode: mode)
+            var jellyfin = client(.jellyfin)
+            jellyfin.transport = { try await fixture.reply(to: $0) }
+            let state = AchievementFriendsState()
+            await state.load(client: jellyfin, configuration: config, whileCurrent: { true })
+            await state.loadBlocked(client: jellyfin, configuration: config, whileCurrent: { true })
+            let grace = try XCTUnwrap(state.list?.friends.first?.person)
+            let applied = await state.updateBlock(.block(grace), client: jellyfin, configuration: config, whileCurrent: { true })
+            XCTAssertFalse(applied)
+            XCTAssertFalse(state.blocked?.contains(grace.id) ?? true)
+            XCTAssertEqual(state.needsBlockRefresh, mode == .unconfirmed)
+            let observed = await fixture.routes
+            XCTAssertEqual(observed.contains("POST block"), mode == .unconfirmed)
+        }
+    }
+
+    @MainActor
+    func testBlockLockPreventsCompetingPreferenceSaveAndRetiredProfileWrite() async throws {
+        let config = try decode(AchievementConfiguration.self, "{}")
+        let fixture = BlockTransport()
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { try await fixture.reply(to: $0) }
+        let state = AchievementFriendsState()
+        await state.load(client: jellyfin, configuration: config, whileCurrent: { true })
+        await state.loadBlocked(client: jellyfin, configuration: config, whileCurrent: { true })
+        await state.privacy.load(client: jellyfin, configuration: config, whileCurrent: { true })
+        XCTAssertEqual(state.privacy.privacy?[.appearOffline], false)
+        let grace = try XCTUnwrap(state.list?.friends.first?.person)
+        let started = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Data>.makeStream()
+        let requests = StatsReads()
+        jellyfin.transport = { request in
+            await requests.record(request)
+            XCTAssertEqual(request.httpMethod, "GET")
+            if request.url?.lastPathComponent == "blocked" {
+                started.continuation.yield(())
+                return await release.stream.first { _ in true } ?? Data()
+            }
+            return Data(Self.blockFriendsJSON.utf8)
+        }
+        let current = jellyfin
+        var active = true
+        let pending = Task {
+            await state.updateBlock(.block(grace), client: current, configuration: config, whileCurrent: { active })
+        }
+        for await _ in started.stream { break }
+        XCTAssertTrue(state.isChangingBlock)
+        await state.changePrivacy(.appearOffline, to: true, client: current, configuration: config, whileCurrent: { true })
+        let duplicate = await state.updateBlock(.block(grace), client: current, configuration: config, whileCurrent: { true })
+        XCTAssertFalse(duplicate)
+        active = false
+        release.continuation.yield(Data(#"{"Blocked":[]}"#.utf8))
+        release.continuation.finish()
+        started.continuation.finish()
+        let applied = await pending.value
+        XCTAssertFalse(applied)
+        let paths = await requests.drain()
+        XCTAssertEqual(paths.map { $0.split(separator: "/").last.map(String.init) ?? "" }, ["friends", "blocked"])
+    }
+
+    fileprivate static let blockFriendsJSON = """
+        {"Friends":[{"UserId":"dddddddddddddddddddddddddddddddd","UserName":"Grace","Online":true}],
+         "Incoming":[],"Outgoing":[],"SimpleMode":false}
+        """
+
     fileprivate static let removalListJSON = """
         {"Friends":[{"UserId":"grace","UserName":"Grace","Online":true},
                     {"UserId":"unrelated","UserName":"Unrelated","Online":false}],
@@ -1519,5 +1617,46 @@ private actor PrivacyTransport {
             preferences["RankLayout"] = ["Refreshed", NSNull()]
         }
         return try JSONSerialization.data(withJSONObject: preferences)
+    }
+}
+
+private actor BlockTransport {
+    enum Mode { case applied, changed, unconfirmed }
+    let mode: Mode
+    private(set) var routes: [String] = []
+    private var ids = [String(repeating: "8", count: 32)]
+    private var friendReads = 0
+
+    init(mode: Mode = .applied) { self.mode = mode }
+
+    func reply(to request: URLRequest) throws -> Data {
+        let method = try XCTUnwrap(request.httpMethod)
+        let path = try XCTUnwrap(request.url?.path)
+        XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+        XCTAssertNil(request.url?.query)
+        XCTAssertNil(request.httpBody)
+        switch (method, path) {
+        case ("GET", "/media/Plugins/AchievementBadges/users/user1/friends"):
+            routes.append("GET friends")
+            friendReads += 1
+            if mode == .changed, friendReads > 1 {
+                return Data(#"{"Friends":[],"Incoming":[],"Outgoing":[]}"#.utf8)
+            }
+            return Data(AchievementBadgeTests.blockFriendsJSON.utf8)
+        case ("GET", "/media/Plugins/AchievementBadges/users/user1/blocked"):
+            routes.append("GET blocked")
+            return try JSONSerialization.data(withJSONObject: ["Blocked": ids])
+        case ("GET", "/media/Plugins/AchievementBadges/users/user1/preferences"):
+            routes.append("GET preferences")
+            return Data(#"{"AppearOffline":false,"HideNowPlaying":false,"HideLastWatched":false}"#.utf8)
+        default:
+            let grace = String(repeating: "d", count: 32)
+            routes.append("\(method) block")
+            XCTAssertEqual(path, "/media/Plugins/AchievementBadges/users/user1/block/\(grace)")
+            XCTAssertTrue(method == "POST" || method == "DELETE")
+            if mode == .applied, method == "POST" { ids.append(grace) }
+            if mode == .applied, method == "DELETE" { ids.removeAll { $0 == grace } }
+            return Data(#"{"Success":true}"#.utf8)
+        }
     }
 }

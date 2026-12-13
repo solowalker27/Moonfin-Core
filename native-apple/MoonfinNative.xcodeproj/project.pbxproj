@@ -541,6 +541,7 @@
 		607A9062A9D20BF5FB949E01 /* LibraryDirectionalSortOrdering.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97308AFEDF4BA57EBDC6897D /* LibraryDirectionalSortOrdering.swift */; };
 		6084AAFD560A4286EA1FB1EE /* AudiobookTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A854B8FA1F2E900D09CDC6FC /* AudiobookTransport.swift */; };
 		60A39BEBC871B46651AB804E /* NativeMediaBarRatingSourceEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 032E4E43B159BB093CD53234 /* NativeMediaBarRatingSourceEditor.swift */; };
+		30807149E3A48FEA397A8211 /* AchievementBlockedUsersView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7AE45FA6134FEE9DF2D6B24 /* AchievementBlockedUsersView.swift */; };
 		60D18031597FF93FBADE994C /* AchievementFriendPrivacyView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0077302F29D346CF0D80A526 /* AchievementFriendPrivacyView.swift */; };
 		60EBA1E069A43ED144C5E0F5 /* NativeMediaTracks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51FA77C8581AD2D10CB33EF6 /* NativeMediaTracks.swift */; };
 		60FD350AE5665615AD14ED3C /* LiveTVChannelPickerUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAB78B3BCBF0119D683B6B6D /* LiveTVChannelPickerUITests.swift */; };
@@ -1016,6 +1017,7 @@
 		B47A42C5CCE22712ECB38769 /* AetherCompatibilityPlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D05804FCA81DCE9B2FD0574 /* AetherCompatibilityPlayback.swift */; };
 		B4D5A54847162BB1FD6D4FE1 /* PlaybackMarkerSettingsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4019532C1824386CA43C98EF /* PlaybackMarkerSettingsUITests.swift */; };
 		B4FD8DCB779BFBB4F322CB0A /* TitleStudioLinks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9AE033670D94859AC28BB2A1 /* TitleStudioLinks.swift */; };
+		BF0F891F16A58A84AB9C8A6D /* AchievementBlockedUsersView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7AE45FA6134FEE9DF2D6B24 /* AchievementBlockedUsersView.swift */; };
 		B51BE04618DDD338D01C5077 /* AchievementFriendPrivacyView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0077302F29D346CF0D80A526 /* AchievementFriendPrivacyView.swift */; };
 		B649825EC886D088C362F7E8 /* MoonbaseCompleteShowingUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7A9C804CB3E21500CFF0034 /* MoonbaseCompleteShowingUITests.swift */; };
 		B65D31DE1D09CE8042F04B6B /* ScreensaverArtworkClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = E77444BD953D66419BAC1006 /* ScreensaverArtworkClient.swift */; };
@@ -1445,6 +1447,7 @@
 		003DD701AC48439908F0FD8A /* GenreBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GenreBrowser.swift; sourceTree = "<group>"; };
 		004D928359DF41AB219990B5 /* AdministrationPluginRepositoriesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdministrationPluginRepositoriesView.swift; sourceTree = "<group>"; };
 		006AEC88DF3A5C59D68E746D /* NativeMediaTrackUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeMediaTrackUITests.swift; sourceTree = "<group>"; };
+		C7AE45FA6134FEE9DF2D6B24 /* AchievementBlockedUsersView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AchievementBlockedUsersView.swift; sourceTree = "<group>"; };
 		0077302F29D346CF0D80A526 /* AchievementFriendPrivacyView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AchievementFriendPrivacyView.swift; sourceTree = "<group>"; };
 		016860180EDC9F58AE0A3E54 /* NativeThemeTypographyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeThemeTypographyTests.swift; sourceTree = "<group>"; };
 		021E979CF1C9E543DA16932B /* PlaybackInformationUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackInformationUITests.swift; sourceTree = "<group>"; };
@@ -3040,6 +3043,7 @@
 				957F030DDA453B1D481A272B /* AchievementBadgeModels.swift */,
 				1069BBB2706DB27DFB5822B6 /* AchievementFindPeopleView.swift */,
 				8B7B349D75DA7E050B9DBC6D /* AchievementFriendCardView.swift */,
+				C7AE45FA6134FEE9DF2D6B24 /* AchievementBlockedUsersView.swift */,
 				0077302F29D346CF0D80A526 /* AchievementFriendPrivacyView.swift */,
 				152A8A29815AD367B80F1CBA /* AchievementFriendsView.swift */,
 				6A6E016D2E935051DBC17B6A /* AchievementsClient.swift */,
@@ -3840,6 +3844,7 @@
 				89D0D967BE4A5A66FB58CF48 /* AchievementBadgeModels.swift in Sources */,
 				3C9C5D68CC77AB4EC7AFA6E9 /* AchievementFindPeopleView.swift in Sources */,
 				EA49C7ADB7D57E2237371A58 /* AchievementFriendCardView.swift in Sources */,
+				30807149E3A48FEA397A8211 /* AchievementBlockedUsersView.swift in Sources */,
 				60D18031597FF93FBADE994C /* AchievementFriendPrivacyView.swift in Sources */,
 				9FA98312EEA2B608D4ED5F5B /* AchievementFriendsView.swift in Sources */,
 				E165F2F83234BA47DA090E78 /* AchievementShopView.swift in Sources */,
@@ -4271,6 +4276,7 @@
 				85D8F0CA8923F3CA33920C88 /* AchievementBadgeModels.swift in Sources */,
 				C803C58A7A2B152D4CBA79B4 /* AchievementFindPeopleView.swift in Sources */,
 				AA035D9E3102E5DF22D01C11 /* AchievementFriendCardView.swift in Sources */,
+				BF0F891F16A58A84AB9C8A6D /* AchievementBlockedUsersView.swift in Sources */,
 				B51BE04618DDD338D01C5077 /* AchievementFriendPrivacyView.swift in Sources */,
 				D26D4D955D98ADEB85726B50 /* AchievementFriendsView.swift in Sources */,
 				4CBE1C8F60007CB24738F6B5 /* AchievementShopView.swift in Sources */,

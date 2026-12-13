@@ -12,6 +12,10 @@ from urllib.parse import parse_qs, urlsplit
 USER_PATH = "/Plugins/AchievementBadges/users/viewer"
 FRIENDS_PATH = USER_PATH + "/friends"
 PRIVACY_PATH = USER_PATH + "/preferences"
+BLOCKED_PATH = USER_PATH + "/blocked"
+HIDDEN_BLOCKED = "8" * 32
+VISIBLE_BLOCKED = "d" * 32
+BLOCK_PATHS = {USER_PATH + "/block/" + person: person for person in (VISIBLE_BLOCKED, HIDDEN_BLOCKED)}
 VISIBILITY_FIELDS = ("AppearOffline", "HideNowPlaying", "HideLastWatched")
 PRIVACY_PREFS = {
     "AppearOffline": False, "HideNowPlaying": False, "HideLastWatched": True,
@@ -137,6 +141,8 @@ class Fixture(BaseHTTPRequestHandler):
     removed_friends = set()
     privacy_reads = []
     privacy_posts = []
+    block_reads = []
+    block_writes = []
     card_media_reads = []
     card_release = Event()
     card_finished = Event()
@@ -179,6 +185,8 @@ class Fixture(BaseHTTPRequestHandler):
             self.send_friend(route.query)
         elif path == PRIVACY_PATH and self.server.friends_mode == "privacy":
             self.save_privacy(route.query)
+        elif path in BLOCK_PATHS and self.server.friends_mode == "blocking":
+            self.change_block(path, route.query)
         else:
             self.record_write()
 
@@ -191,6 +199,8 @@ class Fixture(BaseHTTPRequestHandler):
     do_PATCH = record_write
     def do_DELETE(self):
         url = urlsplit(self.path)
+        if url.path in BLOCK_PATHS and self.server.friends_mode == "blocking":
+            return self.change_block(url.path, url.query)
         target = MANAGE_PATHS.get(url.path)
         if (self.server.friends_mode != "manage" or target is None or url.query or not self.authorized()
                 or int(self.headers.get("Content-Length", "0")) != 0):
@@ -214,7 +224,8 @@ class Fixture(BaseHTTPRequestHandler):
                             "friendSends": self.friend_sends, "genericUserReads": self.generic_user_reads,
                             "cardReads": self.card_reads, "cardMediaReads": self.card_media_reads,
                             "cardFinished": self.card_finished.is_set(), "friendRemovals": self.friend_removals,
-                            "privacyReads": self.privacy_reads, "privacyPosts": self.privacy_posts})
+                            "privacyReads": self.privacy_reads, "privacyPosts": self.privacy_posts,
+                            "blockReads": self.block_reads, "blockWrites": self.block_writes})
         elif url.path == "/fixture/release-card":
             self.card_release.set()
             self.reply({})
@@ -242,7 +253,7 @@ class Fixture(BaseHTTPRequestHandler):
             self.reply({}, 401)
         elif url.path == "/Plugins/AchievementBadges/public-config":
             self.reply({"LeaderboardEnabled": False, "ForcePrivacyMode": self.server.stats_mode not in ("ready", "held", "empty")
-                        and self.server.friends_mode not in ("cards", "manage"),
+                        and self.server.friends_mode not in ("cards", "manage", "blocking"),
                         "QuestsEnabled": self.server.quests_mode != "disabled",
                         "FriendsEnabled": self.server.friends_mode != "off",
                         "FriendsDisabledForMe": self.server.friends_mode == "restricted", "FriendsSimpleMode": False})
@@ -260,9 +271,11 @@ class Fixture(BaseHTTPRequestHandler):
             self.friends(url.query)
         elif url.path == PRIVACY_PATH:
             self.privacy(url.query)
+        elif url.path == BLOCKED_PATH:
+            self.blocked_users(url.query)
         elif url.path == DIRECTORY_PATH:
             self.directory(url.query)
-        elif self.server.friends_mode in ("cards", "manage") and url.path in CARD_PATHS:
+        elif self.server.friends_mode in ("cards", "manage", "blocking") and url.path in CARD_PATHS:
             self.card(CARD_PATHS[url.path], url.query)
         elif self.server.friends_mode == "cards" and url.path == CARD_ITEM_PATH:
             with self.lock:
@@ -284,7 +297,7 @@ class Fixture(BaseHTTPRequestHandler):
     def friends(self, query):
         with self.lock:
             self.friend_reads.append(f"GET {FRIENDS_PATH}")
-            if query or self.server.friends_mode not in ("ready", "simple", "directory", "directory404", "cards", "manage", "privacy", "privacy404"):
+            if query or self.server.friends_mode not in ("ready", "simple", "directory", "directory404", "cards", "manage", "privacy", "privacy404", "blocking"):
                 return self.reply({}, 404)
             payload = {**FRIENDS, "SimpleMode": self.server.friends_mode == "simple"}
             if self.friend_accepts:
@@ -295,7 +308,7 @@ class Fixture(BaseHTTPRequestHandler):
                 for group in ("Friends", "Incoming", "Outgoing"):
                     payload[group] = [{**row, "UserId": DIRECTORY_IDS.get(row["UserId"], row["UserId"])}
                                       for row in payload[group]]
-            if self.server.friends_mode == "cards":
+            if self.server.friends_mode in ("cards", "blocking"):
                 payload["Friends"] = [{**row, "UserId": CARD_IDS[row["UserId"]]} for row in FRIENDS["Friends"]]
                 payload["Friends"][0]["NowPlaying"] = {**payload["Friends"][0]["NowPlaying"], "Id": CARD_ITEM}
                 payload["Friends"].append({"UserId": CARD_IDS["delayed"], "UserName": "Delayed Friend", "Online": False})
@@ -307,10 +320,31 @@ class Fixture(BaseHTTPRequestHandler):
                 payload["Outgoing"].append({"UserId": BARBARA, "UserName": "Barbara"})
             self.reply(payload)
 
+    def blocked_users(self, query):
+        with self.lock:
+            self.block_reads.append(f"GET {BLOCKED_PATH}")
+            if query or self.server.friends_mode != "blocking":
+                return self.reply({}, 404)
+            self.reply({"Blocked": self.server.blocked_users})
+
+    def change_block(self, path, query):
+        if query or not self.authorized() or int(self.headers.get("Content-Length", "0")) != 0:
+            return self.record_write()
+        target = BLOCK_PATHS[path]
+        with self.lock:
+            self.block_writes.append(f"{self.command} {path}")
+            if self.command == "POST" and target not in self.server.blocked_users:
+                self.server.blocked_users.append(target)
+                return self.reply({"Success": True})
+            if self.command == "DELETE" and target in self.server.blocked_users:
+                self.server.blocked_users.remove(target)
+                return self.reply({"Success": True})
+            self.reply({"Success": False})
+
     def privacy(self, query):
         with self.lock:
             self.privacy_reads.append(f"GET {PRIVACY_PATH}")
-            if query or self.server.friends_mode != "privacy":
+            if query or self.server.friends_mode not in ("privacy", "blocking"):
                 return self.reply({}, 404)
             if len(self.privacy_reads) == 2:
                 # Another client changed these after the UI first loaded.
@@ -354,7 +388,7 @@ class Fixture(BaseHTTPRequestHandler):
     def directory(self, query):
         with self.lock:
             self.directory_reads.append(f"GET {DIRECTORY_PATH}")
-            if query or self.server.friends_mode != "directory":
+            if query or self.server.friends_mode not in ("directory", "blocking"):
                 return self.reply({}, 404)
             self.reply(DIRECTORY)
 
@@ -534,7 +568,7 @@ if __name__ == "__main__":
     scenario.add_argument("--quests", choices=("ready", "held", "disabled", "reroll", "reroll404"))
     scenario.add_argument("--stats", choices=("ready", "held", "privacy", "empty"))
     scenario.add_argument("--shop", choices=("ready", "missing", "activation"))
-    scenario.add_argument("--friends", choices=("ready", "simple", "restricted", "off", "directory", "directory404", "cards", "manage", "privacy", "privacy404"))
+    scenario.add_argument("--friends", choices=("ready", "simple", "restricted", "off", "directory", "directory404", "cards", "manage", "privacy", "privacy404", "blocking"))
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         server.quests_mode = args.quests
@@ -542,6 +576,7 @@ if __name__ == "__main__":
         server.shop_mode = args.shop
         server.friends_mode = args.friends
         server.privacy_prefs = dict(PRIVACY_PREFS)
+        server.blocked_users = [HIDDEN_BLOCKED]
         server.activation_stock = {"XpBoost": 2, "DoubleCredit": 2, "StreakFreeze": 1}
         server.xp_boost_until = None
         server.double_credit_pending = False
