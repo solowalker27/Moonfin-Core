@@ -420,6 +420,109 @@ final class SiloPlaybackUITests: XCTestCase {
     }
 
     @MainActor
+    func testSiloWatchTogetherPicksSuggestionWithoutAutoplay() async throws {
+        try await verifyPickingSiloSuggestion(denied: false)
+    }
+
+    @MainActor
+    func testSiloWatchTogetherPicksSuggestionWhenStagingIsDenied() async throws {
+        try await verifyPickingSiloSuggestion(denied: true)
+    }
+
+    @MainActor
+    private func verifyPickingSiloSuggestion(denied: Bool) async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_PICK_SUGGESTION_FIXTURE_URL"],
+              let address = URL(string: input), address.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated stock Silo suggestion staging fixture.")
+        }
+        continueAfterFailure = false
+        let suggestion = "5a1189ef-831e-4428-9caf-1a5dc42f331e"
+        let action = "silo.watchTogether.pick.\(suggestion)"
+
+        if !denied {
+            let guest = signIntoCredentialFixture(at: address, username: "guest", profileID: "fixture-guest", pin: "2468")
+            joinFixtureVoteRoom(guest)
+            XCTAssertTrue(guest.staticTexts["The Long Way Home"].waitForExistence(timeout: 12))
+            XCTAssertEqual(guest.buttons["silo.watchTogether.vote.\(suggestion)"].label, "Remove Vote")
+            XCTAssertFalse(guest.buttons[action].exists, "A guest can vote but cannot choose the room title.")
+            guest.terminate()
+        }
+
+        let host = signIntoCredentialFixture(at: address)
+        joinFixtureVoteRoom(host)
+        let pick = host.buttons[action]
+        XCTAssertTrue(pick.waitForExistence(timeout: 12), "A host must be able to stage an existing movie suggestion.")
+        if !pick.isHittable { host.swipeUp() }
+        if denied {
+            let (_, reply) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/watch-together-deny-stage"))
+            XCTAssertEqual((reply as? HTTPURLResponse)?.statusCode, 204)
+        }
+        tap(pick)
+        let editions = host.descendants(matching: .any)["silo.watchTogether.stage.edition"].firstMatch
+        XCTAssertTrue(editions.waitForExistence(timeout: 12))
+        tap(editions)
+        tap(host.buttons["Premiere"])
+        tap(host.buttons["silo.watchTogether.stage.confirm"])
+
+        let start = host.buttons["silo.watchTogether.start"]
+        let selection = host.descendants(matching: .any)["silo.watchTogether.selection"].firstMatch
+        if denied {
+            tap(host.alerts["Couldn’t Stage Title"].buttons["OK"])
+            XCTAssertFalse(start.exists)
+            XCTAssertFalse(selection.exists)
+            XCTAssertFalse(pick.exists, "Only the confirmed Host Picks mode remains after a rejected stage.")
+        } else {
+            XCTAssertTrue(selection.waitForExistence(timeout: 12))
+            let staged = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "The Long Way Home · Premiere"), object: selection)
+            XCTAssertEqual(XCTWaiter.wait(for: [staged], timeout: 12), .completed)
+            XCTAssertTrue(start.exists, "The host can explicitly start the staged title.")
+        }
+        let status = host.descendants(matching: .any)["silo.watchTogether.status"].firstMatch
+        XCTAssertEqual(status.value as? String, "Lobby")
+        let roomCode = host.descendants(matching: .any)["silo.watchTogether.roomCode"].firstMatch
+        XCTAssertEqual(roomCode.value as? String, "VOTE1234")
+        XCTAssertFalse(host.buttons["silo.watchTogether.player.close"].exists)
+
+        struct Receipt: Decodable {
+            struct Write: Decodable, Equatable {
+                let action: String
+                let room: UUID
+                let generation: Int
+                let body: [String: String]
+            }
+            struct Row: Decodable {
+                let id: String
+                let count: Int
+                enum CodingKeys: String, CodingKey { case id, count = "vote_count" }
+            }
+            let room: UUID
+            let mode: String
+            let generation: Int
+            let revision: Int
+            let selected: [String: String]?
+            let writes: [Write]
+            let rows: [Row]
+            let guestVotes: [String]
+            let rejected: [String]
+        }
+        let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/watch-together-pick"))
+        let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+        let expectedEdition = ["content_id": "901", "file_id": "392"]
+        XCTAssertEqual(receipt.writes, [
+            .init(action: "selection-mode", room: receipt.room, generation: 11, body: ["selection_mode": "host_pick"]),
+            .init(action: "staged-selection", room: receipt.room, generation: 12, body: expectedEdition),
+        ])
+        XCTAssertEqual(receipt.mode, "host_pick")
+        XCTAssertEqual(receipt.generation, denied ? 12 : 13)
+        XCTAssertEqual(receipt.revision, 7)
+        XCTAssertEqual(receipt.selected, denied ? nil : expectedEdition)
+        XCTAssertEqual(receipt.rows.count, 2)
+        XCTAssertEqual(receipt.rows.first(where: { $0.id == suggestion })?.count, 1)
+        XCTAssertEqual(receipt.guestVotes, [suggestion])
+        XCTAssertTrue(receipt.rejected.isEmpty)
+    }
+
+    @MainActor
     private func joinFixtureVoteRoom(_ app: XCUIApplication) {
         tap(app.buttons["silo.watchTogether.open"])
         type("VOTE1234", into: app.textFields["silo.watchTogether.code"])

@@ -19,6 +19,7 @@ PREFIX = LOBBY["PREFIX"]
 LOCK = LOBBY["LOCK"]
 FILE = "301"
 TITLE = "movie-fixture"
+SUGGESTION = "cc772ecd-ea70-4fab-8bd2-d1dd3631c398"
 POSITION = 45
 PAUSE_POSITION = 47
 PROFILES = {"host": "fixture-family", "guest": "fixture-viewer"}
@@ -33,7 +34,7 @@ STATE = {"room": None, "selected": False, "phase": "lobby", "playback": "idle", 
          "position": 0, "anchor": None, "tickets": {}, "channels": {}, "roomStarts": [], "opened": {},
          "attached": {}, "readiness": {}, "progress": {}, "paused": {}, "media": {}, "released": {},
          "rejected": [], "foreign": [], "requests": [], "acknowledged": {},
-         "guestControls": False, "pending": None, "command": None, "roomStops": [], "openedEpochs": {},
+         "guestControls": False, "fromVote": False, "mode": "host_pick", "modeWrites": [], "pending": None, "command": None, "roomStops": [], "openedEpochs": {},
          "releaseAttempts": {}, "releaseGates": {}, "staleCommands": [], "staleReports": [],
          "sourceSeek": False, "startPositions": {}, "attempts": {}, "replans": [], "transports": {}, "transportMarker": {}, "policyRequests": []}
 
@@ -68,9 +69,15 @@ class PairFixture(LOBBY["Fixture"]):
             with LOCK:
                 keys = ("roomStarts", "opened", "attached", "readiness", "progress", "paused", "released", "rejected", "foreign",
                         "requests", "acknowledged", "roomStops", "openedEpochs", "releaseAttempts",
-                        "staleCommands", "staleReports", "startPositions", "replans", "policyRequests")
+                        "staleCommands", "staleReports", "startPositions", "replans", "policyRequests", "modeWrites")
                 media = {role: sorted(files) for role, files in STATE["media"].items()}
                 return self.json({**{key: STATE[key] for key in keys}, "media": media})
+        if path == "/fixture/watch-together-enable-vote-suggestion":
+            with LOCK:
+                if STATE["room"] is not None:
+                    return self.reject_pair("Late vote fixture setup")
+                STATE.update({"fromVote": True, "mode": "vote"})
+            return self.response(204)
         if path == "/fixture/watch-together-enable-source-seek":
             with LOCK:
                 if STATE["room"] is not None:
@@ -122,7 +129,17 @@ class PairFixture(LOBBY["Fixture"]):
             return self.open_socket(target)
         if path == PREFIX + "/capabilities" and self.profile():
             return self.json({"state": "available", "allowed": True, "socket_protocol": "silo.room.v2",
-                              "staged_selection": True, "lobby_ready": True, "stop_playback": True})
+                              "staged_selection": True, "lobby_ready": True, "stop_playback": True,
+                              "selection_mode_switch": STATE["fromVote"]})
+        if path == f'{PREFIX}/rooms/{STATE["room"]}/suggestions':
+            role = self.profile()
+            with LOCK:
+                if (not STATE["fromVote"] or STATE["mode"] != "vote" or not role
+                        or self.headers.get("X-Room-Token") != role + "-room-proof" or parse_qs(target.query) != {"limit": ["100"]}):
+                    return self.reject_pair("Wrong vote suggestion scope")
+            return self.json({"items": [{"id": SUGGESTION, "content_id": TITLE, "title": "Shared Movie",
+                                        "created_at": "2026-01-02T03:04:05Z", "vote_count": 1, "voted_by_me": role == "guest"}],
+                              "page": {"has_more": False}})
         if path == f"/api/v2/catalog/items/{TITLE}" and self.profile():
             return self.json({"content_id": TITLE, "type": "movie", "title": "Shared Movie", "year": 2026,
                               "versions": [{"file_id": FILE, "file_name": "Same Edition.mp4"}]})
@@ -157,7 +174,7 @@ class PairFixture(LOBBY["Fixture"]):
             if role is None:
                 return self.reject_pair("Unscoped " + path)
             if path == PREFIX + "/rooms":
-                if role != "host" or body.get("selection_mode") != "host_pick":
+                if role != "host" or body.get("selection_mode") != STATE["mode"]:
                     return self.reject_pair("Non-host create")
                 STATE["room"] = str(uuid.UUID(body["room_id"]))
                 return self.json(self.access(role), 201)
@@ -258,6 +275,18 @@ class PairFixture(LOBBY["Fixture"]):
     def do_PATCH(self):
         path = urlsplit(self.path).path
         body = self.body()
+        if path == f'{PREFIX}/rooms/{STATE["room"]}/selection-mode':
+            with LOCK:
+                if (self.profile() != "host" or self.headers.get("X-Room-Token") or STATE["mode"] != "vote"
+                        or STATE["phase"] != "lobby" or body != {"selection_mode": "host_pick"}):
+                    return self.reject_pair("Unexpected or unscoped vote mode switch")
+                STATE["modeWrites"].append("host_pick")
+                STATE["mode"] = "host_pick"
+                STATE["generation"] += 1
+                answer = self.access("host")
+                events = self.snapshot_events()
+            self.emit(events)
+            return self.json(answer)
         with LOCK:
             if (self.profile() != "host" or path != f'{PREFIX}/rooms/{STATE["room"]}/policy'
                     or self.headers.get("X-Room-Token") or set(body) != {"guest_control_policy"}):
@@ -286,7 +315,7 @@ class PairFixture(LOBBY["Fixture"]):
         body = self.body()
         with LOCK:
             if (self.profile() != "host" or path != f'{PREFIX}/rooms/{STATE["room"]}/staged-selection'
-                    or body != {"content_id": TITLE, "file_id": FILE}):
+                    or STATE["mode"] != "host_pick" or body != {"content_id": TITLE, "file_id": FILE}):
                 return self.reject_pair("Wrong selection or participant")
             STATE["selected"] = True
             STATE["generation"] += 1
@@ -350,6 +379,7 @@ class PairFixture(LOBBY["Fixture"]):
         value = LOBBY["room"](room_id, host, False)
         value.update({"code": "PAIR1234", "phase": STATE["phase"], "playback_state": STATE["playback"],
                       "selection_revision": STATE["revision"], "generation": STATE["generation"],
+                      "selection_mode": STATE["mode"],
                       "is_paused": STATE["playback"] != "playing", "anchor_position_seconds": STATE["position"],
                       "anchor_updated_at": STATE["anchor"] or server_time(), "host_connected": "host" in STATE["channels"],
                       "attached_session_id": STATE["attached"].get(viewer),

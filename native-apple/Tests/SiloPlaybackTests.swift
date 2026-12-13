@@ -140,6 +140,16 @@ final class SiloPlaybackTests: XCTestCase {
 
     @MainActor
     func testStockSiloHostAndGuestAdvanceAndPauseOnTheSameSourceClock() async throws {
+        try await verifyStockSiloHostAndGuest(promotesSuggestion: false)
+    }
+
+    @MainActor
+    func testStockSiloHostStagesSuggestionAndBothParticipantsReplayItsEdition() async throws {
+        try await verifyStockSiloHostAndGuest(promotesSuggestion: true)
+    }
+
+    @MainActor
+    private func verifyStockSiloHostAndGuest(promotesSuggestion: Bool) async throws {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_ROOM_PAIR_FIXTURE_URL"],
               let address = URL(string: input), address.host() == "127.0.0.1" else {
             throw XCTSkip("Run with the local two-participant Silo HLS fixture.")
@@ -185,6 +195,7 @@ final class SiloPlaybackTests: XCTestCase {
             let staleCommands: [String]
             let staleReports: [String]
             let policyRequests: [[String]]
+            let modeWrites: [String]
         }
 
         func receipt() async throws -> Receipt {
@@ -193,11 +204,16 @@ final class SiloPlaybackTests: XCTestCase {
             return try JSONDecoder().decode(Receipt.self, from: data)
         }
 
+        if promotesSuggestion {
+            let setup = address.appendingPathComponent("fixture/watch-together-enable-vote-suggestion")
+            let (_, reply) = try await URLSession.shared.data(from: setup)
+            XCTAssertEqual((reply as? HTTPURLResponse)?.statusCode, 204)
+        }
         let host = try await connectSiloRoomParticipant(at: address, role: "host", profileID: "fixture-family", pin: "1234")
         let guest = try await connectSiloRoomParticipant(at: address, role: "guest", profileID: "fixture-viewer", pin: "2468")
         defer { guest.retire(); host.retire() }
 
-        host.create()
+        host.create(mode: promotesSuggestion ? .vote : .hostPick)
         try await waitForSiloRoom("The host never connected to the room.") { host.connection == .connected }
         guest.join(try XCTUnwrap(host.room?.code))
         try await waitForSiloRoom("The guest never connected to the same room.") {
@@ -209,13 +225,26 @@ final class SiloPlaybackTests: XCTestCase {
         XCTAssertNil(guest.playback)
 
         let canonical = try await host.client.silo.detail(id: "movie-fixture", forProfile: host.client.profile)
-        let stage = try XCTUnwrap(host.stagingContext)
-        try await host.stage(title: canonical, fileID: "301", context: stage, isCurrent: { true })
+        if promotesSuggestion {
+            try await waitForSiloRoom("Both members must see the same authoritative proposal.") {
+                host.suggestions?.first != nil && guest.suggestions?.first != nil
+            }
+            let suggestion = try XCTUnwrap(host.suggestions?.first)
+            let choice = try XCTUnwrap(host.pickContext(for: suggestion))
+            XCTAssertEqual(guest.suggestions?.first?.id, suggestion.id)
+            XCTAssertEqual(guest.suggestions?.first?.votedByMe, true)
+            XCTAssertNil(guest.pickContext(for: suggestion))
+            try await host.pickSuggestion(choice, title: canonical, fileID: "301")
+        } else {
+            let stage = try XCTUnwrap(host.stagingContext)
+            try await host.stage(title: canonical, fileID: "301", context: stage, isCurrent: { true })
+        }
         try await waitForSiloRoom("The guest never received the staged source.") { guest.room?.selection?.fileID == "301" }
         guest.startPlayback()
         let beforeStart = try await receipt()
         XCTAssertTrue(beforeStart.roomStarts.isEmpty)
         XCTAssertTrue(beforeStart.opened.isEmpty)
+        XCTAssertEqual(beforeStart.modeWrites, promotesSuggestion ? ["host_pick"] : [])
         XCTAssertTrue(host.mayStartPlayback)
 
         host.startPlayback()

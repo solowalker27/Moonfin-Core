@@ -8,6 +8,7 @@ enum SiloWatchTogetherError: LocalizedError {
     case stopUnconfirmed
     case suggestionChanged
     case voteUnconfirmed
+    case suggestionStageUnconfirmed
 
     var errorDescription: String? {
         switch self {
@@ -18,6 +19,8 @@ enum SiloWatchTogetherError: LocalizedError {
         case .stopUnconfirmed: "Silo couldn’t confirm that playback returned to the lobby."
         case .suggestionChanged: String(localized: "Silo couldn’t confirm this movie suggestion.")
         case .voteUnconfirmed: String(localized: "Silo couldn’t confirm your vote.")
+        case .suggestionStageUnconfirmed:
+            String(localized: "The room is now in Host Picks. Silo couldn’t confirm the staged edition. Review the lobby before trying again.")
         }
     }
 }
@@ -342,6 +345,38 @@ struct SiloWatchTogetherClient: Sendable {
         guard result.room.id == room.id, result.room.role == .host, result.room.generation >= room.generation,
               result.room.guestControlPolicy != nil else { throw SiloClientError.invalidResponse }
         return result
+    }
+
+    func suggestionEditions(contentID: String) async throws -> (title: SiloTitle, editions: [SiloFileVersion]) {
+        let title = try await silo.detail(id: contentID, fresh: true, forProfile: profile)
+        guard title.id.utf8.elementsEqual(contentID.utf8), [.movie, .episode].contains(title.kind) else {
+            throw SiloWatchTogetherError.suggestionChanged
+        }
+        let editions = try await silo.playbackVersions(title, fresh: true, forProfile: profile)
+        guard !editions.isEmpty, Set(editions.map(\.id)).count == editions.count,
+              await isCurrent(), !Task.isCancelled else { throw SiloWatchTogetherError.selectionChanged }
+        return (title, editions)
+    }
+
+    func switchToHostPicks(in room: SiloWatchTogetherRoom,
+                          isCurrent: @escaping ServerAdministrationClient.CurrentScope) async throws -> Access {
+        guard room.mayEnd, room.phase == .lobby, room.selectionMode == .vote, await isCurrent(),
+              let available = try await features(), available.votingRooms, available.stagedSelection,
+              await self.isCurrent(), await isCurrent(), !Task.isCancelled else {
+            throw SiloWatchTogetherError.selectionChanged
+        }
+        let body = try JSONEncoder().encode(["selection_mode": SiloWatchTogetherRoom.SelectionMode.hostPick.rawValue])
+        let path = Self.root + ["rooms", room.id.uuidString.lowercased(), "selection-mode"]
+        let reply = try await silo.send(path, method: "PATCH", body: body, retryUnauthorized: false,
+                                        expectingStatus: 200, forProfile: profile)
+        let receipt = try decodeAccess(reply)
+        guard receipt.room.id == room.id, receipt.room.mayEnd, receipt.room.phase == .lobby,
+              receipt.room.selectionMode == .hostPick, receipt.room.selection == nil,
+              receipt.room.selectionRevision == room.selectionRevision,
+              room.generation < Int.max, receipt.room.generation == room.generation + 1 else {
+            throw SiloWatchTogetherError.selectionChanged
+        }
+        return receipt
     }
 
     func suggestions(in room: SiloWatchTogetherRoom, access: Access,

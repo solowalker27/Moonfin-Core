@@ -27,6 +27,15 @@ final class SiloWatchTogetherLobby {
         var id: UUID { socket }
     }
 
+    struct PickContext: Identifiable {
+        let id: UUID
+        let contentID: String
+        let room: UUID
+        let socket: UUID
+        let generation: Int
+        let revision: Int
+    }
+
     private struct CreationDraft {
         let id = UUID()
         let mode: SiloWatchTogetherRoom.SelectionMode
@@ -100,6 +109,25 @@ final class SiloWatchTogetherLobby {
         suggestionContext?.role == .host && room?.mayEnd == true && suggestions != nil
     }
 
+    func pickContext(for suggestion: SiloRoomSuggestion) -> PickContext? {
+        guard features.stagedSelection, features.votingRooms, let context = suggestionContext,
+              context.role == .host, let room, room.mayEnd else { return nil }
+        return PickContext(id: suggestion.id, contentID: suggestion.contentID, room: room.id, socket: context.socket,
+                           generation: room.generation, revision: room.selectionRevision)
+    }
+
+    func isPicking(_ context: PickContext) -> Bool {
+        guard connection == .connected, socketID == context.socket, let room,
+              room.id == context.room, room.id == access?.room.id else { return false }
+        return room.phase == .lobby && room.mayEnd
+    }
+
+    func canPick(_ context: PickContext) -> Bool {
+        guard isPicking(context), let room, room.selectionMode == .vote,
+              room.generation == context.generation, room.selectionRevision == context.revision else { return false }
+        return containsSuggestion(context, in: suggestions ?? [])
+    }
+
     var ownReadiness: Bool? {
         guard features.lobbyReady, connection == .connected, let room, room.phase == .lobby else { return nil }
         return ownMember(in: room)?.isLobbyReady
@@ -154,12 +182,17 @@ final class SiloWatchTogetherLobby {
         guard !busy, stagingContext == context, let room, isCurrent() else { throw SiloWatchTogetherError.selectionChanged }
         busy = true
         defer { busy = false }
+        try await commitStage(title: title, fileID: fileID, room: room, context: context, isCurrent: isCurrent)
+    }
 
+    private func commitStage(title: SiloTitle, fileID: String, room: SiloWatchTogetherRoom, context: StageContext,
+                             isCurrent: @escaping ServerAdministrationClient.CurrentScope) async throws {
         let receipt = try await client.stage(title: title, fileID: fileID, in: room, isCurrent: { [weak self] in
             self?.stagingContext == context && isCurrent()
         })
         try Task.checkCancellation()
-        guard isCurrent(), socketID == context.socket, let active = self.room, active.id == context.room else {
+        guard await client.isCurrent(), isCurrent(), socketID == context.socket,
+              let active = self.room, active.id == context.room, !Task.isCancelled else {
             throw CancellationError()
         }
         if receipt.room.generation >= active.generation {
@@ -173,6 +206,51 @@ final class SiloWatchTogetherLobby {
               actual.selection?.matches(contentID: title.id, fileID: fileID) == true else {
             throw SiloWatchTogetherError.selectionChanged
         }
+    }
+
+    func pickSuggestion(_ context: PickContext, title: SiloTitle, fileID: String) async throws {
+        guard !busy, canPick(context), let room, let access,
+              title.id.utf8.elementsEqual(context.contentID.utf8) else { throw SiloWatchTogetherError.selectionChanged }
+        busy = true
+        defer { busy = false }
+        let current: ServerAdministrationClient.CurrentScope = { [weak self] in self?.canPick(context) == true }
+
+        let candidate = try await client.suggestionEditions(contentID: context.contentID)
+        guard candidate.title.kind == title.kind, candidate.editions.contains(where: { $0.id.utf8.elementsEqual(fileID.utf8) }),
+              current(), !Task.isCancelled else { throw SiloWatchTogetherError.selectionChanged }
+        let proposals = try await client.suggestions(in: room, access: access, isCurrent: current)
+        guard containsSuggestion(context, in: proposals) else { throw SiloWatchTogetherError.suggestionChanged }
+
+        let receipt = try await client.switchToHostPicks(in: room, isCurrent: current)
+        guard await client.isCurrent(), isPicking(context), let active = self.room, !Task.isCancelled else {
+            throw CancellationError()
+        }
+        if receipt.room.generation > active.generation {
+            self.access = receipt
+            self.room = receipt.room
+            clearReadiness()
+            followRoom(receipt.room)
+        }
+        guard let stagedRoom = self.room, stagedRoom.generation == receipt.room.generation,
+              stagedRoom.selection == nil, let stagingContext, stagingContext.revision == context.revision else {
+            throw SiloWatchTogetherError.selectionChanged
+        }
+        self.access = receipt
+        do {
+            try await commitStage(title: candidate.title, fileID: fileID, room: stagedRoom, context: stagingContext,
+                                  isCurrent: { [weak self] in self?.isPicking(context) == true })
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if isPicking(context), self.room?.selectionMode == .hostPick {
+                throw SiloWatchTogetherError.suggestionStageUnconfirmed
+            }
+            throw error
+        }
+    }
+
+    private func containsSuggestion(_ context: PickContext, in proposals: [SiloRoomSuggestion]) -> Bool {
+        proposals.contains { $0.id == context.id && $0.contentID.utf8.elementsEqual(context.contentID.utf8) }
     }
 
     func startPlayback() {
@@ -627,6 +705,7 @@ struct SiloWatchTogetherLobbyView: View {
     @State private var confirmsPlayback = false
     @State private var creationMode = SiloWatchTogetherRoom.SelectionMode.hostPick
     @State private var proposingIn: SiloWatchTogetherLobby.SuggestionContext?
+    @State private var picking: SiloWatchTogetherLobby.PickContext?
     @State private var stagedLabel: (selection: SiloWatchTogetherRoom.Selection, title: String)?
     @FocusState private var editingInvitation: Bool
 
@@ -667,6 +746,9 @@ struct SiloWatchTogetherLobbyView: View {
             .navigationTitle("Watch Together")
             .sheet(item: $proposingIn) { context in
                 SiloWatchTogetherSuggestMovieView(lobby: lobby, context: context)
+            }
+            .sheet(item: $picking) { context in
+                SiloWatchTogetherPickSuggestionView(lobby: lobby, context: context)
             }
             .task(id: lobby.room?.selection) {
                 guard let selection = lobby.room?.selection else { return }
@@ -781,6 +863,13 @@ struct SiloWatchTogetherLobbyView: View {
                             .buttonStyle(.borderless)
                             .disabled(lobby.busy)
                             .accessibilityIdentifier("silo.watchTogether.vote.\(suggestion.id.uuidString.lowercased())")
+                            if let choice = lobby.pickContext(for: suggestion) {
+                                Button("Choose for Room", systemImage: "checkmark.circle") { picking = choice }
+                                    .labelStyle(.iconOnly)
+                                    .buttonStyle(.borderless)
+                                    .disabled(lobby.busy)
+                                    .accessibilityIdentifier("silo.watchTogether.pick.\(suggestion.id.uuidString.lowercased())")
+                            }
                         }
                     }
                 } else if lobby.suggestionFailure == nil {
@@ -829,12 +918,59 @@ struct SiloWatchTogetherLobbyView: View {
     }
 }
 
-struct SiloWatchTogetherStageView: View {
+private struct SiloWatchTogetherPickSuggestionView: View {
     let lobby: SiloWatchTogetherLobby
+    let context: SiloWatchTogetherLobby.PickContext
+    @Environment(\.dismiss) private var dismiss
+    @State private var choices: (title: SiloTitle, editions: [SiloFileVersion])?
+    @State private var failure: String?
+
+    var body: some View {
+        Group {
+            if let choices {
+                SiloWatchTogetherStageView(title: choices.title, editions: choices.editions,
+                                           message: "Staging this suggestion switches the lobby to Host Picks.",
+                                           isCurrent: { lobby.isPicking(context) }, canStage: { lobby.canPick(context) }) { fileID in
+                    try await lobby.pickSuggestion(context, title: choices.title, fileID: fileID)
+                }
+            } else {
+                NavigationStack {
+                    Form {
+                        if let failure {
+                            Text(failure)
+                        } else {
+                            ProgressView()
+                        }
+                    }
+                    .navigationTitle("Stage in Watch Together")
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Cancel") { dismiss() }
+                        }
+                    }
+                }
+            }
+        }
+        .task {
+            do {
+                guard lobby.canPick(context) else { throw SiloWatchTogetherError.selectionChanged }
+                let resolved = try await lobby.client.suggestionEditions(contentID: context.contentID)
+                guard !Task.isCancelled, lobby.canPick(context) else { throw SiloWatchTogetherError.selectionChanged }
+                choices = resolved
+            } catch {
+                if !Task.isCancelled { failure = error.localizedDescription }
+            }
+        }
+    }
+}
+
+struct SiloWatchTogetherStageView: View {
     let title: SiloTitle
     let editions: [SiloFileVersion]
-    let context: SiloWatchTogetherLobby.StageContext
+    let message: LocalizedStringKey?
     let isCurrent: ServerAdministrationClient.CurrentScope
+    let canStage: ServerAdministrationClient.CurrentScope
+    let submit: @MainActor (String) async throws -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var choice: String?
     @State private var work: Task<Void, Never>?
@@ -842,11 +978,20 @@ struct SiloWatchTogetherStageView: View {
 
     init(lobby: SiloWatchTogetherLobby, title: SiloTitle, editions: [SiloFileVersion], preferred: String?,
          context: SiloWatchTogetherLobby.StageContext, isCurrent: @escaping ServerAdministrationClient.CurrentScope) {
-        self.lobby = lobby
+        self.init(title: title, editions: editions, preferred: preferred, isCurrent: isCurrent) { fileID in
+            try await lobby.stage(title: title, fileID: fileID, context: context, isCurrent: isCurrent)
+        }
+    }
+
+    init(title: SiloTitle, editions: [SiloFileVersion], preferred: String? = nil, message: LocalizedStringKey? = nil,
+         isCurrent: @escaping ServerAdministrationClient.CurrentScope,
+         canStage: ServerAdministrationClient.CurrentScope? = nil, submit: @escaping @MainActor (String) async throws -> Void) {
         self.title = title
         self.editions = editions
-        self.context = context
+        self.message = message
         self.isCurrent = isCurrent
+        self.canStage = canStage ?? isCurrent
+        self.submit = submit
         _choice = State(initialValue: editions.first(where: { $0.id == preferred })?.id ?? editions.first?.id)
     }
 
@@ -867,7 +1012,9 @@ struct SiloWatchTogetherStageView: View {
                     if work != nil { ProgressView("Staging Title…") }
                     Button("Stage Title", action: stage)
                         .accessibilityIdentifier("silo.watchTogether.stage.confirm")
-                        .disabled(choice == nil || work != nil || !isCurrent())
+                        .disabled(choice == nil || work != nil || !canStage())
+                } footer: {
+                    if let message { Text(message) }
                 }
             }
             .navigationTitle("Stage in Watch Together")
@@ -879,7 +1026,10 @@ struct SiloWatchTogetherStageView: View {
             .alert("Couldn’t Stage Title", isPresented: Binding(
                 get: { failure != nil }, set: { if !$0 { failure = nil } }
             )) {
-                Button("OK", role: .cancel) { failure = nil }
+                Button("OK", role: .cancel) {
+                    failure = nil
+                    if !canStage() { dismiss() }
+                }
             } message: { Text(failure ?? "") }
         }
         .interactiveDismissDisabled(work != nil)
@@ -887,11 +1037,11 @@ struct SiloWatchTogetherStageView: View {
     }
 
     private func stage() {
-        guard work == nil, let choice, isCurrent() else { return }
+        guard work == nil, let choice, canStage() else { return }
         work = Task {
             defer { work = nil }
             do {
-                try await lobby.stage(title: title, fileID: choice, context: context, isCurrent: isCurrent)
+                try await submit(choice)
                 if !Task.isCancelled && isCurrent() { dismiss() }
             } catch is CancellationError {
             } catch {
